@@ -11,15 +11,14 @@ pub(super) const HOOKS: &str = "\
 @MainActor @inline(__always) func resumeListPlacementsHook(_ view: SessionView, _ scroll: UIScrollView) { view.resumeListPlacements(scroll) }
 ";
 
-/// Only a captured session without an image companion can answer a placement request.
+/// A per-app captured session can answer a placement request.
 pub(super) fn select(
     plan: &exact_plan::Plan,
     captured: bool,
-    companion: bool,
     resident: bool,
     sources: &mut Vec<PathBuf>,
 ) -> crate::Result<bool> {
-    if !captured || companion || resident {
+    if !captured || resident {
         if let Some((key, message)) = exact_apple_stamp::classify::unlinked_list_placement(plan) {
             return Err(format!("{key}: {message}").into());
         }
@@ -32,13 +31,25 @@ pub(super) fn select(
     Ok(selected)
 }
 
-/// The session entries the consumer calls, under the captured family's prefix.
-pub(super) fn emit(prefix: &str, header: &mut String, swift: &mut String) {
+/// The shared session enables placement. Only the publisher can resolve the
+/// revision a gesture or placement answer refers to.
+pub(super) fn emit(
+    inputs: CapturedInputs,
+    companion: bool,
+    header: &mut String,
+    swift: &mut String,
+) {
+    let prefix = inputs.prefix();
+    let publisher = if companion {
+        inputs.image_prefix()
+    } else {
+        prefix
+    };
     *header += &format!(
-        "bool {prefix}placed(void *, uint64_t, uint32_t, const ExactSceneTarget *, uint32_t, uint32_t, uint32_t, double, double, bool);\nvoid {prefix}place_lists(void *, double);\n"
+        "bool {publisher}placed(void *, uint64_t, uint32_t, const ExactSceneTarget *, uint32_t, uint32_t, uint32_t, double, double, bool);\nvoid {prefix}place_lists(void *, double);\n"
     );
     *swift += &format!(
-        "let exact_session_placed = {prefix}placed\nlet exact_session_place_lists = {prefix}place_lists\n"
+        "let exact_session_placed = {publisher}placed\nlet exact_session_place_lists = {prefix}place_lists\n"
     );
     *swift += HOOKS;
 }
@@ -67,7 +78,7 @@ mod tests {
             (contract::compile(hello).unwrap(), false),
         ] {
             let mut sources = Vec::new();
-            let selected = super::select(&plan, true, false, false, &mut sources).unwrap();
+            let selected = super::select(&plan, true, false, &mut sources).unwrap();
             assert_eq!(selected, places);
             assert_eq!(
                 sources
@@ -80,22 +91,48 @@ mod tests {
     }
 
     #[test]
+    fn an_image_list_opens_at_the_end_with_its_own_publisher() {
+        let source = include_str!("../../../images/tests/scroll/placement.contract");
+        let plan = contract::compile(source).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.contract"), source).unwrap();
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"app":{"id":"com.example.feed","name":"Feed"}}"#,
+        )
+        .unwrap();
+        crate::admit_ios_plan(&plan, dir.path(), false).unwrap();
+        let companion = crate::selection::native(&plan, "Image");
+        let reports = crate::selection::reports(&plan);
+        let native = crate::selection::native_hints(&plan);
+        assert!(companion && reports && native);
+        let inputs = super::CapturedInputs::for_plan(&plan, false, reports, companion, false);
+        let mut sources = Vec::new();
+        assert!(super::select(&plan, inputs.is_some(), false, &mut sources).unwrap());
+        assert!(sources[0].ends_with("apple/list-placement/ListPlacement.swift"));
+        let (header, swift) = super::scene_headers(false, false, native, true, companion, false);
+        assert!(header.contains("ExactSceneScrollPlacement"));
+        assert!(swift.contains("case `scrollplacement`"));
+        let (mut header, mut swift) = super::images::image_api().unwrap();
+        super::emit(inputs.unwrap(), companion, &mut header, &mut swift);
+        assert!(header.contains("bool exact_images_clock_shown_placed("));
+        assert!(swift.contains("let exact_snapshot_row = exact_images_snapshot_row\n"));
+        assert!(swift.contains("let exact_session_placed = exact_images_clock_shown_placed\n"));
+        assert!(swift.contains("let exact_session_place_lists = exact_clock_shown_place_lists\n"));
+    }
+
+    #[test]
     fn a_product_without_the_consumer_refuses_a_list_that_starts_at_its_end() {
         let end = plan("scroll-start=\"end\"");
         let follow = plan("scrollFollowEnd=true");
-        for (captured, companion, resident) in [
-            (true, false, true),
-            (true, true, false),
-            (false, false, false),
-        ] {
+        for (captured, resident) in [(true, true), (false, false)] {
             let mut sources = Vec::new();
-            let refused =
-                super::select(&end, captured, companion, resident, &mut sources).unwrap_err();
+            let refused = super::select(&end, captured, resident, &mut sources).unwrap_err();
             assert!(
                 refused.to_string().contains("list.window-policy"),
                 "{refused}"
             );
-            assert!(!super::select(&follow, captured, companion, resident, &mut sources).unwrap());
+            assert!(!super::select(&follow, captured, resident, &mut sources).unwrap());
             assert!(sources.is_empty());
         }
     }
@@ -160,7 +197,11 @@ mod tests {
     #[test]
     fn the_hooks_call_the_captured_entries() {
         let (mut header, mut swift) = (String::new(), String::new());
-        super::emit("exact_clock_shown_", &mut header, &mut swift);
+        let inputs = super::CapturedInputs {
+            clock: true,
+            shown: true,
+        };
+        super::emit(inputs, false, &mut header, &mut swift);
         assert!(header.contains("bool exact_clock_shown_placed(void *, uint64_t, uint32_t, const ExactSceneTarget *, uint32_t, uint32_t, uint32_t, double, double, bool);"));
         assert!(swift.contains("let exact_session_place_lists = exact_clock_shown_place_lists\n"));
         assert!(swift.contains(

@@ -860,8 +860,7 @@ fn build_at(
         );
         input_catalogue = selected_inputs.is_some();
         let captured = selected_inputs.is_some() && origin.is_none();
-        let placement =
-            list_placement::select(&plan, captured, companion, resident.is_some(), &mut sources)?;
+        let placement = list_placement::select(&plan, captured, resident.is_some(), &mut sources)?;
         if let Some(selected) = selected_inputs.filter(|_| origin.is_none()) {
             if !app_worlds.is_empty() {
                 selected.emit_worlds(&mut header, &mut registry);
@@ -883,7 +882,7 @@ fn build_at(
                 },
             );
             if placement {
-                list_placement::emit(selected.prefix(), &mut header, &mut registry);
+                list_placement::emit(selected, companion, &mut header, &mut registry);
             }
         }
         if authored_inert && !accessibility {

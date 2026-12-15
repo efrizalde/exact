@@ -793,3 +793,124 @@ fn malformed_scroll_refuses_before_running_earlier_input() {
     assert_eq!(host.session().pending.len(), 1);
     assert!(host.session().base.image_error().contains("finite offset"));
 }
+
+#[cfg(exact_native)]
+#[test]
+fn image_placement_answers_and_gestures_follow_the_displayed_revision() {
+    // On a portable host, pin the same list with a gesture at its end.
+    let source = include_str!("placement.contract").replace(" scroll-start=\"end\"", "");
+    let plan = contract::compile(&source).unwrap().encode();
+    let mut host = Host(
+        ImageSession::build::<true>(SESSION, || engine_for(&plan))
+            .unwrap()
+            .into_raw(),
+    );
+    let raw = host.0;
+    unsafe { captured::both::place_lists(raw, 0.5) };
+
+    // Advance core before the first image frame so the two revision numbers differ.
+    let base = &mut host.session().base;
+    let engine = &mut base.engine().unwrap().engine;
+    let h = engine.take_revision().unwrap().unwrap().header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    base.resize(320., 844., 17.).unwrap();
+
+    let snapshot = unsafe { snapshot::exact_snapshot_create() };
+    let present = |host: &mut Host| unsafe {
+        #[cfg(feature = "reports")]
+        let revision = exact_images_take_paired(host.0);
+        #[cfg(not(feature = "reports"))]
+        let revision = exact_images_take(host.0);
+        assert!(!revision.is_null(), "missing image publication");
+        assert!(snapshot::exact_snapshot_apply(snapshot, revision));
+        revision::exact_revision_release(revision);
+        let h = *snapshot::exact_snapshot_header(snapshot);
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert!(exact_images_acknowledge(host.0, &ack));
+        let node = host.target("feed").node;
+        let item = snapshot::exact_snapshot_node(snapshot, node)
+            .as_ref()
+            .unwrap();
+        let list = Target::new(h.revision, node, item.generation);
+        let row = snapshot::exact_snapshot_row(
+            snapshot,
+            scene::Table::ScrollPlacement as u32,
+            node.into(),
+        );
+        (
+            h,
+            list,
+            row.cast::<scene::ScrollPlacement>().as_ref().copied(),
+        )
+    };
+    let (h, list, row) = present(&mut host);
+    assert!(row.is_none());
+    assert_ne!(
+        host.session().images.inner_revision(h.revision).unwrap(),
+        h.revision
+    );
+    let shown = unsafe { exact_images_shown_identity(host.0) };
+    assert!(!shown.is_null());
+    unsafe { captured::exact_shown_identity_release(shown) };
+    let notice = |target: Target| unsafe {
+        placed(
+            raw,
+            h.session,
+            h.generation,
+            &target,
+            0,
+            7,
+            0,
+            0.,
+            0.,
+            false,
+        )
+    };
+    assert!(notice(list));
+    assert!(unsafe { scroll(raw, h.session, &list, 600., 600., true) });
+    let append = host.target("append");
+    assert!(host.press(append));
+    assert!(notice(list), "rest must drain the earlier append");
+
+    let (h, list, row) = present(&mut host);
+    let row = row.expect("an append while pinned must follow the end");
+    assert_eq!((row.node, row.kind, row.input_epoch), (list.node, 0, 7));
+    assert_ne!(row.sequence, 0);
+    let answer = |target: Target| unsafe {
+        placed(
+            raw,
+            h.session,
+            h.generation,
+            &target,
+            row.sequence,
+            row.input_epoch,
+            row.run,
+            row.total.into(),
+            680.,
+            false,
+        )
+    };
+    let inner = host.session().images.inner_revision(h.revision).unwrap();
+    assert_ne!(inner, list.revision);
+    assert!(answer(Target::new(inner, list.node, list.generation)));
+    assert!(
+        unsafe { exact_images_take(host.0) }.is_null(),
+        "an unpublished image revision retired the row"
+    );
+    assert!(answer(Target::new(
+        list.revision,
+        list.node,
+        list.generation + 1
+    )));
+    assert!(
+        unsafe { exact_images_take(raw) }.is_null(),
+        "another mount retired the row"
+    );
+    assert!(answer(list));
+    assert!(present(&mut host).2.is_none(), "the answered row survived");
+    assert!(unsafe { exact_images_take(host.0) }.is_null());
+    unsafe { snapshot::exact_snapshot_free(snapshot) };
+}

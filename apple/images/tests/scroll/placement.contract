@@ -1,0 +1,12 @@
+component App
+  state count = 20
+  action append
+    count = count + 2
+  view
+    column width="100%" height="100%"
+      image "symbol:star" width=16 height=16
+      button "Append" press=append testId="append"
+      list virtualized=true listStyle="none" estimated-item-height=40 testId="feed" width="100%" height=200 scroll-start="end" scrollFollowEnd=true
+        for i in range(count) key=i
+          row height=40
+            text `Row ${i}`

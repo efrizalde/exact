@@ -53,7 +53,7 @@ impl CoreImageScene {
         self.producer.inner.session()
     }
 
-    fn inner_revision(&self, outer: u64) -> Option<u64> {
+    pub(super) fn inner_revision(&self, outer: u64) -> Option<u64> {
         self.inner_shown
             .filter(|&(shown_outer, _)| shown_outer == outer)
             .map(|(_, inner)| inner)

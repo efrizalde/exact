@@ -173,6 +173,39 @@ macro_rules! companion {
                 )
             }
 
+            /// # Safety
+            /// The owning thread holds a live, exclusive image session and a readable,
+            /// aligned target outside it. Sequence zero reports a gesture epoch.
+            #[cfg(all(exact_native, any(feature = "reports", test)))]
+            #[export_name = concat!($prefix, "placed")]
+            pub unsafe extern "C" fn placed(
+                raw: *mut c_void,
+                session: u64,
+                publication_generation: u32,
+                target: *const Target,
+                sequence: u32,
+                epoch: u32,
+                run: u32,
+                applied: f64,
+                offset: f64,
+                cancelled: bool,
+            ) -> bool {
+                let s = &mut *raw.cast::<SelectedSession>();
+                if let Err(error) = s.drain::<0>(DISPATCH, &mut false) {
+                    return s.base.record(Err(error));
+                }
+                // Core can advance without publishing a change to the image scene.
+                let mut target = *target;
+                let Some(revision) = s.images.inner_revision(target.revision) else {
+                    return true;
+                };
+                target.revision = revision;
+                let (record, value) = placement_observation(
+                    session, publication_generation, target, [sequence, epoch, run], applied, offset, cancelled,
+                );
+                s.base.post(Event::Observed { record, value }) && s.base.run()
+            }
+
             $(entry!($extra, $prefix);)*
         }
     };
