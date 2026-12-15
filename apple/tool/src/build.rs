@@ -992,7 +992,7 @@ fn build_at(
             selected_inputs,
             sharing::Commands {
                 field_drain: field && field_commands,
-                select_text: captured || sharing::uses_select_text(&plan),
+                select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
