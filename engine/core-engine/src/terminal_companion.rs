@@ -271,6 +271,9 @@ where
                     crate::state::PendingHostCommand::Focus(id) => {
                         out.push(("focus".into(), alloc::vec![exact_plan::Value::str(&id)]));
                     }
+                    crate::state::PendingHostCommand::ReplaceText(..) => {
+                        unreachable!("range replacement is only drained on Apple hosts")
+                    }
                     crate::state::PendingHostCommand::SelectText(id) => {
                         out.push((
                             "selectText".into(),

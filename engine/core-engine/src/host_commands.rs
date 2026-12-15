@@ -1,6 +1,42 @@
 use super::*;
 use exact_plan::Value;
 
+fn replace_text(args: &[Value]) -> Option<PendingHostCommand> {
+    let [id, text, rest @ ..] = args else {
+        return None;
+    };
+    let id = id.as_str().filter(|s| !s.is_empty())?;
+    let (range, mode) = match rest {
+        [] => (None, "preserve"),
+        [Value::Number(start), Value::Number(end), mode @ ..]
+            if start.is_finite() && end.is_finite() && *start >= 0.0 && start <= end =>
+        {
+            let mode = match mode {
+                [] => "preserve",
+                [value] => value.as_str()?,
+                _ => return None,
+            };
+            (Some([*start as u32, *end as u32]), mode)
+        }
+        _ => return None,
+    };
+    let selection = match mode {
+        "preserve" => ReplacementSelection::Preserve,
+        "select" => ReplacementSelection::Select,
+        "start" => ReplacementSelection::Start,
+        "end" => ReplacementSelection::End,
+        _ => return None,
+    };
+    Some(PendingHostCommand::ReplaceText(
+        id.to_owned(),
+        Box::new(TextReplacement {
+            text: text.as_str()?.to_owned(),
+            range,
+            selection,
+        }),
+    ))
+}
+
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
     let [title, text, url, files] = args else {
         return None;
@@ -93,7 +129,8 @@ where
         };
         let drained = session.drain_command_overloads(|name, n| {
             matches!(name, "setScheme" | "focus" | "blur")
-                || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "share")
+                || (cfg!(any(exact_host_appkit, target_os = "ios"))
+                    && matches!(name, "share" | "setRangeText"))
                 || (cfg!(target_os = "ios") && name == "scrollBy" && n == 3)
                 || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
@@ -146,6 +183,12 @@ where
                         self.window.local_app_scheme = scheme;
                     }
                     PendingHostCommand::SetScheme(scheme)
+                }
+                ("setRangeText", args) => {
+                    let Some(command) = replace_text(args) else {
+                        continue;
+                    };
+                    command
                 }
                 ("selectText", [arg]) => {
                     let Some(id) = arg.as_str().filter(|s| !s.is_empty()) else {
@@ -227,6 +270,7 @@ where
                     c,
                     PendingHostCommand::Focus(_)
                         | PendingHostCommand::SelectText(_)
+                        | PendingHostCommand::ReplaceText(..)
                         | PendingHostCommand::ScrollBy(..)
                         | PendingHostCommand::Reveal(RevealTarget::Element(_), _)
                 )
@@ -272,6 +316,12 @@ where
                         continue;
                     };
                     HostCommand::Focus(node)
+                }
+                PendingHostCommand::ReplaceText(id, edit) => {
+                    let Some(&(node, _)) = by_id.get(&id) else {
+                        continue;
+                    };
+                    HostCommand::ReplaceText(node, edit)
                 }
                 PendingHostCommand::SelectText(id) => {
                     let Some(&(node, _)) = by_id.get(&id) else {

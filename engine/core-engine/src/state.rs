@@ -30,10 +30,29 @@ pub struct ShareRequest<Id> {
 
 #[cfg(not(exact_core_no_std))]
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextReplacement {
+    pub text: String,
+    pub range: Option<[u32; 2]>,
+    pub selection: ReplacementSelection,
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ReplacementSelection {
+    Preserve = 0,
+    Select = 1,
+    Start = 2,
+    End = 3,
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
     SelectText(Id),
+    ReplaceText(Id, Box<TextReplacement>),
     Blur,
     FocusWindow,
     HideWindow,

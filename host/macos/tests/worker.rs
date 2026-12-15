@@ -185,6 +185,13 @@ fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
             false,
         ),
         ("input", "", "blur()", true, false),
+        (
+            "textarea",
+            "",
+            r#"setRangeText("query", "lake")"#,
+            true,
+            false,
+        ),
     ] {
         let attr = if shortcut {
             r#"aria-keyshortcuts="Meta+K""#
@@ -213,6 +220,10 @@ fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
             "{source}"
         );
         assert!(selected.host_commands && !selected.window_commands);
+        assert_eq!(
+            swift.contains("struct TextReplacement {"),
+            command.starts_with("setRangeText")
+        );
         assert_eq!(
             swift.contains("fieldEditor(true, for: nil)"),
             expect,

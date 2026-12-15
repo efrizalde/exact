@@ -294,6 +294,18 @@ final class Snapshot {
   }
 }
 
+final class TestWindow: UIWindow {
+  override var isKeyWindow: Bool { true }
+}
+
+@MainActor enum KeyboardHost {
+  static func owns(_ input: UIView, in host: SessionView) -> Bool { input.isDescendant(of: host) }
+  static func firstResponder(in view: UIView) -> UIView? {
+    if view.isFirstResponder { return view }
+    return view.subviews.lazy.compactMap { firstResponder(in: $0) }.first
+  }
+}
+
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var snapshot: Snapshot? = Snapshot()
@@ -378,7 +390,7 @@ struct TextAreaProbeMain {
   }
 
   static func main() {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let window = TestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
     window.addSubview(host)
     window.isHidden = false
@@ -640,6 +652,39 @@ struct TextAreaProbeMain {
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
     check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
 
+    // Restore the editor disabled by the policy test.
+    s.nodes[2]!.flags = SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
+      | SceneFlag.fieldComputed | SceneFlag.fieldInput
+    area.textInputApplyEnabled(true, editable: true, readonly: false)
+    for id: UInt32 in [1, 2] {
+      let field = host.views[id] as! any TextInputView
+      field.textInputText = "a🌊z"
+      let words: [(UInt32, UInt32)] = [(61, id), (62, 1), (63, 3), (64, 120), (65, 3)]
+      let before = g_posted_texts.count
+      check(host.replaceTextCommand(words[...]), "field must receive focus")
+      let caret = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.end) }
+      check(caret == 2 && field.textInputText == "axz", "replace a UTF-16 range and move to its end")
+      check(g_posted_texts.count == before + 1 && g_posted_texts.last?.1 == "axz",
+        "each replacement must publish the result once")
+    }
+    area.undoManager?.undo()
+    check(area.text == "a🌊z", "undo the multiline replacement in one step")
+    area.selectedRange = NSRange(location: 1, length: 2)
+    let live: [(UInt32, UInt32)] = [(61, 2), (64, 0x1F334), (64, 97), (65, 0)]
+    let beforeLive = g_posted_texts.count
+    for flag in [SceneFlag.disabled, SceneFlag.fieldReadonly] {
+      s.nodes[2]!.flags |= flag
+      check(!host.replaceTextCommand(live[...]), "protected field accepted a replacement")
+      s.nodes[2]!.flags &= ~flag
+    }
+    s.inertIds.insert(2)
+    check(!host.replaceTextCommand(live[...]), "inert editor accepted a replacement")
+    s.inertIds.remove(2)
+    check(!host.replaceTextCommand(live.dropLast()), "unfinished edit took focus")
+    check(host.replaceTextCommand(live[...]), "live replacement lost focus")
+    check(area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
+      "live replacement must preserve the selection over the new text")
+    check(g_posted_texts.count == beforeLive + 1, "refused replacements must not post")
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
@@ -669,7 +714,14 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
 
     fs::write(&field_path, &field_src).unwrap();
     fs::write(&area_path, &area_src).unwrap();
-    fs::write(&harness_path, TEXTAREA_HARNESS_SWIFT).unwrap();
+    let harness = [
+        TEXTAREA_HARNESS_SWIFT,
+        include_str!("../../swift/FieldFocus.swift"),
+        include_str!("../../swift/TextReplacement.swift"),
+        include_str!("../../swift/ReplaceText.swift"),
+    ]
+    .join("\n");
+    fs::write(&harness_path, harness).unwrap();
 
     let defines = [
         "FIELD",

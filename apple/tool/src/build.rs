@@ -1002,6 +1002,7 @@ fn build_at(
             &mut registry,
         );
         if field {
+            sharing::link_replacement(&plan, reloadable, &mut sources);
             captured_inputs::emit_field_entries(
                 &mut sources,
                 &mut header,
