@@ -21,12 +21,20 @@ struct MacTextReplacement {
 
 extension TextReplacement {
   @MainActor func apply(to editor: NSTextView) {
-    guard let edit = ranges(in: editor.string, selected: editor.selectedRange()) else { return }
+    let area = editor as? SceneTextAreaView
+    var selected = editor.selectedRange()
+    let source = area?.sourceForSelection(&selected) ?? editor.string
+    func project(_ range: NSRange) -> NSRange? {
+      if let area { return area.editorRange(forSourceRange: range) }
+      return range
+    }
+    guard let edit = ranges(in: source, selected: selected), let target = project(edit.target)
+    else { return }
     editor.breakUndoCoalescing()
-    editor.insertText(text, replacementRange: edit.target)
+    editor.insertText(text, replacementRange: target)
     editor.breakUndoCoalescing()
-    if NSMaxRange(edit.selection) <= editor.string.utf16.count {
-      editor.setSelectedRange(edit.selection)
+    if let next = project(edit.selection), NSMaxRange(next) <= editor.string.utf16.count {
+      editor.setSelectedRange(next)
     }
   }
 }

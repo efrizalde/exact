@@ -147,11 +147,31 @@ final class MacMarkdownArea: SceneTextAreaView {
     return result
   }
 
-  override func sourceForInsertion(at index: Int) -> (String, Int) {
-    guard formatting != nil, let storage = textStorage else { return (string, index) }
-    var caret = NSRange(location: index, length: 0)
-    let source = expanded(storage, selection: &caret)
-    return (source, caret.location)
+  override func sourceForSelection(_ selection: inout NSRange) -> String {
+    guard formatting != nil, let storage = textStorage else { return string }
+    return expanded(storage, selection: &selection)
+  }
+
+  override func editorRange(forSourceRange range: NSRange) -> NSRange? {
+    guard formatting != nil, let storage = textStorage else { return range }
+    let all = NSRange(location: 0, length: storage.length)
+    guard storage.containsAttachments(in: all) else { return range }
+    var result = range
+    var valid = true
+    storage.enumerateAttribute(.attachment, in: all) { value, span, stop in
+      guard let image = value as? MacInlineImage else { return }
+      // Earlier images have already collapsed. A partial image has no editor range.
+      let encoded = NSRange(location: span.location, length: image.units)
+      if [result.location, NSMaxRange(result)].contains(where: {
+        $0 > encoded.location && $0 < NSMaxRange(encoded)
+      }) {
+        valid = false
+        stop.pointee = true
+        return
+      }
+      remapImageSelection(&result, encoded, span.length)
+    }
+    return valid ? result : nil
   }
 
   override var editSource: String {

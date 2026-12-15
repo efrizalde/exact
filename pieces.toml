@@ -3270,6 +3270,7 @@ interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
   [51, "Apply setRangeText as a native edit in the direct and worker AppKit command drains (LLP 1258.001 D3)."],
+  [35, "Map Markdown source offsets across inline AppKit attachments before and after range edits (LLP 1258.001 D3)."],
   [86, "Match installed development and release archives to the native recipe (LLP 1172.008.002 D5)."],
   [5, "Bind delivery to the compiled local providers (LLP 1172.008.003 D6)."],
   [2, "Link the clipboard adapter separately from the reusable host (LLP 1172.008.002 D5)."],
