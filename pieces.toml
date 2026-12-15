@@ -3565,6 +3565,7 @@ grow = [
   [5, "Install the initial selectable paragraph as populated TextKit storage (LLP 1252 D3)."],
   [19, "Keep initialized WebKit settings in the Mac session for consecutive local documents (LLP 1253.002 D5)."],
   [33, "Set a UTF-16 range in the focused Apple editor (LLP 1258.001 D3)."],
+  [28, "Map source selections across inline image attachments (LLP 1258.001 D3)."],
 ]
 
 [[piece]]

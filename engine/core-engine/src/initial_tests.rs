@@ -213,3 +213,45 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
         ["bubble.left", "star.fill", "star.fill", "star.fill"]
     );
 }
+
+#[cfg(any(exact_host_appkit, target_os = "ios"))]
+#[test]
+fn selection_follows_focus_when_the_editor_mounts() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+
+    let plan = contract::compile(
+        r#"component App:
+  state visible = false
+  state value = "a🍎b"
+  action show:
+    visible = true
+    focus("fruit")
+    setSelectionRange("missing", 0, 1)
+    setSelectionRange("fruit", 1, 3)
+  view:
+    column:
+      button "Show" press=show testId="show"
+      if visible:
+        textarea id="fruit" testId="editor" bind=value aria-label="Fruit"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    host.apply(&Op::Press("show"));
+    assert!(host.apply(&Op::Take).starts_with("taken"));
+    assert!(host.engine.take_host_commands().is_empty());
+    let ack = host.last.take().unwrap();
+    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
+    let id = host.node("editor");
+    assert_eq!(
+        host.engine.take_acknowledged_host_commands(ack),
+        [
+            HostCommand::Focus(id),
+            HostCommand::SelectionRange(id, [1, 3])
+        ]
+    );
+    assert!(host.engine.take_host_commands().is_empty());
+}

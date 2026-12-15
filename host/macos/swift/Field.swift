@@ -387,6 +387,7 @@ extension SessionView {
 /// Multiline `textarea` backed by `NSScrollView` + `NSTextView` on TextKit 2 (never overrides
 /// `draw(_:)`) with its own per-editor `UndoManager` and explicit `undo:`/`redo:` (`Exact2 Trap 14`).
 class SceneTextAreaView: NSTextView {
+  func editorRange(forSourceRange range: NSRange) -> NSRange? { range }
   func sourceForInsertion(at index: Int) -> (String, Int) { (string, index) }
 
   var editSource: String {

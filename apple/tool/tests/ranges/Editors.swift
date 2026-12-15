@@ -179,6 +179,9 @@ enum EditorTest {
       editor.unmarkText()
       print("EDITOR_RANGE_PASSED", id)
     }
+    #if os(macOS)
+      checkInlineSelection(host)
+    #endif
     withExtendedLifetime(window) {}
   }
 }

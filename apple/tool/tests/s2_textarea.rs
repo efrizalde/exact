@@ -813,12 +813,23 @@ fn selection_range_in_focused_apple_editors() {
     );
     assert_ne!(source, missing);
     fs::write(&seed, missing).unwrap();
+    let fields = fs::read_to_string(root.join("host/macos/swift/Field.swift")).unwrap();
+    let area = tmp.path().join("Area.swift");
+    let start = fields.find("class SceneTextAreaView:").unwrap();
+    let end = fields.find("final class SceneTextAreaScroll:").unwrap();
+    let images = fs::read_to_string(root.join("host/macos/swift/MarkdownImages.swift")).unwrap();
+    fs::write(
+        &area,
+        format!("import AppKit\n{}\n{images}", &fields[start..end]),
+    )
+    .unwrap();
     let sim = acquire_simulator();
     for (file, expect) in [(&decoder, true), (&seed, false)] {
         let bin = tmp.path().join("Selection");
         let result = Command::new("xcrun")
             .args(["swiftc", "-parse-as-library", "-swift-version", "5"])
-            .args([file, &harness])
+            .args([file, &harness, &area])
+            .arg(root.join("apple/tool/tests/ranges/InlineSelection.swift"))
             .arg(root.join("host/macos/swift/FieldRangeAppKit.swift"))
             .arg("-o")
             .arg(&bin)
@@ -829,7 +840,11 @@ fn selection_range_in_focused_apple_editors() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        check_selection(&Command::new(&bin).output().unwrap(), expect);
+        let mac = Command::new(&bin).output().unwrap();
+        check_selection(&mac, expect);
+        if expect {
+            assert!(String::from_utf8_lossy(&mac.stdout).contains("INLINE_RANGE_PASSED"));
+        }
         compile_swift(
             &[
                 file,
