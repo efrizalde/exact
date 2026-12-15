@@ -18,8 +18,11 @@ struct AppWindowUpdates {
     defer { host.windowUpdates.applying = false }
     var reveal = MacReveal()
     var url = MacURLCommand()
+    var ranges = FieldRangeCommands()
     for update in updates {
-      if !url.consume(host, update.kind, update.arg) {
+      if !ranges.consume(host, update.kind, update.arg)
+        && !url.consume(host, update.kind, update.arg)
+      {
         if update.kind == 0 {
           applyWorkerDialog(host, update)
         } else {

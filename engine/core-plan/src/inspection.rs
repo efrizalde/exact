@@ -232,6 +232,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             || native_tables::uikit_scene(host, links.style_column))
                     {
                         mapped("command.openURL.reply".into(), 1);
+                    } else if SELECT & HOST_COMMANDS != 0
+                        && name == "setSelectionRange"
+                        && i.second == 4
+                        && (host == AdmissionHost::AppKit
+                            || native_tables::uikit_scene(host, links.style_column))
+                    {
+                        mapped("command.setSelectionRange.direction".into(), 1);
                     } else {
                         mapped(format!("command.{name}"), 1);
                     }

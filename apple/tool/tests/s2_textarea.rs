@@ -798,3 +798,71 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "unexpected W1 readonly seed stderr: {ro_err}"
     );
 }
+
+#[test]
+fn selection_range_in_focused_apple_editors() {
+    let root = repo_root();
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = root.join("apple/tool/tests/ranges/Editors.swift");
+    let decoder = root.join("apple/swift/FieldRange.swift");
+    let source = fs::read_to_string(&decoder).unwrap();
+    let seed = tmp.path().join("MissingSelection.swift");
+    let missing = source.replace(
+        "host.applyEditorRange(target, min(start, end)..<end)",
+        "return true",
+    );
+    assert_ne!(source, missing);
+    fs::write(&seed, missing).unwrap();
+    let sim = acquire_simulator();
+    for (file, expect) in [(&decoder, true), (&seed, false)] {
+        let bin = tmp.path().join("Selection");
+        let result = Command::new("xcrun")
+            .args(["swiftc", "-parse-as-library", "-swift-version", "5"])
+            .args([file, &harness])
+            .arg(root.join("host/macos/swift/FieldRangeAppKit.swift"))
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        check_selection(&Command::new(&bin).output().unwrap(), expect);
+        compile_swift(
+            &[
+                file,
+                &harness,
+                &root.join("apple/swift/FieldCommands.swift"),
+                &root.join("apple/swift/FieldFocus.swift"),
+                &root.join("apple/swift/FieldRangeUIKit.swift"),
+            ],
+            &[],
+            &bin,
+        );
+        if let Some(sim) = &sim {
+            check_selection(&run_on_sim(sim, &bin), expect);
+        } else {
+            eprintln!("no iOS Simulator runtime available; verified UIKit compilation only");
+        }
+    }
+}
+
+fn check_selection(result: &std::process::Output, expect: bool) {
+    let out = String::from_utf8_lossy(&result.stdout);
+    let err = String::from_utf8_lossy(&result.stderr);
+    if expect {
+        assert!(
+            result.status.success()
+                && out.contains("EDITOR_RANGE_PASSED 1")
+                && out.contains("EDITOR_RANGE_PASSED 2"),
+            "{out}\n{err}"
+        );
+    } else {
+        assert!(
+            !result.status.success() && err.contains("UTF16 selection"),
+            "{out}\n{err}"
+        );
+    }
+}

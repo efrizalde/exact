@@ -1045,6 +1045,11 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
+        HostCommand::SelectionRange(node, range) => {
+            rest[..2].copy_from_slice(&range);
+            len = 2;
+            (66, node)
+        }
         HostCommand::Blur => (3, 0),
         // Kind 4 releases a context menu request on the worker.
         HostCommand::FocusWindow => (5, 0),

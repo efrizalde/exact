@@ -24,6 +24,7 @@ paths = [
     "apple/image-pipeline/ImageEdges.swift",
     "apple/image-pipeline/ImagePixels.swift",
     "apple/image-pipeline/SymbolPaint.swift",
+    "apple/swift/FieldRange.swift",
     "apple/swift/ImageLoad.swift",
     "apple/swift/LinkOffer.swift",
     "apple/swift/LocalDrop.swift",

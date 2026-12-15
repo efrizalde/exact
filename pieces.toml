@@ -1208,6 +1208,7 @@ grow = [
   [27, "Preserve dynamic UIKit editor traits through scene updates and recycling (LLP 1172.015 E3)."],
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
+  [86, "Set a UTF-16 range in the focused Apple editor (LLP 1258.001 D3)."],
 ]
 
 [[piece]]
@@ -3563,6 +3564,7 @@ grow = [
   [18, "Share the box opacity and its Core Animation fade with AppKit outer shadows (LLP 1258.003 D2)."],
   [5, "Install the initial selectable paragraph as populated TextKit storage (LLP 1252 D3)."],
   [19, "Keep initialized WebKit settings in the Mac session for consecutive local documents (LLP 1253.002 D5)."],
+  [33, "Set a UTF-16 range in the focused Apple editor (LLP 1258.001 D3)."],
 ]
 
 [[piece]]

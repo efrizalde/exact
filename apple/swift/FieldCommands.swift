@@ -24,11 +24,16 @@ extension SessionView {
       return takeFieldCommands(owner, buffer, receive)
     }
     var sharing = shareCommands(self)
+    var ranges = fieldRangeCommands(self)
     var explicit = false
     var start = commands.startIndex
     for (index, command) in commands.enumerated() {
       guard session == owner else { return true }
       let (kind, argument) = command
+      if ranges.consume(self, kind, argument) {
+        start = index + 1
+        continue
+      }
       switch kind {
       case 1:
         applyWindowScheme(argument)
@@ -52,6 +57,14 @@ extension SessionView {
 
 private struct NoShareCommands {
   @inline(__always) func apply(_: SessionView, _: UInt32, _: UInt32) {}
+}
+
+private struct NoFieldRanges {
+  @inline(__always) func consume(_: SessionView, _: UInt32, _: UInt32) -> Bool { false }
+}
+
+@inline(__always) private func fieldRangeCommands<T: UIView>(_: T) -> NoFieldRanges {
+  NoFieldRanges()
 }
 
 @inline(__always) private func shareCommands<T: UIView>(_: T) -> NoShareCommands {

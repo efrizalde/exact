@@ -1,0 +1,19 @@
+import AppKit
+
+extension SessionView {
+  func applyEditorRange(_ id: UInt32, _ range: Range<Int>) {
+    guard !retired, let scene = snapshot, let node = scene.node(id),
+      acceptsMacEditor(node, scene),
+      let field = appSearchField(self, id) ?? views[id], macFieldNodeId(field) == id,
+      !field.isHiddenOrHasHiddenAncestor, let window = macInputWindow(self),
+      field.window === window, let editor = window.firstResponder as? NSTextView,
+      editor === field || editor.isDescendant(of: field)
+        || (field as? NSTextField)?.currentEditor() === editor,
+      !editor.hasMarkedText()
+    else { return }
+    let length = editor.string.utf16.count
+    let start = min(length, range.lowerBound)
+    editor.setSelectedRange(
+      NSRange(location: start, length: min(length, range.upperBound) - start))
+  }
+}

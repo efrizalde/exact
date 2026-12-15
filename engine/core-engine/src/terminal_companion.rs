@@ -254,6 +254,7 @@ where
                     crate::state::PendingHostCommand::Share(_)
                     | crate::state::PendingHostCommand::RevealInsets(..)
                     | crate::state::PendingHostCommand::ScrollBy(..)
+                    | crate::state::PendingHostCommand::SelectionRange(..)
                     | crate::state::PendingHostCommand::Reveal(..) => continue,
                     crate::state::PendingHostCommand::FocusWindow => {
                         out.push(("focus".into(), Vec::new()));

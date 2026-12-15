@@ -948,3 +948,19 @@ fn the_wake_record_follows_the_committed_result() {
     assert!(!unsafe { exact_session_wakelock(ptr::null(), &mut kept) });
     assert_eq!(kept.revision, 7);
 }
+
+#[test]
+fn a_selection_preserves_both_offsets_and_its_place_after_focus() {
+    let commands = [
+        HostCommand::Focus(9),
+        HostCommand::SelectionRange(9, [2, u32::MAX]),
+        HostCommand::Blur,
+    ];
+    assert!(commands.into_iter().flat_map(host_command_wire).eq([
+        (2, 9),
+        (66, 9),
+        (67, 2),
+        (68, u32::MAX),
+        (3, 0),
+    ]));
+}

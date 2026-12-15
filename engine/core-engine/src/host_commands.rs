@@ -95,6 +95,9 @@ where
             matches!(name, "setScheme" | "focus" | "blur")
                 || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "share")
                 || (cfg!(target_os = "ios") && name == "scrollBy" && n == 3)
+                || (cfg!(any(exact_host_appkit, target_os = "ios"))
+                    && name == "setSelectionRange"
+                    && n == 3)
                 || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
                 || (cfg!(exact_host_appkit)
@@ -146,6 +149,12 @@ where
                         self.window.local_app_scheme = scheme;
                     }
                     PendingHostCommand::SetScheme(scheme)
+                }
+                ("setSelectionRange", [arg, Value::Number(start), Value::Number(end)]) => {
+                    let Some(id) = arg.as_str().filter(|id| !id.is_empty()) else {
+                        continue;
+                    };
+                    PendingHostCommand::SelectionRange(id.to_owned(), [*start as u32, *end as u32])
                 }
                 ("selectText", [arg]) => {
                     let Some(id) = arg.as_str().filter(|s| !s.is_empty()) else {
@@ -227,6 +236,7 @@ where
                     c,
                     PendingHostCommand::Focus(_)
                         | PendingHostCommand::SelectText(_)
+                        | PendingHostCommand::SelectionRange(..)
                         | PendingHostCommand::ScrollBy(..)
                         | PendingHostCommand::Reveal(RevealTarget::Element(_), _)
                 )
@@ -272,6 +282,12 @@ where
                         continue;
                     };
                     HostCommand::Focus(node)
+                }
+                PendingHostCommand::SelectionRange(id, range) => {
+                    let Some(&(node, _)) = by_id.get(&id) else {
+                        continue;
+                    };
+                    HostCommand::SelectionRange(node, range)
                 }
                 PendingHostCommand::SelectText(id) => {
                     let Some(&(node, _)) = by_id.get(&id) else {

@@ -165,7 +165,9 @@ pub fn plan_uses_element_scroll(p: &Plan) -> bool {
 
 /// UIKit can install field commands independently of app appearance.
 pub fn plan_uses_field_commands(p: &Plan) -> bool {
-    exact_core_plan::any_command(p, |name, _| matches!(name, "focus" | "blur"))
+    exact_core_plan::any_command(p, |name, n| {
+        matches!(name, "focus" | "blur") || (name == "setSelectionRange" && n == 3)
+    })
 }
 
 fn window_command(name: &str, argc: u64) -> bool {
@@ -180,7 +182,9 @@ pub fn plan_uses_window_commands(p: &Plan) -> bool {
 /// Host commands share one ordered drain (LLP 1258.001 D3).
 pub fn plan_uses_host_commands(p: &Plan) -> bool {
     exact_core_plan::any_command(p, |name, argc| {
-        matches!(name, "setScheme" | "focus" | "blur" | "selectText") || window_command(name, argc)
+        matches!(name, "setScheme" | "focus" | "blur" | "selectText")
+            || (name == "setSelectionRange" && argc == 3)
+            || window_command(name, argc)
     })
 }
 

@@ -34,6 +34,7 @@ pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
     SelectText(Id),
+    SelectionRange(Id, [u32; 2]),
     Blur,
     FocusWindow,
     HideWindow,

@@ -673,6 +673,12 @@ extension SessionView {
     } else {
         swift.push_str("struct AppExternalLinks {}\n");
     }
+    if selected.selection_range {
+        swift.push_str(include_str!("../../../apple/swift/FieldRange.swift"));
+        swift.push_str(include_str!("../swift/FieldRangeAppKit.swift"));
+    } else {
+        swift.push_str("struct FieldRangeCommands { @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false } }\n");
+    }
     if selected.open_url {
         swift.push_str(include_str!("../swift/OpenURL.swift"));
     } else {
