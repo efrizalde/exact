@@ -717,7 +717,6 @@ fn build_at(
             let lists = resident.is_some() || crate::selection::reports(&plan);
             prebuilt::registry(every_row, lists, &bytes)?
         };
-        swift_hooks::link_textareas(growing_textarea, markdown, &mut sources, &mut header);
         navigation = router || dynamic_core;
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
@@ -732,6 +731,7 @@ fn build_at(
             &mut header,
             &mut registry,
         )?;
+        swift_hooks::link_textareas(growing_textarea, markdown, &mut sources, &mut header);
         multiple_scenes = publication::supports_multiple_scenes(&plan);
         appearance = canvas
             || dynamic_core

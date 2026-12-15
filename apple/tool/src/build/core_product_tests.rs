@@ -1238,3 +1238,33 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
         }
     }
 }
+
+#[test]
+fn markdown_menu_survives_core_registration() {
+    let plan = contract::compile(
+        "component App\n  state body = \"\"\n  view\n    textarea bind=body markup=\"markdown\" aria-label=\"Note\"\n",
+    ).unwrap();
+    for product in [Own::Core, Own::Tier2, Own::DynamicCore] {
+        let mut own = Selected::of(&BuildAction::LinkOwn(product));
+        let mut sources = Vec::new();
+        let mut header = String::from("catalogue");
+        let mut registry = String::new();
+        let markdown = crate::selection::markdown_editor(&plan);
+        own.register(
+            &plan,
+            None,
+            false,
+            false,
+            true,
+            false,
+            &mut header,
+            &mut registry,
+        )
+        .unwrap();
+        swift_hooks::link_textareas(false, markdown, &mut sources, &mut header);
+        assert!(!header.contains("catalogue"));
+        for name in ["exact_mac_markdown(", "exact_mac_markdown_free("] {
+            assert_eq!(header.matches(name).count(), 1, "{name} in {header}");
+        }
+    }
+}
