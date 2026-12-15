@@ -1050,7 +1050,8 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
         if selected.markdown_editor {
             swift.push_str(
                 r#"    let row: ExactSceneFieldHints? = snapshot.row(id, .fieldhints)
-    MacMarkdownEditor.configure(area, font, color, enabled: (row?.markdown ?? 0) != 0)
+    MacMarkdownEditor.configure(
+      area, font, color, enabled: (row?.markdown ?? 0) != 0, paragraphs: row?.markdown == 2)
 "#,
             );
         } else {

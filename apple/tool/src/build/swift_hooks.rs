@@ -1,7 +1,7 @@
 use std::fmt::Write;
 #[path = "control_hooks.rs"]
 mod control_hooks;
-pub(super) use control_hooks::link_textareas;
+pub(super) use control_hooks::{link_textareas, textarea_modes};
 #[path = "row_raster.rs"]
 mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};
@@ -175,6 +175,7 @@ pub(super) struct SwiftHooks {
     pub field_keys: bool,
     pub textarea: bool,
     pub growing_textarea: bool,
+    pub markdown: bool,
     pub native_hints: bool,
     pub vectors: bool,
     pub hrefs: bool,

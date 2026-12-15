@@ -8,6 +8,12 @@ impl SwiftHooks {
         } else {
             "SceneTextArea"
         };
+        let class = if self.markdown {
+            let _ = writeln!(out, "typealias MarkdownTextAreaBase = {class}");
+            "MarkdownTextArea"
+        } else {
+            class
+        };
         let _ = writeln!(out, "@MainActor @inline(__always) func textAreaViewType(_ view: SessionView) -> UIView.Type? {{ {class}.self }}");
     }
 
@@ -60,6 +66,17 @@ fn only_content_sizing_selects_the_growing_editor() {
     }
 }
 
+pub(crate) fn textarea_modes(
+    plan: &exact_plan::Plan,
+    field: bool,
+    reloadable: bool,
+) -> (bool, bool, bool) {
+    let area = field && (reloadable || crate::selection::textarea(plan));
+    let growing = area && (reloadable || crate::selection::growing_textarea(plan));
+    let markdown = area && (reloadable || crate::selection::markdown_editor(plan));
+    (area, growing, markdown)
+}
+
 pub(crate) fn link_textareas(
     growing: bool,
     markdown: bool,
@@ -87,11 +104,26 @@ fn markdown_menu_links_only_for_source_editors() {
             "component App\n  state styled = true\n  view\n    textarea aria-label=\"Body\"{props}\n"
         ))
         .unwrap();
-        let selected =
-            crate::selection::textarea(&plan) && crate::selection::markdown_editor(&plan);
+        let (area, growing, selected) = textarea_modes(&plan, true, false);
+        assert_eq!((area, growing, selected), (true, false, expected));
+        assert_eq!(textarea_modes(&plan, true, true), (true, true, true));
         let (mut sources, mut header) = (Vec::new(), String::new());
         link_textareas(true, selected, &mut sources, &mut header);
         let linked = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        let mut hooks = String::new();
+        SwiftHooks {
+            field: true,
+            textarea: true,
+            growing_textarea: true,
+            markdown: selected,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut hooks);
+        assert_eq!(hooks.contains("MarkdownTextArea.self"), expected);
+        assert_eq!(
+            hooks.contains("typealias MarkdownTextAreaBase = GrowingTextArea"),
+            expected
+        );
         assert!(linked("GrowingTextArea.swift"));
         assert_eq!(linked("MarkdownMenu.swift"), expected);
         assert_eq!(header.contains("exact_mac_markdown("), expected);

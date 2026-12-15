@@ -61,6 +61,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   private weak var area: SceneTextAreaView?
   private var font: NSFont
   private var color: NSColor
+  private var paragraphs = false
   private var pending = false
   private var generation = 0
   private var paragraph: NSRange?
@@ -73,7 +74,8 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   }
 
   static func configure(
-    _ area: SceneTextAreaView, _ font: NSFont, _ color: NSColor, enabled: Bool
+    _ area: SceneTextAreaView, _ font: NSFont, _ color: NSColor, enabled: Bool,
+    paragraphs: Bool = false
   ) {
     // A binding can change the editor mode without moving the first responder.
     defer {
@@ -83,6 +85,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     }
     let current = area.formatting as? MacMarkdownEditor
     if enabled, let current {
+      current.paragraphs = paragraphs
       if current.font != font || current.color != color {
         current.font = font
         current.color = color
@@ -111,6 +114,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     if area.textColor != color { area.textColor = color }
     if enabled {
       let editor = MacMarkdownEditor(area, font, color)
+      editor.paragraphs = paragraphs
       area.formatting = editor
       (area as? MacMarkdownArea)?.collapseImages()
       area.delegate = editor
@@ -230,7 +234,11 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   }
 
   func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-    selector == #selector(NSResponder.insertNewline(_:)) && edit("newline")
+    guard selector == #selector(NSResponder.insertNewline(_:)),
+      (textView as? MacMarkdownArea)?.markedOnEntry != true
+    else { return false }
+    let shifted = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
+    return edit(paragraphs && !shifted ? "paragraph" : "newline")
   }
 
   func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at index: Int) -> NSMenu? {
@@ -268,7 +276,9 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       let start = first[0] as? Int, let end = last[1] as? Int,
       let selection = result["selection"] as? [Int], selection.count == 2
     else { return false }
-    if command == "newline", edits.count == 1, first[2] as? String == "\n" { return false }
+    if command == "newline" || command == "paragraph", edits.count == 1,
+      first[2] as? String == "\n"
+    { return false }
     let range = NSRange(location: start, length: end - start)
     guard let storage = area.textStorage else { return false }
     let replacement = NSMutableAttributedString(

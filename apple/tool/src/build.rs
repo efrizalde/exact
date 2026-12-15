@@ -607,10 +607,8 @@ fn build_at(
         field = reloadable || crate::selection::native(&plan, "Field");
         keyboard_host = field || fold_env || native_views;
         let padded_fields = field && (reloadable || crate::selection::field_insets(&plan));
-        let textarea = field && (reloadable || crate::selection::textarea(&plan));
-        let growing_textarea =
-            textarea && (reloadable || crate::selection::growing_textarea(&plan));
-        let markdown = textarea && (reloadable || crate::selection::markdown_editor(&plan));
+        let (textarea, growing_textarea, markdown) =
+            swift_hooks::textarea_modes(&plan, field, reloadable);
         native_hints |= markdown;
         captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
         field_policy = reloadable || crate::selection::field_policy(&plan);
@@ -1104,6 +1102,7 @@ fn build_at(
             field_keys,
             textarea,
             growing_textarea,
+            markdown,
             native_hints,
             vectors,
             hrefs,

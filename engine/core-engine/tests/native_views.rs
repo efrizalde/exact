@@ -1250,3 +1250,46 @@ fn bound_svg_path_changes_on_a_retained_node_and_clears_bad_data() {
         );
     }
 }
+
+#[test]
+fn markdown_return_mode_tracks_the_live_editor() {
+    let manifest = r#"{"name":"Notes","app":{"id":"org.example.notes","name":"Notes"},"data":["markdown-paragraphs"]}"#;
+    let source = r#"component App:
+  state body = "A note"
+  state step = 0
+  action advance:
+    step = step + 1
+  view:
+    column:
+      textarea bind=body testId="body" aria-label="Body" markup=(step == 2 ? "none" : "markdown") data-markdown-paragraphs=(step == 0 ? none : some(step == 3 ? "false" : "true"))
+      button "Next" testId="next" press=advance
+"#;
+    let host = HostInputs {
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+        platform: Box::new(FixedMeasure),
+        column: StyleColumn::Ios,
+    };
+    let mut engine = CoreEngine::new(compile_app(manifest, source).unwrap(), 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut snapshot = Snapshot::default();
+    apply_next(&mut engine, &mut snapshot);
+    let mut find = |id: &str| match engine.sync(Question::Find { test_id: id.into() }).unwrap() {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {id}"),
+    };
+    let body = find("body");
+    let next = find("next");
+    for (step, expected) in [1, 2, 0, 1, 2].into_iter().enumerate() {
+        if step > 0 {
+            assert_eq!(engine.post(Event::Press { node: next }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            apply_next(&mut engine, &mut snapshot);
+        }
+        let (row, _) = snapshot.row::<exact_scene::FieldHints>(body).unwrap();
+        assert_eq!(row.markdown, expected, "step {step}");
+    }
+}

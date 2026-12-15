@@ -213,6 +213,9 @@ struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
 func exact_mac_markdown(
   _: UnsafePointer<CChar>, _: Int, _ start: UInt32, _ end: UInt32, _ command: String, _: String
 ) -> UnsafeMutablePointer<CChar>? {
+  if start == 7, end == 7, command == "paragraph" {
+    return strdup("{\"selection\":[9,9],\"replacements\":[[7,7,\"\\n\\n\"]]}")
+  }
   guard start == 3, end == 7, command == "selection" else { return nil }
   return strdup("{\"formats\":\"bold\",\"unavailable\":\"code\"}")
 }
@@ -652,7 +655,7 @@ struct TextAreaProbeMain {
     check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
 
     // 8. Only the current, writable source editor adds formatting to the system menu.
-    let note = SceneTextArea(frame: area.frame)
+    let note = MarkdownTextArea(frame: area.frame)
     note.tag = 4
     host.views[4] = note
     host.addSubview(note)
@@ -681,6 +684,20 @@ struct TextAreaProbeMain {
     s.inertIds.remove(4)
     note.isEditable = false
     check(menu() == nil, "read-only source editor permitted a command")
+    note.isEditable = true
+    note.becomeFirstResponder()
+    for mode: UInt32 in [1, 2, 0] {
+      note.text = "🎵 note"
+      note.selectedRange = NSRange(location: 7, length: 0)
+      s.hints[4] = ExactSceneFieldHints(markdown: mode)
+      let before = g_posted_texts.count
+      note.insertText("\n")
+      let expected = mode == 2 ? "🎵 note\n\n" : "🎵 note\n"
+      check(note.text == expected, "the live field mode must decide Return")
+      check(note.selectedRange.location == expected.utf16.count, "lost caret after Return")
+      check(g_posted_texts.count == before + 1, "Return must be one native edit")
+      host.settleFields()
+    }
 
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
@@ -700,7 +717,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let growing = fs::read_to_string(root.join("apple/swift/GrowingTextArea.swift")).unwrap();
     let menu = fs::read_to_string(root.join("apple/swift/MarkdownMenu.swift")).unwrap();
     let area_src = format!(
-        "{}\n{insets}\n{growing}\n{menu}",
+        "{}\n{insets}\n{growing}\ntypealias MarkdownTextAreaBase = GrowingTextArea\n{menu}",
         fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
     );
 

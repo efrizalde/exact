@@ -74,6 +74,15 @@ private func remapImageSelection(_ selection: inout NSRange, _ old: NSRange, _ l
 }
 
 final class MacMarkdownArea: SceneTextAreaView {
+  // AppKit may finish composing before it sends insertNewline for the same key.
+  private(set) var markedOnEntry = false
+  override func keyDown(with event: NSEvent) {
+    let saved = markedOnEntry
+    markedOnEntry = hasMarkedText()
+    defer { markedOnEntry = saved }
+    super.keyDown(with: event)
+  }
+
   private func expanded(_ text: NSAttributedString, selection: inout NSRange) -> String {
     let all = NSRange(location: 0, length: text.length)
     guard text.containsAttachments(in: all) else { return text.string }

@@ -2306,9 +2306,9 @@
           "u32",
           [
             0,
-            1
+            2
           ],
-          "LLP 1253.000 D5. Style the source of a Markdown text area."
+          "LLP 1253.000 D5. 0 for plain source, 1 for Markdown, 2 for Markdown with paragraph breaks on Return."
         ],
         [
           "content_sizing",

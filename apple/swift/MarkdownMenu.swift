@@ -59,12 +59,11 @@ private func applyMarkdownEdit(_ result: [String: Any], to editor: UITextView) {
     else { return }
     changed.replaceCharacters(in: NSRange(location: left - start, length: right - left), with: text)
   }
-  editor.selectedRange = span
-  if changed.length == 0 {
-    editor.deleteBackward()
-  } else {
-    editor.insertText(changed as String)
-  }
+  guard let from = editor.position(from: editor.beginningOfDocument, offset: start),
+    let to = editor.position(from: editor.beginningOfDocument, offset: end),
+    let range = editor.textRange(from: from, to: to)
+  else { return }
+  editor.replace(range, withText: changed as String)
   editor.selectedRange = NSRange(location: caret[0], length: caret[1] - caret[0])
 }
 
@@ -95,5 +94,49 @@ extension SessionView {
     guard ranges.count == 1 else { return nil }
     return self.textView(
       textView, editMenuForTextIn: ranges[0].rangeValue, suggestedActions: suggestedActions)
+  }
+}
+
+// Bind both growing and fixed text areas to the live field row. Keep
+// composition and plain text changes in UIKit.
+@MainActor
+final class MarkdownTextArea: MarkdownTextAreaBase {
+  private var activeMode: UInt32 {
+    let id = UInt32(clamping: tag)
+    guard isFirstResponder, isEditable, markedTextRange == nil, let host = textInputHost,
+      host.textInputPermitsEdit(self),
+      let row: ExactSceneFieldHints = host.snapshot?.row(id, .fieldhints)
+    else { return 0 }
+    return row.markdown
+  }
+
+  override var keyCommands: [UIKeyCommand]? {
+    guard activeMode == 2 else { return super.keyCommands }
+    let line = UIKeyCommand(
+      input: "\r", modifierFlags: .shift, action: #selector(insertMarkdownLine))
+    line.wantsPriorityOverSystemBehavior = true
+    return (super.keyCommands ?? []) + [line]
+  }
+
+  @objc private func insertMarkdownLine() {
+    guard activeMode == 2 else { return }
+    if !continueMarkdown("newline") { super.insertText("\n") }
+  }
+
+  override func insertText(_ text: String) {
+    if text == "\n" {
+      let mode = activeMode
+      if mode != 0 && continueMarkdown(mode == 2 ? "paragraph" : "newline") { return }
+    }
+    super.insertText(text)
+  }
+
+  private func continueMarkdown(_ operation: String) -> Bool {
+    guard let result = runMarkdown(text, selectedRange, operation),
+      let edits = result["replacements"] as? [[Any]], !edits.isEmpty
+    else { return false }
+    if edits.count == 1, edits[0][2] as? String == "\n" { return false }
+    applyMarkdownEdit(result, to: self)
+    return true
   }
 }

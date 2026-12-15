@@ -1,7 +1,7 @@
 import UIKit
 
 @MainActor
-final class GrowingTextArea: SceneTextArea {
+class GrowingTextArea: SceneTextArea {
   #if TYPOGRAPHY
     private struct Line: Equatable {
       let font: UIFont
