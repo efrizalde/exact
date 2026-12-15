@@ -912,6 +912,7 @@ grow = [
   [33, "Expose the shared UTF-16 Markdown style and edit wire to AppKit (LLP 1253.000 D5)."],
   [184, "Bind keyboard completion to the active window and subscribed session (LLP 1263.002 D2)."],
   [104, "Deliver ordered focus and blur to mounted UIKit fields (LLP 1263.002 D1)."],
+  [25, "Set a UTF-16 range in the focused Apple editor (LLP 1258.001 D3)."],
   [82, "Request UIKit autofocus once per editor mount and preserve an active responder (LLP 1263.002 D1)."],
   [35, "Deliver subscribed UIKit editor transitions through the native input channel (LLP 1263.002 D1)."],
   [60, "Seed inactive Mac windows and deliver activation on the owning session or worker (LLP 1253.000 D3)."],
@@ -1208,7 +1209,6 @@ grow = [
   [27, "Preserve dynamic UIKit editor traits through scene updates and recycling (LLP 1172.015 E3)."],
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
-  [25, "Set a UTF-16 range in the focused Apple editor (LLP 1258.001 D3)."],
 ]
 
 [[piece]]
