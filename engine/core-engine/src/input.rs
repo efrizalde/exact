@@ -619,6 +619,13 @@ where
             #[cfg(exact_native)]
             Event::Native {
                 target,
+                kind: exact_scene::NativeEvent::FieldSelection,
+                request,
+                value,
+            } => self.dispatch_field_selection(*target, *request, value, writes),
+            #[cfg(exact_native)]
+            Event::Native {
+                target,
                 kind: exact_scene::NativeEvent::IntrinsicSize,
                 request,
                 value,

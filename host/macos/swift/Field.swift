@@ -370,6 +370,8 @@ extension MacSingleLine {
   }
 }
 
+@inline(__always) private func observeTextAreaSelection<T: NSTextView>(_: T) {}
+
 @MainActor final class MacFieldViews {
   var scroll: SceneTextAreaScroll?
   var recipients: AnyObject?
@@ -722,6 +724,7 @@ final class SceneTextAreaScroll: NSScrollView, MacBorderSurface {
     let scroll = parked ?? SceneTextAreaScroll(frame: .zero)
     let editor = MacAreaView(nodeId: id, frame: .zero)
     editor.host = host
+    observeTextAreaSelection(editor)
     editor.placeholderField = scroll.sparePlaceholder
     scroll.sparePlaceholder = nil
     scroll.documentView = editor

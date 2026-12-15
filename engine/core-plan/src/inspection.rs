@@ -1022,6 +1022,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 mapped("handlers.drop-target".into(), 1);
             }
+            if h.event == exact_plan::EventKind::Selectionchange
+                && lookup("handlers.event.selectionchange").is_some()
+                && !native_tables::is_textarea(p, &n)
+            {
+                mapped("handlers.selectionchange-target".into(), 1);
+            }
             if h.event == exact_plan::EventKind::Submit
                 && lookup("handlers.event.submit").is_some()
                 && name != Some("NativeView")

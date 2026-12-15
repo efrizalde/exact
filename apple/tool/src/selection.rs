@@ -522,6 +522,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || textarea_selection(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || fields::content_insets(plan, exact_schema::NodeType::Text)
@@ -683,6 +684,11 @@ pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
 };
 pub use fields::{growing_textarea, textarea};
+
+/// Selects the observer and field hints on both Apple hosts.
+pub fn textarea_selection(plan: &exact_plan::Plan) -> bool {
+    field_handles(plan, exact_plan::EventKind::Selectionchange)
+}
 
 fn scene_table() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")

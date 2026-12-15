@@ -667,6 +667,10 @@ fn build_compiled(
     }
     if selected.field {
         swift_sources.push(swift_dir.join("Field.swift"));
+        if selection::textarea_selection(&plan) {
+            swift_sources.push(ws.join("apple/swift/FieldSelection.swift"));
+            swift_sources.push(swift_dir.join("TextAreaSelection.swift"));
+        }
         if selected.recipient_fields {
             swift_sources.push(swift_dir.join("Recipients.swift"));
         }
@@ -1252,6 +1256,7 @@ pub fn build_dev_generation_observing(
                 "Documents.swift",
                 "DragDrop.swift",
                 "Field.swift",
+                "TextAreaSelection.swift",
                 "Recipients.swift",
                 "Images.swift",
                 "Vectors.swift",
@@ -1263,6 +1268,7 @@ pub fn build_dev_generation_observing(
             ])
             .map(|f| swift_dir.join(f))
             .collect();
+        sources.push(ws.join("apple/swift/FieldSelection.swift"));
         sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
         sources.push(ws.join("apple/transport/Carrier.swift"));
         sources.push(work_dir.join("ShadowWire.swift"));

@@ -871,7 +871,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             });
             let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
-            crate::native::field(sides, node, kind, site, control, row, linked)?;
+            crate::native::field(sides, node, kind, site, control, row, linked, &self.plan)?;
             if let Some(edges) = extended.map(|e| e.field_insets).filter(|e| *e != [0; 4]) {
                 let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.0);
                 side(

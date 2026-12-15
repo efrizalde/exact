@@ -467,6 +467,7 @@ where
                     exact_scene::NativeEvent::ReorderDrop => EventKind::Reorderdrop,
                     exact_scene::NativeEvent::Focus => EventKind::Focus,
                     exact_scene::NativeEvent::Blur => EventKind::Blur,
+                    exact_scene::NativeEvent::FieldSelection => EventKind::Selectionchange,
                     exact_scene::NativeEvent::Contextmenu => EventKind::Contextmenu,
                     exact_scene::NativeEvent::DragStart => EventKind::Dragstart,
                     exact_scene::NativeEvent::DragEnd => EventKind::Dragend,

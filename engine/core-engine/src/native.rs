@@ -1170,6 +1170,7 @@ pub(super) fn field(
     control: Option<&str>,
     source: &exact_core::scene_delta::TextNode,
     linked: Option<exact_core_plan::native_tables::NativeTables>,
+    plan: &exact_plan::Plan,
 ) -> Result<(), String> {
     use exact_scene::{field_capitalization, field_content, field_keyboard, field_returnkey};
     if kind == Kind::Field {
@@ -1195,6 +1196,14 @@ pub(super) fn field(
             content: field_content(content)?,
             correction_off: special.into(),
             secure: u32::from(ty == "password"),
+            selection_change: u32::from(
+                is_textarea
+                    && plan
+                        .node(exact_plan::NodesId(site.declaration))
+                        .handlers
+                        .iter()
+                        .any(|id| plan.handler(id).event == exact_plan::EventKind::Selectionchange),
+            ),
             content_sizing: u32::from(is_textarea && site.content_sizing),
             coloured: site.placeholder_colour.is_some().into(),
             light: site.placeholder_colour.unwrap_or_default()[0],

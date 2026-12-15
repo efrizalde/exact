@@ -49,6 +49,10 @@ mod button_metrics;
 #[path = "contract/text.rs"]
 mod text;
 
+#[cfg(exact_native)]
+#[path = "contract/textarea_selection.rs"]
+mod textarea_selection;
+
 /// Twelve characters of 3 million points, a size inside the range of a font size: one
 /// line where the offer holds them, and twelve lines, 36 million points and past the
 /// solvers' range, where it holds one.

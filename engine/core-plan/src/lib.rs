@@ -293,6 +293,7 @@ impl Links {
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| ((appkit || uikit) && key == "handlers.event.selectionchange").then_some(Lower::Metadata))
                 .or_else(|| self.wake_lookup(host, key))
                 .or_else(|| ((uikit || appkit) && key == "handlers.event.error").then_some(Lower::Metadata))
                 .or_else(|| {

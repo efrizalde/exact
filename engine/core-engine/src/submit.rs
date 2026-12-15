@@ -312,6 +312,53 @@ where
         Verdict::Accepted
     }
 
+    /// A selection is an observation of the editor's source, never a text write.
+    /// The high and low words of the native request carry UTF-16 start and end.
+    #[cfg(exact_native)]
+    pub(super) fn dispatch_field_selection(
+        &mut self,
+        target: Target,
+        request: u64,
+        value: &str,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        let Some(id) = self.live_native_slot(target, true) else {
+            return Verdict::Dropped;
+        };
+        let kind = EventKind::Selectionchange;
+        if self
+            .session
+            .as_ref()
+            .and_then(|s| s.handler(id, kind))
+            .is_none()
+        {
+            return Verdict::Dropped;
+        }
+        let (start, end) = ((request >> 32) as u32, request as u32);
+        let mut offset = 0usize;
+        if start > end
+            || !value.chars().all(|ch| {
+                offset += ch.len_utf16();
+                ch.len_utf16() == 1 || (offset - 1 != start as usize && offset - 1 != end as usize)
+            })
+            || offset < end as usize
+        {
+            return Verdict::Dropped;
+        }
+        let record = Value::record(vec![
+            Value::str(value),
+            Value::Bool(false),
+            Value::Number(f64::from(start)),
+            Value::Number(f64::from(end)),
+            Value::str("none"),
+            Value::str(""),
+            Value::Option(None),
+            Value::Bool(false),
+            Value::Bool(false),
+        ]);
+        self.deliver_action(id, kind, Some(record), writes)
+    }
+
     /// Live node slot for native callback dispatch after target validation (or in legacy mode).
     #[cfg(exact_native)]
     pub(super) fn live_native_slot(
@@ -702,6 +749,7 @@ where
                         | exact_scene::NativeEvent::Activate
                         | exact_scene::NativeEvent::Close
                         | exact_scene::NativeEvent::RequestClose
+                        | exact_scene::NativeEvent::FieldSelection
                         | exact_scene::NativeEvent::Focus
                         | exact_scene::NativeEvent::Blur
                         | exact_scene::NativeEvent::Key

@@ -93,6 +93,7 @@ impl Configuration {
             || crate::selection::separator_keys(plan)
             || hover
             || image_load
+            || crate::selection::textarea_selection(plan)
             || field_handles(Blur)
             || field_handles(Focus);
         Self {

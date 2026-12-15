@@ -610,10 +610,9 @@ fn build_at(
         let textarea = field && (reloadable || crate::selection::textarea(&plan));
         let growing_textarea =
             textarea && (reloadable || crate::selection::growing_textarea(&plan));
-        if growing_textarea {
-            sources.push(root().join("apple/swift/GrowingTextArea.swift"));
-        }
-        captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
+        let selection = textarea && (reloadable || crate::selection::textarea_selection(&plan));
+        let areas = [textarea, growing_textarea, selection];
+        captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, areas);
         field_policy = reloadable || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
         let field_submit = resident_submit
@@ -664,6 +663,7 @@ fn build_at(
             field && origin.is_none(),
             reloadable || canvas_field_events,
             native_interactions
+                || selection
                 || growing_textarea
                 || canvas_field_events
                 || native_views
