@@ -1208,6 +1208,7 @@ grow = [
   [27, "Preserve dynamic UIKit editor traits through scene updates and recycling (LLP 1172.015 E3)."],
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
+  [33, "Select the full native editor range through the captured UIKit command drain (LLP 1258.001 D3)."],
 ]
 
 [[piece]]

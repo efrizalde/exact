@@ -552,6 +552,7 @@ fn back_guard_products_use_the_ordinary_acknowledgement() {
 fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
     for (action, attribute) in [
         ("focus(\"search\")", ""),
+        ("selectText(\"search\")", ""),
         ("blur()", ""),
         ("setScheme(\"dark\")", ""),
         ("saved = \"done\"", ""),
@@ -580,7 +581,8 @@ fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
                 shown: true,
             },
         );
-        let expected = action.starts_with("focus") || action == "blur()";
+        let expected =
+            action.starts_with("focus") || action == "blur()" || action.starts_with("selectText");
         assert_eq!(
             sources.iter().any(|p| p.ends_with("FieldAutofocus.swift")),
             !attribute.is_empty()

@@ -165,7 +165,7 @@ pub fn plan_uses_element_scroll(p: &Plan) -> bool {
 
 /// UIKit can install field commands independently of app appearance.
 pub fn plan_uses_field_commands(p: &Plan) -> bool {
-    exact_core_plan::any_command(p, |name, _| matches!(name, "focus" | "blur"))
+    exact_core_plan::any_command(p, |name, _| matches!(name, "focus" | "blur" | "selectText"))
 }
 
 fn window_command(name: &str, argc: u64) -> bool {
