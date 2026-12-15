@@ -450,15 +450,13 @@ pub(crate) fn select_with_modules(
                     let b = plan.binding(id);
                     b.kind == exact_plan::BindingKind::Prop
                         && PropId::from_wire(b.id) == Some(prop)
-                        && (prop != PropId::Markup
-                            || selection::literal_string(plan, b.expr) != Some("none"))
                         && (prop != PropId::Multiple
                             || plan.read_code(plan.code(b.expr)).0
                                 != [Opcode::Bool as u8, 0, Opcode::Return as u8])
                 })
         })
     };
-    let markdown_editor = text_input_has(PropId::Markup);
+    let markdown_editor = selection::markdown_editor(plan);
     let focus_ring_override = config.store
         || plan
             .nodes

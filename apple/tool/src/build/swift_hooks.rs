@@ -1,6 +1,7 @@
 use std::fmt::Write;
 #[path = "control_hooks.rs"]
 mod control_hooks;
+pub(super) use control_hooks::link_textareas;
 #[path = "row_raster.rs"]
 mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};

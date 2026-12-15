@@ -208,7 +208,18 @@ struct ExactSceneTarget { var revision: UInt64; var node: UInt32; var generation
 struct ExactSceneNode { var node: UInt32; var generation: UInt32; var flags: UInt32 }
 struct ExactSceneTextColour { var light: UInt32; var dark: UInt32 }
 struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
+// The Rust bridge has a separate UTF-16 wire test. This double makes the
+// delegate boundary observable without linking an engine into the probe.
+func exact_mac_markdown(
+  _: UnsafePointer<CChar>, _: Int, _ start: UInt32, _ end: UInt32, _ command: String, _: String
+) -> UnsafeMutablePointer<CChar>? {
+  guard start == 3, end == 7, command == "selection" else { return nil }
+  return strdup("{\"formats\":\"bold\",\"unavailable\":\"code\"}")
+}
+func exact_mac_markdown_free(_ result: UnsafeMutablePointer<CChar>) { free(result) }
+
 struct ExactSceneFieldHints {
+  var markdown: UInt32 = 0
   var content_sizing: UInt32 = 0
   var capitalization: UInt32 = 1
   var keyboard: UInt32 = 0
@@ -640,6 +651,37 @@ struct TextAreaProbeMain {
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
     check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
 
+    // 8. Only the current, writable source editor adds formatting to the system menu.
+    let note = SceneTextArea(frame: area.frame)
+    note.tag = 4
+    host.views[4] = note
+    host.addSubview(note)
+    host.installTextArea(note)
+    s.nodes[4] = ExactSceneNode(
+      node: 4, generation: 1,
+      flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
+        | SceneFlag.fieldComputed | SceneFlag.fieldInput
+    )
+    note.text = "🎵 note"
+    let word = NSRange(location: 3, length: 4)
+    note.selectedRange = word
+    let system = UIAction(title: "Copy") { _ in }
+    func menu() -> UIMenu? {
+      host.textView(note, editMenuForTextIn: word, suggestedActions: [system])
+    }
+    check(menu() == nil, "plain textarea gained a format menu")
+    s.hints[4] = ExactSceneFieldHints(markdown: 1)
+    let actions = menu()?.children
+    check(actions?.first?.title == "Copy", "system actions must survive")
+    let formats = (actions?.last as? UIMenu)?.children.compactMap { $0 as? UIAction } ?? []
+    check(formats.first { $0.title == "Bold" }?.state == .on, "active format was lost")
+    check(!formats.contains { $0.title == "Inline Code" }, "unavailable command was offered")
+    s.inertIds.insert(4)
+    check(menu() == nil, "inert source editor permitted a command")
+    s.inertIds.remove(4)
+    note.isEditable = false
+    check(menu() == nil, "read-only source editor permitted a command")
+
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
@@ -656,8 +698,9 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let field_src = format!("{without_events}\n{events}");
     let insets = fs::read_to_string(root.join("apple/swift/InsetTextField.swift")).unwrap();
     let growing = fs::read_to_string(root.join("apple/swift/GrowingTextArea.swift")).unwrap();
+    let menu = fs::read_to_string(root.join("apple/swift/MarkdownMenu.swift")).unwrap();
     let area_src = format!(
-        "{}\n{insets}\n{growing}",
+        "{}\n{insets}\n{growing}\n{menu}",
         fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
     );
 

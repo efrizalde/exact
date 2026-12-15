@@ -610,9 +610,8 @@ fn build_at(
         let textarea = field && (reloadable || crate::selection::textarea(&plan));
         let growing_textarea =
             textarea && (reloadable || crate::selection::growing_textarea(&plan));
-        if growing_textarea {
-            sources.push(root().join("apple/swift/GrowingTextArea.swift"));
-        }
+        let markdown = textarea && (reloadable || crate::selection::markdown_editor(&plan));
+        native_hints |= markdown;
         captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
         field_policy = reloadable || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
@@ -718,6 +717,7 @@ fn build_at(
             let lists = resident.is_some() || crate::selection::reports(&plan);
             prebuilt::registry(every_row, lists, &bytes)?
         };
+        swift_hooks::link_textareas(growing_textarea, markdown, &mut sources, &mut header);
         navigation = router || dynamic_core;
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
@@ -747,6 +747,7 @@ fn build_at(
         box_paint = plan_paints || reloadable || notes_checks;
         routed_paint = navigation && (reloadable || plan_paints);
         text_styles = canvas
+            || markdown
             || resident.is_some()
             || dynamic_core
             || crate::selection::text_styles(&plan)

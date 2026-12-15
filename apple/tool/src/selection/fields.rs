@@ -51,6 +51,19 @@ pub fn textarea(plan: &exact_plan::Plan) -> bool {
         })
 }
 
+pub fn markdown_editor(plan: &exact_plan::Plan) -> bool {
+    use exact_schema::{NodeType, PropId};
+    plan.nodes.iter().any(|node| {
+        node.node_type == NodeType::TextInput as u8
+            && node.bindings.iter().any(|id| {
+                let b = plan.binding(id);
+                b.kind == exact_plan::BindingKind::Prop
+                    && PropId::from_wire(b.id) == Some(PropId::Markup)
+                    && literal_string(plan, b.expr) != Some("none")
+            })
+    })
+}
+
 pub fn growing_textarea(plan: &exact_plan::Plan) -> bool {
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style

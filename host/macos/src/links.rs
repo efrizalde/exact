@@ -92,10 +92,7 @@ func workerTextFrame(
     emit_feature_flags_and_rows(selected, &mut swift);
     emit_dialog_and_origin_links(selected, &mut swift);
     if selected.markdown_editor {
-        header.push_str(
-            "char *exact_mac_markdown(const char *, size_t, uint32_t, uint32_t, const char *, const char *);\n\
-             void exact_mac_markdown_free(char *);\n",
-        );
+        header.push_str(include_str!("../../../apple/include/Markdown.h"));
         use contract_types::url::{allowed_schemes, UrlSink};
         let schemes = allowed_schemes(UrlSink::Href, &[]).join(r#"", ""#);
         swift.push_str(&include_str!("../swift/Markdown.swift").replace("$schemes", &schemes));

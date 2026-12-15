@@ -16,6 +16,8 @@ const NON_APPLIER: &[&str] = &[
     "Wake.swift",
     "GestureBridge.swift",
     "LinkOffer.swift",
+    // Selection commands post edits through UITextView. They never apply scene revisions.
+    "MarkdownMenu.swift",
     "WindowHost.swift",
     "SplitHost.swift",
     "FoldHost.swift",

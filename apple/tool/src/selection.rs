@@ -682,7 +682,7 @@ mod fields;
 pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
 };
-pub use fields::{growing_textarea, textarea};
+pub use fields::{growing_textarea, markdown_editor, textarea};
 
 fn scene_table() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")
