@@ -917,6 +917,7 @@ grow = [
   [60, "Seed inactive Mac windows and deliver activation on the owning session or worker (LLP 1253.000 D3)."],
   [4, "Select dialog commands before opening a shared Mac session (LLP 1258.001 D2.2)."],
   [315, "Bind the navigation item search controller to its live editor and keyboard owner (LLP 1263.002 D1)."],
+  [22, "Select the full native editor range through the captured UIKit command drain (LLP 1258.001 D3)."],
   [105, "Deliver acknowledged commands and cancel decisions from the Mac engine worker (LLP 1250.001 D2-D3 and LLP 1258.001 D2.2)."],
   [-6, "Pair timer wakes and image reports with their own worker queue entries (LLP 1250.001 D3 and LLP 1252 section 8)."],
   [294, "Present the result subtree in the active search column and use its controller bounds (LLP 1263.002 D1)."],
@@ -1208,7 +1209,6 @@ grow = [
   [27, "Preserve dynamic UIKit editor traits through scene updates and recycling (LLP 1172.015 E3)."],
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
-  [22, "Select the full native editor range through the captured UIKit command drain (LLP 1258.001 D3)."],
 ]
 
 [[piece]]
