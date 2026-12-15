@@ -9,6 +9,7 @@ paths = [
     "host/macos",
     "apple/clipboard/ClipboardCommands.swift",
     "apple/gradient/NativeGradient.swift",
+    "apple/selection/ParagraphLinks.swift",
     "apple/transform/TransitionTiming.swift",
     "apple/motion/KeyframeTracks.swift",
     "layout/corpus/data/flow-square.ttf",

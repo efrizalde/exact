@@ -17,11 +17,9 @@ import UIKit
   required init?(coder: NSCoder) { preconditionFailure("create the paragraph from scene text") }
 
   func display(_ content: NSAttributedString) {
-    let unchanged = textStorage.string.utf8.elementsEqual(content.string.utf8)
-    if unchanged && textStorage.isEqual(to: content) { return }
-    let range = unchanged ? selectedRange : NSRange(location: 0, length: 0)
-    textStorage.setAttributedString(content)
-    selectedRange = range
+    if let range = replaceParagraph(content, in: textStorage, keeping: selectedRange) {
+      selectedRange = range
+    }
   }
 }
 
@@ -41,6 +39,10 @@ import UIKit
   let a = row?.alignment ?? 0
   let alignment: NSTextAlignment = a == 0 ? .natural : textAlignment(a - 1)
   let text = snapshot.text(id)
+  let links = ParagraphLinks(snapshot, id)
+  func linked(_ attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
+    links.applying(.link, to: NSAttributedString(string: text, attributes: attributes))
+  }
   let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
   #if TYPOGRAPHY
     let white = row?.whitespace ?? 0
@@ -54,18 +56,13 @@ import UIKit
       host.writingDirection(id), hyphenate: row?.hyphens == SceneKernelHyphens.auto.rawValue)
     attributes.merge(textDecoration(row?.decoration ?? 0)) { _, new in new }
     attributes[.foregroundColor] = host.labelInk(ink)
-    paragraph.display(
-      paragraphText(NSAttributedString(string: text, attributes: attributes), white))
+    paragraph.display(paragraphText(linked(attributes), white))
   #else
     let style = NSMutableParagraphStyle()
     style.alignment = alignment
     style.lineBreakStrategy = []
     paragraph.display(
-      NSAttributedString(
-        string: text,
-        attributes: [
-          .font: font, .paragraphStyle: style, .foregroundColor: host.labelInk(ink),
-        ]))
+      linked([.font: font, .paragraphStyle: style, .foregroundColor: host.labelInk(ink)]))
   #endif
 }
 

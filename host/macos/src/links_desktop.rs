@@ -37,6 +37,9 @@ struct MacInlineRuns: Hashable {
 "#);
     }
     if selected.text_selection && selected.native_hints {
+        swift.push_str(include_str!(
+            "../../../apple/selection/ParagraphLinks.swift"
+        ));
         swift.push_str(include_str!("../swift/SelectableParagraph.swift"));
     } else {
         swift.push_str(r#"

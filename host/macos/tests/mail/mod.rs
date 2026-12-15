@@ -640,6 +640,7 @@ fn exercise_list_fixture(
         dir.join("app.json"),
         serde_json::json!({
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
+            "data": if case == "Collection" { vec!["markdown-links"] } else { vec![] },
             "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows"}}}
         })
         .to_string(),
@@ -1046,7 +1047,7 @@ component Cards:
       view width=80 height=40 background-color="red" testId="slide" scale=(step == 1 ? 1 : 0.5) translate=(step == 1 ? "60px 0px" : "0px 0px") transition=(still ? "none" : "scale 350ms ease, translate 700ms linear")
       view width=60 height=40 testId="color" background-color=(step == 1 ? "blue" : "red") transition=(still ? "none" : "background-color 350ms linear")
       view width=64 height=80 testId="shade" background-color="white" background-image=(step == 1 ? "none" : "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)")
-      text (step == 1 ? "Two lakes" : "One mountain") width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
+      text (step == 1 ? "Two lakes" : "One [mountain](https://example.org/peak)") markup="markdown" data-markdown-links="true" width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
       text "A long line followed by several more words" width=80 height=64 user-select="text" line-clamp=1 text-overflow="ellipsis" pointer-events="none" testId="clamped-reader"
       button "Stop" press=stop testId="stop"
       button "Resize" press=resize testId="resize"

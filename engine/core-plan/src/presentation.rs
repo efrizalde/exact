@@ -626,6 +626,11 @@ pub fn gesture_spec(dataset: &str) -> Option<String> {
     exact_core_eval::native_props::string_property(dataset, "exact-gesture")
 }
 
+pub fn markdown_links(dataset: &str) -> bool {
+    exact_core_eval::native_props::string_property(dataset, "markdown-links").as_deref()
+        == Some("true")
+}
+
 // Dataset keys are unconditional literals. A branch may compute a value,
 // but a key written on just one path cannot establish gesture ownership.
 fn gesture_dataset<const PRESENCE: bool>(

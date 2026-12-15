@@ -510,117 +510,58 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
     node: u64,
     count: *mut usize,
 ) -> *const u8 {
-    let text = match exact_scene::Table::of(table) {
+    fn value<R: Side + 'static>(scene: &Snapshot, node: u32) -> Option<&str> {
+        scene.row::<R>(node).map(|(_, s)| s.as_str())
+    }
+    let scene = &(*raw.cast::<Held>()).scene;
+    let node = node as u32;
+    let text = match Table::of(table) {
         #[cfg(exact_vectors)]
-        Some(exact_scene::Table::VectorPaint) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::VectorPaint>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::VectorPaint) => value::<exact_scene::VectorPaint>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::DragOffer) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::DragOffer>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::DragOffer) => value::<exact_scene::DragOffer>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::DropTarget) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::DropTarget>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::DropTarget) => value::<exact_scene::DropTarget>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::Href) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::Href>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::Href) => value::<exact_scene::Href>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::Gesture) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::Gesture>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::ParagraphLinks) => value::<exact_scene::ParagraphLinks>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::Reorder) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::Reorder>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::Gesture) => value::<exact_scene::Gesture>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::Chrome) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::Chrome>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::Reorder) => value::<exact_scene::Reorder>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::ChromeItem) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::ChromeItem>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::Chrome) => value::<exact_scene::Chrome>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::PointerTarget) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::PointerTarget>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::ChromeItem) => value::<exact_scene::ChromeItem>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::AdvisoryTitle) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::AdvisoryTitle>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::PointerTarget) => value::<exact_scene::PointerTarget>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::MenuCommand) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::MenuCommand>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::AdvisoryTitle) => value::<exact_scene::AdvisoryTitle>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::Dialog) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::Dialog>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::MenuCommand) => value::<exact_scene::MenuCommand>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::FieldHints) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::FieldHints>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::Dialog) => value::<exact_scene::Dialog>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::WebViewSource) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::WebViewSource>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::FieldHints) => value::<exact_scene::FieldHints>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::VideoMedia) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::VideoMedia>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::WebViewSource) => value::<exact_scene::WebViewSource>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::NativeViewData) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::NativeViewData>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::VideoMedia) => value::<exact_scene::VideoMedia>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::TabBarItem) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::TabBarItem>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::NativeViewData) => value::<exact_scene::NativeViewData>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::BoxShadow) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::BoxShadow>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::TabBarItem) => value::<exact_scene::TabBarItem>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::KeyframeAnim) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::KeyframeAnim>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::BoxShadow) => value::<exact_scene::BoxShadow>(scene, node),
         #[cfg(exact_native)]
-        Some(exact_scene::Table::Shortcut) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::Shortcut>(node as u32)
-            .map(|(_, s)| s.as_str()),
+        Some(Table::KeyframeAnim) => value::<exact_scene::KeyframeAnim>(scene, node),
+        #[cfg(exact_native)]
+        Some(Table::Shortcut) => value::<exact_scene::Shortcut>(scene, node),
         #[cfg(exact_canvas_images)]
-        Some(exact_scene::Table::ImageSource) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::ImageSource>(node as u32)
-            .map(|(_, source)| source.as_str()),
+        Some(Table::ImageSource) => value::<exact_scene::ImageSource>(scene, node),
         #[cfg(exact_tier2_text)]
-        Some(exact_scene::Table::GlyphLines) => (*raw.cast::<Held>())
-            .scene
-            .row::<exact_scene::GlyphLines>(node as u32)
-            .map(|(_, wire)| wire.as_str()),
+        Some(Table::GlyphLines) => value::<exact_scene::GlyphLines>(scene, node),
         _ => None,
     }
     .unwrap_or("");

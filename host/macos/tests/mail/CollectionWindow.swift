@@ -104,6 +104,8 @@ extension ExactMacAppDelegate {
       precondition(fresh.string == "First line" && fresh.selectedRange() == NSRange())
       paragraph.displayIfNeeded()
       precondition(reader.string == "One mountain" && reader.isSelectable && !reader.isEditable)
+      let link = reader.textStorage?.attribute(.link, at: 4, effectiveRange: nil) as? URL
+      precondition(link?.absoluteString == "https://example.org/peak")
       precondition(reader.enabledTextCheckingTypes == 0, "paragraph scheduled text checks")
       precondition(reader.frame == paragraph.bounds && reader.textContainerInset == .zero)
       precondition(
@@ -344,6 +346,7 @@ extension ExactMacAppDelegate {
       precondition(reader.string == "Two lakes" && reader.selectedRange().length == 0)
       checkGradient(false)
       paragraph.displayIfNeeded()
+      precondition(reader.textStorage?.attribute(.link, at: 4, effectiveRange: nil) == nil)
       precondition(reader.string == "Two lakes" && reader.selectedRange().length == 0)
       color.displayIfNeeded()
       if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {

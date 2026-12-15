@@ -1320,6 +1320,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         let is_markdown = kind == Kind::Text && crate::carried::markdown(&row.properties);
         if let Some(mut text) = fields.text {
+            let record = Text::new(node);
+            #[cfg(exact_native)]
+            let record = crate::submit::text_record(self, site, record);
             if kind == Kind::Text {
                 let transform = computed_style.as_deref().map_or(0, |s| s.text_transform());
                 if transform != 0 {
@@ -1328,7 +1331,12 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
                 #[cfg(not(exact_core_no_std))]
                 if is_markdown {
-                    text = crate::carried::markdown_text(&text);
+                    let pieces = exact_markdown::pieces(&text);
+                    #[cfg(exact_native)]
+                    if record.selectable != 0 && transform == 0 {
+                        crate::carried::paragraph_links(sides, node, &row.properties, &pieces);
+                    }
+                    text = pieces.into_iter().map(|p| p.text).collect();
                 }
                 #[cfg(exact_typography)]
                 if let Some(row) = extended {
@@ -1336,9 +1344,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                     text = hyphens.shown(text.into()).into_owned();
                 }
             }
-            let record = Text::new(node);
-            #[cfg(exact_native)]
-            let record = crate::submit::text_record(self, site, record);
             insert(sides, record, text);
         }
         #[cfg(exact_tier2_text)]

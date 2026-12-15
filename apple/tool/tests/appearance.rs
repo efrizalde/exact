@@ -237,7 +237,13 @@ const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, s
 "#;
     let stubs_c = r#"#include "HitProbe.h"
 const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, size_t *n) {
-    (void)s; (void)t; (void)k; *n = 0; return (const uint8_t *)"";
+    (void)s; (void)t;
+    if (k == 90) {
+        static const uint8_t links[] = "4:8:https://example.org/peak\n0:3:file:///tmp\n3:9876543210:https://example.org/\n";
+        *n = sizeof(links) - 1;
+        return links;
+    }
+    *n = 0; return (const uint8_t *)"";
 }
 "#;
     let id = "org.exact.scene-content-hit-probe".to_string();
@@ -571,6 +577,9 @@ final class SessionView: UIView {
         check(!reader.isEditable && reader.isSelectable && !reader.isScrollEnabled, "unexpected editor or scroll owner")
         check(reader.contentInsetAdjustmentBehavior == .never && reader.textContainerInset == .zero
               && reader.textContainer.lineFragmentPadding == 0, "reader inset its own lines")
+        let link = reader.textStorage.attribute(.link, at: 4, effectiveRange: nil) as? URL
+        check(link?.absoluteString == "https://example.org/peak", "missing reader link")
+        check(reader.textStorage.attribute(.link, at: 0, effectiveRange: nil) == nil, "unsafe reader link")
         reader.selectedRange = NSRange(location: 4, length: 8)
         style(id)
         check(reader.selectedTextRange.flatMap { reader.text(in: $0) } == "mountain", "restyle dropped the selected word")
@@ -583,6 +592,7 @@ final class SessionView: UIView {
         reader.selectedRange = NSRange(location: 4, length: 8)
         s.readerText = "Two lakes"
         style(id)
+        check(reader.textStorage.attribute(.link, at: 4, effectiveRange: nil) == nil, "stale link")
         check(reader.text == "Two lakes" && reader.selectedRange.length == 0 && reader.frame == frame,
               "replacing text kept the old range or moved the reader")
     }
@@ -1068,6 +1078,10 @@ final class SessionView: UIView {
                 .to_string(),
             root()
                 .join("apple/swift/ScrollTouch.swift")
+                .display()
+                .to_string(),
+            root()
+                .join("apple/selection/ParagraphLinks.swift")
                 .display()
                 .to_string(),
             root()

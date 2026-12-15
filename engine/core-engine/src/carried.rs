@@ -1025,12 +1025,51 @@ pub(super) fn pointer_target(
     }
 }
 
-#[cfg(not(exact_core_no_std))]
-pub(super) fn markdown_text(text: &str) -> String {
-    exact_markdown::pieces(text)
-        .into_iter()
-        .map(|p| p.text)
-        .collect()
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+pub(super) fn paragraph_links(
+    sides: &mut exact_scene::Sides,
+    node: u32,
+    properties: &exact_core::scene_delta::Properties,
+    pieces: &[exact_markdown::Piece],
+) {
+    use exact_core::scene_delta::columns::Value;
+    use std::fmt::Write;
+    let Some(set) = properties.carried() else {
+        return;
+    };
+    let Some(Value::Str(dataset)) = set.get(exact_schema::PropId::Dataset as u16) else {
+        return;
+    };
+    if !dataset.with_str(exact_core_plan::presentation::markdown_links) {
+        return;
+    }
+    let mut links = String::new();
+    let mut start = 0;
+    for piece in pieces {
+        let length = piece.text.encode_utf16().count();
+        let href = &piece.href;
+        if length > 0 && web_link(href) {
+            writeln!(links, "{start}:{length}:{href}").unwrap();
+        }
+        start += length;
+    }
+    if !links.is_empty() {
+        crate::publication::insert(sides, exact_scene::ParagraphLinks::new(node), links);
+    }
+}
+
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+fn web_link(href: &str) -> bool {
+    let Some((scheme, rest)) = href.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        && !authority.is_empty()
+        && !authority.contains('@')
+        && !href
+            .chars()
+            .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
 }
 
 pub(super) fn markdown(properties: &exact_core::scene_delta::Properties) -> bool {

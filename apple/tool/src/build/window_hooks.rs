@@ -696,6 +696,7 @@ pub(crate) fn attach_effect_hosts(
                 )
             })
         {
+            sources.push(crate::root().join("apple/selection/ParagraphLinks.swift"));
             sources.push(crate::root().join("apple/selection/SelectableParagraph.swift"));
         }
         if reloadable || exact_core_plan::uses_selection_group(plan) {

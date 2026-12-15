@@ -304,6 +304,7 @@ fn selectable_paragraph_only_links_the_native_reader_when_needed() {
                 "{value}"
             );
             assert_eq!(links.contains("text.enabledTextCheckingTypes = 0"), on);
+            assert_eq!(links.contains("struct ParagraphLinks"), on);
             assert_eq!(links.contains("content.textStorage = NSTextStorage("), on);
             if on {
                 assert!(features.native_hints);

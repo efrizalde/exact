@@ -4,23 +4,21 @@ import AppKit
 // tracks the range, services and edit menu in this window's responder chain.
 @MainActor final class MacParagraph: NSTextView {
   private var acceptsPointer = true
+  private var links: ParagraphLinks?
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     acceptsPointer ? super.hitTest(point) : nil
   }
 
-  static func display(_ reader: NSTextView, _ text: NSAttributedString) {
+  static func display(_ reader: MacParagraph, _ source: NSAttributedString) {
     guard let storage = reader.textStorage else { return }
-    let sameText = reader.string.utf8.elementsEqual(text.string.utf8)
-    if sameText && storage.isEqual(to: text) { return }
+    let text = reader.links?.applying(.link, to: source) ?? source
     // Editing the empty buffer makes AppKit discover keyboard input sources.
-    if storage.length == 0, let content = reader.textContentStorage {
+    if storage.length == 0, text.length > 0, let content = reader.textContentStorage {
       content.textStorage = NSTextStorage(attributedString: text)
-      return
+    } else if let range = replaceParagraph(text, in: storage, keeping: reader.selectedRange()) {
+      reader.setSelectedRange(range)
     }
-    let range = sameText ? reader.selectedRange() : NSRange(location: 0, length: 0)
-    storage.setAttributedString(text)
-    reader.setSelectedRange(range)
   }
   static func reader(_ view: SceneTextView) -> MacParagraph? {
     view.subviews.first as? MacParagraph
@@ -31,10 +29,9 @@ import AppKit
   ) {
     let old = reader(view)
     guard let row: ExactSceneText = snapshot.row(id, .text), row.selectable != 0 else {
-      if let old {
-        old.removeFromSuperview()
-        view.needsDisplay = true
-      }
+      guard let old else { return }
+      old.removeFromSuperview()
+      view.needsDisplay = true
       return
     }
     let text = old ?? MacParagraph(frame: view.bounds)
@@ -53,18 +50,18 @@ import AppKit
       view.addSubview(text)
       view.needsDisplay = true
     }
-    // Copy and accessibility can read the new model before the next draw.
-    if let label = view.label, !text.string.utf8.elementsEqual(label.text.utf8) {
-      display(text, view.readerText(label))
-    }
     text.acceptsPointer = !pointerNone
     if let label = view.label, let container = text.textContainer {
-      let mode: NSLineBreakMode =
-        label.ellipsis && label.clamp > 0
-        ? .byTruncatingTail : (label.clips ? .byClipping : .byWordWrapping)
-      if container.maximumNumberOfLines != label.clamp {
-        container.maximumNumberOfLines = label.clamp
+      let links = ParagraphLinks(snapshot, id, matching: label.text)
+      if links != text.links || !text.string.utf8.elementsEqual(label.text.utf8) {
+        text.links = links
+        display(text, view.readerText(label))
       }
+      let clamp = label.clamp
+      let mode: NSLineBreakMode =
+        label.ellipsis && clamp > 0
+        ? .byTruncatingTail : (label.clips ? .byClipping : .byWordWrapping)
+      if container.maximumNumberOfLines != clamp { container.maximumNumberOfLines = clamp }
       if container.lineBreakMode != mode { container.lineBreakMode = mode }
     }
     if text.isSelectable != enabled { text.isSelectable = enabled }

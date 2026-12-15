@@ -168,6 +168,7 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
 "#).unwrap();
     let files = [
         "SelectableParagraph.swift",
+        "ParagraphLinks.swift",
         "TextSelection.swift",
         "TextSelectionLayout.swift",
         "NativeGradient.swift",
@@ -210,13 +211,10 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
         );
     }
     assert!(readers(&plain, false, false, false).is_empty());
-    assert_eq!(
-        readers(&selectable, false, false, false),
-        ["SelectableParagraph.swift"]
-    );
-    assert_eq!(readers(&grouped, false, false, false), files[1..3]);
+    assert_eq!(readers(&selectable, false, false, false), files[..2]);
+    assert_eq!(readers(&grouped, false, false, false), files[2..4]);
     assert!(readers(&grouped, true, false, false).is_empty());
-    assert_eq!(readers(&painted, false, false, false), files[3..]);
+    assert_eq!(readers(&painted, false, false, false), files[4..]);
     assert_eq!(readers(&plain, false, true, false), files);
     assert_eq!(readers(&plain, false, false, true), files);
     let inset = contract::compile(
