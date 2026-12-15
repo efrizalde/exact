@@ -70,8 +70,9 @@ fn only_the_captured_range_editor_links_the_uikit_range_sources() {
             &mut String::new(),
             &mut String::new(),
         );
-        for file in ["FieldRange.swift", "FieldRangeUIKit.swift"] {
-            assert_eq!(sources.iter().any(|path| path.ends_with(file)), expected);
-        }
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("FieldRangeUIKit.swift")),
+            expected
+        );
     }
 }

@@ -2,6 +2,8 @@ import UIKit
 
 extension SessionView {
   // Concrete overloads are linked only for the commands the plan uses.
+  @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
+  @inline(__always) private func selectRange<T>(_: T, _: UInt32, _: UInt32) {}
   @inline(__always) private func applyWindowScheme<T>(_ argument: T) {}
   @inline(__always) private func openURLCommand<T>(_ batch: T) {}
   @inline(__always) private func revealElement<T>(_ batch: T) {}
@@ -24,16 +26,11 @@ extension SessionView {
       return takeFieldCommands(owner, buffer, receive)
     }
     var sharing = shareCommands(self)
-    var ranges = fieldRangeCommands(self)
     var explicit = false
     var start = commands.startIndex
     for (index, command) in commands.enumerated() {
       guard session == owner else { return true }
       let (kind, argument) = command
-      if ranges.consume(self, kind, argument) {
-        start = index + 1
-        continue
-      }
       switch kind {
       case 1:
         applyWindowScheme(argument)
@@ -42,7 +39,11 @@ extension SessionView {
         applyEditorCommand(kind, argument)
       case 16...47, 56, Float.leastNormalMagnitude.bitPattern...:
         revealElement(commands[start...index])
-      case 48...52, 54, 55, 57, 58:
+      case 68:
+        if index == start + 2, commands[start].0 == 66, commands[start + 1].0 == 67 {
+          selectRange(commands[start].1, commands[start + 1].1, argument)
+        }
+      case 48...52, 54, 55, 57, 58, 66, 67:
         continue
       case 59:
         openURLCommand(commands[start...index])
@@ -59,18 +60,6 @@ private struct NoShareCommands {
   @inline(__always) func apply(_: SessionView, _: UInt32, _: UInt32) {}
 }
 
-private struct NoFieldRanges {
-  @inline(__always) func consume(_: SessionView, _: UInt32, _: UInt32) -> Bool { false }
-}
-
-@inline(__always) private func fieldRangeCommands<T: UIView>(_: T) -> NoFieldRanges {
-  NoFieldRanges()
-}
-
 @inline(__always) private func shareCommands<T: UIView>(_: T) -> NoShareCommands {
   NoShareCommands()
-}
-
-extension SessionView {
-  @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
 }

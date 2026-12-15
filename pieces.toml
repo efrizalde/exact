@@ -1208,7 +1208,7 @@ grow = [
   [27, "Preserve dynamic UIKit editor traits through scene updates and recycling (LLP 1172.015 E3)."],
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
-  [86, "Set a UTF-16 range in the focused Apple editor (LLP 1258.001 D3)."],
+  [25, "Set a UTF-16 range in the focused Apple editor (LLP 1258.001 D3)."],
 ]
 
 [[piece]]
@@ -3546,7 +3546,7 @@ grow = [
   [18, "Place detached native containers and fit their children before AppKit window attachment. LLP 1252 D1."],
   [15, "Keep editor keys in order through focus changes in the active AppKit route sheet. LLP 1252 D3 and LLP 1258.001 D2.1."],
   [28, "Select text in an active or newly focused Mac editor and preserve marked text. LLP 1258.001 D3."],
-  [61, "Set a UTF-16 range in the focused Mac editor and map offsets across inline images (LLP 1258.001 D3)."],
+  [87, "Set a UTF-16 range in the focused Mac editor and map offsets across inline images (LLP 1258.001 D3)."],
   [2, "Leave UIKit button measurements out of both AppKit archive recipes (LLP 1258.004)."],
   [27, "Check the Mac store library during admission and select it for local builds. LLP 1252 D1."],
   [60, "Deliver URL commands in both AppKit drains and share the external link policy (LLP 1258.001 D3)."],

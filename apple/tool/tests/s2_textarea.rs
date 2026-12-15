@@ -804,7 +804,7 @@ fn selection_range_in_focused_apple_editors() {
     let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
     let harness = root.join("apple/tool/tests/ranges/Editors.swift");
-    let decoder = root.join("apple/swift/FieldRange.swift");
+    let decoder = root.join("host/macos/swift/FieldRangeAppKit.swift");
     let source = fs::read_to_string(&decoder).unwrap();
     let seed = tmp.path().join("MissingSelection.swift");
     let missing = source.replace(
@@ -813,6 +813,12 @@ fn selection_range_in_focused_apple_editors() {
     );
     assert_ne!(source, missing);
     fs::write(&seed, missing).unwrap();
+    let command = root.join("apple/swift/FieldCommands.swift");
+    let missing = tmp.path().join("MissingCommand.swift");
+    let normal = fs::read_to_string(&command).unwrap();
+    let omitted = normal.replace("case 68:", "case 69:");
+    assert_ne!(normal, omitted);
+    fs::write(&missing, omitted).unwrap();
     let fields = fs::read_to_string(root.join("host/macos/swift/Field.swift")).unwrap();
     let area = tmp.path().join("Area.swift");
     let start = fields.find("class SceneTextAreaView:").unwrap();
@@ -830,7 +836,6 @@ fn selection_range_in_focused_apple_editors() {
             .args(["swiftc", "-parse-as-library", "-swift-version", "5"])
             .args([file, &harness, &area])
             .arg(root.join("apple/tool/tests/ranges/InlineSelection.swift"))
-            .arg(root.join("host/macos/swift/FieldRangeAppKit.swift"))
             .arg("-o")
             .arg(&bin)
             .output()
@@ -847,9 +852,8 @@ fn selection_range_in_focused_apple_editors() {
         }
         compile_swift(
             &[
-                file,
                 &harness,
-                &root.join("apple/swift/FieldCommands.swift"),
+                if expect { &command } else { &missing },
                 &root.join("apple/swift/FieldFocus.swift"),
                 &root.join("apple/swift/FieldRangeUIKit.swift"),
             ],

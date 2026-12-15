@@ -84,7 +84,6 @@ pub(super) fn emit(
     swift: &mut String,
 ) {
     if commands.field_drain && commands.selection_range {
-        sources.push(crate::root().join("apple/swift/FieldRange.swift"));
         sources.push(crate::root().join("apple/swift/FieldRangeUIKit.swift"));
     }
     if !commands.field_drain
