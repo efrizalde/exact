@@ -2,6 +2,7 @@ import UIKit
 
 extension SessionView {
   // Concrete overloads are linked only for the commands the plan uses.
+  @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
   @inline(__always) private func applyWindowScheme<T>(_ argument: T) {}
   @inline(__always) private func openURLCommand<T>(_ batch: T) {}
   @inline(__always) private func revealElement<T>(_ batch: T) {}
@@ -60,8 +61,4 @@ private struct NoShareCommands {
 
 @inline(__always) private func shareCommands<T: UIView>(_: T) -> NoShareCommands {
   NoShareCommands()
-}
-
-extension SessionView {
-  @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
 }

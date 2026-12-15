@@ -14,24 +14,16 @@ extension SessionView {
     while let view = ancestor, !view.isHidden, view.isUserInteractionEnabled {
       ancestor = view.superview
     }
-    return ancestor == nil && field.becomeFirstResponder()
+    return ancestor == nil && (field.isFirstResponder || field.becomeFirstResponder())
   }
-}
 
-extension SessionView {
   func applyEditorCommand(_ kind: UInt32, _ argument: UInt32) {
-    switch kind {
-    case 2:
+    if kind == 2 {
       focusEditor(argument)
-    case 3:
-      if let window, window.isKeyWindow, !window.isHidden,
-        let input = KeyboardHost.firstResponder(in: window),
-        KeyboardHost.owns(input, in: self)
-      {
-        _ = input.endEditing(false)
-      }
-    default:
-      break
+    } else if kind == 3, let window, window.isKeyWindow, !window.isHidden,
+      let input = KeyboardHost.firstResponder(in: window), KeyboardHost.owns(input, in: self)
+    {
+      _ = input.endEditing(false)
     }
   }
 }
