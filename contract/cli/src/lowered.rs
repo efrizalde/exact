@@ -15,7 +15,6 @@ type TypedHoles = std::collections::BTreeMap<(u32, u32, u32, u32), contract_type
 
 #[derive(Default)]
 pub(crate) struct CheckedDiagnostics {
-    pub(crate) root: Option<Span>,
     pub(crate) holes: TypedHoles,
     pub(crate) texts: BTreeMap<PathBuf, std::sync::Arc<str>>,
 }
@@ -54,37 +53,25 @@ pub(crate) fn compile_path_warned_in(
     .map(ordinary)
 }
 
-pub(crate) fn compile_path_warned_with_holes_in(
+pub(crate) fn check_path_with_holes(
     cx: &mut CompileCx<'_>,
     path: &Path,
     src: &str,
-    capture: CaptureSites,
-    surfaces: bool,
-    profile: contract_lower::Profile,
-    warned: Option<&mut Vec<CompileError>>,
-) -> (
-    Result<(Plan, Option<SourceMap>), Vec<CompileError>>,
-    CheckedDiagnostics,
-) {
+    warnings: &mut Vec<CompileError>,
+) -> (Result<(), Vec<CompileError>>, CheckedDiagnostics) {
     let mut checked = CheckedDiagnostics::default();
+    // Render diagnostics need the sites from lowering, but no development map.
     let res = compile_path_lowered(
         cx,
         path,
         src,
-        capture,
-        surfaces,
-        profile,
-        warned,
+        CaptureSites::Mapped,
+        false,
+        contract_lower::Profile::Web,
+        Some(warnings),
         PathMode::Check(&mut checked),
-    )
-    .map(|(plan, map)| {
-        let plan = match plan {
-            LoweredPlan::Ordinary(plan) => plan,
-            LoweredPlan::Collection(collection, _) => collection.into_plan(),
-        };
-        (plan, map)
-    });
-    (res, checked)
+    );
+    (res.map(|_| ()), checked)
 }
 
 pub(crate) fn compile_path_warned_inline(
@@ -146,10 +133,7 @@ fn compile_path_lowered(
         // A language check runs before the selected host admits collections and streams.
         let (tier, checking, holes) = match mode {
             PathMode::Compile(tier) => (tier, false, None),
-            PathMode::Check(checked) => {
-                checked.root = file.components.first().map(|component| component.span);
-                (ComponentTier::Frames, true, Some(&mut checked.holes))
-            }
+            PathMode::Check(checked) => (ComponentTier::Frames, true, Some(&mut checked.holes)),
         };
         sources.allow_web_options = checking;
         let target = (capture, surfaces, profile, checking, tier);
@@ -599,7 +583,9 @@ fn compile_loaded_lowered_with_holes(
     };
     Ok((
         lowered,
-        sites.map(|sites| SourceMap::new(sites, sources, &app_root, file)),
+        sites
+            .filter(|_| !checking)
+            .map(|sites| SourceMap::new(sites, sources, &app_root, file)),
     ))
 }
 

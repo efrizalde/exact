@@ -1054,7 +1054,7 @@ extension ExactMacAppDelegate {
       precondition(include.sendAction(include.action, to: include.target))
       until("switch value") { text("batch-info") == "saved all 10" }
       let slider = (host.views[find("batch")!] as! SceneRangeView).slider
-      slider.doubleValue = 24
+      slider.doubleValue = 24.95.nextUp
       precondition(slider.sendAction(slider.action, to: slider.target))
       until("slider step") { text("batch-info") == "saved all 25" }
       precondition(

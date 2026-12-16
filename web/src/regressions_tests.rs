@@ -525,3 +525,143 @@ fn seeded_lowering_with_fresh_facts_is_refused() {
         crate::resource::children(&crate::plan::Plan::new(plan), None, None, census).unwrap();
     }));
 }
+
+#[test]
+fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
+    use exact_kernel_style::{PropId, PropValue};
+
+    assert!(matches!(
+        projection::props::disposition(PropId::KeyboardDismissMode),
+        projection::props::Disposition::Inert(_)
+    ));
+    assert_eq!(
+        projection::props::attribute(
+            PropId::KeyboardDismissMode,
+            &PropValue::Str("interactive".into()),
+            "div",
+            projection::nodes::HTML,
+            &[],
+        )
+        .unwrap(),
+        ""
+    );
+
+    let (_base_dir, mut base_req) = fixture(
+        "component App:\n  state mode = \"interactive\"\n  view:\n    column height=300:\n      scroll flex=1:\n        text \"Body\"\n      list listStyle=\"none\" height=120:\n        text \"Row\"\n",
+    );
+    base_req.development = false;
+    let base_res = build(&base_req);
+    assert_eq!(base_res.verdict, Verdict::Pass, "{:?}", base_res.findings);
+    let base_html = std::fs::read_to_string(base_req.out.join("index.html")).unwrap();
+    assert!(!base_html.contains("<script"), "{base_html}");
+
+    for mode in [
+        "\"none\"",
+        "\"on-drag\"",
+        "\"interactive\"",
+        "\"on-drag-with-accessory\"",
+        "\"interactive-with-accessory\"",
+        "mode",
+    ] {
+        let source = format!(
+            "component App:\n  state mode = \"interactive\"\n  view:\n    column height=300:\n      scroll flex=1 keyboardDismissMode={mode}:\n        text \"Body\"\n      list listStyle=\"none\" height=120 keyboardDismissMode={mode}:\n        text \"Row\"\n"
+        );
+        let findings = check_source(&base_req.app.join("app.contract"), &source);
+        assert!(findings.is_empty(), "{mode}: {findings:?}");
+
+        let (_dir, mut req) = fixture(&source);
+        req.development = false;
+        let res = build(&req);
+        assert_eq!(res.verdict, Verdict::Pass, "{mode}: {:?}", res.findings);
+        let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+        assert_eq!(html, base_html, "{mode} must emit no web bytes");
+        assert!(!html.contains("keyboardDismissMode"), "{mode}: {html}");
+        assert!(!html.contains("keyboard-dismiss-mode"), "{mode}: {html}");
+    }
+
+    let invalid = check_source(
+        &base_req.app.join("app.contract"),
+        "component App:\n  view:\n    scroll flex=1 keyboardDismissMode=1:\n      text \"Body\"\n",
+    );
+    assert!(
+        !invalid.is_empty(),
+        "non-string keyboardDismissMode must be refused"
+    );
+
+    let active_base_src = r#"component App:
+  state compact = false
+  action toggle:
+    compact = !compact
+  view:
+    column height=300:
+      button "Toggle" press=toggle
+      text (compact ? "Compact" : "Full")
+      for item in [1, 2] key=item:
+        scroll height=60:
+          text "Row"
+"#;
+    let active_mode_src = active_base_src.replace(
+        "scroll height=60:",
+        r#"scroll height=60 keyboardDismissMode=(compact ? "on-drag" : "interactive"):"#,
+    );
+    let (_ab_dir, mut ab_req) = fixture(active_base_src);
+    ab_req.development = false;
+    let ab_res = build(&ab_req);
+    assert_eq!(ab_res.verdict, Verdict::Pass, "{:?}", ab_res.findings);
+    let ab_html = std::fs::read_to_string(ab_req.out.join("index.html")).unwrap();
+
+    let (_am_dir, mut am_req) = fixture(&active_mode_src);
+    am_req.development = false;
+    let am_res = build(&am_req);
+    assert_eq!(am_res.verdict, Verdict::Pass, "{:?}", am_res.findings);
+    let am_html = std::fs::read_to_string(am_req.out.join("index.html")).unwrap();
+    assert_eq!(
+        am_html, ab_html,
+        "dynamic keyboardDismissMode on active app must emit no web bytes"
+    );
+
+    let live_base_src = r#"component App:
+  state rows = [1, 2]
+  state compact = false
+  action toggle:
+    compact = !compact
+    rows = []
+  view:
+    column height=300:
+      button "Toggle" press=toggle
+      text (compact ? "Compact" : "Full")
+      scroll flex=1:
+        for item in rows key=item:
+          text "Entry"
+      list listStyle="none" height=120:
+        for item in rows key=item:
+          text "Item"
+"#;
+    let live_mode_src = live_base_src
+        .replace(
+            "scroll flex=1:",
+            r#"scroll flex=1 keyboardDismissMode=(compact ? "on-drag" : "interactive"):"#,
+        )
+        .replace(
+            r#"list listStyle="none" height=120:"#,
+            r#"list listStyle="none" height=120 keyboardDismissMode="interactive":"#,
+        );
+    let (_lb_dir, mut lb_req) = fixture(live_base_src);
+    lb_req.development = false;
+    let lb_res = build(&lb_req);
+    assert_eq!(lb_res.verdict, Verdict::Pass, "{:?}", lb_res.findings);
+    let lb_html = std::fs::read_to_string(lb_req.out.join("index.html")).unwrap();
+    assert!(lb_html.contains("<script>"), "{lb_html}");
+
+    let (_lm_dir, mut lm_req) = fixture(&live_mode_src);
+    lm_req.development = false;
+    let lm_res = build(&lm_req);
+    assert_eq!(lm_res.verdict, Verdict::Pass, "{:?}", lm_res.findings);
+    let lm_html = std::fs::read_to_string(lm_req.out.join("index.html")).unwrap();
+    assert_eq!(
+        lm_html, lb_html,
+        "live VDOM with keyboardDismissMode must emit identical bytes"
+    );
+    assert!(!lm_html.contains("keyboardDismissMode"), "{lm_html}");
+    assert!(!lm_html.contains("...{}"), "{lm_html}");
+}

@@ -4,6 +4,9 @@
 //! or ownership restriction, so a partially supported binding is never lost.
 #![cfg_attr(exact_core_no_std, no_std)]
 extern crate alloc;
+// The tests compile the shared style parser with its usual crate path.
+#[cfg(test)]
+extern crate self as exact_core_plan;
 #[doc(hidden)]
 pub mod vocab;
 #[cfg(exact_core_no_std)]
@@ -16,6 +19,7 @@ pub mod clipboard_identity;
 pub mod native_tables;
 #[cfg(not(exact_core_no_std))]
 pub mod presentation;
+pub mod remote;
 /// Whether the selected scene catalogue publishes image nodes.
 pub use catalog::IMAGE_NODES;
 /// The suffix of the census and ledger recorded for the selected admission catalogue.
@@ -72,7 +76,8 @@ mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
-    ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, needs_clips, Site,
+    ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
+    needs_clips, Site,
 };
 pub use sites::{button_size, button_sizes, measured_button_style};
 pub mod visibility;
@@ -88,6 +93,9 @@ pub use state::{
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
+
+/// Maximum number of due items a single clock advance may fire.
+pub const TIMER_FIRE_LIMIT: usize = 4096;
 
 /// A single observation of a mounted list, shared by direct and worker presentation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -262,7 +270,8 @@ impl Links {
     }
 
     fn admission_host(self) -> AdmissionHost {
-        #[cfg(not(exact_native))]
+        // Linux builds with embedded views use native rows and still select GTK.
+        #[cfg(any(not(exact_native), target_os = "linux"))]
         if let Some(native) = self.native {
             return native.host;
         }
@@ -283,18 +292,18 @@ impl Links {
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
-                        && (appkit || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
+                        && (appkit || uikit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
-                    (matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit | AdmissionHost::AndroidCanvas)
+                    (host.supports_clipboard()
                         && key == "command.copyText"
                         && self.property_mask & CLIPBOARD_WRITER != 0)
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| self.wake_lookup(host, key))
-                .or_else(|| ((uikit || appkit) && key == "handlers.event.error").then_some(Lower::Metadata))
+                .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && matches!(key,
                         "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"

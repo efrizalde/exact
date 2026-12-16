@@ -3,6 +3,7 @@ check = "cargo test -p exact-apple-origin"
 gate = false
 
 package = "exact-apple-origin"
+paths = ["apple/src/utc_offset.rs"]
 
 platform = "macos"
 

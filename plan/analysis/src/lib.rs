@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod activity;
 pub mod canvas_performance;
 pub mod delivery;
 pub mod device;

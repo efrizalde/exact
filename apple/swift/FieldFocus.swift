@@ -16,14 +16,30 @@ extension SessionView {
     }
     return ancestor == nil && (field.isFirstResponder || field.becomeFirstResponder())
   }
+}
+
+// A commands-only host omits the autofocus presenter.
+@inline(__always) private func cancelPendingAutofocus<T>(_ host: T) {}
+
+extension SessionView {
+  @inline(__always) private func selectEditorText<T>(_ id: T) {}
 
   func applyEditorCommand(_ kind: UInt32, _ argument: UInt32) {
-    if kind == 2 {
+    cancelPendingAutofocus(self)
+    switch kind {
+    case 2:
       focusEditor(argument)
-    } else if kind == 3, let window, window.isKeyWindow, !window.isHidden,
-      let input = KeyboardHost.firstResponder(in: window), KeyboardHost.owns(input, in: self)
-    {
-      _ = input.endEditing(false)
+    case 3:
+      if let window, window.isKeyWindow, !window.isHidden,
+        let input = KeyboardHost.firstResponder(in: window),
+        KeyboardHost.owns(input, in: self)
+      {
+        _ = input.endEditing(false)
+      }
+    case 60:
+      selectEditorText(argument)
+    default:
+      break
     }
   }
 }

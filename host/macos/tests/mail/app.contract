@@ -260,7 +260,7 @@ component Mail:
             option "Read later" value="later"
             option "Reference" value="saved"
           input type="checkbox" switch checked=includeRead change=setIncludeRead aria-label="Include read" testId="include" width=50 height=28
-          input type="range" min=5 max=50 step=5 bind=batch aria-label="Batch size" testId="batch" width=120 height=28
+          input type="range" min=5 max=50 step=0.1 bind=batch aria-label="Batch size" testId="batch" width=120 height=28
           row(contextmenu=aimThread(197), contextPopover="thread-menu", testId="batch-menu"):
             text(`${folder} ${includeRead ? "all" : "unread"} ${batch}`, testId="batch-info")
           link(href="mailto:team@example.test", testId="contact", aria-label="Contact team"):

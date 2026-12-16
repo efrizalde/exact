@@ -10,7 +10,6 @@ use crate::{
     shaping,
 };
 mod source;
-use alloc::rc::Rc;
 use core::{ops::Range, task::Poll};
 use exact_layout::*;
 use exact_text_tables::{bidi_class, script, BidiClass, Script as UcdScript};
@@ -115,10 +114,82 @@ fn restart(p: &Prepared, byte: usize) -> Option<Restart> {
     })
 }
 #[derive(Clone)]
+struct EditEdge {
+    source: Range<u32>,
+    expanded: Range<u32>,
+}
+fn edit_edges(p: &Prepared) -> Vec<EditEdge> {
+    let flow = &p.flow;
+    let mut edges = Vec::with_capacity(flow.cells.len());
+    let clusters = &p.edit.as_ref().expect("editable paragraph").cluster_starts;
+    for &end in clusters.iter().skip(1) {
+        let start = edges.len();
+        let end = flow.index(end as usize);
+        let expanded = flow.source_start(start) as u32..flow.source_end(end - 1) as u32;
+        for i in start..end {
+            edges.push(EditEdge {
+                source: flow.source_start(i) as u32..flow.source_end(i) as u32,
+                expanded: expanded.clone(),
+            });
+        }
+    }
+    let letter = |i: usize| {
+        let ch = flow.cells[i].ch();
+        matches!(
+            bidi_class(ch),
+            BidiClass::AL | BidiClass::R | BidiClass::NSM
+        ) || ch == '\u{200d}'
+    };
+    // A joining span can cross a line. Resolve both ends before splitting the window.
+    for r in p.runs.iter().filter(|r| shaping::joining_run(&r.run)) {
+        let mut i = flow.index(r.run.bytes.start);
+        let end = flow.index(r.run.bytes.end);
+        while i < end {
+            if !letter(i) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            i += 1;
+            while i < end && letter(i) {
+                i += 1;
+            }
+            let span = edges[start].expanded.start..edges[i - 1].expanded.end;
+            for edge in &mut edges[start..i] {
+                edge.expanded = span.clone();
+            }
+        }
+    }
+    edges
+}
 struct CachedLine {
-    artifacts: Rc<Prepared>,
-    local: Range<usize>,
+    base: usize,
+    edges: Box<[EditEdge]>,
     restart: Option<Restart>,
+}
+impl CachedLine {
+    fn new(
+        p: &Prepared,
+        edges: &[EditEdge],
+        local: Range<usize>,
+        restart: Option<Restart>,
+    ) -> Self {
+        let start = p.flow.index(local.start);
+        let end = p.flow.index(local.end);
+        Self {
+            base: p.flow.source_start(start),
+            // An insertion at a wrap also touches the preceding cell.
+            edges: edges[start.saturating_sub(1)..end].into(),
+            restart,
+        }
+    }
+}
+fn cache_lines(p: &Prepared, lines: &[Line]) -> Vec<CachedLine> {
+    let edges = edit_edges(p);
+    lines
+        .iter()
+        .map(|l| CachedLine::new(p, &edges, l.bytes.clone(), restart(p, l.bytes.start)))
+        .collect()
 }
 pub struct ParagraphState {
     text: String,
@@ -203,16 +274,9 @@ impl ParagraphState {
         shaper: &mut dyn Shaper,
         exclusions: Option<&Exclusions<'_>>,
     ) -> Result<Self, LayoutRefusal> {
-        let p = Rc::new(Prepared::new_editable(items, &styles, settings, shaper)?);
+        let p = Prepared::new_editable(items, &styles, settings, shaper)?;
         let lines = p.layout(shaper, exclusions);
-        let cache = lines
-            .iter()
-            .map(|l| CachedLine {
-                restart: restart(&p, l.bytes.start),
-                local: l.bytes.clone(),
-                artifacts: p.clone(),
-            })
-            .collect();
+        let cache = cache_lines(&p, &lines);
         Ok(Self {
             text,
             styles,
@@ -239,23 +303,15 @@ impl ParagraphState {
             } else {
                 items.push_text(&self.text, 0, 0)
             }
-            let p = Rc::new(Prepared::prepare_editable(
+            let p = Prepared::prepare_editable(
                 &items,
                 &self.styles,
                 self.settings.clone(),
                 shaper,
                 None,
-            )?);
+            )?;
             self.lines = p.balanced(shaper, policy);
-            self.cache = self
-                .lines
-                .iter()
-                .map(|line| CachedLine {
-                    local: line.bytes.clone(),
-                    artifacts: p.clone(),
-                    restart: restart(&p, line.bytes.start),
-                })
-                .collect()
+            self.cache = cache_lines(&p, &self.lines);
         }
         self.balance = Some(policy);
         Ok(())
@@ -278,59 +334,18 @@ impl ParagraphState {
             return byte;
         };
         let l = &self.lines[line];
-        let p = &c.artifacts;
-        let base = p.flow.source_start(p.flow.index(c.local.start));
-        let local = byte.saturating_sub(l.source.start) + base;
-        let mut lo = 0usize;
-        let mut hi = p.flow.cells.len();
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if p.flow.source_end(mid) <= local {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        let after = lo;
-        let mut i = after.min(p.flow.cells.len() - 1);
-        if left && after > 0 && (after == p.flow.cells.len() || p.flow.source_start(i) == local) {
+        let local = byte.saturating_sub(l.source.start) + c.base;
+        let after = c.edges.partition_point(|e| e.source.end as usize <= local);
+        let mut i = after.min(c.edges.len() - 1);
+        if left
+            && after > 0
+            && (after == c.edges.len() || c.edges[i].source.start as usize == local)
+        {
             i = after - 1;
         }
-        let j = p
-            .runs
-            .partition_point(|r| r.run.bytes.end <= p.flow.byte(i));
-        let letter = |i: usize| {
-            matches!(
-                bidi_class(p.flow.cells[i].ch()),
-                BidiClass::AL | BidiClass::R | BidiClass::NSM
-            ) || p.flow.cells[i].ch() == '\u{200d}'
-        };
-        if let Some(r) = p
-            .runs
-            .get(j)
-            .filter(|r| shaping::joining_run(&r.run) && letter(i))
-        {
-            if left {
-                while i > 0 && p.flow.byte(i) > r.run.bytes.start && letter(i - 1) {
-                    i -= 1
-                }
-            } else {
-                while p.flow.byte(i + 1) < r.run.bytes.end && letter(i + 1) {
-                    i += 1
-                }
-            }
-        }
-        let cluster_starts = &p.edit.as_ref().expect("editable paragraph").cluster_starts;
-        let cell_byte = p.flow.byte(i) as u32;
-        let k = cluster_starts.partition_point(|&n| n <= cell_byte);
-        let edge = if left {
-            p.flow
-                .source_start(p.flow.index(cluster_starts[k - 1] as usize))
-        } else {
-            p.flow
-                .source_end(p.flow.index(cluster_starts[k] as usize) - 1)
-        };
-        shifted(l.source.start, edge as isize - base as isize)
+        let edge = &c.edges[i].expanded;
+        let offset = if left { edge.start } else { edge.end };
+        shifted(l.source.start, offset as isize - c.base as isize)
     }
     pub fn apply(
         &mut self,
@@ -347,6 +362,21 @@ impl ParagraphState {
         shaper: &mut dyn Shaper,
         exclusions: Option<&Exclusions<'_>>,
         revision: Option<EnvRevision>,
+    ) -> Result<ReflowMetrics, EditError> {
+        self.apply_located(edit, shaper, exclusions, revision, |_, _| {})
+    }
+
+    /// Report the UTF-8 source range in the edited document before preparing
+    /// each window, including retries. The range precedes whitespace processing.
+    /// Only a host with a one-to-one source mapping may add its start directly
+    /// to a fallback target. The edit-local fallback contract still applies.
+    pub fn apply_located<S: Shaper + ?Sized>(
+        &mut self,
+        edit: EditReceipt,
+        shaper: &mut S,
+        exclusions: Option<&Exclusions<'_>>,
+        revision: Option<EnvRevision>,
+        mut locate: impl FnMut(&mut S, Range<usize>),
     ) -> Result<ReflowMetrics, EditError> {
         let geometry_changed = self.had_exclusions != exclusions.is_some()
             || exclusions.is_some() && (self.environment.is_none() || self.environment != revision);
@@ -411,8 +441,8 @@ impl ParagraphState {
         let new_end = edit.range.start + edit.new_text.len();
         let suffix = self.lines.partition_point(|l| l.source.start <= dirty_end);
         let mut window = if rebuild { n } else { (suffix + 3).min(n) };
-        // A partial preparation window ends at a certified boundary with a lookahead line.
-        // Geometric extension bounds rescans if a changed state propagates down the paragraph.
+        // Charge partial attempts at most one pass over the edited tail.
+        let mut remaining = text.len() - source;
         loop {
             while window < n
                 && (self.cache[window].restart.is_none()
@@ -420,12 +450,17 @@ impl ParagraphState {
             {
                 window += 1
             }
-            let limit = if window == n {
+            let mut limit = if window == n {
                 text.len()
             } else {
                 shifted(self.lines[window].source.start, delta)
             };
+            if limit - source > remaining {
+                window = n;
+                limit = text.len();
+            }
             let slice = &text[source..limit];
+            locate(shaper, source..limit);
             metrics.existing_cp_in_windows += text[source..edit.range.start].chars().count()
                 + text[new_end..limit].chars().count();
             metrics.new_cp_in_windows += edit.new_text.chars().count();
@@ -458,16 +493,15 @@ impl ParagraphState {
             } else {
                 Items::plain(slice)
             };
-            let p = Rc::new(
-                Prepared::prepare_editable(
-                    &items,
-                    &self.styles,
-                    self.settings.clone(),
-                    &mut counted,
-                    seed.as_ref().map(|s| (&s.bidi, s.breaker)),
-                )
-                .map_err(EditError::Layout)?,
-            );
+            let p = Prepared::prepare_editable(
+                &items,
+                &self.styles,
+                self.settings.clone(),
+                &mut counted,
+                seed.as_ref().map(|s| (&s.bidi, s.breaker)),
+            )
+            .map_err(EditError::Layout)?;
+            let edges = edit_edges(&p);
             let mut job = p.synchronous_job();
             job.block = block;
             job.continuation = begin > 0;
@@ -500,11 +534,7 @@ impl ParagraphState {
                 } else {
                     restart(&p, local.start)
                 };
-                next_cache.push(CachedLine {
-                    local,
-                    artifacts: p.clone(),
-                    restart: state,
-                });
+                next_cache.push(CachedLine::new(&p, &edges, local, state));
                 let source_end = line.source.end;
                 let flat_end = line.bytes.end;
                 next_lines.push(line);
@@ -537,7 +567,13 @@ impl ParagraphState {
             }
             metrics.runs_reshaped += counted.calls;
             if window < n && convergence.is_none() {
-                window = (begin + 2 * (window - begin)).min(n);
+                // Old line counts miss newly pasted text. At least quadruple
+                // the byte span, rounding up to a certified line boundary.
+                remaining -= slice.len();
+                let extra = slice.len().saturating_mul(3);
+                let minimum = self.lines[window].source.start.saturating_add(extra);
+                window += 1;
+                window += self.lines[window..].partition_point(|l| l.source.start < minimum);
                 continue;
             }
             let stop = if let Some((j, flat_delta, block_delta)) = convergence {
@@ -562,11 +598,11 @@ impl ParagraphState {
         Ok(metrics)
     }
 }
-struct CountShapes<'a> {
-    inner: &'a mut dyn Shaper,
+struct CountShapes<'a, S: ?Sized> {
+    inner: &'a mut S,
     calls: usize,
 }
-impl Shaper for CountShapes<'_> {
+impl<S: Shaper + ?Sized> Shaper for CountShapes<'_, S> {
     fn shape(&mut self, req: &ShapeRequest<'_>) -> ShapedRun {
         self.calls += 1;
         self.inner.shape(req)
@@ -598,4 +634,36 @@ impl Shaper for CountShapes<'_> {
     fn capabilities(&self) -> ShaperCapabilities {
         self.inner.capabilities()
     }
+}
+
+#[test]
+fn edits_at_wraps_include_joining_letters_and_whole_graphemes() {
+    let cluster = "e\u{301}";
+    let word = "كتَب";
+    let text = format!("{cluster}{word}  z");
+    let state = ParagraphState::new(
+        text,
+        TextStyle {
+            overflow_wrap: OverflowWrap::Anywhere,
+            ..Default::default()
+        },
+        Settings {
+            width: LayoutUnit::from_raw(64),
+            ..Default::default()
+        },
+        Epoch(0),
+        &mut DeterministicShaper { em: 1. },
+        None,
+    )
+    .unwrap();
+    let first = cluster.len();
+    let inside = first + "ك".len();
+    let end = first + word.len();
+    assert!(state.lines().iter().any(|l| l.source.start == inside));
+    assert_eq!(state.expanded_edge(1, false), first);
+    assert_eq!(state.expanded_edge(first, true), 0);
+    assert_eq!(state.expanded_edge(inside, true), first);
+    assert_eq!(state.expanded_edge(inside, false), end);
+    assert_eq!(state.expanded_edge(end + 1, true), end);
+    assert_eq!(state.expanded_edge(end + 1, false), end + 2);
 }

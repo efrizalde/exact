@@ -114,6 +114,7 @@ prop.navigationDetent	Only UIKit dialog sheets read `navigationDetent`.	Use a di
 prop.navigationGrabber	Only UIKit dialog sheets read `navigationGrabber`.	Set it on a dialog sheet.
 value.prop.navigationDetent	Every branch needs an ascending list of sheet heights.	Use space-separated point heights or percentages, medium or large, or fit-content optionally followed by large.
 value.prop.navigationGrabber	Every branch needs a grabber visibility.	Choose visible, hidden or auto.
+prop.headTitle	A native catalogue without scene admission has no document title row for a Head node.	Select scene admission and the document title reader.
 prop.native-tables	The native catalogue requires a presentation row for a dialog invocation or a popover.	Select the dialog or popover presentation engine.
 prop.popovertarget	As prop.native-tables, in a native catalogue	As prop.native-tables
 prop.popovertargetaction	As prop.native-tables, in a native catalogue	As prop.native-tables

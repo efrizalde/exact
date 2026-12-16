@@ -149,17 +149,19 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     let (_, start, _, _) = scope.component_def.unwrap();
                     format!("$p[{}]", id - start)
                 }
-                Opcode::LoadDerive if page_derive(plan, id as usize).is_some() => {
-                    pending.push(plan.derives[id as usize].body);
-                    continue;
-                }
                 Opcode::LoadDerive
-                    if !conditional && !lazy_input(plan, id) && scope.component_def.is_none() =>
+                    if !conditional
+                        && page_derive(plan, id as usize).is_none()
+                        && !lazy_input(plan, id)
+                        && scope.component_def.is_none() =>
                 {
                     call(plan, id, scope)?
                 }
                 Opcode::LoadDerive => {
-                    pending.push(plan.derives[id as usize].body);
+                    let body = plan.derives[id as usize].body;
+                    if effects(plan, body).nonliteral {
+                        pending.push(body);
+                    }
                     continue;
                 }
                 Opcode::LoadResource => resource_input(plan, id),
@@ -196,15 +198,22 @@ fn lazy_input(plan: &Plan, id: u32) -> bool {
 pub(crate) struct BodyChecks {
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
-    pub(crate) resource: std::cell::OnceCell<bool>,
 }
 
 /// Cache only checks of the declared body. Route selection still decides if it validates.
-pub(crate) fn checks<'a>(plan: &'a Plan, id: u32) -> &'a BodyChecks {
+fn checks<'a>(plan: &'a Plan, id: u32) -> &'a BodyChecks {
     &plan
         .facts
         .derive_checks
         .get_or_init(|| plan.derives.iter().map(|_| BodyChecks::default()).collect())[id as usize]
+}
+
+fn literal_op(op: Opcode) -> bool {
+    use Opcode::*;
+    matches!(
+        op,
+        Str | Number | Bool | List | Record | None | Some | Return
+    )
 }
 
 pub(crate) fn read_may_refuse(plan: &Plan, id: u32) -> bool {
@@ -219,20 +228,9 @@ fn check_read(plan: &Plan, id: u32) -> bool {
     // that could change their evaluation on the page.
     if derive.owner.is_none()
         && !derive.unsettled
-        && ops.iter().all(|op| {
-            matches!(
-                op.op,
-                Opcode::LoadDerive
-                    | Opcode::Str
-                    | Opcode::Number
-                    | Opcode::Bool
-                    | Opcode::List
-                    | Opcode::Record
-                    | Opcode::None
-                    | Opcode::Some
-                    | Opcode::Return
-            )
-        })
+        && ops
+            .iter()
+            .all(|i| i.op == Opcode::LoadDerive || literal_op(i.op))
     {
         return false;
     }
@@ -619,30 +617,7 @@ pub(crate) fn validator_disjoint_on_route(plan: &Plan, id: u32) -> bool {
         for timer in &plan.timers {
             queue.push(plan.action(timer.action).body);
         }
-        let mut writes = BTreeSet::new();
-        let mut seen_muts = BTreeSet::new();
-        while !queue.is_empty() {
-            let batch = std::mem::take(&mut queue);
-            for ins in crate::active::walk(plan, batch) {
-                match ins.op {
-                    Opcode::StoreSlot => {
-                        writes.insert(ins.args[0] as u32);
-                    }
-                    Opcode::Send => {
-                        let m = ins.args[0] as usize;
-                        if seen_muts.insert(m) {
-                            let row = &plan.mutations[m];
-                            writes.insert(row.slot.0);
-                            if let Some(then_id) = row.then {
-                                queue.push(plan.action(then_id).body);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        writes
+        crate::active::stores(plan, queue, true)
     });
     read_slots.is_disjoint(writes)
 }
@@ -678,13 +653,10 @@ pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
                 return false;
             }
         } else {
-            let writes = plan.facts.validation_writes.get_or_init(|| {
-                crate::active::walk(plan, crate::regions::codes(plan))
-                    .iter()
-                    .filter(|i| i.op == Opcode::StoreSlot)
-                    .map(|i| i.args[0] as u32)
-                    .collect()
-            });
+            let writes = plan
+                .facts
+                .validation_writes
+                .get_or_init(|| crate::active::stores(plan, crate::regions::codes(plan), false));
             if crate::active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(writes) {
                 return false;
             }
@@ -699,23 +671,51 @@ fn candidate(plan: &Plan, id: u32) -> bool {
         .get_or_init(|| validation_candidate(plan, plan.derives[id as usize].body))
 }
 
+/// Reachable refusal triggers. Route-specific decisions stay with the caller.
+#[derive(Default, Copy, Clone)]
+pub(crate) struct Effects {
+    pub nonliteral: bool,
+    pub arithmetic: bool,
+    pub resource: bool,
+    pub concat: bool,
+    pub range: bool,
+    pub to_fixed: bool,
+}
+
+pub(crate) fn effects(plan: &Plan, code: Code) -> Effects {
+    let mut cache = plan.facts.effects.borrow_mut();
+    *cache
+        .entry(code)
+        .or_insert_with(|| summarize(plan, vec![code]))
+}
+
+pub(crate) fn summarize(plan: &Plan, roots: Vec<Code>) -> Effects {
+    let mut e = Effects::default();
+    for i in crate::active::walk(plan, roots) {
+        use Opcode::*;
+        if literal_op(i.op) {
+            continue;
+        }
+        e.nonliteral = true;
+        match i.op {
+            Add | Sub | Mul | Div | Rem => e.arithmetic = true,
+            Concat => e.concat = true,
+            Call if i.args[0] == exact_plan::Stdlib::Range as u64 => e.range = true,
+            Call if i.args[0] == exact_plan::Stdlib::ToFixed as u64 => e.to_fixed = true,
+            op => e.resource |= crate::bindings::uses_resource(op),
+        }
+    }
+    e
+}
+
 pub(crate) fn string_checks(plan: &Plan, body: Code) -> bool {
-    crate::active::walk(plan, vec![body])
-        .iter()
-        .any(|i| i.op == Opcode::Concat)
+    effects(plan, body).concat
         && crate::lowering::lower(plan, body).map_or(true, |body| !body.checks.is_empty())
 }
 
 pub(crate) fn validation_candidate(plan: &Plan, body: Code) -> bool {
-    string_checks(plan, body)
-        || crate::resource::guarded(plan, Some(body))
-        || crate::active::walk(plan, vec![body]).iter().any(|i| {
-            i.op == Opcode::Call
-                && matches!(
-                    exact_plan::Stdlib::from_wire(i.args[0] as u8),
-                    Some(exact_plan::Stdlib::Range | exact_plan::Stdlib::ToFixed)
-                )
-        })
+    let e = effects(plan, body);
+    string_checks(plan, body) || e.arithmetic || e.range || e.to_fixed
 }
 
 pub(crate) fn scalar_may_refuse(
@@ -727,6 +727,9 @@ pub(crate) fn scalar_may_refuse(
 }
 
 fn range_may_refuse(plan: &Plan, body: Code, actions: impl Iterator<Item = Code>) -> bool {
+    if !effects(plan, body).range {
+        return false;
+    }
     // Contract bounds toFixed's digits at admission. A range count can still
     // trap unless its operand and every possible writer stay within the VM bound.
     let ops = crate::active::walk(plan, vec![body]);
@@ -739,21 +742,17 @@ fn range_may_refuse(plan: &Plan, body: Code, actions: impl Iterator<Item = Code>
     };
     if ranges.next().is_some()
         || ops.iter().any(|op| {
-            !is_range(op)
-                && !(op.op == Opcode::Call && op.args[0] == exact_plan::Stdlib::Length as u64)
-                && !matches!(
-                    op.op,
-                    Opcode::Number
-                        | Opcode::LoadSlot
-                        | Opcode::LoadDerive
-                        | Opcode::Field
-                        | Opcode::Return
-                )
+            use Opcode::*;
+            match op.op {
+                Call => !is_range(op) && op.args[0] != exact_plan::Stdlib::Length as u64,
+                Number | LoadSlot | LoadDerive | Field | Return => false,
+                _ => true,
+            }
         })
     {
         return true;
     }
-    let Some(count) = at.checked_sub(1).map(|i| &ops[i]) else {
+    let Some(count) = ops[..at].last() else {
         return true;
     };
     if count.op != Opcode::LoadSlot {

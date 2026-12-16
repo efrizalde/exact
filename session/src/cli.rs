@@ -128,7 +128,8 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         Ok(tests) => tests,
         Err(why) => return refused(why),
     };
-    let suite = crate::startup::SuitePlan::new(tests.len() > 1, build);
+    let shared = tests.len() > 1 || tests.iter().any(crate::test_driver::reloads);
+    let suite = crate::startup::SuitePlan::new(shared, build);
     let mut rows = Vec::with_capacity(tests.len());
     let mut failed = 0;
     let mut findings = Vec::new();

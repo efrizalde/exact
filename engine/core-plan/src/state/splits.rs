@@ -83,7 +83,11 @@ impl SavedPane {
             Some(Length(y)),
             Some(Length(x)),
             Some(Auto),
-            height.map(|_| Auto),
+            // The explicit height and top already constrain a mounted sheet. Leave
+            // its authored bottom live so a reactive change to auto is observable.
+            height
+                .filter(|_| !self.owner.is_some_and(|b| b.minimum_margins.is_some()))
+                .map(|_| Auto),
             Some(Keyword(1)),
             Some(Length(width)),
             height.map(Length),
@@ -184,7 +188,14 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         // A fit detent measures the content. Feeding its current sheet height back
         // as a constraint would lock that measurement to the last selected stop.
         let intrinsic_height = owner.is_some()
-            && modal_route.is_some_and(|route| route_uses_fit_content_detent(&self.plan, route));
+            && modal_route.is_some_and(|route| route_uses_fit_content_detent(&self.plan, route))
+            && !(owner.is_some_and(|block| block.minimum_margins.is_some())
+                && self.core.computed_style(slot).is_some_and(|style| {
+                    // After the first report the controller supplies the pinned height.
+                    let pinned = pane.owner.is_some() && !pane.intrinsic_height;
+                    style.insets[2] == StyleValue::Length(0)
+                        && (pinned || style.height == StyleValue::Auto)
+                }));
         let owner = owner.map(|mut block| {
             let ignore = self.ignored_edges(slot).unwrap_or_default();
             block.reserved = if block.cover {
@@ -203,11 +214,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         let previous = pane.overrides();
         if let Some(block) = owner {
             pane.clearance = block.band;
-            for (edge, depth) in pane.clearance.iter_mut().enumerate() {
-                if block.reserved & (1 << edge) == 0 {
-                    *depth = 0;
-                }
-            }
+            retain_edges(&mut pane.clearance, block.reserved);
             if block.reserved & 16 != 0 {
                 // Physical regions overlap. Preserve the full measurement for
                 // readers even if the keyboard covers the entire content box.
@@ -235,12 +242,25 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
 
     /// Depth of the nearest reported band's overlap with a box, in layout units.
     pub fn local_safe_area(&self, slot: SlotId) -> Option<[i32; 4]> {
-        self.port_observation(slot, None)
+        self.observe_port(slot, None)
             .map(|(overlap, _, _, _)| overlap)
     }
 
-    /// Per-edge overlap, reach and distance from the extended bottom to the owner edge.
+    /// Scroll clearance honors the port's own ignored edges. Keep physical
+    /// safe-area measurements intact for env() and local_safe_area().
     pub fn port_observation(
+        &self,
+        slot: SlotId,
+        document: Option<OwnerBlock>,
+    ) -> Option<([i32; 4], [i32; 4], i64, Option<i32>)> {
+        let mut terms = self.observe_port(slot, document)?;
+        if let Some(ignore) = self.ignored_edges(slot) {
+            retain_edges(&mut terms.0, !ignore.container);
+        }
+        Some(terms)
+    }
+
+    fn observe_port(
         &self,
         slot: SlotId,
         document: Option<OwnerBlock>,
@@ -285,6 +305,14 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                 .core
                 .layout_extended(id)
                 .is_some_and(|e| e.scroll().is_some());
+        }
+    }
+}
+
+fn retain_edges(depths: &mut [i32; 4], mask: u8) {
+    for (edge, depth) in depths.iter_mut().enumerate() {
+        if mask & (1 << edge) == 0 {
+            *depth = 0;
         }
     }
 }

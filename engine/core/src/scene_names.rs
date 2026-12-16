@@ -253,6 +253,10 @@ impl NodeNumbers {
     }
     /// The last offset accepted through the host input boundary.
     pub fn scroll_offset(&self, id: SlotId) -> f64 {
+        self.reported_scroll_offset(id).max(0.)
+    }
+    /// Preserve leading rubber-band movement for scroll listeners only.
+    pub fn reported_scroll_offset(&self, id: SlotId) -> f64 {
         self.scroll_offsets
             .as_ref()
             .and_then(|m| m.get(&id))

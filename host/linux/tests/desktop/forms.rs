@@ -1,0 +1,209 @@
+use super::*;
+
+const PICKUP: &str = include_str!("../../../macos/tests/select/app.contract");
+
+#[test]
+fn seeded_select_requires_a_current_desktop_presenter() {
+    let root = tempfile::tempdir().unwrap();
+    let plan = contract::compile(PICKUP).unwrap();
+    for dev in [false, true] {
+        let app = describe(root.path(), &plan, dev).unwrap();
+        assert_eq!(app.provider(&plan), Provider::Commands);
+        let (app, copy) =
+            exact_linux_api::decode_desktop::<false, false>(&encode(&app, &plan).unwrap()).unwrap();
+        assert_eq!(app.provider(&copy), Provider::Commands);
+        let mut incompatible = app;
+        incompatible.payload = Some(exact_linux_api::Payload::Device(Vec::new()));
+        assert!(decode(&encode(&incompatible, &plan).unwrap()).is_err());
+    }
+    let plain = contract::compile("component App:\n  view:\n    button \"Hello\"\n").unwrap();
+    assert_eq!(
+        describe(root.path(), &plain, false)
+            .unwrap()
+            .provider(&plain),
+        Provider::Plain
+    );
+}
+
+const WINDOWS: &str = include_str!("windows.contract");
+
+#[test]
+fn seeded_window_requests_select_a_host_that_can_deliver_them() {
+    let root = tempfile::tempdir().unwrap();
+    let plan = contract::compile(WINDOWS).unwrap();
+    let app = describe(root.path(), &plan, false).unwrap();
+    assert_eq!(app.provider(&plan), Provider::Commands);
+    let bytes = encode(&app, &plan).unwrap();
+    assert!(exact_linux_api::decode_desktop::<false, false>(&bytes).is_ok());
+    let guarded = WINDOWS
+        .replace(
+            "note \"/note\"",
+            "note \"/note\":\n    when signedIn else redirect home",
+        )
+        .replace("  state edits", "  state signedIn = true\n  state edits");
+    let guarded = contract::compile(&guarded).unwrap();
+    assert!(describe(root.path(), &guarded, false)
+        .unwrap_err()
+        .contains("guarded routes"));
+    let simple = contract::compile(
+        r#"routes nav:
+  home "/"
+component App:
+  action fresh:
+    openWindow(path("home"))
+  view:
+    button press=fresh:
+      text "Another"
+"#,
+    )
+    .unwrap();
+    let bare = describe(root.path(), &simple, false).unwrap();
+    assert_eq!(bare.provider(&simple), Provider::Commands);
+    let (_, hello) = super::app("hello");
+    assert_eq!(
+        describe(root.path(), &hello, false)
+            .unwrap()
+            .provider(&hello),
+        Provider::Plain
+    );
+}
+
+#[test]
+fn seeded_workspace_needs_real_panes_and_matching_range_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    let plan = contract::compile(include_str!("workspace.contract")).unwrap();
+    let app = |changes: serde_json::Value| {
+        let mut spec = serde_json::json!({
+            "panes": ["folders", "list", "editor"],
+            "dividers": ["first", "second"],
+            "rows": "notes",
+            "documentTitle": "title",
+            "documentField": "body"
+        });
+        for (key, value) in changes.as_object().unwrap() {
+            spec[key] = value.clone();
+        }
+        let manifest = serde_json::json!({
+            "app": {"id":"org.exact.workspace", "name":"Workspace"},
+            "host": {"linux": {
+                "workspace": spec,
+                "window": {"width":1160, "height":760, "minWidth":820, "minHeight":540}
+            }}
+        });
+        std::fs::write(root.path().join("app.json"), manifest.to_string()).unwrap();
+        describe(root.path(), &plan, false)
+    };
+    let ok = app(serde_json::json!({})).unwrap();
+    let bytes = encode(&ok, &plan).unwrap();
+    assert_eq!(encode(&decode(&bytes).unwrap().0, &plan).unwrap(), bytes);
+    let mut swapped = ok.clone();
+    swapped
+        .workspace
+        .as_mut()
+        .unwrap()
+        .layout
+        .dividers
+        .swap(0, 1);
+    assert!(decode(&encode(&swapped, &plan).unwrap()).is_err());
+    let workspace = ok.workspace.as_ref().unwrap();
+    let mut changed = contract::compile(include_str!("workspace.contract")).unwrap();
+    let inputs: Vec<_> = changed
+        .handlers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.event == exact_plan::EventKind::Input)
+        .map(|(i, _)| i)
+        .collect();
+    changed.handlers.swap(inputs[0], inputs[1]);
+    assert!(
+        workspace.validate(&changed).is_err(),
+        "accepted swapped input handlers"
+    );
+    for (from, to) in [("width=left,", "width=216,"), ("bind=middle", "bind=left")] {
+        let changed =
+            contract::compile(&include_str!("workspace.contract").replace(from, to)).unwrap();
+        assert!(workspace.validate(&changed).is_err(), "accepted {to}");
+    }
+    for change in [
+        serde_json::json!({"dividers":["second","first"]}),
+        serde_json::json!({"dividers":["first"]}),
+        serde_json::json!({"dividers":["first","missing"]}),
+        serde_json::json!({"panes":["list","list","editor"]}),
+        serde_json::json!({"rows":"first"}),
+        serde_json::json!({"documentTitle":" "}),
+        serde_json::json!({"documentField":"notes","rows":"body"}),
+        serde_json::json!({"unknown":true}),
+    ] {
+        assert!(app(change.clone()).is_err(), "accepted {change}");
+    }
+}
+
+#[test]
+fn seeded_fieldbook_workspace_resolves_both_bound_widths() {
+    use exact_linux_api::workspace::Workspace;
+    let (root, plan) = super::app("fieldbook");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+    let reference = &manifest["host"]["linux"];
+    let mut workspace: Workspace = serde_json::from_value(serde_json::json!({
+        "layout": reference["workspace"], "window": reference["window"]
+    }))
+    .unwrap();
+    workspace.validate(&plan).unwrap();
+    workspace.layout.panes.swap(0, 1);
+    assert!(workspace.validate(&plan).is_err());
+    workspace.layout.panes.swap(0, 1);
+    workspace.window.min_width = workspace.window.width + 1;
+    assert!(workspace.validate(&plan).is_err());
+}
+
+#[test]
+fn seeded_document_typing_preferences_reach_each_field() {
+    let root = tempfile::tempdir().unwrap();
+    let plan = contract::compile(include_str!("editor.contract")).unwrap();
+    let app = describe(root.path(), &plan, false).unwrap();
+    assert_eq!(app.provider(&plan), Provider::Commands);
+    let (_, plan) = decode(&encode(&app, &plan).unwrap()).unwrap();
+    let mut h: exact_linux::Host = exact_linux::Host::boot(plan, "/", (), (), (780, 520)).unwrap();
+    h.frame().unwrap();
+    let body = h.find("body").unwrap();
+    assert!(h.companion().nodes[&body].markup_markdown);
+    let prefs = |id| h.companion().nodes[&id].preferences.clone().unwrap();
+    let title = prefs(h.find("title").unwrap());
+    assert!(title.autofocus);
+    assert_eq!(title.autocorrect.as_deref(), Some("off"));
+    assert_eq!(title.spellcheck, Some(false));
+    assert!(!prefs(body).autofocus);
+    assert_eq!(prefs(body).text_replacement, Some(false));
+    assert_eq!(prefs(body).spellcheck, Some(false));
+    let button = h.find("toggle").unwrap();
+    let glass = &h.companion().nodes[&button];
+    assert_eq!(glass.background_material.as_deref(), Some("glass"));
+    assert_eq!(glass.glass_tint, Some([0xFCE8E680, 0x5A1F2280]));
+    h.press(button).unwrap();
+    h.frame().unwrap();
+    assert_eq!(
+        h.companion().nodes[&button].background_material.as_deref(),
+        Some("glass-clear")
+    );
+    assert_eq!(
+        h.companion().nodes[&body]
+            .preferences
+            .as_ref()
+            .unwrap()
+            .spellcheck,
+        Some(true)
+    );
+    assert!(!h.companion().nodes[&body].markup_markdown);
+    let unsupported = include_str!("editor.contract").replace("glass-clear", "thin");
+    let plan = contract::compile(&unsupported).unwrap();
+    assert!(describe(root.path(), &plan, false).is_err());
+    for attr in ["smart-quotes", "smart-dashes", "text-replacement"] {
+        let changed = include_str!("editor.contract").replace(
+            &format!("-exact-{attr}=false"),
+            &format!("-exact-{attr}=true"),
+        );
+        let plan = contract::compile(&changed).unwrap();
+        assert!(describe(root.path(), &plan, false).is_err(), "{attr}");
+    }
+}

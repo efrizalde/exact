@@ -408,3 +408,174 @@ fn keyed_info_replacement_must_establish_its_own_attachment() {
         assert_eq!(engine.url(), if attach { "/" } else { "/detail" });
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn inspector_defaults_preserve_authored_route_and_list_colors() {
+    const DEFAULTS: &str = r#"
+style Page:
+  background-color="-exact-grouped-background"
+style ListGround:
+  background-color="light-dark(#f2f2f7, #000000)"
+"#;
+    let grouped = SOURCE
+        .replace("    info \"/info\"", "      info \"/detail/info\"")
+        .replace("href=\"/info", "href=\"/detail/info")
+        .replace("component App:", &format!("{DEFAULTS}\ncomponent App:"))
+        .replace(
+            "navigationInspector=true",
+            "navigationInspector=true navigationScroll=\"form\"",
+        )
+        .replace(
+            "              column flex=1",
+            r#"              list id="form" listStyle="inset-grouped" flex=1 testId="form":
+                section:
+                  text "Map""#,
+        );
+    for (page, list, expected) in [
+        ("", "", 3),
+        (r#"background-color="-exact-grouped-background""#, "", 2),
+        ("class=Page", "", 2),
+        ("", r#"background-color="light-dark(#f2f2f7, #000000)""#, 1),
+        ("", "class=ListGround", 1),
+        ("class=Page", "class=ListGround", 0),
+        (
+            r##"background-color=(segment == "Map" ? "#ffeecc" : "#ffaaaa")"##,
+            "",
+            2,
+        ),
+    ] {
+        let source = grouped
+            .replace(
+                "navigationInspector=true",
+                &format!("navigationInspector=true {page}"),
+            )
+            .replace("list id=", &format!("list {list} id="));
+        let plan = compile(&source);
+        let mut engine =
+            CoreEngine::new(&plan, 1, host(sample_at(1024., 810.).viewport())).unwrap();
+        engine.open("/detail/info").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let info = node_id(&mut engine, "info");
+        let list_id = node_id(&mut engine, "form");
+        let row = &scene.row::<exact_scene::Chrome>(info).unwrap().0;
+        assert_eq!(row.scroll, list_id);
+        assert!(scene.row::<exact_scene::Paint>(info).is_some());
+        assert!(scene.row::<exact_scene::Paint>(list_id).is_some());
+        assert_eq!(row.implicit_backgrounds, expected, "{page} / {list}");
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn implicit_fills_follow_the_named_scroll_and_the_live_inspector_pair() {
+    let source = SOURCE
+        .replace("    info \"/info\"", "      info \"/detail/info\"")
+        .replace("href=\"/info", "href=\"/detail/info")
+        .replace("navigationInspector=true", "navigationInspector=true navigationScroll=\"form\"")
+        .replace("press=selectActivities", "press=selectActivities testId=\"change\"")
+        .replace("              column flex=1", r#"              if segment == "Map":
+                list id="form" listStyle="inset-grouped" flex=1 testId="map":
+                  section:
+                    text "Map"
+              else:
+                list id="form" listStyle="inset-grouped" background-color="red" flex=1 testId="activities":
+                  section:
+                    text "Activities""#);
+    for inspector in [true, false] {
+        let plan = compile(&source.replace(
+            "navigationInspector=true",
+            if inspector {
+                "navigationInspector=true"
+            } else {
+                ""
+            },
+        ));
+        let mut engine =
+            CoreEngine::new(&plan, 1, host(sample_at(1024., 810.).viewport())).unwrap();
+        engine.open("/detail/info").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let info = node_id(&mut engine, "info");
+        let check = |scene: &Snapshot, scroll, expected| {
+            let row = scene.row::<exact_scene::Chrome>(info).unwrap().0;
+            assert_eq!(row.scroll, scroll);
+            assert_eq!(
+                row.implicit_backgrounds,
+                if inspector { expected } else { 0 }
+            );
+        };
+        check(&scene, node_id(&mut engine, "map"), 3);
+        let node = node_id(&mut engine, "change");
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        check(&scene, node_id(&mut engine, "activities"), 1);
+        for (width, flags) in [(390., 0), (1024., 1)] {
+            assert_eq!(
+                engine.resize_with_sample(sample_at(width, 810.)),
+                Verdict::Accepted
+            );
+            sync_snapshot(&mut engine, &mut scene);
+            check(&scene, node_id(&mut engine, "activities"), flags);
+        }
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn split_defaults_follow_the_primary_list_without_an_inspector() {
+    let base = SOURCE
+        .replace("navigationInspector=true", "")
+        .replace(
+            "navigationSplit=\"split\"",
+            "navigationSplit=\"split\" navigationScroll=\"pages\"",
+        )
+        .replace(
+            r#"            link href="/detail" height=64:
+              text "Open landmark""#,
+            r#"            list id="pages" listStyle="inset-grouped" flex=1 testId="pages":
+              section:
+                link href="/detail" height=64:
+                  text "Open landmark""#,
+        );
+    for (page, list, expected) in [
+        ("", "", 3),
+        (r#"background-color="-exact-grouped-background""#, "", 2),
+        ("", r#"background-color="-exact-grouped-background""#, 1),
+        ("class=Fill", "class=Fill", 0),
+    ] {
+        let source = base
+            .replace(
+                "component App:",
+                "style Fill:\n  background-color=\"-exact-grouped-background\"\ncomponent App:",
+            )
+            .replace("navigationSplit=", &format!("{page} navigationSplit="))
+            .replace("listStyle=", &format!("{list} listStyle="));
+        let plan = compile(&source);
+        assert!(plan.route_inspectors.is_empty());
+        let mut engine =
+            CoreEngine::new(&plan, 1, host(sample_at(1024., 810.).viewport())).unwrap();
+        engine.open("/detail").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let root = node_id(&mut engine, "sidebar");
+        let pages = node_id(&mut engine, "pages");
+        let row = scene.row::<exact_scene::Chrome>(root).unwrap().0;
+        assert_eq!(row.scroll, pages);
+        assert_eq!(row.implicit_backgrounds, expected, "{page} / {list}");
+        let detail = node_id(&mut engine, "detail");
+        assert_eq!(
+            scene
+                .row::<exact_scene::Chrome>(detail)
+                .unwrap()
+                .0
+                .implicit_backgrounds,
+            0
+        );
+    }
+}

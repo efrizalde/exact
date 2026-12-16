@@ -20,6 +20,14 @@ component App:
             text "Peaks" testId="first"
           button press=toggle min-height=240 testId="covered":
             text "Peak"
+          row:
+            text "Height"
+          row border-top-width=0 border-bottom-width=0:
+            text "Custom edges"
+          row:
+            text "Location"
+          row:
+            text "Region"
         section:
           header position="sticky" top=0 hover=hoverChanged background-color="#ffeedd":
             text "Valleys" testId="second"

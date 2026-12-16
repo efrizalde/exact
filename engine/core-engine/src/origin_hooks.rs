@@ -370,10 +370,17 @@ where
         self.drain();
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
         let eligible = |slot: exact_core::SlotId| {
-            let (exact_scene::Kind::Field, site) = self.view.sites.site(session.core(), slot)?
-            else {
+            let (kind, site) = self.view.sites.site(session.core(), slot)?;
+            #[cfg(any(not(exact_core_product), exact_date_input))]
+            let accepts = matches!(
+                kind,
+                exact_scene::Kind::Field | exact_scene::Kind::Date | exact_scene::Kind::Time
+            );
+            #[cfg(not(any(not(exact_core_product), exact_date_input)))]
+            let accepts = kind == exact_scene::Kind::Field;
+            if !accepts {
                 return None;
-            };
+            }
             let node = session.reader().number(slot)?;
             (!self.covers(slot, node)).then_some((slot, site, node))
         };

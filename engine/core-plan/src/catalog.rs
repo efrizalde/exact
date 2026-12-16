@@ -23,12 +23,20 @@ pub fn name(rows: &[(u16, &'static str)], id: u16) -> Option<&'static str> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionHost {
     Portable,
+    Gtk,
     UIKit,
     AppKit,
     AndroidCanvas,
 }
 
 impl AdmissionHost {
+    pub(crate) fn supports_clipboard(self) -> bool {
+        matches!(
+            self,
+            Self::UIKit | Self::AppKit | Self::AndroidCanvas | Self::Gtk
+        )
+    }
+
     // UIKit shares web metrics. A portable host can request iOS layout in a test.
     pub(crate) fn uikit_viewport(self, column: Option<crate::StyleColumn>) -> bool {
         self == Self::UIKit || (self == Self::Portable && column == Some(crate::StyleColumn::Ios))

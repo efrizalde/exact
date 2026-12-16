@@ -1,5 +1,14 @@
 use super::*;
 
+impl FlexDirection {
+    pub(super) const BY_TAG: [Self; 4] = [
+        Self::Row,
+        Self::Column,
+        Self::RowReverse,
+        Self::ColumnReverse,
+    ];
+}
+
 impl StyleValue {
     /// The scene identity of a closed border width or style, preserved at equal geometry.
     pub fn edge_scalar(self) -> Option<u32> {
@@ -34,6 +43,10 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
     Ok(match tag {
         1 => V::Length(i32::from_le_bytes(bytes(input)?)),
         30 => V::ControllerMargin(i32::from_le_bytes(bytes(input)?)),
+        33 => V::ControllerPadding(
+            i32::from_le_bytes(bytes(input)?),
+            i32::from_le_bytes(bytes(input)?),
+        ),
         2 => V::Percent(i32::from_le_bytes(bytes(input)?)),
         3 => V::Auto,
         4 => V::Color(u32::from_le_bytes(bytes(input)?)),
@@ -43,7 +56,7 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
                 .ok_or(MalformedStyle)?,
         ),
         6 => V::FlexDirection(
-            *[FlexDirection::Row, FlexDirection::Column]
+            *FlexDirection::BY_TAG
                 .get(byte(input)? as usize)
                 .ok_or(MalformedStyle)?,
         ),
@@ -168,6 +181,10 @@ fn write_value(out: &mut Vec<u8>, value: StyleValue) {
     match value {
         V::Length(x) => word(1, x as u32),
         V::ControllerMargin(x) => word(30, x as u32),
+        V::ControllerPadding(outer, inner) => {
+            word(33, outer as u32);
+            out.extend_from_slice(&inner.to_le_bytes());
+        }
         V::Percent(x) => word(2, x as u32),
         V::Auto => out.push(3),
         V::Color(x) => word(4, x),
@@ -438,4 +455,20 @@ fn linked_lengths_round_trip_only_on_sizes_and_positions_with_a_finite_term() {
     assert!(!StylePropId::WIDTH.accepts(size(0, 1.)));
     assert!(!StylePropId::WIDTH.accepts(size(1, f64::INFINITY)));
     assert!(core::mem::size_of::<StyleValue>() <= 12);
+}
+
+#[test]
+fn controller_padding_requires_two_distances_and_a_side() {
+    let value = StyleValue::ControllerPadding(1024, 1280);
+    let mut encoded = Vec::new();
+    write_value(&mut encoded, value);
+    assert_eq!(read_value(encoded[0], &mut &encoded[1..]), Ok(value));
+    assert!(read_value(encoded[0], &mut &encoded[1..8]).is_err());
+    for side in [StylePropId::PAD_LEFT, StylePropId::PAD_RIGHT] {
+        assert!(side.accepts(value));
+        assert!(!side.accepts(StyleValue::ControllerPadding(-1, 0)));
+        assert!(!side.accepts(StyleValue::ControllerPadding(0, -1)));
+    }
+    assert!(!StylePropId::PAD_TOP.accepts(value));
+    assert!(!StylePropId::MARGIN_LEFT.accepts(value));
 }

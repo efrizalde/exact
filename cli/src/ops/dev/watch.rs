@@ -29,7 +29,7 @@ pub struct InputWatch {
     web: BTreeSet<PathBuf>,
     macos: BTreeSet<PathBuf>,
     seen: Snapshot,
-    mac_imports: Option<Vec<(PathBuf, Option<Stamp>)>>,
+    ts_imports: Option<Vec<(PathBuf, Option<Stamp>)>>,
 }
 
 impl Snapshot {
@@ -53,13 +53,13 @@ impl InputWatch {
             root,
             web: BTreeSet::new(),
             macos: BTreeSet::new(),
-            mac_imports: None,
+            ts_imports: None,
         }
     }
 
-    pub fn watch_macos(&mut self) {
-        self.mac_imports = Some(
-            exact_macos::calls::watch_inputs(&self.root)
+    pub fn watch_typescript(&mut self) {
+        self.ts_imports = Some(
+            exact_js_ts_build::calls::watch_inputs(&self.root)
                 .into_iter()
                 .map(|path| {
                     let stamp = probe(&path);
@@ -96,14 +96,14 @@ impl InputWatch {
             if !manual
                 && next == self.seen
                 && self
-                    .mac_imports
+                    .ts_imports
                     .as_ref()
                     .is_none_or(|inputs| inputs.iter().all(|(path, stamp)| probe(path) == *stamp))
             {
                 return;
             }
-            if self.mac_imports.is_some() {
-                self.watch_macos();
+            if self.ts_imports.is_some() {
+                self.watch_typescript();
             }
             self.seen = next;
             manual = false;
@@ -182,7 +182,7 @@ mod tests {
         let value = package.join("value.ts");
         fs::write(&value, "export const answer = 1;").unwrap();
         let mut inputs = InputWatch::new(&app);
-        inputs.watch_macos();
+        inputs.watch_typescript();
         fs::write(package.join("unused.ts"), "unreachable").unwrap();
         fs::create_dir_all(modules.join("unrelated")).unwrap();
         fs::create_dir_all(app.join("node_modules/@shared/unrelated")).unwrap();

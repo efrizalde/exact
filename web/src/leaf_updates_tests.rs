@@ -11,6 +11,9 @@ fn leaf_updates_require_direct_leaf_reads_and_refuse_every_missing_hook() {
     plan.facts.binding_graph.set(true);
     assert_eq!(slots(&plan).len(), 1);
     assert!(enabled(&plan));
+    plan.facts.binding_graph.set(false);
+    assert!(!enabled(&plan));
+    plan.facts.binding_graph.set(true);
     let source = include_str!("mutation.js");
     assert!(turn(&plan, source.into()).is_ok());
     for seed in [String::new(), "/*turn.validate*/prepared=view();".repeat(2)] {

@@ -309,6 +309,7 @@ extension SessionView {
       updateAppScrollExtent(view, snapshot.scrollExtent(id))
     }
     placementScale = grid.scale
+    applyMacGroupedLines(self, snapshot, placementIds, grid)
     applyMacSectionHeaders(
       self, snapshot, placementIds, grid, changed: whole || newScale ? nil : touched)
     lastApplyPlacementCount = placedCount

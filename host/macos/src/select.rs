@@ -26,6 +26,7 @@ pub struct SelectedPlan {
     pub scroll: bool,
     pub virtual_lists: bool,
     pub pinned_headers: bool,
+    pub grouped_rows: bool,
     pub viewport: bool,
     pub opening_cover: bool,
     pub window_page: bool,
@@ -466,6 +467,7 @@ pub(crate) fn select_with_modules(
             .any(|node| exact_core_plan::suppress_focus_ring::<{ u32::MAX }>(plan, &node));
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
+    let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
     let native_hints = native_views
         || image_events.any()
         || growing_textarea
@@ -493,13 +495,9 @@ pub(crate) fn select_with_modules(
         || fades
         || transform
         || webview
-        || native_views
         || video
         || viewport
-        || hover
-        || pointer
-        || mouse_press
-        || field_keys;
+        || pointer_or_field_keys;
     let scroll = selection::native(plan, "Scroll");
     let field = selection::native(plan, "Field");
     let textarea = selection::textarea(plan);
@@ -514,29 +512,11 @@ pub(crate) fn select_with_modules(
         clock || dialog_commands,
         scroll,
         false,
-        native_views
-            || dialogs
-            || form_controls
-            || context_menus
-            || hover
-            || pointer
-            || mouse_press
-            || field_keys
-            || hrefs,
+        native_views || dialogs || form_controls || context_menus || pointer_or_field_keys || hrefs,
     );
     let transport = !plan.fetches.is_empty();
     let piece = match captured {
-        Some(c)
-            if c.clock
-                || scroll
-                || hover
-                || pointer
-                || mouse_press
-                || field_keys
-                || dialog_commands =>
-        {
-            "inputs"
-        }
+        Some(c) if c.clock || scroll || pointer_or_field_keys || dialog_commands => "inputs",
         Some(_) => "shown",
         None if transport => "transport",
         None => "session",
@@ -577,7 +557,9 @@ pub(crate) fn select_with_modules(
         bound_path: false,
         date_picker: false,
         select_control: false,
+        wall_clock: false,
         button_metrics: false,
+        root_settings: plan.root_settings_required(),
         mac_store: config.store.then(|| "store.rs".into()),
         mac_store_package: None,
         mac_store_sources: if config.store && config.store_sources.is_empty() {
@@ -654,6 +636,10 @@ pub(crate) fn select_with_modules(
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
         pinned_headers: scroll && selection::pinned_headers(plan),
+        grouped_rows: plan
+            .bindings
+            .iter()
+            .any(|b| exact_core_plan::presentation::grouped_row(&b)),
         scroll,
         virtual_lists,
         viewport,
@@ -814,7 +800,9 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
             bound_path: false,
             date_picker: false,
             select_control: false,
+            wall_clock: false,
             button_metrics: false,
+            root_settings: false,
             mac_store: None,
             mac_store_package: None,
             mac_store_sources: Vec::new(),
@@ -833,6 +821,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,
+        grouped_rows: true,
         viewport: true,
         opening_cover: false,
         window_page: true,

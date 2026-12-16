@@ -25,7 +25,7 @@ use super::{computed, has, literal};
 use crate::LowerError;
 use contract_syntax::{BinOp, Component, Expr, File, Node, Span, Stmt, UnOp};
 use contract_types::Checked;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// The tags that are controls a person operates.
 const CONTROLS: &[&str] = &["button", "link", "input", "select", "textarea"];
@@ -52,14 +52,15 @@ struct App<'a> {
     /// The authored file, whose components still hold their `children`.
     file: &'a File,
     /// The root's actions by name, the first of each.
-    actions: std::collections::HashMap<&'a str, &'a contract_syntax::Action>,
+    actions: HashMap<&'a str, &'a contract_syntax::Action>,
     /// States a `tab` or a `radio` reads its selection from.
     picked: BTreeSet<String>,
+    states: BTreeSet<&'a str>,
 }
 
 impl<'a> App<'a> {
     fn new(root: &'a Component, file: &'a File) -> Self {
-        let mut actions = std::collections::HashMap::new();
+        let mut actions = HashMap::new();
         for a in &root.actions {
             actions.entry(a.name.as_str()).or_insert(a);
         }
@@ -68,6 +69,7 @@ impl<'a> App<'a> {
             file,
             actions,
             picked: BTreeSet::new(),
+            states: root.states.iter().map(|s| s.name.as_str()).collect(),
         };
         let mut picked = BTreeSet::new();
         let mut stack: Vec<&Node> = root.view.iter().collect();
@@ -101,7 +103,7 @@ impl<'a> App<'a> {
             let r = self.root;
             if let Some(d) = r.derives.iter().find(|d| d.name == name) {
                 idents(&d.expr, &mut names);
-            } else if r.states.iter().any(|s| s.name == name) {
+            } else if self.states.contains(name.as_str()) {
                 reads.states.insert(name);
             } else if let Some(resource) = r.resources.iter().find(|x| x.name == name) {
                 if resource.source == "exactViewport" {
@@ -180,6 +182,20 @@ impl<'a> App<'a> {
     /// a loop over the router's stacks, whose tab panels are routes'.
     fn walk(&self, nodes: &[Node], routed: bool, out: &mut Vec<LowerError>) {
         let mut paired = BTreeSet::new();
+        let mut pages = HashMap::<_, Vec<_>>::new();
+        let mut screens = Vec::new();
+        for (i, node) in nodes.iter().enumerate() {
+            if let Some((cond, body)) = single_when(node) {
+                if let Some((state, page, test)) = self.page_test(cond) {
+                    pages.entry(state).or_default().push((i, page, test, body));
+                }
+                let mut seen = Seen::default();
+                look(body, &mut seen);
+                if seen.heading && seen.controls >= 2 {
+                    screens.push((i, cond, body));
+                }
+            }
+        }
         for (i, node) in nodes.iter().enumerate() {
             if paired.contains(&i) {
                 continue;
@@ -200,53 +216,33 @@ impl<'a> App<'a> {
                     }
                 }
                 Node::When { .. } | Node::Match { .. } => {
-                    let mut arms = choice(node);
-                    let mut grouped = false;
-                    let named = single_when(node).and_then(|(cond, then)| {
-                        let (state, page, test) = self.page_test(cond)?;
-                        let mut group = vec![(Some(test), then)];
-                        let mut pages = BTreeSet::from([page]);
-                        let mut members = Vec::new();
-                        for (j, sibling) in nodes.iter().enumerate().skip(i + 1) {
-                            let Some((other, body)) = single_when(sibling) else {
-                                continue;
-                            };
-                            if paired.contains(&j) {
-                                continue;
-                            }
-                            match self.page_test(other) {
-                                Some((s, p, t)) if s == state && pages.insert(p) => {
-                                    group.push((Some(t), body));
+                    let arms = choice(node);
+                    let grouped = single_when(node).is_some_and(|(cond, body)| {
+                        if let Some((state, _, _)) = self.page_test(cond) {
+                            let mut names = BTreeSet::new();
+                            let mut group = Vec::new();
+                            let mut members = Vec::new();
+                            for &(j, page, test, arm) in &pages[state] {
+                                if j >= i && !paired.contains(&j) && names.insert(page) {
+                                    group.push((Some(test), arm));
                                     members.push(j);
                                 }
-                                _ => {}
+                            }
+                            if self.swaps(&group) {
+                                paired.extend(members);
+                                return true;
                             }
                         }
-                        (group.len() >= 2 && self.swaps(&group)).then_some((group, members))
+                        screens.iter().any(|&(j, other, arm)| {
+                            j > i
+                                && !paired.contains(&j)
+                                && self.complementary(cond, other).is_some_and(|(a, b)| {
+                                    self.swaps(&[(Some(a), body), (Some(b), arm)])
+                                })
+                                && paired.insert(j)
+                        })
                     });
-                    if let Some((group, members)) = named {
-                        arms = group;
-                        grouped = true;
-                        paired.extend(members);
-                    } else if let Some((cond, then)) = single_when(node) {
-                        for (j, sibling) in nodes.iter().enumerate().skip(i + 1) {
-                            if paired.contains(&j) {
-                                continue;
-                            }
-                            if let Some((other, body)) = single_when(sibling) {
-                                if let Some((a, b)) = self.complementary(cond, other) {
-                                    let pair = vec![(Some(a), then), (Some(b), body)];
-                                    if self.swaps(&pair) {
-                                        arms = pair;
-                                        grouped = true;
-                                        paired.insert(j);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if self.swaps(&arms) && (grouped || !self.wraps_slot(node.span())) {
+                    if grouped || (self.swaps(&arms) && !self.wraps_slot(node.span())) {
                         let what = if matches!(node, Node::Match { .. }) {
                             "match"
                         } else {
@@ -312,7 +308,7 @@ impl<'a> App<'a> {
             Expr::Binary(BinOp::Eq, a, b, _) => match (&**a, &**b) {
                 (Expr::Ident(state, _), Expr::Str(page, _))
                 | (Expr::Str(page, _), Expr::Ident(state, _))
-                    if self.root.states.iter().any(|s| &s.name == state) =>
+                    if self.states.contains(state.as_str()) =>
                 {
                     Some((state, page, e))
                 }
@@ -327,8 +323,7 @@ impl<'a> App<'a> {
 
     /// Whether a choice's arms compare one state with three pages or more.
     fn names_pages(&self, arms: &[(Option<&Expr>, &[Node])]) -> bool {
-        let mut pages: std::collections::HashMap<&str, BTreeSet<&str>> =
-            std::collections::HashMap::new();
+        let mut pages = HashMap::<_, BTreeSet<_>>::new();
         for (state, page, _) in arms.iter().filter_map(|(c, _)| self.page_test((*c)?)) {
             pages.entry(state).or_default().insert(page);
         }
@@ -349,7 +344,7 @@ impl<'a> App<'a> {
             // predicates do not establish a split, even if the states oppose.
             for (av, ap) in [(av, ap), (ap, av)] {
                 for (bv, bp) in [(bv, bp), (bp, bv)] {
-                    if same(av, bv) && self.viewport_only(av) && complements(ap, bp) {
+                    if same(av, bv) && complements(ap, bp) && self.viewport_only(av) {
                         return Some((ap, bp));
                     }
                 }
@@ -361,6 +356,9 @@ impl<'a> App<'a> {
     /// Whether a choice between `arms` swaps the page's screens: two arms
     /// or more are screens, keyed on states a press inside one moves.
     fn swaps(&self, arms: &[(Option<&Expr>, &[Node])]) -> bool {
+        if arms.len() < 2 {
+            return false;
+        }
         let named = self.names_pages(arms);
         // An arm keyed on a resource or a mutation, and a last `else` after
         // one, is a loading, error or empty view. Viewport reads count here too:

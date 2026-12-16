@@ -80,10 +80,10 @@ extension MacImageLoader {
     let parent = NSView(frame: view.frame)
     parent.addSubview(view)
     var reports: [CGSize] = []
-    func render(_ points: CGFloat = 48) {
+    func render(_ points: CGFloat = 48, weight: NSFont.Weight = .regular) {
       view.configure(
         source: "sf/hexagon.fill", kind: 2, fit: 2, tint: .blue, label: "Badge",
-        symbolPointSize: points,
+        symbolPointSize: points, symbolWeight: weight,
         scale: 2, loader: loader, onNatural: { if let size = $0 { reports.append(size) } })
       view.layout()
     }
@@ -132,6 +132,21 @@ extension MacImageLoader {
       reports == [first, intrinsic(24), first, first], "retry skipped at the same bounds")
     let redPixels = view.currentImage!.dataProvider!.data! as Data
     precondition(redPixels != blue!.dataProvider!.data! as Data, "retry kept the old tint")
+
+    parent.addSubview(view)
+    render(24)
+    let regular = view.currentImage!
+    let heavy = NSImage(systemSymbolName: "hexagon.fill", accessibilityDescription: nil)!
+      .withSymbolConfiguration(.init(pointSize: 24, weight: .black))!.size
+    render(24, weight: .black)
+    let bold = view.currentImage!
+    precondition(
+      !CFEqual(regular.dataProvider!.data!, bold.dataProvider!.data!),
+      "a new symbol weight reused the previous glyph")
+    precondition(reports.last == heavy, "natural size lost the symbol weight")
+    let count = reports.count
+    render(24, weight: .black)
+    precondition(reports.count == count && view.currentImage === bold)
   }
 
   @MainActor static func checkSymbols() {

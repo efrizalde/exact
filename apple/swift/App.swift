@@ -25,6 +25,12 @@ func afterFrameCommit(_ action: @escaping () -> Void) -> CFRunLoopObserver? {
 // With a scene manifest, UIKit sends URLs only to the scene delegate.
 @main
 final class AppDelegate: LaunchAppDelegate, UIApplicationDelegate {
+  // Keep UIKit's C entry point visible to tools that launch the stamped host.
+  static func main() {
+    UIApplicationMain(
+      CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(AppDelegate.self))
+  }
+
   private var exactApp: UnsafeMutableRawPointer?
   private var nextSessionId: UInt64 = 0
   private var didConnectWindow = false
@@ -474,7 +480,7 @@ final class ScreenController: LaunchScreen {
           #endif
           element.accessibilityIdentifier = testIdentifier(id) ?? String(id)
           element.accessibilityLabel = snapshot.name(id)
-          element.accessibilityTraits = snapshot.role(id).traits
+          element.accessibilityTraits = snapshot.role(id).traits(for: snapshot.node(id)?.kind)
           element.accessibilityFrameInContainerSpace =
             frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite
               && frame.size.height.isFinite ? frame : .zero

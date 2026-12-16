@@ -501,11 +501,23 @@ fn access(table: &Value, rust: &mut String) -> String {
     let access = lines(mapped, |r| {
         let u = &r["uikit"];
         let flag = |k: &str| u[k].as_bool().unwrap_or(false);
+        let base_traits = traits(&u["traits"]);
+        let (prep, traits_expr) = match u["ios17_traits"].as_array().filter(|t| !t.is_empty()) {
+            Some(_) => {
+                let extra = traits(&u["ios17_traits"]);
+                (
+                    format!(
+                        "\n            var t: UIAccessibilityTraits = {base_traits}\n            if #available(iOS 17.0, *) {{ t.formUnion({extra}) }}\n           "
+                    ),
+                    "t".to_owned(),
+                )
+            }
+            None => (String::new(), base_traits),
+        };
         let mapping = format!(
-            "        case .{}: return SceneAccess(element: {}, traits: {}, container: .{}, named: {}, modal: {}, percent: {})",
+            "        case .{}:{prep} return SceneAccess(element: {}, traits: {traits_expr}, container: .{}, named: {}, modal: {}, percent: {})",
             swift_case(s(r)),
             flag("element"),
-            traits(&u["traits"]),
             u["container"].as_str().unwrap_or("none"),
             flag("named"),
             flag("modal"),
@@ -1072,13 +1084,21 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     );
     // A role UIKit does not present has no trait: the host refuses it before it is read.
     let trait_of = |r: &Value| {
-        r["uikit"].as_str().filter(|t| !t.is_empty()).map_or("[]".into(), |t| format!(".{t}"))
+        let Some(base) = r["uikit"].as_str().filter(|t| !t.is_empty()) else {
+            return "[]".into();
+        };
+        match r["uikit_text_trait"].as_str() {
+            Some(extra) => {
+                format!("kind() == SceneKind.text.rawValue ? [.{base}, .{extra}] : .{base}")
+            }
+            None => format!(".{base}"),
+        }
     };
     let traits =
         lines(roles, |r| format!("        case .{}: return {}", swift_case(s(r)), trait_of(r)));
     w!(
         swift,
-        "#if canImport(UIKit)\nimport UIKit\nextension SceneRole {{\n    var traits: UIAccessibilityTraits {{\n        \
+        "#if canImport(UIKit)\nimport UIKit\nextension SceneRole {{\n    func traits(for kind: @autoclosure () -> UInt32?) -> UIAccessibilityTraits {{\n        \
          switch self {{\n{traits}        }}\n    }}\n}}\n#endif\n"
     );
     let native = list(&table["tables"]).iter().any(|r| r["feature"] == "native");

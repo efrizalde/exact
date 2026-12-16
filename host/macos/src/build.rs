@@ -19,7 +19,7 @@ use exact_apple_tool::{
     build::{
         build_target_core_archive, build_target_dynamic_core_archive,
         build_target_origin_archive_with_options, build_target_world_archive_with_options,
-        core_archive_recipe, delivery,
+        core_archive_recipe, delivery, link_swift_product,
         native_views::{local, reuse},
         scene_headers,
     },
@@ -398,13 +398,12 @@ fn build_compiled(
     } else {
         None
     };
-    let mut world_archive: Option<PathBuf> = None;
-    if let Some((w_arc, _)) = world_build {
+    let world_archive = world_build.map(|(archive, _)| archive);
+    if world_archive.is_some() {
         selected.worlds = true;
         selected.archive_plan.worlds = true;
         selected.no_std = false;
         selected.styled_measure = true;
-        world_archive = Some(w_arc);
     }
 
     if selected.origin
@@ -841,7 +840,7 @@ fn build_compiled(
         swift_args.push(w_arc.display().to_string());
     }
     swift_args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
-    run_swift(&swift_args, &work_dir)
+    link_swift_product(&mut swift_args, &work_dir, &stage_exec, selected.worlds)
         .map_err(|e| format!("compile/link macOS Swift host: {e:?}"))?;
 
     let dsym_archive = if options.release {

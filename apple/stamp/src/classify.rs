@@ -239,13 +239,16 @@ pub(crate) fn classify_and_compile(
     } else {
         Flavor::Release
     };
-    let (plist, entitlements) = options_from_manifest(
+    let (plist, mut entitlements) = options_from_manifest(
         &manifest,
         flavor,
         req.overrides,
         template.map_or(&manifest.name, |t| &t.executable_name),
         req.development_host.map(|dev| dev.manifest.sdk.clone()),
     )?;
+    // The iOS simulator kills an ad hoc signed app at launch when its
+    // signature carries `get-task-allow`.
+    entitlements.get_task_allow &= req.sdk == SdkTarget::Device;
     let stampable = flavor == Flavor::Development && reasons.is_empty();
     let build_mode = plan_ios_build_mode(
         req.host_target,

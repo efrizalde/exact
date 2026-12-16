@@ -44,6 +44,19 @@ component App:
             text "Peaks"
           button press=click min-height=240:
             text "Peak"
+          row:
+            text "Atlas"
+          row:
+            image "symbol:sf/star"
+            text "Starred"
+          row border-bottom-width=0:
+            text "Custom"
+          row border-top-width=0:
+            text "Fourth"
+          row padding-left=(stage == 1 ? 31 : 24):
+            text "Offset"
+          row:
+            text "Last"
         section:
           header position="sticky" top=0 hover=hoverChanged:
             text "Valleys"

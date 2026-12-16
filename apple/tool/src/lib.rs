@@ -35,7 +35,24 @@ pub fn root() -> PathBuf {
 
 fn tool_command(program: impl AsRef<OsStr>) -> Command {
     raise_open_file_limit();
-    Command::new(program)
+    Command::new(tool_program(
+        program.as_ref(),
+        std::env::var_os("EXACT_APPLE_TOOLS").as_deref(),
+        &std::env::current_dir().unwrap_or_default(),
+    ))
+}
+
+/// The program a build runs for `program`. `tools` (`EXACT_APPLE_TOOLS`) names a directory
+/// whose `xcrun` and `codesign` replace the system's, so a host without Xcode supplies its own.
+/// A relative `tools` is taken from `cwd`, never from the directory a child runs in.
+fn tool_program(program: &OsStr, tools: Option<&OsStr>, cwd: &Path) -> PathBuf {
+    let program = Path::new(program);
+    match (tools, program.file_name()) {
+        (Some(dir), Some(name)) if name == "xcrun" || name == "codesign" => {
+            cwd.join(dir).join(name)
+        }
+        _ => program.to_path_buf(),
+    }
 }
 
 /// Raises the soft limit of open files that this process's children inherit. A build that
@@ -70,25 +87,22 @@ pub fn run(program: &str, args: &[String]) -> Result<String> {
 
 /// Installed compilers have all their inputs in the toolchain and the app directory.
 pub fn run_in(directory: &Path, program: &str, args: &[String]) -> Result<String> {
-    let output = tool_command(program)
-        .args(args)
-        .current_dir(directory)
-        .output()
-        .map_err(|e| {
-            Failure::environment(format!(
-                "cannot start {program}: {e}; install the pinned toolchain and the Xcode SDK"
-            ))
-        })?;
-    if !output.status.success() {
-        return Err(Failure::Internal(format!(
-            "{program} {} refused ({}):\n{}\n{}",
-            args.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )));
+    let mut command = tool_command(program);
+    command.args(args).current_dir(directory);
+    let output = command.output().map_err(|e| {
+        let hint = "install the pinned toolchain and the Xcode SDK";
+        Failure::environment(format!("cannot start {program}: {e}; {hint}"))
+    })?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() {
+        return Ok(stdout.trim().into());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let args = args.join(" ");
+    let status = output.status;
+    Err(Failure::Internal(format!(
+        "{program} {args} refused ({status}):\n{stdout}\n{stderr}"
+    )))
 }
 
 /// The row owns the compiler cache across build products. Local builds keep it with the work.
@@ -118,10 +132,13 @@ pub fn sdk_tool(program: &str, args: &[String]) -> Result<String> {
     })
 }
 
-/// Ends a process this operation launched. One that has already exited is stopped; any other
-/// refusal (a PID this user may not signal) is an error.
+/// Stop a process this operation launched. Accept only success or an already exited process.
 pub fn terminate(pid: i32) -> Result<()> {
-    match run("/bin/kill", &strings(&["-TERM", &pid.to_string()])) {
+    termination_result(run("/bin/kill", &strings(&["-TERM", &pid.to_string()])))
+}
+
+fn termination_result(signal: Result<String>) -> Result<()> {
+    match signal {
         Err(Failure::Internal(message)) if message.contains("No such process") => Ok(()),
         other => other.map(drop),
     }

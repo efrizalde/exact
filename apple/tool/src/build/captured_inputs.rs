@@ -6,6 +6,7 @@ pub struct CapturedInputs {
     pub shown: bool,
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct LinkSelection {
     pub native: bool,
     pub reports: bool,
@@ -468,16 +469,10 @@ fn image_take_selects_paired_only_when_reports_selected() {
             &mut header,
             &mut swift,
             LinkSelection {
-                native: false,
                 reports,
-                development: false,
-                inspect: false,
                 companion: true,
                 accessible,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         assert!(
@@ -550,14 +545,14 @@ fn back_guard_products_use_the_ordinary_acknowledgement() {
 
 #[test]
 fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
-    for (action, attribute) in [
-        ("focus(\"search\")", ""),
-        ("selectText(\"search\")", ""),
-        ("blur()", ""),
-        ("setScheme(\"dark\")", ""),
-        ("saved = \"done\"", ""),
-        ("saved = \"done\"", "autofocus=true"),
-        ("blur()", "autofocus=true"),
+    for (action, attribute, expected) in [
+        ("focus(\"search\")", "", true),
+        ("selectText(\"search\")", "", true),
+        ("blur()", "", true),
+        ("setScheme(\"dark\")", "", false),
+        ("saved = \"done\"", "", false),
+        ("saved = \"done\"", "autofocus=true", false),
+        ("blur()", "autofocus=true", true),
     ] {
         let plan = contract::compile(&format!(
             "component App\n  state saved = \"\"\n  action edit\n    {action}\n  view\n    column\n      input id=\"search\" value=saved aria-label=\"Editor\" {attribute}\n      button press=edit\n        text \"Go\"\n"
@@ -568,21 +563,14 @@ fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
             &mut header,
             &mut swift,
             FieldEntries {
-                origin: None,
-                canvas: false,
                 selected: CapturedInputs::for_plan(&plan, false, false, false, false),
                 companion: true,
-                submit: false,
-                completion: false,
                 commands: exact_core_link::plan_uses_field_commands(&plan),
                 autofocus: crate::selection::autofocus(&plan),
-                image_queue_probe: false,
-                secure: false,
                 shown: true,
+                ..Default::default()
             },
         );
-        let expected =
-            action.starts_with("focus") || action == "blur()" || action.starts_with("selectText");
         assert_eq!(
             sources.iter().any(|p| p.ends_with("FieldAutofocus.swift")),
             !attribute.is_empty()
@@ -627,17 +615,11 @@ fn secure_field_text_links_follow_the_compiled_type() {
                 &mut header,
                 &mut swift,
                 FieldEntries {
-                    origin: None,
-                    canvas: false,
                     selected: CapturedInputs::for_plan(&plan, false, false, false, false),
                     companion: crate::selection::native(&plan, "Image"),
-                    submit: false,
-                    completion: false,
-                    commands: false,
-                    autofocus: false,
-                    image_queue_probe: false,
                     secure: crate::selection::secure_field_text(&plan),
                     shown: true,
+                    ..Default::default()
                 },
             );
             assert_eq!(header.contains(symbol), secure, "{kind}: {header}");
@@ -660,17 +642,10 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
             &mut header,
             &mut swift,
             FieldEntries {
-                origin: None,
                 canvas: true,
-                selected: None,
-                companion: false,
-                submit: false,
-                completion: false,
-                commands: false,
-                autofocus: false,
-                image_queue_probe: false,
                 secure,
                 shown,
+                ..Default::default()
             },
         );
         let symbol = "exact_canvas_post_text_with_capture";
@@ -685,6 +660,7 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 pub(super) struct FieldEntries {
     /// The view entries' prefix of an origin product, whose session is its origin's view.
     pub origin: Option<&'static str>,
@@ -1217,15 +1193,9 @@ mod field_observation_selection {
                         LinkSelection {
                             native: crate::selection::native_hints(&plan)
                                 || crate::selection::field_policy(&plan),
-                            reports: false,
                             development,
-                            inspect: false,
                             companion,
-                            accessible: false,
-                            navigation: false,
-                            core_in_app: false,
-                            styled: false,
-                            worker: false,
+                            ..Default::default()
                         },
                     );
                     if companion {
@@ -1239,17 +1209,12 @@ mod field_observation_selection {
                         &mut header,
                         &mut swift,
                         FieldEntries {
-                            origin: None,
-                            canvas: false,
                             selected: Some(selected),
                             companion,
-                            submit: false,
                             completion: crate::selection::field_completion(&plan),
-                            commands: false,
-                            autofocus: false,
-                            image_queue_probe: false,
                             secure: crate::selection::secure_field_text(&plan),
                             shown: selected.shown,
+                            ..Default::default()
                         },
                     );
                     let prefix = if companion {
@@ -1329,10 +1294,7 @@ mod turn_record_selection {
                 inspect,
                 companion,
                 accessible: companion,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         (header, swift)
@@ -1417,15 +1379,7 @@ mod turn_record_selection {
             &mut plain_s,
             LinkSelection {
                 native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         assert!(!plain_h.contains("take_window_intent"));
@@ -1438,15 +1392,9 @@ mod turn_record_selection {
             &mut nav_s,
             LinkSelection {
                 native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
                 navigation: true,
                 core_in_app: true,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         for sym in [
@@ -1477,15 +1425,10 @@ mod turn_record_selection {
             &mut styled_s,
             LinkSelection {
                 native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
                 navigation: true,
                 core_in_app: true,
                 styled: true,
-                worker: false,
+                ..Default::default()
             },
         );
         assert!(styled_s.contains("exact_session_create_styled_in_app"));

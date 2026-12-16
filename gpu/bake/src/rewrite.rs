@@ -121,6 +121,58 @@ fn compact_arena(source: &Frame, frame: &mut Frame) -> Result<(), String> {
     Ok(())
 }
 
+fn check_entry(
+    reflection: &ShaderReflection,
+    stage: Stages,
+    name: &[u8],
+    vertices: &[VertexLayout],
+) -> Result<(), String> {
+    let entry = reflection
+        .entries
+        .iter()
+        .find(|e| e.stage == stage && e.name.as_bytes() == name);
+    let Some(entry) = entry else {
+        return Err(format!(
+            "a recorded pipeline names {stage:?} entry `{}`, which the module lacks; fix: name an entry of the requested stage",
+            String::from_utf8_lossy(name)
+        ));
+    };
+    if !serves(entry, vertices) {
+        return Err(format!(
+            "a recorded pipeline names Vertex entry `{}`, which its vertex layouts do not serve; fix: supply each input location once with its reflected numeric kind",
+            entry.name
+        ));
+    }
+    Ok(())
+}
+
+/// Check both names against the recorded module before grouping pipelines by layout.
+pub fn check_render_entries(
+    reflection: &ShaderReflection,
+    frame: &Frame,
+    desc: &PipelineDesc,
+) -> Result<(), String> {
+    check_entry(
+        reflection,
+        Stages::Vertex,
+        arena(frame, desc.vertex_entry)?,
+        &desc.vertices,
+    )?;
+    if let Some(range) = desc.fragment_entry {
+        check_entry(reflection, Stages::Fragment, arena(frame, range)?, &[])?;
+    }
+    Ok(())
+}
+
+/// A compute request shares the empty layout with other entries in its module.
+pub fn check_compute_entry(
+    reflection: &ShaderReflection,
+    frame: &Frame,
+    desc: &ComputePipelineDesc,
+) -> Result<(), String> {
+    check_entry(reflection, Stages::Compute, arena(frame, desc.entry)?, &[])
+}
+
 pub fn rewrite_frames(
     frames: &[Frame],
     target: MetalTarget,
@@ -128,72 +180,50 @@ pub fn rewrite_frames(
 ) -> Result<RewrittenRecording, String> {
     let (frames, sources) = rewrite_frames_source_only(frames)?;
     let mut handles = BTreeMap::new();
-    let mut layouts_by_shader = BTreeMap::new();
-    let mut requested = Vec::new();
+    let mut requests = vec![BTreeMap::new(); sources.len()];
     for frame in &frames {
         for cmd in &frame.commands {
-            match cmd {
+            let module = |handle| {
+                let key = handles
+                    .get(&handle)
+                    .ok_or("pipeline shader missing from recording")?;
+                // The source table is in key order, including modules no pipeline uses.
+                sources.binary_search_by_key(key, |s| s.key).map_err(
+                    |_| "pipeline references a baked shader with no source in this recording",
+                )
+            };
+            let (index, vertices) = match cmd {
                 Command::CreateBakedShaderModule(h, key, _) => {
                     handles.insert(*h, *key);
+                    continue;
                 }
                 Command::Destroy(Kind::ShaderModule, h) => {
                     handles.remove(&Handle::new(h.index, h.generation));
+                    continue;
                 }
                 Command::CreateRenderPipeline(_, desc) => {
-                    let key = *handles
-                        .get(&desc.shader)
-                        .ok_or("pipeline shader missing from recording")?;
-                    let layouts = layouts_by_shader.entry(key).or_insert_with(BTreeMap::new);
-                    let digest = vertex_layouts_digest(&desc.vertices);
-                    layouts.insert(digest, desc.vertices.as_slice());
-                    let stages = [(Stages::Vertex, Some(desc.vertex_entry))]
-                        .into_iter()
-                        .chain([(Stages::Fragment, desc.fragment_entry)]);
-                    for (stage, range) in stages {
-                        if let Some(range) = range {
-                            requested.push((key, digest, stage, arena(frame, range)?));
-                        }
-                    }
+                    let index = module(desc.shader)?;
+                    check_render_entries(&sources[index].reflection, frame, desc)?;
+                    (index, desc.vertices.as_slice())
                 }
                 Command::CreateComputePipeline(_, desc) => {
-                    let key = *handles
-                        .get(&desc.shader)
-                        .ok_or("compute pipeline shader missing from recording")?;
-                    let layouts = layouts_by_shader.entry(key).or_insert_with(BTreeMap::new);
-                    let digest = vertex_layouts_digest(&[]);
-                    layouts.insert(digest, &[]);
-                    requested.push((key, digest, Stages::Compute, arena(frame, desc.entry)?));
+                    let index = module(desc.shader)?;
+                    check_compute_entry(&sources[index].reflection, frame, desc)?;
+                    (index, &[][..])
                 }
-                _ => {}
-            }
+                _ => continue,
+            };
+            requests[index].insert(vertex_layouts_digest(vertices), vertices);
         }
     }
     let mut metal_variants = Vec::new();
-    for source in &sources {
-        // A module no pipeline names registers its key through the variant for no layouts,
-        // which holds what no layouts serve and refuses nothing.
-        let mut layouts = layouts_by_shader.remove(&source.key).unwrap_or_default();
+    for (source, mut layouts) in sources.iter().zip(requests) {
+        // Modules with no pipeline still register their key.
         if layouts.is_empty() {
             layouts.insert(vertex_layouts_digest(&[]), &[]);
         }
         for vertices in layouts.into_values() {
             metal_variants.push(bake_metal(&source.wgsl, vertices, target, math_mode)?);
-        }
-    }
-    if !layouts_by_shader.is_empty() {
-        return Err("pipeline references a baked shader with no source in this recording".into());
-    }
-    for (key, digest, stage, name) in requested {
-        let variant = metal_variants
-            .iter()
-            .find(|v| (v.key, v.vertex_layouts_hash) == (key, digest))
-            .expect("a variant for each recorded layout");
-        if variant.stage(name, stage).is_none() {
-            return Err(format!(
-                "a recorded pipeline names {stage:?} entry `{}`, which its vertex layouts do not \
-                 serve; fix: supply every location the entry reads",
-                String::from_utf8_lossy(name)
-            ));
         }
     }
     Ok(RewrittenRecording {

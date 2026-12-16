@@ -242,25 +242,23 @@ fn run(args: &[String], seeds: Seeds, between: &mut dyn FnMut(&Path)) -> u8 {
         return code;
     }
     if let Some(path) = rust {
-        match crate::look_rust(&desc, &verdict, package.unwrap())
-            .and_then(|text| std::fs::write(path, text).map_err(|e| e.to_string()))
-        {
-            Ok(()) => {}
-            Err(error) => {
-                eprintln!("{path}: {error}");
-                return 2;
+        if let Err(error) = crate::look_rust(&desc, &verdict, package.unwrap()).and_then(|text| {
+            // Cargo tracks the modification time of this include! input.
+            if Path::new(path).is_file()
+                && std::fs::read_to_string(path).is_ok_and(|old| old == text)
+            {
+                return Ok(());
             }
+            std::fs::write(path, text).map_err(|e| e.to_string())
+        }) {
+            eprintln!("{path}: {error}");
+            return 2;
         }
     }
     if let Some(path) = looks {
-        let part = match crate::look_part(&desc, &verdict) {
-            Ok(part) => part,
-            Err(why) => {
-                eprintln!("{path}: {why}");
-                return 2;
-            }
-        };
-        if let Err(error) = std::fs::write(path, encode(&part)) {
+        if let Err(error) = crate::look_part(&desc, &verdict)
+            .and_then(|part| std::fs::write(path, encode(&part)).map_err(|e| e.to_string()))
+        {
             eprintln!("{path}: {error}");
             return 2;
         }

@@ -150,7 +150,7 @@ pub(crate) struct Carried<C> {
 pub(crate) fn failed(source: &str, why: &str) -> Reply {
     let kind = CallFailureKind::Unavailable;
     let message = format!("{source}: {why}");
-    Reply::Called(Err(CallFailure { kind, message }))
+    Reply::Called(Err(CallFailure::new(kind, message)))
 }
 
 impl<C> Carried<C> {

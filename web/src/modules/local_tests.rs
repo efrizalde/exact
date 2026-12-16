@@ -197,3 +197,107 @@ component App:
     let html = fs::read_to_string(out.join("index.html")).unwrap();
     assert!(html.contains("moduleSample"));
 }
+
+#[test]
+fn local_view_ignores_unrelated_dependencies_in_parent_and_app_package_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let probe = root.join("probe");
+    fs::create_dir_all(probe.join("modules/meter/web")).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"parent","dependencies":{"tiny":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        probe.join("app.json"),
+        r#"{"name":"Probe","app":{"id":"org.exact.probe","name":"Probe"},"packages":["local/meter"]}"#,
+    )
+    .unwrap();
+    let source = "use meter-view from \"local/meter\"\ncomponent App:\n  view:\n    meter-view label=\"One\" width=100 height=80\n";
+    let entry = probe.join("app.contract");
+    fs::write(&entry, source).unwrap();
+    fs::write(
+        probe.join("modules/meter/module.contract"),
+        "module:\n  view meter-view:\n    prop label: string\n",
+    )
+    .unwrap();
+    fs::write(
+        probe.join("modules/meter/web/index.mjs"),
+        "export const roster={\"meter-view\":{view:class{constructor({element,props}){element.textContent=props.label}}}};\n",
+    )
+    .unwrap();
+
+    // Parent package.json with an unrelated dependency must not break check or build.
+    let findings = crate::check_source(&entry, source);
+    assert!(findings.is_empty(), "{findings:?}");
+    let out = root.join("out-parent");
+    let result = crate::build(&crate::Build {
+        app: probe.clone(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(
+        result.verdict,
+        exact_op::Verdict::Pass,
+        "{:?}",
+        result.findings
+    );
+    let html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.contains("local-s5-meter-meter-view"), "{html}");
+
+    // Creating node_modules/tiny beside the parent manifest also keeps passing.
+    fs::create_dir_all(root.join("node_modules/tiny")).unwrap();
+    fs::write(
+        root.join("node_modules/tiny/package.json"),
+        r#"{"name":"tiny","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    let findings = crate::check_source(&entry, source);
+    assert!(findings.is_empty(), "{findings:?}");
+
+    // An uninstalled dependency in the app's own package.json keeps its watch sentinel
+    // while web check and build skip absent watch paths cleanly.
+    fs::write(
+        probe.join("package.json"),
+        r#"{"name":"probe","dependencies":{"tiny":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let findings = crate::check_source(&entry, source);
+    assert!(findings.is_empty(), "{findings:?}");
+    let result = crate::build(&crate::Build {
+        app: probe.clone(),
+        out: root.join("out-own-dep"),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(
+        result.verdict,
+        exact_op::Verdict::Pass,
+        "{:?}",
+        result.findings
+    );
+
+    // A hoisted plain-JS dependency in an enclosing npm workspace must not leak an outside-app
+    // manifest into web publication inputs.
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"parent","workspaces":["probe"],"dependencies":{"tiny":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let findings = crate::check_source(&entry, source);
+    assert!(findings.is_empty(), "{findings:?}");
+    let result = crate::build(&crate::Build {
+        app: probe,
+        out: root.join("out-workspace-hoisted-js"),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(
+        result.verdict,
+        exact_op::Verdict::Pass,
+        "{:?}",
+        result.findings
+    );
+}

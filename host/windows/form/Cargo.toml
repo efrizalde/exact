@@ -1,0 +1,66 @@
+[package]
+name = "exact-windows-form"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Private Windows mixed-field trial for LLP 1197 D2"
+publish = false
+
+[lib]
+bench = false
+
+[[bin]]
+name = "exact-windows-form"
+path = "src/main.rs"
+bench = false
+
+[features]
+apps = []
+gpu-fields = ["exact-windows-editor/gpu-fields"]
+
+[build-dependencies]
+contract = { path = "../../../contract/cli" }
+
+[dev-dependencies]
+contract = { path = "../../../contract/cli" }
+
+[dependencies]
+exact-plan = { path = "../../../plan" }
+exact-core-plan = { path = "../../../engine/core-plan" }
+exact-core-link = { path = "../../../engine/core-link" }
+display = { package = "exact-linux", path = "../../linux" }
+exact-scene = { path = "../../../scene" }
+exact-schema = { path = "../../../kernel/schema" }
+exact-windows-editor = { path = "../editor" }
+exact-windows = { path = ".." }
+
+[target.'cfg(windows)'.dependencies]
+exact-windows-password = { path = "../password" }
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_TextServices",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Security",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+] }

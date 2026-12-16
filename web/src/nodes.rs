@@ -1,6 +1,5 @@
 //! Every generated kind has a web disposition. The element's namespace is
 //! data in both the static markup and the live row (LLP 1172.011 E3).
-use exact_core_engine::{DevStyleSnapshot, SsrNode};
 use exact_kernel_style::{NodeType, PropId, PropList};
 use exact_plan::{EventKind, NodesRow};
 
@@ -661,11 +660,4 @@ fn hook(text: &mut String, from: &str, to: &str, name: &str) -> Result<(), Strin
     *text = crate::active::events::replace_once(text, from, to)
         .map_err(|_| format!("{name} needs exactly one hook; restore its runtime anchor"))?;
     Ok(())
-}
-
-pub(crate) fn extra_attributes(node: SsrNode<'_>, runner: &DevStyleSnapshot) -> String {
-    node.parent
-        .and_then(|id| runner.select_chosen(id))
-        .filter(|c| c.view == node.id)
-        .map_or(String::new(), |_| " selected".into())
 }

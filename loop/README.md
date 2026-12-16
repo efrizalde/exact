@@ -453,7 +453,10 @@ that line and every other trailer are scanned.
 `loop/tables/privacy-exemptions.toml` declares intended fixture shapes by file
 or directory, category, optional line regex and reason. Each row reports its
 exempted line count; a row matching no finding fails as `unused-exemption` at
-its own header line.
+its own header line. The site’s public product labels, icon names and
+protocol literals use anchored patterns for the named file. If a local
+checkout lacks the external list, it checks for stale rows only in categories
+it can scan. The queue requires all categories and checks every row.
 
 The external deny-list uses category, tab, Rust regex, one rule per line,
 matched case-insensitively, with hash-prefixed comments. `EXACT3_PRIVACY_DENY`,

@@ -48,11 +48,13 @@ extension SessionView: UIDropInteractionDelegate {
     var path = DropPath()
     guard let root = interaction.view, let window = root.window else { return path }
     let point = session.location(in: window)
-    let client = convert(point, from: window)
     var hit = LocalLinkTransfer.hitOwner.withValue(ObjectIdentifier(self)) {
       window.hitTest(point, with: nil)
     }
     guard hit?.isDescendant(of: root) == true else { return path }
+    // Split columns share the session viewport. A presented sheet has its own.
+    let viewport = root.isDescendant(of: self) ? self : root
+    let client = viewport.convert(point, from: window)
     while let view = hit {
       if view is UITextField || view is UITextView { return DropPath() }
       let id = UInt32(clamping: view.tag)
@@ -89,7 +91,15 @@ extension SessionView: UIDropInteractionDelegate {
   }
 
   func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-    guard let item = localItem(session), let scene = snapshot else { return }
+    guard let item = localItem(session) else { return }
+    #if REPORTS
+      // A scroll action can move the receiver before the next run loop turn.
+      flushReports()
+    #endif
+    guard localItem(session) === item, let scene = snapshot else {
+      item.end()?.finish()
+      return
+    }
     _ = item.commit(localPath(interaction, session, item, scene), on: self, scene: scene)
   }
 

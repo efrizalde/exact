@@ -69,8 +69,8 @@ impl<'a> Checker<'a, '_> {
                 }
             }
             Expr::Ident(name, _) => {
-                if let Some(f) = env.get(name) {
-                    return *f;
+                if let Some(f) = self.fact(env, name) {
+                    return f;
                 }
                 if let Some((ty, bytes)) = self.types.shapes.static_data.get(name) {
                     if let Ok(val) = exact_plan::Value::from_bytes(bytes) {
@@ -376,12 +376,7 @@ impl<'a> Checker<'a, '_> {
             }
             Expr::Call(name, args, _) if name == "isEmpty" && args.len() == 1 => {
                 if let Expr::Ident(var, _) = strip_typed(&args[0]) {
-                    let entry = env.entry(var.clone()).or_default();
-                    entry.seq = if truth {
-                        SeqFact::Empty
-                    } else {
-                        SeqFact::NonEmpty
-                    };
+                    self.narrow_seq(env, var, !truth);
                 }
             }
             Expr::Binary(op, a, b, _) => {
@@ -389,6 +384,16 @@ impl<'a> Checker<'a, '_> {
             }
             _ => {}
         }
+    }
+
+    fn narrow_seq(&self, env: &mut FactEnv, name: &str, non_empty: bool) {
+        let mut value = self.fact(env, name).unwrap_or_default();
+        value.seq = if non_empty {
+            SeqFact::NonEmpty
+        } else {
+            SeqFact::Empty
+        };
+        env.insert(name.to_owned(), value);
     }
 
     fn narrow_comparison(
@@ -402,12 +407,7 @@ impl<'a> Checker<'a, '_> {
     ) {
         // 1. Sequence emptiness checks (`s != ""`, `s == ""`, `s.length > 0`, `length(s) >= 1`).
         if let Some((var, is_non_empty)) = extract_seq_guard(op, a, b, truth) {
-            let entry = env.entry(var.to_string()).or_default();
-            entry.seq = if is_non_empty {
-                SeqFact::NonEmpty
-            } else {
-                SeqFact::Empty
-            };
+            self.narrow_seq(env, var, is_non_empty);
             return;
         }
 
@@ -425,7 +425,7 @@ impl<'a> Checker<'a, '_> {
         if !bound.is_finite() {
             return;
         }
-        let cur = env.get(var).copied().unwrap_or_default();
+        let cur = self.fact(env, var).unwrap_or_default();
 
         if truth {
             let mut iv = cur.num;

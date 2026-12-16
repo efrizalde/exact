@@ -18,8 +18,12 @@ pub const MAX_ELEMENTS: usize = 50_000;
 pub const MAX_DEPTH: usize = 256;
 
 /// Lower the events of a document to its ops.
-pub fn lower(events: Vec<Event>) -> Result<Document, Error> {
+pub fn lower(
+    events: Vec<Event>,
+    observe: &mut dyn FnMut(u32, StyleId, &StyleValue<'_>),
+) -> Result<Document, Error> {
     let mut l = Lowerer {
+        observe,
         ops: Vec::new(),
         next: 1,
         warnings: Vec::new(),
@@ -93,7 +97,8 @@ fn local(name: &str) -> &str {
     }
 }
 
-struct Lowerer {
+struct Lowerer<'a> {
+    observe: &'a mut dyn FnMut(u32, StyleId, &StyleValue<'_>),
     ops: Vec<Op>,
     next: u32,
     warnings: Vec<String>,
@@ -166,7 +171,7 @@ fn node_type(tag: &str, nested_svg: bool) -> Result<NodeType, Option<&'static st
     Ok(NodeType::from_name(name).unwrap_or_else(|| panic!("the kernel has no node type {name}")))
 }
 
-impl Lowerer {
+impl Lowerer<'_> {
     fn warn(&mut self, message: impl FnOnce() -> String) {
         if self.warnings.len() < css::MAX_WARNINGS {
             self.warnings.push(message());
@@ -531,7 +536,10 @@ impl Lowerer {
             ) {
                 Attr::Prop(prop, value) => self.ops.push(Op::SetProp { id, prop, value }),
                 Attr::Style(row, value) => match patch.set_dynamic(row, &value) {
-                    Ok(()) => styled = true,
+                    Ok(()) => {
+                        (self.observe)(id, row, &value);
+                        styled = true;
+                    }
                     // A unitless number where the row's grammar wants a
                     // length (`stroke-width="0.5"`): SVG's user units.
                     Err(_)
@@ -545,6 +553,8 @@ impl Lowerer {
                                 )
                                 .is_ok() =>
                     {
+                        let n = exact_num::parse_f64(value_text(&value)).unwrap();
+                        (self.observe)(id, row, &StyleValue::Number(n));
                         styled = true
                     }
                     Err(_) => self.warn(|| {

@@ -533,6 +533,14 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
             );
         }
         out.push_str(r#"@MainActor func usesScrollPadding(_ view: SessionView) -> Bool { true }
+@MainActor func stripBacking(_ view: UIView, _ frame: CGRect) -> CGRect {
+  guard let strip = view as? ViewportScroll, strip.stripInsets != .zero else { return frame }
+  return strip.stripFrame(frame)
+}
+@MainActor func stripClipWidth(_ view: UIView, _ width: CGFloat) -> CGFloat {
+  guard let strip = view as? ViewportScroll else { return width }
+  return width - strip.stripInsets.left - strip.stripInsets.right
+}
 @MainActor func scrollPaddingHook(_ view: SessionView, _ revision: UInt64, _ node: UInt32) -> ExactScrollClearance? {
   guard let session = view.session else { return nil }
   var insets = ExactScrollClearance()
@@ -622,12 +630,68 @@ impl super::SwiftHooks {
         self.chrome_badges = chrome && self.appearance;
         if self.chrome_badges {
             sources.push(crate::root().join("apple/swift/ChromeBadge.swift"));
+            if self.owner.inspector && self.window_host {
+                sources.push(crate::root().join("apple/swift/InspectorPaint.swift"));
+            }
+        }
+    }
+
+    fn sidebar_lists(&self) -> bool {
+        self.grouped_rows
+            && self.owner.inspector
+            && self.window_host
+            && self.route_split
+            && self.chrome_badges
+    }
+
+    pub(crate) fn select_list_paint(
+        &mut self,
+        plan: &exact_plan::Plan,
+        dynamic: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
+        self.pinned_headers =
+            self.appearance && (dynamic || crate::selection::pinned_headers(plan));
+        self.grouped_rows = self.appearance
+            && (dynamic
+                || plan
+                    .bindings
+                    .iter()
+                    .any(|b| exact_core_plan::presentation::grouped_row(&b)));
+        if self.pinned_headers {
+            sources.push(crate::root().join("apple/swift/SectionHeaders.swift"));
+        }
+        if self.grouped_rows {
+            sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
+            if self.sidebar_lists() {
+                sources.push(crate::root().join("apple/swift/SidebarList.swift"));
+            }
         }
     }
 
     pub(super) fn emit_scroll_base(&self, out: &mut String, scroll: &str) {
         if !self.appearance {
             return;
+        }
+        if self.grouped_rows {
+            let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
+            let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
+            if !self.sidebar_lists() {
+                out.push_str("struct SidebarLists {}\n");
+            } else if !self.images {
+                out.push_str(
+                    r#"extension SessionView {
+  @inline(__always) func currentImageSource(_ snapshot: Snapshot, _ id: UInt32) -> String { "" }
+}
+"#,
+                );
+            }
+        } else {
+            out.push_str(r#"struct GroupedLines {
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>) {}
+  @inline(__always) func retire(_ id: UInt32, _ departing: Bool) {}
+}
+"#);
         }
         if self.pinned_headers {
             let _ = writeln!(out, "typealias SectionScrollBase = {scroll}");

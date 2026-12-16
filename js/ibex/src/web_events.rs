@@ -811,9 +811,9 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-            let (msg, timed, oom) = crate::exc_facts(&mut vm, exc);
+            let facts = crate::exc_facts(&mut vm, exc);
             assert_eq!(
-                engine.classify_exc(msg, timed, oom),
+                engine.classify_exc(facts),
                 exact_js_api::RuntimeFault::TurnTimeout { timeout_ms: 0 }
             );
 

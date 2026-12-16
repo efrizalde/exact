@@ -128,6 +128,7 @@ impl BakedMetalVariant {
         if vertex_layouts_digest(&self.vertex_layouts) != self.vertex_layouts_hash {
             return Err("Metal vertex layouts disagree with their digest".into());
         }
+        check_vertex_layout(&self.reflection.entries, &self.vertex_layouts)?;
         // The stage maps are exactly the entries the layouts serve, in the reflection's order.
         let served = self
             .reflection

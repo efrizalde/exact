@@ -1,5 +1,5 @@
 //! DirectComposition arms for the Win32 tally (LLP 1197 D4).
-use super::{retained, Frame, Quad};
+use super::{retained, Frame, Quad, TextLayer};
 use windows::{
     core::{Interface, Result},
     Win32::{
@@ -17,10 +17,10 @@ use windows::{
 pub(super) fn presenter(
     handle: usize,
     premultiplied: bool,
-) -> impl FnMut(&Frame, &[Quad]) -> std::result::Result<(), String> {
+) -> impl FnMut(&Frame, &[Quad], (u32, u32), &TextLayer) -> std::result::Result<(), String> {
     let mut slot = None;
-    move |frame, batch| {
-        let (pitch, area) = if batch.is_empty() {
+    move |frame, batch, pixels, text| {
+        let (pitch, area) = if batch.is_empty() && text.is_empty() {
             let pitch = retained::pitch(frame.width, frame.height, frame.pixels.len())?;
             (
                 pitch,
@@ -35,11 +35,13 @@ pub(super) fn presenter(
         retained::submit(
             &mut slot,
             || Surface::open(handle, (area.2, area.3), premultiplied),
-            |surface| surface.present(frame, pitch, area, batch),
+            |surface| surface.present(frame, pitch, area, batch, pixels, text),
             |error| {
                 matches!(
                     error.code(),
-                    DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET
+                    DXGI_ERROR_DEVICE_REMOVED
+                        | DXGI_ERROR_DEVICE_RESET
+                        | windows::Win32::Foundation::D2DERR_RECREATE_TARGET
                 )
             },
         )
@@ -55,10 +57,13 @@ struct Surface {
     chain: IDXGISwapChain2,
     capacity: (u32, u32),
     area: (u32, u32, u32, u32),
-    client: (u32, u32),
+    client: ((u32, u32), (u32, u32)),
+    scale: IDCompositionScaleTransform,
     stretch: IDCompositionScaleTransform,
     #[cfg(feature = "quads")]
     pipeline: Option<super::quads::Pipeline>,
+    #[cfg(all(feature = "directwrite", feature = "quads"))]
+    text: Option<crate::DeviceText>,
 }
 
 impl Surface {
@@ -116,8 +121,12 @@ impl Surface {
             let composition: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let target = composition.CreateTargetForHwnd(hwnd, true)?;
             let root = composition.CreateVisual()?;
-            // Both layers sample the same presented buffer. Magnify one
-            // background pixel below the unscaled content.
+            // Apply the same physical transform to the crop and its backdrop.
+            let scale = composition.CreateScaleTransform()?;
+            root.SetTransform(&scale)?;
+            root.SetBitmapInterpolationMode(
+                DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            )?;
             let pixel = composition.CreateVisual()?;
             pixel.SetContent(&chain)?;
             pixel.SetBitmapInterpolationMode(
@@ -146,10 +155,13 @@ impl Surface {
                 chain,
                 capacity: size,
                 area: (0, 0, 0, 0),
-                client: (0, 0),
+                client: ((0, 0), (0, 0)),
+                scale,
                 stretch,
                 #[cfg(feature = "quads")]
                 pipeline: None,
+                #[cfg(all(feature = "directwrite", feature = "quads"))]
+                text: None,
             })
         }
     }
@@ -160,15 +172,21 @@ impl Surface {
         pitch: u32,
         area: (u32, u32, u32, u32),
         batch: &[Quad],
+        pixels: (u32, u32),
+        text: &TextLayer,
     ) -> Result<()> {
         let (x, y, width, height) = area;
         let size = (width, height);
-        let client = (frame.width, frame.height);
+        let client = ((frame.width, frame.height), pixels);
         unsafe {
             let changed = self.client != client || self.area != area;
             if self.client != client {
-                self.stretch.SetScaleX2(client.0 as f32)?;
-                self.stretch.SetScaleY2(client.1 as f32)?;
+                self.stretch.SetScaleX2(frame.width as f32)?;
+                self.stretch.SetScaleY2(frame.height as f32)?;
+                self.scale
+                    .SetScaleX2(pixels.0 as f32 / frame.width as f32)?;
+                self.scale
+                    .SetScaleY2(pixels.1 as f32 / frame.height as f32)?;
                 self.client = client;
             }
             if self.area != area {
@@ -195,7 +213,17 @@ impl Surface {
                 self.area = area;
             }
             let back: ID3D11Texture2D = self.chain.GetBuffer(0)?;
-            if batch.is_empty() {
+            if !text.is_empty() {
+                #[cfg(all(feature = "directwrite", feature = "quads"))]
+                {
+                    if self.text.is_none() {
+                        self.text = Some(crate::DeviceText::new(&self.context.GetDevice()?)?);
+                    }
+                    self.text.as_ref().unwrap().draw(&back, batch, text)?;
+                }
+                #[cfg(not(all(feature = "directwrite", feature = "quads")))]
+                unreachable!("only a DirectWrite hardware frame carries layouts");
+            } else if batch.is_empty() {
                 let start = y as usize * frame.width as usize + x as usize;
                 let source = &frame.pixels[start..];
                 // The checked pitch spans one row. The painter stores opaque

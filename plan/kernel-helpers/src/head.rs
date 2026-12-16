@@ -206,7 +206,8 @@ pub fn head_of<'a>(roots: Vec<ViewId>, node: impl Fn(ViewId) -> Option<HeadNode<
     }
 }
 
-fn unselected<'a>(
+/// Route and panel roots hidden by a navigation root.
+pub fn unselected<'a>(
     node: &impl Fn(ViewId) -> Option<HeadNode<'a>>,
     at: &HeadNode<'a>,
 ) -> Vec<ViewId> {

@@ -1,0 +1,18 @@
+component Letter:
+  state subject = "Weekend plans"
+  state body = "A walk by the river?"
+  action rename(value: string):
+    subject = value
+  action edit(value: string):
+    body = value
+  view:
+    column height="100%" box-sizing="border-box" padding=24 gap=10 background-color="-exact-secondary-background":
+      text "EXACT  /  DRAFT" color="-exact-secondary-label" font-size=13 height=18
+      text subject color="-exact-label" font-size=26 height=36
+      text "Subject" color="-exact-label" font-size=15 height=20
+      input value=subject input=rename maxlength=80 aria-label="Subject" height=42 placeholder="Add a subject":
+        ::placeholder:
+          color="#246d63"
+      text "Message" color="-exact-label" font-size=15 height=20
+      textarea value=body input=edit aria-label="Message" placeholder="Write a message" flex=1 min-height=100
+      text (body == "" ? "Empty message" : "Draft only. Nothing is saved or sent.") color="-exact-secondary-label" font-size=15 height=24

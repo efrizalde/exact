@@ -447,7 +447,9 @@ fn baked_shader_matches_the_wgsl_quad_fixture() {
                     kind: BindingKind::Uniform,
                     min_binding_size: 16,
                 }],
-                vertex_inputs: vec![0, 1, 2],
+                vertex_inputs: (0..3)
+                    .map(|i| VertexInput::new(i, ScalarKind::Float))
+                    .collect(),
             },
             ShaderEntryReflection {
                 name: "fs".into(),

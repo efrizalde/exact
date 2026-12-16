@@ -4,6 +4,27 @@ use std::path::Path;
 const SWIFT: &[&str] = &["apple/tool/tests/images/ImageReuse.swift"];
 
 #[test]
+#[ignore = "reads app files through the UIKit image loader on a simulator"]
+fn image_loader_confines_app_files_and_reads_replacements() -> Result<()> {
+    let name = format!("image-files-{}", std::process::id());
+    let mut device = Simulator::named(&name)?;
+    for (build, development) in [("development", true), ("release", false)] {
+        let out = root().join("target").join(&name).join(build);
+        let product = loader_product(&out, development, SWIFT)?;
+        device.install(&product)?;
+        check_app_files(&mut device, &product)?;
+    }
+    device.delete()
+}
+
+fn check_app_files(device: &mut Simulator, product: &build::Product) -> Result<()> {
+    let report = device.documents(product)?.join("image-reuse.json");
+    let row = launch(device, product, &report, ["local", "control", "app-files"])?;
+    assert_eq!(row["appFiles"], true, "{row}");
+    Ok(())
+}
+
+#[test]
 #[ignore = "counts same-turn remote image requests in an owned UIKit simulator"]
 fn image_loader_keeps_same_turn_demands_on_one_request() -> Result<()> {
     let name = format!("image-same-turn-{}", std::process::id());
@@ -118,6 +139,7 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
         let product = loader_product(&out.join(build), development, SWIFT)?;
         device.install(&product)?;
         let report = device.documents(&product)?.join("image-reuse.json");
+        check_app_files(device, &product)?;
         let prefix = format!("/reuse/{build}/control");
         let origin = format!("{}{prefix}", server.base);
         let rows = launch(device, &product, &report, [&origin, "control", "revisit"])?;

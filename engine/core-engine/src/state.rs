@@ -16,6 +16,18 @@ pub(super) struct BoxedEnv {
     pub(super) font: f32,
 }
 
+/// A stale receipt leaves the in-flight batch for its own presenter.
+#[cfg(not(exact_core_no_std))]
+pub(super) fn take_commands<T>(
+    flight: &mut Option<(exact_scene::Acknowledgement, Vec<T>)>,
+    shown: exact_scene::Acknowledgement,
+) -> Vec<T> {
+    flight
+        .take_if(|(ack, _)| *ack == shown)
+        .map(|(_, commands)| commands)
+        .unwrap_or_default()
+}
+
 /// Ordered host command delivered after revision apply (`LLP 1258.001` D3).
 /// A field name becomes a node only after the turn has projected its scene.
 #[cfg(not(exact_core_no_std))]
@@ -385,11 +397,17 @@ impl TurnLog {
     }
 }
 
+#[cfg(any(exact_wall_clock, feature = "development"))]
+pub(super) type WallClock =
+    fn(&mut exact_core_plan::host_facts::HostFacts) -> Result<(f64, f64), &'static str>;
+
 /// Live clock source, boot timestamp, and armed timer deadline state.
 #[derive(Default)]
 pub(super) struct ClockState {
     pub(super) clock: Option<Box<dyn FnMut() -> f64>>,
     pub(super) boot_clock: f64,
+    #[cfg(any(exact_wall_clock, feature = "development"))]
+    pub(super) wall_clock: Option<WallClock>,
     #[cfg(not(exact_core_no_std))]
     pub(super) arm: clock_arm::ClockArm,
 }
@@ -630,6 +648,7 @@ pub(super) struct InspectionState {
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct TestState {
+    pub(super) policy_scans: core::cell::Cell<u32>,
     pub(super) seed: Seed,
     pub(super) check: Option<(usize, Vec<String>)>,
     /// The entries that coverage has been read from.

@@ -6,7 +6,6 @@ extension SessionView {
   @inline(__always) private func applyWindowScheme<T>(_ argument: T) {}
   @inline(__always) private func openURLCommand<T>(_ batch: T) {}
   @inline(__always) private func revealElement<T>(_ batch: T) {}
-  @inline(__always) private func selectEditorText<T>(_ id: T) {}
 
   @discardableResult
   func applyFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: ExactSceneAcknowledgement?)
@@ -34,7 +33,7 @@ extension SessionView {
       switch kind {
       case 1:
         applyWindowScheme(argument)
-      case 2, 3:
+      case 2, 3, 60:
         explicit = true
         applyEditorCommand(kind, argument)
       case 16...47, 56, Float.leastNormalMagnitude.bitPattern...:
@@ -43,9 +42,6 @@ extension SessionView {
         continue
       case 59:
         openURLCommand(commands[start...index])
-      case 60:
-        explicit = true
-        selectEditorText(argument)
       default:
         sharing.apply(self, kind, argument)
       }

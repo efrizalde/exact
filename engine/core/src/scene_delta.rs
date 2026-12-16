@@ -495,29 +495,36 @@ impl ReaderProjection {
     }
 
     /// Read visible text and field values in display order. Secure fields supply
-    /// their replacement string so their contents never leave the reader.
+    /// their replacement string so their contents never leave the reader. Field
+    /// controls are leaves of the walk so internal children (such as a `select`'s
+    /// `option` rows) do not leak into text queries.
     pub fn shown_texts<'a>(
         &self,
         root: Option<SlotId>,
         mut role: impl FnMut(SlotId) -> Option<TextQuery<'a>>,
     ) -> Result<Vec<String>, CoreFault> {
         let mut texts = Vec::new();
-        for mounted in self.preorder(root.as_slice()) {
-            let (row, _) = mounted?;
-            let text = match role(row.id) {
-                Some(TextQuery::Text) => row.text.try_string()?,
+        let mut pending: Vec<_> = root.into_iter().collect();
+        while let Some(id) = pending.pop() {
+            let row = self.get(id).ok_or(CoreFault::StaleSlot)?;
+            match role(row.id) {
+                Some(TextQuery::Text) => texts.push(row.text.try_string()?),
                 Some(TextQuery::Field { mask }) => {
-                    let Some(value) = row.properties.string(StringProperty::Value) else {
-                        continue;
-                    };
-                    match mask.filter(|_| value != "") {
-                        Some(mask) => owned_text(mask)?,
-                        None => value.try_string()?,
+                    if let Some(value) = row.properties.string(StringProperty::Value) {
+                        let text = match mask.filter(|_| value != "") {
+                            Some(mask) => owned_text(mask)?,
+                            None => value.try_string()?,
+                        };
+                        texts.push(text);
                     }
+                    continue;
                 }
-                None => continue,
-            };
-            texts.push(text);
+                None => {}
+            }
+            let order = self.child_order(id);
+            for i in (0..order.len()).rev() {
+                pending.push(order.get(i).ok_or(CoreFault::StaleBase)?);
+            }
         }
         Ok(texts)
     }

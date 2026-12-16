@@ -156,10 +156,10 @@ fn compare(
                         if current {
                             failed = true;
                         }
-                        Reply::Called(Err(CallFailure {
-                            kind: CallFailureKind::Unavailable,
-                            message: "offline".into(),
-                        }))
+                        Reply::Called(Err(CallFailure::new(
+                            CallFailureKind::Unavailable,
+                            "offline",
+                        )))
                     };
                     if host.engine.deliver(&cap, reply) != Verdict::Accepted {
                         return Err(format!("step {i}: reply verdict"));

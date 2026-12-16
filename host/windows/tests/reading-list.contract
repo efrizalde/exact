@@ -1,0 +1,39 @@
+routes nav:
+  home "/":
+    article "/read/:slug"
+
+type Article = {
+  slug: string,
+  title: string,
+  body: string,
+}
+
+data articles: Article[] = [
+  Article(slug="plans", title="Run a Contract plan", body="Build a plan with contract build and select the windows target. Open the plan with exact-windows.exe. Keep the plan and executable together so that they use the same schema."),
+  Article(slug="navigation", title="Navigate by keyboard", body="Press Tab to move to the next control and Shift+Tab to move back. Press Enter to activate a link. Alt+Left returns to the previous page. To open this page directly, pass /read/navigation after the plan path."),
+  Article(slug="scale", title="Move between displays", body="The preview starts with a client area of 640 by 480 logical pixels. Windows reports the new scale when you move between displays. The preview stretches the bitmap and maps clicks back to the controls you see."),
+]
+
+component ReadingList:
+  state saved = ""
+  derive current = top(nav).name == "article" ? top(nav).params.slug : ""
+  action bookmark:
+    saved = saved == current ? "" : current
+  view:
+    column padding=24 gap=12:
+      text "Windows guide" font-size=26
+      if current == "":
+        text "Reading list" testId="title"
+        for a in articles key=a.slug:
+          link href=path("article", a.slug) height=40 testId=a.slug:
+            text (a.slug == saved ? `Saved - ${a.title}` : a.title)
+      if current != "":
+        link href="/" height=36 testId="home":
+          text "Back to reading list"
+        for a in articles key=a.slug:
+          if a.slug == current:
+            column gap=12:
+              text a.title testId="heading"
+              text a.body
+              button (saved == current ? "Remove bookmark" : "Bookmark") press=bookmark height=42 testId="bookmark"
+              text (saved == current ? "Saved for this session" : "No bookmark on this page") testId="status"

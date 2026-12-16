@@ -80,21 +80,17 @@ func scheduleModalBoundsSyncHook(_ view: SessionView) {
   view.scheduleModalBoundsSync()
 }
 
-@MainActor func engineSplitColumnFrames(_ host: SessionView, activeCols: [UInt32], height: CGFloat)
-  -> [CGRect]
-{
-  host.reportedColumns
-}
-
 final class SessionView: UIView {
   var reportedColumns: [CGRect] = []
-  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { [:] }
+  var splitSpecs: [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] = [:]
+  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { splitSpecs }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
   var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
   let modals = ModalChain()
+  var paintProbe = InspectorPaintProbe()
   var routeDetents: [UInt32: [UISheetPresentationController.Detent]] = [:]
   var entryByNode: [UInt32: ExactSceneEntry] = [:]
   var installing = false
@@ -294,9 +290,18 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         split.view.frame = CGRect(x: 0, y: 0, width: 1050, height: 700)
         split.didMove(toParent: parent)
         split.view.layoutIfNeeded()
+        host.modalEntryController(info).view.backgroundColor = .systemGroupedBackground
         let attached = syncInspector(host, snap.entries)
         check(attached == info.visit && !split.isCollapsed, "missing initial inspector")
         let panel = host.controllers[info.visit]
+        func checkMaterial() {
+          host.checkInspectorPaint(info, check)
+          check(
+            panel?.view.backgroundColor == .clear && panel?.view.isOpaque == false,
+            "inspector masks column material")
+          check(stack.last?.view.backgroundColor == .systemBackground, "detail lost its background")
+        }
+        checkMaterial()
         await drainPendingMainTurns()
         let scroll = UIScrollView()
         stack.last?.view.addSubview(scroll)
@@ -336,7 +341,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
           panel != nil && panel?.navigationController == nil
             && split.presentedViewController == nil,
           "inspector unavailable for sheet handoff")
+        check(
+          panel?.view.backgroundColor == .systemGroupedBackground && panel?.view.isOpaque == true,
+          "sheet retained column transparency")
+        host.checkSheetPaint(info, check)
         check(nav.viewControllers == stack && nav.view.window === window, "lost compact detail")
+        panel?.view.backgroundColor = .secondarySystemGroupedBackground
+        panel?.view.isOpaque = false
         split.traitOverrides.horizontalSizeClass = .regular
         split.view.layoutIfNeeded()
         let expanded = await waitUntil {
@@ -348,13 +359,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             && panel?.view.window === window && host.posts == 0,
           "lost detail or inspector on expansion")
         checkOrder()
-        // Check the handoff before UIKit gets the proposed column back.
+        checkMaterial()
+        host.checkInspectorTransfer(info, check)
         // A later reconciliation can hide a second presentation.
         _ = split.delegate?.splitViewController?(
           split, topColumnForCollapsingToProposedTopColumn: .secondary)
         check(
           panel?.navigationController == nil && split.viewController(for: .inspector) == nil,
           "late inspector release")
+        check(
+          panel?.view.backgroundColor == .secondarySystemGroupedBackground
+            && panel?.view.isOpaque == false, "second handoff lost sheet appearance")
         let sidebar = UINavigationController(rootViewController: UIViewController())
         parent.addChild(sidebar)
         host.addSubview(sidebar.view)
@@ -398,6 +413,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         split.willMove(toParent: nil)
         split.view.removeFromSuperview()
         split.removeFromParent()
+        check(
+          panel?.navigationController == nil
+            && panel?.view.backgroundColor == .secondarySystemGroupedBackground
+            && panel?.view.isOpaque == false, "teardown retained the inspector")
         check(
           sidebar.parent === parent && sidebar.view.superview === host, "lost sidebar on teardown")
 
@@ -484,6 +503,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         collapse([home, compactDetail])
         check(!editor.isFirstResponder && ended == 2, "teardown control did not end editing")
         columns.teardownSecondaryColumns(outlet: 100)
+
+        sidebar.setViewControllers([pages[0]], animated: false)
+        host.checkEmptyDetail(home, detail, leading, trailing, check)
       } else {
         failures.append("requires iOS 26")
       }

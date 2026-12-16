@@ -409,6 +409,34 @@ fn only_authored_mac_focus_rings_select_the_override() {
 }
 
 #[test]
+fn only_marked_grouped_rows_link_appkit_lines() {
+    let config = MacosAppConfig::defaults_for("Lines");
+    for (src, expected) in [
+        (
+            "component App:\n  view:\n    column:\n      text \"Body\"\n",
+            &[][..],
+        ),
+        (
+            include_str!("mail/headers.contract"),
+            &[1, 1, 7, 1, 1, 1, 1, 1][..],
+        ),
+    ] {
+        let plan = contract::compile(src).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(swift.contains("site.grouped_edges"), !expected.is_empty());
+        let policies = exact_core_plan::presentation::resolve(&plan);
+        let edges: Vec<_> = policies
+            .iter()
+            .map(|(_, row)| row.grouped_edges)
+            .filter(|bits| *bits != 0)
+            .collect();
+        assert_eq!(edges, expected);
+        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
+    }
+}
+
+#[test]
 fn only_grouped_header_candidates_link_appkit_pinning() {
     for (position, selected) in [
         ("", false),
@@ -545,6 +573,19 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     assert!(selected.context_menus && selected.dialogs);
     let (_, swift) = emit_links(&selected);
     assert!(swift.contains("let macOpensStore = true"));
+    assert!(swift.contains("private var storeDeadline:"));
+    let mut with_modules = selected.clone();
+    with_modules.archive_plan.app_modules = true;
+    let (header, links) = emit_links(&with_modules);
+    assert!(links.contains("private var storeDeadline:"));
+    assert!(header.contains("exact_worker_settled(void *, bool)"));
+    assert!(links.contains("macEditsSettled(host, includingModules: false)"));
+    assert!(links.contains("includingModules: Bool = true"));
+    assert!(links.contains("exact_worker_settled(session, includingModules)"));
+    with_modules.archive_plan.ibex_carrier = true;
+    let (_, links) = emit_links(&with_modules);
+    assert!(!links.contains("private var storeDeadline:"));
+    assert!(!links.contains("includingModules: false"));
     for kind in [
         "SceneSelectView",
         "SceneCheckboxView",
@@ -581,6 +622,7 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     ] {
         let (_, swift) = emit_links(&other);
         assert!(!swift.contains("exact_worker_"));
+        assert!(!swift.contains("private var storeDeadline:"));
         assert!(swift.contains("let macOpensStore = true"));
         assert!(swift.contains("image_sizes"));
         assert!(swift.contains("acknowledge_host_commands"));
@@ -593,10 +635,11 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     let (header, links) = emit_links(&scripted);
     assert!(links.contains("macDeliveryIbc"));
     assert!(links.contains("let macOpensStore = false"));
+    assert!(!links.contains("private var storeDeadline:"));
     assert!(links.contains("exact_worker_image_sizes"));
     assert!(!header.contains("exact_clock_shown_image_sizes"));
     assert!(links.contains("exact_worker_mac_calls_pump"));
-    assert!(links.contains("exact_worker_draft_ready(session)"));
+    assert!(links.contains("exact_worker_settled(session, includingModules)"));
     assert!(links.contains("exact_mac_calls_idle(worker.raw)"));
     assert!(!header.contains("exact_mac_calls_pump("));
     let (_, args) = exact_macos::build::preview_recipe_args(&plan, &script, true).unwrap();
@@ -636,7 +679,7 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
     let (_, links) = emit_links(&selected);
     assert!(links.contains("exact_worker_scrolled"));
     assert!(!links.contains("exact_worker_mac_calls_pump"));
-    assert!(links.contains("exact_worker_draft_ready(session)"));
+    assert!(links.contains("exact_worker_settled(session, includingModules)"));
     assert!(!links.contains("exact_mac_calls_idle"));
     assert!(!links.contains("exact_worker_take_window_updates"));
     assert!(!links.contains("exact_worker_font_ref"));
@@ -695,7 +738,8 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
     let edit = select_for_plan(&plan, &opt, true);
     assert!(edit.worker_engine && edit.host_commands && !edit.dialogs);
     let (_, links) = emit_links(&edit);
-    assert!(links.contains("exact_worker_take_window_updates"));
+    assert!(links.contains("exact_worker_take_window_updates(session, shown, buffer)"));
+    assert!(links.contains("host.windowUpdates.drain(host, session, &ack)"));
     assert!(!links.contains("exact_worker_set_presented_dialogs"));
     assert!(!links.contains("exact_clock_shown_"));
     assert!(!links.contains("exact_worker_image_sizes"));
@@ -1016,10 +1060,7 @@ fn fieldbook_workspace_waits_for_engine_and_store_before_discard() {
             swift.contains("exact_worker_mac_calls_pump"),
             release && worker
         );
-        assert_eq!(
-            swift.contains("exact_worker_draft_ready"),
-            release && worker
-        );
+        assert_eq!(swift.contains("exact_worker_settled"), release && worker);
         let mut single = selected;
         single.router = false;
         single.multi_window = false;
@@ -1037,10 +1078,14 @@ fn inset_reads_select_appkit_samples_without_changing_window_style() {
         .replace(r#"viewport-fit="cover""#, "")
         .replace(r#"h1 "Places""#, r#"h1 "env(safe-area-inset-top)""#)
         .replace(
+            r#" padding-left="var(--exact-safe-area-inset-left, 0px)""#,
+            "",
+        )
+        .replace(
             r#"padding-top="var(--exact-safe-area-inset-top, 0px)""#,
             "STYLE",
         );
-    assert_eq!(source.matches("STYLE").count(), 2);
+    assert_eq!(source.matches("STYLE").count(), 3);
     for (style, reads) in [
         (
             r#"padding-right="var(--exact-safe-area-inset-right)""#,
@@ -1268,7 +1313,8 @@ component Choice(id: string, choose: action):
             let plan = contract::compile_at_tier(&src, tier).unwrap();
             let selected = select_for_plan(&plan, &config, true);
             let (_, swift) = emit_links(&selected);
-            assert_eq!(swift.contains("let macPressMouse = true"), wants);
+            assert_eq!(swift.contains("macMouseActivation: UInt32? = nil"), !wants);
+            assert_eq!(swift.contains("SceneNativeEvent.activate.rawValue"), wants);
             if wants {
                 assert!(selected.native_hints && selected.captured.is_some_and(|c| c.shown));
             }

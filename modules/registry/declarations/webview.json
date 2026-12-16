@@ -71,6 +71,7 @@
         ],
         "ios": [
           "swift/ExactWebView.swift",
+          "swift/ExactWebViewEmbed.swift",
           "swift/ExactWebViewProfileHelpers.swift"
         ]
       },

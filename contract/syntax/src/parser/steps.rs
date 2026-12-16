@@ -596,7 +596,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected-step",
                     format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
                     describe(&other)
                 ),
                 )
@@ -1008,6 +1008,20 @@ impl Parser<'_> {
                 }
                 Step::Fold { degrees, span }
             }
+            "keyboard" => {
+                self.expect_word("height")?;
+                let points = if self.at_ident("clear") {
+                    self.next();
+                    None
+                } else {
+                    let height = self.step_number("a keyboard height in points or `clear`")?;
+                    if !(0.0..=f64::from(f32::MAX)).contains(&height) {
+                        return self.err("syntax-expected-step", "expected a finite, nonnegative keyboard height");
+                    }
+                    Some(height)
+                };
+                Step::KeyboardHeight { points, span }
+            }
             "await" => self.await_step(span)?,
             // `resize 800x600`: the window, mid-test (reader: repagination;
             // the driver's `resize`, a desktop window's or the browser's).
@@ -1131,13 +1145,35 @@ impl Parser<'_> {
                         return self.err(
                             "syntax-expected-step",
                             format!(
-                                "`expect` reads `tree`, `text`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, or `no failures`, found {}",
+                                "`expect` reads `tree`, `text`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, or `no failures`, found {}",
                                 describe(&other)
                             ),
                         )
                     }
                 };
                 match what.as_str() {
+                    "drag" => {
+                        let target = self.str_lit("a drag source testId")?;
+                        let present = self.at_ident("has");
+                        let kind = if self.at_ident("none") {
+                            self.next();
+                            None
+                        } else if present || self.at_ident("missing") {
+                            self.next();
+                            Some(self.str_lit("a drag representation type")?)
+                        } else {
+                            return self.err("syntax-expected-step", "use `has`, `missing` or `none` after the drag source");
+                        };
+                        let mut name = None;
+                        let mut value = None;
+                        if present && self.eat_punct("==") {
+                            value = Some(self.str_lit("the exact offered value")?);
+                        } else if present && self.at_ident("name") {
+                            self.next();
+                            name = Some(self.str_lit("the exported file name")?);
+                        }
+                        Step::ExpectDrag { target, kind, present, value, name, span }
+                    }
                     "refusal" => Step::ExpectRefusal { target: self.str_lit("a mutation name")?, span },
                     "tree" => {
                         let present = if self.at_ident("has") {
@@ -1311,7 +1347,7 @@ impl Parser<'_> {
                         };
                         return self.err(
                             "syntax-expected-step",
-                            format!("`expect` reads `tree`, `text`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `request`, `no requests`, or `no failures`, not `{other}`{hint}"),
+                            format!("`expect` reads `tree`, `text`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `request`, `no requests`, or `no failures`, not `{other}`{hint}"),
                         );
                     }
                 }
@@ -1320,7 +1356,7 @@ impl Parser<'_> {
                 return Err(SyntaxError {
                     id: "syntax-expected-step",
                     message: format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
                 ),
                     span,
                 })

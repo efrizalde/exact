@@ -178,10 +178,9 @@ impl WorkerSession {
             app_call: None,
             module: Some(answer),
         };
-        let bytes = body.map(<[u8]>::to_vec).ok_or_else(|| CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message: String::new(),
-        });
+        let bytes = body
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| CallFailure::new(CallFailureKind::Unavailable, String::new()));
         self.pending_replies
             .push_back((capability, Reply::Called(bytes)));
         // Reuse the transport's ordered retry queue when all worker slots are occupied.

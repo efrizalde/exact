@@ -1,6 +1,7 @@
 routes nav:
   home "/"
-  detail "/detail"
+  detail "/detail":
+    picker "/detail/picker" modal
 component App:
   state rows = range(80)
   state opened = 0
@@ -31,6 +32,8 @@ component App:
     trail = trail + "L"
   action place(e: DragEvent):
     tile = tile + e.items.map((it) => it.data).join(",")
+  action sheetPoint(e: DragEvent):
+    nested = `${e.items.length}/${e.clientX}/${e.clientY}/${e.offsetX}/${e.offsetY}`
   action land(e: DragEvent):
     trail = trail + "D" + gap
     nested = `${e.items.map((it) => it.data).join(",")}/${e.clientY - e.offsetY}`
@@ -83,3 +86,15 @@ component App:
               button testId="map" press=mark(1, "M"):
                 image "symbol:sf/map.fill" font-size=22
                 text "Show map"
+              link href="/detail/picker" testId="pick":
+                text "Choose"
+        if e.name == "picker":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            header:
+              h2 "Choose"
+            column padding-top="var(--exact-safe-area-inset-top, 0px)" padding-left="var(--exact-safe-area-inset-left, 0px)":
+              row width=240 height=54 testId="sheet-tile" dropAccept="x-exact/landmark" dragenter=sheetPoint dragleave=leave drop=sheetPoint:
+                text "Drop here"
+              text nested testId="delivery"
+              input aria-label="Title" value=received input=accept testId="sheet-field" width=240 height=36
+              text received testId="title"

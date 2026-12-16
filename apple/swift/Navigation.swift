@@ -94,7 +94,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return false
     #endif
   }
-  private func makeNavigationController(outlet: UInt32) -> UINavigationController {
+  func makeNavigationController(outlet: UInt32) -> UINavigationController {
     #if BACK_GUARDS
       if backGuardsActive { return GuardedNavigationController(outlet: outlet) }
     #endif
@@ -1050,10 +1050,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         layoutTabBarHostHook(self)
         continue
       }
-      if splitColumnCount(outlet) > 1 {
-        layoutSplitColumns(outlet)
-        continue
-      }
+      layoutSplitColumns(outlet)
+      if splitColumnCount(outlet) > 1 { continue }
       let placed =
         snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)
       var frame = bounds
@@ -1270,7 +1268,13 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     guard !installing, let (outlet, entries) = popStack(navigationController) else { return }
     // Compare the shown platform destination with the entries; the native array is never the stack.
     guard let top = entries.last, controllers[top.visit] !== viewController else { return }
-    guard entries.dropLast().last.map({ controllers[$0.visit] === viewController }) == true else {
+    let previous = entries.dropLast().last
+    let result = searchDetailBase(viewController)
+    if result == top.visit { return }
+    guard
+      previous.map({ controllers[$0.visit] === viewController }) == true
+        || result == (previous?.visit ?? 0)
+    else {
       refuse("pop destination differs from the previous scene entry; request a whole snapshot")
       return
     }
@@ -1427,3 +1431,7 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
 }
 
 @inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
+
+@inline(__always) private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
+  nil
+}

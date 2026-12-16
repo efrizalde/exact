@@ -203,7 +203,7 @@ struct StoredTypedParam {
 }
 
 pub struct Routes {
-    pub table: Table,
+    pub table: exact_route::CheckedTable,
     names: Vec<String>,
     queries: Vec<String>,
     typed_params: Vec<StoredTypedParam>,
@@ -247,23 +247,31 @@ struct Read {
 fn same(a: &Value, b: &Value) -> bool {
     matches!((a, b), (Value::Record(a), Value::Record(b)) if exact_plan::Items::ptr_eq(a, b))
 }
+pub fn route_table(p: &Plan) -> Table {
+    Table {
+        routes: p
+            .routes
+            .iter()
+            .map(|r| exact_route::Route {
+                name: p.str(r.name).into(),
+                pattern: p.str(r.pattern).into(),
+                parent: r.parent.map(|id| id.0 as usize),
+                tab: r.tab,
+                notfound: r.notfound,
+                allowed_values: p.route_static_pages(r),
+            })
+            .collect(),
+    }
+}
+
 impl Routes {
     pub fn new(p: &Plan) -> Result<Self, String> {
-        let table = Table {
-            routes: p
-                .routes
-                .iter()
-                .map(|r| exact_route::Route {
-                    name: p.str(r.name).into(),
-                    pattern: p.str(r.pattern).into(),
-                    parent: r.parent.map(|id| id.0 as usize),
-                    tab: r.tab,
-                    notfound: r.notfound,
-                    allowed_values: p.route_static_pages(r),
-                })
-                .collect(),
-        };
-        table.check().map_err(|e| e.message)?;
+        Self::with_index(p, false)
+    }
+
+    pub fn with_index(p: &Plan, indexed: bool) -> Result<Self, String> {
+        let table =
+            exact_route::CheckedTable::new(route_table(p), indexed).map_err(|e| e.message)?;
         let names = table.param_names().into_iter().map(str::to_owned).collect();
         let queries = p
             .query_params
@@ -587,21 +595,19 @@ impl Routes {
     }
     /// A refused location boots `/` and is journaled, as the runner does.
     pub fn from_launch(p: &Plan, location: &str) -> Result<(Self, Value), String> {
-        let mut routes = Self::new(p)?;
-        let initial = routes.launch(location).or_else(|message| {
-            routes.refused = Some(format!("router launch refused: {message}"));
-            routes.launch("/")
-        })?;
-        Ok((routes, initial))
+        Self::boot(p, location, false)
     }
     /// Boot a secondary window rooted solely at `location`, without ancestor or sibling
     /// tab history (`LLP 1212.000` D3, `LLP 1212.003` D1).
     pub fn from_launch_rooted(p: &Plan, location: &str) -> Result<(Self, Value), String> {
+        Self::boot(p, location, true)
+    }
+    fn boot(p: &Plan, location: &str, rooted: bool) -> Result<(Self, Value), String> {
         let mut routes = Self::new(p)?;
-        routes.rooted = true;
-        let initial = routes.launch_rooted(location).or_else(|message| {
+        routes.rooted = rooted;
+        let initial = routes.open_initial(location, rooted).or_else(|message| {
             routes.refused = Some(format!("router launch refused: {message}"));
-            routes.launch_rooted("/")
+            routes.open_initial("/", rooted)
         })?;
         Ok((routes, initial))
     }
@@ -609,16 +615,14 @@ impl Routes {
         self.refused.as_deref()
     }
     pub fn launch(&self, location: &str) -> Result<Value, String> {
-        let resolved = self.resolve_redirect(location);
-        let (router, refusal) = Router::launch(&self.table, &resolved);
-        match refusal {
-            None => Ok(self.value(&router)),
-            Some(e) => Err(e.message),
-        }
+        self.open_initial(location, false)
     }
     pub fn launch_rooted(&self, location: &str) -> Result<Value, String> {
+        self.open_initial(location, true)
+    }
+    fn open_initial(&self, location: &str, rooted: bool) -> Result<Value, String> {
         let resolved = self.resolve_redirect(location);
-        let (router, refusal) = Router::launch_rooted(&self.table, &resolved);
+        let (router, refusal) = self.table.launch(&resolved, rooted);
         match refusal {
             None => Ok(self.value(&router)),
             Some(e) => Err(e.message),

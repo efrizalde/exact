@@ -1,0 +1,18 @@
+{
+  "app": { "id": "org.example.departure", "name": "Departure board" },
+  "live_activities": [
+    {
+      "kind": "departure",
+      "title": "Train departure",
+      "component": "Departure",
+      "state": "Trip",
+      "preview": {
+        "station": "Mountain View",
+        "destination": "San Francisco",
+        "train": 101,
+        "at": 1787915700000,
+        "status": "On time"
+      }
+    }
+  ]
+}

@@ -273,7 +273,7 @@ impl Authored<'_> {
     }
 }
 
-// The normal live renderer handles the layout, condition and plain text.
+// The normal live renderer handles the layout, condition, plain text and row actions.
 // Only the one direct field at the selected site gets the Markdown reader.
 fn live_row<'a>(body: &'a [Node], var: &str) -> Result<&'a Node, String> {
     let body = match body {
@@ -299,7 +299,28 @@ fn live_row<'a>(body: &'a [Node], var: &str) -> Result<&'a Node, String> {
                 && matches!(positional.as_slice(), [expr] if matches!(expr, Expr::Str(..)) || written_path(expr) == Some(var))
         )
     };
-    let mut candidates = body.iter().filter(|node| !plain(node));
+    let row_action = |node: &Node| {
+        let Node::Element {
+            tag,
+            attrs,
+            children,
+            ..
+        } = node
+        else {
+            return false;
+        };
+        let ([press], [label]) = (attrs.as_slice(), children.as_slice()) else {
+            return false;
+        };
+        let Expr::Call(_, args, _) = &press.value else {
+            return false;
+        };
+        tag == "button"
+            && press.name == "press"
+            && plain(label)
+            && matches!(args.as_slice(), [arg] if written_path(arg) == Some(var))
+    };
+    let mut candidates = body.iter().filter(|node| !plain(node) && !row_action(node));
     let selected = candidates.next().ok_or(SECOND)?;
     if candidates.next().is_some() {
         return Err(SECOND.into());

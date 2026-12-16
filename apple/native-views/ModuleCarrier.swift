@@ -10,10 +10,20 @@ final class IbexCarrierHost: @unchecked Sendable {
     func schedule(_ refused: Bool) {
       DispatchQueue.main.async { [self] in
         guard let carrier, let owner = carrier.owner,
-          IbexCarrierHost.attached(to: owner) === carrier,
-          carrier.lock.withLock({ carrier.wake === self })
+          IbexCarrierHost.attached(to: owner) === carrier
         else { return }
-        if refused { owner.refuse("Cannot run the bundled app bytecode") } else { owner.take() }
+        // A save can dismiss its own editor. Let its imports run while take waits for UIKit.
+        let pending = carrier.lock.withLock { () -> Bool? in
+          guard carrier.wake === self else { return nil }
+          guard !refused, owner.acknowledgement != nil, let session = owner.session else {
+            return false
+          }
+          return exact_mac_calls_transfer(carrier.raw, session)
+        }
+        guard let pending else { return }
+        if refused { return owner.refuse("Cannot run the bundled app bytecode") }
+        if pending { owner.pumpAppModules() }
+        owner.take()
       }
     }
   }

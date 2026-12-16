@@ -21,10 +21,10 @@ pub(crate) struct LocalCalls {
 }
 
 fn unavailable() -> Reply {
-    Reply::Called(Err(CallFailure {
-        kind: CallFailureKind::Unavailable,
-        message: "Android module operation failed".into(),
-    }))
+    Reply::Called(Err(CallFailure::new(
+        CallFailureKind::Unavailable,
+        "Android module operation failed",
+    )))
 }
 
 impl LocalCalls {

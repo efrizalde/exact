@@ -243,6 +243,14 @@ final class SessionView: NSView {
 
   var pointerRoot: NSView { routeSheets.front?.contentView ?? self }
 
+  func activePointerRoot(in window: NSWindow?) -> NSView? {
+    guard let window, !retired, !routeSheets.transitioning,
+      macInputWindow(self) === window
+    else { return nil }
+    let root = pointerRoot
+    return root.window === window ? root : nil
+  }
+
   func movePointerTracking(from previous: NSView) {
     let root = pointerRoot
     guard root !== previous else { return }
@@ -407,8 +415,9 @@ final class SessionView: NSView {
     pumpMacCalls(self)
     defer {
       if macCoreOffMain {
-        if !retired, self.session == session { routeOwners.retry(session) }
+        if !retired, self.session == session { routeOwners.retry(self) }
         pumpAppTransport(self)
+        openingKeys.resume(self)
       }
     }
     rearmAppClock(self)
@@ -448,15 +457,20 @@ final class SessionView: NSView {
         }
       }
       MacImageResults.begin(self)
-      try apply(revision)
-      let accepted = acknowledgeAppRevision(self, session, &ack)
-      MacImageResults.finish(self, accepted)
-      completeModuleCommands(self, accepted)
-      settleMacAccessory(self)
-      viewport.applied(self, session, revision)
-      routeSheets.settle(self)
-      pointerInput.revalidate(self)
-      acknowledgeAppHostCommands(self, session, &ack)
+      // Commit the selected row and its immediate scroll in the same frame.
+      do {
+        CATransaction.begin()
+        defer { CATransaction.commit() }
+        try apply(revision)
+        let accepted = acknowledgeAppRevision(self, session, &ack)
+        MacImageResults.finish(self, accepted)
+        completeModuleCommands(self, accepted)
+        settleMacAccessory(self)
+        viewport.applied(self, session, revision)
+        routeSheets.settle(self)
+        pointerInput.revalidate(self)
+        if accepted { acknowledgeAppHostCommands(self, session, &ack) }
+      }
       drainClipboardWrites(self)
       drainAppWindowIntents(self)
       guard !retired else { return }

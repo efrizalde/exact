@@ -86,6 +86,10 @@ fn read_packet(buf: &mut Vec<u8>, mut call: impl FnMut(&mut [u8]) -> u32) -> Opt
 
 #[cfg(target_arch = "wasm32")]
 impl OsTextBridge for WebOsTextBridge {
+    fn backend_name(&self) -> &'static str {
+        "WebCanvas2D"
+    }
+
     #[allow(unsafe_code)]
     fn shape_line(&self, text: &str, size_px: f32, bold: bool) -> Option<Vec<u8>> {
         let bytes = text.as_bytes();

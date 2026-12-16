@@ -138,8 +138,19 @@ extension SessionView: UITextFieldDelegate {
       textInputFocus(field, focused: false)
     }
   #endif
-  func installField(_ field: UITextField) {
+  // UIKit sends this event only when the delegate permits the default Return.
+  @objc private func finishPlainField(_ field: UITextField) {
+    let id = UInt32(clamping: field.tag)
+    guard field.isFirstResponder, field.markedTextRange == nil, field.returnKeyType != .next,
+      views[id] === field, let node = snapshot?.node(id), node.flags & SceneFlag.fieldSubmit == 0
+    else { return }
+    field.resignFirstResponder()
+  }
+  func installField(_ field: UITextField, inPrompt: Bool = false) {
     field.delegate = self
+    if !inPrompt {
+      field.addTarget(self, action: #selector(finishPlainField(_:)), for: .editingDidEndOnExit)
+    }
     if listensToFieldEdits() {
       field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)
     }
@@ -245,20 +256,8 @@ extension SessionView: UITextFieldDelegate {
     }
   #endif
   func retireField(_ id: UInt32, _ field: UITextField) {
-    fieldValues[id] = nil
-    dirtyFields[id] = nil
-    composingFields[id] = nil
     clearUnpostedFieldCapture(field)
-    #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-      fieldCompletion(field, .cancel)
-      changeDrafts[id] = nil
-    #endif
-    #if FIELD_KEYS
-      heldKeys = heldKeys.filter { $0.value != id }
-    #endif
-    #if DEVELOPMENT
-      privateFieldCaptures.remove(id)
-    #endif
+    clearEditorState(id, field)
     if field.isSecureTextEntry { field.text = nil }
   }
   func resetRecycledInput(_ id: UInt32, _ view: UIView) {
@@ -273,14 +272,15 @@ extension SessionView: UITextFieldDelegate {
       if !composing { input.textInputText = "" }
     }
   }
-  func retireTextInput(_ id: UInt32, _ input: TextInputView) {
+  private func clearEditorState(_ id: UInt32, _ input: TextInputView) {
     (fieldValues[id], dirtyFields[id], composingFields[id]) = (nil, nil, nil)
-    #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-      fieldCompletion(input, .cancel)
-    #endif
+    fieldCompletion(input, .cancel)
     clearTextInputChange(id)
     clearTextInputHeldKeys(id)
     clearTextInputPrivateCapture(id)
+  }
+  func retireTextInput(_ id: UInt32, _ input: TextInputView) {
+    clearEditorState(id, input)
     if input.isSecureTextEntry == true { input.textInputText = "" }
   }
   func readTextInput(_ id: UInt32, _ input: TextInputView) -> String {
@@ -422,9 +422,7 @@ extension SessionView: UITextFieldDelegate {
     if fieldCompletion(field, .cancel) { discardFieldDraft(id, retainingCapture: false) }
     field.text = value
     clearUnpostedFieldCapture(field)
-    #if DEVELOPMENT
-      privateFieldCaptures.remove(id)
-    #endif
+    clearTextInputPrivateCapture(id)
   }
   func fieldEditsQueued(_ session: UnsafeMutableRawPointer) -> Set<UInt32> {
     var queued = Set<UInt32>()
@@ -667,12 +665,7 @@ extension SessionView: UITextFieldDelegate {
       settleFields()
       return
     }
-    #if DEVELOPMENT
-      textSink?(target)
-      #if RESIDENT
-        hostWitness.delivered()
-      #endif
-    #endif
+    recordTextInputSink(target)
     deliverFieldInput(session, target, delivered, capture)
   }
   #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS

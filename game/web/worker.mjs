@@ -59,10 +59,8 @@ async function sentence(bytes) {
 }
 const refused = (prefix = '') => {
   const length = wasm.panic_len();
-  const bytes = length
-    ? new Uint8Array(wasm.memory.buffer, wasm.panic_message(), length)
-    : new Uint8Array(wasm.memory.buffer, wasm.message(pointer), wasm.message_len(pointer));
-  return Object.assign(Error(prefix), { bytes: new Uint8Array(bytes) });
+  const start = length ? wasm.panic_message() : wasm.message(pointer);
+  return Object.assign(Error(prefix), { bytes: new Uint8Array(wasm.memory.buffer, start, length || wasm.message_len(pointer)).slice() });
 };
 let poison;
 const poisoned = () => poison ??= refused('poisoned session: ');
@@ -241,8 +239,7 @@ async function dispatch(data) {
           .catch(error => { throw Error(`the game's module did not compile (${error.message}); fix: serve the game's wasm beside its worker, as application/wasm`); });
         MARKS && performance.mark('start.compiled');
         answered = await wait(first ?? ask(options.allowFallback));
-        const osText = OS_TEXT && await wait(import('./os-text.mjs'));
-        const osImports = OS_TEXT && osText.createOsTextImports(() => wasm?.memory);
+        const osImports = OS_TEXT && (await wait(import('./os-text.mjs'))).createOsTextImports(() => wasm?.memory);
         binding = bindEncoder(answered, module, { request, refused, ...(OS_TEXT ? { imports: osImports } : {}) });
       } catch (error) { first?.then(d => d.destroy(), () => {}); answered?.destroy(); throw error; }
       MARKS && performance.mark('start.device');
@@ -306,10 +303,8 @@ async function dispatch(data) {
       const returning = suspended && !data.value;
       if (away && returning) waking = true;
       suspended = data.value; device.hold(held || suspended); invoke('clock', 3);
-      if (!suspended) {
-        if (recovering) await recover();
-        schedule();
-      }
+      if (!suspended && recovering) await recover();
+      schedule();
       return state();
     case 'state': return state();
     case 'save': invoke('save'); return away ? { bytes: [...output()], wall } : [...output()];

@@ -1,9 +1,10 @@
 //! WGSL to signed DXIL, one container per entry point (LLP 1187 D3). The translator writes
 //! HLSL with the canonical registers of `DXIL_SHADER_ABI`, and the Windows SDK's compiler
 //! compiles and its validator signs each entry.
-use crate::reflect::{Shader, interfaces, vertex_types};
+use crate::reflect::{Shader, interfaces};
 use exact_gpu_device::VertexLayout;
 use exact_gpu_manifest::{
+    check_vertex_layout,
     dxil::{BakedDxilShader, SPECIAL_CONSTANTS_SPACE, check_container},
     vertex_layouts_digest,
 };
@@ -281,7 +282,9 @@ pub fn bake_dxil(
             "DXIL bake requires vertex or fragment entries; fix: use render shaders".into(),
         );
     }
-    vertex_types(&shader.module, layouts)?;
+    for layout in layouts {
+        check_vertex_layout(&shader.reflection.entries, layout)?;
+    }
     let mut containers = Vec::new();
     for (index, entry) in shader.reflection.entries.iter().enumerate() {
         let (text, name) = translate(&shader, index)?;

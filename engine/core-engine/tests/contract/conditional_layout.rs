@@ -226,3 +226,58 @@ fn fractional_font_sizes_commit_with_the_state_that_changed_them() {
         }
     }
 }
+
+#[test]
+fn reversing_flex_layout_preserves_the_scene_child_order() {
+    let source = r#"component App:
+  state reverse = true
+  action toggle:
+    reverse = !reverse
+  view:
+    column:
+      row width=100 gap=5 direction="ltr" flex-direction=(reverse ? "row-reverse" : "row"):
+        view width=20 height=12
+        view width=30 height=12
+      column height=100 gap=5 flex-direction="column-reverse":
+        view width=12 height=20
+        view width=12 height=30
+      button "Toggle" press=toggle
+"#;
+    for rtl in [false, true] {
+        let input = if rtl {
+            source.replace("ltr", "rtl")
+        } else {
+            source.to_owned()
+        };
+        let plan = contract::compile(&input).unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        let mut first = None;
+        for turn in 0..3 {
+            let ack = received(&mut engine, &mut scene);
+            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            let root = scene.item(scene.tables().roots[0]).unwrap();
+            let row = scene.item(root.children[0]).unwrap();
+            let column = scene.item(root.children[1]).unwrap();
+            let ids = [row.children[0], row.children[1]];
+            assert_eq!(ids, *first.get_or_insert(ids));
+            let xs = ids.map(|id| scene.item(id).unwrap().node.x);
+            assert_eq!(
+                xs,
+                if (turn != 1) ^ rtl {
+                    [80., 45.]
+                } else {
+                    [0., 25.]
+                }
+            );
+            assert_eq!(scene.item(column.children[0]).unwrap().node.y, 80.);
+            assert_eq!(scene.item(column.children[1]).unwrap().node.y, 45.);
+            if turn < 2 {
+                let node = root.children[2];
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+        }
+    }
+}

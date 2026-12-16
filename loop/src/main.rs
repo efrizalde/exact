@@ -1,4 +1,4 @@
-use exact_loop::checks::{check, default_deny, CheckOptions};
+use exact_loop::checks::{check_cached, default_deny, CheckOptions};
 use exact_loop::hourly::{hourly_with_selection, Pruning, Tier};
 use exact_loop::queue::{self, QueueVerdict, SubmitOptions};
 use exact_loop::{gate_report, GateOptions};
@@ -165,8 +165,8 @@ fn execute() -> Result<serde_json::Value, String> {
     match operation.as_str() {
         "gate" => Ok(serde_json::to_value(gate_report(&options)).unwrap()),
         "check" => {
-            let result = check(&CheckOptions { root: options.root, range, deny: options.deny })?;
-            let mut value = serde_json::to_value(result).unwrap();
+            let check = CheckOptions { root: options.root, range, deny: options.deny };
+            let mut value = serde_json::to_value(check_cached(&check, &options.cache)?).unwrap();
             if summary {
                 value.as_object_mut().unwrap().remove("findings");
             }

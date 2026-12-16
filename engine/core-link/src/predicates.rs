@@ -607,37 +607,26 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
     })
 }
 
-fn dataset_has_unconditional_gesture(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
+/// The only member of a constant gesture dataset. Conditional values and
+/// additional properties require a host that can rebind the whole program.
+pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&'a str> {
     use exact_plan::Opcode;
-    let Ok(ops) = exact_plan::bytecode::instructions(p.read_code(p.code(b.expr)).0)
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        return false;
-    };
-    let [key_op, val_op, build_op, ret_op] = ops.as_slice() else {
-        return false;
-    };
-    if ret_op.op != Opcode::Return
-        || build_op.op != Opcode::NativeProps
-        || build_op.args[0] != 1
-        || key_op.op != Opcode::Str
-        || val_op.op != Opcode::Str
+    let mut ops = exact_plan::bytecode::instructions(p.read_code(p.code(b.expr)).0);
+    let key = ops.next()?.ok()?;
+    let value = ops.next()?.ok()?;
+    let build = ops.next()?.ok()?;
+    if key.op != Opcode::Str
+        || value.op != Opcode::Str
+        || build.op != Opcode::NativeProps
+        || build.args[0] != 1
+        || ops.next()?.ok()?.op != Opcode::Return
+        || ops.next().is_some()
+        || p.strings.get(usize::try_from(key.args[0]).ok()?)? != "exact-gesture"
     {
-        return false;
+        return None;
     }
-    let Some(key_id) = usize::try_from(key_op.args[0]).ok() else {
-        return false;
-    };
-    let Some(val_id) = usize::try_from(val_op.args[0]).ok() else {
-        return false;
-    };
-    let Some(key) = p.strings.get(key_id) else {
-        return false;
-    };
-    let Some(val) = p.strings.get(val_id) else {
-        return false;
-    };
-    key == "exact-gesture" && !val.trim().is_empty()
+    let text = p.strings.get(usize::try_from(value.args[0]).ok()?)?;
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// Whether `p` declares any non-`"none"` `translate` binding on a node not guaranteed to be
@@ -661,7 +650,7 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
             .map(|bid| p.binding(bid))
             .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == dataset)
             .last()
-            .is_some_and(|b| dataset_has_unconditional_gesture(p, &b));
+            .is_some_and(|b| literal_gesture(p, &b).is_some());
         if has_gesture {
             return false;
         }

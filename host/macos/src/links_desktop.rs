@@ -15,10 +15,11 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
-    swift.push_str(&format!(
-        "let macPressMouse = {}\n",
-        selected.mouse_press && !selected.origin
-    ));
+    swift.push_str(if selected.mouse_press && !selected.origin {
+        "let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"
+    } else {
+        "let macMouseActivation: UInt32? = nil\n"
+    });
     emit_window_page(selected, header, swift);
     emit_video_and_world_links(selected, swift);
     emit_form_control_links(selected, swift);
@@ -474,10 +475,9 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
     let hasBounds = ((fc?.flags ?? 0) & (1 << 2)) != 0
     let minVal = hasBounds ? Double(fc?.min ?? 0) : 0.0
     let maxVal = hasBounds ? Double(fc?.max ?? 100) : 100.0
-    let stepVal = hasBounds ? Double(fc?.step ?? 1) : 1.0
     let val = hasBounds ? Double(fc?.value ?? 50) : ((minVal + maxVal) * 0.5)
     rg.configure(
-      value: val, min: minVal, max: maxVal, step: stepVal, disabled: off, label: label, testId: testId)
+      value: val, min: minVal, max: maxVal, disabled: off, label: label, testId: testId)
     return true
   }
   return false
@@ -958,16 +958,71 @@ final class MacEditorWait {
       guard !host.retired, host.isWindowKey, event.window == nil || event.window === host.window
       else { return false }
       events?.append(event)
+      resume(host)
       return true
     case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-      cancel()
+      if host.firstFrameTime == nil { cancel() } else { stop() }
     default:
       break
     }
     return false
   }
 
+"#,
+        );
+        let archive = &selected.archive_plan;
+        if archive.mac_store.is_some() && !archive.ibex_carrier {
+            swift.push_str(
+                r#"  private var storeDeadline: DispatchTime?
+  private var scheduled = false
+  private var retrying = false
+
   @MainActor mutating func ready(_ host: SessionView) {
+    // A local store can still be filling the first scene's placeholders.
+    // Never hold typing for a native editor that already has focus.
+    if host.window?.firstResponder is NSTextView { return deliver(host) }
+    storeDeadline = .now() + .seconds(5)
+    resume(host)
+  }
+
+  @MainActor mutating func resume(_ host: SessionView) {
+    guard let deadline = storeDeadline, isOpening, !host.retired else { return }
+    let idle = (host.callsStorage as? MacCalls).map { exact_mac_calls_idle($0.raw) } == true
+    if DispatchTime.now() >= deadline || (idle && macEditsSettled(host, includingModules: false)) {
+      storeDeadline = nil
+      return deliver(host)
+    }
+    guard events?.isEmpty == false else { return }
+    // Only a queued key needs a wake if local work never settles.
+    if !scheduled {
+      scheduled = true
+      DispatchQueue.main.asyncAfter(deadline: deadline) { [weak host] in
+        guard let host, host.openingKeys.storeDeadline != nil else { return }
+        host.openingKeys.resume(host)
+      }
+    }
+    // Store answers wake the window. An engine turn that changes no
+    // views can finish silently after the last answer was delivered.
+    guard idle, !retrying else { return }
+    retrying = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(8)) { [weak host] in
+      guard let host else { return }
+      host.openingKeys.retrying = false
+      host.openingKeys.resume(host)
+    }
+  }
+"#,
+            );
+        } else {
+            swift.push_str(
+                r#"  @MainActor mutating func ready(_ host: SessionView) { deliver(host) }
+  @inline(__always) func resume(_ host: SessionView) {}
+"#,
+            );
+        }
+        swift.push_str(
+            r#"
+  @MainActor private mutating func deliver(_ host: SessionView) {
     guard events?.isEmpty == false, let window = host.window else {
       stop()
       return
@@ -993,6 +1048,7 @@ final class MacEditorWait {
   @inline(__always) func cancel() {}
   @inline(__always) func stop() {}
   @inline(__always) func ready(_ host: SessionView) {}
+  @inline(__always) func resume(_ host: SessionView) {}
 }
 "#,
         );
@@ -1177,7 +1233,7 @@ struct MacPointerInput {
     if selected.worker_engine
         && (selected.host_commands || selected.dialogs || selected.ordered_keys)
     {
-        header.push_str("void exact_worker_take_window_updates(void *, void *, void (*)(void *, uint32_t, uint32_t, bool, uint64_t, uint32_t));\n");
+        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, bool, uint64_t, uint32_t));\n");
         swift.push_str(include_str!("../swift/WorkerWindowUpdates.swift"));
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");
@@ -1251,6 +1307,14 @@ func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRaw
 }}
 "#
         ));
+    } else if selected.worker_engine && selected.host_commands {
+        swift.push_str(
+            r#"@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
+@MainActor func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {
+  _ = host.windowUpdates.drain(host, session, &ack)
+}
+"#,
+        );
     } else {
         swift.push_str(
             "@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}\n\

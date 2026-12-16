@@ -9,7 +9,7 @@ use exact_op::Outcome;
 use std::time::Instant;
 
 const USAGE: &str =
-    "exact-apple-tool <prebuild|build> <simulator|device> [--app <name|path>] [development] [reference] [core|core-seed|tier2], prebuild host, test host, test simulator, stage device core <directory>, or launch device core <core-identifier> <core-seed-identifier>";
+    "exact-apple-tool <prebuild|build> <simulator|device> [--app <name|path>] [--manifest-id] [development] [reference] [core|core-seed|tier2], prebuild host, test host, test simulator, stage device core <directory>, or launch device core <core-identifier> <core-seed-identifier>";
 
 enum AppTarget {
     Named(String),
@@ -157,18 +157,30 @@ fn operation(args: &[String]) -> Result<Outcome> {
             "core-seed",
             "tier2",
             "--ibex-carrier",
+            "--manifest-id",
         ]
         .contains(&arg)
         {
             return Err(Failure::usage(
                 ids::CLI_UNKNOWN_FLAG,
                 format!(
-                    "unknown Apple build option {arg}; use --app <name|path>, development, reference, core, core-seed, tier2 or --ibex-carrier"
+                    "unknown Apple build option {arg}; use --app <name|path>, development, reference, core, core-seed, tier2, --manifest-id or --ibex-carrier"
                 ),
             ));
         }
         flags.push(arg);
         i += 1;
+    }
+    if flags.contains(&"--manifest-id") {
+        if verb == Some("build") && simulator && flags.len() == 2 && flags.contains(&"core") {
+            if let Some(AppTarget::Path(name, path)) = app_target {
+                return build::outcome(&build::build_simulator_app(&name, &path)?);
+            }
+        }
+        return Err(Failure::usage(
+            ids::CLI_UNEXPECTED_ARGUMENT,
+            "use --manifest-id with build simulator core --app <path/to/app.contract>",
+        ));
     }
     match verb {
         Some("prebuild") => {

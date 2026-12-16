@@ -203,12 +203,28 @@ fn seeded_local_policy_is_single_use_and_drops_stale_decisions() {
     use std::process::Command;
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("policy");
+    // An app-owned provider makes ExactModules importable without the package embed stubs.
     assert!(Command::new("xcrun")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
             "swiftc",
             "-swift-version",
             "6",
+            "-emit-module",
+            "-module-name",
+            "ExactModules",
+            "../../modules/apple-runtime/ExactModules.swift",
+            "-emit-module-path",
+        ])
+        .arg(dir.path().join("ExactModules.swiftmodule"))
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("xcrun")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["swiftc", "-swift-version", "6", "-I",])
+        .arg(dir.path())
+        .args([
             "../../modules/packages/webview/swift/ExactWebView.swift",
             "tests/ReaderPolicy.swift",
             "-o"

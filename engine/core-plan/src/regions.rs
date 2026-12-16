@@ -91,6 +91,9 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
         },
         |n| selected_layout_kind::<LISTS, ROWS>(p, n),
         |b| {
+            if const { ROWS & crate::HIDDEN_TEXT != 0 } && crate::visibility::declaration(b) {
+                return Ok(None);
+            }
             // A literal no host here reads is nobody's: an arm publishes none, and the
             // row's ordinal is asked before a key or a value is made of it. The constant
             // comes first, so a shape that selects no row is compiled without the check.
@@ -172,7 +175,11 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
                     Ok(None)
                 }
                 None if LISTS && crate::lists::owned_option(b) => Ok(None),
-                None if ROWS & crate::CONTROLS != 0 => Ok(None),
+                None if const { ROWS & crate::CONTROLS != 0 }
+                    && !crate::visibility::declaration(b) =>
+                {
+                    Ok(None)
+                }
                 None => Err("regions.arm-bindings"),
             }
         },

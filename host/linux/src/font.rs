@@ -11,12 +11,24 @@ mod table {
     include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
 }
 
+pub use table::{FIRST, GLYPHS};
+
 /// The font size the strike is drawn at, in CSS pixels.
 pub const SIZE: f32 = 16.0;
 /// A line's height at scale one, in pixels.
 pub const LINE: u32 = table::LINE;
 /// The baseline's distance below a line's top at scale one, in pixels.
 pub const ASCENT: u32 = table::ASCENT;
+
+// Scene values reserve zero for an unspecified alignment.
+pub(crate) fn xalign(alignment: u32, rtl: bool) -> f32 {
+    match alignment {
+        1 => 0.,
+        2 => 0.5,
+        3 => 1.,
+        _ => f32::from(rtl),
+    }
+}
 
 /// The whole multiple of the strike that shows text of `size` CSS pixels.
 pub fn scale(size: f32) -> u32 {
@@ -27,15 +39,18 @@ pub fn scale(size: f32) -> u32 {
     }
 }
 
-/// A character's advance and rows. One the font lacks is drawn as `?`.
-pub fn glyph(character: char) -> (u32, &'static [u16]) {
+/// Index into the shared strike, including the missing character fallback.
+pub fn glyph_index(character: char) -> usize {
     let index = (character as u32)
         .checked_sub(table::FIRST)
         .map(|i| i as usize);
     let fallback = ('?' as u32 - table::FIRST) as usize;
-    let (advance, rows) = &table::GLYPHS[index
-        .filter(|&i| i < table::GLYPHS.len())
-        .unwrap_or(fallback)];
+    index.filter(|&i| i < GLYPHS.len()).unwrap_or(fallback)
+}
+
+/// A character's advance and rows. One the font lacks is drawn as `?`.
+pub fn glyph(character: char) -> (u32, &'static [u16]) {
+    let (advance, rows) = &GLYPHS[glyph_index(character)];
     (u32::from(*advance), rows)
 }
 
@@ -49,37 +64,64 @@ pub fn width(text: &str) -> u32 {
 /// The lines of `text` within `limit` pixels at scale one; no limit breaks only where the
 /// text forces a break. A word wider than the limit keeps its own line and overflows it.
 pub fn wrap(text: &str, limit: Option<u32>, white_space: WhiteSpace) -> Vec<String> {
+    let mut lines = Vec::new();
+    each_line(text, limit, white_space, |line, _| {
+        lines.push(line.to_owned())
+    });
+    lines
+}
+
+/// Send the painter and measurer the same line and its trimmed width.
+/// A following word makes any trailing spaces part of the interior.
+pub(crate) fn each_line(
+    text: &str,
+    limit: Option<u32>,
+    white_space: WhiteSpace,
+    mut emit: impl FnMut(&str, u32),
+) {
     let preserves = matches!(white_space, WhiteSpace::Pre | WhiteSpace::PreWrap);
     let breaks = preserves || white_space == WhiteSpace::PreLine;
     let limit = limit.filter(|_| !matches!(white_space, WhiteSpace::Nowrap | WhiteSpace::Pre));
-    let mut lines = Vec::new();
-    let paragraphs: Vec<&str> = if breaks {
-        text.split('\n').collect()
-    } else {
-        vec![text]
-    };
-    for paragraph in paragraphs {
-        let mut line = String::new();
-        let words: Vec<&str> = if preserves {
-            paragraph.split_inclusive(' ').collect()
-        } else {
-            paragraph.split_ascii_whitespace().collect()
-        };
-        for word in words {
-            let joined = match (preserves, line.is_empty()) {
-                (true, _) | (false, true) => format!("{line}{word}"),
-                (false, false) => format!("{line} {word}"),
-            };
-            if limit.is_some_and(|l| width(joined.trim_end()) > l) && !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-                line.push_str(word);
-            } else {
-                line = joined;
+    let mut line = String::with_capacity(text.len().min(128));
+    let mut paragraph = |part: &str| {
+        let mut advance = 0u32;
+        let mut end = 0u32;
+        let add = |word: &str| {
+            let gap = !preserves && !line.is_empty();
+            let start = advance + if gap { glyph(' ').0 } else { 0 };
+            let mut next = start;
+            let mut ink = end;
+            for c in word.chars() {
+                next += glyph(c).0;
+                if !c.is_whitespace() {
+                    ink = next;
+                }
             }
+            if !line.is_empty() && limit.is_some_and(|w| ink.saturating_sub(1) > w) {
+                emit(&line, end.saturating_sub(1));
+                line.clear();
+                next -= start;
+                ink = ink.saturating_sub(start);
+            } else if gap {
+                line.push(' ');
+            }
+            line.push_str(word);
+            advance = next;
+            end = ink;
+        };
+        if preserves {
+            part.split_inclusive(' ').for_each(add);
+        } else {
+            part.split_ascii_whitespace().for_each(add);
         }
-        lines.push(line);
+        emit(&line, end.saturating_sub(1));
+        line.clear();
+    };
+    if breaks {
+        text.split('\n').for_each(paragraph);
+    } else {
+        paragraph(text);
     }
-    lines
 }
 
 /// The measurement layout asks for, answered from the same breaker the painter uses.
@@ -87,7 +129,13 @@ pub struct Measurer;
 
 impl StyledPlatform for Measurer {
     fn measure(&self, request: &Measurement<'_>) -> Metrics {
-        let text: String = request.runs.iter().map(|run| run.text.as_ref()).collect();
+        let joined: String;
+        let text = if let [run] = request.runs {
+            run.text.as_ref()
+        } else {
+            joined = request.runs.iter().map(|run| run.text.as_ref()).collect();
+            &joined
+        };
         let scale = request
             .runs
             .first()
@@ -97,15 +145,15 @@ impl StyledPlatform for Measurer {
             AxisOffer::MinContent => Some(0),
             AxisOffer::MaxContent => None,
         };
-        let lines = wrap(&text, limit, request.paragraph.white_space);
-        let widest = lines
-            .iter()
-            .map(|line| width(line.trim_end()))
-            .max()
-            .unwrap_or(0);
+        let mut count = 0;
+        let mut widest = 0;
+        each_line(text, limit, request.paragraph.white_space, |_, ink| {
+            widest = widest.max(ink);
+            count += 1;
+        });
         Metrics::new(
             (widest * scale) as f32,
-            (lines.len().max(1) as u32 * LINE * scale) as f32,
+            (count * LINE * scale) as f32,
             (ASCENT * scale) as f32,
         )
     }
@@ -118,5 +166,79 @@ pub fn pixels(length: f32) -> u32 {
         length.round() as u32
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod line_checks {
+    use super::*;
+
+    // An independent, deliberately slow oracle builds each candidate in full.
+    fn reference(text: &str, limit: Option<u32>, space: WhiteSpace) -> Vec<(String, u32)> {
+        let keep = matches!(space, WhiteSpace::Pre | WhiteSpace::PreWrap);
+        let paragraphs = if keep || space == WhiteSpace::PreLine {
+            text.split('\n').collect()
+        } else {
+            vec![text]
+        };
+        let mut out = Vec::new();
+        for paragraph in paragraphs {
+            let pieces: Vec<_> = if keep {
+                paragraph.split_inclusive(' ').collect()
+            } else {
+                paragraph.split_ascii_whitespace().collect()
+            };
+            let mut line = String::new();
+            for piece in pieces {
+                let gap = if keep || line.is_empty() { "" } else { " " };
+                let trial = format!("{line}{gap}{piece}");
+                if !line.is_empty()
+                    && !matches!(space, WhiteSpace::Pre | WhiteSpace::Nowrap)
+                    && limit.is_some_and(|w| width(trial.trim_end()) > w)
+                {
+                    let ink = width(line.trim_end());
+                    out.push((line, ink));
+                    line = piece.to_owned();
+                } else {
+                    line = trial;
+                }
+            }
+            let ink = width(line.trim_end());
+            out.push((line, ink));
+        }
+        out
+    }
+
+    #[test]
+    fn seeded_line_advance_keeps_spaces_and_exact_breaks() {
+        use WhiteSpace::*;
+        for space in [Normal, Nowrap, Pre, PreWrap, PreLine] {
+            for text in [
+                "",
+                "\n",
+                "\n\n a\n",
+                "  ",
+                " a  b c  ",
+                "w i W i",
+                "\t   a\tb\r\nc\u{a0}  d",
+                "a \u{2003} b",
+                "ab \t  窓 X",
+                "oversize   word \n   \n",
+                "🚀 a \u{a0} ",
+                "i\t \n \n \n tail ",
+            ] {
+                for limit in (0..=width(text) + 1).map(Some).chain([None]) {
+                    let mut actual = Vec::new();
+                    each_line(text, limit, space, |line, ink| {
+                        actual.push((line.to_owned(), ink))
+                    });
+                    assert_eq!(
+                        actual,
+                        reference(text, limit, space),
+                        "{space:?} {text:?} {limit:?}"
+                    );
+                }
+            }
+        }
     }
 }

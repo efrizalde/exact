@@ -12,7 +12,7 @@
 //!    - real `pointermove` chart scrubbing updating the reticle and callout,
 //!    - Tier 2b sandboxed iframe bridge origin/bounds checks.
 
-use exact_sdui_server::{EnvelopeManifest, JsonlCompiler, ScreenBuilder};
+use exact_sdui_server::assistant;
 use exact_static_web::Build;
 use std::path::PathBuf;
 use std::process::Command;
@@ -114,40 +114,8 @@ fn hello_build_emits_zero_sdui_bytes_and_notes_assistant_runs_live_in_chromium()
     );
 
     // 3. Encode real X3RS (v1 + v2) and X3WD (mortgage + 30-year amortization chart) binary frames.
-    let manifest = EnvelopeManifest {
-        linked_primitives: vec!["column".into(), "text".into(), "button".into()],
-        forma_tokens: vec!["surface.primary".into()],
-        components: vec![],
-        server_actions: vec!["save_note".into()],
-        server_action_params: Default::default(),
-    };
-    let digest = manifest.envelope_digest();
-
-    let [x3rs_v1, x3rs_v2] = [1, 2].map(|version| {
-        let mut screen = ScreenBuilder::new("notes-assistant-feed", "Assistant Feed", digest);
-        let root = screen.column(u16::MAX);
-        let composer = screen.island(root, "NoteComposer", "header", None);
-        screen.text(composer, &format!("Recent Notes v{version}"));
-        screen.text(root, "Next note");
-        screen.encode_skeleton(version).1
-    });
-
-    let mortgage_jsonl = concat!(
-        "{\"op\":\"init\",\"id\":\"notes-calc\",\"title\":\"Mortgage Estimate\"}\n",
-        "{\"op\":\"cell\",\"id\":\"loan\",\"kind\":\"number\",\"value\":400000}\n",
-        "{\"op\":\"cell\",\"id\":\"years\",\"kind\":\"number\",\"value\":30}\n",
-        "{\"op\":\"calc\",\"id\":\"r\",\"expr\":\"0.065 / 12\"}\n",
-        "{\"op\":\"calc\",\"id\":\"pmt\",\"expr\":\"loan * r * pow(1 + r, years * 12) / (pow(1 + r, years * 12) - 1)\"}\n",
-        "{\"op\":\"series\",\"id\":\"amort\",\"var\":\"y\",\"from\":1,\"to\":\"years\",\"max\":60,\"x\":\"y\",\"y\":\"loan * (1 - y / years)\"}\n",
-        "{\"op\":\"node\",\"id\":\"n1\",\"parent\":\"root\",\"kind\":\"slider\",\"cell\":\"loan\",\"min\":50000,\"max\":1000000,\"step\":10000,\"fmt\":\"USD\"}\n",
-        "{\"op\":\"node\",\"id\":\"n1b\",\"parent\":\"root\",\"kind\":\"slider\",\"cell\":\"years\",\"min\":10,\"max\":30,\"step\":5}\n",
-        "{\"op\":\"node\",\"id\":\"n2\",\"parent\":\"root\",\"kind\":\"kpi\",\"label\":\"Monthly\",\"ref\":\"pmt\",\"fmt\":\"USD\"}\n",
-        "{\"op\":\"node\",\"id\":\"n3\",\"parent\":\"root\",\"kind\":\"chart\",\"mark\":\"area\",\"series\":\"amort\",\"fmt\":\"USD\"}\n",
-        "{\"op\":\"done\"}\n"
-    );
-    let (x3wd_frames, degraded) = JsonlCompiler::compile_document(mortgage_jsonl).unwrap();
-    assert_eq!(degraded, 0);
-    let x3wd_skel = &x3wd_frames[x3wd_frames.len() - 2].bytes;
+    let [x3rs_v1, x3rs_v2] = [1, 2].map(|version| assistant::screen("Recent", version));
+    let x3wd_skel = assistant::mortgage();
 
     // 4. Launch real headless Chromium if installed on this host (matching web/src/sdui/stream.rs).
     let chrome = std::env::var("CHROME")
@@ -170,7 +138,7 @@ fn hello_build_emits_zero_sdui_bytes_and_notes_assistant_runs_live_in_chromium()
         "csp": index_csp,
         "x3rsV1": b64(&x3rs_v1),
         "x3rsV2": b64(&x3rs_v2),
-        "x3wdMortgage": b64(x3wd_skel),
+        "x3wdMortgage": b64(&x3wd_skel),
     });
 
     let script = r##"

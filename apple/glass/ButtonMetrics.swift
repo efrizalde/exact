@@ -64,9 +64,9 @@ final class ButtonSnapshot {
   )
     -> Metrics?
   {
-    guard [1, 6, 8, 9].contains(face.style), face.size <= 3 else { return nil }
+    guard [1, 6, 8, 9, 10, 11].contains(face.style), face.size <= 3 else { return nil }
     if #unavailable(iOS 26.0) {
-      if face.style == 9 && face.size != 0 { return nil }
+      if (9...11).contains(face.style) && face.size != 0 { return nil }
     }
     let button = UIButton(type: .system)
     if #available(iOS 17.0, *) {

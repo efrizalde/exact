@@ -1,7 +1,7 @@
 #[path = "world_audit.rs"]
 mod world_audit;
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::process::Command;
 use world_audit::WorldRendererPolicy;
@@ -607,11 +607,49 @@ fn ld_r_args(
     ]
 }
 
-/// Audits the Cargo-reported unstripped staticlib before `ld -r`, prelinks into
-/// an `_exact_world_*`-isolated relocatable Mach-O object, verifies exact
-/// header-derived exports, and scans object bytes for raw WGSL and development
-/// command markers (LLP 1221.000 D3.3, LLP 1225.002 D2-D3).
+fn xcrun(args: &[impl AsRef<std::ffi::OsStr>], paths: &[&Path]) -> Result<String> {
+    let tool = args[0].as_ref();
+    let output = crate::tool_command("xcrun")
+        .args(args)
+        .args(paths)
+        .output()
+        .map_err(|e| Failure::environment(format!("cannot run xcrun {tool:?}: {e}")))?;
+    if !output.status.success() {
+        return Err(format!(
+            "xcrun {tool:?} failed for the world build ({}) on {paths:?}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|e| format!("invalid xcrun {tool:?} output: {e}").into())
+}
+
 #[cfg(target_os = "macos")]
+fn prelink(archive: &Path, target: &str, out_dir: &Path) -> Result<(PathBuf, BTreeSet<String>)> {
+    let Some((arch, platform, min_version, sdk_name)) = darwin_platform(target) else {
+        return Err(format!("unsupported Darwin platform target: {target}").into());
+    };
+    let sdk_version = xcrun(&["--sdk", sdk_name, "--show-sdk-version"], &[])
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| min_version.into());
+    let isolated = out_dir.join("world-table-isolated.o");
+    let args = ld_r_args(
+        archive,
+        &isolated,
+        arch,
+        platform,
+        min_version,
+        sdk_version.trim(),
+    );
+    xcrun(&args, &[])?;
+    let symbols = xcrun(&["nm", "-gU", "-j", "--no-llvm-bc"], &[&isolated])?;
+    Ok((isolated, symbols.lines().map(str::to_owned).collect()))
+}
+
+/// Check the original names, then the actual isolated artifact (LLP 1225.002 D2–D3).
 fn isolate_symbols(
     archive: &Path,
     target: &str,
@@ -621,84 +659,17 @@ fn isolate_symbols(
     snapshot_capture: bool,
     two_contacts: bool,
 ) -> Result<PathBuf> {
-    let Some((arch, platform, min_version, sdk_name)) = darwin_platform(target) else {
-        return Err(format!("unsupported Darwin platform target: {target}").into());
-    };
-
-    // 1. Pre-`ld -r` archive symbol audit (demangled llvm-nm preferred, nm -U fallback).
-    let prelink_nm = Command::new("xcrun")
-        .args(["llvm-nm", "--defined-only", "--demangle", "--no-llvm-bc"])
-        .arg(archive)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .or_else(|| {
-            Command::new("xcrun")
-                .args(["nm", "-U", "--no-llvm-bc"])
-                .arg(archive)
-                .output()
-                .ok()
-        })
-        .ok_or_else(|| {
-            format!(
-                "failed to run xcrun llvm-nm/nm on world archive {}",
-                archive.display()
-            )
-        })?;
-    if !prelink_nm.status.success() {
-        return Err(format!(
-            "pre-link symbol inspection failed on {}: {}",
-            archive.display(),
-            String::from_utf8_lossy(&prelink_nm.stderr).trim()
-        )
-        .into());
-    }
-    world_audit::audit_archive_symbols(&String::from_utf8_lossy(&prelink_nm.stdout))?;
-
-    // 2. Prelink staticlib into isolated relocatable Mach-O object.
-    let sdk_version = Command::new("xcrun")
-        .args(["--sdk", sdk_name, "--show-sdk-version"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| min_version.to_string());
-    let isolated = out_dir.join("world-table-isolated.o");
-    let args = ld_r_args(
-        archive,
-        &isolated,
-        arch,
-        platform,
-        min_version,
-        &sdk_version,
+    let symbols = xcrun(
+        &["llvm-nm", "--defined-only", "--demangle", "--no-llvm-bc"],
+        &[archive],
     );
-    let prelink = Command::new("xcrun")
-        .args(&args)
-        .output()
-        .map_err(|e| format!("failed to spawn xcrun ld -r: {e}"))?;
-    if !prelink.status.success() {
-        return Err(format!(
-            "xcrun ld -r failed for {target}: {}",
-            String::from_utf8_lossy(&prelink.stderr).trim()
-        )
-        .into());
-    }
-
-    // 3. Post-`ld -r` exact header-derived export verification (P15).
-    let nm = Command::new("xcrun")
-        .args(["nm", "-gU", "--no-llvm-bc"])
-        .arg(&isolated)
-        .output()
-        .map_err(|e| format!("failed to inspect isolated world symbols via xcrun nm: {e}"))?;
-    if !nm.status.success() {
-        return Err(format!(
-            "xcrun nm -gU --no-llvm-bc failed on {}: {}",
-            isolated.display(),
-            String::from_utf8_lossy(&nm.stderr).trim()
-        )
-        .into());
-    }
+    #[cfg(target_os = "macos")]
+    let symbols = symbols.or_else(|_| xcrun(&["nm", "-U", "--no-llvm-bc"], &[archive]));
+    world_audit::audit_archive_symbols(&symbols?)?;
+    #[cfg(target_os = "macos")]
+    let (isolated, exports) = prelink(archive, target, out_dir)?;
+    #[cfg(not(target_os = "macos"))]
+    let (isolated, exports) = isolate_by_renaming(archive, target, out_dir)?;
     let mut declared = header().to_owned();
     if snapshot_capture {
         declared.push_str(include_str!(
@@ -709,9 +680,8 @@ fn isolate_symbols(
         declared.push_str(contact_header());
     }
     let expected = world_audit::expected_world_exports(&declared)?;
-    world_audit::verify_isolated_exports(&String::from_utf8_lossy(&nm.stdout), &expected)?;
+    world_audit::verify_isolated_exports(&exports, &expected)?;
 
-    // 4. Isolated Mach-O byte scan for raw WGSL and development command markers.
     let obj_bytes = fs::read(&isolated).map_err(|e| {
         format!(
             "cannot read isolated world object {}: {e}",
@@ -833,24 +803,136 @@ pub(super) fn build_archive_with_options(
         })
         .next()
         .ok_or_else(|| "Cargo did not report the world archive")?;
-    #[cfg(target_os = "macos")]
-    {
-        let dirs: Vec<PathBuf> = world_dirs.values().cloned().collect();
-        isolate_symbols(
-            &archive,
-            target,
-            out_dir,
-            &verified_bundles,
-            &dirs,
-            snapshot_capture,
-            two_contacts,
-        )
+    let dirs: Vec<_> = world_dirs.into_values().collect();
+    isolate_symbols(
+        &archive,
+        target,
+        out_dir,
+        &verified_bundles,
+        &dirs,
+        snapshot_capture,
+        two_contacts,
+    )
+}
+
+const PRIVATE_PREFIX: &str = "_xworld$";
+
+/// Archive members must still resolve each other's definitions. Hide those names
+/// at the final link and check the result before stripping or signing.
+pub fn link_swift_product(
+    args: &mut Vec<String>,
+    out: &Path,
+    executable: &Path,
+    worlds: bool,
+) -> Result<()> {
+    if cfg!(target_os = "macos") || !worlds {
+        return run_swift(args, out).map(drop);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (&verified_bundles, &world_dirs);
-        Ok(archive)
+    args.extend(world_link_flags());
+    run_swift(args, out)?;
+    let globals = xcrun(&["llvm-nm", "-gU", "-j"], &[executable])?;
+    verify_world_link(&globals)
+}
+
+fn world_link_flags() -> Vec<String> {
+    strings(&[
+        "-Xlinker",
+        "-unexported_symbol",
+        "-Xlinker",
+        &format!("{PRIVATE_PREFIX}*"),
+    ])
+}
+
+fn verify_world_link(globals: &str) -> Result<()> {
+    if let Some(leak) = globals.lines().find(|s| s.starts_with(PRIVATE_PREFIX)) {
+        return Err(format!("linked app exports private world symbol {leak}. Check that the linker honors -unexported_symbol.").into());
     }
+    if !globals.lines().any(|s| s == "_exact_world_mount") {
+        return Err(
+            "linked app is missing _exact_world_mount. Check the world archive and link flags."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn archive_globals(archive: &Path) -> Result<BTreeSet<String>> {
+    let nm = xcrun(
+        &["llvm-nm", "-gU", "-j", "--no-llvm-bc", "--print-file-name"],
+        &[archive],
+    )?;
+    parse_archive_globals(&format!("{}:", archive.display()), &nm)
+}
+
+/// Keep the member prefix separate so a colon at the end of a symbol survives.
+#[cfg(any(not(target_os = "macos"), test))]
+fn parse_archive_globals(archive: &str, defined: &str) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for line in defined.lines().filter(|line| !line.is_empty()) {
+        let name = line
+            .strip_prefix(archive)
+            .and_then(|rest| rest.split_once(": "))
+            .map(|(_, name)| name)
+            .ok_or_else(|| format!("unexpected llvm-nm line for the world archive: {line:?}"))?;
+        if name.is_empty() || name.contains(char::is_whitespace) || name.contains('#') {
+            return Err(
+                format!("world archive symbol {name:?} cannot be renamed for isolation").into(),
+            );
+        }
+        names.insert(name.to_owned());
+    }
+    Ok(names)
+}
+
+/// ld64.lld lacks ld -r. Rename definitions and references together, keeping
+/// each full original name to distinguish symbols such as _foo and xfoo.
+#[cfg(not(target_os = "macos"))]
+fn isolate_by_renaming(
+    archive: &Path,
+    target: &str,
+    out_dir: &Path,
+) -> Result<(PathBuf, BTreeSet<String>)> {
+    let names = archive_globals(archive)?;
+    let map = out_dir.join("world-table-renames.txt");
+    fs::write(&map, rename_map(&names)).map_err(|e| format!("write {}: {e}", map.display()))?;
+    let isolated = out_dir.join("libworld-table-isolated.a");
+    let redefine = format!("--redefine-syms={}", map.display());
+    xcrun(&["llvm-objcopy", &redefine], &[archive, &isolated])?;
+    let exports = public_exports(archive_globals(&isolated)?, &names)
+        .map_err(|e| format!("isolating the world for {target}: {e}"))?;
+    Ok((isolated, exports))
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn renames(names: &BTreeSet<String>) -> impl Iterator<Item = (&str, String)> {
+    names
+        .iter()
+        .filter(|s| !s.starts_with("_exact_world_"))
+        .map(|s| (s.as_str(), format!("{PRIVATE_PREFIX}{s}")))
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn rename_map(names: &BTreeSet<String>) -> String {
+    renames(names)
+        .map(|(from, to)| format!("{from} {to}\n"))
+        .collect()
+}
+
+/// Account for each planned rename exactly. An unknown prefixed name is a leak.
+#[cfg(any(not(target_os = "macos"), test))]
+fn public_exports(
+    mut actual: BTreeSet<String>,
+    names: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    for (name, renamed) in renames(names) {
+        if !actual.remove(&renamed) {
+            return Err(
+                format!("missing renamed world symbol {name}. Check llvm-objcopy output.").into(),
+            );
+        }
+    }
+    Ok(actual)
 }
 
 #[cfg(test)]

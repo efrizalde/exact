@@ -626,6 +626,31 @@ func runChecks(_ rootView: UIView) -> [String] {
         }
     }
 
+    // A text heading keeps the label trait and the heading rotor entry.
+    do {
+        let host = SessionView(frame: rootView.bounds)
+        rootView.addSubview(host)
+        let s = Snapshot()
+        s.add(1, parent: -1, role: .none)
+        s.add(2, parent: 1, role: .heading, name: "Asia", text: "Asia", kind: .text)
+        s.add(3, parent: 1, role: .heading, name: "Region")
+        host.snapshot = s
+        let label = UILabel()
+        let expected: UIAccessibilityTraits = [.staticText, .header]
+        host.presentAccess(label, 2)
+        check(label.accessibilityTraits == expected, "mounted heading lost its text trait")
+        _ = host.accessibleTree(nil)
+        check(host.accessObjects[2]?.1.accessibilityTraits == expected,
+              "viewless heading lost its text trait")
+        check(host.accessObjects[3]?.1.accessibilityTraits == .header, "group became static text")
+        s.rolesMap[2] = .button
+        host.presentAccess(label, 2)
+        _ = host.accessibleTree(nil, forAutomation: true)
+        check(label.accessibilityTraits == .button && host.accessObjects[2]?.1.accessibilityTraits == .button,
+              "button retained heading traits on reuse")
+        host.removeFromSuperview()
+    }
+
     // --- Case A: Reused UIView across role transitions ---
     do {
         let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 600))
@@ -897,6 +922,86 @@ func runChecks(_ rootView: UIView) -> [String] {
         let treeRehidden = host.accessibleTree(nil)
         check(treeRehidden.count == 1 && (treeRehidden.first as? UIView) === header,
               "C2 step3: Header not restored when ancestor re-hidden")
+        host.removeFromSuperview()
+    }
+
+    // --- Case D: role="switch" pressable, button, and viewless element toggle checked state ---
+    do {
+        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 600))
+        rootView.addSubview(host)
+        let s = Snapshot()
+        s.add(1, parent: -1, role: .none)
+        s.add(2, parent: 1, role: .`switch`, name: "Enabled", kind: .button)
+        s.add(3, parent: 1, role: .`switch`, name: "Silent", state: SceneState.checked)
+        s.add(4, parent: 1, role: .`switch`, name: "Wi-Fi", kind: .pressable)
+        host.snapshot = s
+
+        let toggle = UIButton(type: .system)
+        toggle.accessibilityLabel = "Enabled"; toggle.isAccessibilityElement = true
+        let pressable = UIControl(frame: CGRect(x: 0, y: 80, width: 200, height: 40))
+        pressable.accessibilityLabel = "Wi-Fi"; pressable.isAccessibilityElement = true
+        host.views = [2: toggle, 4: pressable]
+
+        host.presentAccess(toggle, 2)
+        check(toggle.accessibilityTraits.contains(.button), "D1: switch button missing .button trait")
+        if #available(iOS 17.0, *) {
+            check(toggle.accessibilityTraits.contains(.toggleButton), "D1: switch button missing .toggleButton trait")
+        }
+        check(!toggle.accessibilityTraits.contains(.selected) && !toggle.isSelected, "D1: unchecked switch selected")
+
+        s.authoredMap[2] = ExactSceneAuthored(node: 2, role: SceneRole.`switch`.rawValue, state: SceneState.checked, value: 0)
+        host.presentAccess(toggle, 2)
+        check(toggle.accessibilityTraits.contains(.button), "D2: checked switch missing .button trait")
+        if #available(iOS 17.0, *) {
+            check(toggle.accessibilityTraits.contains(.toggleButton), "D2: checked switch missing .toggleButton trait")
+        }
+        check(toggle.accessibilityTraits.contains(.selected) && toggle.isSelected, "D2: checked switch not selected")
+
+        s.nodesMap[2]?.flags = SceneFlag.disabled
+        host.presentAccess(toggle, 2)
+        check(toggle.accessibilityTraits.contains(.notEnabled) && toggle.isSelected, "D3: disabled switch lost traits")
+
+        s.nodesMap[2]?.flags = 0
+        s.rolesMap[2] = .button
+        s.authoredMap[2] = nil
+        host.presentAccess(toggle, 2)
+        check(!toggle.isSelected && !toggle.accessibilityTraits.contains(.selected), "D4: switch -> button kept selection")
+        if #available(iOS 17.0, *) {
+            check(!toggle.accessibilityTraits.contains(.toggleButton), "D4: switch -> button kept .toggleButton")
+        }
+
+        host.presentAccess(pressable, 4)
+        check(pressable.accessibilityTraits.contains(.button) && !pressable.accessibilityTraits.contains(.selected),
+              "D5: unchecked pressable switch traits")
+        if #available(iOS 17.0, *) {
+            check(pressable.accessibilityTraits.contains(.toggleButton), "D5: pressable switch missing .toggleButton")
+        }
+        s.authoredMap[4] = ExactSceneAuthored(node: 4, role: SceneRole.`switch`.rawValue, state: SceneState.checked, value: 0)
+        host.presentAccess(pressable, 4)
+        check(pressable.accessibilityTraits.contains(.button) && pressable.accessibilityTraits.contains(.selected),
+              "D6: checked pressable switch traits")
+
+        s.rolesMap[4] = .checkbox
+        for checked in [false, true, false] {
+            s.authoredMap[4] = ExactSceneAuthored(node: 4, role: SceneRole.checkbox.rawValue,
+                state: checked ? SceneState.checked : 0, value: 0)
+            host.presentAccess(pressable, 4)
+            check(pressable.accessibilityTraits.contains(.selected) == checked, "Checkbox selection went stale")
+            if #available(iOS 17.0, *) {
+                check(pressable.accessibilityTraits.contains(.toggleButton), "Checkbox missing toggle trait")
+            }
+        }
+
+        _ = host.accessibleTree(nil)
+        if let elem = host.accessObjects[3]?.1 {
+            check(elem.accessibilityTraits.contains(.button) && elem.accessibilityTraits.contains(.selected),
+                  "D7: viewless checked switch missing .button/.selected")
+            if #available(iOS 17.0, *) {
+                check(elem.accessibilityTraits.contains(.toggleButton), "D7: viewless switch missing .toggleButton")
+            }
+        } else {
+            check(false, "D7: missing viewless switch element")
+        }
         host.removeFromSuperview()
     }
 

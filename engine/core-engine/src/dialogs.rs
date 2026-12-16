@@ -8,13 +8,8 @@ pub(super) struct DialogState {
     pub(super) selected: bool,
     pending_ids: Vec<(DialogAction, String)>,
     pending: Vec<DialogCommand>,
-    in_flight: Option<(Acknowledgement, Vec<DialogCommand>)>,
+    pub(super) in_flight: Option<(Acknowledgement, Vec<DialogCommand>)>,
     pub(super) presented: Vec<Node>,
-}
-
-enum BackGuard {
-    Disabled,
-    Press(exact_core::SlotId),
 }
 
 impl DialogState {
@@ -166,138 +161,6 @@ where
         self.view.dialogs.selected && !self.view.dialogs.pending.is_empty()
     }
 
-    pub(super) fn dispatch_dialog_back(&mut self, writes: &mut Vec<Write>) -> Verdict {
-        match self.find_active_back_guard() {
-            Some(BackGuard::Disabled) => Verdict::Dropped,
-            Some(BackGuard::Press(slot)) => {
-                self.deliver_action(slot, exact_plan::EventKind::Press, None, writes)
-            }
-            None => self.back(writes),
-        }
-    }
-
-    fn find_active_back_guard(&self) -> Option<BackGuard> {
-        let session = self.session.as_ref()?;
-        let (routes, value) = session.route()?;
-        let router = routes.router(value)?;
-        let top = exact_route::top(&router)?.id;
-        let reader = session.reader();
-        let (entry_slot, outlet_slot) = self
-            .view
-            .last
-            .as_ref()
-            .and_then(|p| p.tables.sides.entries.get(&top))
-            .and_then(|(entry, _)| {
-                let entry_slot = self.view.numbers.id(entry.node)?;
-                let outlet_slot = self.view.numbers.id(entry.outlet)?;
-                Some((entry_slot, outlet_slot))
-            })
-            .or_else(|| {
-                let top_key = top.to_string();
-                let mut entry_slot = None;
-                for i in 0..reader.len() {
-                    let Some(node) = reader.node_at(i) else {
-                        continue;
-                    };
-                    if node
-                        .properties
-                        .string(StringProperty::NavigationKey)
-                        .is_some_and(|k| k == top_key.as_str())
-                    {
-                        entry_slot = Some(node.id);
-                        break;
-                    }
-                }
-                let entry_slot = entry_slot?;
-                let outlet_slot = reader.ancestor(entry_slot, |slot| {
-                    reader.get(slot).is_some_and(|row| {
-                        row.properties
-                            .owned(StringProperty::NavigationBack)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|s| !s.is_empty())
-                    })
-                })?;
-                Some((entry_slot, outlet_slot))
-            })?;
-        let back_id = reader
-            .get(outlet_slot)?
-            .properties
-            .owned(StringProperty::NavigationBack)
-            .ok()??;
-        if back_id.is_empty() {
-            return None;
-        }
-        let disabled = exact_core_plan::vocab::PropId::Disabled as u16;
-        let inert = exact_core_plan::vocab::PropId::Inert as u16;
-        let entry_is_modal = self.view.is_active_modal_slot(Some(&reader), entry_slot);
-        let entry_inert = !entry_is_modal
-            && reader
-                .get(entry_slot)
-                .and_then(|r| r.layout)
-                .and_then(|l| l.parent)
-                .is_some_and(|p| self.view.slot_inert(&reader, p));
-        // Back removes the attached pair. Give the front pane first refusal,
-        // then the detail whose edits would also be lost.
-        let detail = self.inspected_detail(top).and_then(|visit| {
-            let (entry, _) = self.view.last.as_ref()?.tables.sides.entries.get(&visit)?;
-            self.view.numbers.id(entry.node)
-        });
-        let mut roots = Vec::with_capacity(2 + usize::from(detail.is_some()));
-        if !entry_inert {
-            roots.push(entry_slot);
-        }
-        if let Some(slot) = detail.filter(|s| !self.view.slot_inert(&reader, *s)) {
-            roots.push(slot);
-        }
-        if outlet_slot != entry_slot && !self.view.slot_inert(&reader, outlet_slot) {
-            roots.push(outlet_slot);
-        }
-        for root in roots {
-            let mut stack = vec![root];
-            while let Some(slot) = stack.pop() {
-                if root == outlet_slot && slot == entry_slot {
-                    continue;
-                }
-                let Some(row) = reader.get(slot) else {
-                    continue;
-                };
-                if slot != root
-                    && row
-                        .properties
-                        .string(StringProperty::NavigationKey)
-                        .is_some()
-                {
-                    continue;
-                }
-                if row.properties.flag(inert) == Some(true) {
-                    continue;
-                }
-                if row
-                    .properties
-                    .string(StringProperty::Id)
-                    .is_some_and(|id| id == back_id.as_str())
-                    && session
-                        .handler(slot, exact_plan::EventKind::Press)
-                        .is_some()
-                {
-                    return Some(if row.properties.flag(disabled) == Some(true) {
-                        BackGuard::Disabled
-                    } else {
-                        BackGuard::Press(slot)
-                    });
-                }
-                let order = reader.child_order(slot);
-                for i in (0..order.len()).rev() {
-                    if let Some(child) = order.get(i) {
-                        stack.push(child);
-                    }
-                }
-            }
-        }
-        None
-    }
-
     pub(super) fn bind_dialog_revision(&mut self, revision: Option<&Revision>) {
         if !self.view.dialogs.selected {
             return;
@@ -322,18 +185,6 @@ where
     pub fn back_top_is_guarded(&self) -> bool {
         self.view.sites.back_guards && self.find_active_back_guard().is_some()
     }
-
-    pub(super) fn clear_dialog_flight(&mut self, shown: Acknowledgement) {
-        if self
-            .view
-            .dialogs
-            .in_flight
-            .as_ref()
-            .is_some_and(|(ack, _)| *ack == shown)
-        {
-            self.view.dialogs.in_flight = None;
-        }
-    }
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> DialogCommands
@@ -349,15 +200,10 @@ where
         if verdict != Verdict::Accepted {
             return Err(verdict);
         }
-        let commands = match self.view.dialogs.in_flight.take() {
-            Some((ack, commands)) if ack == shown => commands,
-            Some(other) => {
-                self.view.dialogs.in_flight = Some(other);
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
-        Ok(commands)
+        Ok(state::take_commands(
+            &mut self.view.dialogs.in_flight,
+            shown,
+        ))
     }
 
     fn set_presented_dialogs(&mut self, open: &[Node]) {

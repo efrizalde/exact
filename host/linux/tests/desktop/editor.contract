@@ -1,0 +1,14 @@
+component Editor:
+  state title = ""
+  state body = "# Plan"
+  state allowed = false
+  action toggle:
+    allowed = !allowed
+  view:
+    column(glassGroup="auto"):
+      input(testId="title", aria-label="Title", bind=title, autofocus=true, autocorrect="off", spellcheck=false)
+      textarea(testId="body", aria-label="Body", bind=body, markup=(allowed ? "none" : "markdown"),
+        -exact-smart-quotes=false, -exact-smart-dashes=false, -exact-text-replacement=false, spellcheck=allowed)
+      button(testId="toggle", press=toggle, backgroundMaterial=(allowed ? "glass-clear" : "glass"),
+        -exact-glass-tint="light-dark(#FCE8E680, #5A1F2280)"):
+        text "Toggle"

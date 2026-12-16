@@ -1,50 +1,35 @@
+use exact_static_web as web;
 use std::path::PathBuf;
+
+fn build(args: &[String], json: bool) -> Result<exact_op::Envelope, String> {
+    let options = parse(args)?;
+    let revision = exact_cli::build_why::revision()?;
+    let recording = web::build_record::Recording {
+        toolchain: &revision,
+        previous: options.previous.as_deref(),
+    };
+    let recording = Some(&recording);
+    Ok(if let Some(embed) = &options.embed {
+        web::build_recorded_embed(&options.build, embed, recording)
+    } else if options.agent_manifest {
+        web::build_recorded_with_agent_manifest(&options.build, recording)
+    } else if json {
+        web::build_recorded(&options.build, recording)
+    } else {
+        web::build_recorded_with_measure(&options.build, recording, web::Measure::RawOnly)
+    })
+}
 
 pub fn main() {
     let given: Result<Vec<String>, _> = std::env::args_os()
         .skip(2)
         .map(|s| s.into_string())
         .collect();
-    let (args, mut envelope) = match given {
-        Ok(args) => {
-            let envelope = match parse(&args) {
-                Ok(options) => match exact_cli::build_why::revision() {
-                    Ok(revision) => {
-                        let recording = exact_static_web::build_record::Recording {
-                            toolchain: &revision,
-                            previous: options.previous.as_deref(),
-                        };
-                        if let Some(embed) = &options.embed {
-                            exact_static_web::build_recorded_embed(
-                                &options.build,
-                                embed,
-                                Some(&recording),
-                            )
-                        } else if options.agent_manifest {
-                            exact_static_web::build_recorded_with_agent_manifest(
-                                &options.build,
-                                Some(&recording),
-                            )
-                        } else if options.build.development && !args.iter().any(|s| s == "--json") {
-                            exact_static_web::build_recorded_with_measure(
-                                &options.build,
-                                Some(&recording),
-                                exact_static_web::Measure::RawOnly,
-                            )
-                        } else {
-                            exact_static_web::build_recorded(&options.build, Some(&recording))
-                        }
-                    }
-                    Err(message) => exact_static_web::usage(message),
-                },
-                Err(message) => exact_static_web::usage(message),
-            };
-            (args, envelope)
-        }
-        Err(_) => (
-            Vec::new(),
-            exact_static_web::usage("Arguments must be UTF-8"),
-        ),
+    let args = given.as_deref().unwrap_or_default();
+    let json = args.iter().any(|s| s == "--json");
+    let mut envelope = match &given {
+        Ok(args) => build(args, json).unwrap_or_else(web::usage),
+        Err(_) => web::usage("Arguments must be UTF-8"),
     };
     let include_closure = args.iter().any(|s| s == "--closure");
     if !include_closure {
@@ -52,8 +37,8 @@ pub fn main() {
             obj.remove("closure");
         }
     }
-    envelope.receipt.argv = args.clone();
-    let output = if args.iter().any(|s| s == "--json") {
+    envelope.receipt.argv = given.unwrap_or_default();
+    let output = if json {
         serde_json::to_string(&envelope).expect("An operation envelope serializes")
     } else {
         let mut text = format!("{}: {}", envelope.verdict.word(), envelope.text);
@@ -186,6 +171,17 @@ mod tests {
 
     fn s(args: &[&str]) -> Vec<String> {
         args.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    #[test]
+    fn text_build_skips_compressed_sizes() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("site");
+        let app = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/hello");
+        let result = build(&s(&["build", app, "--out", out.to_str().unwrap()]), false).unwrap();
+        assert_eq!(result.exit_code, 0);
+        let file = result.result["files"][0].as_object().unwrap();
+        assert!(!file.contains_key("brotli"));
     }
 
     #[test]

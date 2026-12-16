@@ -11,6 +11,9 @@ final class ExactWebViewPreparation: NSObject, WKNavigationDelegate {
   private var warming: WKWebView?
   private(set) var ready: WKWebView?
   private var closed = false
+  private weak var latest: WKWebView?
+  private var waiting: NSKeyValueObservation?
+  private var refillDelay: UInt64 = 250_000_000
 
   init(scripts: Bool, rules: String) {
     self.scripts = scripts
@@ -31,25 +34,41 @@ final class ExactWebViewPreparation: NSObject, WKNavigationDelegate {
   }
 
   func start() {
-    guard !closed, pending == nil, warming == nil, ready == nil else { return }
-    pending = Task { @MainActor [weak self, rules] in
+    guard !closed, pending == nil, warming == nil, ready == nil, waiting == nil else { return }
+    pending = Task { @MainActor [weak self, rules, refillDelay] in
       defer { self?.pending = nil }
       do {
-        // Let the current document load before starting another WebKit process.
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(nanoseconds: refillDelay)
         if self?.list == nil {
           guard let list = try await localReaderRules(rules), let self, !self.closed else { return }
           self.list = list
         }
-        guard let self, let view = self.fresh() else { return }
-        self.warming = view
-        view.navigationDelegate = self
-        view.frame = CGRect(x: 0, y: 0, width: 640, height: 100)
-        view.loadHTMLString("<!doctype html><body></body>", baseURL: nil)
+        self?.prepareBlank()
       } catch {
         // A demand load still has its own checked path.
       }
     }
+  }
+
+  private func prepareBlank() {
+    guard !closed, warming == nil, ready == nil else { return }
+    // A later request may have arrived during the delay. Starting another WebKit
+    // process here can block the main thread before that document finishes.
+    if let latest, latest.isLoading {
+      waiting = latest.observe(\.isLoading) { [weak self] page, _ in
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.waiting != nil, self.latest === page, !page.isLoading else { return }
+          self.waiting = nil
+          self.prepareBlank()
+        }
+      }
+      return
+    }
+    guard let view = fresh() else { return }
+    warming = view
+    view.navigationDelegate = self
+    view.frame = CGRect(x: 0, y: 0, width: 640, height: 100)
+    view.load(URLRequest(url: URL(string: "about:blank")!))
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -79,12 +98,18 @@ final class ExactWebViewPreparation: NSObject, WKNavigationDelegate {
     let view = ready ?? fresh()
     ready = nil
     view?.navigationDelegate = nil
+    waiting = nil
+    latest = view
     start()
+    // Keep the longer delay at startup and after the first handoff.
+    if view != nil { refillDelay = 50_000_000 }
     return view
   }
 
   func close() {
     closed = true
+    waiting = nil
+    latest = nil
     base = nil
     list = nil
     pending?.cancel()

@@ -96,10 +96,10 @@ fn burst(seed: u64, queue: bool, follow: &str, full: bool) -> Result<(), String>
         let reply = match outcome {
             0 => value(0.5),
             1 => value((1 + rng.below(12)) as f64),
-            _ => Reply::Called(Err(CallFailure {
-                kind: CallFailureKind::Unavailable,
-                message: String::new(),
-            })),
+            _ => Reply::Called(Err(CallFailure::new(
+                CallFailureKind::Unavailable,
+                String::new(),
+            ))),
         };
         let reader_refuses = current && outcome == 0;
         let succeeds = outcome != 2 && !reader_refuses;

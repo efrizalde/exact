@@ -6,6 +6,12 @@ enum SceneTable: UInt32 {
   case chromeitem = 2
   case covered = 3
   case paint = 4
+  case textcolour = 5
+}
+
+struct ExactSceneTextColour {
+  var light: UInt32
+  var dark: UInt32
 }
 
 struct ExactScenePaint {
@@ -104,24 +110,30 @@ final class Snapshot {
   var chromes: [UInt32: ExactSceneChrome] = [:]
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var kinds: [UInt32: SceneKind] = [:]
+  var colours: [UInt32: ExactSceneTextColour] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
   var all: [UInt32] { Array(chromes.keys) + Array(covered.keys) + Array(chromeItems.keys) }
   var blockedTargets: Set<UInt32> = []
+  var generations: [UInt32: UInt32] = [:]
 
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
   func node(_ id: UInt32) -> ExactSceneNode? {
-    ExactSceneNode(kind: (kinds[id] ?? .button).rawValue, node: id, generation: 7)
+    ExactSceneNode(
+      kind: (kinds[id] ?? .button).rawValue, node: id, generation: generations[id] ?? 7)
   }
   func parent(_ id: UInt32) -> Int64 {
     kids.first { $0.value.contains(id) }.map { Int64($0.key) } ?? -1
   }
-  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { !blockedTargets.contains(id) }
+  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool {
+    node(id)?.generation == generation && !blockedTargets.contains(id)
+  }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
     case .covered: return covered[id] as? T
+    case .textcolour: return colours[id] as? T
     case .paint: return paints[id] as? T
     }
   }
@@ -221,6 +233,7 @@ struct ChromeBarItemsMain {
     snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 24] =
       "0:9:gearshape8:Settings"
 
+    snap.colours[24] = ExactSceneTextColour(light: 0xff00_00ff, dark: 0x0000_ffff)
     session.applyNavigationChrome(changed: true, coverage: [21])
     check(headerView.isHidden, "authored header view must be hidden when covered by native bar")
     check(detailVC.title == "Detail", "native title must match header heading")
@@ -245,9 +258,19 @@ struct ChromeBarItemsMain {
       "rightmost item must be Settings, got \(String(describing: rightItems[0].accessibilityLabel))"
     )
     check(rightItems[0].image != nil, "SF Symbol trailing button must carry UIImage")
+    check(rightItems[0].title == "Settings", "overflow lost the symbol button's name")
     check(
       rightItems[1].title == "Restore",
       "second-from-right item must be Restore, got \(String(describing: rightItems[1].title))")
+
+    let light = UITraitCollection(userInterfaceStyle: .light)
+    let dark = UITraitCollection(userInterfaceStyle: .dark)
+    let gear = rightItems[0]
+    check(
+      gear.tintColor?.resolvedColor(with: light) == UIColor.red
+        && gear.tintColor?.resolvedColor(with: dark) == UIColor.blue,
+      "symbol item lost its authored foreground")
+    check(rightItems[1].tintColor == nil, "unstyled item must inherit UIKit tint")
 
     // Re-applying with unchanged spec keeps exact UIBarButtonItem instances (P1).
     session.applyNavigationChrome(changed: true, coverage: [])
@@ -255,6 +278,16 @@ struct ChromeBarItemsMain {
       detailVC.navigationItem.rightBarButtonItems?[1] === rightItems[1],
       "unchanged ChromeItem must reuse UIBarButtonItem instance"
     )
+
+    snap.colours[24] = ExactSceneTextColour(light: 0x0000_ffff, dark: 0xff00_00ff)
+    session.refreshChromeItemTints([24])
+    check(
+      detailVC.navigationItem.rightBarButtonItems?[0] === gear
+        && gear.tintColor?.resolvedColor(with: light) == UIColor.blue,
+      "foreground change missed or replaced the symbol item")
+    snap.colours[24] = nil
+    session.refreshChromeItemTints([24])
+    check(gear.tintColor == nil, "removed foreground must restore UIKit tint")
 
     // Test identifier updates propagate live onto projected UIBarButtonItems after apply.
     session.updateChromeBarItemTestIdentifier(23, "restore-btn")
@@ -285,6 +318,19 @@ struct ChromeBarItemsMain {
       detailVC.navigationItem.rightBarButtonItems?[1].title == "Restoring",
       "scoped itemRoutes update must update Restore title to Restoring"
     )
+
+    // An outstanding action cannot acquire a new target when the same face is rebound.
+    snap.blockedTargets.remove(23)
+    let old = detailVC.navigationItem.rightBarButtonItems![1]
+    snap.generations[23] = 8
+    session.applyNavigationChrome(changed: true, coverage: [])
+    old.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.count == 1, "old bar action reached the replacement node")
+    let fresh = detailVC.navigationItem.rightBarButtonItems![1]
+    fresh.primaryAction?.performWithSender(nil, target: nil)
+    check(
+      session.pressed.count == 2 && session.pressed.last?.0 == 23 && session.pressed.last?.1 == 8,
+      "replacement bar action did not reach its own generation")
 
     // A covered header has no layout frames. Its filled box still supplies the
     // face of the native item, including the time before the image arrives.
