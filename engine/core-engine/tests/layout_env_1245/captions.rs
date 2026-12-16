@@ -161,7 +161,7 @@ component App:
     main:
       button press=toggle testId="resize":
         text "Resize"
-      image "symbol:sf/hexagon.fill" font-size=(large ? 48 : 24) testId="badge"
+      image "symbol:sf/hexagon.fill" font-size=(large ? 48 : 24) font-weight=(large ? 500 : 700) testId="badge"
 "#,
     );
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
@@ -178,6 +178,12 @@ component App:
         assert_eq!(
             scene.row::<exact_scene::Font>(badge).map(|(f, _)| f.size),
             Some(expected)
+        );
+        assert_eq!(
+            scene
+                .row::<exact_scene::TextStyle>(badge)
+                .map(|(row, _)| row.weight),
+            Some(if turn == 1 { 700 } else { 500 })
         );
     }
 }

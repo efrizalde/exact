@@ -104,6 +104,7 @@ final class SessionView: UIView {
   #endif
   #if APPEARANCE
     var layers: [UInt32: CALayer] = [:]
+    let groupedLines = GroupedLines()
     var paintCache: [ObjectIdentifier: LayerPaint] = [:]
   #endif
   #if COLOUR_SCOPES
@@ -316,7 +317,7 @@ final class SessionView: UIView {
         views[id]?.removeFromSuperview()
         (views[id], field.tag) = (field, Int(id))
         adoptedPromptFields.insert(id)
-        installField(field)
+        installField(field, inPrompt: true)
         fieldFace(id)
         if let node = snapshot?.node(id) { updateHover(field, node) }
         updateTestIdentifier(id)

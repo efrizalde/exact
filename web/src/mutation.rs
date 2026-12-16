@@ -488,7 +488,7 @@ pub(crate) fn script(
     } else {
         let template = host::request_template(
             include_str!("mutation.js"),
-            !crate::resource::sources::read_only(plan),
+            !local && !crate::resource::sources::read_only(plan),
             // Keep the scheduler for host-managed pages and work that can land later.
             development
                 || routed
@@ -504,6 +504,7 @@ pub(crate) fn script(
         let template = crate::commands::turn_template(plan, &template, popovers)?;
         let template = checkpoint(
             &template,
+            local,
             late,
             (instances && instance_slots.snapshot(plan)).then_some(&instance_slots),
         )?;

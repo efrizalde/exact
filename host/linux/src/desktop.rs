@@ -40,6 +40,8 @@ mod vector;
 pub mod views;
 #[cfg(feature = "showcase")]
 pub use vector::draw_static;
+#[cfg(feature = "query-clock")]
+pub(crate) mod wall;
 #[cfg(feature = "commands")]
 mod windows;
 mod worker;
@@ -422,6 +424,16 @@ impl WindowState {
         if let Some(menus) = self.commands.as_mut() {
             menus.update(frame.commands, &self.widgets, frame.dialog.is_some());
         }
+        #[cfg(feature = "providers")]
+        if self.window.is_active() && frame.dialog.is_none() {
+            for command in frame.view_commands {
+                for child in self.widgets.values_mut().filter_map(|n| n.child.as_mut()) {
+                    if child.dispatch(&command) {
+                        break;
+                    }
+                }
+            }
+        }
         for gone in old.values() {
             self.editors.fields.borrow_mut().remove(&gone.widget);
             if gone.widget.parent().as_ref() == Some(self.layers.root.upcast_ref()) {
@@ -519,8 +531,15 @@ fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
         .with_file_name("app.exact");
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     #[cfg(feature = "queries")]
-    if provider == api::Provider::Queries && args.len() == 1 && args[0] == "--verify" {
-        api::live::decode(&bytes, &path.with_file_name(api::live::FILE))?;
+    let queries = match provider {
+        api::Provider::Queries => true,
+        #[cfg(feature = "query-clock")]
+        api::Provider::TimedQueries => true,
+        _ => false,
+    };
+    #[cfg(feature = "queries")]
+    if queries && args.len() == 1 && args[0] == "--verify" {
+        api::live::decode(&bytes, &path.with_file_name(api::live::FILE), provider)?;
         return Ok(None);
     }
     #[cfg(feature = "script")]
@@ -539,6 +558,32 @@ fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
         return Err("unexpected Linux host arguments".into());
     }
     Ok(Some((bytes, dev)))
+}
+
+#[cfg(any(feature = "origin", feature = "query-clock"))]
+fn wall_time(
+    start: std::time::Instant,
+) -> Result<(exact_origin_state::time::WallTime, glib::DateTime, f64), String> {
+    let elapsed = || start.elapsed().as_secs_f64() * 1000.;
+    let before = elapsed();
+    let now = glib::DateTime::now_local().map_err(|e| e.to_string())?;
+    let after = elapsed();
+    Ok((wall_at(&now, before, after)?, now, after))
+}
+
+#[cfg(any(feature = "origin", feature = "query-clock"))]
+fn wall_at(
+    now: &glib::DateTime,
+    before: f64,
+    after: f64,
+) -> Result<exact_origin_state::time::WallTime, String> {
+    let unix = now.to_unix() as f64 * 1000. + f64::from(now.microsecond()) / 1000.;
+    let time = exact_origin_state::time::WallTime {
+        epoch_at_zero: unix - (before + after) / 2.,
+        utc_offset: now.utc_offset().as_microseconds() as f64 / 60_000_000.,
+    };
+    time.validate().map_err(|_| "invalid desktop clock")?;
+    Ok(time)
 }
 
 #[cfg(feature = "origin")]
@@ -618,13 +663,23 @@ fn with_sends(
 
 #[cfg(feature = "queries")]
 pub fn run_queries() -> Result<(), String> {
-    let Some((bytes, dev)) = package(api::Provider::Queries)? else {
+    queries(api::Provider::Queries)
+}
+
+#[cfg(feature = "query-clock")]
+pub fn run_timed_queries() -> Result<(), String> {
+    queries(api::Provider::TimedQueries)
+}
+
+#[cfg(feature = "queries")]
+fn queries(provider: api::Provider) -> Result<(), String> {
+    let Some((bytes, dev)) = package(provider)? else {
         return Ok(());
     };
     let file = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(api::live::FILE);
-    let (app, plan) = api::live::decode(&bytes, &file)?;
+    let (app, plan) = api::live::decode(&bytes, &file, provider)?;
     let catalogue = vector::decode(&app)?;
     let (calls, supervisor) = crate::live::Queries::start(file)?;
     let result = window(
@@ -680,7 +735,10 @@ pub fn run_providers(
     let mut calls =
         crate::providers::Services::start(&plan, packages, grants, data_dir(&app).ok().as_deref())?;
     let views = views::Registry::bind(&plan, &calls, factories)?;
-    let editors = editor::Inbox::connect(&mut calls, factories, &views);
+    if cfg!(feature = "clipboard") != exact_core_plan::clipboard_writer_required(&plan) {
+        return Err("Linux clipboard writer and application disagree".into());
+    }
+    let editors = editor::Inbox::connect(&mut calls, factories, &views)?;
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify")) {
         return Ok(());
     }

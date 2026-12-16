@@ -115,3 +115,25 @@ fn seeded_retain_focus_follows_the_mounted_toolbar() {
         host.frame().unwrap();
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn seeded_gtk_tables_keep_the_writer_when_the_scene_is_native() {
+    let plan = contract::compile(
+        r#"component App:
+  action copy:
+    copyText("lime")
+  view:
+    button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    let gtk = exact_core_plan::Links {
+        clipboard: Some(exact_core_plan::admit_clipboard::<true>),
+        ..exact_linux_api::desktop_links()
+    };
+    for linked in [true, false] {
+        let result = gtk.with_clipboard_writer(linked).admit(&plan).unwrap();
+        assert_eq!(result.missing.contains_key("command.copyText"), !linked);
+    }
+}

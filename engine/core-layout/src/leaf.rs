@@ -1,6 +1,6 @@
 //! A text, field or native button as the solvers' measured leaf: the host is asked
 //! through the session's text source, and each answer is kept until the leaf is replaced.
-use super::DriverText;
+use super::{flush::ButtonChrome, DriverText};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -28,8 +28,8 @@ pub(crate) struct CoreLeaf {
     reservation: Option<Rc<str>>,
     font: FontSize,
     natural: Option<(f32, f32)>,
-    /// Fallback horizontal allowance for a native title in 1/64 pt (LLP 1258.003 D1).
-    button_chrome_x: Option<i32>,
+    /// Fallback allowances for a native title (LLP 1258.003 D1).
+    button_chrome: Option<ButtonChrome>,
     measurer: Rc<RefCell<TextSource>>,
     asked: Rc<Cell<u64>>,
     at_width: Cell<Option<(i32, Measurement)>>,
@@ -58,7 +58,7 @@ impl CoreLeaf {
         reservation: Option<Rc<str>>,
         font: FontSize,
         natural: Option<(f32, f32)>,
-        button_chrome_x: Option<i32>,
+        button_chrome: Option<ButtonChrome>,
         measurer: Rc<RefCell<TextSource>>,
         asked: Rc<Cell<u64>>,
     ) -> Self {
@@ -68,7 +68,7 @@ impl CoreLeaf {
             reservation,
             font,
             natural,
-            button_chrome_x,
+            button_chrome,
             measurer,
             asked,
             at_width: Cell::new(None),
@@ -131,7 +131,7 @@ impl CoreLeaf {
                     .natural
                     .map(|(w, h)| (points(w), points(h)))
                     .unwrap_or_default();
-                if let Some(chrome_x) = self.button_chrome_x {
+                if let Some(chrome) = self.button_chrome {
                     let label = self.text.trim();
                     if !label.is_empty() {
                         let measurer = self.measurer.borrow();
@@ -156,13 +156,13 @@ impl CoreLeaf {
                             }
                             // Native titles round outward. A fractional button can round
                             // inward on the pixel grid and wrap even a single short word.
-                            if chrome_x > 0 && pts.is_some() {
+                            let [chrome_x, chrome_y, floor] = chrome.dimensions(def_h);
+                            if chrome.standard && pts.is_some() {
                                 text_w = text_w.saturating_add(63) / 64 * 64;
                             }
-                            let chrome_y = if chrome_x > 0 { 12 * 64 } else { 0 };
                             let max_w = text_w.saturating_add(chrome_x).max(face_w);
                             let min_w = max_w.min(def_w);
-                            let h = text_h.saturating_add(chrome_y).max(def_h).max(face_h);
+                            let h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
                             let mut m = LeafMetrics::fixed([
                                 known[0].unwrap_or(u(max_w)),
                                 known[1].unwrap_or(u(h)),

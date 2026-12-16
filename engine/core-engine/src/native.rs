@@ -83,7 +83,9 @@ impl Navigation {
         let semantic_tag = props_read
             .owned(StringProperty::SemanticTag)
             .map_err(|e| format!("{e:?}"))?;
-        let has_href = props_read.string(StringProperty::Href).is_some();
+        let has_href = props_read
+            .string(StringProperty::Href)
+            .is_some_and(|s| !s.with_str(str::is_empty));
         let bar = props_read
             .owned(StringProperty::NavigationBar)
             .map_err(|e| format!("{e:?}"))?;
@@ -369,7 +371,10 @@ impl Navigation {
                             {
                                 continue;
                             }
-                            let flags = u32::from(trailing) | (u32::from(nav_node.disabled) << 1);
+                            let disabled = nav_node.disabled
+                                || (nav_node.facts & (fact::PRESS | fact::OPENS) == 0
+                                    && !sides.hrefs.contains_key(&u64::from(item_id)));
+                            let flags = u32::from(trailing) | (u32::from(disabled) << 1);
                             let spec = encode_chrome_spec(&item_title, &item_symbol, &item_label);
                             insert(
                                 sides,
@@ -1169,6 +1174,13 @@ pub(super) fn present<const SELECT: u32>(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     presentation: exact_core_plan::presentation::Presentation,
 ) -> Result<(), String> {
+    // A symbol-only button has no text run to carry its own foreground.
+    if kind == Kind::Button {
+        if let Some(l) = row.layout.filter(|l| l.text.colour()) {
+            let [light, dark] = l.text.ink(l.color, l.dark);
+            side(sides, exact_scene::TextColour::new(node, light, dark));
+        }
+    }
     if let Some(enabled) = presentation.selection {
         side(sides, exact_scene::TextSelection::new(node, enabled.into()));
     }

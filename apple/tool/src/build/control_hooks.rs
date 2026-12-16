@@ -60,15 +60,15 @@ fn only_content_sizing_selects_the_growing_editor() {
     }
 }
 
-pub(crate) fn link_textareas(
-    growing: bool,
+pub(crate) fn markdown_source(plan: &exact_plan::Plan, textarea: bool, reloadable: bool) -> bool {
+    textarea && (reloadable || crate::selection::markdown_editor(plan))
+}
+
+pub(crate) fn link_markdown(
     markdown: bool,
     sources: &mut Vec<std::path::PathBuf>,
     header: &mut String,
 ) {
-    if growing {
-        sources.push(crate::root().join("apple/swift/GrowingTextArea.swift"));
-    }
     if markdown {
         sources.push(crate::root().join("apple/swift/MarkdownMenu.swift"));
         header.push_str(include_str!("../../../include/Markdown.h"));
@@ -87,13 +87,16 @@ fn markdown_menu_links_only_for_source_editors() {
             "component App\n  state styled = true\n  view\n    textarea aria-label=\"Body\"{props}\n"
         ))
         .unwrap();
-        let selected =
-            crate::selection::textarea(&plan) && crate::selection::markdown_editor(&plan);
+        let textarea = crate::selection::textarea(&plan);
+        let selected = markdown_source(&plan, textarea, false);
+        assert!(markdown_source(&plan, textarea, true));
+        assert!(!markdown_source(&plan, false, true));
         let (mut sources, mut header) = (Vec::new(), String::new());
-        link_textareas(true, selected, &mut sources, &mut header);
-        let linked = |name: &str| sources.iter().any(|p| p.ends_with(name));
-        assert!(linked("GrowingTextArea.swift"));
-        assert_eq!(linked("MarkdownMenu.swift"), expected);
+        link_markdown(selected, &mut sources, &mut header);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("MarkdownMenu.swift")),
+            expected
+        );
         assert_eq!(header.contains("exact_mac_markdown("), expected);
     }
 }

@@ -7,7 +7,9 @@ pub fn describe(root: &Path, p: &Plan, dev: bool, input: [u8; 32]) -> Result<App
 
 pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
     if app.provider(plan) != Provider::Providers
-        || (plan.modules.is_empty() && plan.views.is_empty())
+        || (plan.modules.is_empty()
+            && plan.views.is_empty()
+            && !exact_core_plan::clipboard_writer_required(plan))
         || plan
             .views
             .iter()
@@ -15,15 +17,24 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
         || app.workspace.is_some()
         || plan.modules.iter().any(|m| {
             m.live
-                || !plan.str(m.package).starts_with("local/")
+                || !(plan.str(m.package).starts_with("local/")
+                    || exact_core_plan::clipboard_module(plan, m))
                 || !plan.str(m.request).starts_with("schema:core:")
         })
     {
         return Err(
-            "Linux module presenters require app-local operations and views without streams".into(),
+            "Linux providers support local operations, views and standard clipboard writes without streams".into(),
         );
     }
     network(app, plan)
+}
+
+pub fn links(plan: &Plan) -> exact_core_plan::Links {
+    exact_core_plan::Links {
+        clipboard: Some(exact_core_plan::admit_clipboard::<true>),
+        ..desktop_links()
+    }
+    .with_clipboard_writer(exact_core_plan::clipboard_writer_required(plan))
 }
 
 #[derive(Clone, Copy)]

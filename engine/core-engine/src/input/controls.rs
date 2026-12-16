@@ -142,14 +142,146 @@ fn valid_date_or_time(
     }
 }
 
-#[cfg(any(not(exact_core_product), exact_date_input))]
+#[cfg(any(exact_native, not(exact_core_product), exact_date_input))]
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     crate::CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: crate::DataPath,
 {
+    pub(super) fn deliver_control_event(
+        &mut self,
+        id: exact_core::SlotId,
+        kind: exact_plan::EventKind,
+        payload: Value,
+        input_record: Value,
+        writes: &mut Vec<exact_engine_api::Write>,
+    ) -> exact_engine_api::Verdict {
+        use exact_engine_api::Verdict;
+        #[cfg(not(exact_core_no_std))]
+        self.sync_geometry_frames();
+        let sample = self.sample_turn_clock();
+        let session = self.session.as_mut().expect("mounted target");
+        let changed = match session.dispatch_control_event(id, kind, payload, input_record, sample)
+        {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.log.refused.push((
+                    self.log.forgotten + self.log.turns.len() as u64,
+                    crate::refusal::Reason::Action(crate::ActionRefusal::new(
+                        session.handler(id, kind),
+                        error,
+                        false,
+                    )),
+                ));
+                return Verdict::CommitRefused;
+            }
+        };
+        let mut did_route_change = false;
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        let start_write = writes.len();
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        let mut write_pcs = Vec::with_capacity(changed.len());
+        for slot in changed {
+            #[cfg(all(
+                feature = "development",
+                not(exact_core_no_std),
+                not(exact_core_product)
+            ))]
+            write_pcs.push(session.last_write_pc(slot));
+            writes.push(crate::journal::write(
+                &self.plan,
+                slot,
+                session.slot(slot).unwrap(),
+            ));
+            if Some(slot) == self.plan.router {
+                crate::routing::reproject::<DATA, ROUTES, SELECT>(
+                    &self.plan,
+                    session,
+                    self.window.split_geometry(),
+                    &mut self.url,
+                    &mut self.view.entries,
+                    &self.view.covered,
+                );
+                self.view.status.changed(true);
+                did_route_change = true;
+            }
+        }
+        let (did_reset, opened_windows) =
+            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
+        let surface_messages = Self::collect_surface_messages(session);
+        self.view.status.changed(false);
+        #[cfg(not(exact_core_no_std))]
+        self.collect_host_commands(Some(id));
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        self.attach_write_sources(&mut writes[start_write..], &write_pcs);
+        self.apply_window_commit(did_route_change, did_reset, opened_windows);
+        self.window.surface_messages.extend(surface_messages);
+        Verdict::Accepted
+    }
+
+    /// Deliver `input` then `change` in one turn, preserving an accepted `input` commit if a
+    /// trailing `change` refuses (so checkpoint reopen stays aligned with committed writes).
+    #[cfg(any(not(exact_core_product), exact_date_input))]
+    fn deliver_input_then_change(
+        &mut self,
+        id: exact_core::SlotId,
+        events: (bool, bool),
+        check_editable: bool,
+        payload: Value,
+        record: Value,
+        writes: &mut Vec<exact_engine_api::Write>,
+    ) -> exact_engine_api::Verdict {
+        use exact_engine_api::Verdict;
+        use exact_plan::EventKind::{Change, Input};
+        let (has_input, has_change) = events;
+        if !has_input && has_change {
+            return self.deliver_control_event(id, Change, payload, record, writes);
+        }
+        let verdict =
+            self.deliver_control_event(id, Input, payload.clone(), record.clone(), writes);
+        if verdict != Verdict::Accepted || !has_change {
+            return verdict;
+        }
+        let still_live = self.session.as_ref().is_some_and(|session| {
+            let reader = session.reader();
+            let Some(row) = reader.get(id) else {
+                return false;
+            };
+            !self.view.slot_inert(&reader, id)
+                && !self.view.slot_disabled(&reader, id)
+                && !(check_editable
+                    && const { SELECT & exact_core_plan::CARRIED != 0 }
+                    && row
+                        .properties
+                        .flag(exact_core_plan::vocab::PropId::Editable as u16)
+                        == Some(false))
+                && session.handler(id, Change).is_some()
+        });
+        if still_live {
+            let refused_before = self.log.refused.len();
+            if self.deliver_control_event(id, Change, payload, record, writes) != Verdict::Accepted
+            {
+                self.log.refused.truncate(refused_before);
+            }
+        }
+        Verdict::Accepted
+    }
+
     /// Deliver `Event::Text` to a `date` or `time` control, matching UIKit's `input` then
     /// `change` order while enforcing canonical syntax, `min`/`max` bounds, and `readonly`.
+    #[cfg(any(not(exact_core_product), exact_date_input))]
     pub(super) fn dispatch_date_or_time_text(
         &mut self,
         id: exact_core::SlotId,
@@ -159,7 +291,7 @@ where
     ) -> exact_engine_api::Verdict {
         use exact_engine_api::Verdict;
         use exact_plan::EventKind::{Change, Input};
-        let (has_input, has_change) = {
+        let events = {
             let session = self.session.as_ref().expect("mounted target");
             let reader = session.reader();
             let row = reader.get(id);
@@ -180,45 +312,64 @@ where
                 session.handler(id, Change).is_some(),
             )
         };
-        let make_record =
-            || Value::record(vec![Value::str(text), Value::str(""), Value::Bool(false)]);
-        if !has_input && !has_change {
-            return self.deliver_control_event(id, Input, Value::str(text), make_record(), writes);
-        }
-        if has_input {
-            let verdict =
-                self.deliver_control_event(id, Input, Value::str(text), make_record(), writes);
-            if verdict != Verdict::Accepted || !has_change {
-                return verdict;
+        let record = Value::record(vec![Value::str(text), Value::str(""), Value::Bool(false)]);
+        self.deliver_input_then_change(id, events, true, Value::str(text), record, writes)
+    }
+
+    /// Deliver hostless `Event::Press` to a `checkbox` or `switch` without a `press=` handler,
+    /// toggling its `checked` state and running `input` then `change` as native hosts do.
+    /// Excluded from `exact_native` builds because UIKit's `UISwitch` posts a trailing `Press`
+    /// from `.touchUpInside` after `.valueChanged` (`ControlInput`/`ControlChange`).
+    #[cfg(all(not(exact_core_product), not(exact_native)))]
+    pub(super) fn dispatch_toggle_press(
+        &mut self,
+        id: exact_core::SlotId,
+        writes: &mut Vec<exact_engine_api::Write>,
+    ) -> Option<exact_engine_api::Verdict> {
+        use exact_core::scene_delta::{columns::Value as ColumnValue, StringProperty};
+        use exact_core_plan::vocab::PropId;
+        use exact_plan::EventKind::{Change, Input};
+
+        let (events, next, raw_value) = {
+            let session = self.session.as_ref().expect("mounted target");
+            let kind = self.view.sites.site(session.core(), id).map(|(k, _)| k);
+            if !matches!(kind, Some(Kind::Checkbox | Kind::Switch)) {
+                return None;
             }
-            let still_live = self.session.as_ref().is_some_and(|session| {
-                let reader = session.reader();
-                let Some(row) = reader.get(id) else {
-                    return false;
-                };
-                !self.view.slot_inert(&reader, id)
-                    && !self.view.slot_disabled(&reader, id)
-                    && !(const { SELECT & exact_core_plan::CARRIED != 0 }
-                        && row
-                            .properties
-                            .flag(exact_core_plan::vocab::PropId::Editable as u16)
-                            == Some(false))
-                    && session.handler(id, Change).is_some()
-            });
-            if still_live {
-                // `input` already committed state in this turn, so a refused `change`
-                // must not downgrade the turn verdict to `CommitRefused` (which tells
-                // sessions the turn made no state writes and breaks checkpoint reopen).
-                let refused_before = self.log.refused.len();
-                if self.deliver_control_event(id, Change, Value::str(text), make_record(), writes)
-                    != Verdict::Accepted
-                {
-                    self.log.refused.truncate(refused_before);
-                }
+            let events = (
+                session.handler(id, Input).is_some(),
+                session.handler(id, Change).is_some(),
+            );
+            if events == (false, false) {
+                return None;
             }
-            return Verdict::Accepted;
-        }
-        self.deliver_control_event(id, Change, Value::str(text), make_record(), writes)
+            let reader = session.reader();
+            let row = reader.get(id);
+            let checked = const { SELECT & exact_core_plan::CARRIED != 0 }
+                && row.as_ref().is_some_and(|r| {
+                    r.properties.carried().is_some_and(|c| {
+                        matches!(c.get(PropId::Checked as u16), Some(ColumnValue::Bool(true)))
+                    })
+                });
+            let raw_value = row
+                .as_ref()
+                .and_then(|r| r.properties.owned(StringProperty::Value).ok().flatten())
+                .unwrap_or_else(|| "on".to_owned());
+            (events, !checked, raw_value)
+        };
+        // Match `InputEvent` field order in `contract/types/src/selection.rs`.
+        let record = Value::record(vec![
+            Value::str(&raw_value),
+            Value::Bool(next),
+            Value::Number(0.0),
+            Value::Number(0.0),
+            Value::str("none"),
+            Value::str(""),
+            Value::Option(None),
+            Value::Bool(false),
+            Value::Bool(false),
+        ]);
+        Some(self.deliver_input_then_change(id, events, false, Value::Bool(next), record, writes))
     }
 }
 

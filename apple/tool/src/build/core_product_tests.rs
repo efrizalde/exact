@@ -865,7 +865,7 @@ fn markdown_menu_survives_core_registration() {
             &mut registry,
         )
         .unwrap();
-        swift_hooks::link_textareas(false, markdown, &mut sources, &mut header);
+        swift_hooks::link_markdown(markdown, &mut sources, &mut header);
         assert!(!header.contains("catalogue"));
         for name in ["exact_mac_markdown(", "exact_mac_markdown_free("] {
             assert_eq!(header.matches(name).count(), 1, "{name} in {header}");

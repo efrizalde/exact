@@ -11,6 +11,10 @@ use exact_scene::TransitionTiming;
 use exact_schema::{PropId, StyleId};
 use std::collections::BTreeMap;
 
+/// Distance in points from a UIKit grouped cell's edge to the default
+/// content and the trailing end of its separator (LLP 1263 R14).
+pub const UIKIT_GROUPED_ROW_INSET: i32 = 20;
+
 /// Active policies, sorted by declaration, including drag handles and their targets.
 pub type Policies = Box<[(u32, Presentation)]>;
 

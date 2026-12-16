@@ -356,6 +356,13 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// Commit a resting keyboard overlap in an authored test.
+    KeyboardHeight {
+        /// Logical points, or None to release the test override.
+        points: Option<f64>,
+        /// Where.
+        span: Span,
+    },
     /// `await keyboard overlap` / `await keyboard no overlap` (LLP 1039 D11):
     /// wait on iOS simulator or Android API 31+ for the current generation's
     /// accepted resting overlap to be > 0 or == 0.

@@ -90,6 +90,8 @@ impl StyledPlatform for ContextStyledMeasure {
             hyphens: p.hyphens as u32,
             trim: p.text_box_trim as u32,
             edge: p.text_box_edge as u32,
+            #[cfg(exact_native)]
+            single_line_field: 0,
         };
         let width = match r.width {
             exact_scene::text::AxisOffer::Definite(w) => w,

@@ -145,6 +145,8 @@ pub(super) struct Modal {
 }
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(feature = "providers")]
+    pub view_commands: Vec<crate::providers::ViewCommand>,
     #[cfg(feature = "account")]
     pub screen: account::Screen,
     #[cfg(feature = "commands")]
@@ -219,6 +221,7 @@ pub(super) fn dimensions(w: i32, h: i32) -> Result<(u32, u32), String> {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 struct Pictures<'a> {
     #[cfg(feature = "commands")]
     panes: &'a [String],
@@ -253,23 +256,9 @@ impl Visits {
     }
 }
 
-#[test]
-fn seeded_modal_suspend_keeps_the_page_and_retires_the_dialog() {
-    let mut visits = Visits::default();
-    visits.change(true, false);
-    let page = visits.active;
-    visits.change(false, true);
-    let dialog = visits.active;
-    assert_eq!(visits.page, page);
-    assert_ne!(dialog, page);
-    visits.change(false, false);
-    assert_eq!(visits.active, page);
-    visits.change(false, true);
-    assert_ne!(visits.active, dialog);
-    visits.change(true, true);
-    assert_ne!(visits.page, page);
-    assert_ne!(visits.page, visits.active);
-}
+#[cfg(test)]
+#[path = "../../tests/desktop/projection.rs"]
+mod tests;
 
 fn project(
     host: &Surface<'_>,
@@ -430,6 +419,7 @@ fn project(
                 break;
             }
             if let Some(a) = scene.item(id) {
+                moving |= Kind::of(a.node.kind) == Some(Kind::Pressable);
                 top += a.node.y;
             }
             ancestor = scene.parent(id);
@@ -794,7 +784,23 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     let start = windows::start(channels.port.as_ref(), focused);
     #[cfg(not(feature = "commands"))]
     let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
+    #[cfg(feature = "query-clock")]
+    let wall = wall::Clock::new(&plan)?;
+    #[cfg(feature = "query-clock")]
+    let start = (
+        start.0,
+        start.1,
+        |engine: &mut exact_core_engine::CoreEngine| {
+            (start.2)(engine);
+            if let Some(clock) = &wall {
+                clock.boot(engine);
+            }
+        },
+    );
     let routed = plan.router.is_some();
+    #[cfg(feature = "clipboard")]
+    let links = api::providers::links(&plan);
+    #[cfg(not(feature = "clipboard"))]
     let links = api::desktop_links();
     let symbol_size = font.row;
     let mut host: Host<_, H> = Host::start_measured(
@@ -811,6 +817,14 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     for url in early {
         host.input(Action::Open(url))?;
     }
+    #[cfg(feature = "query-clock")]
+    let origin = {
+        host.wall = wall;
+        host.wall
+            .as_ref()
+            .map_or_else(Instant::now, |clock| clock.origin)
+    };
+    #[cfg(not(feature = "query-clock"))]
     let origin = Instant::now();
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     host.lend_clock(Box::new(clock))?;
@@ -1025,6 +1039,8 @@ pub(super) fn drive<const MOTION: bool>(
                     receipt,
                     blur: host.blur(),
                     aim: host.aim(),
+                    #[cfg(feature = "providers")]
+                    view_commands: host.view_commands(),
                 };
                 if frames.unbounded_send(Ok(frame)).is_err() {
                     return Ok(());

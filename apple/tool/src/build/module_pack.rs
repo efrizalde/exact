@@ -47,11 +47,7 @@ pub(super) fn pack(out: &Path, manifest: &HostPackManifest, simulator: bool) -> 
     // Exercise both directions of the registration ABI. The sample's providers,
     // registration, resources and plan are never part of the published kit.
     build_at(
-        Options {
-            simulator,
-            development: false,
-            reference: false,
-        },
+        Options::release(simulator),
         ("module-host", &root().join("apps/frame/app.contract")),
         false,
         false,

@@ -306,3 +306,112 @@ fn a_context_invoker_only_exempts_its_own_menu_while_mounted() {
         assert_eq!(press(&mut engine, id), want, "{id}");
     }
 }
+
+const CONTEXT: &str = r#"component App:
+  state aimed = ""
+  state picked = ""
+  action aim(key: string):
+    aimed = key
+  action pick:
+    picked = aimed
+  action wrong:
+    picked = "press"
+  view:
+    main:
+      button "Lake" press=wrong contextmenu=aim("lake") contextPopover="lake-menu" testId="lake"
+      button "Hill" press=wrong contextmenu=aim("hill") contextPopover="hill-menu" testId="hill"
+      column id="lake-menu" role="menu" popover="auto":
+        button "Favorite" press=pick popovertarget="lake-menu" popovertargetaction="hide" testId="lake-pick"
+      column id="hill-menu" role="menu" popover="auto":
+        button "Favorite" press=pick popovertarget="hill-menu" popovertargetaction="hide" testId="hill-pick"
+"#;
+
+#[test]
+fn a_context_gesture_selects_the_rows_menu_without_pressing_the_row() {
+    check(
+        CONTEXT,
+        r#"test "choose the right row"
+  tap "hill" contextmenu
+  expect state aimed == "hill"
+  expect state picked == ""
+  tap "Favorite"
+  expect state picked == "hill"
+  tap "lake" contextmenu
+  tap "Favorite"
+  expect state picked == "lake"
+  tap "hill"
+  expect state picked == "press"
+"#,
+    );
+}
+
+#[test]
+fn a_context_menu_replays_its_target_and_dismisses_on_choice() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"), CONTEXT).unwrap();
+    let mode = CompileMode::Authored;
+    let test = parse(&dir.0, "test \"menu\"\n  tap \"hill\" contextmenu\n", mode).unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test[0],
+        mode,
+        |client, result| {
+            assert!(result.failures.is_empty(), "{result:?}");
+            let opened = client.checkpoint();
+            let tap = |target: &str, want| {
+                let node = find(client, target).unwrap().unwrap();
+                let answer = call(client, Op::Input(Event::Press { node })).unwrap();
+                assert!(
+                    matches!(answer, Answer::Verdict(v) if v == want),
+                    "{target}: {answer:?}"
+                );
+            };
+            for _ in 0..2 {
+                let Answer::Record(turns) = call(client, Op::Record(Range::Since(None)))? else {
+                    panic!("missing journal")
+                };
+                assert!(turns
+                    .iter()
+                    .any(|t| t.input.to_string() == "contextmenu hill"
+                        && t.handler.to_string().contains("aim")));
+                tap("lake-pick", Verdict::Dropped);
+                tap("hill-pick", Verdict::Accepted);
+                tap("hill-pick", Verdict::Dropped);
+                assert!(matches!(
+                    call(client, Op::Reopen(opened.clone()))?,
+                    Answer::Url(_)
+                ));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_context_gesture_needs_a_reachable_invoker_and_an_unambiguous_menu() {
+    let dir = Dir::fresh().unwrap();
+    for (modifier, want) in [
+        ("disabled=true", Verdict::Dropped),
+        ("display=\"none\"", Verdict::Dropped),
+        ("inert=true", Verdict::Dropped),
+        ("", Verdict::AppRefused),
+    ] {
+        let mut source =
+            CONTEXT.replace(r#"testId="hill""#, &format!("testId=\"hill\" {modifier}"));
+        if modifier.is_empty() {
+            source = source.replace("hill-menu", "lake-menu");
+        }
+        std::fs::write(dir.0.join("app.contract"), source).unwrap();
+        let mut engine = CompileMode::Authored.engine(&dir.0).unwrap();
+        engine.open("/").unwrap();
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+            test_id: "hill".into(),
+        }) else {
+            panic!("missing invoker")
+        };
+        assert_eq!(engine.post(Event::ContextMenu { node }), Verdict::Queued);
+        assert_eq!(engine.run(), want, "{modifier}");
+    }
+}

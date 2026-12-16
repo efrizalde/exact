@@ -297,13 +297,8 @@ pub(super) fn apply(label: &Label, c: &Control) {
     label.set_selectable(!c.meta.pointer_ignored);
     // A selectable label can trap Tab even when its focusable flag is off.
     label.set_can_focus(false);
-    let alignment = c.style.map(|s| s.alignment);
-    label.set_xalign(match alignment {
-        Some(1) => 0.5,
-        Some(2) => 1.,
-        _ if face.rtl == Some(true) => 1.,
-        _ => 0.,
-    });
+    let alignment = c.style.map_or(0, |s| s.alignment);
+    label.set_xalign(crate::font::xalign(alignment, face.rtl == Some(true)));
     if face.balance {
         let layout = label.layout().copy();
         layout.set_width(units(c.rect.w as f32));

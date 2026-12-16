@@ -53,7 +53,8 @@ const COMMON_STUBS_SWIFT: &str = r#"
 import Foundation
 import UIKit
 
-enum SceneTable: UInt32 { case imagesource = 1, imagestyle = 2 }
+enum SceneTable: UInt32 { case imagesource = 1, imagestyle = 2, textstyle = 3 }
+struct ExactSceneTextStyle { var weight: UInt32 }
 enum SceneFlag { static let imageLazy: UInt32 = 1 << 0 }
 
 struct ExactSceneHeader {
@@ -166,6 +167,9 @@ final class Snapshot {
   var imageSources: [UInt32: ExactSceneImageSource] = [:]
   var sourceBytes: [UInt32: [UInt8]] = [:]
   var names: [UInt32: String] = [:]
+  var fonts: [UInt32: UIFont] = [:]
+  var onlyWeight = false
+  func font(_ id: UInt32) -> Float? { onlyWeight ? nil : fonts[id].map { Float($0.pointSize) } }
 
   func setSource(_ id: UInt32, kind: UInt32, source: String) {
     imageSources[id] = ExactSceneImageSource(kind: kind)
@@ -178,11 +182,13 @@ final class Snapshot {
     switch table {
     case .imagesource: return imageSources[id] as? T
     case .imagestyle: return styles[id] as? T
+    case .textstyle: return onlyWeight ? ExactSceneTextStyle(weight: 900) as? T : nil
     }
   }
 }
 
 final class SessionView: UIView {
+  func platformFont(_ id: UInt32) -> UIFont { snapshot!.fonts[id]! }
   func symbolImage(_ key: String) -> UIImage? {
     UIImage(systemName: key, compatibleWith: traitCollection)
   }
@@ -370,6 +376,29 @@ struct ImageLoadMain {
       "symbol kept stale paint or reloaded its source")
     pump()
     check(host.eventLog.count == 1, "a paint change triggered a second load")
+
+    // The host measures the same symbol it draws. A font change is not a new source.
+    let heavy = UIFont.systemFont(ofSize: 24, weight: .black)
+    for font: UIFont? in [UIFont.systemFont(ofSize: 48),
+      UIFont.systemFont(ofSize: 24, weight: .medium),
+      heavy, nil] {
+      snap.onlyWeight = font == heavy
+      snap.fonts[1] = font
+      let config = font.map { UIImage.SymbolConfiguration(font: $0) }
+      let expected = UIImage(systemName: "star", withConfiguration: config)!
+      host.imageFace(1)
+      pump()
+      check(v1.image?.size == expected.size, "standalone symbol ignored its font")
+      check(v1.image?.configuration == expected.configuration, "symbol weight or size was stale")
+      let report = host.sizeReports.last!.first!
+      check(report.1 == Float(expected.size.width) && report.2 == Float(expected.size.height),
+        "natural dimensions disagree with UIKit")
+      let reports = host.sizeReports.count
+      host.imageFace(1)
+      pump()
+      check(host.sizeReports.count == reports, "unchanged symbol repeated its measurement")
+      check(host.eventLog.count == 1, "changing only the font reloaded the symbol")
+    }
 
     // 2. Source change to another valid symbol -> fires once for the new source.
     snap.setSource(1, kind: 2, source: "heart")

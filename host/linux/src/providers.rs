@@ -87,27 +87,31 @@ struct Export {
 
 impl Export {
     fn arguments(&self, args: &[Value]) -> Result<Fields, String> {
-        let fields: &[Value] = match args {
-            [Value::Record(fields)] => fields,
-            [] => &[],
-            _ => return Err("a module call takes one record".into()),
-        };
-        if fields.len() != self.fields.len() {
-            return Err("module argument count changed".into());
-        }
-        self.fields
-            .iter()
-            .zip(fields)
-            .map(|(key, v)| {
-                let value = match v {
-                    Value::Bool(b) => Json::Bool(*b),
-                    Value::Number(n) if n.is_finite() => Json::from(*n),
-                    _ => Json::from(v.as_str().ok_or("expected a scalar module argument")?),
-                };
-                Ok((key.clone(), value))
-            })
-            .collect()
+        arguments(&self.fields, args)
     }
+}
+
+fn arguments(names: &[String], args: &[Value]) -> Result<Fields, String> {
+    let fields: &[Value] = match args {
+        [Value::Record(fields)] => fields,
+        [] => &[],
+        _ => return Err("a module call takes one record".into()),
+    };
+    if fields.len() != names.len() {
+        return Err("module argument count changed".into());
+    }
+    names
+        .iter()
+        .zip(fields)
+        .map(|(key, v)| {
+            let value = match v {
+                Value::Bool(b) => Json::Bool(*b),
+                Value::Number(n) if n.is_finite() => Json::from(*n),
+                _ => Json::from(v.as_str().ok_or("expected a scalar module argument")?),
+            };
+            Ok((key.clone(), value))
+        })
+        .collect()
 }
 
 struct Job {
@@ -288,7 +292,30 @@ impl Worker {
     }
 }
 
+/// A queued write loses its owner on the first focus loss, even if focus returns.
+#[derive(Default)]
+pub(crate) struct Foreground(Mutex<Option<Arc<()>>>);
+
+impl Foreground {
+    pub fn set(&self, active: bool) {
+        let mut current = self.0.lock().unwrap();
+        if active != current.is_some() {
+            *current = active.then(|| Arc::new(()));
+        }
+    }
+
+    fn interval(&self) -> Option<std::sync::Weak<()>> {
+        self.0.lock().unwrap().as_ref().map(Arc::downgrade)
+    }
+
+    fn active(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+}
+
 pub(crate) enum Notice {
+    #[cfg(feature = "clipboard")]
+    Write(std::sync::Weak<()>, String),
     Open(Presentation),
     Cancel(u64),
 }
@@ -314,8 +341,96 @@ impl Presentation {
     }
 }
 
+struct Method {
+    tag: String,
+    name: String,
+    fields: Vec<String>,
+}
+
+impl Method {
+    fn link(
+        schema: &ModuleSchema,
+        view: &str,
+        name: &str,
+        substitution: &str,
+    ) -> Result<Self, String> {
+        let tag = exact_module_schema::local::view_tag(&schema.package_id, view);
+        let metadata: Json = serde_json::from_str(substitution).map_err(|e| e.to_string())?;
+        let method = schema
+            .views
+            .iter()
+            .find(|v| v.name == view)
+            .and_then(|v| v.commands.iter().find(|c| c.name == name))
+            .filter(|c| c.replay == exact_module_schema::ViewReplayPolicy::Once)
+            .ok_or_else(|| format!("undeclared Linux command {view}.{name}"))?;
+        if metadata["viewCommand"] != serde_json::json!({"tag":tag,"command":name,"replay":"once"})
+        {
+            return Err(format!("mismatched Linux command {view}.{name}"));
+        }
+        let mut fields = method
+            .args
+            .iter()
+            .map(|f| f.name.clone())
+            .collect::<Vec<_>>();
+        fields.push("target".into());
+        fields.sort();
+        Ok(Self {
+            tag,
+            name: name.into(),
+            fields,
+        })
+    }
+}
+
+pub(crate) struct Address {
+    tag: String,
+    pub id: String,
+}
+
+/// The worker can name a mounted child without owning it or keeping it alive.
+#[derive(Default, Clone)]
+pub(crate) struct Mounts(Arc<Mutex<Vec<std::sync::Weak<Address>>>>);
+
+impl Mounts {
+    pub fn register(&self, tag: &str, id: &str) -> Arc<Address> {
+        let address = Arc::new(Address {
+            tag: tag.into(),
+            id: id.into(),
+        });
+        let mut mounts = self.0.lock().unwrap();
+        mounts.retain(|item| item.strong_count() > 0);
+        mounts.push(Arc::downgrade(&address));
+        address
+    }
+
+    fn unique(&self, tag: &str, id: &str) -> Option<std::sync::Weak<Address>> {
+        let mounts = self.0.lock().unwrap();
+        let mut matching = mounts
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .filter(|a| a.tag == tag && a.id == id);
+        let first = matching.next()?;
+        matching.next().is_none().then(|| Arc::downgrade(&first))
+    }
+}
+
+pub struct ViewCommand {
+    owner: std::sync::Weak<()>,
+    address: std::sync::Weak<Address>,
+    pub(crate) name: String,
+    pub(crate) fields: Fields,
+}
+
+impl ViewCommand {
+    pub(crate) fn targets(&self, mounted: &Arc<Address>) -> bool {
+        self.owner.upgrade().is_some() && self.address.ptr_eq(&Arc::downgrade(mounted))
+    }
+}
+
 pub struct Services {
-    pub(crate) foreground: Arc<AtomicBool>,
+    methods: BTreeMap<String, Method>,
+    pub(crate) mounts: Mounts,
+    pub(crate) foreground: Arc<Foreground>,
     present: Option<Box<dyn Fn(Notice) -> bool + Send>>,
     shared: Arc<Mutex<Session>>,
     exports: BTreeMap<String, Export>,
@@ -342,6 +457,7 @@ impl Services {
         app_dir: Option<&Path>,
     ) -> Result<Self, String> {
         let mut exports = BTreeMap::new();
+        let mut methods = BTreeMap::new();
         let mut workers = BTreeMap::new();
         let mut schemas = Vec::new();
         for Package { schema, open } in packages {
@@ -358,6 +474,13 @@ impl Services {
                 .filter(|m| plan.str(m.package) == package)
             {
                 let source = plan.str(plan.sources[row.source.0 as usize].name);
+                if let Some((view, name)) = plan.str(row.declared).split_once('.') {
+                    let method = Method::link(&schema, view, name, plan.str(row.substitute))?;
+                    if row.live || methods.insert(source.to_owned(), method).is_some() {
+                        return Err(format!("invalid Linux view command {source}"));
+                    }
+                    continue;
+                }
                 let op = schema
                     .operations
                     .iter()
@@ -406,7 +529,11 @@ impl Services {
             );
             schemas.push(schema);
         }
-        if exports.len() != plan.modules.len() {
+        let local = plan
+            .modules
+            .iter()
+            .filter(|m| !exact_core_plan::clipboard_module(plan, m));
+        if exports.len() + methods.len() != local.count() {
             return Err("unlinked or duplicate Linux operation".into());
         }
         let mut door = ModuleDoor::new(1, 1, Target::Linux, schemas, grants, false)?;
@@ -428,6 +555,8 @@ impl Services {
         }));
         Ok(Self {
             foreground: Arc::default(),
+            mounts: Mounts::default(),
+            methods,
             present: None,
             shared,
             exports,
@@ -437,6 +566,28 @@ impl Services {
 }
 
 impl Calls for Services {
+    fn view_command(&self, name: &str, args: &[Value]) -> Option<ViewCommand> {
+        let method = self.methods.get(name)?;
+        let owner = self.foreground.interval()?;
+        let mut fields = arguments(&method.fields, args).ok()?;
+        let target = fields.remove("target")?;
+        let address = self.mounts.unique(&method.tag, target.as_str()?)?;
+        Some(ViewCommand {
+            owner,
+            address,
+            name: method.name.clone(),
+            fields,
+        })
+    }
+
+    #[cfg(feature = "clipboard")]
+    fn write_text(&self, text: &str) {
+        let owner = self.foreground.interval();
+        if let (Some(send), Some(owner)) = (&self.present, owner) {
+            send(Notice::Write(owner, text.to_owned()));
+        }
+    }
+
     fn cancellable() -> bool {
         true
     }
@@ -466,7 +617,7 @@ impl Calls for Services {
                     key,
                     fields,
                     answer.activated,
-                    self.foreground.load(Ordering::Acquire),
+                    self.foreground.active(),
                 )
                 .map(|job| (export, job))
         };

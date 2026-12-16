@@ -6,6 +6,12 @@ enum SceneTable: UInt32 {
   case chromeitem = 2
   case covered = 3
   case paint = 4
+  case textcolour = 5
+}
+
+struct ExactSceneTextColour {
+  var light: UInt32
+  var dark: UInt32
 }
 
 struct ExactScenePaint {
@@ -104,6 +110,7 @@ final class Snapshot {
   var chromes: [UInt32: ExactSceneChrome] = [:]
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var kinds: [UInt32: SceneKind] = [:]
+  var colours: [UInt32: ExactSceneTextColour] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
   var all: [UInt32] { Array(chromes.keys) + Array(covered.keys) + Array(chromeItems.keys) }
@@ -126,6 +133,7 @@ final class Snapshot {
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
     case .covered: return covered[id] as? T
+    case .textcolour: return colours[id] as? T
     case .paint: return paints[id] as? T
     }
   }
@@ -225,6 +233,7 @@ struct ChromeBarItemsMain {
     snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 24] =
       "0:9:gearshape8:Settings"
 
+    snap.colours[24] = ExactSceneTextColour(light: 0xff00_00ff, dark: 0x0000_ffff)
     session.applyNavigationChrome(changed: true, coverage: [21])
     check(headerView.isHidden, "authored header view must be hidden when covered by native bar")
     check(detailVC.title == "Detail", "native title must match header heading")
@@ -254,12 +263,31 @@ struct ChromeBarItemsMain {
       rightItems[1].title == "Restore",
       "second-from-right item must be Restore, got \(String(describing: rightItems[1].title))")
 
+    let light = UITraitCollection(userInterfaceStyle: .light)
+    let dark = UITraitCollection(userInterfaceStyle: .dark)
+    let gear = rightItems[0]
+    check(
+      gear.tintColor?.resolvedColor(with: light) == UIColor.red
+        && gear.tintColor?.resolvedColor(with: dark) == UIColor.blue,
+      "symbol item lost its authored foreground")
+    check(rightItems[1].tintColor == nil, "unstyled item must inherit UIKit tint")
+
     // Re-applying with unchanged spec keeps exact UIBarButtonItem instances (P1).
     session.applyNavigationChrome(changed: true, coverage: [])
     check(
       detailVC.navigationItem.rightBarButtonItems?[1] === rightItems[1],
       "unchanged ChromeItem must reuse UIBarButtonItem instance"
     )
+
+    snap.colours[24] = ExactSceneTextColour(light: 0x0000_ffff, dark: 0xff00_00ff)
+    session.refreshChromeItemTints([24])
+    check(
+      detailVC.navigationItem.rightBarButtonItems?[0] === gear
+        && gear.tintColor?.resolvedColor(with: light) == UIColor.blue,
+      "foreground change missed or replaced the symbol item")
+    snap.colours[24] = nil
+    session.refreshChromeItemTints([24])
+    check(gear.tintColor == nil, "removed foreground must restore UIKit tint")
 
     // Test identifier updates propagate live onto projected UIBarButtonItems after apply.
     session.updateChromeBarItemTestIdentifier(23, "restore-btn")

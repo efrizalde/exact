@@ -4,6 +4,9 @@
 //! or ownership restriction, so a partially supported binding is never lost.
 #![cfg_attr(exact_core_no_std, no_std)]
 extern crate alloc;
+// The tests compile the shared style parser with its usual crate path.
+#[cfg(test)]
+extern crate self as exact_core_plan;
 #[doc(hidden)]
 pub mod vocab;
 #[cfg(exact_core_no_std)]
@@ -267,7 +270,8 @@ impl Links {
     }
 
     fn admission_host(self) -> AdmissionHost {
-        #[cfg(not(exact_native))]
+        // Linux builds with embedded views use native rows and still select GTK.
+        #[cfg(any(not(exact_native), target_os = "linux"))]
         if let Some(native) = self.native {
             return native.host;
         }
@@ -292,7 +296,7 @@ impl Links {
                         && (appkit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
-                    (matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit | AdmissionHost::AndroidCanvas)
+                    (host.supports_clipboard()
                         && key == "command.copyText"
                         && self.property_mask & CLIPBOARD_WRITER != 0)
                         .then_some(Lower::Metadata)

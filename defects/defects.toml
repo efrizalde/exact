@@ -643,10 +643,9 @@ awaited = "Add a seeded durability witness on this platform that catches a lost 
 id = "store-crash-cut-and-flush-durability-android"
 class = "store-crash-cut-and-flush-durability"
 platform = "android"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a seeded durability witness on this platform that catches a lost acknowledged write after reopening on android."
+unit = "android-store-durability-defect"
+seed = "android-store-omitted-flush"
+expect = "reply preceded its log barrier"
 
 [[defect]]
 id = "web-control-writer-and-publication-parity-web-chrome"

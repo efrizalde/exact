@@ -148,7 +148,7 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
 #[derive(Clone, Copy)]
 pub struct NativeTables {
     mask: u8,
-    #[cfg(not(exact_native))]
+    #[cfg(any(not(exact_native), target_os = "linux"))]
     pub(crate) host: crate::AdmissionHost,
     #[cfg(exact_native)]
     check: Option<fn(&Plan, bool, &mut crate::Admission)>,
@@ -173,7 +173,7 @@ pub struct NativeTables {
 impl NativeTables {
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {
-        #[cfg(not(exact_native))]
+        #[cfg(any(not(exact_native), target_os = "linux"))]
         host: crate::AdmissionHost::Gtk,
         ..Self::select::<{ u8::MAX }>()
     };
@@ -188,7 +188,7 @@ impl NativeTables {
     pub const fn select<const MASK: u8>() -> Self {
         Self {
             mask: MASK,
-            #[cfg(not(exact_native))]
+            #[cfg(any(not(exact_native), target_os = "linux"))]
             host: crate::AdmissionHost::CURRENT,
             #[cfg(exact_native)]
             presentation: if MASK & PRESENTATION != 0 {

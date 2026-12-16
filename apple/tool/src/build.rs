@@ -611,8 +611,9 @@ fn build_at(
         let textarea = field && (reloadable || crate::selection::textarea(&plan));
         let growing_textarea =
             textarea && (reloadable || crate::selection::growing_textarea(&plan));
-        let markdown = textarea && (reloadable || crate::selection::markdown_editor(&plan));
-        native_hints |= markdown;
+        if growing_textarea {
+            sources.push(root().join("apple/swift/GrowingTextArea.swift"));
+        }
         captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
         field_policy = reloadable || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
@@ -673,7 +674,9 @@ fn build_at(
                 || file_picker
                 || date_picker,
         );
+        let markdown = swift_hooks::markdown_source(&plan, textarea, reloadable);
         native_hints |= crate::selection::native_hints(&plan)
+            || markdown
             || padded_fields
             || scene_admission
             || alerts
@@ -732,7 +735,7 @@ fn build_at(
             &mut header,
             &mut registry,
         )?;
-        swift_hooks::link_textareas(growing_textarea, markdown, &mut sources, &mut header);
+        swift_hooks::link_markdown(markdown, &mut sources, &mut header);
         multiple_scenes = publication::supports_multiple_scenes(&plan);
         appearance = canvas
             || dynamic_core
@@ -747,8 +750,8 @@ fn build_at(
         let plan_paints = crate::selection::emits_paint(&plan);
         box_paint = plan_paints || reloadable || notes_checks;
         routed_paint = navigation && (reloadable || plan_paints);
-        text_styles = canvas
-            || markdown
+        text_styles = field
+            || canvas
             || resident.is_some()
             || dynamic_core
             || crate::selection::text_styles(&plan)
@@ -1226,11 +1229,7 @@ fn build_at(
                     )),
             images,
         );
-        hooks.pinned_headers = appearance
-            && (dynamic_core || ordinary_resident || crate::selection::pinned_headers(&plan));
-        if hooks.pinned_headers {
-            sources.push(root().join("apple/swift/SectionHeaders.swift"));
-        }
+        hooks.select_list_paint(&plan, dynamic_core || ordinary_resident, &mut sources);
         hooks.emit(&mut registry);
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
         let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);

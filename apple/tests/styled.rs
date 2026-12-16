@@ -85,13 +85,17 @@ fn every_run_reaches_the_c_callback() {
 unsafe extern "C" fn offer(
     _: *const MeasureRun,
     _: usize,
-    _: *const MeasureParagraph,
+    _paragraph: *const MeasureParagraph,
     _: *const u8,
     _: usize,
     width: f32,
     out: *mut Metrics,
 ) {
     (*out).width = width;
+    #[cfg(exact_native)]
+    {
+        (*out).height = (*_paragraph).single_line_field as f32;
+    }
 }
 
 #[test]
@@ -122,4 +126,23 @@ fn intrinsic_offers_survive_the_styled_callback() {
     for white in [WhiteSpace::Nowrap, WhiteSpace::Pre] {
         check(white, AxisOffer::MinContent, f32::INFINITY);
     }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn only_a_single_line_editor_requests_field_height() {
+    let base = TextStyle::initial();
+    let runs = [TextRun::new("same sample", base)];
+    let request = Measurement {
+        runs: &runs,
+        paragraph: Paragraph::initial(base),
+        width: AxisOffer::MaxContent,
+        height: AxisOffer::MaxContent,
+        exclusions: &[],
+        atoms: Default::default(),
+    };
+    let platform = PlatformStyledMeasure(offer);
+    assert_eq!(platform.measure(&request).height, 0.);
+    assert_eq!(platform.measure_single_line_field(&request).height, 1.);
+    assert_eq!(platform.measure_field(&request).height, 0.);
 }

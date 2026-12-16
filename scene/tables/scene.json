@@ -4852,6 +4852,14 @@
     },
     {
       "name": "MeasureParagraph",
+      "native_fields": [
+        [
+          "single_line_field",
+          "u32",
+          [0, 1],
+          "Measure a single-line editor. Text and text areas leave this clear."
+        ]
+      ],
       "fields": [
         [
           "strut",
@@ -4992,8 +5000,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 119,
-  "admission_version": 120,
+  "native_version": 121,
+  "admission_version": 122,
   "field_traits": {
     "content": [
       [
@@ -5619,8 +5627,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 210,
-  "admission_vector_version": 211,
+  "native_vector_version": 212,
+  "admission_vector_version": 213,
   "vector_kinds": [
     {
       "name": "Svg",

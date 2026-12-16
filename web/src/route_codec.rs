@@ -928,14 +928,14 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     if has_path_params {
         js.push_str("for(const [name,value]of ordered)if(row.parts.includes(':'+name)&&(!value||value==='.'||value==='..'||/[\\/\\\\]/.test(value)))urlRefuse('Type',name,'use a non-empty, non-dot path segment without separators');");
     }
+    let query_list = if has_scoped_queries {
+        "kept"
+    } else {
+        "ordered"
+    };
     if has_typed {
-        let iter = if has_scoped_queries {
-            "kept"
-        } else {
-            "ordered"
-        };
         js.push_str(&format!(
-            "for(const [name,value]of {iter})routeCheckType(row,name,value);"
+            "for(const [name,value]of {query_list})routeCheckType(row,name,value);"
         ));
     }
     if has_scoped_queries {
@@ -949,12 +949,14 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     }
     js.push_str("for(const [name,value]of outlets){routeURL(value);urlRefuse('Placement',name.slice(8),'declare this outlet on its owning destination');}");
 
-    let query_list = if has_scoped_queries {
-        "kept"
+    let path_expr = if has_fallback {
+        "unmatched?new URL('http://x/'+segments.map(urlEncode).join('/')).pathname:routePathname(row,params)"
     } else {
-        "ordered"
+        "routePathname(row,params)"
     };
-    if has_queries || has_tab_contexts {
+    let url_expr = if has_tab_contexts && !has_queries && spec.numbered_queries.is_empty() {
+        format!("({path_expr})+(ctxUrl===undefined?'':'?_context='+urlEncode(ctxUrl))")
+    } else if has_queries || has_tab_contexts {
         let filter = if has_path_params {
             ".filter(([n])=>!row.parts.includes(':'+n))"
         } else {
@@ -969,13 +971,6 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                 "const suffix={query_list}{filter}.map(([n,v])=>urlEncode(n)+'='+urlEncode(v)).join('&');"
             ));
         }
-    }
-    let path_expr = if has_fallback {
-        "unmatched?new URL('http://x/'+segments.map(urlEncode).join('/')).pathname:routePathname(row,params)"
-    } else {
-        "routePathname(row,params)"
-    };
-    let url_expr = if has_queries || has_tab_contexts {
         format!("({path_expr})+(suffix?'?'+suffix:'')")
     } else {
         path_expr.to_owned()
