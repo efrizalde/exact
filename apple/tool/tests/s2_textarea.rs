@@ -142,17 +142,17 @@ fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
         .expect("simctl spawn")
 }
 
-fn compile_for_simulator(files: &[&Path], defines: &[&str], out_bin: &Path) {
+fn compile_swift(files: &[&Path], defines: &[&str], out_bin: &Path) {
     let sdk = sim_sdk();
     let target = sim_target();
     let mut flags = vec!["-sdk", &sdk, "-target", &target];
     for define in defines {
         flags.extend(["-D", *define]);
     }
-    compile_swift(files, &flags, out_bin);
+    invoke_swiftc(files, &flags, out_bin);
 }
 
-fn compile_swift(files: &[&Path], flags: &[&str], out_bin: &Path) {
+fn invoke_swiftc(files: &[&Path], flags: &[&str], out_bin: &Path) {
     let out = Command::new("xcrun")
         .args(["swiftc", "-parse-as-library", "-swift-version", "5"])
         .args(flags)
@@ -785,17 +785,17 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "CAPTURED_SHOWN",
         "CANVAS_FIELD_EVENTS",
     ];
-    compile_for_simulator(&[&field_path, &area_path, &harness_path], &defines, &bin);
+    compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
 
     let core_bin = tmp.path().join("s2_textarea_core");
     let core = &defines[..defines.len() - 1];
-    compile_for_simulator(&[&field_path, &area_path, &harness_path], core, &core_bin);
+    compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
 
     // Omitting the selected event source leaves the unobserved editor's no-op in place.
     let unobserved = tmp.path().join("Unobserved.swift");
     let unobserved_bin = tmp.path().join("s2_textarea_unobserved");
     fs::write(&unobserved, without_events).unwrap();
-    compile_for_simulator(
+    compile_swift(
         &[&unobserved, &area_path, &harness_path],
         core,
         &unobserved_bin,
@@ -811,7 +811,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let seed_ime_path = tmp.path().join("FieldSeedIme.swift");
     let seed_ime_bin = tmp.path().join("s2_textarea_seed_ime");
     fs::write(&seed_ime_path, &seeded_ime).unwrap();
-    compile_for_simulator(
+    compile_swift(
         &[&seed_ime_path, &area_path, &harness_path],
         &defines,
         &seed_ime_bin,
@@ -831,7 +831,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let seed_ro_path = tmp.path().join("TextAreaSeedRo.swift");
     let seed_ro_bin = tmp.path().join("s2_textarea_seed_ro");
     fs::write(&seed_ro_path, &seeded_ro).unwrap();
-    compile_for_simulator(
+    compile_swift(
         &[&field_path, &seed_ro_path, &harness_path],
         &defines,
         &seed_ro_bin,
@@ -845,7 +845,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     );
     assert_ne!(overwritten, area_src);
     fs::write(&seed_traits, overwritten).unwrap();
-    compile_for_simulator(
+    compile_swift(
         &[&field_path, &seed_traits, &harness_path],
         &defines,
         &traits_bin,
@@ -938,7 +938,7 @@ fn selection_range_in_focused_apple_editors() {
     let sim = acquire_simulator();
     for (file, expect) in [(&decoder, true), (&seed, false)] {
         let bin = tmp.path().join("Selection");
-        compile_swift(
+        invoke_swiftc(
             &[
                 file,
                 &harness,
@@ -953,7 +953,7 @@ fn selection_range_in_focused_apple_editors() {
         if expect {
             assert!(String::from_utf8_lossy(&mac.stdout).contains("INLINE_RANGE_PASSED"));
         }
-        compile_for_simulator(
+        compile_swift(
             &[
                 &harness,
                 if expect { &command } else { &missing },
