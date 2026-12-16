@@ -1270,3 +1270,27 @@ fn last_baseline_centers_empty_items_in_a_vertical_column() {
         }
     }
 }
+
+#[test]
+fn growth_keeps_non_growing_items_at_their_clamped_sizes() {
+    // A full slice exercises the inline solver.
+    let mut capped = item(80.);
+    capped.max_size[0] = LengthValue::Px(30.);
+    let mut floored = item(10.);
+    floored.min_size[0] = LengthValue::Px(20.);
+    let mut fill = item(0.);
+    fill.flex_grow = 1.;
+    let (tree, root) = flat(container(), &[capped, fill, floored]);
+    let (result, _) = run(
+        tree,
+        root,
+        ConstraintSpace::default(),
+        flex_factory,
+        u32::MAX,
+    );
+    let widths: Vec<_> = children(&result)
+        .iter()
+        .map(|(_, size)| size.width)
+        .collect();
+    assert_eq!(widths, [px(30.), px(50.), px(20.)]);
+}

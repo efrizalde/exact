@@ -11,11 +11,17 @@ use exact_scene::TransitionTiming;
 use exact_schema::{PropId, StyleId};
 use std::collections::BTreeMap;
 
+/// Distance in points from a UIKit grouped cell's edge to the default
+/// content and the trailing end of its separator (LLP 1263 R14).
+pub const UIKIT_GROUPED_ROW_INSET: i32 = 20;
+
 /// Active policies, sorted by declaration, including drag handles and their targets.
 pub type Policies = Box<[(u32, Presentation)]>;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Presentation {
+    /// The declaration owns edge overrides. The mounted order decides adjacency.
+    pub grouped_edges: u32,
     pub continuous: bool,
     /// A local selection boundary. Unspecified children inherit from their owner.
     pub selection: Option<bool>,
@@ -30,6 +36,8 @@ pub struct Presentation {
     pub layout: TransitionTiming,
     /// Bit 6 animates the native layer that paints the background.
     pub background: TransitionTiming,
+    /// Bit 7 animates the layer’s planar rotation.
+    pub rotate: TransitionTiming,
     /// A handle carries the distance to its ancestor, never a global id.
     pub depth: u32,
     pub photo: bool,
@@ -109,11 +117,20 @@ pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool 
     let Some(gesture) = gesture_owner::<false>(p, node) else {
         return false;
     };
+    let planar = gesture != Gesture::Absent
+        || node.bindings.iter().any(|id| {
+            let b = p.binding(id);
+            if b.kind != BindingKind::Style || b.id != StyleId::Transition as u16 {
+                return false;
+            }
+            let mut policy = Presentation::default();
+            policy.style(p, &b).is_some() && policy.transitions & 128 != 0
+        });
     let mut computed = false;
     paired_rotations(p, node, |index, angle| {
         computed |= CHOICES && crate::literal_value(p, angle).is_none();
         (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, angle)))
-            && (gesture == Gesture::Absent || rotation_choices::<CHOICES>(p, angle, true).is_some())
+            && (!planar || rotation_choices::<CHOICES>(p, angle, true).is_some())
     })
 }
 
@@ -228,6 +245,11 @@ impl Presentation {
                 TransitionProperty::Property(Property::Opacity) => 1,
                 TransitionProperty::Property(Property::Translate) => 2,
                 TransitionProperty::Property(Property::Height) => 3,
+                TransitionProperty::Property(Property::Rotate) => {
+                    self.rotate = Self::timing(row)?;
+                    self.transitions |= 128;
+                    continue;
+                }
                 TransitionProperty::Property(Property::BackgroundColor) => {
                     self.background = Self::timing(row)?;
                     self.transitions |= 64;
@@ -479,19 +501,78 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
     })
 }
 
+pub fn grouped_row(b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Prop && !b.written && b.id == PropId::GroupedRowSeparator as u16
+}
+
+// A leading grouped symbol has a reserved slot. UIKit supplies the glyph
+// size only while the author leaves its fitting and typography to the cell.
+fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
+    if node.node_type != exact_schema::NodeType::Image as u8 {
+        return false;
+    }
+    let mut leading = false;
+    for b in node.bindings.iter().map(|id| plan.binding(id)) {
+        if b.kind != BindingKind::Style {
+            continue;
+        }
+        use exact_schema::StyleId as S;
+        match StyleId::from_bit(b.id.into()) {
+            Some(S::Width | S::Height | S::FontSize | S::FontWeight | S::ObjectFit)
+                if b.written =>
+            {
+                return false
+            }
+            Some(S::Width) => {
+                leading = crate::literal_value(plan, &b)
+                    .is_some_and(|v| v.as_str() == Some("-exact-grouped-symbol-width"))
+            }
+            _ => {}
+        }
+    }
+    leading
+}
+
+fn grouped_edges(plan: &Plan, node: &NodesRow) -> u32 {
+    let mut edges = 1;
+    for b in node.bindings.iter().map(|id| plan.binding(id)) {
+        if b.written && b.kind == BindingKind::Style {
+            edges |= match StyleId::from_bit(b.id.into()) {
+                Some(StyleId::BorderWidthTop | StyleId::BorderStyleTop) => 2,
+                Some(
+                    StyleId::BorderWidthBottom
+                    | StyleId::BorderStyleBottom
+                    | StyleId::BackgroundImage,
+                ) => 4,
+                _ => 0,
+            };
+        }
+    }
+    edges
+}
+
 pub fn resolve(plan: &Plan) -> Policies {
     let mut rows = BTreeMap::<u32, Presentation>::new();
     let selection = crate::uses_selection_group(plan);
     for (i, node) in plan.nodes.iter().enumerate() {
         let mut row = Presentation::default();
+        if matches!(
+            AdmissionHost::CURRENT,
+            AdmissionHost::UIKit | AdmissionHost::Portable
+        ) && list_symbol(plan, &node)
+        {
+            row.grouped_edges = 8;
+        }
         for b in node
             .bindings
             .iter()
             .map(|id| plan.binding(id))
-            .filter(resolves_policy)
+            .filter(|b| resolves_policy(b) || grouped_row(b))
         {
             if b.kind == BindingKind::Style {
                 row.style(plan, &b);
+            } else if grouped_row(&b) {
+                row.grouped_edges = grouped_edges(plan, &node);
             } else {
                 let photo = b.id == PropId::TransformDragFor as u16;
                 if let Some((target, depth)) = drag(plan, NodesId(i as u32), photo) {
@@ -518,7 +599,7 @@ pub fn resolve(plan: &Plan) -> Policies {
         if selection {
             row.selection = crate::style_selection::selection_boundary(plan, &node);
         }
-        if row.styled() || row.depth != 0 || row.selection.is_some() {
+        if row.styled() || row.depth != 0 || row.selection.is_some() || row.grouped_edges != 0 {
             let entry = rows.entry(i as u32).or_default();
             row.target = entry.target;
             *entry = row;

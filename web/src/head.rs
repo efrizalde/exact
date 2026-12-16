@@ -242,16 +242,11 @@ pub(crate) fn cold_documents(
     let mut at = 0;
     while at < documents.len() {
         let runner = plan.boot(&documents[at].0).map_err(|d| d.message)?;
-        let mut pending = runner.roots();
         let mut targets = std::collections::BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if runner.inactive(id) {
-                continue;
-            }
+        for id in runner.visible_views(|_, _| false) {
             let node = runner
                 .view_node(id)
                 .ok_or("A cold document lost its node")?;
-            pending.extend(node.child_nodes().map(|n| n.id));
             if let Some(raw) = node.props.str(PropId::Href) {
                 let target = raw.split('#').next().unwrap();
                 if target.starts_with('/') && !target.starts_with("//") {

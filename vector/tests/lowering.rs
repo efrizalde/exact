@@ -187,6 +187,10 @@ fn baking_keeps_the_fixture_and_names_the_bound_path_target() {
     let bytes = exact_vector::bake(&p).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 5);
     assert_eq!(bytes, exact_vector::bake_uikit(&p).unwrap());
+    let fixture = include_str!("../../apps/apple-vectors/app.contract");
+    let exported = fixture.replace("path d=", "path clip-rule=\"evenodd\" d=");
+    assert_ne!(fixture, exported);
+    assert_eq!(bytes, exact_vector::bake(&contract::compile(&exported).unwrap()).unwrap());
     let p = contract::compile(
         "component App\n  state d = \"M0 0L4 4\"\n  view\n    svg width=24 height=24\n      path d=d\n",
     )
@@ -387,4 +391,36 @@ fn dump_app_vector_sites() {
     let (lowered, refusals) = lower_plan(&plan, None);
     let records: Vec<_> = lowered.iter().map(|l| serde_json::json!({ "testId": l.test_id, "site": l.site })).collect();
     println!("VECTOR_SITES_JSON:{}", serde_json::json!({ "records": records, "refusals": refusals }));
+}
+
+#[test]
+fn clip_rule_on_a_drawn_path_preserves_its_fill_rule() {
+    let lower = |rule: &str, fill: &str| {
+        let source = format!(
+            r#"component App:
+  state rule = "evenodd"
+  view:
+    svg width=32 height=32 viewBox="0 0 32 32" {rule}:
+      g {rule}:
+        path {rule} fill-rule="{fill}" d="M0 0H32V32H0Z M8 8H24V24H8Z"
+"#
+        );
+        lower_plan(&contract::compile(&source).unwrap(), None)
+    };
+    let bytes = |rule, fill| {
+        let (records, refused) = lower(rule, fill);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(records.len(), 1);
+        encode(&records[0].record)
+    };
+    let square = bytes("", "nonzero");
+    let ring = bytes("", "evenodd");
+    assert_ne!(square, ring);
+    assert_eq!(square, bytes(r#"clip-rule="evenodd""#, "nonzero"));
+    assert_eq!(ring, bytes(r#"clip-rule="nonzero""#, "evenodd"));
+    let (records, refused) = lower("clip-rule=rule", "evenodd");
+    assert!(records.is_empty());
+    assert!(refused.iter().any(|r| r.what.contains("clip-rule")), "{refused:?}");
+    let invalid = "component App:\n  view:\n    svg width=24 height=24 clip-rule=\"invalid\"\n";
+    assert_eq!(contract::compile(invalid).unwrap_err().id, "lower-attr-value");
 }

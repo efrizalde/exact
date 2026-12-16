@@ -916,7 +916,7 @@ fn solve_simple_flex_items(
                 let mut shares = PhaseShares::new(free);
                 for it in items[line.start..line.end].iter_mut().rev() {
                     let share = shares.next(factor(it.grow), it.through);
-                    let raw = i64::from(it.base.raw()) + share;
+                    let raw = i64::from(it.hypothetical.raw()) + share;
                     it.target = U::from_raw(raw.clamp(0, i32::MAX.into()) as i32);
                 }
             } else {

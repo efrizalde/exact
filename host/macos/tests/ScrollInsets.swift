@@ -1332,8 +1332,11 @@ MainActor.assumeIsolated {
   scroll.contentView.scrollToPosition(CGPoint(x: 0, y: 190))
   nc.post(name: end, object: scroll)
   precondition(host.ends == [230, 100, 170, 190], "a gesture cannot swallow a preceding jump")
+  other.contentView.scrollToPosition(CGPoint(x: 0, y: 120))
   other.contentView.scrollToPosition(CGPoint(x: 0, y: 110))
-  host.flushMacScrollReports()
+  precondition(host.changes.isEmpty, "a clip posted before the turn ended")
+  // A busy loop can process the next input without ever going to sleep.
+  CFRunLoopRunInMode(.defaultMode, 0, true)
   precondition(host.changes == [110], "other scroller posted \(host.changes)")
   nc.post(name: end, object: other)
   let second = SceneScrollView(nodeId: 6, frame: root.bounds)
@@ -1417,14 +1420,14 @@ MainActor.assumeIsolated {
     abs((host.ends.last ?? -1) - 30) < 1e-7, "an immediate reveal must deliver scrollend")
   host.changes.removeAll()
   other.revealPosition(CGPoint(x: 0, y: 90))
-  host.flushMacScrollReports()
+  precondition(flushAppScrollReports(host, beforeDrop: true))
   precondition(host.changes == [90], "a scroll listener must see the reveal")
   host.changes.removeAll()
   let beforeBlock = other.lastReportedOffset
   host.full = true
   nc.post(name: start, object: other)
   other.contentView.scrollToPosition(CGPoint(x: 0, y: 150))
-  host.flushMacScrollReports()
+  precondition(!flushAppScrollReports(host, beforeDrop: true))
   precondition(other.lastReportedOffset == beforeBlock && host.changes.isEmpty)
   guard host.scrollReports.pending[5]?.offset == 150 else {
     fatalError("lost scroll under worker pressure")

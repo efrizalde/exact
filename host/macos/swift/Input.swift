@@ -320,7 +320,7 @@ extension SessionView {
     guard ready else { return shortcut }
     guard stillEligible() else { return false }
     let mouseValue: String
-    if macPressMouse, let mouse {
+    if macMouseActivation != nil, let mouse {
       let p = pointerRoot.convert(mouse.locationInWindow, from: nil)
       mouseValue = "\(p.x),\(p.y),\(macMouseModifiers(mouse))"
     } else {
@@ -338,11 +338,8 @@ extension SessionView {
       revision: snapshot.header.revision, node: id, generation: node.generation)
     if shortcut {
       guard shortcutInput.post(session, target, snapshot) else { return false }
-    } else if !mouseValue.isEmpty {
-      guard
-        postAppNativeEvent(
-          session, target, SceneNativeEvent.activate.rawValue, mouseValue, snapshot)
-      else { return false }
+    } else if let kind = macMouseActivation, !mouseValue.isEmpty {
+      guard postAppNativeEvent(session, target, kind, mouseValue, snapshot) else { return false }
     } else if !postAppPress(session, target, snapshot) {
       return false
     }

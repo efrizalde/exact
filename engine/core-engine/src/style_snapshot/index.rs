@@ -1,8 +1,8 @@
 //! Immutable per-plan index shared across route/document snapshot projections (`LLP 1243.001` D3).
 //!
 //! Pre-sorts parent/arm children adjacency lists, indexes owned slots, caches decoded
-//! `exact-core-eval` `Step` sequences per `Code` slice, and builds a pure primary-key
-//! lookup index for immutable static-data `List<Record>` derives (e.g., `articles.find(a => a.slug == slug)`).
+//! `exact-core-eval` `Step` sequences per `Code` slice, and builds a string-field
+//! lookup index for immutable static-data `List<Record>` derives.
 
 use exact_core_eval::Step;
 use exact_plan::bytecode::{instructions, Instruction};
@@ -23,11 +23,12 @@ pub(super) enum ChildItem {
     Slot(ComponentSlotsId),
 }
 
-/// Recognized `immutable_list_derive.find(a => a.<field> == <key>)` fast-path descriptor.
+/// Equality lookup in an immutable list of records.
 #[derive(Clone)]
-pub(super) struct PkFind {
+pub(super) struct Lookup {
     pub(super) list_derive_id: u32,
-    pub(super) field_idx: u32,
+    field_idx: u32,
+    first: bool,
     pub(super) key_steps: Rc<[Step]>,
 }
 
@@ -45,11 +46,10 @@ pub struct PlanIndex {
     pub(super) is_const_derive: Vec<bool>,
     /// Precomputed constant root derive values (populated lazily on first eval).
     pub(super) const_derives: RefCell<Vec<Option<Value>>>,
-    /// Recognized `articles.find(a => a.slug == <key>)` patterns keyed by `(code.offset, code.len)`.
-    pub(super) pk_finds: HashMap<(u32, u32), PkFind>,
-    /// Lazy primary-key lookup index for immutable `List<Record>` derives:
-    /// `(derive_id, field_idx) -> HashMap<string_key, first_matching_record>`.
-    pub(super) pk_indices: RefCell<HashMap<(u32, u32), Option<HashMap<String, Value>>>>,
+    /// Equality lookups keyed by `(code.offset, code.len)`.
+    pub(super) lookups: HashMap<(u32, u32), Lookup>,
+    /// Source positions in each group keep duplicates in declaration order.
+    groups: RefCell<HashMap<(u32, u32), Option<HashMap<String, Vec<usize>>>>>,
 }
 
 impl PlanIndex {
@@ -170,22 +170,17 @@ impl PlanIndex {
         for i in 0..n {
             compute_const_derive(&plan, i, &mut is_const_derive, &mut visit_state);
         }
-        let mut pk_finds = HashMap::new();
-        for d in &plan.derives {
-            if let Some(pk) = detect_pk_find(&plan, d.body, &is_const_derive) {
-                pk_finds.insert((d.body.offset, d.body.len), pk);
-            }
-        }
-        for b in plan.bindings.iter() {
-            if let Some(pk) = detect_pk_find(&plan, b.expr, &is_const_derive) {
-                pk_finds.insert((b.expr.offset, b.expr.len), pk);
-            }
-        }
-        for r in &plan.regions {
-            if let Some(pk) = detect_pk_find(&plan, r.subject, &is_const_derive) {
-                pk_finds.insert((r.subject.offset, r.subject.len), pk);
-            }
-        }
+        let lookups = plan
+            .derives
+            .iter()
+            .map(|d| d.body)
+            .chain(plan.bindings.iter().map(|b| b.expr))
+            .chain(plan.regions.iter().map(|r| r.subject))
+            .filter_map(|code| {
+                let query = detect_lookup(&plan, code, &is_const_derive)?;
+                Some(((code.offset, code.len), query))
+            })
+            .collect();
         let const_derives = RefCell::new(vec![None; n]);
         Self {
             plan,
@@ -198,8 +193,8 @@ impl PlanIndex {
             steps_by_code,
             is_const_derive,
             const_derives,
-            pk_finds,
-            pk_indices: RefCell::new(HashMap::new()),
+            lookups,
+            groups: RefCell::new(HashMap::new()),
         }
     }
 
@@ -224,41 +219,36 @@ impl PlanIndex {
         Ok(exact_core_eval::lower(self.plan.code(code))?.into())
     }
 
-    /// Match the exact bytecode shape `filter(LoadDerive(id), item => item.field == key)[0]`
-    /// (compiled from `articles.find(a => a.slug == slug)` / `first(filter(...))`) and
-    /// answer it in O(1) using an immutable primary-key map over `list_val` (`LLP 1243.001` D3).
-    pub(super) fn try_pk_lookup(
-        &self,
-        derive_id: u32,
-        field_idx: u32,
-        list_val: &Value,
-        key: &str,
-    ) -> Option<Value> {
-        let mut cache = self.pk_indices.borrow_mut();
-        let entry = cache.entry((derive_id, field_idx)).or_insert_with(|| {
-            let Value::List(items) = list_val else {
-                return None;
-            };
-            let mut map = HashMap::with_capacity(items.len());
-            for item in items.iter() {
-                let Value::Record(fields) = item else {
-                    return None;
-                };
-                let Some(field) = fields.get(field_idx as usize) else {
-                    return None;
-                };
-                let Some(s) = field.as_str() else {
-                    return None;
-                };
-                // First match wins, matching linear `.find()` semantics on duplicates.
-                map.entry(s.to_owned()).or_insert_with(|| item.clone());
-            }
-            Some(map)
-        });
-        let map = entry.as_ref()?;
-        Some(match map.get(key) {
-            Some(found) => Value::some(found.clone()),
-            None => Value::NONE,
+    /// Both first-match and grouped lookups share the same ordered index (LLP 1243.001 D3).
+    pub(super) fn lookup(&self, query: &Lookup, list: &Value, key: &str) -> Option<Value> {
+        let Value::List(items) = list else {
+            return None;
+        };
+        if !query.first && items.len() > exact_plan::bytecode::MAX_LIST_STEPS as usize {
+            return None;
+        }
+        let mut cache = self.groups.borrow_mut();
+        let entry = cache
+            .entry((query.list_derive_id, query.field_idx))
+            .or_insert_with(|| {
+                let mut map = HashMap::<_, Vec<_>>::new();
+                for (i, item) in items.iter().enumerate() {
+                    let Value::Record(fields) = item else {
+                        return None;
+                    };
+                    let name = fields.get(query.field_idx as usize)?.as_str()?;
+                    map.entry(name.to_owned()).or_default().push(i);
+                }
+                Some(map)
+            });
+        let group = entry.as_ref()?.get(key).map_or(&[][..], Vec::as_slice);
+        let mut matches = group.iter().map(|&i| items[i].clone());
+        Some(if query.first {
+            matches.next().map_or(Value::NONE, Value::some)
+        } else if group.len() == items.len() {
+            list.clone()
+        } else {
+            Value::list(matches.collect())
         })
     }
 }
@@ -326,10 +316,8 @@ fn compute_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [
     is_const
 }
 
-/// Detect the compiled bytecode shape of `const_list_derive.find(a => a.<field> == <key>)`
-/// (`LoadDerive(id); Filter(end); LoadLocal(0); Field(f); <key_ops>; Eq; Return; Call(First); Return`)
-/// (or `<key_ops>; LoadLocal(0); Field(f); Eq`).
-fn detect_pk_find(plan: &Plan, code: Code, is_const_derive: &[bool]) -> Option<PkFind> {
+/// Recognize an equality filter with an optional First on its result.
+fn detect_lookup(plan: &Plan, code: Code, is_const_derive: &[bool]) -> Option<Lookup> {
     let raw = plan.code(code);
     // Only a load followed by a filter can be a lookup. Leave literal data in the plan.
     let mut body = instructions(raw);
@@ -345,23 +333,18 @@ fn detect_pk_find(plan: &Plan, code: Code, is_const_derive: &[bool]) -> Option<P
     let ops = body.collect::<Result<Vec<_>, _>>().ok()?;
     let end = ops.iter().position(|op| op.pc == filter.args[0] as usize)?;
     let (predicate, tail) = ops.split_at(end);
-    let (call, rest) = tail.split_first()?;
-    if call.op != Opcode::Call
-        || call.args[0] != Stdlib::First as u64
-        || !matches!(
-            rest,
-            [] | [Instruction {
-                op: Opcode::Return,
-                ..
-            }]
-        )
-    {
-        return None;
-    }
-    let predicate = match predicate {
-        [body @ .., last] if last.op == Opcode::Return => body,
-        body => body,
+    let first = match without_return(tail) {
+        [] if !tail.is_empty() => false,
+        [call] if call.op == Opcode::Call && call.args[0] == Stdlib::First as u64 => true,
+        _ => return None,
     };
+    fn without_return(ops: &[Instruction]) -> &[Instruction] {
+        match ops {
+            [body @ .., last] if last.op == Opcode::Return => body,
+            _ => ops,
+        }
+    }
+    let predicate = without_return(predicate);
     let (eq, operands) = predicate.split_last()?;
     if eq.op != Opcode::Eq {
         return None;
@@ -376,27 +359,27 @@ fn detect_pk_find(plan: &Plan, code: Code, is_const_derive: &[bool]) -> Option<P
     };
     let field_idx = field.args[0] as u32;
     let start_pc = key_slice.first()?.pc;
-    // Key expression must not reference the filter callback's local variables or jumps.
-    if key_slice.iter().any(|o| {
-        matches!(
-            o.op,
-            Opcode::LoadLocal
-                | Opcode::BindLocal
-                | Opcode::DropLocal
-                | Opcode::Jump
-                | Opcode::JumpIfFalse
-                | Opcode::JumpIfNone
-                | Opcode::Map
-                | Opcode::Filter
-                | Opcode::Return
-        )
+    // A grouped lookup needs a row key that consumes no nested list fuel.
+    if !key_slice.iter().all(|i| match i.op {
+        Opcode::LoadItem | Opcode::Field => true,
+        Opcode::LoadLocal
+        | Opcode::BindLocal
+        | Opcode::DropLocal
+        | Opcode::Jump
+        | Opcode::JumpIfFalse
+        | Opcode::JumpIfNone
+        | Opcode::Map
+        | Opcode::Filter
+        | Opcode::Return => false,
+        _ => first,
     }) {
         return None;
     }
     let mut key_bytes = raw[start_pc..end_pc].to_vec();
     key_bytes.push(Opcode::Return as u8);
     let key_steps: Rc<[Step]> = exact_core_eval::lower(&key_bytes).ok()?.into();
-    Some(PkFind {
+    Some(Lookup {
+        first,
         list_derive_id,
         field_idx,
         key_steps,
@@ -412,7 +395,29 @@ fn blog_lookup_uses_the_article_slug() {
         super::project_static_snapshot_indexed(&index, "/articles/layout-solvers", None, &[])
             .unwrap();
     assert!(view.journal().next().is_none());
-    assert!(index.pk_indices.borrow().values().any(|rows| rows
-        .as_ref()
-        .is_some_and(|m| m.contains_key("layout-solvers"))));
+    assert!(index.groups.borrow().values().any(|rows| {
+        rows.as_ref()
+            .is_some_and(|m| m.contains_key("layout-solvers"))
+    }));
+}
+
+#[test]
+fn filtering_by_outer_key_keeps_equal_rows_in_source_order() {
+    let source = r#"type Ticket = {
+  id: number,
+  team: string,
+}
+component App:
+  derive tickets = range(3).map(i => Ticket(id=i, team=`team-${i % 2}`))
+  view:
+    column:
+      for team in ["team-0", "missing"] key=team:
+        for t in tickets.filter(t => t.team == team) key=t.id:
+          text t.team testId=`ticket-${t.id}`
+"#;
+    let index = Rc::new(PlanIndex::new(Arc::new(contract::compile(source).unwrap())));
+    let view = super::project_static_snapshot_indexed(&index, "/", None, &[]).unwrap();
+    assert!(!index.groups.borrow().is_empty());
+    let tickets = ["ticket-0", "ticket-2"].map(|id| view.find_views_by_test_id(id)[0]);
+    assert_eq!(view.view_node(view.roots()[0]).unwrap().children(), tickets);
 }

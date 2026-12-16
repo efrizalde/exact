@@ -104,6 +104,13 @@ extension FrameObserver {
           window.layer.beginTime = window.layer.convertTime(CACurrentMediaTime(), from: nil) - held
         }
       }
+      // The URL can change before UIKit mounts the destination and starts its transition.
+      if walkNext > 0, let label = steps[walkNext - 1]["wait-for-label"],
+        !h.views.values.contains(where: { $0.window === window && $0.accessibilityLabel == label })
+      {
+        if CACurrentMediaTime() - walkStart < 5 { return true }
+        throw NSError(domain: "walk label did not appear: \(label)", code: 1)
+      }
       // Drive the next operation only after UIKit hands control back to the new top.
       if walkNext > 0, CACurrentMediaTime() - walkStart < 3,
         h.navigation.values.contains(where: { $0.transitionCoordinator?.isAnimated == true })

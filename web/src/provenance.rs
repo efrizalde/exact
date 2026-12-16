@@ -226,7 +226,14 @@ pub(crate) fn sites(
     let encoded = plan.encode();
     let bytes = map.selection_table(&encoded, app)?;
     let table = exact_style::SelectionTable::read(&bytes, &encoded)?;
-    let mut modes = serde_json::Map::new();
+    let mut document = serde_json::Value::Null;
+    for (i, token) in plan.theme.iter().enumerate() {
+        let links: Vec<_> = (0..)
+            .map_while(|n| table.get(6, ((i as u64) << 32) | n))
+            .map(style_range)
+            .collect();
+        document["tokens"][plan.str(token.name)] = links.into();
+    }
     if crate::mode::retained(plan) {
         let count = exact_plan_kernel_helpers::bridge::tuples(plan);
         for (id, token) in plan.theme.iter().enumerate() {
@@ -239,7 +246,7 @@ pub(crate) fn sites(
                 })
                 .collect::<serde_json::Map<_, _>>();
             if !tuples.is_empty() {
-                modes.insert(plan.str(token.name).into(), tuples.into());
+                document["modes"][plan.str(token.name)] = tuples.into();
             }
         }
     }
@@ -259,7 +266,7 @@ pub(crate) fn sites(
                 .get(0, id as u64)
                 .ok_or("A node has no development site; rebuild the mapped plan")?;
             let mut site = serde_json::json!({"file":at.path,"position":at.position,
-            "origins":style_origins(&table,plan,map,id),
+            "origins":style_origins(&table,map,id),
             "site":{"source":{"file":0,"start":at.range[0],"end":at.range[1]},"tokens":[]}});
             if session_selection {
                 site["site"]["declaration"] = serde_json::json!(id);
@@ -295,10 +302,6 @@ pub(crate) fn sites(
             .insert(style.name().into(), record.clone());
     }
     // Document metadata follows the node ordinals through publication and live edits.
-    let mut document = serde_json::Map::new();
-    if !modes.is_empty() {
-        document.insert("modes".into(), modes.into());
-    }
     if session_selection && !plan.component_uses.is_empty() {
         let uses = (0..plan.component_uses.len())
             .map(|id| {
@@ -308,10 +311,10 @@ pub(crate) fn sites(
                 Ok::<_, String>(serde_json::json!([at.path, at.range[0], at.range[1]]))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        document.insert("uses".into(), uses.into());
+        document["uses"] = uses.into();
     }
-    if !document.is_empty() {
-        sites.push(document.into());
+    if !document.is_null() {
+        sites.push(document);
     }
     Ok((sites, programs))
 }
@@ -331,14 +334,15 @@ pub(crate) fn input<'a>(app: &Path, path: &'a Path) -> Result<&'a Path, Box<Diag
     })
 }
 
-/// Required inputs come from the source list. A consulted package design may be absent.
+/// Required inputs come from the source list. Absent watch paths in `consulted`
+/// (such as missing package designs or uninstalled dependency manifests) supplied
+/// no bytes to the build.
 pub(crate) fn consulted_input<'a>(
     app: &Path,
     path: &'a Path,
 ) -> Result<Option<&'a Path>, Box<Diagnostic>> {
     let name = input(app, path)?;
-    if name.extension().is_some_and(|ext| ext == "forma") && matches!(path.try_exists(), Ok(false))
-    {
+    if matches!(path.try_exists(), Ok(false)) {
         return Ok(None);
     }
     Ok(Some(name))
@@ -359,51 +363,40 @@ pub(crate) fn read_input(path: &Path, name: &str) -> Result<Vec<u8>, Box<Diagnos
 #[path = "provenance_tests.rs"]
 mod tests;
 
+fn style_range(s: &contract::DevelopmentLocation) -> serde_json::Value {
+    serde_json::json!({"file":s.path,"start":s.range[0],"end":s.range[1],"line":s.position[0],"col":s.position[1],"end_line":s.position[2],"end_col":s.position[3]})
+}
+
 fn style_origins(
     table: &exact_style::SelectionTable,
-    plan: &exact_plan::Plan,
     map: &contract::SourceMap,
     site: usize,
 ) -> serde_json::Value {
     use serde_json::json;
-    let range = |s: &contract::DevelopmentLocation| json!({"file":s.path,"start":s.range[0],"end":s.range[1],"line":s.position[0],"col":s.position[1],"end_line":s.position[2],"end_col":s.position[3]});
-    let mut origins = serde_json::Map::new();
-    let mut omitted = serde_json::Map::new();
+    let mut origins = json!({"bindings": {}, "tokens": {}});
     for row in map.style_rows(site) {
         let key = ((site as u64) << 32) | row as u64;
         match table.omitted(key) {
             Ok(Some(record)) => {
-                omitted.insert(row.name().into(), json!({"record":record}));
+                origins["omitted"][row.name()] = json!({"record":record});
             }
             Err(refused) => {
-                omitted.insert(row.name().into(), json!({"refused":refused}));
+                origins["omitted"][row.name()] = json!({"refused":refused});
             }
             Ok(None) => {}
         }
         let origin = if let Some(s) = table.get(3, key) {
-            json!({"kind":"authored","range":range(s)})
+            json!({"kind":"authored","range":style_range(s)})
         } else if let Some(s) = table.get(4, key) {
-            json!({"kind":"shared","declaration":range(s),"applying":range(table.get(7,key).expect("a shared binding has an applying site"))})
+            json!({"kind":"shared","declaration":style_range(s),"applying":style_range(table.get(7,key).expect("a shared binding has an applying site"))})
         } else if let Some(s) = table.get(5, key) {
-            json!({"kind":"component_default","range":range(s)})
+            json!({"kind":"component_default","range":style_range(s)})
         } else {
             continue;
         };
-        origins.insert(row.name().into(), origin);
+        origins["bindings"][row.name()] = origin;
     }
-    let mut tokens = serde_json::Map::new();
-    for (i, t) in plan.theme.iter().enumerate() {
-        let mut links = vec![];
-        while let Some(s) = table.get(6, ((i as u64) << 32) | links.len() as u64) {
-            links.push(range(s));
-        }
-        tokens.insert(plan.str(t.name).into(), json!(links));
-    }
-    let mut result = json!({"bindings":origins,"tokens":tokens});
-    if !omitted.is_empty() {
-        result["omitted"] = serde_json::Value::Object(omitted);
-    }
-    result
+    origins
 }
 
 /// Read a compiler decision through the page's expression emitter.

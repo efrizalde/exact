@@ -1,0 +1,113 @@
+{
+  "world": "exact-game-plant-life",
+  "abi": 1,
+  "save": 1,
+  "commands": [
+    "look next",
+    "overview",
+    "closeup",
+    "sell_all",
+    "deliver",
+    "expand",
+    "away 3600",
+    "smooth",
+    "act",
+    "water",
+    "refill",
+    "feed",
+    "harvest_all",
+    "jump"
+  ],
+  "numbers": {
+    "buy": 255,
+    "hold": 255,
+    "sell": 4294967295,
+    "compost": 4294967295,
+    "page": 4294967295,
+    "look": 255
+  },
+  "record": {
+    "coins": "number",
+    "earned": "number",
+    "bag": "number",
+    "bagValue": "number",
+    "harvested": "number",
+    "water": "number",
+    "waterMax": "number",
+    "food": "number",
+    "foodMax": "number",
+    "size": "number",
+    "expandCost": "number",
+    "canExpand": "bool",
+    "orders": "number",
+    "ordersTotal": "number",
+    "carried": "number",
+    "plants": "number",
+    "fruit": "number",
+    "ripe": "number",
+    "mutated": "number",
+    "skyUntilS": "number",
+    "restockS": "number",
+    "heldKind": "number",
+    "heldCount": "number",
+    "look": "number",
+    "closeup": "bool",
+    "overview": "bool",
+    "smooth": "bool",
+    "orderKind": "number",
+    "orderCount": "number",
+    "orderBonus": "number",
+    "orderReady": "bool",
+    "ordersDone": "bool",
+    "canAct": "bool",
+    "waterReady": "bool",
+    "refillReady": "bool",
+    "feedReady": "bool",
+    "bagPage": "number",
+    "bagPages": "number",
+    "bagPrevFirst": "number",
+    "bagNextFirst": "number",
+    "timeLabel": "string",
+    "sky": "string",
+    "heldName": "string",
+    "lookName": "string",
+    "orderName": "string",
+    "prompt": "string",
+    "hint": "string",
+    "note": "string",
+    "shop": [
+      {
+        "kind": "number",
+        "name": "string",
+        "rarity": "string",
+        "price": "number",
+        "growS": "number",
+        "stock": "number",
+        "owned": "number",
+        "affordable": "bool",
+        "held": "bool"
+      }
+    ],
+    "bagRows": [
+      {
+        "serial": "number",
+        "name": "string",
+        "muts": "string",
+        "grams": "number",
+        "value": "number",
+        "fed": "bool"
+      }
+    ],
+    "marketRows": [
+      {
+        "index": "number",
+        "kind": "number",
+        "name": "string",
+        "count": "number",
+        "bonus": "number",
+        "done": "bool",
+        "current": "bool"
+      }
+    ]
+  }
+}

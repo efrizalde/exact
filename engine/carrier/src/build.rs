@@ -47,12 +47,45 @@ fn build(
     drawing: bool,
     root: &Path,
 ) -> Result<PathBuf, String> {
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    compile((data, package, source), drawing, root, &tree, false)
+}
+
+/// Build the unit constructor selected by the app's declaration against
+/// a relocatable SDK. The SDK and application are trusted build inputs.
+pub fn built_queries(
+    data: &Path,
+    package: &str,
+    unit: &str,
+    sdk: &Path,
+    root: &Path,
+) -> Result<PathBuf, String> {
+    if !unit.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        || !unit.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err("expected a data constructor identifier".into());
+    }
+    compile(
+        (data.to_owned(), package.into(), unit.into()),
+        false,
+        root,
+        sdk,
+        true,
+    )
+}
+
+fn compile(
+    (data, package, source): (PathBuf, String, String),
+    drawing: bool,
+    root: &Path,
+    tree: &Path,
+    installed: bool,
+) -> Result<PathBuf, String> {
     let toolchain = std::env::current_exe().and_then(std::fs::metadata);
     let toolchain = toolchain.map_err(|e| format!("the session's own executable: {e}"))?;
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+    let tree = tree
         .canonicalize()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Rust SDK {}: {e}", tree.display()))?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let vars = std::env::vars_os();
     #[cfg(windows)]
@@ -68,6 +101,25 @@ fn build(
         &env,
         Some((toolchain.len(), toolchain.modified().ok())),
     )?;
+    let digest = if installed {
+        let version = isolated("rustc", &tree, root)?
+            .arg("-vV")
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !version.status.success() {
+            return Err(String::from_utf8_lossy(&version.stderr).into_owned());
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"queries-v1");
+        hash.update(digest);
+        hash.update(version.stdout);
+        hash.update(
+            std::fs::read(tree.join("kernel/tables/schema.json")).map_err(|e| e.to_string())?,
+        );
+        format!("{:x}", hash.finalize())
+    } else {
+        digest
+    };
     let dir = root.join(&digest);
     build_cached(root, &dir, |dir, target| {
         let write = |name: &str, text: &str| {
@@ -91,13 +143,30 @@ fn build(
                 &std::fs::read_to_string(tree.join(kept)).map_err(|e| e.to_string())?,
             )?;
         }
-        let mut cargo = Command::new("cargo");
+        let mut cargo = if installed {
+            isolated("cargo", &tree, root)?
+        } else {
+            Command::new("cargo")
+        };
         cargo.args([
             "build",
             "--offline",
             "--quiet",
             "--message-format=json-render-diagnostics",
         ]);
+        if installed {
+            cargo.env("CARGO_PROFILE_DEV_DEBUG", "0");
+            let vendor = tree.join("vendor");
+            if vendor.is_dir() {
+                cargo
+                    .args([
+                        "--config",
+                        "source.crates-io.replace-with='sdk'",
+                        "--config",
+                    ])
+                    .arg(format!("source.sdk.directory={}", toml_path(&vendor)?));
+            }
+        }
         if drawing {
             cargo.args(["--config", "build.rustflags=['--cfg','exact_canvas_draw']"]);
         }
@@ -129,6 +198,32 @@ fn build(
             .find_map(|artifact| artifact["executable"].as_str().map(PathBuf::from))
             .ok_or_else(|| "Cargo did not report the exact-carrier executable".into())
     })
+}
+
+// Keep the application directory and its Cargo configuration out of
+// SDK builds. The checkout builder keeps its original environment.
+fn isolated(program: &str, tree: &Path, root: &Path) -> Result<Command, String> {
+    let mut cmd = Command::new(program);
+    let file =
+        std::fs::read_to_string(tree.join("rust-toolchain.toml")).map_err(|e| e.to_string())?;
+    let spec = file.parse::<toml::Table>().map_err(|e| e.to_string())?;
+    let channel = spec
+        .get("toolchain")
+        .and_then(|t| t.get("channel"))
+        .and_then(|t| t.as_str())
+        .ok_or("missing SDK toolchain")?;
+    cmd.current_dir(tree.ancestors().last().unwrap())
+        .env_clear()
+        .arg(format!("+{channel}"));
+    for key in ["PATH", "HOME", "RUSTUP_HOME", "LD_LIBRARY_PATH", "TMPDIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    if tree.join("vendor").is_dir() {
+        cmd.env("CARGO_HOME", root.join("cargo-home"));
+    }
+    Ok(cmd)
 }
 
 fn carrier_manifest(

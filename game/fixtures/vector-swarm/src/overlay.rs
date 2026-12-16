@@ -35,8 +35,8 @@ use exact_gpu_device::{
 };
 use exact_gpu_painter::{
     decode_exgl, encode_exgl_v3, vertex_layout as painter_vertex_layout, Color, CompositeOp,
-    FillRule, LineCap, LineJoin, PaintList, Painter, PainterCommand, Path, Replay, StrokeStyle,
-    Transform, EXGL_DECO_LINE_THROUGH, EXGL_DECO_UNDERLINE,
+    FillRule, LineCap, LineJoin, OverlayReadback, PaintList, Painter, PainterCommand, Path, Replay,
+    StrokeStyle, Transform, EXGL_DECO_LINE_THROUGH, EXGL_DECO_UNDERLINE,
 };
 
 #[cfg(not(exact_baked_shaders))]
@@ -237,6 +237,7 @@ pub struct SwarmOverlay {
     picture_view: Option<(Handle<Texture>, Handle<TextureView>)>,
     next_view_index: u32,
     painter: Option<Painter>,
+    pub(crate) readback: Option<Box<OverlayReadback>>,
     glyphs: OsGlyphEngine,
     telemetry: std::rc::Rc<std::cell::Cell<OverlayTelemetry>>,
 }
@@ -261,6 +262,7 @@ impl SwarmOverlay {
             picture_view: None,
             next_view_index: OVERLAY_HANDLE_BASE + 128,
             painter: None,
+            readback: None,
             glyphs,
             telemetry,
         }
@@ -331,6 +333,13 @@ impl SwarmOverlay {
         format: Format,
         frame: &mut Frame,
     ) -> Result<(), Refusal> {
+        if self
+            .readback
+            .as_deref()
+            .is_some_and(OverlayReadback::pending)
+        {
+            return Err(Refusal("finish the pending overlay first".into()));
+        }
         let (arena, drones) = snapshot_drones(sim);
         let picture_view = self.ensure_picture_view(picture, frame);
         let visible = self.encode_swarm_compute_and_draw(
@@ -349,17 +358,26 @@ impl SwarmOverlay {
             if painter.can_encode() {
                 let list =
                     Self::build_painter_list(&mut self.glyphs, indirect, &arena, visible, pixels);
-                let mut replay = Replay::new_overlay(
-                    picture,
-                    picture_view,
-                    pixels[0],
-                    pixels[1],
-                    &list,
-                    &mut self.glyphs,
-                );
-                painter
-                    .encode_step(generation, &mut replay, frame)
-                    .map_err(|e| Refusal(format!("vector-swarm painter encode failed: {e}")))?;
+                if let Some(readback) = &mut self.readback {
+                    readback
+                        .begin(picture, picture_view, pixels, &list, &mut self.glyphs)
+                        .map_err(Refusal)?;
+                    readback.step(painter, generation, frame).map_err(Refusal)?;
+                } else {
+                    let mut replay = Replay::new_overlay(
+                        picture,
+                        picture_view,
+                        pixels[0],
+                        pixels[1],
+                        &list,
+                        &mut self.glyphs,
+                    );
+                    painter
+                        .encode_step(generation, &mut replay, frame)
+                        .map_err(|e| Refusal(format!("vector-swarm painter encode failed: {e}")))?;
+                }
+            } else if self.readback.is_some() {
+                return Err(Refusal("painter unavailable".into()));
             }
             charged_kib = (painter.charged_bytes() / 1024) as u32;
         }
@@ -1107,6 +1125,17 @@ impl FrameOverlay for SwarmOverlay {
         self.encode_frame(sim, picture, pixels, generation, format, frame)
     }
 
+    fn continue_frame(&mut self, generation: u32, frame: &mut Frame) -> Result<bool, Refusal> {
+        let Some(readback) = &mut self.readback else {
+            return Ok(false);
+        };
+        let painter = self
+            .painter
+            .as_mut()
+            .ok_or_else(|| Refusal("missing painter".into()))?;
+        readback.step(painter, generation, frame).map_err(Refusal)
+    }
+
     fn on_replies(&mut self, replies: &[Reply]) {
         self.observe_replies(replies);
     }
@@ -1116,7 +1145,7 @@ impl FrameOverlay for SwarmOverlay {
     }
 
     fn set_os_text_bridge(&mut self, bridge: std::sync::Arc<dyn OsTextBridge>) {
-        self.set_host_os_text_bridge("AndroidCanvas", bridge);
+        self.set_host_os_text_bridge(bridge.backend_name(), bridge);
     }
 }
 

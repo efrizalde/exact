@@ -121,6 +121,7 @@ pub struct PlistOptions {
     pub category: Option<String>,
     pub query_schemes: Vec<String>,
     pub url_schemes: Vec<String>,
+    pub protocol_routes: BTreeMap<String, String>,
     pub authentication_schemes: Vec<String>,
     pub allows_local_networking: bool,
     pub allows_arbitrary_loads: bool,
@@ -201,14 +202,29 @@ impl PlistOptions {
             .flatten()
             .filter_map(serde_json::Value::as_str);
         for scheme in declared {
-            if !self
-                .url_schemes
-                .iter()
-                .any(|s| s.eq_ignore_ascii_case(scheme))
-            {
-                self.url_schemes.push(scheme.to_owned());
-            }
+            self.add_url_scheme(scheme);
         }
+        self
+    }
+
+    /// Register `scheme` after the ones already set unless one of them differs only in case.
+    pub fn add_url_scheme(&mut self, scheme: &str) {
+        if !self
+            .url_schemes
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(scheme))
+        {
+            self.url_schemes.push(scheme.to_owned());
+        }
+    }
+
+    /// Register each `protocol_handlers` scheme and keep its path template for a development
+    /// host, which serves every app and so reads the table from the bundle at launch.
+    pub fn with_protocol_routes(mut self, routes: BTreeMap<String, String>) -> Self {
+        for scheme in routes.keys() {
+            self.add_url_scheme(scheme);
+        }
+        self.protocol_routes = routes;
         self
     }
 
@@ -243,6 +259,7 @@ impl PlistOptions {
             category: None,
             query_schemes: Vec::new(),
             url_schemes: vec!["exact3".into()],
+            protocol_routes: BTreeMap::new(),
             authentication_schemes: Vec::new(),
             allows_local_networking: false,
             allows_arbitrary_loads: false,
@@ -337,6 +354,13 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
         }
         w.0.push_str("</array></dict></array>\n");
     }
+    if !opts.protocol_routes.is_empty() {
+        w.0.push_str("<key>ExactProtocolRoutes</key><dict>");
+        for (scheme, template) in &opts.protocol_routes {
+            w.str_entry(scheme, template);
+        }
+        w.0.push_str("</dict>\n");
+    }
     let multiple_scenes = if opts.multiple_scenes {
         "<true/>"
     } else {
@@ -352,6 +376,11 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     if let Some(sdk) = &opts.sdk {
         w.bool_entry("LSRequiresIPhoneOS", true);
         w.nl();
+        match sdk.platform_name.as_str() {
+            "iphoneos" => w.str_array("CFBundleSupportedPlatforms", &["iPhoneOS"]),
+            "iphonesimulator" => w.str_array("CFBundleSupportedPlatforms", &["iPhoneSimulator"]),
+            _ => {}
+        }
         for (k, v) in [
             ("DTSDKName", &sdk.name),
             ("DTSDKBuild", &sdk.build),
@@ -716,6 +745,7 @@ pub(crate) fn options_from_manifest(
         category,
         query_schemes: Vec::new(),
         url_schemes: vec!["exact3".into()],
+        protocol_routes: BTreeMap::new(),
         authentication_schemes: Vec::new(),
         allows_local_networking,
         allows_arbitrary_loads,

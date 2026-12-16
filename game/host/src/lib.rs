@@ -4,6 +4,8 @@
 
 mod anchors;
 mod audio;
+mod output;
+pub use output::{MobileAudioController, INITIAL_AUDIO_BACKOFF, MAX_AUDIO_BACKOFF};
 mod placement;
 mod queue;
 mod record;

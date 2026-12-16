@@ -1150,6 +1150,11 @@ impl ModuleDoor {
             .is_some_and(|call| call.lease == Some(lease))
     }
 
+    /// Hosts that finish consuming a batch can release its trace without closing the session.
+    pub fn clear_trace(&mut self) {
+        self.trace.clear();
+    }
+
     pub fn trace(&self) -> &[DoorTraceEvent] {
         &self.trace
     }

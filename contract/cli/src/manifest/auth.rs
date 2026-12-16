@@ -2,6 +2,7 @@ use super::Manifest;
 use crate::CompileError;
 use contract_syntax::{File, Span};
 use exact_data_seam::grants;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// OAuth configuration selected by the app manifest. Values here identify
@@ -115,8 +116,9 @@ impl Manifest {
         }
         let callback = string("callback")?;
         if !callback_ok(&callback) {
-            return Err("app.json auth.callback needs a private-use reverse-DNS URI scheme, such as `com.example.app:/oauth`, without a fragment".into());
+            return Err("app.json auth.callback needs a private-use reverse-DNS URI scheme with a path or a DNS host, such as `com.example.app:/oauth` or `com.example.app://oauth`, without a fragment".into());
         }
+        callback_query(&callback)?;
         let secret = string("secret")?;
         if !valid_secret(&secret) {
             return Err("app.json auth.secret needs a valid `secret.keep` name".into());
@@ -271,19 +273,87 @@ fn endpoint_ok(url: &str) -> bool {
         })
 }
 
-fn callback_ok(url: &str) -> bool {
-    let Some((scheme, path)) = url.split_once(":/") else {
+/// A private-use callback (RFC 8252 §7.1): a reverse-DNS scheme, then `:/` and
+/// a nonempty path, or `://` and a DNS host, which some providers require of a
+/// redirect URI. The host is DNS labels alone, so it carries no userinfo, port
+/// or percent escape. An empty host is refused: `scheme:///path` names no
+/// host, and the account link reads it as `scheme:/path`.
+pub(super) fn callback_ok(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(":/") else {
         return false;
     };
-    let Some((first, rest)) = scheme.split_once('.') else {
+    let Some((first, labels)) = scheme.split_once('.') else {
         return false;
+    };
+    let located = match rest.strip_prefix('/') {
+        Some(authority) => authority
+            .split(['/', '?'])
+            .next()
+            .is_some_and(|host| host.split('.').all(dns_label)),
+        None => !rest.is_empty(),
     };
     first.starts_with(|c: char| c.is_ascii_alphabetic())
         && dns_label(first)
-        && rest.split('.').all(dns_label)
-        && !path.is_empty()
-        && !path.starts_with('/')
+        && labels.split('.').all(dns_label)
+        && located
         && url_text_ok(url)
+}
+
+/// The names a provider's answer carries in the callback's query (RFC 6749
+/// §4.1.2, RFC 9207 §2), as the account link lists them.
+const ANSWER_FIELDS: [&str; 6] = [
+    "code",
+    "state",
+    "iss",
+    "error",
+    "error_description",
+    "error_uri",
+];
+
+/// What the account link refuses of a callback's own query: a name the
+/// provider's answer carries, or a name twice. A name is read as the link's
+/// URL parser reads it, form-decoded, so an escaped spelling is the same name.
+pub(super) fn callback_query(url: &str) -> Result<(), String> {
+    let query = url.split_once('?').map_or("", |(_, query)| query);
+    let mut names = BTreeSet::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let name = form_decoded(pair.split('=').next().unwrap_or_default());
+        if ANSWER_FIELDS.contains(&name.as_str()) {
+            return Err(format!("app.json auth.callback's query names {name:?}, which the provider's answer carries; remove it"));
+        }
+        if let Some(name) = names.replace(name) {
+            return Err(format!(
+                "app.json auth.callback's query names {name:?} twice; keep one"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `text` decoded as `application/x-www-form-urlencoded`: `+` is a space and
+/// `%` with two hexadecimal digits is a byte, read as UTF-8 with U+FFFD for
+/// each sequence that is not.
+fn form_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let digit = |at: usize| {
+        bytes
+            .get(at)
+            .and_then(|&byte| char::from(byte).to_digit(16))
+    };
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        match (byte, digit(at + 1), digit(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                decoded.push((high * 16 + low) as u8);
+                at += 2;
+            }
+            (b'+', ..) => decoded.push(b' '),
+            _ => decoded.push(byte),
+        }
+        at += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 fn dns_label(label: &str) -> bool {

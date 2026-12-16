@@ -46,7 +46,7 @@ fn a_gesture_releases_the_box_presenter_only_when_linked() {
 }
 
 #[test]
-fn press_shadows_require_motion_and_an_outer_shadow_presenter() {
+fn outer_shadows_follow_opacity_with_or_without_motion() {
     for (motion, box_shadow) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut links = String::new();
         SwiftHooks {
@@ -55,10 +55,7 @@ fn press_shadows_require_motion_and_an_outer_shadow_presenter() {
             ..SwiftHooks::default()
         }
         .emit(&mut links);
-        assert_eq!(
-            links.contains("func pressShadowLayers("),
-            motion && box_shadow
-        );
+        assert_eq!(links.contains("func outerShadowLayers("), box_shadow);
     }
 }
 

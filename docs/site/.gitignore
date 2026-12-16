@@ -1,0 +1,14 @@
+/target/
+/dist/
+/dist.*
+/dist-windows/
+/node_modules/
+/app.contract.d.ts
+/.exact/
+/.exact-build-*.json
+/.env.local
+/content/
+/assets/content/
+/assets/markdown/
+/assets/images/
+/.wrangler/

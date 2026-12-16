@@ -241,7 +241,22 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
   var writingValue = false
   var leavingFocus = false
   var pendingValue: String?
-  var lastAuthoredValue: String = ""
+  var lastAuthoredValue: String = "" {
+    didSet { interruptedSelection = nil }
+  }
+  private var interruptedSelection: NSRange?
+
+  // Disabling a field can detach AppKit's shared editor without writing
+  // its text back to the cell. A panel can do this between two keystrokes.
+  override var isEnabled: Bool {
+    willSet {
+      guard !newValue, isEnabled, let editor = activeEditor, !editor.hasMarkedText() else { return }
+      let range = editor.selectedRange()
+      validateEditing()
+      interruptedSelection = range
+    }
+  }
+
   var changeOnly = false
   var fieldHints: MacFieldHints? {
     didSet {
@@ -271,7 +286,16 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
 
   override func becomeFirstResponder() -> Bool {
     let accepted = super.becomeFirstResponder()
-    if accepted { host?.deliverFieldFocus(nodeId: nodeId, focused: true) }
+    if accepted {
+      if let range = interruptedSelection, let editor = activeEditor,
+        window?.keyViewSelectionDirection == .directSelection,
+        NSMaxRange(range) <= editor.string.utf16.count
+      {
+        editor.setSelectedRange(range)
+      }
+      interruptedSelection = nil
+      host?.deliverFieldFocus(nodeId: nodeId, focused: true)
+    }
     return accepted
   }
 

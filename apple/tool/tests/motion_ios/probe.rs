@@ -691,13 +691,13 @@ enum GestureSessionHost {{
   }}
 }}
 {gesture_hooks}
-@MainActor func pressShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] {{
+@MainActor func outerShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] {{
   view.pressShadows[id].map {{ [$0] }} ?? []
 }}
 @MainActor @inline(__always)
 func syncBoxShadowTransformHook(_ view: SessionView, _ id: UInt32, _ transform: CATransform3D) {{
   view.shadowTransforms[id] = transform
-  for layer in pressShadowLayers(view, id) {{ layer.transform = transform }}
+  for layer in outerShadowLayers(view, id) {{ layer.transform = transform }}
 }}
 
 func check(_ cond: Bool, _ msg: String) {{

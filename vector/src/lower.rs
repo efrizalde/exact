@@ -269,6 +269,7 @@ const PAINT: &[StyleId] = &[
     StyleId::FillOpacity,
     StyleId::StrokeOpacity,
     StyleId::FillRule,
+    StyleId::ClipRule,
     StyleId::TextColor,
 ];
 const GEOMETRY: &[StyleId] = &[
@@ -376,15 +377,11 @@ impl Lowering<'_> {
                         );
                     }
                 }
-                Some(s) if PAINT.contains(&s) || s == StyleId::Opacity || s == StyleId::Transform => {}
-                // The box's own styles (size, margins, flex) belong to layout.
+                // Layout and the host own box styles, including opacity and transform.
+                // paint() below reads the root's inherited drawing properties.
                 Some(_) => {}
                 None => self.refuse(site, format!("style id {id}"), "Rebuild with this toolchain"),
             }
-        }
-        if b.styles.contains_key(&(StyleId::Transform as u16)) || b.styles.contains_key(&(StyleId::Opacity as u16)) {
-            // Opacity and transform on the svg's own box are the box's; the
-            // record draws inside it.
         }
         for what in self.regions.get(&site).cloned().unwrap_or_default() {
             self.refuse(site, what, "Choose SVG children with literal component arguments and constants.");
@@ -726,6 +723,12 @@ impl Lowering<'_> {
             Some(Value::Str("evenodd")) => p.even_odd = true,
             Some(Value::Str("nonzero")) => p.even_odd = false,
             Some(v) => self.refuse(site, format!("fill-rule {v:?}"), "Write nonzero or evenodd"),
+        }
+        // Only a clipPath uses clip-rule. A drawn shape keeps its fill-rule.
+        match get(StyleId::ClipRule) {
+            None | Some(Value::Str("nonzero" | "evenodd")) => {}
+            Some(Value::Bound) => self.dynamic_style(site, StyleId::ClipRule, "Write nonzero or evenodd"),
+            Some(v) => self.refuse(site, format!("clip-rule {v:?}"), "Write nonzero or evenodd"),
         }
         match get(StyleId::StrokeLinecap) {
             None => {}

@@ -2,7 +2,7 @@
   "id": "build.release-requires-catalogue-link",
   "class": "finding",
   "severity": "error",
-  "message": "Building an iOS release from source for this profile requires a per-app catalogue link.",
+  "message": "Building an iOS release from source for this profile requires a per-app catalogue link. For an AppDrop preview use exact build ios --profile app-drop without --release.",
   "range": null,
   "lost": "No package or symbol archive was produced.",
   "expected": null,

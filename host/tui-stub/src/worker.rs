@@ -169,26 +169,30 @@ fn dispatch_promise_hook(
                             .unwrap()
                             .push(ReloadDiagnostic::simple("wire-encode", msg.clone()));
                         (
-                            Reply::Called(Err(CallFailure {
-                                kind: CallFailureKind::Unavailable,
-                                message: msg,
-                            })),
+                            Reply::Called(Err(CallFailure::new(CallFailureKind::Unavailable, msg))),
                             Some(FailureOrigin::Structural),
                         )
                     }
                 }
             }
-            OP_PROMISE_REJECT => (
-                Reply::Called(Err(CallFailure {
-                    kind: CallFailureKind::Unavailable,
-                    message: format!(
-                        "`{}` rejected: {}",
-                        pending.source,
-                        vm.format_value(payload)
-                    ),
-                })),
-                Some(FailureOrigin::AsyncRejected),
-            ),
+            OP_PROMISE_REJECT => {
+                let report = vm.inspect_thrown(payload);
+                let code = (!report.cap_denied_branded)
+                    .then_some(report.code)
+                    .flatten();
+                (
+                    Reply::Called(Err(CallFailure::with_source_code(
+                        CallFailureKind::Unavailable,
+                        format!(
+                            "`{}` rejected: {}",
+                            pending.source,
+                            vm.format_value(payload)
+                        ),
+                        code,
+                    ))),
+                    Some(FailureOrigin::AsyncRejected),
+                )
+            }
             _ => return,
         };
         if ctx
@@ -1281,10 +1285,7 @@ fn execute_call(
         send_reply(
             call.capability,
             call.source.clone(),
-            Reply::Called(Err(CallFailure {
-                kind: CallFailureKind::UnknownSource,
-                message: msg,
-            })),
+            Reply::Called(Err(CallFailure::new(CallFailureKind::UnknownSource, msg))),
             Some(FailureOrigin::Structural),
         );
         return;
@@ -1302,10 +1303,7 @@ fn execute_call(
         send_reply(
             call.capability,
             call.source.clone(),
-            Reply::Called(Err(CallFailure {
-                kind: CallFailureKind::UnknownSource,
-                message: msg,
-            })),
+            Reply::Called(Err(CallFailure::new(CallFailureKind::UnknownSource, msg))),
             Some(FailureOrigin::Structural),
         );
         return;
@@ -1324,10 +1322,7 @@ fn execute_call(
             send_reply(
                 call.capability,
                 call.source.clone(),
-                Reply::Called(Err(CallFailure {
-                    kind: CallFailureKind::BadArguments,
-                    message: msg,
-                })),
+                Reply::Called(Err(CallFailure::new(CallFailureKind::BadArguments, msg))),
                 Some(FailureOrigin::Structural),
             );
             return;
@@ -1344,6 +1339,9 @@ fn execute_call(
             vm.pop_roots(r_fn);
             let report = vm.inspect_thrown(exc);
             let msg = report.format_with_stack();
+            let code = (!report.cap_denied_branded)
+                .then_some(report.code)
+                .flatten();
             structural_failures
                 .lock()
                 .unwrap()
@@ -1351,10 +1349,11 @@ fn execute_call(
             send_reply(
                 call.capability,
                 call.source.clone(),
-                Reply::Called(Err(CallFailure {
-                    kind: CallFailureKind::Unavailable,
-                    message: msg,
-                })),
+                Reply::Called(Err(CallFailure::with_source_code(
+                    CallFailureKind::Unavailable,
+                    msg,
+                    code,
+                ))),
                 Some(FailureOrigin::Structural),
             );
             return;
@@ -1422,10 +1421,7 @@ fn execute_call(
                 .unwrap()
                 .push(ReloadDiagnostic::simple("wire-encode", msg.clone()));
             (
-                Reply::Called(Err(CallFailure {
-                    kind: CallFailureKind::Unavailable,
-                    message: msg,
-                })),
+                Reply::Called(Err(CallFailure::new(CallFailureKind::Unavailable, msg))),
                 Some(FailureOrigin::Structural),
             )
         }

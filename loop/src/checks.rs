@@ -307,25 +307,30 @@ pub(crate) fn submission_message(message: &str, deny: Option<&Path>) -> Result<(
 
 /// Checks the working tree and the commit messages of `range`.
 pub fn check(options: &CheckOptions) -> Result<CheckReport, String> {
-    check_with(options, Units::load_blocking)
+    check_with(options, None, Units::load_blocking)
+}
+
+pub fn check_cached(options: &CheckOptions, cache: &Path) -> Result<CheckReport, String> {
+    check_with(options, Some(cache), Units::load_blocking)
 }
 
 #[cfg(test)]
 pub(crate) fn check_fixture(options: &CheckOptions) -> Result<CheckReport, String> {
-    check_with(options, Units::load)
+    check_with(options, None, Units::load)
 }
 
 fn check_with(
     options: &CheckOptions,
+    cache: Option<&Path>,
     discover: impl FnOnce(&Path, Option<Instant>) -> Result<Units, String>,
 ) -> Result<CheckReport, String> {
     let start = Instant::now();
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let units = discover(&root, None)?;
     let inputs = inputs::inventory(&root, None)?;
-    let mut report = check_inputs(options, &inputs, None, None, &crate::work::Work::default())?;
+    let mut report = check_inputs(options, &inputs, cache, None, &crate::work::Work::default())?;
     generators(&root, &inputs, &mut report, None)?;
-    report.declare(&units, &inputs, None)?;
+    report.declare(&units, &inputs, cache)?;
     report.wall_ms = start.elapsed().as_millis() as u64;
     Ok(report)
 }
@@ -370,19 +375,11 @@ pub(crate) fn check_inputs(
             patterns.scan(&format!("commits/{commit}"), &message, true, false, &mut report);
         }
     }
-    let mut reproduce: Vec<String> = vec!["scripts/gate".into(), "check".into()];
-    if let Some(range) = &options.range {
-        reproduce.extend(["--range".into(), range.clone()]);
-    }
-    reproduce.extend([
-        "--deny".into(),
-        options
-            .deny
-            .as_ref()
-            .map_or_else(|| "/dev/null".into(), |p| p.to_string_lossy().into_owned()),
-    ]);
+    let range = options.range.as_ref().map(|r| format!(" --range {r}")).unwrap_or_default();
+    let deny = options.deny.as_deref().unwrap_or(Path::new("/dev/null"));
+    let reproduce = format!("scripts/gate check{range} --deny {}", deny.display());
     for finding in &mut report.findings {
-        finding.command = reproduce.join(" ");
+        finding.command.clone_from(&reproduce);
     }
     report.passed = report.findings.is_empty();
     report.wall_ms = start.elapsed().as_millis() as u64;
@@ -479,7 +476,7 @@ fn inspect_inner(
         }
     }
     inputs::prefetch(report.findings.iter().filter_map(|f| inputs.get(&f.file)))?;
-    exemptions::apply(inputs, &mut report)?;
+    exemptions::apply(inputs, &mut report, &patterns.categories)?;
     if let Some(input) = inputs.get("owners.toml") {
         let owners = crate::owners::Owners::parse(
             std::str::from_utf8(input.bytes()?).map_err(|e| e.to_string())?,
@@ -727,6 +724,7 @@ fn generators(
         return Ok(());
     }
     let view = tempfile::tempdir().map_err(|e| e.to_string())?;
+    inputs::prefetch(inputs.values().filter(|i| i.link.is_none()))?;
     let target = root.join("target/exact3-generators");
     for generator in table.generator {
         inputs::sync_snapshot(inputs, view.path())?;

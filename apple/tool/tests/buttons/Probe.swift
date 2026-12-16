@@ -17,6 +17,8 @@ struct Probe {
     case 6: config = .bordered()
     case 8: config = .borderedProminent()
     case 9: config = .glass()
+    case 10: config = .prominentGlass()
+    case 11: config = .clearGlass()
     default: fatalError("unexpected style")
     }
     config.titleLineBreakMode = .byWordWrapping
@@ -48,7 +50,7 @@ struct Probe {
     checkButtonStartup()
     let scale = UIScreen.main.scale
     let faces = Set(
-      [UInt32(1), 6, 8, 9].flatMap { style in
+      [UInt32(1), 6, 8, 9, 10, 11].flatMap { style in
         [UInt32(1), 2, 3].map { ButtonFace(style: style, size: $0) }
       })
     let captions = [
@@ -58,7 +60,7 @@ struct Probe {
       ("שָׁלוֹם עֲלֵיכֶם חֲבֵרִים יְקָרִים מְאֹד", false),
       ("สวัสดีครับ", false), ("नमस्ते दुनिया", false), ("안녕하세요", false),
       ("שלום", false), ("á", false), ("a\u{0301}", false), ("Save العربية", true),
-      ("Save العربية", false), ("こんにちは世界のみなさん今日は", false),
+      ("Save العربية", false), ("こんにちは世界のみなさん今日は", false), ("Add a little", false),
     ]
     let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 900))
     var checks = 0
@@ -148,6 +150,8 @@ struct Probe {
             visible.image = config.image
             visible.preferredSymbolConfigurationForImage =
               config.preferredSymbolConfigurationForImage
+            // An authored accent changes the face's color, never its size.
+            visible.baseBackgroundColor = .systemPink
             mounted.configuration = visible
             let frame = CGRect(
               x: 0, y: 0, width: min(width, first.size.width), height: first.size.height)

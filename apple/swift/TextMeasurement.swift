@@ -391,6 +391,19 @@ final class StyledTextMeasurer {
     _ bytes: UnsafeBufferPointer<UInt8>, _ width: Float
   ) -> ExactSceneMetrics {
     let metrics = resources.measure(runs, paragraph, bytes, width) { self.font($0, bytes) }
+    #if FIELD
+      // The field sample has a stable width. UIKit supplies the extra space
+      // around the line inside the editor. The box adds authored padding.
+      if paragraph.single_line_field != 0, Thread.isMainThread, let run = runs.first {
+        let editor = UITextField()
+        editor.font = font(run.style, bytes)
+        editor.text = measurementText(run, bytes)
+        let height = max(metrics.height, Float(editor.intrinsicContentSize.height))
+        return ExactSceneMetrics(
+          width: metrics.width, height: height,
+          baseline: metrics.baseline + (height - metrics.height) / 2)
+      }
+    #endif
     return trimMetrics(paragraph, metrics, font(paragraph.strut, bytes))
   }
 }

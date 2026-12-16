@@ -266,6 +266,41 @@ final class Observe: XCTestCase {
   }
 
   @MainActor
+  func testSheetDrop() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.spring-links-core.release")
+    app.launch()
+    defer { app.terminate() }
+    let choose = app.links["Choose"]
+    XCTAssertTrue(choose.waitForExistence(timeout: 8))
+    choose.tap()
+    let offer = app.links["Offer"]
+    XCTAssertTrue(offer.waitForExistence(timeout: 5))
+    let landing = app.staticTexts["Landing"]
+    let start = offer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let point = CGVector(dx: 0.35, dy: 0.5)
+    let end = landing.coordinate(withNormalizedOffset: point)
+    let frame = landing.frame
+    let bar = app.navigationBars["Picker"].frame
+    print("Landing frame \(frame) bar \(bar)")
+    XCTAssertEqual(frame.minY, bar.maxY, accuracy: 0.5)
+    start.press(forDuration: 0.8, thenDragTo: end, withVelocity: 280, thenHoldForDuration: 1)
+    XCTAssertTrue(app.staticTexts["Picked 42 SE"].waitForExistence(timeout: 5))
+    continueAfterFailure = true
+    for phase in ["Hover", "Release"] {
+      let label = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", phase))
+        .firstMatch.label
+      print("Sheet point \(label)")
+      let values = label.split(separator: " ").compactMap { Double($0) }
+      guard values.count == 4 else { return XCTFail("Missing \(phase) coordinates") }
+      XCTAssertEqual(values[0], values[2], accuracy: 1)
+      XCTAssertEqual(values[1], values[3], accuracy: 1)
+      XCTAssertEqual(values[2], frame.width * point.dx, accuracy: 1)
+      XCTAssertEqual(values[3], frame.height * point.dy, accuracy: 1)
+    }
+  }
+
+  @MainActor
   func testSpringLoadedDrop() {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.spring-links-core.release")
@@ -295,9 +330,15 @@ final class Observe: XCTestCase {
       let tiles = name.hasPrefix("Tiles")
       let link = app.links[tiles ? "Tiles" : name]
       XCTAssertTrue(link.isHittable)
-      let center = link.coordinate(
-        withNormalizedOffset: CGVector(dx: corner ? 0.94 : 0.5, dy: tiles ? 0.35 : 0.5))
-      let held = center.screenPoint
+      // Aim through the lower corner while staying clear of the system edge gesture.
+      let frame = link.frame
+      let point =
+        corner
+        ? CGVector(dx: 1 - 54 / frame.width, dy: 1 - 7 / frame.height)
+        : CGVector(dx: 0.5, dy: tiles ? 0.35 : 0.5)
+      let center = link.coordinate(withNormalizedOffset: point)
+      let held = CGPoint(
+        x: frame.minX + point.dx * frame.width, y: frame.minY + point.dy * frame.height)
       start.press(forDuration: 0.8, thenDragTo: center, withVelocity: 280, thenHoldForDuration: 2.5)
 
       let destination = app.textFields["Destination"]
@@ -346,6 +387,24 @@ final class Observe: XCTestCase {
           XCTAssertTrue(app.staticTexts["Detail phases SE"].waitForExistence(timeout: 5))
         }
       }
+    }
+  }
+
+  @MainActor
+  func testHoldConsumesButtonPress() {
+    let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.hold-press-core.release")
+    app.launch()
+    defer { app.terminate() }
+
+    for (count, label) in ["Direct", "Nested"].enumerated() {
+      let button = app.buttons[label]
+      XCTAssertTrue(button.waitForExistence(timeout: 5))
+      button.press(forDuration: 0.8)
+      button.tap()
+      app.buttons["Read totals"].tap()
+      let expected = count + 1
+      XCTAssertTrue(
+        app.staticTexts["Taps \(expected), holds \(expected)"].waitForExistence(timeout: 5))
     }
   }
 

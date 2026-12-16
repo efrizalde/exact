@@ -86,7 +86,12 @@ pub enum RuntimeFault {
     /// Export returned a Promise still pending after draining the turn's microtask queue.
     UnsettledMicrotask { detail: String },
     /// An uncaught JS exception or value conversion error.
-    RuntimeError { detail: String },
+    /// `source_code` is populated only for application-thrown JS errors carrying a valid
+    /// bounded `.code` string; internal VM/decode errors leave it `None`.
+    RuntimeError {
+        detail: String,
+        source_code: Option<String>,
+    },
     /// Call attempted on a VM already retired by a prior containment fault.
     EngineRetired { prior_fault: String },
     /// Bytecode compilation or deserialization failed.
@@ -123,6 +128,14 @@ impl RuntimeFault {
         }
     }
 
+    /// Construct a [`RuntimeFault::RuntimeError`] with no explicit application error code.
+    pub fn runtime_error(detail: impl Into<String>) -> Self {
+        Self::RuntimeError {
+            detail: detail.into(),
+            source_code: None,
+        }
+    }
+
     /// Map this fault onto `exact_engine_api::CallFailure` without extending the closed
     /// `CallFailureKind` enum (LLP 1198 D3; LLP 1172 P11).
     pub fn to_call_failure(&self, source: &str) -> CallFailure {
@@ -137,10 +150,15 @@ impl RuntimeFault {
             | Self::EngineRetired { .. }
             | Self::InvalidBytecode { .. } => CallFailureKind::Unavailable,
         };
-        CallFailure {
+        let source_code = match self {
+            Self::RuntimeError { source_code, .. } => source_code.clone(),
+            _ => None,
+        };
+        CallFailure::with_source_code(
             kind,
-            message: format!("{} {source}: {self}", self.prefix()),
-        }
+            format!("{} {source}: {self}", self.prefix()),
+            source_code,
+        )
     }
 }
 
@@ -157,7 +175,7 @@ impl fmt::Display for RuntimeFault {
             Self::UnsettledMicrotask { detail } => {
                 write!(f, "unsettled microtask or pending promise: {detail}")
             }
-            Self::RuntimeError { detail } => write!(f, "{detail}"),
+            Self::RuntimeError { detail, .. } => write!(f, "{detail}"),
             Self::EngineRetired { prior_fault } => {
                 write!(f, "engine retired after prior fault: {prior_fault}")
             }

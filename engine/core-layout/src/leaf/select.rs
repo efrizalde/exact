@@ -10,7 +10,7 @@ impl CoreLayoutDriver {
         }
     }
 
-    /// Each option can become the title without changing the pop-up's width.
+    /// Each option can become the title without changing the pop-up's size.
     pub(super) fn option_labels(&self, id: SlotId, kind: LayoutKind) -> Option<Rc<str>> {
         if kind != LayoutKind::Select || !self.native_button_sizing {
             return None;
@@ -29,15 +29,13 @@ impl CoreLayoutDriver {
                 .filter(|s| !s.is_empty())
                 .map_or(&*option.text, |s| s.as_ref());
             matched |= current == value;
-            let title = if option.text.is_empty() {
-                value
-            } else {
-                &option.text
+            let title = match (&*option.text, value) {
+                ("", "") => continue,
+                ("", value) => value,
+                (label, _) => label,
             };
-            if !title.is_empty() {
-                labels.push_str(title);
-                labels.push('\n');
-            }
+            labels.push_str(title);
+            labels.push('\n');
         }
         if !matched {
             labels.push_str(current);
@@ -47,26 +45,27 @@ impl CoreLayoutDriver {
 }
 
 impl CoreLeaf {
-    pub(super) fn select_width(
+    pub(super) fn select_size(
         &self,
-        default: i32,
+        default: [i32; 2],
         font: MeasureFont<'_>,
-    ) -> Result<i32, LeafFailure> {
+    ) -> Result<[i32; 2], LeafFailure> {
         if self.kind != LayoutKind::Select {
             return Ok(default);
         }
         if let Some((m, _)) = self.intrinsic.get() {
-            return Ok(m.width);
+            return Ok([m.width, m.height]);
         }
-        let Some((widest, _)) = self.reservation_bounds(&self.measurer.borrow(), font)? else {
+        let Some((w, h)) = self.reservation_bounds(&self.measurer.borrow(), font)? else {
             return Ok(default);
         };
         // UIKit can add title insets for some scripts even with zero configured insets.
         let m = Measurement {
-            width: default.max(widest.saturating_add(40 * 64)),
+            width: default[0].max(w.saturating_add(40 * 64)),
+            height: default[1].max(h),
             ..Measurement::default()
         };
         self.intrinsic.set(Some((m, m)));
-        Ok(m.width)
+        Ok([m.width, m.height])
     }
 }

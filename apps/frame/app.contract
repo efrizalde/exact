@@ -84,8 +84,8 @@ component App:
         row(background-color="light-dark(#ECEBE3, #303335)", border-radius=16, height=30, padding-left=12, padding-right=12, gap=7, align-items="center"):
           view(width=7, height=7, border-radius=4, background-color="light-dark(#FF562A, #FF673F)")
           text(
-            (stage == "live" ? "LIVE" : stage == "sample" ? "SAMPLE" : stage == "review" ? "COLOR PICKER" : stage == "busy" ? "CAPTURING" : "CAMERA"),
-            font-size=11, letter-spacing=1, font-weight=700
+            (stage == "live" || stage == "preview" ? "LIVE" : stage == "sample" ? "SAMPLE" : stage == "review" ? "COLOR PICKER" : stage == "busy" ? "CAPTURING" : "CAMERA"),
+            font-size=11, letter-spacing=1, font-weight=700, white-space="nowrap", min-width=98, text-align="center"
           )
       camera-preview(id="finder", feed=feed, grid=grid, phase=onPhase, picked=onPick, flex=1, width="100%", min-height=0)
       column(height=164, flex-shrink=0, justify-content="center", gap=18):
@@ -97,13 +97,13 @@ component App:
             button(press=copy, testId="copy", style=[Pill], flex=2):
               view(width=27, height=27, border-radius=14, background-color=shade, border-style="solid", border-width=2, border-color="light-dark(#FFFFFF, #222420)")
               text((copied ? "Copied " : "Copy ") + shade, font-size=16, font-weight=600)
-        elif stage == "live" || stage == "sample" || stage == "busy":
+        elif stage == "live" || stage == "preview" || stage == "sample" || stage == "busy":
           if stage == "sample" && feed == "sample":
             button(press=camera, style=[Control], height=44):
               text("Return to camera", font-size=15, font-weight=600)
           else:
             text(
-              (stage == "live" ? "Tap to focus. Shoot to pick a color." : stage == "sample" ? "Take a sample shot to pick a color" : "Hold still…"),
+              (stage == "live" ? "Tap to focus. Shoot to pick a color." : stage == "preview" ? "Take a photo to pick a color." : stage == "sample" ? "Take a sample shot to pick a color" : "Hold still…"),
               font-size=15, color="light-dark(#61645A, #B8BBB5)", text-align="center"
             )
           row(align-items="center", justify-content="space-around"):

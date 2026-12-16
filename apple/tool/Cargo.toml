@@ -27,6 +27,7 @@ exact-core-plan = { path = "../../engine/core-plan" }
 exact-core-route = { path = "../../engine/core-route" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-engine-origin = { path = "../../engine/origin" }
+exact-origin-state = { path = "../../engine/origin-state" }
 contract = { path = "../../contract/cli" }
 exact-op = { path = "../../cli/op" }
 exact-session-host = { path = "../../session/host" }

@@ -128,6 +128,14 @@ extension SessionView {
     return tint
   }
 
+  private func symbolFont(_ id: UInt32, _ snapshot: Snapshot) -> UIFont? {
+    if snapshot.font(id) == nil {
+      let style: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
+      if (style?.weight ?? 0) == 0 { return nil }
+    }
+    return platformFont(id)
+  }
+
   func imageFace(_ id: UInt32) {
     guard let snapshot = snapshot, let n = snapshot.node(id),
       let view = views[id] as? SceneImageView
@@ -154,14 +162,22 @@ extension SessionView {
     view.setImagePriority(
       lazy ? mountPriority : (mountPriority == .visible ? .visible : .lookahead))
     syncImageLoadSourceHook(self, id, n.generation, row?.kind ?? 0, source)
-    view.preferredSymbolConfiguration = row?.kind == 2 ? symbolPaint(style, tint) : nil
+    let paint = row?.kind == 2 ? symbolPaint(style, tint) : nil
+    if row?.kind == 2, let list = listSymbolConfiguration(snapshot, id) {
+      view.listSymbol = true
+      view.preferredSymbolConfiguration = paint.map { list.applying($0) } ?? list
+    } else {
+      view.listSymbol = false
+      view.preferredSymbolConfiguration = paint
+    }
     view.imageEdges = style?.extend ?? 0
     #if VECTORS
       view.templateCatalogue = vectorCatalogue
     #endif
     view.configure(
       source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,
-      label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy
+      label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy,
+      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil
     ) { [weak self, weak view] size in
       guard let self = self, let view = view, self.views[id] === view else { return }
       // Clearing a source can reset intrinsic size. A nonempty source

@@ -961,10 +961,10 @@ impl Serve for Naive {
 }
 
 fn failure(why: &str) -> Reply {
-    Reply::Called(Err(exact_engine_api::CallFailure {
-        kind: exact_engine_api::CallFailureKind::Unavailable,
-        message: why.to_owned(),
-    }))
+    Reply::Called(Err(exact_engine_api::CallFailure::new(
+        exact_engine_api::CallFailureKind::Unavailable,
+        why,
+    )))
 }
 
 /// How a check makes the carrier it runs: over `app`, counting into `counts`, with `wake`.

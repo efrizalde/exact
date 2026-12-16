@@ -37,16 +37,15 @@ pub(crate) fn raw_to_cst_token(src: &str, rt: RawToken) -> CstToken {
 }
 
 /// Fold `raw` tokens and parser `events` into a byte-exact hierarchical [`CstNode`].
-pub(crate) fn build_cst(src: &str, raw: &[RawToken], events: Vec<CstEvent>) -> CstNode {
-    // Tag parser-emitted grammar events (`true`) ahead of fallback delimiter groups (`false`).
-    // Parser events finish in post-order (inner before outer), so when two grammar events own
-    // the exact same `(start_raw, end_raw)` span (e.g. `Attr` wrapping `TernaryExpr`), the
-    // outer event has the higher `seq` and must sort first.
-    let mut tagged: Vec<(CstEvent, bool)> = events.into_iter().map(|e| (e, true)).collect();
+pub(crate) fn build_cst(src: &str, raw: &[RawToken], mut events: Vec<CstEvent>) -> CstNode {
+    let covered: std::collections::BTreeSet<_> = events
+        .iter()
+        .filter(|e| matches!(e.kind, SyntaxKind::BraceBlock | SyntaxKind::ParenArgs))
+        .map(|e| (e.start_raw, e.end_raw))
+        .collect();
     // Also collect balanced delimiter group spans `( )`, `[ ]`, `{ }` directly from `raw`
     // so balanced-group introspection works even on malformed/partial parses.
     let mut delim_stack: Vec<(usize, SyntaxKind, &str)> = Vec::new();
-    let mut seq = 0u32;
     for (idx, &rt) in raw.iter().enumerate() {
         if rt.kind != RawKind::Punct {
             continue;
@@ -59,27 +58,15 @@ pub(crate) fn build_cst(src: &str, raw: &[RawToken], events: Vec<CstEvent>) -> C
                 if let Some(pos) = delim_stack.iter().rposition(|&(_, _, c)| c == closer) {
                     let (start_i, kind, _) = delim_stack[pos];
                     delim_stack.truncate(pos);
-                    let s = start_i as u32;
-                    let e = (idx + 1) as u32;
-                    // Skip adding a redundant BraceGroup/ParenGroup if a grammar event
-                    // already owns the exact same `(start, end)` span.
-                    let covered = tagged.iter().any(|(ev, is_grammar)| {
-                        *is_grammar
-                            && ev.start_raw == s
-                            && ev.end_raw == e
-                            && matches!(ev.kind, SyntaxKind::BraceBlock | SyntaxKind::ParenArgs)
-                    });
-                    if !covered {
-                        tagged.push((
-                            CstEvent {
-                                start_raw: s,
-                                end_raw: e,
-                                kind,
-                                seq,
-                            },
-                            false,
-                        ));
-                        seq = seq.wrapping_add(1);
+                    let start_raw = start_i as u32;
+                    let end_raw = (idx + 1) as u32;
+                    if !covered.contains(&(start_raw, end_raw)) {
+                        events.push(CstEvent {
+                            start_raw,
+                            end_raw,
+                            kind,
+                            seq: 0,
+                        });
                     }
                 }
             }
@@ -89,42 +76,23 @@ pub(crate) fn build_cst(src: &str, raw: &[RawToken], events: Vec<CstEvent>) -> C
     // Any unclosed opening delimiter still yields an unbalanced group node up to EOF so
     // `CstNode::is_balanced()` detects unclosed delimiters accurately.
     for (start_i, kind, _) in delim_stack {
-        tagged.push((
-            CstEvent {
-                start_raw: start_i as u32,
-                end_raw: raw.len() as u32,
-                kind,
-                seq,
-            },
-            false,
-        ));
-        seq = seq.wrapping_add(1);
+        events.push(CstEvent {
+            start_raw: start_i as u32,
+            end_raw: raw.len() as u32,
+            kind,
+            seq: 0,
+        });
     }
 
-    // Clamp and sort intervals: earlier start first, wider interval first, grammar events
-    // before fallback delimiter groups, and higher post-order `seq` (outer) before inner.
-    let n = raw.len() as u32;
-    tagged.retain(|(e, _)| e.start_raw < e.end_raw && e.end_raw <= n);
-    tagged.sort_by(|(a, ag), (b, bg)| {
-        a.start_raw
-            .cmp(&b.start_raw)
-            .then_with(|| b.end_raw.cmp(&a.end_raw))
-            .then_with(|| bg.cmp(ag))
-            .then_with(|| b.seq.cmp(&a.seq))
-    });
-    // Drop exact duplicate `(start, end, kind)` events and strictly crossing overlaps.
-    let mut clean: Vec<CstEvent> = Vec::with_capacity(tagged.len());
-    for (ev, _) in tagged {
-        if clean.last().is_some_and(|prev| {
-            prev.start_raw == ev.start_raw && prev.end_raw == ev.end_raw && prev.kind == ev.kind
-        }) {
-            continue;
-        }
-        clean.push(ev);
-    }
+    // Outer grammar events finish last. Stable sorting leaves even sequence-zero
+    // events ahead of appended delimiter groups covering the same span.
+    use std::cmp::Reverse;
+    events.retain(|e| e.start_raw < e.end_raw && e.end_raw <= raw.len() as u32);
+    events.sort_by_key(|e| (e.start_raw, Reverse(e.end_raw), Reverse(e.seq)));
+    events.dedup_by_key(|e| (e.start_raw, e.end_raw, e.kind));
 
     let mut ev_idx = 0usize;
-    let children = build_range(src, raw, &clean, &mut ev_idx, 0, raw.len(), "root");
+    let children = build_range(src, raw, &events, &mut ev_idx, 0, raw.len(), "root");
     CstNode {
         kind: SyntaxKind::Root,
         address: "root".into(),

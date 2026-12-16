@@ -124,7 +124,7 @@ pub(crate) fn binding(b: &exact_plan::BindingsRow) -> u8 {
 
 fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u8 {
     #[cfg(not(exact_core_no_std))]
-    if crate::presentation::resolves_policy(b) {
+    if crate::presentation::resolves_policy(b) || crate::presentation::grouped_row(b) {
         return PRESENTATION;
     }
     use exact_schema::StyleId;
@@ -148,7 +148,7 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
 #[derive(Clone, Copy)]
 pub struct NativeTables {
     mask: u8,
-    #[cfg(not(exact_native))]
+    #[cfg(any(not(exact_native), target_os = "linux"))]
     pub(crate) host: crate::AdmissionHost,
     #[cfg(exact_native)]
     check: Option<fn(&Plan, bool, &mut crate::Admission)>,
@@ -171,6 +171,13 @@ pub struct NativeTables {
 }
 
 impl NativeTables {
+    /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
+    pub const GTK: Self = Self {
+        #[cfg(any(not(exact_native), target_os = "linux"))]
+        host: crate::AdmissionHost::Gtk,
+        ..Self::select::<{ u8::MAX }>()
+    };
+
     /// The test runner can admit a native scene without installing a presenter.
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {
@@ -181,7 +188,7 @@ impl NativeTables {
     pub const fn select<const MASK: u8>() -> Self {
         Self {
             mask: MASK,
-            #[cfg(not(exact_native))]
+            #[cfg(any(not(exact_native), target_os = "linux"))]
             host: crate::AdmissionHost::CURRENT,
             #[cfg(exact_native)]
             presentation: if MASK & PRESENTATION != 0 {

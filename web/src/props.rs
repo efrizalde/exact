@@ -289,8 +289,9 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ReorderGroup => Attribute("data-reordergroup", Printer::String, Target::Any),
         P::NavigationDetent => Attribute("navigationdetent", Printer::String, Target::Any),
         P::NavigationPresentation => Attribute("navigationpresentation", Printer::String, Target::Any),
+        P::KeyboardDismissMode => Inert("the browser controls software keyboard dismissal during scroll"),
         P::ShowsScrollIndicator | P::Selectable | P::Focusable | P::ScrollLocked | P::NativeViewModuleName |
-        P::NativeViewProps | P::ScrollTop | P::ScrollFollowEnd | P::KeyboardDismissMode | P::SwipeIndicator |
+        P::NativeViewProps | P::ScrollTop | P::ScrollFollowEnd | P::SwipeIndicator |
         P::ScrollLeft | P::EmojiPicker | P::NavigationSource | P::ListItemKey |
         P::EstimatedItemWidth | P::InitialItemCount |
         P::NavigationSplit | P::ScrollRestoration | P::ScrollStart | P::Action | P::ScrollDocument |
@@ -333,7 +334,8 @@ pub(crate) fn editor_scope(control: bool, editable: bool) -> Result<(), String> 
 pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
     hatch(binding)
         || (binding.kind == exact_plan::BindingKind::Prop
-            && binding.id == PropId::FocusGuide as u16)
+            && (binding.id == PropId::FocusGuide as u16
+                || binding.id == PropId::KeyboardDismissMode as u16))
 }
 
 pub(crate) fn hatch(binding: &exact_plan::BindingsRow) -> bool {

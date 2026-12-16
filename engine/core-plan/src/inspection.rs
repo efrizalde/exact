@@ -35,6 +35,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
 ) -> Result<Admission, String> {
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
+    let uikit = native_tables::uikit_scene(host, links.style_column);
+    let apple = uikit || host == AdmissionHost::AppKit;
+    let apple_commands = apple && SELECT & HOST_COMMANDS != 0;
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
     let (shape, styles, clips) = (
         links.selected_regions::<SELECT>(p).map(|r| r.shape),
@@ -173,14 +176,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             mapped(catalog::qualified(prefix, value), 1);
         }
     });
-    let native_clipboard = matches!(
-        host,
-        AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
-    );
     let writer = links.property_mask & CLIPBOARD_WRITER != 0;
     let mut required = None;
     let mut admits_clipboard = |site| {
-        native_clipboard
+        host.supports_clipboard()
             && links
                 .clipboard
                 .is_some_and(|check| check(p, site, writer, &mut required))
@@ -223,25 +222,15 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // Apple hosts can open a URL but cannot yet send `opened`
-                    // or `failed` back to a named element.
-                    if SELECT & HOST_COMMANDS != 0
-                        && name == "openURL"
-                        && i.second == 2
-                        && (host == AdmissionHost::AppKit
-                            || native_tables::uikit_scene(host, links.style_column))
-                    {
-                        mapped("command.openURL.reply".into(), 1);
-                    } else if SELECT & HOST_COMMANDS != 0
-                        && name == "setSelectionRange"
-                        && i.second == 4
-                        && (host == AdmissionHost::AppKit
-                            || native_tables::uikit_scene(host, links.style_column))
-                    {
-                        mapped("command.setSelectionRange.direction".into(), 1);
-                    } else {
-                        mapped(format!("command.{name}"), 1);
-                    }
+                    // Apple supports the plain commands, but not replies or a selection direction.
+                    let key = match (apple_commands, name, i.second) {
+                        (true, "openURL", 2) => "command.openURL.reply".into(),
+                        (true, "setSelectionRange", 4) => {
+                            "command.setSelectionRange.direction".into()
+                        }
+                        _ => format!("command.{name}"),
+                    };
+                    mapped(key, 1);
                 }
             }
             if DATA
@@ -469,10 +458,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         inputs: None,
     };
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
-    #[cfg(not(exact_core_no_std))]
-    let uikit = native_tables::uikit_scene(host, links.style_column);
-    #[cfg(not(exact_core_no_std))]
-    let apple = uikit || host == AdmissionHost::AppKit;
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
     let mut refused_layout = 0;
@@ -1140,6 +1125,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 refuse(location, "value.style.control_size".into());
             }
+            if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
+                refuse(location, "value.style.clip_rule".into());
+            }
             if (is_style(StyleId::FieldSizing) || is_style(StyleId::Resize))
                 && bindings[id.0 as usize].rule.is_some()
                 && !sites::editor_sizing(p, &n, &b)
@@ -1150,6 +1138,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && (name != Some("Text") || crate::has_press_action(p, &n))
             {
                 refuse(location, "value.style.press_haptic".into());
+            }
+            if is_style(StyleId::FlexDirection)
+                && matches!(name, Some("ScrollView" | "List"))
+                && sites::reverses_scroll(p, &b)
+            {
+                let key = exact_core::layout_seam::LayoutRefusalKey::ReverseScroll;
+                refuse(location, key.key().into());
             }
             if name != Some("View") && is_style(StyleId::BackgroundImage) {
                 refuse(location, "value.style.background_image".into());

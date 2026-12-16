@@ -18,10 +18,6 @@ pub const DEVELOPMENT: &str = "development";
 /// judged by the IPv4 address it carries, or a name ending in `.local`
 /// (RFC 6762 §3), except the [`is_cloud_metadata`] addresses. With
 /// `loopback`, also 127.0.0.0/8, `[::1]` and `localhost`.
-///
-/// Native hosts admit through this crate directly and the web's
-/// `isLocalNetwork` (`host/web/navigation.js`) mirrors it;
-/// `grants/tests/fixtures/grants.json` holds both to the same answers.
 pub fn is_local_network(host: &str, loopback: bool) -> bool {
     let host = host.to_ascii_lowercase();
     if is_cloud_metadata(&host) {
@@ -42,24 +38,19 @@ pub fn is_local_network(host: &str, loopback: bool) -> bool {
     name.ends_with(".local") && name.len() > ".local".len() || loopback && name == "localhost"
 }
 
-/// Whether `host`, as a URL serializes it, is a cloud instance metadata
-/// service: 169.254.169.254 (EC2, Google Cloud, Azure), its IPv4-mapped
-/// IPv6 spelling, or `[fd00:ec2::254]`, EC2's IPv6 endpoint on Nitro
-/// instances
-/// (<https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html>).
-/// They are link-local and unique-local, but where one answers, it answers
-/// with the instance's credentials, so a `local-network` line never admits
-/// them.
+/// Instance metadata (EC2, Azure, Google Cloud) and container credentials
+/// (ECS and EKS Pod Identity), including IPv4-mapped IPv6 addresses.
 pub fn is_cloud_metadata(host: &str) -> bool {
-    const V4: Ipv4Addr = Ipv4Addr::new(169, 254, 169, 254);
-    const V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
-    match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(address)) => address == V4,
-        Ok(IpAddr::V6(address)) => address == V6 || address.to_ipv4_mapped() == Some(V4),
+    match host.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V4(ip)) => matches!(ip.octets(), [169, 254, 169, 254] | [169, 254, 170, 2 | 23]),
+        Ok(IpAddr::V6(ip)) => matches!(
+            ip.segments(),
+            [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254 | 0x23] | [0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254]
+        ),
         Err(_) => false,
     }
 }

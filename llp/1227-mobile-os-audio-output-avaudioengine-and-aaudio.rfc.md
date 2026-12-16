@@ -2,7 +2,7 @@
 
 **Type:** RFC
 **Status:** Implemented, 2026-12-08
-**Governs:** `game/host/src/audio.rs`, `game/player/src/output.rs`, `game/hosted/src/lib.rs`, `apple/world/include/exact_world.h`, `apple/world/src/ffi.rs`, `apple/world/swift/WorldAudio.swift`, `apple/world/swift/WorldView.swift`, `apple/tool/src/build/world.rs`, `game/android/surface-ffi/src/aaudio.rs`, `game/android/src/audio.rs`, `game/android/src/product.rs`, `android/tool/src/world_table.rs`, `game/fixtures/plant-life/src/contract_hud.rs`
+**Governs:** `game/host/src/audio.rs`, `game/player/src/output.rs`, `game/hosted/src/lib.rs`, `apple/world/include/exact_world.h`, `apple/world/src/ffi.rs`, `apple/world/swift/WorldAudio.swift`, `apple/world/swift/WorldView.swift`, `apple/tool/src/build/world.rs`, `game/android/surface-ffi/src/aaudio.rs`, `game/host/src/output.rs`, `game/android/src/product.rs`, `android/tool/src/world_table.rs`, `game/fixtures/plant-life/src/contract_hud.rs`
 **Systems:** `game/host/`, `game/player/`, `game/hosted/`, `apple/world/`, `apple/tool/`, `game/android/`, `game/android/surface-ffi/`, `android/tool/`, `game/fixtures/plant-life/`
 **Related:** LLP 0000, LLP 1172, LLP 1177.010, LLP 1183, LLP 1183.014, LLP 1187.000, LLP 1225, LLP 1225.001, LLP 1225.002, LLP 1225.004, LLP 1226.002
 **Scope:** Complete mobile OS audio output (`LLP 1225 F8`) cleanly on top of `LLP 1226.002 D4`'s frame-to-audio `Sound` batch handoff without violating `P9` (0 B for `apps/hello` and silent worlds), `P11` (one `exact-game-audio-player::Player` mixer), `P12` (zero process-global mutable state), or real-time audio-thread rules (zero allocations, zero blocking locks, zero panics on CoreAudio and AAudio callbacks). Wire `apps/plant-life` as the live shipping consumer on both iOS and Android.
@@ -43,7 +43,7 @@
 ### D3. Android NDK `AAudio` driver and hostless controller (`game/android/surface-ffi`, `game/android`, `android/tool`)
 
 - Add audited `game/android/surface-ffi/src/aaudio.rs` (`#[cfg(target_os = "android")]`, `#[link(name = "aaudio")]`) wrapping NDK `AAudioStreamBuilder` / `AAudioStream` (`OUTPUT`, `PCM_FLOAT`, stereo, `LOW_LATENCY`, `USAGE_GAME`, `CONTENT_TYPE_SONIFICATION`). Data callback invokes `AudioPull::render_interleaved_realtime`; error callback sets an atomic `disconnected` flag and wakes the frame pump (never closing or reopening inside AAudio's error callback). `Drop` closes `AAudioStream` synchronously before reclaiming the callback's `Arc`.
-- Add `#![forbid(unsafe_code)]` `game/android/src/audio.rs` (`MobileAudioController`) managing lazy open, foreground/background pause/resume, safe off-callback disconnect recovery at the new hardware sample rate, bounded failure backoff, and deterministic shutdown.
+- Android and Linux share `MobileAudioController` in `game/host/src/output.rs`. It opens the stream on demand, pauses and resumes it with the window and closes it on shutdown. The host thread handles disconnects, renegotiates the sample rate and backs off repeated failures. Only the platform adapter depends on the device library (LLP 1231.000 D11).
 - Add defaulted `Library::open_audio` to `game/android/src/product.rs`, drive `MobileAudioController` in `product::run` only when `world.audio_output()` is `Some`, and wire `open_aaudio_stream` in `android/tool/src/world_table.rs` and `game/android/surface/src/lib.rs`.
 
 The game workspace inventory names each unsafe item in the AAudio driver by its crate, file, and Rust signature. Each entry accounts for one item.

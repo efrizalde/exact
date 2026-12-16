@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-pub use build::{built, built_drawing, built_drawing_in, drawing_module, patches};
+pub use build::{built, built_drawing, built_drawing_in, built_queries, drawing_module, patches};
 pub use process::{Carrier, Heard};
 
 #[cfg(exact_canvas_draw)]
@@ -55,7 +55,7 @@ impl<D: DataSource> Adapter<D> {
     pub fn answer(&mut self, source: &str, args: &[u8]) -> Reply {
         let failed = |kind, why: &dyn std::fmt::Display| {
             let message = format!("{source}: {why}");
-            Reply::Called(Err(CallFailure { kind, message }))
+            Reply::Called(Err(CallFailure::new(kind, message)))
         };
         let args = match Value::from_bytes(args) {
             Ok(Value::List(args)) => args,

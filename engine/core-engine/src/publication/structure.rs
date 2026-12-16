@@ -1040,7 +1040,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 let update = crate::native::Navigation::extract(
                     &host,
                     site,
-                    site.control(&self.plan).unwrap_or("text"),
+                    &self.plan,
                     Some(host.children.clone()),
                 )?;
                 built.nav_updates.push((node, update));
@@ -1049,7 +1049,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
                 let entry = crate::native::Dialogs::entry(
                     &host,
-                    self.pressed(core, &host),
+                    self.has_press(core, host.row.id),
                     self.native.copied(),
                 )?;
                 built.dialog_updates.push((node, entry));
@@ -1083,19 +1083,15 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         if self.navigation {
             let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-            let update = crate::native::Navigation::extract(
-                &host,
-                site,
-                site.control(&self.plan).unwrap_or("text"),
-                children.clone(),
-            )?;
+            let update =
+                crate::native::Navigation::extract(&host, site, &self.plan, children.clone())?;
             built.nav_updates.push((node, update));
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
             let entry = crate::native::Dialogs::entry(
                 &host,
-                self.pressed(core, &host),
+                self.has_press(core, host.row.id),
                 self.native.copied(),
             )?;
             built.dialog_updates.push((node, entry));
@@ -1210,6 +1206,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             apply_back_guards(
                 &reader,
                 |n| fresh_slots.get(&n).copied().or_else(|| numbers.id(n)),
+                |slot| self.has_press(core, slot),
                 &mut built.entries,
             );
         }
@@ -1234,10 +1231,11 @@ impl<const SELECT: u32> Sites<SELECT> {
     }
 }
 
-/// Whether `entry`'s mounted subtree contains an element matching its outlet's `navigationBack` id.
+/// Whether `entry`'s mounted subtree contains a press handler matching its outlet's `navigationBack` id.
 pub(super) fn entry_back_guarded(
     reader: &exact_core::scene_delta::ReaderProjection,
     slot_of: &impl Fn(u32) -> Option<SlotId>,
+    has_press: &impl Fn(SlotId) -> bool,
     node: u32,
     outlet: u32,
 ) -> bool {
@@ -1268,6 +1266,7 @@ pub(super) fn entry_back_guarded(
             .properties
             .string(StringProperty::Id)
             .is_some_and(|id| id == back_id.as_str())
+            && has_press(slot)
         {
             return true;
         }
@@ -1285,13 +1284,14 @@ pub(super) fn entry_back_guarded(
 pub(crate) fn apply_back_guards(
     reader: &exact_core::scene_delta::ReaderProjection,
     slot_of: impl Fn(u32) -> Option<SlotId>,
+    has_press: impl Fn(SlotId) -> bool,
     entries: &mut exact_scene::Rows<exact_scene::Entry>,
 ) {
     for (&visit, (entry, _)) in entries.iter_mut() {
         if visit & exact_route::PLACEHOLDER_VISIT_BIT != 0 {
             continue;
         }
-        let guarded = entry_back_guarded(reader, &slot_of, entry.node, entry.outlet);
+        let guarded = entry_back_guarded(reader, &slot_of, &has_press, entry.node, entry.outlet);
         *entry = entry.with_back_guarded(guarded);
     }
 }

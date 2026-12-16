@@ -18,6 +18,71 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
     }
 }
 
+#[test]
+fn apple_tools_directory_replaces_only_xcrun_and_codesign() {
+    let cwd = Path::new("/work");
+    let tools = Some(OsStr::new("/opt/apple-tools"));
+    for (program, expected) in [
+        ("xcrun", "/opt/apple-tools/xcrun"),
+        ("/usr/bin/codesign", "/opt/apple-tools/codesign"),
+        ("cargo", "cargo"),
+        ("/usr/bin/lipo", "/usr/bin/lipo"),
+    ] {
+        assert_eq!(
+            tool_program(OsStr::new(program), tools, cwd),
+            Path::new(expected)
+        );
+    }
+    assert_eq!(
+        tool_program(OsStr::new("xcrun"), Some(OsStr::new("bin")), cwd),
+        Path::new("/work/bin/xcrun")
+    );
+    assert_eq!(
+        tool_program(OsStr::new("xcrun"), None, cwd),
+        Path::new("xcrun")
+    );
+}
+
+/// Every Apple tool the build's own code runs goes through `tool_command`, so the override
+/// reaches it; tests may run the system's.
+#[test]
+fn production_code_runs_apple_tools_only_through_tool_command() {
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.to_string_lossy().ends_with("_tests.rs")
+            {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut bypasses = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        // A file's inline test module is test code.
+        let production = text.split("#[cfg(test)]\nmod ").next().unwrap();
+        for tool in ["xcrun", "codesign"] {
+            for spelling in [
+                format!("Command::new(\"{tool}\")"),
+                format!("Command::new(\"/usr/bin/{tool}\")"),
+            ] {
+                if production.contains(&spelling) {
+                    bypasses.push(format!("{}: {spelling}", file.display()));
+                }
+            }
+        }
+    }
+    assert!(bypasses.is_empty(), "{bypasses:#?}");
+}
+
 #[cfg(target_os = "macos")]
 const LIMIT_PROBE: &str = "EXACT_TEST_OPEN_FILE_LIMIT";
 
@@ -105,23 +170,20 @@ fn failed_qualification_keeps_its_artifacts() {
 
 #[test]
 fn a_tool_that_will_not_start_is_the_environment() {
-    let failure = run("exact-no-such-tool", &[]).unwrap_err();
-    assert_eq!(failure.class(), exact_diag::Class::Environment);
-    let refused = sdk_tool("/usr/bin/false", &[]).unwrap_err();
-    assert_eq!(refused.class(), exact_diag::Class::Environment);
-    assert_eq!(
-        run("/usr/bin/false", &[]).unwrap_err().class(),
-        exact_diag::Class::Internal
-    );
+    use exact_diag::Class::{Environment, Internal};
+    let class = |result: Result<String>| result.unwrap_err().class();
+    assert_eq!(class(run("exact-no-such-tool", &[])), Environment);
+    assert_eq!(class(sdk_tool("/usr/bin/false", &[])), Environment);
+    assert_eq!(class(run("/usr/bin/false", &[])), Internal);
 }
 
 #[test]
 fn terminating_an_exited_process_is_done_and_a_refused_signal_is_not() {
-    // No process has this PID: the kernel's limit is far below it.
-    assert!(terminate(i32::MAX - 1).is_ok());
-    // The init process exists and refuses this user's signal.
-    let refused = terminate(1).unwrap_err().to_string();
-    assert!(refused.contains("Operation not permitted"), "{refused}");
+    let refused = |message: &str| termination_result(Err(Failure::Internal(message.into())));
+    assert!(termination_result(Ok(String::new())).is_ok());
+    assert!(refused("kill: (42): No such process").is_ok());
+    let error = refused("Operation not permitted").unwrap_err();
+    assert!(matches!(error, Failure::Internal(message) if message == "Operation not permitted"));
 }
 
 #[test]

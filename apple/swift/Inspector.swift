@@ -9,6 +9,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   var entry: ExactSceneEntry?
   private var generation: UInt32 = 0
   lazy var panel = UINavigationController()
+  private var sheetBackground: (content: UIView, color: UIColor?, opaque: Bool)?
 
   init(_ host: SessionView, _ detail: UINavigationController) {
     self.host = host
@@ -28,9 +29,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   private weak var sidebar: UINavigationController?
 
   func share(_ primary: UINavigationController, frames: [CGRect]) -> Bool {
-    guard frames.count == 2, !frames[0].isEmpty, !frames[1].isEmpty,
-      frames[0].maxX == frames[1].minX || frames[1].maxX == frames[0].minX,
-      let parent, let host,
+    guard adjacentSplitColumns(frames), let parent, let host,
       sidebar === primary || (primary.parent === parent && primary.view.superview === host)
     else {
       releaseSidebar()
@@ -54,6 +53,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
     }
     if sidebar !== primary {
       releaseSidebar()
+      preserveSidebarEdit(primary)
       primary.willMove(toParent: nil)
       primary.view.removeFromSuperview()
       primary.removeFromParent()
@@ -69,6 +69,8 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
 
   private func releaseSidebar() {
     guard let primary = sidebar, let parent, let host else { return }
+    preserveSidebarEdit(primary)
+    refreshSidebar(host, primary, nil, force: false)
     sidebar = nil
     setViewController(nil, for: .primary)
     preferredDisplayMode = .secondaryOnly
@@ -80,13 +82,22 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   }
 
   override func willMove(toParent parent: UIViewController?) {
-    if parent == nil { releaseSidebar() }
+    if parent == nil {
+      clear()
+      releaseSidebar()
+    }
     super.willMove(toParent: parent)
   }
 
   func clear() {
     guard entry != nil else { return }
     entry = nil
+    if let host { refreshInspectorPaint(host, panel, nil) }
+    if let saved = sheetBackground {
+      saved.content.backgroundColor = saved.color
+      saved.content.isOpaque = saved.opaque
+    }
+    sheetBackground = nil
     panel.setViewControllers([], animated: false)
     setViewController(nil, for: .inspector)
   }
@@ -113,12 +124,29 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
     }
     entry = next
     generation = stamp
-    panel.setViewControllers([host.modalEntryController(next)], animated: false)
+    // UIKit supplies the column material. Keep the route's own paint above it.
+    let controller = host.modalEntryController(next)
+    // A replacement split can request the same visit before the old split leaves.
+    // Release its navigation item and restore its sheet backing before taking either.
+    if let previous = controller.navigationController?.splitViewController as? DetailSplit,
+      previous !== self, previous.panel === controller.navigationController
+    {
+      previous.clear()
+    }
+    let content = controller.view!
+    sheetBackground = (content, content.backgroundColor, content.isOpaque)
+    content.backgroundColor = .clear
+    content.isOpaque = false
+    panel.setViewControllers([controller], animated: false)
     setViewController(panel, for: .inspector)
     show(.inspector)
     view.layoutIfNeeded()
     let attached = isShowing(.inspector)
-    if !attached { clear() }
+    if attached {
+      refreshInspectorPaint(host, panel, next)
+    } else {
+      clear()
+    }
     if attached || next.column == 3 { settle(next, stamp, attached: attached) }
     return attached
   }
@@ -211,14 +239,42 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   }
 }
 
+private func adjacentSplitColumns(_ frames: [CGRect]) -> Bool {
+  guard frames.count == 2,
+    !frames[0].isEmpty, !frames[1].isEmpty
+  else { return false }
+  return frames[0].maxX == frames[1].minX || frames[1].maxX == frames[0].minX
+}
+
+@MainActor func emptyDetailFrames(
+  _ host: SessionView, outlet: UInt32, projected: () -> [CGRect]
+) -> [CGRect]? {
+  guard #available(iOS 26.0, *), host.traitCollection.horizontalSizeClass == .regular,
+    let primary = host.navigation[outlet], primary.viewControllers.count == 1,
+    let tag = primary.topViewController?.viewIfLoaded?.tag, let id = UInt32(exactly: tag),
+    let entry = host.entryByNode[id], entry.outlet == outlet,
+    host.routeSplitWidths()[entry.route] != nil
+  else { return nil }
+  let frames = projected()
+  return adjacentSplitColumns(frames) ? frames : nil
+}
+
 @MainActor func shareSplitColumns(
   _ primary: UINavigationController, _ secondary: UINavigationController, _ frames: [CGRect]
 ) -> Bool {
   guard #available(iOS 26.0, *), let split = secondary.splitViewController as? DetailSplit else {
     return false
   }
-  return split.share(primary, frames: frames)
+  let shared = split.share(primary, frames: frames)
+  if shared, let host = split.host { refreshSidebar(host, primary, secondary, force: false) }
+  return shared
 }
+
+@inline(__always) private func preserveSidebarEdit<T: UIViewController>(_ primary: T) {}
+
+@inline(__always) private func refreshSidebar<T: UIView>(
+  _: T, _: UINavigationController, _: UINavigationController?, force: Bool
+) {}
 
 @MainActor func makeColumnContainer(_ host: SessionView, _ nav: UINavigationController)
   -> UIViewController
@@ -304,3 +360,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   }
   return mounted
 }
+
+@inline(__always)
+private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
+{}

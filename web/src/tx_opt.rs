@@ -677,18 +677,7 @@ fn subtree_static_pure(plan: &Plan, id: usize, allow_local_item: bool) -> bool {
 pub(crate) const TX_COLD_NAV_MARK: &str = "/*tx.cold.nav*/";
 
 fn needs_boot_url_parse(plan: &Plan) -> bool {
-    let reads_frag = plan.nodes.iter().enumerate().any(|(site, node)| {
-        let arm = crate::projection::enclosing_arm(plan, exact_plan::NodesId(site as u32));
-        node.bindings
-            .iter()
-            .any(|b| crate::url_inputs::reads_in(plan, plan.binding(b).expr, arm, true).is_some())
-    }) || plan.regions.iter().any(|r| {
-        let arm = crate::projection::enclosing_region_arm(plan, r);
-        [r.subject, r.key]
-            .into_iter()
-            .any(|c| crate::url_inputs::reads_in(plan, c, arm, true).is_some())
-    });
-    if reads_frag {
+    if crate::url_inputs::first_read(plan, true).is_some() {
         return true;
     }
     let mut codes = crate::regions::codes(plan);

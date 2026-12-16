@@ -175,6 +175,7 @@ fn local_entry(path: &Path, app: &Path) -> Result<syn::File, Refusal> {
 struct Export {
     ty: syn::Path,
     ctor: syn::Path,
+    stateless: bool,
 }
 
 impl Parse for Export {
@@ -182,13 +183,18 @@ impl Parse for Export {
         let ty = input.parse()?;
         input.parse::<Token![,]>()?;
         let ctor = input.parse()?;
-        if input.parse::<Token![,]>().is_ok() && !input.is_empty() {
+        let stateless = input.parse::<Token![,]>().is_ok() && !input.is_empty();
+        if stateless {
             let contract: syn::Ident = input.parse()?;
             if contract != "stateless" {
                 return Err(input.error("expected the stateless marker"));
             }
         }
-        Ok(Self { ty, ctor })
+        Ok(Self {
+            ty,
+            ctor,
+            stateless,
+        })
     }
 }
 
@@ -199,11 +205,64 @@ fn exact_export(item: &Item, name: &str) -> bool {
         && m.mac.path.segments[1].ident == name)
 }
 
+// A snapshot fingerprints one projected source file. The author must be
+// able to regenerate it without unrecorded file or environment inputs.
+fn external_input(mut cursor: syn::buffer::Cursor<'_>) -> bool {
+    // Inspect nested macro inputs, including non-expression syntax and aliases.
+    while let Some((_, after)) = cursor.token_tree() {
+        if let Some((inner, _, _, _)) = cursor.any_group() {
+            if external_input(inner) {
+                return true;
+            }
+        } else if let Some((id, _)) = cursor.ident() {
+            let id = id.to_string();
+            if matches!(
+                id.trim_start_matches("r#"),
+                "mod"
+                    | "include"
+                    | "include_str"
+                    | "include_bytes"
+                    | "env"
+                    | "option_env"
+                    | "file"
+                    | "line"
+                    | "column"
+                    | "module_path"
+                    | "macro_rules"
+            ) {
+                return true;
+            }
+        }
+        cursor = after;
+    }
+    false
+}
+
+#[test]
+fn seeded_snapshots_bind_one_stateless_source() {
+    let parse = |s: &str| syn::parse_str::<Export>(s).unwrap().stateless;
+    assert!(parse("Data,Data,stateless"));
+    assert!(!parse("Data,Data"));
+    for body in [
+        quote!(vec![include_str!("data"); 2]),
+        quote!(use std::env as read),
+        quote!(
+            mod nested;
+        ),
+    ] {
+        assert!(external_input(syn::buffer::TokenBuffer::new2(body).begin()))
+    }
+    assert!(!external_input(
+        syn::buffer::TokenBuffer::new2(quote!(format!("env"))).begin()
+    ));
+}
+
 fn package_selection(
     compiler: &Compiler,
     app: &Path,
     package: &str,
     names: &BTreeSet<String>,
+    snapshot: bool,
 ) -> Result<(String, String), Refusal> {
     let manifest = std::iter::once(app.join("rust/Cargo.toml"))
         .chain(app.ancestors().map(|dir| dir.join("Cargo.toml")))
@@ -236,6 +295,16 @@ fn package_selection(
         .mac
         .parse_body::<Export>()
         .map_err(|_| Refusal::new(DISPATCH, "Expected a named data type and constructor"))?;
+    if snapshot
+        && (!export.stateless
+            || export.ty.segments.len() != 1
+            || logic.entry(&["cdylib"])? != app.join("rust/src/lib.rs"))
+    {
+        return Err(Refusal::new(
+            DISPATCH,
+            "A snapshot requires a stateless export defined in rust/src/lib.rs",
+        ));
+    }
     let ty = export.ty.segments.last().unwrap().ident.clone();
     let ctor = export.ctor.segments.last().unwrap().ident.clone();
     if export.ty != export.ctor || ty != ctor {
@@ -245,7 +314,19 @@ fn package_selection(
         ));
     }
     match export.ty.segments.len() {
-        1 => Ok((project(entry, &ty, names)?, logic.edition.clone())),
+        1 => {
+            let source = project(entry, &ty, names)?;
+            if snapshot {
+                let tokens = syn::buffer::TokenBuffer::new2(source.parse().map_err(build_error)?);
+                if external_input(tokens.begin()) {
+                    return Err(Refusal::new(
+                        DISPATCH,
+                        "A snapshot cannot read external inputs",
+                    ));
+                }
+            }
+            Ok((source, logic.edition.clone()))
+        }
         2 => {
             let root = &export.ty.segments[0].ident;
             let dependency = logic
@@ -515,10 +596,11 @@ pub fn build(
     package: &str,
     names: &BTreeSet<String>,
     work: &Work,
+    snapshot: bool,
 ) -> Result<Vec<u8>, Refusal> {
     use sha2::{Digest, Sha256};
     let compiler = Compiler::locate()?;
-    let (source, edition) = package_selection(&compiler, app, package, names)?;
+    let (source, edition) = package_selection(&compiler, app, package, names, snapshot)?;
     let (root, dependency, resolution, default_target) = match &compiler {
         Compiler::Checkout => {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -42,7 +42,10 @@ pub fn hidden_label(p: &Plan, n: &NodesRow) -> bool {
         parent = region.parent;
         arm = region.arm;
     }
-    if parent.is_some_and(|id| p.node(id).node_type != NodeType::View as u8) {
+    if parent.is_some_and(|id| {
+        let kind = p.node(id).node_type;
+        kind != NodeType::View as u8 && kind != NodeType::ScrollView as u8
+    }) {
         return false;
     }
     let (mut hidden, mut text) = (false, false);

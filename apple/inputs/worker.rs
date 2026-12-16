@@ -191,6 +191,12 @@ impl WorkerCore {
         let kept = self.loaded.take_kept();
         let url = self.loaded.url();
         let mut m = self.meta.0.lock().unwrap();
+        // Earlier turns may still report a timer already in the worker queue.
+        let armed = armed.filter(|a| {
+            !self.pending_signals.lock().unwrap().iter().any(|signal| {
+                matches!(signal, WorkerSignal::Deadline(b, _) if a.construction == b.construction && a.owner == b.owner)
+            })
+        });
         #[cfg(not(exact_host_appkit))]
         {
             m.shown_identity = Some(shown);
@@ -324,7 +330,11 @@ impl Engine for WorkerCore {
         let v = self.post_event(event);
         #[cfg(exact_mac_modules)]
         self.modules.posted(gesture, v);
-        self.refresh_meta();
+        // The worker immediately runs a queued input. Only that run can
+        // publish its next arm without reoffering the one just dequeued.
+        if v != Verdict::Queued {
+            self.refresh_meta();
+        }
         v
     }
 

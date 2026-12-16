@@ -162,6 +162,48 @@ fn without_box(
     fallback
 }
 
+/// A grouped row takes the cell's vertical padding unless it, or its
+/// subtitle column, is known to write a box.
+pub(super) fn row_padding(
+    cx: Option<&crate::cx::LowerCx>,
+    row: &[contract_syntax::Attr],
+    children: &[Node],
+    class: super::ClassRows<'_>,
+    span: contract_syntax::Span,
+) -> Vec<contract_syntax::Attr> {
+    let padding = without_box(
+        row,
+        class,
+        |w| exact_kernel_style::grouped::authored_row_box(w, false),
+        super::mv("row-padding-block", span),
+    );
+    if matches!(padding, Expr::None(_)) {
+        return Vec::new();
+    }
+    let padding = match texts(cx, children).as_slice() {
+        [Node::Element {
+            tag,
+            attrs,
+            children,
+            ..
+        }] if tag == "column" && lines(children) => without_box(
+            attrs,
+            class,
+            exact_kernel_style::grouped::authored_subtitle_box,
+            padding,
+        ),
+        _ => padding,
+    };
+    if matches!(padding, Expr::None(_)) {
+        Vec::new()
+    } else {
+        vec![
+            super::attr("padding-top", padding.clone(), span),
+            super::attr("padding-bottom", padding, span),
+        ]
+    }
+}
+
 /// A subtitle-shaped column keeps its text spacing, and takes the cell's
 /// block padding unless it or its row is known to write a box.
 pub(super) fn column(

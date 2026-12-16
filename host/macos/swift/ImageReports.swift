@@ -1,3 +1,9 @@
+func macSymbolWeight(_ snapshot: Snapshot, _ id: UInt32) -> NSFont.Weight {
+  let text: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
+  let weight = text?.weight ?? 0
+  return weight == 0 ? .regular : macTextWeight(weight)
+}
+
 func configureMacButtonSymbol(
   _ view: MacButtonFace, _ id: UInt32?, leading: Bool, _ snapshot: Snapshot, _ host: SessionView
 ) {
@@ -19,11 +25,9 @@ func configureMacButtonSymbol(
     : stringBytes {
       exact_snapshot_side_text(snapshot.raw, SceneTable.imagesource.rawValue, UInt64(id), $0)
     }
-  let text: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-  let weight = text?.weight ?? 0
   var config = NSImage.SymbolConfiguration(
     pointSize: CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize)),
-    weight: weight == 0 ? .regular : macTextWeight(weight))
+    weight: macSymbolWeight(snapshot, id))
   let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
   let tint = style.flatMap { $0.tint == 1 ? macCaptionColor($0.light, $0.dark) : nil }
   if let paint = symbolPaint(style, tint) {

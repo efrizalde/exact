@@ -12,6 +12,7 @@ const CHUNK: usize = 1 << 20;
 /// accepted upload frame (LLP 1187 D2); a chunk returns only after its submission completed.
 #[derive(Default)]
 pub(super) struct Belt {
+    pub readback: bool,
     idle: BTreeMap<u64, Vec<ffi::Buffer>>,
     pub quota: BTreeMap<u64, usize>,
 }
@@ -58,6 +59,21 @@ impl Read {
 }
 
 impl Belt {
+    pub fn readback() -> Self {
+        Self {
+            readback: true,
+            ..Self::default()
+        }
+    }
+
+    fn location(&self) -> ffi::MemoryLocation {
+        if self.readback {
+            ffi::MemoryLocation::GpuToCpu
+        } else {
+            ffi::MemoryLocation::CpuToGpu
+        }
+    }
+
     pub fn finish(&mut self, mut transfers: Transfers) -> Vec<ReplyBody> {
         let replies = transfers
             .reads
@@ -161,7 +177,7 @@ impl Transfers {
                         let buffer = cx.buffer(
                             size as u64,
                             vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
-                            true,
+                            belt.location(),
                         )?;
                         counts.staging_allocations(1);
                         buffer
@@ -213,5 +229,27 @@ impl Transfers {
 
     pub fn write(&mut self, span: Span) -> &mut [u8] {
         self.chunks[span.chunk].buffer.write(span.offset, span.len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn check_staging_preference(belt: Belt) {
+        assert_eq!(Belt::default().location(), ffi::MemoryLocation::CpuToGpu);
+        assert_eq!(
+            belt.location(),
+            ffi::MemoryLocation::GpuToCpu,
+            "readback queue needs cached staging"
+        );
+    }
+    #[test]
+    fn staging_preference_distinguishes_readback_from_upload() {
+        check_staging_preference(Belt::readback());
+    }
+    #[test]
+    #[should_panic(expected = "readback queue needs cached staging")]
+    fn staging_preference_rejects_an_upload_belt() {
+        check_staging_preference(Belt::default());
     }
 }

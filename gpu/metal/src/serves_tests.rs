@@ -59,7 +59,7 @@ fn preflight(
     vertex: &str,
     layouts: &[VertexLayout],
 ) -> Result<(), Refusal> {
-    let mut desc = PipelineDesc {
+    let desc = PipelineDesc {
         layout: Handle::new(0, 1),
         shader: Handle::new(0, 1),
         vertex_entry: ByteRange {
@@ -83,7 +83,6 @@ fn preflight(
         cull: Cull::None,
         front: FrontFace::Ccw,
     };
-    desc.shader = Handle::new(0, 1);
     let frame = Frame {
         commands: vec![
             Command::CreateBakedShaderModule(Handle::new(0, 1), variant.key, Default::default()),
@@ -103,15 +102,22 @@ fn preflight(
     super::tests::held(&frame, &table, checks).map(drop)
 }
 
-fn record(wgsl: &str, layouts: &[VertexLayout], stages: Vec<MetalStageSlots>) -> BakedMetalVariant {
-    let reflection = exact_gpu_bake::translate_metal(wgsl, &[])
-        .unwrap()
-        .reflection;
+fn record(
+    reflection: &ShaderReflection,
+    layouts: &[VertexLayout],
+    stages: Vec<MetalStageSlots>,
+) -> BakedMetalVariant {
     let libraries = stages
         .iter()
         .map(|s| listing(&s.entry_msl, s.stage))
         .collect();
-    BakedMetalVariant::new(layouts.to_vec(), abi(), reflection, stages, libraries)
+    BakedMetalVariant::new(
+        layouts.to_vec(),
+        abi(),
+        reflection.clone(),
+        stages,
+        libraries,
+    )
 }
 
 fn verify(v: &BakedMetalVariant) -> Result<(), String> {
@@ -121,69 +127,71 @@ fn verify(v: &BakedMetalVariant) -> Result<(), String> {
 #[test]
 fn bake_verifier_and_preflight_agree_on_served_entries() {
     use VertexFormat::*;
+    // Expected names come from the WGSL above, independently of reflection and serves.
+    let none = &["none"][..];
+    let pair = &["pair", "none"][..];
+    let both = &["pair", "one", "both", "none"][..];
+    let real = &["real", "none"][..];
     let sets = [
-        vec![],
-        vec![layout(&[(Float32x2, 0)])],
-        vec![layout(&[(Unorm8x4, 0)])],
-        vec![layout(&[(Uint32, 0)])],
-        vec![layout(&[(Float32, 1)])],
-        vec![layout(&[(Uint32, 1)])],
-        vec![layout(&[(Float32x2, 0), (Float32, 1)])],
-        vec![layout(&[(Float32x2, 0)]), layout(&[(Float32, 1)])],
-        vec![layout(&[(Float32x4, 0), (Float32x3, 1)])],
-        vec![layout(&[(Float32, 2)])],
+        (vec![], none, none),
+        (vec![layout(&[(Float32x2, 0)])], pair, real),
+        (vec![layout(&[(Unorm8x4, 0)])], pair, real),
+        (vec![layout(&[(Uint32, 0)])], none, &["whole", "none"]),
+        (vec![layout(&[(Float32, 1)])], &["one", "none"], none),
+        (vec![layout(&[(Uint32, 1)])], none, none),
+        (vec![layout(&[(Float32x2, 0), (Float32, 1)])], both, real),
+        (
+            vec![layout(&[(Float32x2, 0)]), layout(&[(Float32, 1)])],
+            both,
+            real,
+        ),
+        (vec![layout(&[(Float32x4, 0), (Float32x3, 1)])], both, real),
+        (vec![layout(&[(Float32, 2)])], none, none),
     ];
-    let (mut agreed, mut refused, mut overheld) = (0, 0, 0);
-    // No layout serves both of KINDS' entries that read location 0.
-    for (wgsl, full) in [(FLOATS, &sets[6]), (KINDS, &sets[0])] {
-        let all = exact_gpu_bake::translate_metal(wgsl, full).unwrap().stages;
-        for layouts in &sets {
-            let reflection = exact_gpu_bake::translate_metal(wgsl, &[])
-                .unwrap()
-                .reflection;
-            let vertex = reflection
+    let (mut agreed, mut overheld) = (0, 0);
+    for (column, wgsl) in [FLOATS, KINDS].into_iter().enumerate() {
+        // Collect a genuine stage for each entry across the two kinds of location 0.
+        let all: Vec<_> = [&sets[6].0, &sets[3].0]
+            .into_iter()
+            .flat_map(|layouts| {
+                exact_gpu_bake::translate_metal(wgsl, layouts)
+                    .unwrap()
+                    .stages
+            })
+            .collect();
+        for (layouts, floats, kinds) in &sets {
+            let expected = [floats, kinds][column];
+            let t = exact_gpu_bake::translate_metal(wgsl, layouts).unwrap();
+            let v = record(&t.reflection, layouts, t.stages);
+            let bytes = encode_metal_manifest(&[v]).unwrap();
+            let variants = decode_metal_manifest(&bytes).unwrap();
+            let v = &variants[0];
+            for e in v
+                .reflection
                 .entries
                 .iter()
-                .filter(|e| e.stage == Stages::Vertex);
-            let t = match exact_gpu_bake::translate_metal(wgsl, layouts) {
-                Ok(t) => t,
-                Err(reason) => {
-                    // Formats that disagree with an input's kind are refused, as by the Vulkan
-                    // bake, and leave no record: preflight refuses every pipeline over them.
-                    assert!(reason.contains("disagrees"), "{reason}");
-                    let other = record(wgsl, &[], vec![]);
-                    for e in vertex {
-                        let refusal = preflight(&other, &e.name, layouts).unwrap_err();
-                        assert!(
-                            refusal.reason.starts_with("missing Metal variant"),
-                            "{refusal:?}"
-                        );
-                        refused += 1;
-                    }
-                    continue;
-                }
-            };
-            let v = record(wgsl, layouts, t.stages.clone());
-            verify(&v).unwrap();
-            for e in vertex {
-                let rule = serves(e, layouts);
-                let held = t.stages.iter().any(|s| s.entry_wgsl == e.name);
-                let admitted = preflight(&v, &e.name, layouts);
-                assert_eq!(held, rule, "{} over {layouts:?}", e.name);
-                assert_eq!(
-                    admitted.is_ok(),
-                    rule,
-                    "{} over {layouts:?}: {admitted:?}",
-                    e.name
-                );
-                if let (false, Some(slots)) = (rule, all.iter().find(|s| s.entry_wgsl == e.name)) {
-                    // A record that holds the entry anyway is refused by the verifier.
-                    let mut stages = t.stages.clone();
-                    stages.push(slots.clone());
-                    let order =
-                        |s: &MetalStageSlots| all.iter().position(|a| a.entry_wgsl == s.entry_wgsl);
-                    stages.sort_by_key(order);
-                    let refusal = verify(&record(wgsl, layouts, stages)).unwrap_err();
+                .filter(|e| e.stage == Stages::Vertex)
+            {
+                let wanted = expected.contains(&e.name.as_str());
+                assert_eq!(serves(e, layouts), wanted, "{} over {layouts:?}", e.name);
+                assert_eq!(v.stage(e.name.as_bytes(), e.stage).is_some(), wanted);
+                let admitted = preflight(v, &e.name, layouts);
+                if wanted {
+                    admitted.unwrap();
+                } else {
+                    let refusal = admitted.unwrap_err();
+                    assert_eq!(refusal.command_index, 2, "{refusal:?}");
+                    assert!(refusal.reason.contains(&e.name), "{refusal:?}");
+                    // Reseal the record with the incompatible entry inserted in source order.
+                    let mut stages = v.stages.clone();
+                    stages.push(all.iter().find(|s| s.entry_wgsl == e.name).unwrap().clone());
+                    stages.sort_by_key(|s| {
+                        v.reflection
+                            .entries
+                            .iter()
+                            .position(|a| a.name == s.entry_wgsl)
+                    });
+                    let refusal = verify(&record(&v.reflection, layouts, stages)).unwrap_err();
                     assert!(refusal.starts_with("Metal entry map holds"), "{refusal}");
                     overheld += 1;
                 }
@@ -191,14 +199,7 @@ fn bake_verifier_and_preflight_agree_on_served_entries() {
             }
         }
     }
-    println!(
-        "{agreed} vertex entry and layout pairs agree ({overheld} unserved, each refused when \
-         held); {refused} refused with their layouts"
-    );
-    assert!(
-        agreed >= 44 && overheld >= 12 && refused >= 26,
-        "{agreed} agreed, {overheld} unserved, {refused} refused"
-    );
+    assert_eq!((agreed, overheld), (70, 32));
 }
 
 fn abi() -> MetalAbi {

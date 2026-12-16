@@ -1,49 +1,253 @@
 use super::super::swift_hooks::SwiftHooks;
-use super::entitle_simulator_native_views;
+use super::{
+    entitle_simulator_app_modules, needs_simulator_keychain_entitlements, select_opt_in_hosts,
+};
+use std::fs;
 use std::path::Path;
 
+fn packages_with(views: bool, calls: bool) -> super::native_views::local::Packages {
+    let mut packages = super::native_views::local::Packages::default();
+    packages.views = views;
+    packages.calls = calls;
+    packages
+}
+
 #[test]
-fn simulator_native_views_embed_keychain_entitlements_without_account_origin() {
+fn the_module_worker_wake_forwards_imports_before_requesting_a_take() {
+    use super::native_views::calls::{HEADER, WORKER};
+
+    assert!(WORKER.contains("bool exact_mac_calls_transfer(void *, void *);"));
+    assert!(!HEADER.contains("exact_mac_calls_transfer"));
+    let carrier = include_str!("../../../native-views/ModuleCarrier.swift");
+    let wake = carrier.split_once("func schedule(").unwrap().1;
+    let (guard, transfer) = wake.split_once("exact_mac_calls_transfer(").unwrap();
+    assert!(guard.contains("carrier.wake === self"));
+    assert!(guard.contains("owner.acknowledgement != nil"));
+    let (forward, _) = transfer.split_once("owner.take()").unwrap();
+    assert!(forward.contains("owner.pumpAppModules()"));
+    assert!(!forward.contains("exact_mac_calls_pump("));
+}
+
+#[test]
+fn simulator_app_modules_embed_and_clean_keychain_entitlements_for_views_and_calls() {
+    for (views, calls) in [(true, false), (false, true), (true, true)] {
+        let packages = packages_with(views, calls);
+        assert!(
+            needs_simulator_keychain_entitlements(true, &packages, false),
+            "expected simulator keychain entitlements for views={views} calls={calls}"
+        );
+        if !Path::new("/usr/bin/derq").exists() {
+            eprintln!("skipped: /usr/bin/derq not present on this host");
+            continue;
+        }
+        let out = tempfile::tempdir().unwrap();
+        let bundle = out.path().join("Hello.app");
+        let mut args = Vec::new();
+        let entitlements = entitle_simulator_app_modules(
+            &mut args,
+            &bundle,
+            "org.exact.native",
+            true,
+            &packages,
+            false,
+        )
+        .unwrap();
+        assert!(args.iter().any(|a| a == "__entitlements"), "{args:?}");
+        assert!(args.iter().any(|a| a == "__ents_der"), "{args:?}");
+        let xml = out.path().join("Keychain.entitlements");
+        let der = out.path().join("Keychain.entitlements.der");
+        assert!(xml.is_file());
+        assert!(der.is_file());
+        entitlements.remove().unwrap();
+        assert!(!xml.exists());
+        assert!(!der.exists());
+    }
+}
+
+#[test]
+fn call_only_swift_module_embeds_and_cleans_simulator_keychain_entitlements() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let module_dir = root.join("modules/vault");
+    fs::create_dir_all(module_dir.join("ios")).unwrap();
+    fs::write(module_dir.join("ios/Vault.swift"), "").unwrap();
+    fs::write(
+        module_dir.join("module.contract"),
+        "module:\n  async probe() -> string\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app.json"),
+        r#"{"name":"Vault","app":{"name":"Vault","id":"dev.exact.vault"},"packages":["local/vault"]}"#,
+    )
+    .unwrap();
+    let entry = root.join("app.contract");
+    fs::write(
+        &entry,
+        r#"use probe from "local/vault"
+
+component App:
+  mutation answer as shape string
+  action check:
+    send answer = probe()
+  view:
+    button "Check" press=check
+"#,
+    )
+    .unwrap();
+
+    let plan = contract::compile_path(&entry).unwrap();
+    let mut sources = Vec::new();
+    let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+    let hosts =
+        select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &mut own).unwrap();
+    assert!(!hosts.native_views);
+    assert!(!own.packages.views);
+    assert!(own.packages.calls);
+    assert!(needs_simulator_keychain_entitlements(
+        true,
+        &own.packages,
+        false
+    ));
+
+    let packed = super::native_views::local::ios(&plan, root).unwrap();
+    assert!(!packed.views);
+    assert!(packed.calls);
+    assert!(needs_simulator_keychain_entitlements(true, &packed, false));
+
     if !Path::new("/usr/bin/derq").exists() {
         eprintln!("skipped: /usr/bin/derq not present on this host");
         return;
     }
-    let out = tempfile::tempdir().unwrap();
-    let bundle = out.path().join("Hello.app");
-    let mut args = Vec::new();
-    entitle_simulator_native_views(&mut args, &bundle, "org.exact.native", true, true, false)
+
+    // Both standalone (`own.packages`) and installed module-pack (`packed`) paths embed
+    // Keychain XML + DER entitlements and remove temp files after linking.
+    for packages in [&own.packages, &packed] {
+        let out = tempfile::tempdir().unwrap();
+        let bundle = out.path().join("Vault.app");
+        let xml = out.path().join("Keychain.entitlements");
+        let der = out.path().join("Keychain.entitlements.der");
+        let mut args = Vec::new();
+        let entitlements = entitle_simulator_app_modules(
+            &mut args,
+            &bundle,
+            "dev.exact.vault",
+            true,
+            packages,
+            false,
+        )
         .unwrap();
-    assert!(args.iter().any(|a| a == "__entitlements"), "{args:?}");
-    assert!(args.iter().any(|a| a == "__ents_der"), "{args:?}");
-    assert!(out.path().join("Keychain.entitlements").is_file());
-    assert!(out.path().join("Keychain.entitlements.der").is_file());
+        assert!(args.iter().any(|a| a == "__entitlements"), "{args:?}");
+        assert!(args.iter().any(|a| a == "__ents_der"), "{args:?}");
+        assert!(xml.is_file());
+        assert!(der.is_file());
+        entitlements.remove().unwrap();
+        assert!(!xml.exists());
+        assert!(!der.exists());
+    }
+
+    // Dropping the guard on a failed link also removes temp entitlement files.
+    let out = tempfile::tempdir().unwrap();
+    let bundle = out.path().join("Vault.app");
+    let xml = out.path().join("Keychain.entitlements");
+    let der = out.path().join("Keychain.entitlements.der");
+    {
+        let mut args = Vec::new();
+        let _guard = entitle_simulator_app_modules(
+            &mut args,
+            &bundle,
+            "dev.exact.vault",
+            true,
+            &packed,
+            false,
+        )
+        .unwrap();
+        assert!(xml.is_file());
+        assert!(der.is_file());
+    }
+    assert!(!xml.exists());
+    assert!(!der.exists());
 }
 
 #[test]
-fn native_view_entitlements_skip_non_native_device_and_account_origin_builds() {
+fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
+    let hello_dir = super::root().join("apps/hello");
+    let hello_plan = contract::compile_path(&hello_dir.join("app.contract")).unwrap();
+    let mut sources = Vec::new();
+    let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+    let hosts = select_opt_in_hosts(
+        &hello_plan,
+        &hello_dir,
+        false,
+        false,
+        false,
+        &mut sources,
+        &mut own,
+    )
+    .unwrap();
+    assert!(!hosts.native_views);
+    assert!(!own.packages.views);
+    assert!(!own.packages.calls);
+    let hello_packed = super::native_views::local::ios(&hello_plan, &hello_dir).unwrap();
+    assert!(!hello_packed.views);
+    assert!(!hello_packed.calls);
+
     let out = tempfile::tempdir().unwrap();
     let bundle = out.path().join("Hello.app");
-    for (simulator, native_views, has_account_origin) in [
-        (true, false, false),
-        (false, true, false),
-        (true, true, true),
-    ] {
+    for packages in [&own.packages, &hello_packed] {
+        assert!(!needs_simulator_keychain_entitlements(
+            true, packages, false
+        ));
         let mut args = Vec::new();
-        entitle_simulator_native_views(
+        let entitlements = entitle_simulator_app_modules(
+            &mut args,
+            &bundle,
+            "com.exact.hello",
+            true,
+            packages,
+            false,
+        )
+        .unwrap();
+        assert!(
+            args.is_empty(),
+            "apps/hello must add 0 entitlement args: {args:?}"
+        );
+        entitlements.remove().unwrap();
+    }
+
+    for (simulator, views, calls, has_account_origin) in [
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, true, true, false),
+        (true, true, false, true),
+        (true, false, true, true),
+        (true, true, true, true),
+    ] {
+        let packages = packages_with(views, calls);
+        assert!(!needs_simulator_keychain_entitlements(
+            simulator,
+            &packages,
+            has_account_origin
+        ));
+        let mut args = Vec::new();
+        let entitlements = entitle_simulator_app_modules(
             &mut args,
             &bundle,
             "org.exact.native",
             simulator,
-            native_views,
+            &packages,
             has_account_origin,
         )
         .unwrap();
         assert!(
             args.is_empty(),
-            "expected no entitlement args for sim={simulator} nv={native_views} acct={has_account_origin}: {args:?}"
+            "expected no entitlement args for sim={simulator} views={views} calls={calls} acct={has_account_origin}: {args:?}"
         );
+        entitlements.remove().unwrap();
     }
     assert!(!out.path().join("Keychain.entitlements").exists());
+    assert!(!out.path().join("Keychain.entitlements.der").exists());
 }
 
 #[test]
@@ -111,6 +315,55 @@ fn video_retirement_forwards_the_departure_only_when_video_is_linked() {
         assert_eq!(hook.is_some(), video);
         if let Some(hook) = hook {
             assert!(hook.contains("view.retireVideoView(child, keepingDisplay: keepingDisplay)"));
+        }
+    }
+}
+
+#[test]
+fn only_standalone_images_need_the_empty_list_configuration_hook() {
+    use super::super::swift_hooks::SwiftHooks;
+    for images in [false, true] {
+        for grouped_rows in [false, true] {
+            let mut out = String::new();
+            SwiftHooks {
+                images,
+                appearance: true,
+                grouped_rows,
+                ..SwiftHooks::default()
+            }
+            .emit(&mut out);
+            assert_eq!(
+                out.contains("func listSymbolConfiguration"),
+                images && !grouped_rows
+            );
+            assert!(!out.contains("UIListContentConfiguration"));
+        }
+    }
+}
+
+#[test]
+fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
+    use super::super::swift_hooks::SwiftHooks;
+    for colour_scopes in [false, true] {
+        for window_host in [false, true] {
+            let mut out = String::new();
+            SwiftHooks {
+                colour_scopes,
+                window_host,
+                ..SwiftHooks::default()
+            }
+            .emit(&mut out);
+            let root = out
+                .lines()
+                .find(|line| line.contains("func routeScopeRoot"));
+            assert_eq!(root.is_some(), colour_scopes);
+            if let Some(root) = root {
+                assert_eq!(
+                    root.contains("host.controllers[visit]?.viewIfLoaded"),
+                    window_host
+                );
+                assert_eq!(root.contains("{ nil }"), !window_host);
+            }
         }
     }
 }

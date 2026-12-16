@@ -521,10 +521,10 @@ fn seeded_stalled_checker_fails_with_a_bundle_deadline_and_bounds_close() {
         bin.join("esbuild"),
     )
     .unwrap();
-    let real_checker = ["lib/tsc", "bin/tsc"]
-        .into_iter()
-        .find_map(|name| real_tools.join(name).canonicalize().ok())
-        .unwrap();
+    let real_checker = exact_js_ts_build::Tools::resolve_in(&real_tools)
+        .unwrap()
+        .checker()
+        .to_path_buf();
     let checker_copy = bin.join("native-tsc");
     fs::copy(&real_checker, &checker_copy).unwrap();
     let stub = bin.join("tsc");

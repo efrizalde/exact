@@ -23,4 +23,4 @@ fn count(args: &[Value], unit: u16) -> Result<Value, DataError> {
     ))
 }
 
-exact_logic_abi::export!(Letters, Letters);
+exact_logic_abi::export!(Letters, Letters, stateless);

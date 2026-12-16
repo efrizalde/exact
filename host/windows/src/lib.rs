@@ -1,17 +1,29 @@
 //! Windows presentation trial (LLP 1197 D1 and D4). One engine per window.
+use display::host::ExactApp;
 pub use display::paint::{Effect, Quad};
 pub use display::{Frame, Held, Host};
+use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
+use exact_plan::Plan;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use std::{collections::HashMap, time::Duration};
 
 #[cfg(windows)]
 mod win32;
-#[cfg(windows)]
-pub use win32::run;
 #[cfg(all(windows, feature = "quads"))]
 pub use win32::run_animated;
+#[cfg(windows)]
+pub use win32::{run, run_program, with_window};
 
-mod offsets;
-use offsets::Effects;
+#[cfg(all(windows, feature = "directwrite"))]
+mod labels;
+#[cfg(all(windows, feature = "directwrite", feature = "quads"))]
+pub use labels::hardware::DeviceText;
+#[path = "win32/wheel.rs"]
+mod wheel;
+use display::paint::Effects;
 
 type Sample = dyn FnMut(&Host, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
     + Send
@@ -69,14 +81,109 @@ impl Animation {
         now: Duration,
         spare: &mut Vec<u32>,
         batch: &mut Vec<Quad>,
-        show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
+        mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
-        dispatch_frame::<false>(host, input, spare, Some(batch), Some((self, now)), show)
+        dispatch_frame::<false, false>(
+            host,
+            input,
+            spare,
+            Some(batch),
+            Some((self, now)),
+            None,
+            |frame, q, _, _| show(frame, q),
+        )
     }
 }
 
+const LINKS: Links = Links {
+    data: None,
+    fetches: None,
+    ..exact_core_link::dynamic(StyleColumn::Neutral)
+};
+
+/// Only checked plans can reach CreateWindowExW. The loose-plan runner has
+/// no application functions, network, picture loader or native editor.
+pub struct Program {
+    app: Arc<ExactApp>,
+    next: AtomicU64,
+    url: String,
+    #[cfg(all(windows, feature = "directwrite"))]
+    directwrite: bool,
+}
+
+impl Program {
+    pub fn decode(bytes: &[u8], url: &str) -> Result<Self, String> {
+        let plan = Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(bytes)
+            .map_err(|e| format!("rebuild with contract build --target windows: {e:?}"))?;
+        Self::admit(plan, url)
+    }
+
+    /// Compare native paragraph layout with the default bitmap preview.
+    #[cfg(all(windows, feature = "directwrite"))]
+    pub fn with_directwrite(mut self) -> Self {
+        self.directwrite = true;
+        self
+    }
+
+    pub fn app(&self) -> &ExactApp {
+        &self.app
+    }
+
+    pub fn admit(plan: Plan, url: &str) -> Result<Self, String> {
+        let admission = LINKS.admit_selected::<false>(&plan)?;
+        for node in plan.nodes.iter() {
+            use NodeType::*;
+            match NodeType::from_wire(node.node_type) {
+                Some(View | Text | ScrollView | List | Pressable | Control) => (),
+                Some(TextInput) => return Err("Windows text services are unavailable".into()),
+                Some(kind) => return Err(format!("Windows preview cannot display {kind:?}")),
+                None => return Err("unknown node type".into()),
+            }
+        }
+        if !plan.fetches.is_empty() {
+            return Err("Windows preview has no HTTP carrier".into());
+        }
+        if let Some(name) = exact_core_plan::app_source_names(&plan).next() {
+            return Err(format!(
+                "Windows preview has no application function for {name}"
+            ));
+        }
+        if !plan.modules.is_empty() {
+            return Err("Windows preview cannot load native modules".into());
+        }
+        let mut command = None;
+        exact_core_plan::any_command(&plan, |name, _| {
+            command.get_or_insert_with(|| name.to_owned());
+            true
+        });
+        if let Some(command) = command {
+            return Err(format!(
+                "Windows preview cannot execute the host command {command}"
+            ));
+        }
+        if plan.bindings.iter().any(|binding| {
+            binding.kind == exact_plan::BindingKind::Prop
+                && binding.id == exact_core_plan::vocab::PropId::Target as u16
+        }) {
+            return Err("Windows preview does not support link targets".into());
+        }
+        admission.require_supported()?;
+        Ok(Self {
+            app: ExactApp::new(plan),
+            next: AtomicU64::new(1),
+            url: url.into(),
+            #[cfg(all(windows, feature = "directwrite"))]
+            directwrite: false,
+        })
+    }
+}
+
+/// Client coordinates are physical pixels. Wheel travel is in layout pixels.
+#[derive(Clone, Copy)]
 pub enum Input {
     Size(u32, u32),
+    /// A physical extent and DPI for a window with a persistent viewport.
+    Resize((u32, u32), u32),
     Down(i32, i32),
     Up(i32, i32),
     Cancel,
@@ -85,6 +192,239 @@ pub enum Input {
     Expose,
     Tick,
     Close,
+}
+
+/// A window gives messages the identity of the targets visible at receipt.
+#[derive(Clone, Default)]
+pub struct Targets(Arc<AtomicU64>);
+
+pub struct Message {
+    input: Input,
+    window: Targets,
+    version: u64,
+}
+
+impl Targets {
+    pub fn capture(&self, input: Input) -> Message {
+        Message {
+            input,
+            window: self.clone(),
+            version: self.0.load(Ordering::Acquire),
+        }
+    }
+}
+
+struct Viewport {
+    targets: Targets,
+    text: TextLayer,
+    wheel_since: u64,
+    sampled: bool,
+    pending: Vec<Quad>,
+    revision: u64,
+    pixels: (u32, u32),
+    shown: (u32, u32),
+    #[cfg(all(windows, feature = "directwrite"))]
+    labels: Option<labels::Labels>,
+}
+
+impl Viewport {
+    fn accept(&self, message: &Message) -> Option<Input> {
+        if !Arc::ptr_eq(&message.window.0, &self.targets.0) {
+            return None;
+        }
+        let current = self.targets.0.load(Ordering::Acquire);
+        Some(match message.input {
+            Input::Wheel(..) if message.version >= self.wheel_since => message.input,
+            Input::Down(..) | Input::Up(..) | Input::Wheel(..) | Input::Stroke(..)
+                if message.version == 0 || message.version != current =>
+            {
+                Input::Cancel
+            }
+            input => input,
+        })
+    }
+
+    fn publish(&mut self, changed: bool, same_port: bool) {
+        if changed || self.shown != self.pixels {
+            let version = self.targets.0.fetch_add(1, Ordering::Release) + 1;
+            if !same_port || self.shown != self.pixels {
+                self.wheel_since = version;
+            }
+        }
+        self.shown = self.pixels;
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct TextLayer {
+    #[cfg(all(windows, feature = "directwrite"))]
+    labels: Option<Arc<[labels::Ink]>>,
+}
+
+impl TextLayer {
+    pub fn len(&self) -> usize {
+        #[cfg(all(windows, feature = "directwrite"))]
+        if let Some(labels) = &self.labels {
+            return labels.len();
+        }
+        0
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+pub struct Display {
+    pub host: Host,
+    view: Viewport,
+    spare: Vec<u32>,
+    batch: Vec<Quad>,
+}
+
+fn layout((w, h): (u32, u32), dpi: u32) -> Result<(u32, u32), String> {
+    if dpi == 0 || w == 0 || h == 0 {
+        return Err("cannot lay out a window without a client area and DPI".into());
+    }
+    let logical = |n: u32| ((n as u64 * 96 + dpi as u64 / 2) / dpi as u64).max(1) as u32;
+    Ok((logical(w), logical(h)))
+}
+
+impl Display {
+    pub fn boot(plan: Plan, pixels: (u32, u32), dpi: u32) -> Result<Self, String> {
+        Self::open(&Program::admit(plan, "/")?, pixels, dpi, || {})
+    }
+
+    pub fn open(
+        program: &Program,
+        pixels: (u32, u32),
+        dpi: u32,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Self::start(program, pixels, dpi, Targets::default(), wake)
+    }
+
+    fn start(
+        program: &Program,
+        pixels: (u32, u32),
+        dpi: u32,
+        targets: Targets,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let size = layout(pixels, dpi)?;
+        let id = program.next.fetch_add(1, Ordering::Relaxed);
+        #[cfg(all(windows, feature = "directwrite"))]
+        let labels = program
+            .directwrite
+            .then(labels::Labels::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        #[cfg(all(windows, feature = "directwrite"))]
+        let platform = labels
+            .as_ref()
+            .map(|labels| labels.platform())
+            .unwrap_or_else(|| Box::new(display::font::Measurer));
+        #[cfg(not(all(windows, feature = "directwrite")))]
+        let platform = Box::new(display::font::Measurer);
+        let host = Host::boot_window_measured(
+            &program.app,
+            (id, &program.url),
+            ((), ()),
+            size,
+            LINKS,
+            wake,
+            platform,
+        )?;
+        Ok(Self {
+            host,
+            view: Viewport {
+                targets,
+                text: TextLayer::default(),
+                wheel_since: 1,
+                sampled: false,
+                pending: Vec::new(),
+                revision: 0,
+                pixels,
+                shown: pixels,
+                #[cfg(all(windows, feature = "directwrite"))]
+                labels,
+            },
+            spare: Vec::new(),
+            batch: Vec::new(),
+        })
+    }
+
+    pub fn targets(&self) -> Targets {
+        self.view.targets.clone()
+    }
+
+    pub fn deliver(
+        &mut self,
+        message: Message,
+        show: impl FnMut(Frame, (u32, u32)) -> Result<Frame, String>,
+    ) -> Result<bool, String> {
+        let Some(input) = self.view.accept(&message) else {
+            return Ok(true);
+        };
+        self.dispatch(input, show)
+    }
+
+    pub fn dispatch(
+        &mut self,
+        input: Input,
+        mut show: impl FnMut(Frame, (u32, u32)) -> Result<Frame, String>,
+    ) -> Result<bool, String> {
+        dispatch_frame::<false, false>(
+            &mut self.host,
+            input,
+            &mut self.spare,
+            None,
+            None,
+            Some(&mut self.view),
+            |frame, batch, pixels, _| show(frame, pixels).map(|frame| (frame, batch)),
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn composed_text(
+        &mut self,
+        message: Message,
+        animation: Option<(&mut Animation, Duration)>,
+        show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
+    ) -> Result<bool, String> {
+        let Some(input) = self.view.accept(&message) else {
+            return Ok(true);
+        };
+        dispatch_frame::<true, true>(
+            &mut self.host,
+            input,
+            &mut self.spare,
+            Some(&mut self.batch),
+            animation,
+            Some(&mut self.view),
+            show,
+        )
+    }
+
+    /// Retain the hardware commands and the hit map for the same displayed frame.
+    pub fn composed(
+        &mut self,
+        message: Message,
+        animation: Option<(&mut Animation, Duration)>,
+        mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32)) -> Result<(Frame, Vec<Quad>), String>,
+    ) -> Result<bool, String> {
+        let Some(input) = self.view.accept(&message) else {
+            return Ok(true);
+        };
+        dispatch_frame::<true, false>(
+            &mut self.host,
+            input,
+            &mut self.spare,
+            Some(&mut self.batch),
+            animation,
+            Some(&mut self.view),
+            |frame, batch, pixels, _| show(frame, batch, pixels),
+        )
+    }
 }
 
 pub fn dispatch(
@@ -113,9 +453,11 @@ pub fn dispatch_layers(
     input: Input,
     spare: &mut Vec<u32>,
     batch: Option<&mut Vec<Quad>>,
-    show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
+    mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
-    dispatch_frame::<false>(host, input, spare, batch, None, show)
+    dispatch_frame::<false, false>(host, input, spare, batch, None, None, |frame, q, _, _| {
+        show(frame, q)
+    })
 }
 
 /// A hardware presenter clears its target before drawing a nonempty batch.
@@ -126,18 +468,45 @@ pub fn dispatch_composed(
     spare: &mut Vec<u32>,
     batch: &mut Vec<Quad>,
     animation: Option<(&mut Animation, Duration)>,
-    show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
+    mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
-    dispatch_frame::<true>(host, input, spare, Some(batch), animation, show)
+    dispatch_frame::<true, false>(
+        host,
+        input,
+        spare,
+        Some(batch),
+        animation,
+        None,
+        |frame, q, _, _| show(frame, q),
+    )
 }
 
-fn dispatch_frame<const HARDWARE: bool>(
+fn position(host: &Host, view: Option<&Viewport>, x: i32, y: i32) -> (f32, f32) {
+    let Some(view) = view else {
+        return (x as f32, y as f32);
+    };
+    #[cfg(all(windows, feature = "directwrite"))]
+    if let Some(labels) = &view.labels {
+        return labels.shown.logical(x, y);
+    }
+    // Invert the displayed stretch, including rounding at fractional DPI.
+    let (width, height) = host
+        .presented()
+        .map_or(host.size(), |p| (p.frame.width, p.frame.height));
+    (
+        x as f32 * width as f32 / view.shown.0 as f32,
+        y as f32 * height as f32 / view.shown.1 as f32,
+    )
+}
+
+fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool>(
     host: &mut Host,
     input: Input,
     spare: &mut Vec<u32>,
     mut batch: Option<&mut Vec<Quad>>,
     mut animation: Option<(&mut Animation, Duration)>,
-    mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
+    mut view: Option<&mut Viewport>,
+    mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
     let revision = animation
         .as_ref()
@@ -150,15 +519,37 @@ fn dispatch_frame<const HARDWARE: bool>(
     }
     let expose = matches!(input, Input::Expose);
     match input {
-        Input::Size(w, h) => {
-            if w != 0 && h != 0 && (w, h) != host.size() {
-                host.resize((w, h))?;
+        Input::Size(w, h) | Input::Resize((w, h), _) if w == 0 || h == 0 => (),
+        Input::Size(w, h) | Input::Resize((w, h), _) => {
+            let pixels = (w, h);
+            let size = if let Input::Resize(_, dpi) = input {
+                layout(pixels, dpi)?
+            } else {
+                pixels
+            };
+            if view.is_none() && size != pixels {
+                return Err("scaled input needs a window viewport".into());
+            }
+            if size != host.size() {
+                host.resize(size)?;
+            }
+            if let Some(v) = view.as_mut() {
+                v.pixels = pixels;
             }
         }
-        Input::Down(x, y) => host.pointer_down(x as f32, y as f32)?,
-        Input::Up(x, y) => host.pointer_up(x as f32, y as f32)?,
+        Input::Down(px, py) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.pointer_down(x, y)?;
+        }
+        Input::Up(px, py) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.pointer_up(x, y)?;
+        }
         Input::Cancel => host.pointer_leave(),
-        Input::Wheel(x, y, dy) => host.wheel(x as f32, y as f32, dy)?,
+        Input::Wheel(px, py, dy) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.wheel(x, y, dy)?;
+        }
         Input::Stroke(key, held, repeat) => {
             if host.stroke(key, held, repeat)? != display::After::Stay {
                 return Ok(false);
@@ -170,12 +561,25 @@ fn dispatch_frame<const HARDWARE: bool>(
     let mut due = animation
         .as_ref()
         .is_some_and(|(a, now)| a.next.is_some_and(|t| t <= *now));
-    if expose && !host.stale() && !due {
+    let dest = view.as_ref().map_or(host.size(), |v| v.pixels);
+    let resized = view.as_ref().is_some_and(|v| v.shown != dest);
+    #[cfg(all(windows, feature = "directwrite"))]
+    let native = view.as_ref().is_some_and(|v| v.labels.is_some());
+    #[cfg(not(all(windows, feature = "directwrite")))]
+    let native = false;
+    due |= native && resized;
+    due |= !COLLECT && view.as_ref().is_some_and(|v| !v.text.is_empty());
+    if (expose || resized) && !host.stale() && !due {
         if let Some(previous) = host.presented() {
             show(
                 previous.frame.clone(),
                 batch.as_deref().cloned().unwrap_or_default(),
+                dest,
+                view.as_ref().map(|v| v.text.clone()).unwrap_or_default(),
             )?;
+            if let Some(v) = view.as_mut() {
+                v.publish(false, false);
+            }
         }
     }
     // Acknowledging a frame can release a queued revision. Show that one
@@ -183,7 +587,7 @@ fn dispatch_frame<const HARDWARE: bool>(
     while host.stale() || due {
         due = false;
         const LIMIT: usize = 2 * 1024 * 1024;
-        let (width, height) = host.size();
+        let (width, height) = if native { dest } else { host.size() };
         let count = width as usize * height as usize;
         let limit = LIMIT.min(count.saturating_mul(2));
         let mut pixels = std::mem::take(spare);
@@ -192,8 +596,17 @@ fn dispatch_frame<const HARDWARE: bool>(
         } else if pixels.capacity() != 0 && pixels.capacity() < count && count <= LIMIT {
             pixels = Vec::with_capacity(count.next_power_of_two());
         }
+        // Keep the displayed commands available until the presenter accepts
+        // their replacement, even when a resize switches to a CPU upload.
+        let mut commands = if let Some((a, _)) = animation.as_mut() {
+            std::mem::take(&mut a.pending)
+        } else if let Some(v) = view.as_mut() {
+            std::mem::take(&mut v.pending)
+        } else {
+            Vec::new()
+        };
         let mut next = None;
-        let mut painted = if let Some((a, now)) = animation.as_mut() {
+        let effects = if let Some((a, now)) = animation.as_mut() {
             a.effects.clear();
             let effects = if let Some(sample) = &mut a.sample {
                 next = sample(host, *now, &mut a.effects)?;
@@ -208,31 +621,91 @@ fn dispatch_frame<const HARDWARE: bool>(
                     .unwrap_or_default();
                 Effects::rows(rows, &mut a.effects)
             };
-            host.stage_layers::<HARDWARE>(pixels, &mut a.pending, |id| effects.get(id))
-        } else if let Some(quads) = batch.as_deref_mut() {
-            host.stage_layers::<HARDWARE>(pixels, quads, |_| Effect::default())
+            Some(effects)
         } else {
-            host.stage_in(pixels, |_, _, _| false)
+            None
         };
-        if painted.controls.iter().any(|control| {
-            host.snapshot()
-                .item(control.node)
-                .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
-        }) {
+        let (mut painted, text) = match (effects, view.as_deref_mut()) {
+            #[cfg(all(windows, feature = "directwrite"))]
+            (
+                effects,
+                Some(Viewport {
+                    labels: Some(labels),
+                    ..
+                }),
+            ) => {
+                commands.clear();
+                labels.grid = display::frame::Grid::new(host.size(), dest);
+                let painted = host.stage_native_layers::<HARDWARE>(
+                    pixels,
+                    labels,
+                    COLLECT.then_some(&mut commands),
+                    |id| effects.as_ref().map_or_else(Effect::default, |e| e.get(id)),
+                );
+                let pending = std::mem::take(&mut labels.pending);
+                labels.check()?;
+                (
+                    painted,
+                    TextLayer {
+                        labels: (!pending.is_empty()).then(|| pending.into()),
+                    },
+                )
+            }
+            (Some(effects), _) => (
+                host.stage_layers::<HARDWARE>(pixels, &mut commands, |id| effects.get(id)),
+                TextLayer::default(),
+            ),
+            (None, _) if batch.is_some() => (
+                host.stage_static_layers::<HARDWARE>(pixels, &mut commands),
+                TextLayer::default(),
+            ),
+            (None, _) => (host.stage_in(pixels, |_, _, _| false), TextLayer::default()),
+        };
+        if !painted.has_only_readonly_rows()
+            && painted.controls.iter().any(|control| {
+                host.snapshot()
+                    .item(control.node)
+                    .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
+            })
+        {
             return Err(
                 "this Windows trial has no text services yet; use a page without fields".into(),
             );
         }
-        let quads = match animation.as_mut() {
-            Some((a, _)) => std::mem::take(&mut a.pending),
-            None => batch.as_deref_mut().map(std::mem::take).unwrap_or_default(),
-        };
-        let (frame, quads) = show(painted.frame, quads)?;
+        let (frame, quads) = show(painted.frame, commands, dest, text.clone())?;
+        if let Some(v) = view.as_mut() {
+            let revision = host.snapshot().header.revision;
+            // Focus ink alone must not cancel a button-up already in the queue.
+            let changed = v.revision != revision
+                || host.presented().is_none_or(|old| {
+                    old.controls != painted.controls || old.scrollers != painted.scrollers
+                });
+            // Rows can move under the cursor while the list itself stays put.
+            let same_port = std::mem::take(&mut v.sampled)
+                && host.presented().is_some_and(|old| {
+                    let ([a], [b]) = (&old.scrollers[..], &painted.scrollers[..]) else {
+                        return false;
+                    };
+                    a.node == b.node
+                        && a.port == b.port
+                        && a.content == b.content
+                        && a.offset != b.offset
+                });
+            #[cfg(all(windows, feature = "directwrite"))]
+            if let Some(labels) = &mut v.labels {
+                labels.shown = labels.grid;
+            }
+            v.text = text;
+            v.publish(changed, same_port);
+            v.revision = revision;
+        }
         if let Some(current) = batch.as_deref_mut() {
             let previous = std::mem::replace(current, quads);
             if let Some((a, _)) = animation.as_mut() {
                 a.pending = previous;
                 a.next = next;
+            } else if let Some(v) = view.as_mut() {
+                v.pending = previous;
             }
         }
         painted.frame = frame;

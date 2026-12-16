@@ -35,7 +35,7 @@ const RUN_FRAMES: [&str; 3] = [
 
 fn fault(engine: &mut IbexEngine, module: &CompiledModule, export: &str) -> String {
     match engine.call_stateless(module, export, &[PlanValue::str("disk")], None) {
-        Err(RuntimeFault::RuntimeError { detail }) => detail,
+        Err(RuntimeFault::RuntimeError { detail, .. }) => detail,
         other => panic!("{export}: {other:?}"),
     }
 }

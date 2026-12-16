@@ -202,6 +202,7 @@ fn search_font_survives_editor_changes_and_style_removal() {
         ("$0.family != 0", "false", "authored face"),
         ("if previous == nil {", "if true {", "restore first"),
         ("editor.font = previous.font", "editor.font = nil", "restore first"),
+        ("editor.adjustsFontForContentSizeCategory = false", "", "restore current size"),
         ("editor.adjustsFontForContentSizeCategory = previous.scales", "editor.adjustsFontForContentSizeCategory = true", "restore replacement"),
         ("objc_setAssociatedObject(editor, SearchFont.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)", "_ = previous", "live change"),
     ] {
@@ -628,6 +629,27 @@ enum Main {
         session.pressed.last?.0 == 41 && session.pressed.last?.1 == 2,
         "untagged tab selection must still dispatch press on node 41; got \(session.pressed)"
       )
+    }
+
+    if #available(iOS 26.0, *), let controller = clearedTbc {
+      let host = TabBarHost.attached(to: session)!
+      check(!host.tabBarController(controller, shouldSelectTab: controller.tabs[1]),
+            "UIKit must wait for the committed tab")
+      check(session.pressed.last?.0 == 42 && controller.selectedIndex == 0,
+            "a press alone must not select the destination")
+      var animated: Bool?
+      let selection = controller.observe(\.selectedTab, options: [.prior]) { _, change in
+        if change.isPrior { animated = UIView.areAnimationsEnabled }
+      }
+      snap.tabBars[40]?.selected_index = 1
+      snap.tabBarItems[41]?.flags = 0
+      snap.tabBarItems[42]?.flags = 1
+      session.syncTabBarHost()
+      selection.invalidate()
+      check(controller.selectedIndex == 1 && nav.view.window === window,
+            "the committed tab must immediately host the navigation stack")
+      check(animated == !UIAccessibility.isReduceMotionEnabled,
+            "a visible tab change must respect the system motion preference")
     }
 
     // 5. Hiding navigation bar restores authored identifier onto body button.

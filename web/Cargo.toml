@@ -27,6 +27,7 @@ exact-diag = { path = "../diag" }
 exact-op = { path = "../cli/op" }
 exact-core-engine = { path = "../engine/core-engine", features = ["ssr"] }
 exact-core-eval = { path = "../engine/core-eval" }
+exact-core-plan = { path = "../engine/core-plan" }
 exact-core-regions = { path = "../engine/core-regions" }
 exact-core-route = { path = "../engine/core-route" }
 exact-data-seam = { path = "../data/seam" }
@@ -83,7 +84,6 @@ exact-canvas = { path = "../canvas" }
 exact-scene = { path = "../scene" }
 exact-core-engine = { path = "../engine/core-engine", features = ["development"] }
 exact-core-link = { path = "../engine/core-link" }
-exact-core-plan = { path = "../engine/core-plan" }
 brotli = "9"
 exact-engine-slice = { path = "../engine/slice" }
 exact-style-api = { path = "../engine/style/api" }

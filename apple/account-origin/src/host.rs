@@ -444,13 +444,13 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             .map(Engine::take_cancelled)
             .unwrap_or_default();
         for call in door.take_calls() {
-            let failure = CallFailure {
-                kind: CallFailureKind::Unavailable,
-                message: format!(
+            let failure = CallFailure::new(
+                CallFailureKind::Unavailable,
+                format!(
                     "the Apple account host answers no app call `{}`",
                     call.source
                 ),
-            };
+            );
             door.deliver(&call.capability, Reply::Called(Err(failure)));
         }
         let open = door.attempt().cloned();

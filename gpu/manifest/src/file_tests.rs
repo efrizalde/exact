@@ -4,7 +4,9 @@ fn entries() -> [BakedMetalVariant; 2] {
     let first = crate::tests::variant();
     let mut reflection = first.reflection.clone();
     reflection.key.0[0] += 1;
-    reflection.entries[0].vertex_inputs.push(1);
+    reflection.entries[0]
+        .vertex_inputs
+        .push(VertexInput::new(1, ScalarKind::Float));
     let second = BakedMetalVariant::new(
         vec![exact_gpu_device::VertexLayout {
             stride: 8,
@@ -98,6 +100,19 @@ fn seeded_manifest_file_refuses_reordered_and_equal_keys() {
 }
 
 #[test]
+fn seeded_layouts_for_one_key_must_describe_the_same_module() {
+    let [a, mut b] = entries();
+    b.key = a.key;
+    b.reflection.key = a.key;
+    b.manifest_sha256 = b.digest();
+    encode_metal_manifest(std::slice::from_ref(&b)).unwrap();
+    let mut variants = [a, b];
+    variants.sort_by_key(|v| v.vertex_layouts_hash);
+    let err = decode_metal_manifest(&unchecked(&variants)).unwrap_err();
+    assert!(err.contains("conflicting Metal shader reflection"), "{err}");
+}
+
+#[test]
 fn seeded_manifest_file_refuses_hostile_counts() {
     let mut w = Writer::default();
     write(&entries()[..1], &mut w).unwrap();
@@ -146,13 +161,32 @@ fn seeded_manifest_file_refuses_ambiguous_shader_entries() {
 }
 
 #[test]
-fn seeded_metal_file_version_3_is_refused() {
-    let mut w = Writer::default();
-    MAGIC.put(&mut w);
-    3u32.put(&mut w);
-    w.elements(&entries()[..1]);
-    assert_eq!(
-        decode_metal_manifest(&w.bytes).unwrap_err(),
-        "unsupported Metal manifest file version"
-    );
+fn seeded_untyped_shader_abis_require_rebaking() {
+    let untyped = |magic: [u8; 8], abi: &str| {
+        let mut w = Writer::default();
+        magic.put(&mut w);
+        w.blob(abi.strip_suffix("/typed-vertex-inputs").unwrap().as_bytes());
+        0u64.put(&mut w);
+        w.bytes
+    };
+    let vk = untyped(*b"EXVKMNF1", crate::vulkan::VULKAN_SHADER_ABI);
+    let dx = untyped(*b"EXDXMNF1", crate::dxil::DXIL_SHADER_ABI);
+    for error in [
+        decode_vulkan_manifest(&vk).unwrap_err(),
+        decode_dxil_manifest(&dx).unwrap_err(),
+    ] {
+        assert!(error.contains("shader ABI; fix: rebake"), "{error}");
+    }
+}
+
+#[test]
+fn seeded_older_metal_file_versions_are_refused() {
+    let mut bytes = encode_metal_manifest(&entries()).unwrap();
+    for version in [3u32, 4] {
+        bytes[8..12].copy_from_slice(&version.to_le_bytes());
+        assert_eq!(
+            decode_metal_manifest(&bytes).unwrap_err(),
+            "unsupported Metal manifest file version; fix: rebake the shader bundle"
+        );
+    }
 }

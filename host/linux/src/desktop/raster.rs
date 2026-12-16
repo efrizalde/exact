@@ -1,0 +1,307 @@
+//! A session shares a decoded image among the nodes that currently name it.
+use super::*;
+use exact_core_engine::ImageNodeRow;
+use exact_image_api::ImageSize;
+use std::sync::Arc;
+
+#[derive(Clone)]
+enum Asset {
+    Pixels(Arc<api::Raster>),
+    Illustration((f32, f32), vector::Graphic),
+}
+
+impl Asset {
+    fn dimensions(&self) -> (f32, f32) {
+        match self {
+            Self::Pixels(p) => (p.width as f32, p.height as f32),
+            Self::Illustration(size, _) => *size,
+        }
+    }
+}
+
+enum State {
+    Pending(u64),
+    Ready(Asset),
+    Failed,
+}
+
+#[derive(Clone)]
+pub(super) struct Outcome {
+    pub row: ImageNodeRow,
+    pub generation: u32,
+    pub loaded: bool,
+}
+
+pub(super) struct Cache {
+    notified: HashMap<u32, Outcome>,
+    inputs: api::Images,
+    current: HashMap<String, State>,
+    displayed: HashMap<(u32, u32), String>,
+    events: Sender<Action>,
+    serial: u64,
+    pending: usize,
+}
+
+pub(super) struct Photo {
+    asset: Option<Asset>,
+    failed: bool,
+    fit: u32,
+}
+
+impl Cache {
+    pub fn new(inputs: api::Images, events: Sender<Action>) -> Self {
+        Self {
+            inputs,
+            notified: HashMap::new(),
+            current: HashMap::new(),
+            displayed: HashMap::new(),
+            events,
+            serial: 0,
+            pending: 0,
+        }
+    }
+
+    pub fn outcomes(
+        &mut self,
+        scene: &exact_scene::Snapshot,
+        rows: &[ImageNodeRow],
+        drawings: &HashMap<u32, vector::Graphic>,
+    ) -> Vec<Outcome> {
+        let mut next = HashMap::new();
+        let mut changes = Vec::new();
+        for row in rows.iter().filter(|row| row.observes_result) {
+            let Some(item) = scene.item(row.node) else {
+                continue;
+            };
+            let generation = item.node.generation;
+            let loaded = if row.kind == 2 {
+                drawings.contains_key(&row.node)
+            } else {
+                match self.current.get(&row.source) {
+                    Some(State::Ready(_)) => true,
+                    Some(State::Failed) => false,
+                    _ => continue,
+                }
+            };
+            let prior = self.notified.remove(&row.node).filter(|old| {
+                old.generation == generation
+                    && old.row.kind == row.kind
+                    && old.row.source == row.source
+            });
+            let result = prior.unwrap_or_else(|| {
+                let outcome = Outcome {
+                    row: row.clone(),
+                    generation,
+                    loaded,
+                };
+                changes.push(outcome.clone());
+                outcome
+            });
+            next.insert(row.node, result);
+        }
+        self.notified = next;
+        changes
+    }
+
+    pub fn finish(&mut self, url: String, serial: u64, image: Option<api::Raster>) {
+        self.pending -= 1;
+        if matches!(self.current.get(&url),Some(State::Pending(s)) if *s==serial) {
+            let state = self.decoded(image);
+            self.current.insert(url, state);
+        }
+    }
+
+    fn decoded(&self, image: Option<api::Raster>) -> State {
+        let held = self
+            .current
+            .values()
+            .map(|v| match v {
+                State::Ready(Asset::Pixels(p)) => p.rgba.len(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        match image {
+            Some(p) if held + p.rgba.len() <= 64 * 1024 * 1024 => {
+                State::Ready(Asset::Pixels(Arc::new(p)))
+            }
+            _ => State::Failed,
+        }
+    }
+
+    fn start(&mut self, http: &impl Http, url: &str) {
+        if self.current.contains_key(url) {
+            return;
+        }
+        let state = if let Some(data) = self.inputs.files.get(url) {
+            if url.ends_with(".svg") {
+                match api::illustration(data) {
+                    Ok((size, record)) => State::Ready(Asset::Illustration(
+                        size,
+                        vector::Graphic::illustration(record),
+                    )),
+                    Err(_) => State::Failed,
+                }
+            } else {
+                self.decoded(api::png(data).ok())
+            }
+        } else if self.inputs.permits(url) {
+            if self.pending >= 4 {
+                return;
+            }
+            self.serial += 1;
+            let serial = self.serial;
+            let tx = self.events.clone();
+            let name = url.to_owned();
+            if http.image(
+                url.to_owned(),
+                Box::new(move |image| {
+                    let _ = tx.send(Action::Image(name, serial, image));
+                }),
+            ) {
+                self.pending += 1;
+                State::Pending(serial)
+            } else {
+                State::Failed
+            }
+        } else {
+            State::Failed
+        };
+        self.current.insert(url.to_owned(), state);
+    }
+
+    pub fn resolve(
+        &mut self,
+        http: &impl Http,
+        scene: &exact_scene::Snapshot,
+        rows: &[ImageNodeRow],
+        symbol: f32,
+    ) -> (HashMap<u32, Photo>, Vec<ImageSize>) {
+        let mut held = rows
+            .iter()
+            .map(|r| r.source.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        self.displayed.retain(|&(node, generation), _| {
+            scene
+                .item(node)
+                .is_some_and(|it| it.node.generation == generation)
+        });
+        held.extend(self.displayed.values().map(String::as_str));
+        self.current.retain(|url, _| held.contains(url.as_str()));
+        let mut displayed = HashMap::new();
+        let mut photos = HashMap::new();
+        let mut sizes = Vec::new();
+        for row in rows {
+            let Some(item) = scene.item(row.node) else {
+                continue;
+            };
+            let (width, height) = if row.kind == 2 {
+                (symbol, symbol)
+            } else {
+                self.start(http, &row.source);
+                let state = self.current.get(&row.source);
+                let key = (row.node, item.node.generation);
+                // Keep the last good picture while its replacement is pending
+                // or failed. Never report its dimensions for a different URL.
+                let painted = if matches!(state, Some(State::Ready(_))) {
+                    Some(&row.source)
+                } else {
+                    self.displayed.get(&key)
+                };
+                let asset = painted.and_then(|url| match self.current.get(url) {
+                    Some(State::Ready(image)) => {
+                        displayed.insert(key, url.clone());
+                        Some(image.clone())
+                    }
+                    _ => None,
+                });
+                photos.insert(
+                    row.node,
+                    Photo {
+                        asset,
+                        failed: matches!(state, Some(State::Failed)),
+                        fit: row.fit,
+                    },
+                );
+                let Some(State::Ready(image)) = state else {
+                    continue;
+                };
+                image.dimensions()
+            };
+            sizes.push(ImageSize {
+                node: row.node,
+                generation: item.node.generation,
+                session: scene.header.session,
+                revision: scene.header.revision,
+                source: row.source.clone(),
+                width,
+                height,
+            });
+        }
+        self.displayed = displayed;
+        (photos, sizes)
+    }
+}
+
+impl AsRef<[u8]> for Pixels {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.rgba
+    }
+}
+struct Pixels(Arc<api::Raster>);
+
+impl Photo {
+    #[cfg(feature = "canvas-trial")]
+    pub(super) fn canvas(bitmap: Option<Arc<api::Raster>>) -> Self {
+        Self {
+            asset: bitmap.map(Asset::Pixels),
+            failed: false,
+            fit: 0,
+        }
+    }
+
+    pub fn apply(&self, widget: &Widget) {
+        let area = super::drawing_area(widget);
+        let asset = self.asset.clone();
+        let pixbuf = match &asset {
+            Some(Asset::Pixels(p)) => Some(gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+                &glib::Bytes::from_owned(Pixels(p.clone())),
+                gtk4::gdk_pixbuf::Colorspace::Rgb,
+                true,
+                8,
+                p.width as i32,
+                p.height as i32,
+                (4 * p.width) as i32,
+            )),
+            _ => None,
+        };
+        let (fit, failed) = (self.fit, self.failed);
+        area.set_draw_func(move |area, cr, w, h| {
+            let Some(image) = &asset else {
+                if failed {
+                    cr.set_source_color(&area.color());
+                    cr.rectangle(1., 1., 14., 12.);
+                    cr.move_to(1., 13.);
+                    cr.line_to(15., 1.);
+                    let _ = cr.stroke();
+                }
+                return;
+            };
+            let (iw, ih) = image.dimensions();
+            let (iw, ih) = (f64::from(iw), f64::from(ih));
+            let [left, top, width, height] = crate::frame::image_box(fit, w, h, iw, ih);
+            cr.translate(left, top);
+            cr.scale(width / iw, height / ih);
+            cr.rectangle(0., 0., iw, ih);
+            cr.clip();
+            if let Some(image) = &pixbuf {
+                cr.set_source_pixbuf(image, 0., 0.);
+                cr.source().set_extend(cairo::Extend::Pad);
+                let _ = cr.paint();
+            } else if let Asset::Illustration(_, graphic) = image {
+                let dark = area.settings().is_gtk_application_prefer_dark_theme();
+                let _ = graphic.draw(cr, iw, ih, dark, area.color());
+            }
+        });
+        area.queue_draw();
+    }
+}

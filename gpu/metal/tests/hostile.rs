@@ -6,10 +6,13 @@
 
 use exact_gpu_bake::bake_metal;
 use exact_gpu_device::*;
-use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode};
+use exact_gpu_manifest::{
+    BakedMetalVariant, MetalMathMode, decode_metal_manifest, encode_metal_manifest,
+};
 use exact_gpu_metal::MetalDevice;
 
-/// `vs_in` and `vs_none` are served by a layout supplying location 0; `vs_far` is not.
+/// A float at location 0 serves `vs_in` and `vs_none`. `vs_far` needs another
+/// location and `vs_bits` needs an integer at the same location.
 const WGSL: &str = "
 @group(0) @binding(0) var<uniform> u: vec4f;
 @vertex fn vs_in(@location(0) x: f32) -> @builtin(position) vec4f {
@@ -20,6 +23,9 @@ const WGSL: &str = "
 }
 @vertex fn vs_far(@location(1) y: f32) -> @builtin(position) vec4f {
     return vec4f(y, 0.0, 0.0, 1.0) + u;
+}
+@vertex fn vs_bits(@location(0) bits: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(bits), 0.0, 0.0, 1.0);
 }
 @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }
 ";
@@ -291,6 +297,19 @@ fn pipeline_after_buffer(key: ShaderKey, vertex: &str, vertices: Vec<VertexLayou
 #[test]
 fn seeded_unserved_pipelines_are_refused_in_frame_preflight() {
     let base = baked();
+    let mut bits = layout();
+    bits.attributes[0].format = VertexFormat::Uint32;
+    let packed = bake_metal(
+        WGSL,
+        std::slice::from_ref(&bits),
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    assert_eq!(base.reflection, packed.reflection);
+    let mut variants = [base.clone(), packed];
+    variants.sort_by_key(|v| v.vertex_layouts_hash);
+    let bundle = encode_metal_manifest(&variants).unwrap();
     let wide = VertexLayout {
         stride: 8,
         ..layout()
@@ -301,10 +320,22 @@ fn seeded_unserved_pipelines_are_refused_in_frame_preflight() {
             vec![layout()],
             "Metal variant holds no vertex entry `vs_far`",
         ),
+        (
+            "vs_bits",
+            vec![layout()],
+            "Metal variant holds no vertex entry `vs_bits`",
+        ),
+        (
+            "vs_in",
+            vec![bits.clone()],
+            "Metal variant holds no vertex entry `vs_in`",
+        ),
         ("vs_in", vec![wide], "missing Metal variant"),
     ] {
         let mut device = MetalDevice::new(Default::default()).unwrap();
-        device.register_shaders(vec![base.clone()]).unwrap();
+        device
+            .register_shaders(decode_metal_manifest(&bundle).unwrap())
+            .unwrap();
         #[cfg(debug_assertions)]
         device.reset_counters();
         device.submit(
@@ -323,21 +354,31 @@ fn seeded_unserved_pipelines_are_refused_in_frame_preflight() {
         assert_eq!(device.counters().allocations, 0, "{vertex}");
     }
     let mut device = MetalDevice::new(Default::default()).unwrap();
-    device.register_shaders(vec![base.clone()]).unwrap();
-    for (i, vertex) in ["vs_in", "vs_none"].into_iter().enumerate() {
+    device
+        .register_shaders(decode_metal_manifest(&bundle).unwrap())
+        .unwrap();
+    for (i, (vertex, input)) in [
+        ("vs_in", layout()),
+        ("vs_none", layout()),
+        ("vs_bits", bits),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let id = SubmissionId(i as u64 + 1);
-        let mut frame = pipeline_after_buffer(base.key, vertex, vec![layout()]);
+        let mut frame = pipeline_after_buffer(base.key, vertex, vec![input]);
         if i > 0 {
+            let handle = Handle::new(i as u32, 1);
             frame.commands.drain(..4);
             frame.commands.insert(
                 0,
-                Command::CreateBakedShaderModule(Handle::new(1, 1), base.key, Default::default()),
+                Command::CreateBakedShaderModule(handle, base.key, Default::default()),
             );
             let Command::CreateRenderPipeline(h, desc) = &mut frame.commands[1] else {
                 unreachable!()
             };
-            *h = Handle::new(1, 1);
-            desc.shader = Handle::new(1, 1);
+            *h = Handle::new(i as u32, 1);
+            desc.shader = handle;
         }
         device.submit(id, &frame);
         let replies = device.poll();

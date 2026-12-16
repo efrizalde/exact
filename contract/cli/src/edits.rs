@@ -169,30 +169,35 @@ pub fn sha256_revision(text: &str) -> String {
 
 /// Convert a 1-based `(line, col, end_col)` [`Span`] into clamped UTF-8 byte offsets `[start, end)`.
 pub fn span_byte_range(text: &str, span: Span) -> Option<(usize, usize)> {
-    if span.line == 0 {
-        return None;
+    let start = match span.line {
+        0 => return None,
+        1 => 0,
+        n => text.match_indices('\n').nth(n as usize - 2)?.0 + 1,
+    };
+    let line = text[start..].split('\n').next()?;
+    Some(on_line(line, start, span))
+}
+
+/// Resolve spans against one immutable source, indexing lines as they are requested.
+pub fn span_ranges(text: &str) -> impl FnMut(Span) -> Option<(usize, usize)> + '_ {
+    let mut breaks = Vec::new();
+    move |span| indexed_range(text, &mut breaks, span)
+}
+
+fn indexed_range(text: &str, breaks: &mut Vec<usize>, span: Span) -> Option<(usize, usize)> {
+    let line = span.line.checked_sub(1)? as usize;
+    while breaks.len() <= line {
+        let start = breaks.last().map_or(0, |at| at + 1);
+        let rest = text.get(start..)?;
+        breaks.push(start + rest.find('\n').unwrap_or(rest.len()));
     }
-    let mut line_start = 0usize;
-    let mut cur_line = 1u32;
-    while cur_line < span.line {
-        let rel = text[line_start..].find('\n')?;
-        line_start += rel + 1;
-        cur_line += 1;
-    }
-    let line_end = text[line_start..]
-        .find('\n')
-        .map_or(text.len(), |r| line_start + r);
-    let col_start = span.col.saturating_sub(1) as usize;
-    let col_end = span.end_col.max(span.col).saturating_sub(1) as usize;
-    let mut start = (line_start + col_start).min(line_end);
-    let mut end = (line_start + col_end).min(line_end);
-    while start > line_start && !text.is_char_boundary(start) {
-        start -= 1;
-    }
-    while end > start && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    Some((start, end))
+    let start = line.checked_sub(1).map_or(0, |i| breaks[i] + 1);
+    Some(on_line(&text[start..breaks[line]], start, span))
+}
+
+fn on_line(line: &str, start: usize, span: Span) -> (usize, usize) {
+    let at = |col: u32| start + line.floor_char_boundary(col.saturating_sub(1) as usize);
+    (at(span.col), at(span.end_col.max(span.col)))
 }
 
 /// Unambiguous non-Contract tag aliases harvested as `MachineApplicable` renames.
@@ -233,7 +238,8 @@ fn single_edit_fix(
 
 /// Harvest structured edits for a single `CompileError` given its exact file text.
 pub fn fixes_for_error(error: &CompileError, file_display: &str, text: &str) -> Vec<DiagnosticFix> {
-    fixes_for_error_with_hole(error, None, file_display, text)
+    let range = span_byte_range(text, error.span);
+    fixes_for_error_with_hole(error, None, file_display, text, range)
 }
 
 /// Harvest structured edits for a single `CompileError`, preferring typed [`HoleInfo`]
@@ -243,9 +249,9 @@ fn fixes_for_error_with_hole(
     hole: Option<&contract_types::HoleInfo>,
     file_display: &str,
     text: &str,
+    range: Option<(usize, usize)>,
 ) -> Vec<DiagnosticFix> {
     let mut fixes = Vec::new();
-    let range = span_byte_range(text, error.span);
 
     // 1. `syntax-method-form`: `length(xs)` -> `xs.length`, `method(recv, args)` -> `recv.method(args)`.
     if error.id == "syntax-method-form" {
@@ -698,40 +704,7 @@ pub(crate) fn check_path_source_in(
         .flatten();
 
     let mut warnings = Vec::new();
-    let (compiled, checked) = crate::lowered::compile_path_warned_with_holes_in(
-        cx,
-        path,
-        src,
-        contract_lower::CaptureSites::None,
-        false,
-        contract_lower::Profile::Web,
-        Some(&mut warnings),
-    );
-    // Unmapped render warnings use the root declaration, which can follow imports and types.
-    if compiled.is_ok()
-        && warnings
-            .iter()
-            .any(|w| w.id == "lower-termination-bound" && Some(w.span) == checked.root)
-    {
-        let mut mapped_warnings = Vec::new();
-        let (mapped_res, _) = crate::lowered::compile_path_warned_with_holes_in(
-            cx,
-            path,
-            src,
-            contract_lower::CaptureSites::Mapped,
-            false,
-            contract_lower::Profile::Web,
-            Some(&mut mapped_warnings),
-        );
-        if mapped_res.is_ok() {
-            warnings.retain(|w| w.id != "lower-termination-bound");
-            warnings.extend(
-                mapped_warnings
-                    .into_iter()
-                    .filter(|w| w.id == "lower-termination-bound"),
-            );
-        }
-    }
+    let (compiled, checked) = crate::lowered::check_path_with_holes(cx, path, src, &mut warnings);
     warnings.sort_by_key(crate::warning_rank);
 
     // Harvest multi-file missing-`use` fixes when any `contract-use-missing` fired.
@@ -773,37 +746,26 @@ pub(crate) fn check_path_source_in(
 
     let mut diagnostics = Vec::new();
     let ok = compiled.is_ok();
-    let raw_errors: Vec<CompileError> = match compiled {
-        Ok(_) => Vec::new(),
-        Err(errs) => errs,
-    };
-
-    for err in raw_errors.into_iter().chain(warnings) {
-        let fdisp = err
-            .file
-            .as_deref()
-            .map(|p| display_for_target(path, p))
-            .unwrap_or_else(|| display.clone());
-        let ftext = files
-            .entry(fdisp.clone())
-            .or_insert_with(|| {
-                if let Some(p) = err.file.as_deref() {
-                    if p == path || p == canonical {
-                        src.to_string()
-                    } else {
-                        crate::workspace_policy::diagnostic_source(
-                            cx.policy.as_mut(),
-                            p,
-                            checked.texts.get(p),
-                        )
-                        .unwrap_or_default()
-                    }
-                } else {
-                    src.to_string()
-                }
-            })
-            .clone();
-
+    let mut breaks = BTreeMap::new();
+    for err in compiled.err().into_iter().flatten().chain(warnings) {
+        let p = err.file.as_deref().unwrap_or(path);
+        let fdisp = if p == path {
+            display.clone()
+        } else {
+            display_for_target(path, p)
+        };
+        let ftext = files.entry(fdisp.clone()).or_insert_with(|| {
+            if p == canonical {
+                src.to_string()
+            } else {
+                crate::workspace_policy::diagnostic_source(
+                    cx.policy.as_mut(),
+                    p,
+                    checked.texts.get(p),
+                )
+                .unwrap_or_default()
+            }
+        });
         let hole = if err.id == "type-hole" {
             checked
                 .holes
@@ -832,12 +794,11 @@ pub(crate) fn check_path_source_in(
             Vec::new()
         };
         if fixes.is_empty() && !ftext.is_empty() {
-            fixes = fixes_for_error_with_hole(&err, hole.as_ref(), &fdisp, &ftext);
-        }
-        if fixes.is_empty() && !ftext.is_empty() {
-            let err_path = err.file.as_deref().unwrap_or(path);
-            if let Some(fix) = sibling_use_fix(cx.policy.as_mut(), &err, err_path, &fdisp, &ftext) {
-                fixes.push(fix);
+            let lines = breaks.entry(fdisp.clone()).or_default();
+            let range = indexed_range(ftext, lines, err.span);
+            fixes = fixes_for_error_with_hole(&err, hole.as_ref(), &fdisp, ftext, range);
+            if fixes.is_empty() {
+                fixes.extend(sibling_use_fix(cx.policy.as_mut(), &err, p, &fdisp, ftext));
             }
         }
         diagnostics.push(CheckDiagnostic {

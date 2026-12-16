@@ -51,7 +51,7 @@ pub fn decode_dxil_manifest(bytes: &[u8]) -> Result<Vec<BakedDxilShader>, String
             return Err("invalid DXIL manifest magic");
         }
         if r.blob()? != DXIL_SHADER_ABI.as_bytes() {
-            return Err("unsupported DXIL shader ABI");
+            return Err("unsupported DXIL shader ABI; fix: rebake the shader bundle");
         }
         let entries = r.list()?;
         if !r.0.is_empty() {

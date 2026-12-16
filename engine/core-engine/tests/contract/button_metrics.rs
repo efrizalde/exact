@@ -61,6 +61,53 @@ fn style_and_environment_replace_the_face_on_the_first_revision() {
     }
 }
 
+#[test]
+fn prominent_and_clear_glass_use_their_native_face_on_the_first_pass() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column align-items="flex-start":
+      button "Go" buttonStyle="prominent-glass" -exact-control-size="small"
+      button "Go" buttonStyle="prominent-glass" -exact-control-size="regular"
+      button "Go" buttonStyle="prominent-glass" -exact-control-size="large"
+      button "Go" buttonStyle="clear-glass" -exact-control-size="small"
+      button "Go" buttonStyle="clear-glass" -exact-control-size="regular"
+      button "Go" buttonStyle="clear-glass" -exact-control-size="large"
+"#,
+    )
+    .unwrap();
+    let mut inputs = host(VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, inputs).unwrap();
+    engine.set_native_button_sizing(true);
+    let measured = std::rc::Rc::new(std::cell::RefCell::new(std::collections::BTreeSet::new()));
+    let seen = measured.clone();
+    let face = |[style, size]: [u32; 2]| (10. * style as f32 + 2. * size as f32, 9. + size as f32);
+    let metrics = ButtonMetrics::new(1, move |r| {
+        seen.borrow_mut().insert(r.configuration);
+        let (width, height) = face(r.configuration);
+        [width, height, 7.]
+    });
+    assert_eq!(engine.set_button_metrics(metrics), Verdict::Accepted);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let ack = received(&mut engine, &mut scene);
+    let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
+    let faces = [[10, 1], [10, 2], [10, 3], [11, 1], [11, 2], [11, 3]];
+    for (&node, configuration) in kids.iter().zip(faces) {
+        let material = scene.row::<exact_scene::Material>(node).unwrap().0;
+        assert_eq!(
+            [material.button_style, material.control_size],
+            configuration
+        );
+        let frame = &scene.item(node).unwrap().node;
+        assert_eq!((frame.width, frame.height), face(configuration));
+    }
+    assert_eq!(*measured.borrow(), faces.into_iter().collect());
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    assert!(engine.take_revision().unwrap().is_none());
+}
+
 #[cfg(exact_canvas_images)]
 #[test]
 fn the_first_pass_sees_symbol_dimensions_without_image_feedback() {

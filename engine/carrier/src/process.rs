@@ -28,7 +28,16 @@ pub struct Carrier {
 impl Carrier {
     /// Start `command` and hear each answer, then its end, through `heard`.
     pub fn start(
+        command: Command,
+        heard: impl Fn(Heard) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Self::start_bounded(command, u64::MAX, heard)
+    }
+
+    /// Limit the bytes read for a single line, including its terminator.
+    pub fn start_bounded(
         mut command: Command,
+        line_limit: u64,
         heard: impl Fn(Heard) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let (input, stdin) = input::pair().map_err(|e| e.to_string())?;
@@ -55,8 +64,23 @@ impl Carrier {
             }
         });
         std::thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
-                let Ok(line) = line else { break };
+            use std::io::Read;
+            let mut pipe = BufReader::new(output);
+            loop {
+                let mut line = String::new();
+                let Ok(n) = pipe
+                    .by_ref()
+                    .take(line_limit.saturating_add(1))
+                    .read_line(&mut line)
+                else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                if n as u64 > line_limit {
+                    return heard(Heard::Ended("carrier reply exceeds the line budget".into()));
+                }
                 let Some(json) = line.strip_prefix(MARK) else {
                     continue;
                 };

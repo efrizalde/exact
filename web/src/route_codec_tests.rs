@@ -894,6 +894,39 @@ console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefor
 }
 
 #[test]
+fn tabs_without_query_keys_encode_just_the_checked_context() {
+    let compiled = contract::compile(include_str!("../tests/workloads/routes.contract")).unwrap();
+    let plan = Plan::new(&compiled);
+    let spec = CodecSpec::from_plan(&plan);
+    let cases = [
+        ("/items/7", false),
+        ("/items/7?_context=%2F", false),
+        ("/items/7?_context=%2Fother#part", false),
+        ("/items/7?extra=1&_context=%2Fother", true),
+        ("/items/7?extra=1", false),
+        ("/items/7?id=8", false),
+        ("/items/7?_context=%2F&_context=%2Fother", false),
+        ("/items/7?_context=%2Fitems%2F1", false),
+    ];
+    for opening in [false, true] {
+        let js = emit(&spec, opening);
+        let decoded = eval_js_codec(&js, &cases);
+        assert_eq!(decoded[0]["url"], "/items/7");
+        assert_eq!(decoded[1]["url"], decoded[0]["url"]);
+        assert_eq!(decoded[2]["url"], "/items/7?_context=%2Fother");
+        assert_eq!(decoded[3]["url"], decoded[2]["url"]);
+        if !opening {
+            assert_eq!(decoded[2]["fragment"], "part");
+        }
+        assert_eq!(decoded[4]["reason"], "UnknownParameter");
+        assert_eq!(decoded[5]["reason"], "Duplicate");
+        assert_eq!(decoded[6]["reason"], "Duplicate");
+        assert_eq!(decoded[7]["reason"], "Placement");
+        assert!(!js.contains("const qPairs="));
+    }
+}
+
+#[test]
 fn cross_host_rust_and_emitted_js_agree_on_contexts_redirects_fragments_and_types() {
     let source = r#"routes nav
   tab home "/"

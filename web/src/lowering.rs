@@ -6,7 +6,8 @@ use crate::{
 };
 use exact_plan::bytecode::Instruction;
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, Value};
-use std::{collections::BTreeSet, rc::Rc};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 type Args = Vec<Rc<Expr>>;
 type Checked<T> = Result<T, String>;
@@ -318,22 +319,22 @@ pub(crate) struct Body {
     pub writes: Vec<(u32, Expr)>,
     pub checks: Args,
     pub staging: Vec<Stage>,
-    pub temporaries: Vec<usize>,
+    pub temporaries: bool,
+}
+
+#[derive(Default)]
+struct Lowering {
+    used: BTreeMap<usize, usize>,
+    // Include depth so reuse cannot bypass the expansion limit.
+    pure: HashMap<(u32, usize), Expr>,
 }
 
 pub(crate) fn lower(plan: &Plan, code: Code) -> Checked<Body> {
-    lower_at(plan, code, &[], 0, false, &mut BTreeSet::new())
+    lower_at(plan, code, None, 0, &mut Lowering::default())
 }
 
 pub(crate) fn parameters(plan: &Plan, code: Code, args: &[Expr]) -> Checked<Body> {
-    lower_at(
-        plan,
-        code,
-        args,
-        0,
-        plan.router.is_none(),
-        &mut BTreeSet::new(),
-    )
+    lower_at(plan, code, Some(args), 0, &mut Lowering::default())
 }
 
 fn scalar_slot(plan: &Plan, id: u32) -> bool {
@@ -435,11 +436,15 @@ struct Choice {
     start: Frame,
 }
 
-fn temporary(used: &mut BTreeSet<usize>, mut pc: usize) -> usize {
-    while !used.insert(pc) {
-        pc += 1;
-    }
-    pc
+// Coalesce occupied [start, end) ranges so a repeated PC skips to the first free ID.
+fn temporary(used: &mut BTreeMap<usize, usize>, pc: usize) -> usize {
+    let (start, id) = match used.range(..=pc).next_back() {
+        Some((&start, &end)) if pc <= end => (start, end),
+        _ => (pc, pc),
+    };
+    let end = used.remove(&(id + 1)).unwrap_or(id + 1);
+    used.insert(start, end);
+    id
 }
 
 impl Frame {
@@ -449,7 +454,7 @@ impl Frame {
         mut yes: Frame,
         prefix: (usize, usize),
         pc: usize,
-        used: &mut BTreeSet<usize>,
+        used: &mut BTreeMap<usize, usize>,
     ) -> Checked<()> {
         let no_checks = all(self.checks.split_off(prefix.0));
         self.checks.extend(branch_check(
@@ -523,10 +528,9 @@ fn call(plan: &Plan, f: Stdlib, args: Args) -> Expr {
 fn lower_at(
     plan: &Plan,
     code: Code,
-    args: &[Expr],
+    args: Option<&[Expr]>,
     depth: usize,
-    checked: bool,
-    used: &mut BTreeSet<usize>,
+    ctx: &mut Lowering,
 ) -> Checked<Body> {
     if depth > 32 {
         return Err("derive depth above 32".into());
@@ -539,10 +543,11 @@ fn lower_at(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
     let routed = plan.router.is_some();
+    let checked = args.is_some() && !routed;
     for (index, i) in ops.iter().enumerate() {
         while joins.last().is_some_and(|(end, ..)| *end == i.pc) {
             let (_, test, yes, prefix) = joins.pop().unwrap();
-            frame.merge(&test, yes, prefix, i.pc, used)?;
+            frame.merge(&test, yes, prefix, i.pc, &mut ctx.used)?;
         }
         // The scalar writer can consume a singleton list directly through length.
         let list_length = checked
@@ -557,7 +562,7 @@ fn lower_at(
             }
         }
         let id = i.args[0] as u32;
-        let value = match i.op {
+        let mut value = match i.op {
             Opcode::Number => Expr::Number(i.number),
             Opcode::Str => Expr::Text(plan.str(exact_plan::StrId(id)).into()),
             Opcode::Bool => Expr::Bool(id != 0),
@@ -572,14 +577,21 @@ fn lower_at(
             }
             Opcode::LoadSlot => Expr::Slot(id),
             Opcode::LoadParam => args
-                .get(id as usize)
+                .and_then(|params| params.get(id as usize))
                 .cloned()
                 .ok_or("unbound action parameter")?,
             Opcode::LoadDerive => {
+                if let Some(value) = ctx.pure.get(&(id, depth)) {
+                    frame.stack.push(Rc::new(value.clone()));
+                    continue;
+                }
                 let derive = &plan.derives[id as usize];
-                let body = lower_at(plan, derive.body, args, depth + 1, checked, used)?;
+                let body = lower_at(plan, derive.body, args, depth + 1, ctx)?;
                 if !body.writes.is_empty() {
                     return Err("derive writes state".into());
+                }
+                if body.checks.is_empty() && body.staging.is_empty() {
+                    ctx.pure.insert((id, depth), body.value.clone());
                 }
                 frame.checks.extend(body.checks);
                 frame.staging.extend(body.staging);
@@ -595,13 +607,8 @@ fn lower_at(
                 continue;
             }
             Opcode::LoadLocal => {
-                frame.stack.push(
-                    frame
-                        .locals
-                        .get(id as usize)
-                        .cloned()
-                        .ok_or("unbound local")?,
-                );
+                let value = frame.locals.get(id as usize).ok_or("unbound local")?;
+                frame.stack.push(value.clone());
                 continue;
             }
             Opcode::DropLocal => {
@@ -635,14 +642,7 @@ fn lower_at(
             }
             Opcode::Call => {
                 let f = Stdlib::from_wire(id as u8).ok_or("unknown standard function")?;
-                let value = call(plan, f, operands(&mut frame.stack, f.arity())?);
-                if checked && matches!(value, Expr::Function(Stdlib::EscapeHtml, _)) {
-                    let id = temporary(used, i.pc);
-                    frame.staging.push(Stage::Value(id, value.clone()));
-                    Expr::Temporary(id, Rc::new(value))
-                } else {
-                    value
-                }
+                call(plan, f, operands(&mut frame.stack, f.arity())?)
             }
             Opcode::List => Expr::List(operands(&mut frame.stack, id as usize)?),
             Opcode::StoreSlot => {
@@ -659,46 +659,45 @@ fn lower_at(
             op => {
                 let arity = expr::primitive_arity(op).ok_or_else(|| format!("{op:?} lowering"))?;
                 let args = operands(&mut frame.stack, arity)?;
-                let bounded = op == Opcode::Concat && {
-                    args[0]
+                let unbounded = op == Opcode::Concat
+                    && args[0]
                         .text_bound()
                         .zip(args[1].text_bound())
                         .and_then(|(a, b)| a.checked_add(b))
-                        .is_some_and(|bytes| bytes <= exact_plan::strings::MAX_STRING)
-                };
-                let value = if op == Opcode::Concat && checked && !bounded {
+                        .is_none_or(|bytes| bytes > exact_plan::strings::MAX_STRING);
+                if checked && unbounded {
                     Expr::CheckedConcat(args)
                 } else {
-                    if op == Opcode::Concat && !routed && !checked && !bounded {
+                    if !routed && unbounded {
                         frame.checks.push(Rc::new(Expr::Fits(args.clone())));
                     }
                     Expr::Op(op, args)
-                };
-                if matches!(value, Expr::CheckedConcat(_))
-                    || checked && matches!(op, Opcode::Div | Opcode::Rem)
-                {
-                    let id = temporary(used, i.pc);
-                    frame.staging.push(Stage::Value(id, value.clone()));
-                    Expr::Temporary(id, Rc::new(value))
-                } else {
-                    value
                 }
             }
         };
+        let stage = match i.op {
+            Opcode::Call => matches!(value, Expr::Function(Stdlib::EscapeHtml, _)),
+            Opcode::Concat => matches!(value, Expr::CheckedConcat(_)),
+            Opcode::Div | Opcode::Rem => true,
+            _ => false,
+        };
+        if checked && stage {
+            let id = temporary(&mut ctx.used, i.pc);
+            frame.staging.push(Stage::Value(id, value.clone()));
+            value = Expr::Temporary(id, Rc::new(value));
+        }
         frame.stack.push(Rc::new(value));
     }
-    let mut stack = frame.stack;
-    if stack.is_empty() && !writes.is_empty() {
-        stack.push(Rc::new(Expr::Unit));
-    }
-    if stack.len() != 1 || !choices.is_empty() || !joins.is_empty() {
-        return Err("one expression result required".into());
-    }
+    let value = match (&frame.stack[..], &choices[..], &joins[..]) {
+        ([v], [], []) => (**v).clone(),
+        ([], [], []) if !writes.is_empty() => Expr::Unit,
+        _ => return Err("one expression result required".into()),
+    };
     Ok(Body {
-        value: (*stack.pop().unwrap()).clone(),
+        value,
         writes,
         checks: frame.checks,
         staging: frame.staging,
-        temporaries: used.iter().copied().collect(),
+        temporaries: !ctx.used.is_empty(),
     })
 }

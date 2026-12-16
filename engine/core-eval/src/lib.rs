@@ -20,6 +20,8 @@ use no_std_prelude::*;
 mod bounds;
 pub use bounds::Size as ValueSize;
 mod callback;
+mod row_number;
+pub use row_number::{row_number, RowNumber};
 pub mod calls;
 mod expressions;
 pub mod native_props;

@@ -47,11 +47,7 @@ pub(super) fn pack(out: &Path, manifest: &HostPackManifest, simulator: bool) -> 
     // Exercise both directions of the registration ABI. The sample's providers,
     // registration, resources and plan are never part of the published kit.
     build_at(
-        Options {
-            simulator,
-            development: false,
-            reference: false,
-        },
+        Options::release(simulator),
         ("module-host", &root().join("apps/frame/app.contract")),
         false,
         false,
@@ -139,9 +135,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     plist.usage_descriptions.extend(packages.purposes.clone());
     plist.authentication_schemes = packages.callbacks.iter().cloned().collect();
     for scheme in packages.url_schemes() {
-        if !plist.url_schemes.contains(&scheme) {
-            plist.url_schemes.push(scheme);
-        }
+        plist.add_url_scheme(&scheme);
     }
     let work = bundle
         .parent()
@@ -189,28 +183,23 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     ]));
     if simulator {
         args.extend(strings(&["-Xlinker", "-objc_stubs_small"]));
-        swift_link::entitle_simulator_native_views(
-            &mut args,
-            bundle,
-            &plist.bundle_id,
-            true,
-            packages.views,
-            false,
-        )?;
     }
+    let entitlements = swift_link::entitle_simulator_app_modules(
+        &mut args,
+        bundle,
+        &plist.bundle_id,
+        simulator,
+        &packages,
+        false,
+    )?;
     args.extend([
         "-o".into(),
         bundle.join(&plist.executable_name).display().to_string(),
     ]);
     run_in(app, "xcrun", &args)?;
+    entitlements.remove()?;
     if !simulator {
         compile_icon(manifest, app, bundle, &work, sdk_name, plist)?;
-    }
-    if simulator && packages.views {
-        let stage = work.parent().ok_or("missing staging directory")?;
-        for file in ["Keychain.entitlements", "Keychain.entitlements.der"] {
-            fs::remove_file(stage.join(file)).map_err(|e| e.to_string())?;
-        }
     }
     fs::remove_dir_all(&work).map_err(|e| e.to_string())?;
     Ok(())

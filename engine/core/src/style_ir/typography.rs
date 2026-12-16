@@ -1,5 +1,28 @@
-use super::{ComputedStyle, StylePropId as P, StyleValue as V};
+use super::{range, BodyFont, ComputedStyle, StylePropId as P, StyleValue as V};
 use crate::CoreFault;
+
+impl Default for BodyFont {
+    fn default() -> Self {
+        Self(range::Ranged {
+            units: 16 * 64,
+            precise: 0,
+        })
+    }
+}
+impl BodyFont {
+    /// A positive size in points: `None` at zero and the range's refusal outside it.
+    pub fn at(points: f32) -> Result<Option<Self>, CoreFault> {
+        let size = range::font_size(f64::from(points))?;
+        Ok((points > 0.).then_some(Self(size)))
+    }
+    /// A positive size inside the range.
+    pub fn from_points(points: f32) -> Option<Self> {
+        Self::at(points).ok().flatten()
+    }
+    pub fn points(self) -> f32 {
+        range::points(self.0.units, self.0.precise)
+    }
+}
 
 /// Apply CSS `text-transform` (`0=none, 1=uppercase, 2=lowercase, 3=capitalize`) to `text`
 /// (LLP 1064 D5). Zero allocation when `transform == 0`.

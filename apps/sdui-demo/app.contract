@@ -1,4 +1,4 @@
-// Cross-platform Server-Driven UI Showcase (Web, iOS, Android — LLP 1210.000, LLP 1020).
+// Cross-platform server-driven interface sample (LLP 1210.000).
 // Demonstrates:
 //   1. FirstParty `X3RS` remote screens with persistent Client Islands & Server Actions (`/` and `/section/:section`)
 //   2. Sandboxed `X3WD` zero-JS interactive widgets: mortgage + live chart, quiz, math & diagram (`/widgets`)
@@ -24,60 +24,60 @@ component SduiDemo:
   view:
     view navigationKey=`${current.id}` navigate=follow width="100%" height="100%":
       main width="100%" height="100%":
-        column width="100%" gap=16:
+        scroll width="100%" height="100%" box-sizing="border-box" padding=20 gap=20:
           header:
             column gap=8:
               h1 "Exact SDUI Showcase"
-              text "One Contract app driving FirstParty X3RS screens, Sandboxed X3WD widgets, and Tier 2b jailed artifacts across Web, iOS, and Android."
+              text "Explore server-driven screens, native widgets and an artifact preview."
               nav aria-label="SDUI showcase sections":
-                row gap=8:
+                row gap=20 flex-wrap="wrap":
                   link href=path("home") testId="nav-home":
                     text "Live Feed (X3RS)"
                   link href=path("widgets") testId="nav-widgets":
-                    text "Interactive Widgets (X3WD)"
+                    text "Widgets (X3WD)"
                   link href=path("artifacts") testId="nav-artifacts":
-                    text "Jailed Sandbox (Tier 2b)"
+                    text "Artifact preview"
           if isFeed:
             section:
               column gap=12:
                 h2 "FirstParty Remote Screen (X3RS)"
-                text "Server streams binary X3RS frames over HTTPS while Client Island state survives server refreshes."
+                text "Use the scratchpad, change the server counter, then refresh. The scratchpad keeps its local state."
                 nav aria-label="Feed sections":
-                  row gap=8:
+                  row gap=20 flex-wrap="wrap":
                     link href=path("section", "overview") testId="section-overview":
                       text "Overview"
                     link href=path("section", "finance") testId="section-finance":
                       text "Finance"
                     link href=path("section", "study") testId="section-study":
                       text "Study"
-                remote-surface testId="demo-remote-feed" width="100%":
+                remote-surface id="showcase-feed" min-height=440 testId="demo-remote-feed" width="100%":
                   text "Connecting to X3RS server..."
           if current.name == "widgets":
             section:
               column gap=16:
-                h2 "Sandboxed AI-Streamed Widgets (X3WD)"
-                text "Zero JavaScript, bounded acyclic State Cells, native VectorScene charts, TeX math, and auto-laid-out diagrams."
+                h2 "Sandboxed widgets (X3WD)"
+                text "Drag a slider to update the payment and chart, or try the architecture quiz."
                 column gap=8:
-                  h3 "Mortgage Calculator & 30-Year Amortization Chart"
-                  widget-surface testId="demo-widget-mortgage" width="100%":
+                  h3 "Mortgage calculator and amortization chart"
+                  widget-surface id="mortgage" min-height=624 testId="demo-widget-mortgage" width="100%":
                     text "Loading mortgage X3WD widget..."
                 column gap=8:
                   h3 "Interactive Architecture Quiz"
-                  widget-surface testId="demo-widget-quiz" width="100%":
+                  widget-surface id="quiz" min-height=340 testId="demo-widget-quiz" width="100%":
                     text "Loading quiz X3WD widget..."
                 column gap=8:
                   h3 "Server-Laid-Out Math & Pipeline Diagram"
-                  widget-surface testId="demo-widget-math-diagram" width="100%":
+                  widget-surface id="visuals" min-height=460 testId="demo-widget-math-diagram" width="100%":
                     text "Loading math & diagram widget..."
           if current.name == "artifacts":
             section:
               column gap=12:
-                h2 "Tier 2b Hardened WebView / Iframe Sandbox"
-                text "Zero live WebViews in lists. Opens one ephemeral, zero-egress sandbox on user tap."
+                h2 "Artifact preview (Tier 2b)"
+                text "The preview uses no browser. Hosts that support interactive artifacts can open one isolated session."
                 column gap=8 testId="demo-artifact-preview":
                   h3 "Orbital Double-Pendulum Simulation"
-                  text "Sandboxed HTML5 canvas running on a separate origin with connect-src 'none', 4 KiB gesture-gated WidgetEvents, and 60% viewport height clamp."
-                widget-surface testId="demo-artifact-host" width="100%":
+                  text "An interactive host displays the simulation in a separate, temporary browser session."
+                widget-surface id="pendulum" min-height=300 testId="demo-artifact-host" width="100%":
                   text "Sandbox closed (0 live WebViews)."
           if current.name == "notfound":
             section:

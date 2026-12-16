@@ -9,6 +9,7 @@ use crate::api::{self, Answer, Code, Mount, Op, Refused, Revisions, Until};
 use crate::Carries;
 mod between;
 mod layout;
+mod reads;
 mod replies;
 #[path = "selection.rs"]
 mod selection;
@@ -473,14 +474,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 return Ok(Answer::PublishedSite(self.published_site(target)));
             }
             Op::State(read) => Answer::State(self.read_state(&read)),
-            Op::TestValue(path) => {
-                return Ok(Answer::TestValue(match self.test_work {
-                    Some(_) => self.engine.test_value(&path),
-                    None => Err("reading test values requires an authored test session".into()),
-                }))
-            }
+            Op::TestValue(path) => return Ok(Answer::TestValue(self.read_test_value(&path))),
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
+            Op::Named(name) => Answer::Named(self.engine.named(&name)),
+            Op::DragOffer(target) => return Ok(Answer::DragOffer(self.drag_formats(&target))),
             Op::Show(target) => return Ok(Answer::Shown(self.show(target))),
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
             Op::Input(event) => {

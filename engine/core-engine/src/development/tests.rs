@@ -160,3 +160,136 @@ component App:
     let links = exact_core_link::emit_uikit(dormant.plan(), false, false, false, false).unwrap();
     assert!(links.contains("clipboard: Some(exact_core_plan::admit_clipboard::<true>)"));
 }
+
+#[cfg(not(exact_native))]
+#[test]
+fn change_only_switch_press_toggles_and_records_handler_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(
+        &entry,
+        r#"component App:
+  state shared = false
+  action toggle(next: bool):
+    shared = next
+  view:
+    column:
+      input type="checkbox" switch aria-label="Share" checked=shared change=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    let compiled = Compiled::new(&entry).unwrap();
+    let mut engine = CoreEngine::compiled(&compiled, 1).unwrap();
+    engine.open("/").unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "toggle".into(),
+        })
+        .unwrap()
+    else {
+        panic!("toggle switch missing");
+    };
+    let turn = engine.next_turn_index();
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&["shared".into()]).unwrap(), ["true"]);
+    let detail = engine.detail(turn).unwrap();
+    assert_eq!(detail.target.as_deref(), Some("toggle"));
+    assert_eq!(detail.handler.as_deref(), Some("toggle"));
+
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&["shared".into()]).unwrap(), ["false"]);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn change_only_switch_press_does_not_toggle_back_under_exact_native() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(
+        &entry,
+        r#"component App:
+  state shared = false
+  action toggle(next: bool):
+    shared = next
+  view:
+    column:
+      input type="checkbox" switch aria-label="Share" checked=shared change=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    let compiled = Compiled::new(&entry).unwrap();
+    let mut engine = CoreEngine::compiled(&compiled, 1).unwrap();
+    let identity = engine.shown_identity();
+    engine.open("/").unwrap();
+    let mut scene = exact_scene::Snapshot::default();
+    let sync_scene = |engine: &mut CoreEngine, scene: &mut exact_scene::Snapshot| {
+        if let Some(rev) = engine.take_revision().unwrap() {
+            scene.apply(&rev).unwrap();
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(
+                    rev.header.session,
+                    rev.header.revision,
+                    rev.header.generation,
+                )),
+                Verdict::Accepted
+            );
+        }
+    };
+    sync_scene(&mut engine, &mut scene);
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "toggle".into(),
+        })
+        .unwrap()
+    else {
+        panic!("toggle switch missing");
+    };
+    let generation = scene.item(node).expect("switch in scene").node.generation;
+    let target = Target::new(scene.header.revision, node, generation);
+    // UIKit `UISwitch` fires `.valueChanged` (`ControlInput`/`ControlChange`) and then
+    // `.touchUpInside` (`Event::Shown { Press }`). The trailing press must not flip it back.
+    for kind in [
+        exact_scene::NativeEvent::ControlInput,
+        exact_scene::NativeEvent::ControlChange,
+    ] {
+        assert_eq!(
+            engine.post_shown(
+                identity,
+                target.revision,
+                target.generation,
+                ShownInput::from(Event::Native {
+                    target,
+                    kind,
+                    value: "true".into(),
+                    request: 0,
+                }),
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_scene(&mut engine, &mut scene);
+    }
+    assert_eq!(engine.state(&["shared".into()]).unwrap(), ["true"]);
+
+    let turn = engine.next_turn_index();
+    assert_eq!(
+        engine.post_shown(
+            identity,
+            scene.header.revision,
+            scene.item(node).unwrap().node.generation,
+            ShownInput::from(Event::Press { node }),
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::CommitRefused);
+    assert_eq!(engine.state(&["shared".into()]).unwrap(), ["true"]);
+    assert_eq!(engine.detail(turn).unwrap().handler, None);
+
+    let direct_turn = engine.next_turn_index();
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::CommitRefused);
+    assert_eq!(engine.state(&["shared".into()]).unwrap(), ["true"]);
+    assert_eq!(engine.detail(direct_turn).unwrap().handler, None);
+}

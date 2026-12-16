@@ -34,9 +34,9 @@ pub(super) fn emit_effect_hooks(out: &mut String, hooks: &SwiftHooks) {
     }
     if hooks.motion {
         out.push_str(MOTION_HOOKS);
-        if hooks.box_shadow {
-            out.push_str("@MainActor @inline(__always) func pressShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] { BoxShadowHost.attached(to: view)?.outerLayers(for: id) ?? [] }\n");
-        }
+    }
+    if hooks.box_shadow {
+        out.push_str("@MainActor @inline(__always) func outerShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] { BoxShadowHost.attached(to: view)?.outerLayers(for: id) ?? [] }\n");
     }
     match (hooks.motion, hooks.gestures) {
         (true, true) => out.push_str(include_str!("../../../motion/GestureMotion.swift")),

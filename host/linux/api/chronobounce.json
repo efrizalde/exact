@@ -1,0 +1,25 @@
+{
+  "world": "chronobounce",
+  "abi": 1,
+  "save": 1,
+  "commands": [
+    "aim_left",
+    "aim_right",
+    "fire",
+    "rewind",
+    "reset"
+  ],
+  "numbers": {},
+  "record": {
+    "score": "number",
+    "combo": "number",
+    "bestStreak": "number",
+    "shotsLeft": "number",
+    "chimesRemaining": "number",
+    "aimDeg": "number",
+    "shardsCarried": "number",
+    "inFlight": "bool",
+    "won": "bool",
+    "note": "string"
+  }
+}

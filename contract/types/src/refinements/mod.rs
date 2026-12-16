@@ -57,6 +57,7 @@ pub(crate) fn check(
         file,
         types,
         by_target: valid_targets,
+        states: FactEnv::new(),
         fn_summaries: BTreeMap::new(),
         sink,
     };
@@ -319,6 +320,8 @@ struct Checker<'a, 'b> {
     types: &'a Types,
     by_target: BTreeMap<RefinementTarget, &'a ScalarRefinement>,
     fn_summaries: BTreeMap<String, VarFact>,
+    /// Declared state invariants. Branches copy only overrides and locals.
+    states: FactEnv,
     sink: &'b mut Sink,
 }
 
@@ -417,13 +420,14 @@ impl<'a> Checker<'a, '_> {
                 component: c.name.clone(),
                 state: st.name.clone(),
             };
-            if let Some(r) = self.by_target.get(&target).copied() {
+            let base = if let Some(r) = self.by_target.get(&target).copied() {
                 self.verify_expr(&st.expr, r, &env, scope);
-                env.insert(st.name.clone(), VarFact::from_kind(&r.kind));
+                VarFact::from_kind(&r.kind)
             } else {
-                let ty = ct.slots.get(i).cloned().unwrap_or(Ty::Unit);
-                env.insert(st.name.clone(), VarFact::from_ty(&ty));
-            }
+                VarFact::from_ty(ct.slots.get(i).unwrap_or(&Ty::Unit))
+            };
+            env.remove(&st.name);
+            self.states.insert(st.name.clone(), base);
         }
 
         // Seed derives to fixed point (bounded by `derives.len()`, max 64) so arbitrary-depth
@@ -475,11 +479,12 @@ impl<'a> Checker<'a, '_> {
             for req in &a.requires {
                 self.check_expr(&req.expr, &aenv, &ascope, Some(c));
             }
-            self.check_stmts(&a.body, &mut aenv, &ascope, c, ct, &locals);
+            self.check_stmts(&a.body, &mut aenv, &ascope, c, &locals);
         }
 
         // Check view tree.
         self.check_nodes(&c.view, &env, scope, c);
+        self.states.clear();
     }
 
     /// Reset unshadowed component states back to their declared base invariants (and unshadowed
@@ -488,30 +493,33 @@ impl<'a> Checker<'a, '_> {
         &self,
         env: &mut FactEnv,
         c: &Component,
-        ct: &crate::ComponentTypes,
         locals: &BTreeSet<String>,
     ) {
-        for (i, st) in c.states.iter().enumerate() {
-            if locals.contains(&st.name) {
-                continue;
+        for (name, value) in env.iter_mut() {
+            if let Some(base) = self.states.get(name).filter(|_| !locals.contains(name)) {
+                *value = *base;
             }
-            let key = RefinementTarget::State {
-                component: c.name.clone(),
-                state: st.name.clone(),
-            };
-            let base = self
-                .by_target
-                .get(&key)
-                .map(|r| VarFact::from_kind(&r.kind))
-                .unwrap_or_else(|| {
-                    let ty = ct.slots.get(i).cloned().unwrap_or(Ty::Unit);
-                    VarFact::from_ty(&ty)
-                });
-            env.insert(st.name.clone(), base);
         }
         for d in &c.derives {
             if !locals.contains(&d.name) {
                 env.insert(d.name.clone(), VarFact::default());
+            }
+        }
+    }
+
+    fn fact(&self, env: &FactEnv, name: &str) -> Option<VarFact> {
+        env.get(name).or_else(|| self.states.get(name)).copied()
+    }
+
+    /// Join visible names touched in a branch. Untouched states keep their invariant.
+    fn join_envs_into(&self, dst: &mut FactEnv, branches: &[&FactEnv]) {
+        let keys: BTreeSet<_> = branches.iter().flat_map(|env| env.keys()).collect();
+        for name in keys {
+            if self.fact(dst, name).is_some() {
+                let facts = branches
+                    .iter()
+                    .map(|env| self.fact(env, name).unwrap_or_default());
+                dst.insert(name.clone(), facts.reduce(VarFact::join).unwrap());
             }
         }
     }
@@ -522,7 +530,6 @@ impl<'a> Checker<'a, '_> {
         env: &mut FactEnv,
         scope: &Scope,
         c: &Component,
-        ct: &crate::ComponentTypes,
         outer_locals: &BTreeSet<String>,
     ) {
         let mut scope = scope.clone();
@@ -566,10 +573,10 @@ impl<'a> Checker<'a, '_> {
                     }
                     self.check_action_call_args(action, args, env, &scope, c);
                     if !body.is_empty() {
-                        self.check_stmts(body, env, &scope, c, ct, &locals);
+                        self.check_stmts(body, env, &scope, c, &locals);
                     }
                     // Conservatively drop branch-narrowed state facts across helper calls.
-                    self.reset_component_state_facts(env, c, ct, &locals);
+                    self.reset_component_state_facts(env, c, &locals);
                 }
                 Stmt::Command { name, args, .. } => {
                     for arg in args {
@@ -577,7 +584,7 @@ impl<'a> Checker<'a, '_> {
                     }
                     self.check_action_call_args(name, args, env, &scope, c);
                     if c.actions.iter().any(|a| a.name == *name) {
-                        self.reset_component_state_facts(env, c, ct, &locals);
+                        self.reset_component_state_facts(env, c, &locals);
                     }
                 }
                 Stmt::Send { args, .. } => {
@@ -593,12 +600,12 @@ impl<'a> Checker<'a, '_> {
                 } => {
                     self.check_expr(cond, env, &scope, Some(c));
                     let mut then_env = self.narrow_true(cond, env, &scope);
-                    self.check_stmts(then, &mut then_env, &scope, c, ct, &locals);
+                    self.check_stmts(then, &mut then_env, &scope, c, &locals);
                     let mut else_env = self.narrow_false(cond, env, &scope);
                     if !otherwise.is_empty() {
-                        self.check_stmts(otherwise, &mut else_env, &scope, c, ct, &locals);
+                        self.check_stmts(otherwise, &mut else_env, &scope, c, &locals);
                     }
-                    join_envs_into(env, &[&then_env, &else_env]);
+                    self.join_envs_into(env, &[&then_env, &else_env]);
                 }
                 Stmt::Match {
                     subject,
@@ -617,12 +624,12 @@ impl<'a> Checker<'a, '_> {
                     } else {
                         some_env.insert(some.0.clone(), VarFact::default());
                     }
-                    self.check_stmts(&some.1, &mut some_env, &some_scope, c, ct, &some_locals);
+                    self.check_stmts(&some.1, &mut some_env, &some_scope, c, &some_locals);
                     let mut none_env = env.clone();
                     if !none.is_empty() {
-                        self.check_stmts(none, &mut none_env, &scope, c, ct, &locals);
+                        self.check_stmts(none, &mut none_env, &scope, c, &locals);
                     }
-                    join_envs_into(env, &[&some_env, &none_env]);
+                    self.join_envs_into(env, &[&some_env, &none_env]);
                 }
                 Stmt::MatchArms { subject, arms, .. } => {
                     self.check_expr(subject, env, &scope, Some(c));
@@ -638,12 +645,12 @@ impl<'a> Checker<'a, '_> {
                                 arm_locals.insert(b.clone());
                             }
                         }
-                        self.check_stmts(&arm.body, &mut arm_env, &arm_scope, c, ct, &arm_locals);
+                        self.check_stmts(&arm.body, &mut arm_env, &arm_scope, c, &arm_locals);
                         post_arms.push(arm_env);
                     }
                     if !post_arms.is_empty() {
                         let refs: Vec<&FactEnv> = post_arms.iter().collect();
-                        join_envs_into(env, &refs);
+                        self.join_envs_into(env, &refs);
                     }
                 }
                 Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {}
@@ -1045,21 +1052,5 @@ impl<'a> Checker<'a, '_> {
                 }
             },
         }
-    }
-}
-
-/// Join post-branch environments back into `dst` for every variable visible in `dst`.
-fn join_envs_into(dst: &mut FactEnv, branches: &[&FactEnv]) {
-    let Some((&first, rest)) = branches.split_first() else {
-        return;
-    };
-    let keys: Vec<String> = dst.keys().cloned().collect();
-    for k in keys {
-        let mut acc = first.get(&k).copied().unwrap_or_default();
-        for b in rest {
-            let f = b.get(&k).copied().unwrap_or_default();
-            acc = acc.join(f);
-        }
-        dst.insert(k, acc);
     }
 }

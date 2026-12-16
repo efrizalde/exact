@@ -417,6 +417,30 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    pub(super) fn navigate_link(
+        &mut self,
+        id: exact_core::SlotId,
+        value: &str,
+        link_target: Option<&str>,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        let session = self.session.as_ref().expect("mounted target");
+        let reader = session.reader();
+        let kind = exact_plan::EventKind::Navigate;
+        let handler = reader.ancestor(id, |i| session.handler(i, kind).is_some());
+        // A Mac window owns its route. Only local navigation goes to the source's router.
+        if let Some(verdict) = link_target
+            .filter(|_| cfg!(exact_host_appkit) || handler.is_none())
+            .and_then(|t| self.open_link_target(value, t))
+        {
+            verdict
+        } else if let Some(id) = handler {
+            self.deliver_action(id, kind, Some(exact_plan::Value::str(value)), writes)
+        } else {
+            self.go(value, writes)
+        }
+    }
+
     pub(super) fn go(&mut self, location: &str, writes: &mut Vec<Write>) -> Verdict {
         self.navigate(
             |table, _, resolve, router| exact_route::go(table, router, &resolve(location)).0,

@@ -27,8 +27,8 @@ struct Drawn {
     asked: Vec<String>,
 }
 
-fn boot() -> (Host, Rc<RefCell<Drawn>>) {
-    let plan = contract::compile(PAGE).unwrap_or_else(|e| panic!("{e:?}"));
+fn boot(page: &str) -> (Host, Rc<RefCell<Drawn>>) {
+    let plan = contract::compile(page).unwrap_or_else(|e| panic!("{e:?}"));
     let mut host: Host = Host::boot(plan, "/", (), (), support::SMALL).unwrap();
     let drawn = Rc::new(RefCell::new(Drawn::default()));
     let app = drawn.clone();
@@ -56,7 +56,7 @@ fn at(host: &mut Host, x: i32, y: i32) -> u32 {
 
 #[test]
 fn an_image_shows_the_picture_given_for_its_source() {
-    let (mut host, drawn) = boot();
+    let (mut host, drawn) = boot(PAGE);
     assert_eq!(drawn.borrow().asked, ["scope"]);
     assert_eq!(at(&mut host, 0, 0), 0xff_ffff, "no picture yet: the ground");
     drawn.borrow_mut().next = Some(picture([
@@ -85,8 +85,54 @@ fn an_image_shows_the_picture_given_for_its_source() {
 }
 
 #[test]
+fn the_same_picture_fits_each_box_and_stays_inside_it() {
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    column
+      image "scope" width=4 height=4 object-fit="contain" aria-label="Contain"
+      image "scope" width=2 height=2 object-fit="cover" aria-label="Cover"
+      image "scope" width=8 height=6 object-fit="scale-down" aria-label="Scale down"
+      image "scope" width=2 height=4 object-fit="none" aria-label="None"
+      image "scope" width=2 height=1 object-fit="scale-down" aria-label="Shrink"
+"#,
+    );
+    drawn.borrow_mut().next = Some(picture([
+        GREY, BLACK, BLACK, GREY, GREY, BLACK, BLACK, GREY,
+    ]));
+    let (black, grey, white) = (0x00_0000, 0x80_8080, 0xff_ffff);
+    host.settle().unwrap();
+    let frame = host.frame().unwrap();
+    let row = |y| [0, 1, 2, 3].map(|x| frame.pixel(x, y).unwrap() & 0x00ff_ffff);
+    assert_eq!(row(0), [white; 4]);
+    assert_eq!(row(1), [grey, black, black, grey]);
+    assert_eq!(row(3), [white; 4]);
+    assert_eq!(row(4), [black, black, white, white]);
+    assert_eq!(row(8), [white, white, grey, black]);
+    assert_eq!(row(12), [white; 4]);
+    assert_eq!(row(13), [black, black, white, white]);
+    assert_eq!(row(16), [grey, black, white, white]);
+}
+
+#[test]
+fn a_bad_picture_cannot_overflow_its_cover_box() {
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    image "scope" width=4 height=4 object-fit="cover" aria-label="Cover"
+"#,
+    );
+    drawn.borrow_mut().next = Some(Picture {
+        width: u32::MAX,
+        height: 1,
+        pixels: vec![BLACK],
+    });
+    assert_eq!(at(&mut host, 0, 0), 0xff_ffff);
+}
+
+#[test]
 fn a_new_picture_replaces_the_last_and_none_keeps_it() {
-    let (mut host, drawn) = boot();
+    let (mut host, drawn) = boot(PAGE);
     drawn.borrow_mut().next = Some(picture([BLACK; 8]));
     assert_eq!(at(&mut host, 0, 0), 0x00_0000);
     assert!(!host.stale());
@@ -101,7 +147,7 @@ fn a_new_picture_replaces_the_last_and_none_keeps_it() {
 
 #[test]
 fn a_picture_goes_with_its_image() {
-    let (mut host, drawn) = boot();
+    let (mut host, drawn) = boot(PAGE);
     drawn.borrow_mut().next = Some(picture([BLACK; 8]));
     assert_eq!(at(&mut host, 0, 0), 0x00_0000);
     host.key(Key::Named("x")).unwrap();
@@ -119,7 +165,7 @@ fn a_picture_goes_with_its_image() {
 /// that drew the first picture again is refused.
 #[test]
 fn seeded_a_picture_one_pixel_different_is_seen() {
-    let (mut host, drawn) = boot();
+    let (mut host, drawn) = boot(PAGE);
     drawn.borrow_mut().next = Some(picture([BLACK; 8]));
     let first = {
         at(&mut host, 0, 0);

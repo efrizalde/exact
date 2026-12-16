@@ -51,6 +51,7 @@ fn a_multiline_string_cannot_hide_source_after_it() {
     check_transition(before, &before.replace("10", "5"), "", &inputs).unwrap();
     let refusal = check_transition(before, &before.replace("10", "4"), "", &inputs).unwrap_err();
     assert!(refusal.contains("piece[leaf]: 5 source lines exceed ceiling 4"), "{refusal}");
+    assert!(refusal.contains("llp/1177.010.000-reviewing-source-growth.principle.md"), "{refusal}");
 }
 
 #[test]

@@ -441,10 +441,12 @@ final class SceneScrollView: NSScrollView {
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
+    // AppKit can reset automatic adjustment on attachment. Keep the reader's
+    // position only when the document already participates in clearance.
+    let previous = primary && !automaticallyAdjustsContentInsets ? documentPadding : nil
     super.viewDidMoveToWindow()
     fitRoundedClip()
-    // Moving into a window can reset AppKit's automatic adjustment policy.
-    applyNavigationInsets()
+    applyNavigationInsets(previous: previous)
     refreshReportedRange()
   }
 
@@ -486,7 +488,7 @@ final class SceneScrollView: NSScrollView {
     host.enqueueMacScroll(self, allowQuiet: false, interactive: false)
   }
 
-  private func applyNavigationInsets(previous: NSEdgeInsets? = nil) {
+  private func applyNavigationInsets(previous: NSEdgeInsets?) {
     defer { sectionHeaders.position(self) }
     // An inset can grow from zero before the next measurement arrives.
     // Keep the same writer while the padding still reads that edge.
@@ -1027,13 +1029,15 @@ final class MacScrollReports {
   }
 }
 
-func flushAppScrollReports(_ host: SessionView) {
-  guard let reports = host.scrollReportsStorage as? MacScrollReports,
-    reports.needsFlushAfterDrain, !reports.flushingAfterDrain
-  else { return }
+@discardableResult
+func flushAppScrollReports(_ host: SessionView, beforeDrop: Bool = false) -> Bool {
+  guard let reports = host.scrollReportsStorage as? MacScrollReports else { return true }
+  guard !reports.flushingAfterDrain else { return false }
+  guard beforeDrop ? !reports.pending.isEmpty : reports.needsFlushAfterDrain else { return true }
   reports.flushingAfterDrain = true
   defer { reports.flushingAfterDrain = false }
   host.flushMacScrollReports()
+  return reports.pending.isEmpty
 }
 
 extension SessionView {
@@ -1140,9 +1144,12 @@ extension SessionView {
       offset: offset, maximum: axis.maximum, across: axis.across, interactive: live,
       completed: completed)
     guard scrollReports.observer == nil else { return }
-    let obs = CFRunLoopObserverCreateWithHandler(
-      nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 1_000_000
-    ) { [weak self] _, _ in
+    // A busy loop can skip sleep for several clip movements. Give the
+    // worker the latest offset before the next batch of sources in that case.
+    let activities: CFRunLoopActivity =
+      macCoreOffMain ? [.beforeSources, .beforeWaiting] : .beforeWaiting
+    let obs = CFRunLoopObserverCreateWithHandler(nil, activities.rawValue, false, 1_000_000) {
+      [weak self] _, _ in
       self?.flushMacScrollReports()
     }
     scrollReports.observer = obs

@@ -1,7 +1,7 @@
 # Badge
 
-Badge turns an illustration into a round avatar on iOS. It presents the
-native editor from [TOCropViewController 3.3.0](https://api.github.com/repositories/36997653/releases/tags/3.3.0).
+Badge turns an illustration into a round avatar on Linux and iOS.
+On iOS it presents the native editor from [TOCropViewController 3.3.0](https://api.github.com/repositories/36997653/releases/tags/3.3.0).
 The image stays in memory. The app uses no network or photo library.
 
 [Contract](app.contract) opens the editor from a button, handles
@@ -10,7 +10,26 @@ presents from the calling scene and dismisses the editor before replying.
 It returns a session-local image token and pixel dimensions. The preview
 reads the image from the same module instance. Only the latest crop is kept.
 
-## Build the dependency
+## Linux
+
+With the Linux CLI, its matching SDK and GTK development packages
+installed, run `exact dev linux` from this directory. The [GTK provider](modules/cropper/linux/lib.rs)
+draws the same illustration and opens a modal editor in the calling
+window. No external crop library is required.
+
+1. Choose **Crop badge** and then **Cancel**. The original stays visible.
+2. Reopen the editor. Zoom with the slider, wheel or a pinch. Drag the
+   image or focus it and use the arrow keys. **Rotate** turns it clockwise.
+3. Choose **Done**. The preview should be circular and its size should
+   match the selected width. Edit again and press Escape to keep that crop.
+4. **Reset** restores the square original. Quit during editing and relaunch.
+   The new session starts with the original.
+
+The token describes the selected rectangle and rotation for this
+session. The preview redraws the illustration at that position. A
+malformed or expired token selects the original.
+
+## Build the iOS dependency
 
 Run these commands at the repository root on an Apple silicon Mac with
 Xcode. Work in a temporary copy so both the SDK source and its binary

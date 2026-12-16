@@ -15,6 +15,13 @@ private final class ResultPane: UIViewController {
   private var pending = false
   var base: UInt64?
   private weak var obscured: UIView?
+  private var priorBar: (large: Bool, hidden: Bool)?
+  private var blank: UIViewController?
+
+  var visible: Bool {
+    if let nav = parent as? UINavigationController { return nav.topViewController === self }
+    return parent != nil && viewIfLoaded?.isHidden == false
+  }
 
   init(
     _ host: SessionView, _ source: UIViewController, _ search: UISearchController,
@@ -84,6 +91,25 @@ private final class ResultPane: UIViewController {
   func detach() {
     obscured?.accessibilityElementsHidden = false
     obscured = nil
+    if let nav = parent as? UINavigationController {
+      let pages =
+        host?.snapshot?.entries.compactMap { entry -> UIViewController? in
+          guard entry.outlet == outlet, entry.column == 1, entry.modal_group == 0 else {
+            return nil
+          }
+          return host?.controllers[entry.visit]
+        } ?? []
+      let stack = pages.isEmpty ? blank.map { [$0] } ?? [] : pages
+      let front = nav.topViewController === self
+      nav.setViewControllers(stack, animated: false)
+      if front, let priorBar {
+        nav.navigationBar.prefersLargeTitles = priorBar.large
+        nav.setNavigationBarHidden(priorBar.hidden, animated: false)
+      }
+      priorBar = nil
+      blank = nil
+      return
+    }
     guard parent != nil else { return }
     willMove(toParent: nil)
     view.removeFromSuperview()
@@ -101,27 +127,45 @@ private final class ResultPane: UIViewController {
       detach()
       return
     }
+    // Dismissal can finish while UIKit still owns the outgoing view.
+    // Keep the subtree offscreen until the next presentation.
+    guard search.isActive else {
+      base = nil
+      detach()
+      return
+    }
     let top = detail?.visit ?? 0
-    if !search.isActive { base = nil } else if base == nil { base = top }
-    let wide = frames.count == 2
-    let secondary = wide ? host.splitColumnNav(outlet, 1) : nil
-    // UIKit can hide or overlay the sidebar without changing the projected split.
-    // Inside a shared split, follow the detail page through that transition.
-    let page: UIViewController?
-    if !wide {
-      page = source
-    } else if let split = secondary?.parent as? UISplitViewController,
+    if base == nil { base = top }
+    guard root != 0, source.navigationController?.topViewController === source else {
+      detach()
+      return
+    }
+    let projected = frames.count == 2
+    let secondary = projected ? host.splitColumnNav(outlet, 1) : nil
+    let show = !projected || base == top
+    if let secondary, let split = secondary.parent as? UISplitViewController,
       source.navigationController?.parent === split
     {
-      page = secondary?.topViewController
-    } else {
-      page = nil
+      if show {
+        if parent !== secondary { detach() }
+        if secondary.topViewController !== self {
+          blank = top == 0 ? secondary.topViewController : nil
+          priorBar = (secondary.navigationBar.prefersLargeTitles, secondary.isNavigationBarHidden)
+          navigationItem.title = NSLocalizedString(
+            "Search Results", comment: "Title of the search detail column")
+          navigationItem.largeTitleDisplayMode = .always
+          view.isHidden = false
+          view.layer.zPosition = 0
+          secondary.navigationBar.prefersLargeTitles = true
+          secondary.setViewControllers([self], animated: false)
+          secondary.setNavigationBarHidden(false, animated: false)
+          report()
+        }
+        return
+      }
+      if parent === secondary { return }
     }
-    let projected = page == nil
-    guard root != 0,
-      let owner = page ?? host.hostViewController(),
-      source.navigationController?.topViewController === source
-    else {
+    guard let owner = projected ? host.hostViewController() : source else {
       detach()
       return
     }
@@ -130,6 +174,9 @@ private final class ResultPane: UIViewController {
     let moved = parent !== owner || view.frame != frame
     if parent !== owner {
       detach()
+      // Offscreen navigation can release a controller before removing its view.
+      guard parent == nil, transitionCoordinator == nil else { return }
+      if view.superview != nil { view.removeFromSuperview() }
       owner.addChild(self)
       view.autoresizingMask = projected ? [] : [.flexibleWidth, .flexibleHeight]
       container.addSubview(view)
@@ -138,9 +185,7 @@ private final class ResultPane: UIViewController {
     } else if view.frame != frame {
       view.frame = frame
     }
-    // A pushed destination stays in front. Popping it exposes the same list.
-    let show = search.isActive && (!wide || base == top)
-    let covered = projected ? secondary?.view : (wide ? nil : host.views[route])
+    let covered = projected ? secondary?.view : host.views[route]
     if obscured !== covered || !show {
       obscured?.accessibilityElementsHidden = false
       obscured = nil
@@ -229,6 +274,32 @@ private final class SearchPanes {
   }
 }
 
+@MainActor
+func searchDetailRoot(_ nav: UINavigationController) -> UIViewController? {
+  nav.viewControllers.first as? ResultPane
+}
+
+// The router retains the covered visits. Only the segment opened from
+// search belongs above the result controller in UIKit.
+@MainActor
+func searchDetailStack(_ nav: UINavigationController, _ pages: [UIViewController])
+  -> [UIViewController]?
+{
+  guard let pane = nav.viewControllers.first as? ResultPane, let base = pane.base,
+    pane.search?.isActive == true
+  else { return nil }
+  if base == 0 { return [pane] + pages }
+  guard let page = pane.host?.controllers[base], let index = pages.firstIndex(of: page) else {
+    return nil
+  }
+  return [pane] + pages.dropFirst(index + 1)
+}
+
+@MainActor
+func searchDetailBase(_ controller: UIViewController?) -> UInt64? {
+  (controller as? ResultPane)?.base
+}
+
 // A slot can turn over without changing the field's numeric relation.
 @MainActor
 func replacedSearchRoot(_ host: SessionView, _ scene: Snapshot) -> Bool {
@@ -239,6 +310,12 @@ func replacedSearchRoot(_ host: SessionView, _ scene: Snapshot) -> Bool {
 @MainActor
 func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {
   SearchPanes.bind(host, scene, &geometry)
+}
+
+@MainActor
+func searchScrollRoute(_ view: UIView) -> UInt32? {
+  guard let pane = view.next as? ResultPane, pane.viewIfLoaded === view else { return nil }
+  return pane.route
 }
 
 @MainActor
@@ -254,7 +331,7 @@ func coveredSearchRoots(_ host: SessionView) -> Set<UInt32>? {
   guard let state = SearchPanes.installed(host), !state.roots.isEmpty else { return nil }
   var covered = Set<UInt32>()
   for (id, pane) in state.roots {
-    if pane.parent == nil || pane.viewIfLoaded?.isHidden != false {
+    if !pane.visible {
       covered.insert(id)
     } else if pane.parent !== pane.source, let detail = pane.detail {
       covered.insert(detail.node)
@@ -280,7 +357,7 @@ func reportSearchKeyboards(_ host: SessionView) {
 func revealSearchResults(_ host: SessionView, _ bar: UISearchBar) {
   guard let state = SearchPanes.installed(host),
     let pane = state.panes.values.first(where: { $0.search?.searchBar === bar }),
-    pane.root == 0 || pane.viewIfLoaded?.isHidden == true
+    pane.root == 0 || !pane.visible
   else { return }
   pane.base = nil
   pane.layout(state.frames(host))

@@ -24,14 +24,17 @@ fn seeded_checkpoint_requires_each_save_and_restore_once() {
     let slots = crate::routes::InstanceSlots::default();
     for writes in [false, true] {
         let template = super::host::request_template(include_str!("mutation.js"), writes, true);
-        let wire = |source: &str| super::checkpoint(source, true, Some(&slots));
+        let wire = |source: &str| super::checkpoint(source, false, true, Some(&slots));
         let installed = wire(&template).unwrap();
         assert!(installed.contains(",instances:structuredClone(routeLocals)};"));
         assert!(installed.contains("routeLocals=saved.instances;}"));
-        let retained = super::checkpoint(&template, false, Some(&kept)).unwrap();
+        let retained = super::checkpoint(&template, false, false, Some(&kept)).unwrap();
         assert!(retained.contains("kept:keptBegin(),instances:structuredClone(routeLocals)};"));
         assert!(retained.contains("routeLocals=saved.instances;keptFinish(saved.kept,true);}"));
-        let plain = super::checkpoint(&template, false, None).unwrap();
+        let local = super::checkpoint(&template, true, false, Some(&kept)).unwrap();
+        let local = crate::routes::select_template(&local, "delivery", false);
+        assert!(local.contains("slots:read(),/*split-push.save*/kept:keptBegin(),instances:structuredClone(routeLocals)};"));
+        let plain = super::checkpoint(&template, false, false, None).unwrap();
         assert!(!plain.contains("routeLocals"));
         for name in [
             "late-save",
@@ -144,8 +147,20 @@ fn seeded_local_control_selection_requires_the_declared_delivery_alternatives() 
     let source = include_str!("mutation.js");
     let local = transaction_template(source, true).unwrap();
     let full = transaction_template(source, false).unwrap();
-    assert!(!local.contains("function deliver("));
-    assert!(full.contains("function deliver("));
+    for hook in [
+        "function deliver(",
+        "resources:resources.map",
+        "resources.splice(0,resources.length,...saved.resources)",
+        "mutations:mutations.map",
+        "Object.assign(m,saved.mutations[i])",
+    ] {
+        assert!(!local.contains(hook), "{hook}");
+        assert!(full.contains(hook), "{hook}");
+    }
+    for hook in ["slots:read()", "restore(saved.slots)"] {
+        assert!(local.contains(hook), "{hook}");
+        assert!(full.contains(hook), "{hook}");
+    }
     for marker in DELIVERY_MARKERS {
         for replacement in [String::new(), marker.repeat(2)] {
             let seed = source.replacen(marker, &replacement, 1);

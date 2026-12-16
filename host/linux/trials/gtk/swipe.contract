@@ -1,0 +1,16 @@
+component Inbox:
+  state items = ["Amber", "Birch", "Cedar", "Dune", "Elm", "Fern", "Gold", "Hazel", "Ivy"]
+  state removed = 0
+  action remove(name: string):
+    removed = removed + 1
+    items = items.slice(0, 32).filter(it => it != name)
+  view:
+    column padding=16 gap=12:
+      text "Inbox" font-size=22 font-weight=700
+      text `Archived: ${removed}` testId="count"
+      scroll height=240 width="100%" testId="inbox":
+        column gap=4 width="100%":
+          for item in items key=item:
+            column height=60 width="100%" box-sizing="border-box" padding=12 background-color="#c5e4dc" testId=`item-${item}` gesture="swipe(left, knee=56, commit=110, resistance=0.2)" swipeleft=remove(item):
+              text item
+      text "Swipe left to archive a message."

@@ -2,7 +2,7 @@
 
 use exact_core_plan::AdmissionSite;
 use exact_diag::{ids, Diagnostic, Range};
-use exact_plan::{ActionsId, BindingKind, Opcode, Plan};
+use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
 use exact_schema::StyleId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -21,7 +21,7 @@ pub(super) type Sites = BTreeMap<String, BTreeSet<AdmissionSite>>;
 fn binding_repair(key: &str) -> Option<&'static str> {
     Some(match key {
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
-        "value.style.control_size" => "Choose among small, regular and large on a native plain, bordered, bordered-prominent or glass button.",
+        "value.style.control_size" => "Choose among small, regular and large on a native plain, bordered, bordered-prominent, glass, prominent-glass or clear-glass button.",
         "style.control_size" => "Omit `-exact-control-size` to use the default size for this control.",
         "prop.wakelock" => "Omit `wakelock`. This target cannot keep the screen awake on request.",
         "prop.orientationlock" => "Omit `orientationlock`. This target cannot change the orientation policy for a mounted view.",
@@ -110,6 +110,10 @@ pub(super) fn host_finding(
         text_lines.push(format!("{} ({}): {}", ctx.target, ctx.host, diag.message));
     }
     diag
+}
+
+pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
+    name == "scrollIntoView" && argc == 4
 }
 
 pub(super) fn refusal_ranges(
@@ -208,15 +212,21 @@ fn ranges_for_key(
             .collect();
     }
     if let Some(name) = key.strip_prefix("command.") {
-        let command = |op, id| op == Opcode::Command && ctx.plan.str(id) == name;
+        let command = |ins: Instruction, id| {
+            ins.op == Opcode::Command
+                && ctx.plan.str(id) == name
+                && (ctx.host != "android"
+                    || name != "scrollIntoView"
+                    || element_reveal(name, ins.args[1]))
+        };
         let sites =
             if name == "copyText" && ctx.host != "preview" && ctx.plan.module_named(name).is_none()
             {
                 call_sites(
                     ctx,
                     exact_core_plan::native_action_entries(ctx.plan),
-                    |op, id| {
-                        op == Opcode::Command
+                    |ins, id| {
+                        ins.op == Opcode::Command
                             && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
                     },
                 )
@@ -296,7 +306,7 @@ fn all_actions(plan: &Plan) -> impl Iterator<Item = ActionsId> {
 fn call_sites<'a>(
     ctx: &'a AdmissionContext<'_>,
     actions: impl Iterator<Item = ActionsId>,
-    matches: impl Fn(Opcode, exact_plan::StrId) -> bool,
+    matches: impl Fn(Instruction, exact_plan::StrId) -> bool,
 ) -> BTreeSet<(&'a Path, contract_syntax::Span)> {
     let mut sites = BTreeSet::new();
     for id in actions {
@@ -307,7 +317,7 @@ fn call_sites<'a>(
                 Opcode::Send => op.args[1],
                 _ => continue,
             };
-            if matches(op.op, exact_plan::StrId(name as u32)) {
+            if matches(op, exact_plan::StrId(name as u32)) {
                 sites.extend(ctx.map.command(id, op.pc));
             }
         }
@@ -352,9 +362,9 @@ fn mapped_ranges(
         .iter()
         .any(|row| matches!(row, AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_)))
     {
-        sites.extend(call_sites(ctx, all_actions(ctx.plan), |op, name| {
+        sites.extend(call_sites(ctx, all_actions(ctx.plan), |ins, name| {
             ids.contains(&AdmissionSite::ModuleSource(name))
-                || (op == Opcode::Send && ids.contains(&AdmissionSite::Send(name)))
+                || (ins.op == Opcode::Send && ids.contains(&AdmissionSite::Send(name)))
         }));
         for (index, resource) in ctx.plan.resources.iter().enumerate() {
             if ids.contains(&AdmissionSite::ModuleSource(resource.source)) {

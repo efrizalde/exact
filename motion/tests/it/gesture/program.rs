@@ -871,8 +871,8 @@ fn seeded_multi_owner_recipes_and_transform_pair() {
         "expected ~2.0 scale, got {last_scale}"
     );
     assert!(
-        last_tr.x < -70.0,
-        "focal-point coupling around (300,200) with center (200,200) must shift translate.x negative, got {:?}",
+        (last_tr.x + 100.0 * (last_scale - 1.0)).abs() < 1e-6 && last_tr.y.abs() < 1e-6,
+        "the contact midpoint must stay fixed while scaling around (300,200), got {:?}",
         last_tr
     );
     assert_eq!(last_tr.z, 5.0, "Translate px (z) preserved");

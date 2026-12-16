@@ -44,7 +44,9 @@ pub(super) fn write(
 }
 
 impl HostedWorld {
-    pub(super) fn load(&mut self, bytes: &[u8], now: WallTime) -> Result<(), Refusal> {
+    /// Restore a newly constructed world before its first view. On refusal
+    /// keep the original bytes and discard this mount (LLP 1187.000 A14).
+    pub fn load_on_mount(&mut self, bytes: &[u8], now: WallTime) -> Result<(), Refusal> {
         let mut read = Reader::new(bytes.strip_prefix(MAGIC).ok_or_else(malformed)?);
         let mark = read.u64().map_err(|_| malformed())?;
         let returning = read.u64().map_err(|_| malformed())?;

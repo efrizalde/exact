@@ -26,7 +26,7 @@
         }
       }
       if(own){
-        const token=entry.site.tokens.find(([p])=>p===property)?.[1],links=entry.origins.tokens[token];
+        const token=entry.site.tokens.find(([p])=>p===property)?.[1],links=/*token-links{*/!Object.hasOwn(entry.origins.tokens,token)?hostSites.at(-1)?.tokens?.[token]:/*}else{*//*}token-links*/entry.origins.tokens[token];
         if(token&&links?.length)origin={kind:'token',name:token,binding,links};
       }
       return [{node:number(n),property,value,origin,...(selection?{selection}:{})}];

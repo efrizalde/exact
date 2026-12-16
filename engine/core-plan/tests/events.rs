@@ -10,9 +10,14 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
     first = "new"
     second = v
     third = 3
+  action point(v: string, e: MouseEvent)
+    second = v + e.clientX.toString()
   view
-    button press=change(first) testId="go"
-      text second testId="result"
+    column
+      button press=change(first) testId="go"
+        text second testId="result"
+      button press=point(first) testId="point"
+        text first
 "#;
     // Isolate the control rows from the compiler's implied platform styles.
     let mut plan = contract::compile(source).unwrap();
@@ -41,8 +46,20 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
         };
     }
     *plan.bindings.to_mut() = bindings;
-    for seed in [false, true] {
+    // A press payload is only the optional trailing MouseEvent, offered after the action and
+    // its bound arguments are resolved (LLP 1190 C10). An action without that parameter is
+    // delivered the same press whatever the host sent.
+    let payloads = [
+        None,
+        Some(Value::str("x")),
+        Some(exact_core_plan::mouse_record(5, 7., 9.)),
+    ];
+    for (seed, payload) in [false, true]
+        .into_iter()
+        .flat_map(|seed| payloads.iter().map(move |payload| (seed, payload.clone())))
+    {
         let mut p = plan.clone();
+        assert_eq!(p.str(p.actions[0].name), "change");
         if seed {
             let body = p.actions[0].body;
             let mut bytes = p.code(body).to_vec();
@@ -69,26 +86,29 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
         let base = s.take_revision().unwrap();
         s.acknowledge(base.epoch).unwrap();
         let target = s.target("go").unwrap();
-        // A button has no form payload conversion. The action checks the extra argument.
-        let unexpected = s.dispatch(target, exact_plan::EventKind::Press, Some(Value::str("x")));
-        assert!(
-            matches!(
-                unexpected,
-                Err(exact_core_plan::ActionError::Arity {
-                    expected: 1,
-                    actual: 2,
-                    ..
-                })
-            ),
-            "{unexpected:?}"
+        let point = s.target("point").unwrap();
+        // A button has no form payload conversion. The action that declares the record checks
+        // what the host sent for it, and its refusal commits nothing.
+        let wrong = s.dispatch(point, EventKind::Press, Some(Value::str("x")));
+        assert_eq!(
+            wrong,
+            Err(exact_core_plan::ActionError::ArgumentType {
+                action: "point".into(),
+                param: "e".into(),
+            }),
+            "{payload:?}"
         );
-        let outcome = s.dispatch(target, exact_plan::EventKind::Press, None);
+        assert_eq!(s.slot(SlotsId(1)), Some(&Value::str("before")));
+        assert_eq!(s.reader().epoch(), old.epoch());
+        assert!(s.take_revision().is_none());
+        let outcome = s.dispatch(target, EventKind::Press, payload.clone());
         if seed {
             assert_eq!(
                 outcome,
                 Err(exact_core_plan::ActionError::SlotType {
                     slot: "third".into()
-                })
+                }),
+                "{payload:?}"
             );
             assert_eq!(s.slot(SlotsId(0)), Some(&Value::str("old")));
             assert_eq!(s.slot(SlotsId(1)), Some(&Value::str("before")));
@@ -96,14 +116,21 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
             assert_eq!(s.reader().epoch(), old.epoch());
             assert!(s.take_revision().is_none());
         } else {
-            outcome.unwrap();
+            assert_eq!(outcome, Ok(()), "{payload:?}");
             assert_eq!(s.slot(SlotsId(0)), Some(&Value::str("new")));
-            assert_eq!(s.slot(SlotsId(1)), Some(&Value::str("old")));
+            // The bound argument is the snapshot's `first`, never the payload.
+            assert_eq!(s.slot(SlotsId(1)), Some(&Value::str("old")), "{payload:?}");
             assert_eq!(s.slot(SlotsId(2)), Some(&Value::Number(3.)));
             assert_eq!(
                 s.reader().get(s.target("result").unwrap()).unwrap().text,
                 "old"
             );
+            // The same record reaches the action that declares it, after its bound argument.
+            let record = exact_core_plan::mouse_record(5, 7., 9.);
+            s.dispatch(point, EventKind::Press, Some(record)).unwrap();
+            assert_eq!(s.slot(SlotsId(1)), Some(&Value::str("new7")));
+            s.dispatch(point, EventKind::Press, None).unwrap();
+            assert_eq!(s.slot(SlotsId(1)), Some(&Value::str("new0")));
         }
         assert_eq!(old.get(s.target("result").unwrap()).unwrap().text, "before");
     }

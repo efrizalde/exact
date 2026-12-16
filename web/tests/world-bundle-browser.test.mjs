@@ -5,11 +5,13 @@ import {join} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady, webPublisher} from './support/browser.mjs';
 
-test.each(['plain', 'viewport', 'viewport list', 'late'])('a %s page owns the startup, messages and retirement of its bundled game', async kind=>{
+test.each(['plain', 'viewport', 'viewport list', 'late', 'prefixed', 'prefixed late'])('a %s page owns the startup, messages and retirement of its bundled game', async kind=>{
   const tmp=mkdtempSync(join(tmpdir(),'exact-world-'));
   let browser, server;
   try {
-    const bundle=join(tmp,'preview'), late=kind==='late';
+    const bundle=join(tmp,'preview'), late=kind.endsWith('late');
+    const prefix=kind.startsWith('prefixed')?'/games/vfx':'';
+    const entry=prefix?'/scenes/preview/':'/';
     let out=join(tmp,'site');
     mkdirSync(bundle);
     writeFileSync(join(bundle,'bridge.json'),JSON.stringify({
@@ -38,11 +40,11 @@ test.each(['plain', 'viewport', 'viewport list', 'late'])('a %s page owns the st
           close(){options.keyTarget.removeEventListener('keydown',key);state.closes++;},post(value){state.posts.push(value);},
           send(topic,value){
             state.posts.push([topic,value]);
-            if(topic==='zoom')return new Promise((_,reject)=>{state.reject=reject;});
+            if(topic==='zoom')return new Promise((resolve,reject)=>{state.accept=resolve;state.reject=reject;});
           }};
       }
     `);
-    writeFileSync(join(tmp,'app.json'),JSON.stringify({name:'World',app:{id:'dev.exact.world',name:'World'},web_shortcuts:{},web_worlds:{world:{dir:'preview',wait_for_bundle:late}}}));
+    writeFileSync(join(tmp,'app.json'),JSON.stringify({name:'World',app:{id:'dev.exact.world',name:'World'},web_shortcuts:{},web_worlds:{world:{dir:'preview',wait_for_bundle:late,input_outcomes:kind==='plain',url_prefix:prefix||undefined}}}));
     const viewport=kind.startsWith('viewport'), grouped=kind==='viewport list';
     writeFileSync(join(tmp,'app.contract'),`type Display = {
   devicePixelRatio: number,
@@ -79,14 +81,19 @@ component App:
     postMessage("add", "world")
     sendGameMessage("world", "edit", Edit(file="table", patch=Patch(value=revision)))
     sendGameMessage("world", "zoom", 0.5, revision.toString())
+  action start:
+    sendGameMessage("world", "zoom", 1, "a")
   action message(value: string):
     event = value
+    if value == "{\\"type\\":\\"inputAccepted\\",\\"topic\\":\\"zoom\\",\\"requestId\\":\\"a\\"}":
+      sendGameMessage("world", "zoom", 0.25, "b")
     if value == "{\\"type\\":\\"inputReady\\"}":
       sendGameMessage("world", "zoom", 0.25, "retry")
   action problem(value: string):
     errorText = value
   view:
     column:
+      button "Start" testId="start" press=start
       button "Shrink" testId="shrink" aria-keyshortcuts="Space" press=shrink
       button "Toggle" testId="toggle" press=toggle
       if visible:
@@ -124,13 +131,23 @@ component App:
         expect(refused.stdout.toString()).toContain(reason);
       }
       writeFileSync(contract,original);
+      const manifest=join(tmp,'app.json'), config=JSON.parse(readFileSync(manifest,'utf8'));
+      config.web_worlds.world.url_prefix='/games/../';
+      writeFileSync(manifest,JSON.stringify(config));
+      const invalid=build();
+      expect(invalid.exitCode).not.toBe(0);
+      const [finding]=JSON.parse(invalid.stdout.toString()).findings;
+      expect(finding.message).toContain('invalid url_prefix');
+      expect(finding.fixes[0].title).toContain('web_worlds.world.url_prefix');
     }
     let firstMarker;
     const requested=new Promise(resolve=>{firstMarker=resolve;});
     server=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
-      const path=new URL(req.url).pathname;
+      const pathname=new URL(req.url).pathname;
+      if(!pathname.startsWith(prefix+'/'))return new Response(null,{status:404});
+      const path=pathname.slice(prefix.length);
       if(path.startsWith('/worlds/ready/'))firstMarker(path);
-      const file=Bun.file(join(out,path==='/'?'index.html':path));
+      const file=Bun.file(join(out,path===entry?'index.html':path));
       if(!await file.exists())return new Response(null,{status:404});
       return new Response(file,{headers:{'Content-Type':path.endsWith('.mjs')?'text/javascript':'text/html'}});
     }});
@@ -142,7 +159,7 @@ component App:
       return result.value;
     };
     const wait=(name,signal)=>fixtureReady({evaluate},name,signal);
-    await browser.cdp.send('Page.navigate',{url:server.url.href},sessionId);
+    await browser.cdp.send('Page.navigate',{url:new URL(prefix+entry,server.url).href},sessionId);
     if(late){
       const marker=await requested;
       expect(JSON.parse(readFileSync(join(out,marker),'utf8'))).toBeNull();
@@ -160,13 +177,18 @@ component App:
     if(viewport)expect(await evaluate("Number(id('ratio').textContent)===devicePixelRatio")).toBe(true);
     expect(await evaluate("mounts[0].canvas.parentElement.inert")).toBe(true);
     if(grouped)expect(await evaluate("id('neighbor').textContent")).toBe('1');
+    if(kind==='plain'){
+      await evaluate("id('start').click()");
+      expect(await evaluate("JSON.parse(id('event').textContent)")).toEqual({type:'inputRefused',topic:'zoom',requestId:'a'});
+      expect(await evaluate("mounts[0].posts")).toEqual([]);
+    }
     await evaluate("id('toggle').click()");
     if(grouped)expect(await evaluate("id('neighbor')")).toBeNull();
     await evaluate("id('toggle').click()");
     await wait('replacement mount','mounts.length===2');
     expect(await evaluate('mounts[0].closes')).toBe(1);
     await evaluate("mounts[0].options.onRecord({count:99},8);mounts[0].options.onMessage('retired',99);mounts[0].settle(true)");
-    expect(await evaluate("[id('count').textContent,id('event').textContent,mounts[1].canvas.parentElement.inert]")).toEqual(['0','',true]);
+    expect(await evaluate("[id('count').textContent,id('event').textContent,mounts[1].canvas.parentElement.inert]")).toEqual(['0',kind==='plain'?JSON.stringify({type:'inputRefused',topic:'zoom',requestId:'a'}):'',true]);
     expect(await evaluate("[mounts[1].options.renderScale,id('pixels').textContent]")).toEqual([1,'0']);
     await evaluate(`const sheet=document.createElement('style');
       sheet.textContent='html.hide-world :has(> canvas[data-exact-world]){display:none!important}';
@@ -256,6 +278,32 @@ component App:
     await wait('send refusal', "id('error').textContent.includes('zoom refused')");
     expect(await evaluate("JSON.parse(id('event').textContent)")).toEqual({type:'inputRefused',topic:'zoom',requestId:'retry'});
     expect(await evaluate("[id('failure-code').textContent,id('failure-reason').textContent,window.refusedTopic]")).toEqual(['game.invalid-input','zoom','zoom']);
+    await evaluate(`const outcomes=[];
+      wrapper.addEventListener('message',event=>outcomes.push(JSON.parse(event.data)));
+      id('start').click()`);
+    expect(await evaluate("mounts[1].posts.slice(4)")).toEqual([['zoom',1]]);
+    await evaluate("mounts[1].accept()");
+    if(kind==='plain'){
+      await wait('acceptance advances the queue', 'mounts[1].posts.length===6');
+      await evaluate('(()=>{'+blocked+'})()');
+      await wait('blocked second row', "id('event').textContent.includes('inputBlocked')");
+      expect(await evaluate("JSON.parse(id('event').textContent).requestId")).toBe('b');
+      await evaluate("mounts[1].release()");
+      await wait('explicit retry', 'mounts[1].posts.length===7');
+      expect(await evaluate("mounts[1].posts.slice(4)")).toEqual([['zoom',1],['zoom',0.25],['zoom',0.25]]);
+      await evaluate("mounts[1].accept()");
+      await wait('retry accepted', "id('event').textContent.includes('inputAccepted')");
+      expect(await evaluate("outcomes")).toEqual([
+        {type:'inputAccepted',topic:'zoom',requestId:'a'},
+        {type:'inputBlocked',topic:'zoom',requestId:'b',limit:'messages'},
+        {type:'inputReady'},
+        {type:'inputAccepted',topic:'zoom',requestId:'retry'},
+      ]);
+    }else{
+      expect(await evaluate("outcomes")).toEqual([]);
+      expect(await evaluate("mounts[1].posts.length")).toBe(5);
+      expect(await evaluate("JSON.parse(id('event').textContent).type")).toBe('inputRefused');
+    }
     const liveError=await evaluate("id('error').textContent");
     await evaluate("id('post').click()");
     await evaluate('(()=>{'+blocked+'})()');
@@ -263,7 +311,8 @@ component App:
     await evaluate("id('post').click()");
     await evaluate("hide(true);id('shrink').click();id('toggle').click();hide(false);id('toggle').click()");
     await wait('third mount','mounts.length===3');
-    await evaluate("mounts[1].release();mounts[1].reject(Error('old rejection'))");
+    await evaluate("mounts[1].release()");
+    await evaluate(kind==='plain'?"mounts[1].accept()":"mounts[1].reject(Error('old rejection'))");
     expect(await evaluate("JSON.parse(id('event').textContent).type")).toBe('inputBlocked');
     expect(await evaluate("id('error').textContent")).toBe(liveError);
     expect(await evaluate('[mounts[1].scales,mounts[2].options.renderScale]')).toEqual([[0.5,0.25,0.0625],0.03125]);

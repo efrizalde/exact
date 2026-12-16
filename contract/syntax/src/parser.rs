@@ -124,17 +124,19 @@ pub fn parse_source_partial_raw(src: &str, source_id: u32) -> Result<File, Parti
     migration::parsed_with_edits_mode(src, source_id, false).0
 }
 
-/// Parse lexer output and return its unchanged tokens for source-preserving tools.
+/// Return the original tokens and, for layout, the grammar events from the same parse.
 pub(crate) fn parse_tokens(
     src: &str,
     tokens: Vec<Token>,
     normalize: bool,
-) -> Result<(File, Vec<Token>), SyntaxError> {
+    emit_cst: bool,
+) -> Result<(File, Vec<Token>, Vec<blocks::CstEvent>), SyntaxError> {
     let mut p = Parser::for_file(tokens, src);
+    p.cst = emit_cst.then(blocks::CstSink::default);
     let file = p
         .declarations(false, normalize)
         .map_err(|mut partial| partial.errors.swap_remove(0))?;
-    Ok((file, p.tokens))
+    Ok((file, p.tokens, p.cst.map_or_else(Vec::new, |s| s.events)))
 }
 
 /// Parse `src` with the zero-cost CST event sink enabled, returning the lossless

@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 import UIKit
@@ -12,6 +13,8 @@ import UIKit
 /// (`no-store`, `must-revalidate`, `no-cache`, `Vary: *`, `Age`, `ETag`/`304`,
 /// `stale-while-revalidate`).
 final class ImageDiskCache: @unchecked Sendable {
+  static let encodedLimit = 16 * 1024 * 1024
+
   struct EntryMeta {
     let url: String
     let etag: String?
@@ -208,7 +211,7 @@ final class ImageDiskCache: @unchecked Sendable {
     data: Data,
     nowWallMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
   ) {
-    guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else { return }
+    guard !data.isEmpty, data.count <= Self.encodedLimit else { return }
     let headers = Self.extractHeaders(response)
     guard
       let meta = Self.parseMeta(
@@ -506,6 +509,65 @@ final class ImageDiskCache: @unchecked Sendable {
     -> (CGImage, CGSize)
   {
     try ImagePixels.decode(source, limit: limit)
+  }
+
+  // Only a bundle lookup can fall back to a named UIKit asset.
+  static func decodeAsset(_ name: String, appFile: Bool, bucket: Int) throws -> LoadedImage? {
+    func decode(_ source: CGImageSource?) throws -> LoadedImage {
+      let (cg, natural) = try decodeImage(source) {
+        min(CGFloat(bucket), max($0.width, $0.height))
+      }
+      return LoadedImage(cg, natural: natural, mode: .automatic)
+    }
+    if appFile { return try decode(appImageSource(name)) }
+    guard let url = Bundle.main.url(forResource: name, withExtension: nil) else { return nil }
+    return try? decode(CGImageSourceCreateWithURL(url as CFURL, nil))
+  }
+
+  // The host can preview its own files (LLP 1069.002 D7). Paths are literal filesystem
+  // components. Split on bytes so a combining mark cannot hide a separator.
+  private static func appImageSource(_ name: String) throws -> CGImageSource? {
+    let parts = name.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+      .map { String(decoding: $0, as: UTF8.self) }
+    guard parts.count >= 3, parts[0] == "app:",
+      !name.utf8.contains(0), !name.utf8.contains(UInt8(ascii: "\\")),
+      !name.utf8.contains(UInt8(ascii: "%")),
+      parts.dropFirst(2).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+    else { throw CocoaError(.fileReadInvalidFileName) }
+
+    // Resolve the system's /var alias before opening anything inside the container.
+    guard let container = realpath(NSHomeDirectory(), nil) else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    defer { free(container) }
+    let home = String(cString: container)
+    let root: String
+    switch parts[1] {
+    case "data": root = home + "/Library/Application Support/data/"
+    case "cache": root = home + "/Library/Caches/cache/"
+    case "tmp": root = home + "/tmp/"
+    default: throw CocoaError(.fileReadInvalidFileName)
+    }
+    let path = root + parts.dropFirst(2).joined(separator: "/")
+    guard let resolved = realpath(path, nil) else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    defer { free(resolved) }
+    guard String(cString: resolved).utf8.starts(with: root.utf8) else {
+      throw CocoaError(.fileReadNoPermission)
+    }
+    // A component can change after realpath. Refuse links throughout the open and pass
+    // ImageIO bytes from that descriptor so it never reopens a mutable path.
+    let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+    guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? file.close() }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+      info.st_size > 0, info.st_size <= encodedLimit,
+      let data = try file.read(upToCount: Int(info.st_size)), data.count == Int(info.st_size)
+    else { throw CocoaError(.fileReadCorruptFile) }
+    return CGImageSourceCreateWithData(data as CFData, nil)
   }
 
   static func decodeRemote(_ data: Data, pixels: CGSize, fit: UInt32, scale: CGFloat) throws
