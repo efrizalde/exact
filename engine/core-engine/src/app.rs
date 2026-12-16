@@ -489,44 +489,33 @@ where
     /// router and viewport/fold geometry (`LLP 1212.003` D1, D3).
     pub fn column_rects(&self) -> Vec<exact_route::ColumnRect> {
         let geom = self.window.split_geometry();
-        if !ROUTES || self.plan.route_splits.is_empty() {
-            return vec![exact_route::ColumnRect {
+        let single = || {
+            vec![exact_route::ColumnRect {
                 column: 0,
                 x_px: 0,
                 width_px: geom.width_px,
                 visible: true,
-            }];
+            }]
+        };
+        if !ROUTES || self.plan.route_splits.is_empty() {
+            return single();
         }
         let Some(session) = self.session.as_ref() else {
-            return vec![exact_route::ColumnRect {
-                column: 0,
-                x_px: 0,
-                width_px: geom.width_px,
-                visible: true,
-            }];
+            return single();
         };
         let Some((routes, value)) = session.route() else {
-            return vec![exact_route::ColumnRect {
-                column: 0,
-                x_px: 0,
-                width_px: geom.width_px,
-                visible: true,
-            }];
+            return single();
         };
         let Some(router) = routes.router(value) else {
-            return vec![exact_route::ColumnRect {
-                column: 0,
-                x_px: 0,
-                width_px: geom.width_px,
-                visible: true,
-            }];
+            return single();
         };
-        let projected = exact_route::project_stacks_for_viewport(
+        let projected = exact_route::project_stacks_with_presentation_requests(
             &routes.table,
             &router,
             routes.presentations(),
             routes.splits(),
             geom,
+            |visit| session.presentation_request(visit),
         );
         let (outlet_x, outlet_w, rtl, has_placeholder) =
             crate::routing::outlet_geometry(session, geom.width_px);

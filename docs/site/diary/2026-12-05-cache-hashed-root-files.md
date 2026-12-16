@@ -1,5 +1,4 @@
 surfaces: web
-agent: Claude Code, Opus 5.5
 task: cache the content-named root scripts and style sheets as immutable on Pages
 
 ### Rough

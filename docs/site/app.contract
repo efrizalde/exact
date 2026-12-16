@@ -268,7 +268,7 @@ routes nav:
   docsExact2ReferencePitfallsLayout "/docs/exact2/reference/pitfalls/layout" render=build
   docsExact2ReferencePitfallsListsAndScrolling "/docs/exact2/reference/pitfalls/lists-and-scrolling" render=build
   docsExact2ReferencePitfallsNativePresentationAndNavigationIos "/docs/exact2/reference/pitfalls/native-presentation-and-navigation-ios" render=build
-  docsExact2ReferencePitfallsPortingAReactNativeApp "/docs/exact2/reference/pitfalls/porting-a-react-native-app" render=build
+  docsExact2ReferencePitfallsPortingAMobileApp "/docs/exact2/reference/pitfalls/porting-a-mobile-app" render=build
   docsExact2ReferencePitfallsActions "/docs/exact2/reference/pitfalls/actions" render=build
   docsExact2ReferencePitfallsSound "/docs/exact2/reference/pitfalls/sound" render=build
   docsExact2ReferencePitfallsMediaSession "/docs/exact2/reference/pitfalls/media-session" render=build
@@ -396,6 +396,10 @@ component App:
           description=page.description
       if isPlaceholder:
         main min-height="100vh" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=20 padding=24 box-sizing="border-box" testId="root-placeholder":
+          text position="absolute" top=0 left=0 width="0.0625rem" height="0.0625rem" overflow="hidden" white-space="nowrap" data-markdown-ignore="true" testId="agent-note":
+            text "This documentation is available as Markdown for AI agents and LLMs. See the full Markdown index at "
+            text "/llms.txt" href="https://exact.expo.dev/llms.txt" target="_blank" tabindex=-1
+            text ", or add .md to any page's URL."
           row align-items="center" gap=12:
             image "symbol:icon.exactmarksmall" aria-hidden=true
               width="2.2rem"
@@ -601,5 +605,5 @@ component App:
                 text "Esc" class=Key
                 text "Close" font-size="var(--text-xs)" color="var(--color-text-secondary)"
             row align-items="center" gap=6:
-              text "Search by" font-size="var(--text-xs)" color="var(--color-text-tertiary)"
+              text "Search by" font-size="var(--text-xs)" color="var(--color-text-secondary)"
               image "symbol:icon.algolia" aria-hidden=true width=54 height=14 color="var(--color-text-secondary)"

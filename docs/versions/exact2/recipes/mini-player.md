@@ -52,4 +52,4 @@ component App
   element in a place **Place** rules out is an error (`lower-tab-accessory`) whose
   message says what to change. Otherwise, on iOS 26 and later while Exact's tab
   container shows, a dev build writes the reason to `logs`. iOS 17 to 25 have no
-  accessory: it stays where written, hidden under the tab bar (a known gap, QUEUE.md).
+  accessory: it stays where written, hidden under the tab bar.

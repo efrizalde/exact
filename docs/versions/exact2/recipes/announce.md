@@ -1,6 +1,6 @@
 # Recipe: announce a result to a screen reader
 
-There is no announce call (React Native's `AccessibilityInfo.announceForAccessibility`).
+Exact has no dedicated announcement call.
 Put the words in a `text` that is a live region and change them: a screen reader reads a
 `role="status"` politely, after what it is saying, and a `role="alert"` at once where the
 platform allows. Keep the `text` mounted, empty until there is something to say: text it

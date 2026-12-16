@@ -9,6 +9,7 @@ theme
   color-text-success = light-dark(#007545, #3dd68c)
   color-text-mark = light-dark(#113264, #c2e6ff)
   color-icon-default = light-dark(#60646c, #b0b4ba)
+  color-icon-secondary = light-dark(#80838d, #777b84)
   color-icon-tertiary = light-dark(#8b8d98, #696e77)
   color-icon-info = light-dark(#0969da, #58a6ff)
   color-icon-warning = light-dark(#9a5500, #f0b429)

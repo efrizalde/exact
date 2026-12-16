@@ -40,7 +40,7 @@ pub(super) unsafe fn check_submit(
     form: &mut Form,
     events: &Receiver<Event>,
 ) -> Result<()> {
-    let field = &window.fields.get().unwrap()[2];
+    let field = &window.children().fields[2];
     assert!(!IsWindowVisible(window.hwnd).as_bool());
     window.activate(2);
     assert_eq!(GetFocus(), field.hwnd);
@@ -79,7 +79,7 @@ pub(super) unsafe fn check_submit(
                     form.press(button, displayed).unwrap();
                     count += 1;
                 }
-                Event::Close => panic!("closed during submit"),
+                Event::Back | Event::Close => panic!("unexpected navigation during submit"),
             }
         }
         count
@@ -105,8 +105,8 @@ pub(super) unsafe fn check_submit(
     presented("4", "4", form);
     assert_eq!(GetFocus(), field.hwnd);
 
-    let button = window.buttons.get().unwrap()[0].hwnd;
-    let fields = window.fields.get().unwrap();
+    let button = window.children().buttons[0].hwnd;
+    let fields = &window.children().fields;
     let key = |key: VIRTUAL_KEY, flags| MSG {
         hwnd: button,
         message: WM_KEYDOWN,

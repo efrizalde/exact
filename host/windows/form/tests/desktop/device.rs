@@ -1,0 +1,339 @@
+//! Run both painters on the same window and verify the published geometry.
+use super::*;
+#[cfg(feature = "gpu-fields")]
+use exact_windows_editor::tsf::{Binding, FieldDevice, Motion};
+use exact_windows_editor::{
+    tsf::{Line, Store},
+    Document, Field,
+};
+
+#[path = "../../../tests/field/window.rs"]
+mod desktop;
+#[path = "../../../tests/field/readback.rs"]
+mod readback;
+
+const AREA: RECT = RECT {
+    left: 10,
+    top: 8,
+    right: 416,
+    bottom: 118,
+};
+
+fn sample(
+    hwnd: HWND,
+    store: &Store,
+    line: &Line,
+    dpi: u32,
+) -> Result<(Option<RECT>, RECT, Vec<u32>)> {
+    line.paint(store, AREA, dpi)?;
+    let caret = store.owned_caret()?;
+    let selection = store.selection_bounds()?;
+    if caret.is_some() {
+        unsafe { HideCaret(Some(hwnd))? };
+    }
+    let image = readback::pixels_across(hwnd, AREA, AREA.right - AREA.left)?;
+    if caret.is_some() {
+        unsafe { ShowCaret(Some(hwnd))? };
+    }
+    Ok((caret, selection, image))
+}
+
+#[cfg(feature = "gpu-fields")]
+#[test]
+#[ignore = "requires a signed-in Windows session with hardware Direct2D and TSF"]
+fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    let device = FieldDevice::default();
+    let cpu = Line::interactive(hwnd)?;
+    let gpu = device.line(hwnd)?;
+    assert!(!device.active());
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let doc = Document::new(field, 1, "🦊 a café אבג 東京\nDirectWrite").unwrap();
+    let store = Store::multiline(hwnd, doc);
+    let _binding = Binding::focus(&store)?;
+    desktop::show(hwnd)?;
+    let mut origin = POINT {
+        x: AREA.left,
+        y: AREA.top,
+    };
+    unsafe {
+        ClientToScreen(hwnd, &mut origin).ok()?;
+    }
+    let width = AREA.right - AREA.left;
+    for dpi in [96, 120, 144, 192] {
+        store.navigate(Motion::Home, false)?;
+        for phase in 0..3 {
+            match phase {
+                1 => store.navigate(Motion::SelectAll, false)?,
+                2 => store.insert("🦊 a café אבג 東京\nDirectWrite!")?,
+                _ => {}
+            }
+            let (caret, selection, expected) = sample(hwnd, &store, &cpu, dpi)?;
+            let visible = store.visible_spans()?;
+            let rows = store.span_rects(0..store.value()?.encode_utf16().count())?;
+            let fox = store.span_rects(0..2)?;
+            let [glyph] = fox.as_slice() else {
+                panic!("expected one visible emoji")
+            };
+            let point = POINT {
+                x: glyph.left + 1,
+                y: (glyph.top + glyph.bottom) / 2,
+            };
+            let hit = store.span_at(point)?;
+            let (cursor, bounds, actual) = sample(hwnd, &store, &gpu, dpi)?;
+            assert!(device.active(), "field still uses software");
+            assert_eq!(store.visible_spans()?, visible);
+            assert_eq!(
+                store.span_rects(0..store.value()?.encode_utf16().count())?,
+                rows
+            );
+            assert_eq!(store.span_rects(0..2)?, fox);
+            assert_eq!(store.span_at(point)?, hit);
+            assert_eq!(cursor, caret);
+            assert_eq!(bounds, selection);
+            assert_eq!(caret.is_none(), phase == 1);
+            assert!(expected.iter().any(|&p| p != 0xffffff));
+            assert_eq!(expected.len(), actual.len());
+            let mut largest = 0;
+            let mut total = 0u64;
+            for (i, (a, b)) in expected.iter().zip(&actual).enumerate() {
+                let x = origin.x + i as i32 % width;
+                let y = origin.y + i as i32 / width;
+                // The antialiased edge of a layered color glyph can
+                // accumulate additional rounding when composited.
+                let emoji = (glyph.left..glyph.right).contains(&x)
+                    && (glyph.top..glyph.bottom).contains(&y);
+                for (l, r) in a.to_le_bytes().into_iter().zip(b.to_le_bytes()) {
+                    let difference = l.abs_diff(r);
+                    assert!(
+                        difference <= if emoji { 16 } else { 12 },
+                        "{x},{y}: {a:06x} {b:06x}"
+                    );
+                    largest = largest.max(difference);
+                    total += u64::from(difference);
+                }
+            }
+            println!("dpi {dpi} phase {phase} max {largest} total {total}");
+            assert!(32 * total < expected.len() as u64);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "gpu-fields")]
+#[test]
+#[ignore = "time local editing in an optimized build on a signed-in Windows session"]
+fn paired_field_copy_cost() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    let device = FieldDevice::default();
+    let painters = [Line::interactive(hwnd)?, device.line(hwnd)?];
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    desktop::show(hwnd)?;
+    for (name, prefix, area) in [
+        ("line", String::new(), RECT { bottom: 46, ..AREA }),
+        (
+            "note",
+            "🦊 Helsinki 東京 אבג 🌍 café 012345\n".repeat(4),
+            AREA,
+        ),
+    ] {
+        let start = prefix.encode_utf16().count();
+        let store = Store::open(
+            hwnd,
+            Document::new(field, 1, &prefix).unwrap(),
+            start != 0,
+            None,
+        );
+        let binding = Binding::focus(&store)?;
+        let mut end = start;
+        let mut samples = [Vec::new(), Vec::new()];
+        for pass in 0..4 {
+            for index in [pass % 2, 1 - pass % 2] {
+                let line = &painters[index];
+                for n in 0..30 {
+                    for ch in ['a', 'é', '東', '🦊'] {
+                        store.select_span(start..end)?;
+                        let mut buf = [0; 2];
+                        let units = ch.encode_utf16(&mut buf);
+                        let clock = Instant::now();
+                        for &unit in units.iter() {
+                            binding.character(unit)?;
+                        }
+                        line.paint(&store, area, 96)?;
+                        let elapsed = clock.elapsed();
+                        end = start + units.len();
+                        let edits = store.take_edits();
+                        assert_eq!(edits.len(), 1);
+                        assert_eq!(edits[0].inserted, ch.to_string());
+                        if n >= 5 {
+                            samples[index].push(elapsed);
+                        }
+                    }
+                }
+                if index == 1 {
+                    assert!(device.active());
+                }
+            }
+        }
+        for (mode, mut times) in ["software", "hardware"].into_iter().zip(samples) {
+            times.sort_unstable();
+            assert_eq!(times.len(), 400);
+            println!(
+                "{name} {mode} n=400 p50={:?} p95={:?} max={:?}",
+                times[199], times[379], times[399]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows desktop for field pixels"]
+fn seeded_tail_repaint_matches_a_fresh_field() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    compare_edits(hwnd, Line::interactive(hwnd)?, Line::new()?)
+}
+
+#[cfg(feature = "gpu-fields")]
+#[test]
+#[ignore = "requires a signed-in Windows session with hardware Direct2D"]
+fn seeded_hardware_repaint_matches_a_fresh_field() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let device = FieldDevice::default();
+    compare_edits(hwnd, device.line(hwnd)?, device.line(hwnd)?)?;
+    assert!(device.active());
+    Ok(())
+}
+
+fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
+    compare_selections(hwnd, &line, &full)?;
+    let end = [
+        "a",
+        "a\u{301}\u{302}\u{303}\u{304}",
+        "🦊",
+        "👨‍👩‍👧‍👦",
+        "שלום",
+        "",
+        "A long line that will wrap when the window becomes narrow",
+        "e",
+    ];
+    // Keep a long run underneath the edit. Its origin can fall outside
+    // the dirty columns even when its ink crosses both edges.
+    let middle = [
+        "🦊 Bogotá 東京 abc",
+        "🦊 Bogotá 東京 abd",
+        "🦊 Bogotá 東京 שלום",
+        "🦊 Bogotá 東京 שלום!",
+        "🦊 Bogotá 東京 e\u{301}",
+    ];
+    for (head, edits, after) in [
+        (
+            "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
+            &end[..],
+            "",
+        ),
+        (
+            "note\n",
+            &middle[..],
+            "\nWalking across the entire field now",
+        ),
+    ] {
+        let field = Field {
+            session: 4,
+            generation: 1,
+            node: 1,
+        };
+        let offset = head.encode_utf16().count();
+        let document = Document::new(field, 1, &format!("{head}{after}")).unwrap();
+        let store = Store::multiline(hwnd, document);
+        let mut end = offset;
+        for dpi in [96, 120, 144, 192, 96] {
+            for &tail in edits {
+                store.select_span(offset..end)?;
+                store.insert(tail)?;
+                end = offset + tail.encode_utf16().count();
+                let text = store.value()?;
+                assert_eq!(text, format!("{head}{tail}{after}"));
+                let mut document = Document::new(field, 1, &text).unwrap();
+                document.select(end..end).unwrap();
+                let reference = Store::multiline(hwnd, document);
+                let (caret, bounds, actual) = sample(hwnd, &store, &line, dpi)?;
+                let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
+                assert_eq!(caret, cursor);
+                assert_eq!(bounds, selection);
+                assert_eq!(actual.len(), expected.len());
+                if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
+                    panic!(
+                        "stale tail at {i} with {tail:?} at {dpi} dpi {:#x} vs {:#x}",
+                        actual[i], expected[i]
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// The reference starts with a fresh view at each step, even on hardware.
+fn compare_selections(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let phrase = "🦊 אבג e\u{301} 東京 불🔥떡🍡호랑이🐯콩🌱 ";
+    let step = phrase.encode_utf16().count();
+    let text = phrase.repeat(15);
+    let end = text.encode_utf16().count();
+    let open = || Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
+    let store = open();
+    for dpi in [96, 120, 144, 192] {
+        let mut previous = None;
+        for range in [
+            end..end,
+            end - 1..end,
+            end - 4..end,
+            end - 3..end,
+            end - step..end,
+            end - 6..end,
+            0..end,
+            0..3,
+            0..2,
+            2..2,
+            0..2,
+            0..7,
+            3..7,
+            end - 3..end,
+        ] {
+            let reference = open();
+            store.select_span(range.clone())?;
+            reference.select_span(range.clone())?;
+            let actual = sample(hwnd, &store, line, dpi)?;
+            let expected = sample(hwnd, &reference, full, dpi)?;
+            assert!(actual == expected, "stale selection {range:?} at {dpi} DPI");
+            if let Some(last) = previous {
+                assert!(actual.2 != last, "unchanged ink at {range:?}");
+            }
+            previous = Some(actual.2);
+        }
+    }
+    Ok(())
+}

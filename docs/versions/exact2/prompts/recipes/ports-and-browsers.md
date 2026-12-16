@@ -11,7 +11,7 @@ Make the Exact app in this folder serve, test and drive on the web when a port i
 
 5. A storage store keeps its data per port: drive one store on one port. `agent web --storage s1` starts empty each run. Add `--keep-storage` to reopen its saved data, or `--reset-storage` to reset it. A live drive owns its profile: another drive cannot reset it.
 
-6. If Bun is not found: launchers prefer `$BUN`, then `~/.bun-1.4.2/bin/bun`, and `./exact.mjs` also works when PATH has no Bun. To select a Chromium, set `CHROME=/absolute/path/to/chrome`. Set a variable for the command only, and ask me before you change my shell profile.
+6. If Bun is not found: launchers prefer `$BUN`, then `$HOME/.bun-1.4.2/bin/bun`, and `./exact.mjs` also works when PATH has no Bun. To select a Chromium, set `CHROME=/absolute/path/to/chrome`. Set a variable for the command only, and ask me before you change my shell profile.
 
 7. Rerun the command that failed. For `web`, check that it serves at the printed URL. For `test web` or `agent web`, check the command's result. Report any failure that predates your changes or persists after three rounds of fixes, and record it as in step 8.
 

@@ -530,8 +530,11 @@ fn a_sheet_binds_its_ancestor_and_preserves_each_transition() {
         (5, 300., 30., 1.)
     );
     assert!(height.duration > 0. && height.duration <= 10.);
-    let unsupported =
+    let rotation =
         contract::compile(&source.replace("height 250ms ease-out", "rotate 300ms")).unwrap();
+    assert!(style_refusals(&rotation).is_empty());
+    let unsupported =
+        contract::compile(&source.replace("height 250ms ease-out", "color 300ms")).unwrap();
     assert_eq!(style_refusals(&unsupported), vec![(0, "transition")]);
 }
 

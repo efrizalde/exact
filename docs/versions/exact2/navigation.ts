@@ -953,7 +953,7 @@ export const sections: NavSection[] = [
           "layout": "Replaced elements that ignore insets, chips that never wrap, headers too wide for a phone, dialogs and sheets that size wrongly, control spacing, dark mode and overlays.",
           "lists-and-scrolling": "Page scrolling and Safari toolbars on the web, slow taps and hitches in long lists, idle work and timing, card drags, truncated titles, swipes on rows and chat composers.",
           "native-presentation-and-navigation-ios": "Shared element flights, launch colour flashes, swipe back and sheet dismissal, dark mode contrast, bars absent from screenshots, safe areas, relaunch state, grouped rows.",
-          "porting-a-react-native-app": "What an agent porting a React Native app writes from habit, the warning or refusal it gets, what to write instead, and how to match the original's iOS screens.",
+          "porting-a-mobile-app": "How to translate mobile styles into Contract, resolve compiler warnings and match the original iOS layout.",
           "actions": "Child and stream limits, terminal runs that exit early, reserved names, stale derive reads, secrets, fetch differences between web and native, and npm packages.",
           "sound": "Speech recognizers that need a language download, players silenced by the iPhone switch, sounds that outlast Stop, web audio before a press, and late first beats.",
           "media-session": "Lock screen and media key controls that disagree with the app: pause state that drifts, skip offsets, and the iOS audio session and background mode a session requires.",

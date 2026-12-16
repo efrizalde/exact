@@ -822,6 +822,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .router
                 .and_then(|slot| candidate.changes.get(&(slot.0 as usize)));
             let needs_pane_styles = !self.plan.route_splits.is_empty()
+                || (state.split_saved_styles.requests.is_some()
+                    && turn.pane_requests_changed(
+                        crate::vocab::PropId::NavigationPresentation as u16,
+                    ))
                 || ((staged_router.is_some()
                     || !demands.is_empty()
                     || state.split_saved_styles.any_saved_pane_overwritten(turn))

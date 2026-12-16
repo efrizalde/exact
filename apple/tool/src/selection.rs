@@ -886,6 +886,7 @@ pub(crate) fn style_refusals_for_product(
                 })
                 .chain(competing_pan.then_some((i as u32, "pan")))
         })
+        .filter(|&(id, _)| !crate::admit::inactive_site(plan, exact_plan::NodesId(id)))
         .chain(exact_core_plan::presentation::invalid_handles(plan))
         .collect()
 }

@@ -792,9 +792,9 @@ fn mail_replay_attaches_to_the_shipping_entry() {
 pub(super) fn live_bridge(root: &Path, worker: bool) -> PathBuf {
     let bridge = root.join("MailBridge.h");
     let query = if worker {
-        r#"bool exact_worker_draft_ready(void *);
+        r#"bool exact_worker_settled(void *, bool);
 static inline bool mailSessionSettled(void *session) {
-  return exact_worker_draft_ready(session);
+  return exact_worker_settled(session, true);
 }"#
     } else {
         "static inline bool mailSessionSettled(void *session) { return true; }"

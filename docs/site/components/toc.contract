@@ -54,7 +54,7 @@ component Helpful:
     href: string
     place: string
   view:
-    column gap=8 align-items="flex-start" testId=`helpful${place}`:
+    column gap=8 align-items="flex-start" data-markdown-ignore="true" testId=`helpful${place}`:
       text "Is this helpful?" class=Label
       row gap=6 padding="4px 0":
         button appearance="none" aria-label="Yes" class=Round data-vote="yes" testId=`helpful-yes${place}`:
@@ -141,7 +141,7 @@ component Rail:
             text "On this page" class=Label
             column id="toc-list" position="relative" gap=2 border-left="1px solid var(--color-border-secondary)" padding-left=12:
               for i, idx in page.toc key=i.id:
-                link id=`toc-link-${i.href.slice(1)}` href=i.href class=(idx == 0 ? TocLinkActive : TocLink) testId=(idx == 0 ? "toc-active" : `toc-${i.id}`):
+                link id=`toc-link-${i.href.slice(1)}` href=`${page.path}${i.href}` class=(idx == 0 ? TocLinkActive : TocLink) testId=(idx == 0 ? "toc-active" : `toc-${i.id}`):
                   row:
                     text i.title font-size="var(--text-sm)"
                       font-weight=(idx == 0 ? 500 : 400)

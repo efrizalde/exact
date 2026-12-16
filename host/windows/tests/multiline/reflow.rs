@@ -255,13 +255,15 @@ fn seeded_single_line_arrows_before_layout_match_directwrite() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a focused Windows desktop"]
+#[ignore = "run alone on a signed-in Windows desktop"]
 fn seeded_uncertain_arrows_still_require_layout() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     show(hwnd)?;
     let prefix = "W".repeat(8192);
     let beyond = ".".repeat(65);
+    let marks = "e".to_owned() + &"\u{301}".repeat(64);
     for (tail, range, wrapped) in [
         (beyond.as_str(), 65..65, false),
         ("abאב", 2..2, false),
@@ -283,12 +285,15 @@ fn seeded_uncertain_arrows_still_require_layout() -> Result<()> {
         ("tail", 2..3, false),
         ("tail", 2..2, true),
         ("tail", 3..4, true),
-        ("end ", 4..4, true),
+        (marks.as_str(), 65..65, true),
+        ("end \u{301}", 5..5, true),
         ("אב)", 3..3, true),
         ("אב!", 3..3, true),
         ("ابت12", 5..5, true),
         ("e.\u{301}", 3..3, true),
-        ("e\u{301}", 2..2, true),
+        ("א\u{301}", 2..2, true),
+        ("1️⃣", 3..3, true),
+        ("\u{202e}🦊", 3..3, true),
         ("\u{202e}end", 4..4, true),
         ("אב", 2..2, true),
     ] {

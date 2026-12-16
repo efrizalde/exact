@@ -9,6 +9,12 @@ final class SplitHost {
 
   private func showEmptyDetail(in navigation: UINavigationController) {
     guard !(navigation.topViewController is EmptyDetail) else { return }
+    if let results = searchDetailStack(navigation, []) {
+      if navigation.viewControllers != results {
+        navigation.setViewControllers(results, animated: false)
+      }
+      return
+    }
     navigation.setViewControllers([EmptyDetail()], animated: false)
     navigation.setNavigationBarHidden(false, animated: false)
   }
@@ -125,7 +131,8 @@ final class SplitHost {
           ?? makeNav(view: view, outlet: outlet, frame: frame, factory: makeNavController)
         columnNavs[k] = nav
       }
-      if nav.viewControllers != stack { nav.setViewControllers(stack, animated: false) }
+      let visible = col == 1 ? searchDetailStack(nav, stack) ?? stack : stack
+      if nav.viewControllers != visible { nav.setViewControllers(visible, animated: false) }
     }
     place(view, outlet, activeCols, frames)
     for col in activeCols {
@@ -138,7 +145,9 @@ final class SplitHost {
   func layoutColumns(_ view: SessionView, outlet: UInt32) {
     let secondary = nav(outlet: outlet, column: 1)
     if activeColumns[outlet] == nil
-      || (activeColumns[outlet] == [0, 1] && secondary?.topViewController is EmptyDetail)
+      || (activeColumns[outlet] == [0, 1]
+        && (secondary?.topViewController is EmptyDetail
+          || searchDetailBase(secondary?.topViewController) == 0))
     {
       // A projected detail needs a native stack, even before its first visit.
       guard
@@ -274,3 +283,10 @@ final class SplitHost {
 private func engineSplitColumnFrames<T: UIView>(
   _: T, activeCols: [UInt32], height: CGFloat
 ) -> [CGRect] { [] }
+
+@inline(__always) private func searchDetailStack<T: UINavigationController>(
+  _ nav: T, _ pages: [UIViewController]
+) -> [UIViewController]? { nil }
+@inline(__always) private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
+  nil
+}

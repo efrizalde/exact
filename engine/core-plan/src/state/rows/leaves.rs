@@ -30,6 +30,10 @@ impl Rows {
             values: Vec::with_capacity(self.kept.len() * plan.bindings().len()),
             changed_reads: Vec::new(),
         };
+        let numbers = self
+            .projection
+            .as_ref()
+            .map_or(&[][..], |x| x.numbers.as_slice());
         let mut empty = BTreeSet::new();
         for (index, kept) in self.kept.iter().enumerate() {
             let [slot] = kept.slots.as_slice() else {
@@ -46,6 +50,7 @@ impl Rows {
                     index,
                     previous.fields(*slot),
                     &mut updates.values,
+                    numbers,
                 )
             })
             .map_err(|e| e.at(exact_core_eval::ReadSite::Region(self.region)))?;
@@ -123,6 +128,7 @@ type Position = (u32, i16, i16);
 /// original positions. All movement is relative to those same rectangles.
 pub(super) struct Projection {
     bases: Vec<Position>,
+    numbers: Vec<(exact_plan::BindingsId, exact_core_eval::RowNumber)>,
     pub(super) offsets: Vec<Position>,
     pub(super) revision: u64,
 }
@@ -270,7 +276,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn project_positions(&mut self, name: impl Fn(SlotId) -> Option<u32>) -> Option<()> {
         eligible(&self.plan)?;
         let region = self.state.as_mut()?.region.as_mut()?;
-        let rows = region.rows.as_mut()?.1.downcast_mut::<Rows>()?;
+        let rows = region.rows.as_ref()?.1.downcast_ref::<Rows>()?;
         let reads = &rows.kept.first()?.reads;
         if rows.projection.is_some() || rows.width != Some(1) || reads.len() != 1 || rows.duplicates
         {
@@ -287,8 +293,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let (x, y) = position(region.live.fields(*slot))?;
             bases.push((name(*slot)?, x, y));
         }
+        let numbers = crate::links::forest(region.program::<SELECT>())
+            .ok()
+            .and_then(|forest| forest.retained_styles(rows.region, &self.plan))
+            .map(|plan| plan.row_numbers(&self.plan))
+            .unwrap_or_default();
+        let rows = region.rows.as_mut()?.1.downcast_mut::<Rows>()?;
         rows.projection = Some(Box::new(Projection {
             bases,
+            numbers,
             offsets: Vec::new(),
             revision: 0,
         }));

@@ -22,6 +22,26 @@ where
         links: Links,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
+        Self::boot_window_measured(
+            app,
+            (id, url),
+            backends,
+            size,
+            links,
+            wake,
+            Box::new(font::Measurer),
+        )
+    }
+
+    pub fn boot_window_measured(
+        app: &Arc<ExactApp>,
+        (id, url): (u64, &str),
+        backends: (C, H),
+        size: (u32, u32),
+        links: Links,
+        wake: impl Fn() + Send + Sync + 'static,
+        platform: Box<dyn exact_scene::text::StyledPlatform>,
+    ) -> Result<Self, String> {
         let mut host = Self::start_measured(
             app.plan(),
             (id, url, |engine| {
@@ -31,7 +51,7 @@ where
             backends.1,
             size,
             links,
-            Box::new(font::Measurer),
+            platform,
         )?;
         host.settle()?;
         Ok(host)
@@ -49,6 +69,15 @@ where
         self.stage_with(|_, _, _| false)
     }
 
+    pub fn root_string(&self, name: &str) -> Option<&str> {
+        self.engine.slot_by_name(name)?.as_str()
+    }
+
+    /// An action can retire a control while its last frame still awaits presentation.
+    pub fn live_generation(&self, node: u32) -> Option<u32> {
+        self.engine.node_generation(node)
+    }
+
     /// A platform that returns true for a node draws its face over the frame.
     pub fn stage_with(&self, native: impl FnMut(u32, Kind, Rect) -> bool) -> Painted {
         self.stage_in(Vec::new(), native)
@@ -60,14 +89,33 @@ where
         pixels: Vec<u32>,
         mut native: impl FnMut(u32, Kind, Rect) -> bool,
     ) -> Painted {
-        paint_with::<false>(
+        self.stage_native(pixels, &mut native, |_| Effect::default())
+    }
+
+    pub fn stage_native(
+        &self,
+        pixels: Vec<u32>,
+        native: &mut impl crate::paint::Native,
+        effect: impl Fn(u32) -> Effect,
+    ) -> Painted {
+        self.stage_native_layers::<false>(pixels, native, None, effect)
+    }
+
+    pub fn stage_native_layers<const HARDWARE: bool>(
+        &self,
+        pixels: Vec<u32>,
+        native: &mut impl crate::paint::Native,
+        batch: Option<&mut Vec<crate::paint::Quad>>,
+        effect: impl Fn(u32) -> Effect,
+    ) -> Painted {
+        paint_with::<HARDWARE>(
             &self.view(),
             &self.navigation,
             None,
             pixels,
-            &mut native,
-            None,
-            &|_| Effect::default(),
+            native,
+            batch,
+            &effect,
             None,
         )
     }

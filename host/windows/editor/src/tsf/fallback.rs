@@ -93,7 +93,10 @@ fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
 
 impl Table {
     fn for_text(text: &[u16], stop: Option<&Arc<AtomicBool>>) -> Option<Arc<Self>> {
-        let reuse = frequent(text);
+        // On the worker, a repeated font request is also a chance to
+        // stop a stale measurement before shaping thousands of runs.
+        let reuse = frequent(text)
+            || (stop.is_some() && text.len() >= 16_384 && recurring_labels(text, true));
         let dense = dense_fallback(text.len(), text.iter().copied());
         // Installing a fallback just to cancel slows down ordinary mixed text.
         (reuse || dense).then(|| {
@@ -415,27 +418,39 @@ fn frequent(text: &[u16]) -> bool {
         units += usize::from(label_unit(w[1]));
     }
     let threshold = text.len() / 32;
-    transitions >= text.len() / 8 || (units > threshold && recurring_labels(text, threshold))
+    transitions >= text.len() / 8 || (units > threshold && recurring_labels(text, false))
 }
 
 // Distinct names can alternate scripts just as often as repeated ones.
 // This sample only decides whether to try caching whole font requests.
-fn recurring_labels(text: &[u16], threshold: usize) -> bool {
-    let mut saved: [&[u16]; 16] = [&[]; 16];
+fn recurring_labels(text: &[u16], paired: bool) -> bool {
+    let label = |c| {
+        if paired {
+            matches!(c, 0x0590..=0x06ff)
+        } else {
+            label_unit(c)
+        }
+    };
+    let mut saved = [(&[][..], &[][..]); 16];
     let mut next = 0;
     let mut hits = 0;
-    let mut follows_latin = false;
-    for run in text.chunk_by(|a, b| label_unit(*a) == label_unit(*b)) {
-        if !label_unit(run[0]) {
-            follows_latin = run.iter().copied().any(ascii_letter);
-        } else if follows_latin && run.len() <= 16 {
-            if saved.contains(&run) {
+    let mut latin = None;
+    for run in text.chunk_by(|a, b| label(*a) == label(*b)) {
+        if !label(run[0]) {
+            latin = run.iter().copied().any(ascii_letter).then_some(run);
+        } else if let Some(prefix) = latin {
+            if run.len() > 16 || (paired && prefix.len() > 16) {
+                continue;
+            }
+            // Numbered Latin labels can make each adjacent request unique.
+            let key = (if paired { prefix } else { &[][..] }, run);
+            if saved.contains(&key) {
                 hits += 1;
-                if hits >= threshold {
+                if hits >= text.len() / 32 {
                     return true;
                 }
             } else {
-                saved[next] = run;
+                saved[next] = key;
                 next = (next + 1) % saved.len();
             }
         }

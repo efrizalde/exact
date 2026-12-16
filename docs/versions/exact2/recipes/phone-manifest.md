@@ -7,8 +7,8 @@ needs its `const` in `app.ts` or its transitive app-local imports, or the bake r
 ```json
 {
   "$schema": "../exact2/scripts/app.schema.json",
-  "name": "Euxy",
-  "app": { "id": "com.yourcompany.euxy", "name": "Euxy" },
+  "name": "Sample",
+  "app": { "id": "com.yourcompany.sample", "name": "Sample" },
   "orientation": "portrait",
   "userInterfaceStyle": "light",
   "env": ["API_BASE_URL"],

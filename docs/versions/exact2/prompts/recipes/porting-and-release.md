@@ -5,7 +5,7 @@ Port an existing app to Exact in this folder, and make the build that ships. Use
 
 2. Make the app with its name and id before the first build: `bun <exact2>/scripts/exact.mjs new <path> --name "<Name>" --bundle-id <id>`, then `cd <path>`. A bundle id changed later makes the next build cold and leaves the old app installed.
 
-3. If the original is a React Native app, read its pitfalls first: `bun exact.mjs docs porting a react native app`.
+3. For a mobile app, read the porting guide first with `bun exact.mjs docs porting a mobile app`.
 
 4. Port the screens to app.contract, the data to app.ts, and a test in app.test.contract for each thing a person does. Use Contract's sampler, MIDI and transport instead of replacing them in a native module. Continuous or synthesized sound that Contract lacks may use a GPU module's own output, as gpu/README.md describes, with session and lifecycle handling and no Contract sound journal. Tell me before adding a module.
 

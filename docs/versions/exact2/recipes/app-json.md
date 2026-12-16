@@ -5,12 +5,12 @@
 ```json
 {
   "$schema": "../exact2/scripts/app.schema.json",
-  "app": { "id": "com.yourcompany.euxy", "name": "Euxy" },
-  "name": "Euxy",
+  "app": { "id": "com.yourcompany.sample", "name": "Sample" },
+  "name": "Sample",
   "modules": ["waveform-view"],
   "audio_session": "playback",
   "icons": [{ "src": "assets/icon-1024.png", "purpose": "any maskable" }],
-  "protocol_handlers": [{ "protocol": "euxy", "url": "/p/%s" }]
+  "protocol_handlers": [{ "protocol": "sample", "url": "/p/%s" }]
 }
 ```
 
@@ -19,7 +19,7 @@
 - **`audio_session`**: `ambient` (default), `playback`, or `playback-mix`. [Sessions](../reference.md#sounds).
 - **`app.id` / `app.name`** come from `exact new`; `app.ts` reads `app.id`. [Release](porting-and-release.md).
 - **`host.ios.launchImage`** `{ "src": "assets/splash.png", "width": 276 }` (Android: `host.android.launchImage`). **`host.ios.icon`**: `"art/App.icon"` (`color_scheme_dark.icons` for dark).
-- **`protocol_handlers`** maps `euxy://p/abc` to `/p/euxy%3A%2F%2Fp%2Fabc` at `%s` (`p "/p/:d"`). Cold opens its tab; running, `go` pushes on the active tab, `open` on the route's (`vocab navigate`).
+- **`protocol_handlers`** maps `sample://p/abc` to `/p/sample%3A%2F%2Fp%2Fabc` at `%s` (`p "/p/:d"`). Cold opens its tab; running, `go` pushes on the active tab, `open` on the route's (`vocab navigate`).
 - **Other keys:** `userInterfaceStyle` (`dark`/`light`), `categories`, `data` (`data-*` for hatches), `forma`, `commands` (`exact.mjs` verbs).
 - **`strings`**: `{ "base": "en" }` sets the base locale for `strings/<locale>.json`.
 - **`env`**: inlined at build, never secrets ([REST server](rest-backend.md)). **`host.web.head`**: [website](website.md).

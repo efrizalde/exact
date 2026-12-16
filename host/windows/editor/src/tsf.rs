@@ -15,6 +15,8 @@ mod viewport;
 mod word;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
+#[cfg(feature = "gpu-fields")]
+pub use line::FieldDevice;
 pub use line::{Decoration, Line};
 use std::{
     cell::{Cell, RefCell},
@@ -94,6 +96,7 @@ mod object {
     pub struct Store {
         pub(super) hwnd: HWND,
         pub(super) document: RefCell<Document>,
+        pub(super) read_only: bool,
         pub(super) style: Cell<TS_SELECTIONSTYLE>,
         pub(super) sink: RefCell<Option<Rc<Subscription>>>,
         pub(super) lock: Cell<u32>,
@@ -101,6 +104,7 @@ mod object {
         pub(super) append_start: Cell<Option<usize>>,
         pub(super) deferred: Cell<u32>,
         pub(super) service_paints: Cell<bool>,
+        pub(super) service_epoch: Cell<u64>,
         pub(super) input_scope: InputScope,
         pub(super) pending_scope: Cell<Option<bool>>,
         pub(super) before: Cell<(TS_SELECTIONSTYLE, bool)>,
@@ -170,9 +174,35 @@ impl Store {
         multiline: bool,
         scope: Option<InputScope>,
     ) -> ComObject<Self> {
+        Self::create(hwnd, document, multiline, scope, false)
+    }
+
+    pub fn read_only(hwnd: HWND, document: Document, multiline: bool) -> ComObject<Self> {
+        Self::create(hwnd, document, multiline, None, true)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn require_writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(TS_E_READONLY.into());
+        }
+        Ok(())
+    }
+
+    fn create(
+        hwnd: HWND,
+        document: Document,
+        multiline: bool,
+        scope: Option<InputScope>,
+        read_only: bool,
+    ) -> ComObject<Self> {
         ComObject::new(Self {
             hwnd,
             multiline,
+            read_only,
             wrap_dips: Cell::default(),
             column: Cell::default(),
             trailing: Cell::default(),
@@ -185,6 +215,7 @@ impl Store {
             append_start: Cell::default(),
             deferred: Cell::default(),
             service_paints: Cell::new(false),
+            service_epoch: Cell::default(),
             input_scope: scope.unwrap_or(if multiline { IS_TEXT } else { IS_DEFAULT }),
             pending_scope: Cell::default(),
             before: Cell::new((caret(), false)),
@@ -310,7 +341,7 @@ impl Store {
     }
 
     pub fn submit_target(&self) -> Option<(crate::Field, u64)> {
-        if self.multiline {
+        if self.multiline || self.read_only {
             return None;
         }
         let target = self.edit_target()?;
@@ -344,6 +375,7 @@ impl Store {
     /// Automation replaces a whole single-line field. Unlike typing,
     /// a refused replacement must return an error to the caller.
     pub fn set_value(&self, text: &str) -> Result<()> {
+        self.require_writable()?;
         let units = {
             let doc = self.document.try_borrow().map_err(|_| TS_E_SYNCHRONOUS)?;
             if self.lock.get() != 0 || doc.composition().is_some() {
@@ -353,7 +385,7 @@ impl Store {
             doc.units()
         };
         self.enable_history();
-        self.host_edit(0..units, text, Kind::Atomic)
+        self.service_write(|| self.host_edit(0..units, text, Kind::Atomic))
     }
 
     pub fn selected_text(&self) -> Result<String> {
@@ -383,6 +415,12 @@ impl Store {
         self.service_paints.set(true);
     }
 
+    /// TSF and UI Automation can redirect input during a host notification.
+    /// Host edits alone leave this counter unchanged.
+    pub fn service_epoch(&self) -> u64 {
+        self.service_epoch.get()
+    }
+
     fn service_paint(&self) {
         if self.service_paints.get() && self.lock.get() == 0 && !self.hwnd.is_invalid() {
             unsafe {
@@ -391,7 +429,7 @@ impl Store {
         }
     }
 
-    fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+    fn service_write(&self, apply: impl FnOnce() -> Result<()>) -> Result<()> {
         let state = || {
             let doc = self.document.borrow();
             (
@@ -403,22 +441,36 @@ impl Store {
                 self.trailing.get(),
             )
         };
-        let before = (self.service_paints.get() && flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0)
-            .then(state);
-        self.lock.set(flags & !TS_LF_SYNC);
-        let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
-        self.lock.set(0);
-        if self.rejecting.replace(false) {
-            if let Err(e) = self.finish_composition() {
-                return e.code();
-            }
-        } else if before.is_some_and(|previous| previous != state()) {
+        let before = state();
+        let result = apply();
+        if before != state() {
+            self.service_epoch
+                .set(self.service_epoch.get().wrapping_add(1));
             self.service_paint();
         }
+        result
+    }
+
+    fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+        let grant = || {
+            self.lock.set(flags & !TS_LF_SYNC);
+            let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            self.lock.set(0);
+            if self.rejecting.replace(false) {
+                self.finish_composition()?;
+            }
+            result
+        };
+        let result = if flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0 {
+            self.service_write(grant)
+        } else {
+            grant()
+        };
         result.err().map_or(S_OK, |e| e.code())
     }
 
     fn replace(&self, at: Range<usize>, text: &str, kind: Kind) -> Result<Option<TS_TEXTCHANGE>> {
+        self.require_writable()?;
         require(!self.rejecting.get())?;
         require(self.multiline || !text.contains(['\r', '\n']))?;
         let mut doc = self.document.borrow_mut();
@@ -508,7 +560,7 @@ impl Store {
                     _ => view.edge(point, bias, matches!(motion, LineEnd)),
                 }?;
                 trailing = hit.trailing;
-                hit.at
+                self.document.borrow().grapheme_edge(hit.at, trailing)
             }
             WordLeft | WordRight => self.word_steps(point, matches!(motion, WordRight), steps)?,
             WordAt(p) | ExtendWord(p, _) => {
@@ -728,7 +780,7 @@ impl ITextStoreACP_Impl for Store_Impl {
 
     fn GetStatus(&self) -> Result<TS_STATUS> {
         Ok(TS_STATUS {
-            dwDynamicFlags: 0,
+            dwDynamicFlags: if self.read_only { TS_SD_READONLY } else { 0 },
             dwStaticFlags: TS_SS_NOHIDDENTEXT,
         })
     }
@@ -741,6 +793,7 @@ impl ITextStoreACP_Impl for Store_Impl {
         first: *mut i32,
         last: *mut i32,
     ) -> Result<()> {
+        self.require_writable()?;
         require(!first.is_null() && !last.is_null())?;
         let at = range(start, end)?;
         let doc = self.document.borrow();
@@ -871,6 +924,7 @@ impl ITextStoreACP_Impl for Store_Impl {
     ) -> Result<()> {
         let query = flags == TS_IAS_QUERYONLY;
         self.access(!query)?;
+        self.require_writable()?;
         require(flags == 0 || query || flags == TS_IAS_NOQUERY)?;
         require(
             (flags == TS_IAS_NOQUERY || (!start.is_null() && !end.is_null()))
@@ -1036,7 +1090,7 @@ fn extent(range: &ITfRange) -> Result<Range<usize>> {
 
 impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
     fn OnStartComposition(&self, view: Ref<ITfCompositionView>) -> Result<BOOL> {
-        if self.is_composing() || self.unreported() {
+        if self.read_only || self.is_composing() || self.unreported() {
             return Ok(false.into());
         }
         self.OnUpdateComposition(view, windows_core::Ref::default())?;
@@ -1047,6 +1101,7 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
         Ok(true.into())
     }
     fn OnUpdateComposition(&self, view: Ref<ITfCompositionView>, new: Ref<ITfRange>) -> Result<()> {
+        self.require_writable()?;
         if self.unreported() {
             return Err(TS_E_SYNCHRONOUS.into());
         }

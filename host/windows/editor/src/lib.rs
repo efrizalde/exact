@@ -121,21 +121,28 @@ impl Document {
     /// A text service may leave a caret inside a grapheme. Choose its
     /// leading or trailing edge without moving the service selection.
     pub fn host_selection(&self, trailing: bool) -> Range<usize> {
-        let at = self.selection.end;
-        if !self.selection.is_empty() || self.marked.is_some() || at == 0 || at == self.units() {
+        if !self.selection.is_empty() {
             return self.selection();
+        }
+        let edge = self.grapheme_edge(self.selection.end, trailing);
+        edge..edge
+    }
+
+    // Windows can split one grapheme across several glyphs or even rows.
+    fn grapheme_edge(&self, at: usize, trailing: bool) -> usize {
+        if self.marked.is_some() || at == 0 || at == self.units() {
+            return at;
         }
         let ch = self.text.utf16_cu_to_char(at);
         let line = self.text.line_to_char(self.text.char_to_line(ch));
         let mut start = at;
         for end in self.local_breaks(ch, line).chain([self.units()]) {
             if end >= at {
-                let edge = if trailing || at == end { end } else { start };
-                return edge..edge;
+                return if trailing || at == end { end } else { start };
             }
             start = end;
         }
-        self.selection()
+        at
     }
 
     /// A host splice can join the next grapheme. Move the caret without

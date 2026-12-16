@@ -8,10 +8,14 @@ pub(super) struct Bundle {
 }
 
 impl Bundle {
-    fn read(plan: &exact_plan::Plan, root: &Path, names: &[&str]) -> Result<(usize, Self), String> {
+    fn read(
+        plan: &exact_plan::Plan,
+        root: &Path,
+        names: &[&str],
+    ) -> Result<(Vec<usize>, Self), String> {
         use std::fs;
         use std::io::Read;
-        let (site, entry) = exact_core_link::reader::bundled_entry(plan)?;
+        let (sites, entry) = exact_core_link::reader::bundled_entry(plan)?;
         if root
             .join("delivery.json")
             .try_exists()
@@ -74,7 +78,7 @@ impl Bundle {
             return Err("Include the HTML entry in the selected files.".into());
         }
         Ok((
-            site,
+            sites,
             Self {
                 entry: entry.into(),
                 files,
@@ -85,8 +89,9 @@ impl Bundle {
 
 impl Documents {
     pub fn bundled(plan: &exact_plan::Plan, root: &Path, names: &[&str]) -> Result<Self, String> {
-        let (site, page) = Bundle::read(plan, root, names)?;
-        Self::checked(vec![(site, Page::Bundle(Arc::new(page)))])
+        let (sites, page) = Bundle::read(plan, root, names)?;
+        let page = Page::Bundle(Arc::new(page));
+        Self::checked(sites.into_iter().map(|site| (site, page.clone())).collect())
     }
 }
 
@@ -257,8 +262,8 @@ fn seeded_bundle_includes_only_declared_siblings_at_the_original_site() {
     let plan = contract::compile(source).unwrap();
     let paths = ["deck/index.html", "deck/app.mjs"];
     let read = |plan: &exact_plan::Plan, names: &[&str]| Bundle::read(plan, root, names);
-    let (site, bundle) = read(&plan, &paths).unwrap();
-    assert_eq!(site, 3);
+    let (sites, bundle) = read(&plan, &paths).unwrap();
+    assert_eq!(sites, [3]);
     assert_eq!(bundle.entry, "/deck/index.html");
     assert_eq!(bundle.files.len(), 2);
     assert!(!bundle.files.contains_key("/deck/details.json"));

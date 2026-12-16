@@ -24,7 +24,6 @@ const SITE = resolve(import.meta.dir, '..');
 const DOCS = resolve(SITE, '..');
 const REPO = resolve(DOCS, '..');
 
-// The publisher still builds on Exact 2. Read the guides as data from one Exact 3 revision.
 const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8' });
 const mainPath = (path: string) => path.startsWith('@main/') ? path.slice(6) : undefined;
 const mainFile = (path: string) => readFileSync(join(REPO, path), 'utf8');
@@ -703,7 +702,7 @@ for (const built of builtVersions) {
     const pageTab = built.tabs.find(t => t.routes.includes(page.route))?.id ?? 'home';
     const bodiesDir = join(OUT, 'bodies');
     mkdirSync(bodiesDir, { recursive: true });
-    writeFileSync(join(bodiesDir, `${page.route}.html`), renderBlocksHtml(blocks as Block[]));
+    writeFileSync(join(bodiesDir, `${page.route}.html`), renderBlocksHtml(blocks as Block[], page.path));
     const data = {
       slug: page.route,
       version: page.version,

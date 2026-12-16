@@ -53,6 +53,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
     }
     if sidebar !== primary {
       releaseSidebar()
+      preserveSidebarEdit(primary)
       primary.willMove(toParent: nil)
       primary.view.removeFromSuperview()
       primary.removeFromParent()
@@ -68,6 +69,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
 
   private func releaseSidebar() {
     guard let primary = sidebar, let parent, let host else { return }
+    preserveSidebarEdit(primary)
     refreshSidebar(host, primary, nil, force: false)
     sidebar = nil
     setViewController(nil, for: .primary)
@@ -267,6 +269,8 @@ private func adjacentSplitColumns(_ frames: [CGRect]) -> Bool {
   if shared, let host = split.host { refreshSidebar(host, primary, secondary, force: false) }
   return shared
 }
+
+@inline(__always) private func preserveSidebarEdit<T: UIViewController>(_ primary: T) {}
 
 @inline(__always) private func refreshSidebar<T: UIView>(
   _: T, _: UINavigationController, _: UINavigationController?, force: Bool

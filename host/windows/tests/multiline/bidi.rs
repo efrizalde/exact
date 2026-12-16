@@ -223,8 +223,9 @@ fn seeded_pure_rtl_edges_cross_a_hard_break_only_once() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a focused Windows desktop"]
+#[ignore = "run alone on a signed-in Windows desktop"]
 fn seeded_wrapped_edge_arrows_match_the_painted_selection() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     show(hwnd)?;
@@ -232,6 +233,16 @@ fn seeded_wrapped_edge_arrows_match_the_painted_selection() -> Result<()> {
     let body = "Latin עברית كتب ".repeat(512);
     for (start, tail) in [
         ("W", "tail"),
+        (" ", " "),
+        ("  א", "א  "),
+        (" 🦊", "end "),
+        ("⚕א", "א✈️"),
+        ("𠀀", "𠀀"),
+        ("🦊", "🦊"),
+        ("🇺🇦", "🇬🇧"),
+        ("👍🏾", "❤️"),
+        ("👩‍🚒", "👨‍👩‍👧‍👦"),
+        ("e\u{301}", "e\u{301}"),
         ("#42", "Done."),
         ("5km", "v2.0"),
         ("(cat", "end)"),
@@ -281,6 +292,64 @@ fn seeded_wrapped_edge_arrows_match_the_painted_selection() -> Result<()> {
                     }
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone on a signed-in Windows desktop"]
+fn seeded_emergency_wrap_never_selects_part_of_an_emoji() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let line = Line::new()?;
+    let body = "Latin עברית كتب ".repeat(32);
+    for symbol in ["👨‍👩‍👧‍👦", "1️⃣"] {
+        let prefix = format!("{symbol} {body} ");
+        let start = prefix.encode_utf16().count();
+        let text = format!("{prefix}{symbol}");
+        for (width, dpi) in [(6, 96), (8, 120), (9, 144), (12, 192), (406, 96)] {
+            let area = RECT {
+                right: RECTANGLE.left + width,
+                ..RECTANGLE
+            };
+            let mut doc = Document::new(FIELD, 1, &text).unwrap();
+            let end = doc.units();
+            let stops: Vec<_> = doc.grapheme_starts().chain([end]).collect();
+            doc.select(end..end).unwrap();
+            let store = Store::multiline(hwnd, doc);
+            line.paint(&store, area, dpi)?;
+            let mut point = POINT {
+                x: area.left,
+                y: area.top,
+            };
+            unsafe { ClientToScreen(hwnd, &mut point).ok()? };
+            let check = |motion| -> Result<()> {
+                store.navigate(Motion::End, false)?;
+                store.navigate(motion, true)?;
+                let range = store.selection();
+                assert!(
+                    range.end == end && stops.binary_search(&range.start).is_ok(),
+                    "{symbol} at width {width} and {dpi} DPI, {range:?}"
+                );
+                Ok(())
+            };
+            for x in 0..width {
+                for y in (0..area.bottom - area.top).step_by(4) {
+                    check(Motion::ScreenPoint(POINT {
+                        x: point.x + x,
+                        y: point.y + y,
+                    }))?;
+                }
+            }
+            for motion in [Motion::LineStart, Motion::LineEnd, Motion::Up, Motion::Left] {
+                check(motion)?;
+            }
+            assert_eq!(store.selection(), start..end);
+            store.insert("X")?;
+            assert_eq!(store.value()?, format!("{prefix}X"));
         }
     }
     Ok(())

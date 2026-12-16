@@ -79,6 +79,8 @@ Instead, `host/terminal` follows `scene/focus`'s separate-crate companion patter
 - The terminal keeps the complete node map. A pixel display can omit an opaque passive box with no other metadata (LLP 1231 D3). Compare a later metadata-only update to the omitted defaults so changing opacity alone can publish a revision.
 - `host/terminal` applies `(Revision, TerminalCompanion)` as one atomic pair, paints into `Grid` + `Painted`, flushes the ANSI bytes (or `vt100` stream), and only *after* flush activates the new `Painted` hit map and acknowledges `revision`.
 
+After resolving a live companion handler, refresh the frames its action can read from the current scene. Use the same geometry read as native action dispatch. Skip frame collection for plans without geometry reads. A drag that spans a viewport change must compare the release point to the newly displayed frame (LLP 1263.003 D1).
+
 ### D4. Rich text without an inline-layout engine rewrite
 
 In a monospace terminal grid, bold, italic, underline, strikethrough, and color never change glyph advance width. Therefore layout needs no multi-run inline formatting engine:

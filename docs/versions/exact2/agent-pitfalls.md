@@ -217,9 +217,9 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   syntax highlighting) so line breaks inside the block copy as single `\n`.
   (expo/exact#1937, iOS and macOS, 2026-11-26.)
 
-- **A ported `clamp(inset, 15, 60)` never stops at 60.** Cause: React Native
-  code's `clamp(value, min, max)` (lodash's order) is not CSS's `clamp(MIN, VAL,
-  MAX)`, which is `max(MIN, min(VAL, MAX))`: `clamp(env(safe-area-inset-bottom),
+- **A ported `clamp(inset, 15, 60)` never stops at 60.** The source used
+  `clamp(value, min, max)`. CSS takes `clamp(MIN, VAL, MAX)`, which computes
+  `max(MIN, min(VAL, MAX))`. In CSS, `clamp(env(safe-area-inset-bottom),
   15px, 60px)` is the inset whenever it passes 15. Fix: `clamp(15px,
   env(safe-area-inset-bottom), 60px)`. (Bluesky clone's bottom bar, the kernel
   test that caught it, 2026-10-07.)
@@ -233,7 +233,7 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   sheet's root `column flex=1` grew to its form (1315 pt), as a browser's would, and the
   `scroll flex=1` inside with it. Cause: CSS `min-height: auto` on the column. Fix:
   `min-height=0` on the column, as `lower-scroll-grows` says; `layout <scroll>` shows the
-  height. A UIKit sheet sizes nothing for you here. (euxy port 14, FRICTION 9.)
+  height. A UIKit sheet sizes nothing for you here.
 - **`color-scheme="light dark"` is refused.** Contract accepts only `light` or
   `dark` to fix a subtree's scheme. Leave it unsaid to follow the surrounding
   scheme; put `color-scheme="dark"` on a media viewer itself, not its shared
@@ -318,13 +318,12 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   class, under `if`. (Duo Lab's Panes bar, web, 2026-12-01.)
 
 - **An overlay with `inset=0` covers the screen, not the row it is in.** A lit bar or a
-  ring written as in React Native, `position="absolute" inset=0` inside a row, covers
+  ring with `position="absolute" inset=0` inside a row covers
   its nearest positioned ancestor (a route, or the screen when there is none) and
-  paints over every row around it. Cause: a bare box is `position: static`, as in CSS;
-  React Native makes every view a containing block. Fix: give the parent it should
+  paints over every row around it. A bare box has `position: static` by default.
+  Give the parent it should
   cover `position="relative"`. The compiler cannot tell this from an overlay meant to
-  cover the route (a scrim, a route over the root), so nothing warns. (The euxy port's
-  lane overlays and JAM ring, 2026-10-15.)
+  cover the route (a scrim, a route over the root), so nothing warns.
 
 - **`flex=0` collapses a column that has a `width`.** A side column written
   `width=400 flex=0 min-width=0` in a 1,100 px row laid out 0 px wide, and the
@@ -374,7 +373,7 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   stacked under text sits that much higher. Exact keeps the web's line box, the layout
   model every host shares. When a port must match its original to the pixel, compare
   glyph positions on both (a screenshot's rows of ink) and add the difference under the
-  title, as the React Native entry below does with `-exact-hairline`.
+  title, as the porting example below does with `-exact-hairline`.
 - **A line drawn as a filled box `-exact-hairline` thick can vanish.** In Duo Lab a box
   `-exact-hairline` wide with a `background-color`, placed at 475.5 points on the iPhone
   Duo (3x), drew nothing. Cause: `PixelGrid.place` (`PixelGridIOS.swift`) places the box
@@ -674,8 +673,7 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   Android's launch window takes the same colours, with the launcher icon on them from
   Android 12 unless `host.android.launchImage` names a picture or `false`. It is gone before a screenshot
   can be taken: record one (`xcrun simctl io <udid> recordVideo launch.mp4`, then `simctl
-  launch`; `adb shell screenrecord` on Android) and read its frames (the euxy port's white
-  launch, 2026-10-21).
+  launch`; `adb shell screenrecord` on Android) and read its frames.
 
 - **A changed launch colour shows the system's background on a simulator that launched an
   earlier build.** The simulator's launch-screen service (`splashboardd`) keeps the asset
@@ -754,8 +752,7 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   `navigationBack` control (`id="back"`, as the examples name it), which a swipe down and
   the agent's `back` press, and this Cancel reverts. Fix: when a swipe down keeps the
   edits (the original's does), give Cancel another `id`; the swipe down then dismisses
-  without pressing it, and on the Mac Cancel leaves the sheet's Cancel slot for its header
-  (euxy port).
+  without pressing it, and on the Mac Cancel leaves the sheet's Cancel slot for its header.
 - **The app looks like an imitation of iOS.** Cause: controls built from boxes
   (a painted switch, buttons laid out as a tab bar or a title bar, rows drawn as a
   grouped list), and values copied from a screenshot: Apple's system colours as hex
@@ -884,13 +881,11 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   close it, one cancel, and, in the alert's shape, text fields (a rename prompt's `input`).
   Fix: a modal you lay out yourself is a sheet, a route
   with `navigationPresentation="modal"` (recipes/navigation-stack.md); keep
-  `alertdialog` for a flat list of text, fields and buttons. (x2apps onboarding's Delete
-  account?, 2026-10-04.)
+  `alertdialog` for a flat list of text, fields and buttons.
 - **`tabIndex` on a module tag is refused.** `` `paint-surface` has no attribute
   `tabIndex`; `tabIndex` is spelled `tabindex` here ``. Cause: HTML's
   `tabindex` is now an attribute on every element and module tag's box (LLP
-  1088 D7.3), with no DOM-property alias. Fix: write `tabindex` (x2apps paint,
-  2026-10-04).
+  1088 D7.3), with no DOM-property alias. Write `tabindex`.
 - **Under `viewport-fit="cover"`, `env()` padding inside a route clears the insets twice.** A
   route is laid out in its content root, its area less its whole safe area, the status bar and the
   home indicator included (LLP 1123 D3), so `env(safe-area-inset-top)` on a header or a box inside
@@ -932,8 +927,7 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   screen pads its top with the inset and its bottom with `var(--exact-safe-area-inset-bottom)`: its
   background still reaches the screen's edges, and its rows start below the status
   bar and end above the home indicator. A screen shown over the whole app is a route
-  with `navigationPresentation="fullscreen"`. (euxy port's "COPY SAVED" notice,
-  2026-10-21; bake-off r34 gradebook-ios, 2026-10-30.)
+  with `navigationPresentation="fullscreen"`.
 
 - **After a relaunch on iOS, a form opens with old values and ignores the fresh answer.**
   While the data module is not ready, a native host (and the wasm web target) can make
@@ -955,8 +949,7 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   no device state, on a placeholder that is not empty (`"nobody"`), is a known
   mismatch, which `logs` names with the resource it read but never with either
   identifying value. A resource whose `when` stays false until the id is set asks
-  nothing for the empty id, so its kept answer still waits. (A React Native port's
-  diaries, 2026-11-13; `runner/src/runner/kept_identity_tests.rs`.)
+  nothing for the empty id, so its kept answer still waits.
 - **A grouped-list row you lay out loses its side insets, or its content runs off the
   card.** Cause: the sheet gives a custom row (a `row` that is not a title/value row)
   its padding, and `padding="12px 0"` replaces all four sides, so the row's content
@@ -985,7 +978,7 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   its leading symbol as a standard cell's image and starts its line under its content,
   but right to left its views are not mirrored, so the line stays UIKit's own, and at an
   accessibility size the sheet's symbol slot (24 by 20) doesn't grow, so the symbol keeps
-  its slot's size. Both are QUEUE'd; nothing to write differently. (Harmony, 2026-10-21.)
+  its slot's size. Neither case requires an authoring change.
 - **A text field or `textarea` in a grouped-list row written `appearance="none"` reads
   as plain text on the web.** Cause: `appearance="none"` is the author's bare box on
   every host: on a desktop page an 18 px line with no border or background, a small
@@ -1008,12 +1001,12 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   After component expansion, two `dialog` elements with the same literal `id` not on exclusive arms of one `if` or `match`, or a single literal-`id` `dialog` under a `for` (including a tab's stack `for e in t.stack`), can be mounted twice at once and are refused.
   Fix: give each dialog its own `id` — pass `id: string` as a prop to a shared component, or under a `for` build it from the row's key such as ``id=`edit-${e.id}` `` and pass that string to `showModal`, `close` and `commandfor` — or move an app-wide `dialog` out of the repetition. Computed `id`s are never refused; where two mounted elements end up with one, every host takes the first in tree order, as `document.getElementById` does, and an action's command journals the `id`. (LLP 1021, #3364.)
 
-## Porting a React Native app
+## Porting a mobile app
 
-What a port writes from habit, what the compiler says, and what to write (the euxy port,
-2026-10-17: 19 of 50 compiles refused, most of them these). A warning builds; fix it anyway.
+Use this table to translate familiar styles and fix compiler warnings.
+A warning still allows the app to build.
 
-| React Native writes | Exact says | Write |
+| Original code | Exact says | Write |
 |---|---|---|
 | `line-height=20` | `lower-line-height-multiplier` (warning) | `line-height="20px"`: a bare number is a multiplier, as in CSS |
 | `color="rgba(0,0,0,0.5)"`, `"#00000080"` | `lower-colour-one-scheme` (warning) | a role (`-exact-secondary-label`, `-exact-fill`), `light-dark(<light>, <dark>)`, or nothing |
@@ -1031,8 +1024,8 @@ What a port writes from habit, what the compiler says, and what to write (the eu
 | `shadowColor`, `shadowOpacity`, `shadowRadius`, `shadowOffset`, `elevation` | `lower-unknown-attr`, `lower-attr-tag` | one `box-shadow="<x>px <y>px <2 × radius>px <colour>"` (below); nothing when the same style has `overflow: "hidden"`, which iOS draws without its shadow |
 | `` line-height=`${28 / 17}` ``, `` width=`${n}` `` for numeric `n` | `lower-attr-value` | `line-height=(28 / 17)` for a multiplier, `width=n` for pixels or `` width=`${n}px` `` |
 | `font-weight="bold"`, `"600"` | `lower-attr-value` | `font-weight=700`, `font-weight=600` |
-| `fontSize: 16` | nothing; `verify` lists it as a fixed size | `` font-size=`${16 / 17}rem` ``, or a text style (`font="-exact-body"`) where the platform's body is meant: React Native's `fontSize` follows Dynamic Type by default (`allowFontScaling`), and a bare number here is points that do not (LLP 1115.000 D12). `1rem` is the root font size: 17 pt at iOS's default text size, 13 pt on the Mac (`NSFont.systemFontSize`, which the Mac's text size does not change) and normally 16 px on the web; an authored root font size changes it on every host, and the user's text size on iOS and the web. `font-size=16` is a fixed 16 pt |
-| `Text` with no `fontSize` of its own or inherited | nothing | `font-size=14` for a fixed size, or `` font-size=`${14 / 17}rem` `` to scale from it: React Native's default is 14 pt, and unstyled text here is the platform's body, 17 pt at iOS's default text size |
+| `fontSize: 16` | nothing; `verify` lists it as a fixed size | `` font-size=`${16 / 17}rem` ``, or a text style (`font="-exact-body"`) where the platform's body is meant: the original `fontSize` may follow Dynamic Type (`allowFontScaling`), and a bare number here is points that do not (LLP 1115.000 D12). `1rem` is the root font size: 17 pt at iOS's default text size, 13 pt on the Mac (`NSFont.systemFontSize`, which the Mac's text size does not change) and normally 16 px on the web; an authored root font size changes it on every host, and the user's text size on iOS and the web. `font-size=16` is a fixed 16 pt |
+| `Text` with no `fontSize` of its own or inherited | nothing | `font-size=14` for a fixed size, or `` font-size=`${14 / 17}rem` `` to scale from it: this example assumes a 14 pt default, and unstyled text here is the platform's body, 17 pt at iOS's default text size |
 | `withTiming(x)`, `withSpring(x)` with no configuration | nothing: neither function has a counterpart | a `transition` on the property that changes ([motion](recipes/motion.md)). Read the defaults in the installed Reanimated: in 4.7.1 timing is 300 ms with `Easing.inOut(Easing.quad)`, and the spring has stiffness 900, damping 120, mass 4. `transition="translate 300ms ease-in-out"` keeps the duration with a different curve; `transition="translate -exact-spring(900, 120, 4)"` takes the spring's numbers. Whether either ends when Reanimated's does, or follows Reduce Motion as it does, is not established |
 | `Gesture.Pan().activeOffsetX(…).failOffsetY(…).minPointers(2)` | nothing: no attribute sets a threshold or a pointer count | `pan` with `touch-action` is the drag the platform recognizes, without these thresholds, and its iOS recognizer takes one touch. Where the gesture needs two fingers or thresholds of its own, add a recognizer through an [access hatch](reference.md#access-hatches) |
 | `ScreenOrientation.lockAsync(OrientationLock.LANDSCAPE_LEFT)` | nothing: both landscape words compile | on iPhone `orientationlock="landscape-secondary"` is UIKit's landscape left, and `LANDSCAPE_RIGHT` is `"landscape-primary"`. The lock holds while its element is displayed, with no unlock call: when the element goes, another displayed lock or the platform decides ([the reference](reference.md#lock-the-screen-orientation) has the manifest's limit and iPad's) |
@@ -1045,19 +1038,18 @@ What a port writes from habit, what the compiler says, and what to write (the eu
 | `<SFSymbol name="x" size={N}>`, expo-symbols `SymbolView` | nothing; hand-drawn as an `svg`, or as `font-size=N`, the glyph comes out smaller | `image "symbol:sf/x" width=N height=N object-fit="contain"`, its tint as `color` ("Values beside an SF Symbol", below) |
 
 Dividing by 17 keeps an iOS measurement at the default text size and follows the root
-font from there. It does not reproduce React Native's `allowFontScaling` curve, and a
+font from there. It does not reproduce the original `allowFontScaling` curve, and a
 fixed length that holds no text needs no conversion.
 
 What the original's style objects say is not always what its iOS screen shows. Port
-what the screenshot shows. (euxy port against its Expo original, judged screen by
-screen, 2026-10-16.)
+what the screenshot shows.
 
 - **Skia and Reanimated drawings port to Contract, not Swift.** Step strips, LED glows, rings
   and animated capsules are boxes, SVG, `box-shadow`, keyframes and transitions, which run on
   every platform and the agent can drive and compare. A native view is per-platform code to
   write and debug, and one added at launch slows it: keep it for platform APIs (video, maps).
 
-- **A costly answer one screen shows is asked for at launch and on every edit.** euxy's
+- **A costly answer one screen shows is asked for at launch and on every edit.** A
   share card, `resource share = shareInfo(pattern)`, encoded a QR code in the data module
   when the app launched and again each time a step changed, though only the share screen
   reads it. Cause: a root `resource` is asked for at launch and again whenever an argument
@@ -1071,16 +1063,16 @@ screen, 2026-10-16.)
   ref/x.png"` names each differing region's node and source line, a box's size measured in
   both pictures, and a wrong colour ([iOS driving](recipes/ios-driving.md)).
 
-- **A scrolled sheet or screen ends 34 points higher than the original.** euxy's Edit
+- **A scrolled sheet or screen ends 34 points higher than the original.** An Edit
   Lane sheet, scrolled to its end, left 58 points under Delete lane where the original
-  left 24. Cause: a React Native `ScrollView` does not inset its content on iOS
+  left 24. In that app the original `ScrollView` had no content inset on iOS
   (`contentInsetAdjustmentBehavior` is `never`), so its `paddingBottom: 24` was the whole
   gap and the last row sat over the home indicator. A route's last scroller in Exact is
   inset by UIKit as a hand-built one is (`automatic`: the home indicator's 34 points, and
   the tab bar's height on a tab; a dialog sheet's outer scroller is `always`), and the
   ported padding adds to that. That inset is the platform's, as a hand-built table view in
   a sheet has it (LLP 1116 D2). Its size depends on how the screen is presented and which
-  scroller is last, so measure it in your port rather than copy a number: two euxy ports
+  scroller is last, so measure it in your port rather than copy a number: two ports
   of the same sheet needed `margin-bottom=-10` and nothing. `layout` (no target) gives
   the scroller's line, `#465 [lane-form] ScrollView 0,214 402×660 … port 0,214 402×626`:
   the inset is its frame's bottom less its `port`'s, 874 − 840 = 34 here (the
@@ -1095,8 +1087,8 @@ screen, 2026-10-16.)
 - **Rows with a `minHeight`, or boxes with a `height` and padding, come out taller.**
   `padding="13px 16px" min-height=24` made
   every settings row 50 points where the original's were about 46, and the sections drifted
-  down; `height=40 padding-top=4 padding-bottom=4` made euxy's note pads 48. Cause: React
-  Native's boxes are all `border-box`, so its `minHeight: 24` counted
+  down. Setting `height=40 padding-top=4 padding-bottom=4` made the note pads 48 points
+  high. The original used `border-box`, so its `minHeight: 24` counted
   the padding and did nothing; a Contract box is `content-box`, as CSS's is. Fix: drop a
   `minHeight` or `height` that the padding already passes, or write
   `box-sizing="border-box"` on that box. A web app under Tailwind ports the same way:
@@ -1105,14 +1097,14 @@ screen, 2026-10-16.)
   there (a 388 px box with 34 px of padding and border is 422 px wide here).
 - **Rows with text in them drift up the list.** Each Patterns row (a 16/20 name over a
   13/16 subtitle) was 67 points where the original's was 67⅔, so the eighth row ended 5⅓
-  points high. Cause: on iOS, React Native (0.88's `TextMeasurementRounding.h`,
-  facebook/react-native#53450) adds 0.001 pt to a `Text`'s measured height and width before
+  points high. On iOS the original app added 0.001 pt to the
+  measured height and width of each `Text` before
   rounding them up to the device pixel, so a `Text` whose measured height is already on the
   pixel grid (a whole `lineHeight`, at 1x, 2x or 3x) is one device pixel taller: one per
   `Text` box, not per line, so a wrapped `Text` gains one in all, and one without
   `lineHeight` or off the grid usually gains nothing. A UILabel, a hand-built UIKit port and
   Exact all give the line box its `lineHeight`. Fix, when a native port must match the
-  original to the pixel: add the pixels as `-exact-hairline` of `padding-bottom`. In euxy
+  original to the pixel: add the pixels as `-exact-hairline` of `padding-bottom`. In the port
   at 3x the original's glyphs sat where Exact draws them without the extra pixels, so they
   go below the stack: under the name and subtitle, `padding-bottom="-exact-hairline"` on
   the subtitle and on the column that holds both; under a settings row's one text, on it.
@@ -1136,10 +1128,10 @@ screen, 2026-10-16.)
   outside `overflow: hidden`. Fix: port only a shadow the original draws. One it does
   draw converts as `box-shadow="<x> <y> <2 × shadowRadius>px <color at shadowOpacity>"`:
   a CSS blur radius is twice the Gaussian's deviation, and Core Animation's
-  `shadowRadius` is about the deviation. Mind a scale transform over the view (euxy's
+  `shadowRadius` is about the deviation. Mind a scale transform over the view (one
   capsule was laid out at twice its size and scaled by ½), which scales its shadow too.
 - **A capsule with a rim is a few points larger than the original's, and grows when the
-  rim thickens.** euxy's was 184 × 68 points where the original's was 180 × 64, its keys
+  rim thickens.** One port measured 184 × 68 points where the original's was 180 × 64, its keys
   2 points further in. Cause: the original drew the rim as `borderWidth` on a fixed-size
   shell and gave the keys' padding to a child row as wide as the shell, so the rim lay
   over the padding; its thicker armed rim was an overlay. A box with `padding=8` and
@@ -1152,7 +1144,7 @@ screen, 2026-10-16.)
   under the dot. A radial gradient instead draws a halo that is too big. Fix: Skia's
   `<Circle r={R} opacity={a}><BlurMask blur={σ} /></Circle>` under a dot of radius `r` is
   `box-shadow="0 0 <2σ>px <R − r>px <colour at a>"` on the dot: the spread grows the dot
-  to the halo's disc. euxy's `R=4.5, σ=4, a=0.55` under a 5-pt LED is
+  to the halo's disc. For example, `R=4.5, σ=4, a=0.55` under a 5-pt LED is
   `box-shadow="0 0 8px 2px eu.glow"`, which matched the original's halo to within a
   few levels.
 - **A bar's shadow casts a band over the strip below it.** Cause: the original cast the
@@ -1172,7 +1164,7 @@ screen, 2026-10-16.)
   resting below `large` floats, and UIKit draws its whole content scaled (402 pt laid out,
   386 drawn), the original's too. `layout` and `compare` say so (`route 3 is a sheet the
   platform draws at 0.96 …`); leave it, and never `scale` to undo it.
-- **Slider rows are shorter than the original's.** Cause: React Native's `height: 28` on
+- **Slider rows are shorter than the original's.** In the original, `height: 28` on
   an `@expo/ui` slider did not bound the SwiftUI slider it hosts, which took about 32
   points; `height=28` on a ported `input type="range"` is 28. Fix: write the height the
   original's screenshot shows (UIKit's own slider, left unsaid, is taller than either).
@@ -1189,9 +1181,9 @@ screen, 2026-10-16.)
   own width. Fix: `width=16 height=16 object-fit="contain"` on the image.
 - **The space between two texts in a row is gone.** `text "F2 · 53"` then
   `text " · usually kick"` showed `53· usually`. Cause: each text is a flex item, and CSS
-  removes white space at the start and end of a line; React Native's `Text` keeps it.
+  removes white space at the start and end of a line. The original `Text` kept it.
   Fix: a `margin-left` on the second text the width of a space, or `gap` on the row.
-- **An alert's caret takes the tab bar's colour.** euxy's rename prompt drew a black caret
+- **An alert's caret takes the tab bar's colour.** One rename prompt drew a black caret
   where the original's is blue. Cause: `tintColor` on `NativeTabs` tints the tab bar and
   the tab controller's view (react-native-screens sets both), so what is inside the tabs
   takes it and an alert, presented outside them, keeps the app's blue; the port put that
@@ -1201,27 +1193,27 @@ screen, 2026-10-16.)
   `accent-color` is the window's tint, which alerts take), and `color` on a header's
   buttons. (`hintTextColor` on `Stack.SearchBar` is Android's only; react-native-screens'
   iOS search bar ignores it.)
-- **A glyph sits at the left of its round button.** euxy's clear and dice glyphs and its
+- **A glyph sits at the left of its round button.** The clear and dice glyphs and the
   BPM − and + sat 10 points left of centre in buttons with `align-items="center"
-  justify-content="center"`. Cause: every React Native `View` is a flex container; a
+  justify-content="center"`. In the original every `View` was a flex container. A
   `button` and a `view` are blocks, so those two do nothing there (a button centres its
   content vertically on its own, as browsers do).
   Fix: `display="flex"` on the button or view.
 - **`display="flex" align-items="center"` centres up and down, not across.** A ported
   `alignItems: 'center'` on a `view` left its icon and label at the left edge, centred
   vertically, and a `justifyContent` meant to space them down the screen spread them
-  across it. Cause: an unwritten `flex-direction` is CSS's `row`; React Native's is
+  across it. In CSS the default `flex-direction` is `row`. The original used
   `column`, so its `alignItems` is the cross axis across the screen. Fix: write
   `flex-direction="column"` where the original relied on its default, or use `column`,
   whose direction already is; keep `row` (or the bare `display="flex"`) where the
   original wrote `flexDirection: 'row'`.
-- **A control sits at the top of its row.** euxy's Metronome segments, in a 52-point row
+- **A control sits at the top of its row.** This happened to the metronome segments in a 52-point row
   with `align-items="center"`. Cause: the original's `Segmented` carried `alignSelf:
   'flex-start'`, and it centred only because the original wrapped it in a plain `View`,
   which the port dropped as noise. Fix: keep the wrapper (`view`), or drop the
   `align-self`.
 
-**Shape data in the source, not at the top of `app.ts`.** A React Native app often
+**Prepare data in the source.** A mobile app often
 maps its whole catalog when the bundle loads. In `app.ts` that top level runs after
 first pixel, and every answer waits for it: Brooks' `catalog.products.map(product)`
 over a 2 MB JSON catalog took 314 ms in Hermes on an iPhone 17 Pro Max, where Bun
@@ -1292,7 +1284,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   (`syntax-expected-name`); nor can `length` name a function or action in a file
   that reads `.length` (`syntax-method-shadowed`; a shape's field may be
   `length`). Fix: another
-  word (`count`, `steps`, `empty`). (euxy port, 2026-10-15.)
+  word (`count`, `steps`, `empty`).
 
 - **An action call also names a host command.** `setMode(value)` is ambiguous
   when an action is also named `setMode` (`syntax-call-ambiguous`). Rename the
@@ -1317,9 +1309,9 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   the next at every move: a view made and dropped, its style applied, and a
   layout. Fix: keep the marker in every cell and move it by `opacity=(head == 0 ?
   1 : 0)` (with `transition="none"` where it must not fade), as a hand-built app
-  toggles `alpha` or `isHidden`. Measured on euxy playing (sixty-eight step
+  toggles `alpha` or `isHidden`. Measured during playback (sixty-eight step
   cells, eight moves a second, iPhone 17 simulator): 7.1 → 5.5 % CPU, median of
-  four. (euxy CPU work, 2026-10-18.)
+  four.
 
 - **A token kept in an app data file.** Exact has a secret store, and it holds
   strings, not only keys: grant `secret.keep <name>` and use
@@ -1387,7 +1379,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   `{ logger: false }` so its default logger does not draw ambient
   `Math.random()` and exclude the resource from launch bake and SSR caching.
   Drive a new package once (`agent web "clock data" logs`) before building on
-  it. (LLP 1157 §1, 2026-11-10.)
+  it.
 
 - **A drive against a real backend: the second launch's writes are refused or
   ignored.** A write returns a 4xx duplicate-key error (for example,
@@ -1399,7 +1391,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   that random draws are seeded on the first draw. Fix: pass a fresh `--seed`
   per launch (`agent macos --seed 7 …`), or drive against a local stand-in
   (`bun exact.mjs docs convex live queries`). Launches outside the driver draw
-  system entropy. (LLP 1157 §6, 2026-11-10.)
+  system entropy.
 
 - **A sign-out that also fetches leaves Convex signed in.** `cx.setAuth(undefined)`
   and then a `fetch` (an auth provider's sign-out) in one synchronous mutation
@@ -1464,11 +1456,10 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
 ## Sound
 
 - **A local speech recognizer may still need a language download.**
-  `speechRecognitionStatus.local` describes the engine, not its installed
-  languages. Gate recognition on `speechRecognitionAvailability` and offer
-  `installSpeechRecognition` when it answers `downloadable`. Recorder hid
-  Download behind `not speech.local` on an iPhone whose `en_KR` model was
-  missing. Refresh availability after installation. (LLP 1133.020.)
+  The `local` field of `speechRecognitionStatus` describes the engine.
+  Check `speechRecognitionAvailability` for the language. Offer
+  `installSpeechRecognition` when it answers `downloadable`. Check again
+  after installation. (LLP 1133.020.)
 - **An audio player is silent in iPhone Silent mode.** The default audio
   session is `ambient`. An app whose purpose includes media playback should
   set `"audio_session": "playback"` in `app.json`, as Recorder does. For sound
@@ -1628,9 +1619,8 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   emptied field to `"1"` lands between keystrokes: clearing the field and typing
   `3` reads `13`, for a person as for a test. Fix: keep the raw text while
   editing and normalize in `change` (Enter or blur), as the guide's "Editing a
-  value: the field's contract" shows. (Authoring bench, LLP 1087, t1-tip,
-  codex, 2026-10-07: per-person share 8.85 for 3 people, because the field read
-  13.)
+  value: the field's contract" shows. In a bill splitter, reading 13 instead
+  of 3 gave a share of 8.85 per person.
 - **A field's `change` fires when a tap elsewhere blurs it.** A dialog that adds
   a word on `change` adds it the moment the person taps a duration or another
   control, before they meant to submit. Cause: `change` is the commit event, and
@@ -1719,14 +1709,13 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
     scroll shrinks the content, so put a hairline on the content (Splitter DIARY,
     rough 10). A grouped list's row is exempt (its list cell swipes), but there
     `width="100%"` on the scroll runs past the card by the section's inset and clips
-    the content's last control on every host: write no `width` on it (grocery-list
-    DIARY, issue 2, round 3).
+    the content's last control on every host: omit its `width`.
   - An action button indented as the `scroll`'s sibling, not its child, is no swipe
     action: iOS refuses the row and the web draws the button as a second line (warning
     `lower-swipe-wiring`; grocery-list, round 12).
   - UIKit draws the actions in its own shape and size (round on iOS 26 and later) with
-    each button's background colour and a snapshot of its content, not the painted box
-    (euxy port, 2026-10-15). To keep the paint, give every control the row names
+    each button's background colour and a snapshot of its content, not the painted box.
+    To keep the paint, give every control the row names
     `appearance="none"`: the row keeps its snap scroll, the full swipe, one row open at
     a time and the actions VoiceOver reads (`apps/messages` paints its own circles in
     hex and is no model for the rest).
@@ -1911,9 +1900,8 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   held for a tenth of a second, which each of those took at once: `axe touch -x … -y
   … --down --up --delay 0.1`; or real touches with the agent, which taps an alert's
   buttons by `testId`: `bun exact.mjs agent ios --touch platform "tap <row> down"
-  "tap hold 900" "tap up" "clock settle" "tap <button testId>"`. (euxy ports 16 and 17,
-  2026-10-18 and 2026-10-20: the Patterns long-press sheet, measured on a dev build.)
-- **A deep link in a drive is `"type <root> euxy://p/…"`, not `simctl openurl`; a
+  "tap hold 900" "tap up" "clock settle" "tap <button testId>"`.
+- **Send a deep link with `"type <root> sample://p/…"` in a drive. A
   blind tap where iOS's "Open in …?" alert was dismisses the sheet the link opened.**
   `xcrun simctl openurl` asks "Open in …?" only sometimes (the first link after the simulator boots, in
   one run); otherwise the app opens the link at once. A drive that then taps where
@@ -1922,8 +1910,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   the link presented, and UIKit dismisses that sheet and pops the route, as it would
   for a person (a `dialog` sheet closes on that tap only with `closedby="any"`). Fix: check for the confirmation with
   `axe describe-ui` and tap Open by its label only when it is there; in a drive,
-  `"type <root> euxy://p/…"` delivers the link with no confirmation at all. (euxy
-  port's "Added to Library" sheet, Release build, 2026-10-18.)
+  `"type <root> sample://p/…"` delivers the link with no confirmation.
 - **`xcrun simctl ui <udid> appearance dark` does not darken an agent drive.** The
   driver sets the media preferences itself. Fix: `"prefer prefers-color-scheme dark"`
   as the drive's first operation. (Shelf recipe, 2026-10-10.)
@@ -1950,8 +1937,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   sees its requests. Fix: to test a failure, `fail fetch "<url prefix>"` (the
   guide's testing section). For a response, lead the authored test with
   `answer fetch "<url prefix>" with 200 {"text":"Hello"}`. The driver installs
-  it before the first resource load. (Authoring bench, LLP 1087, t8-library,
-  codex, 2026-10-08; response fixtures, #699.)
+  it before the first resource load.
 
 - **`xcrun simctl io booted screenshot` can capture the wrong simulator.** With
   several simulators booted, `booted` names any one of them, not the one the
@@ -1973,7 +1959,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   Fix: `--epoch now` (the machine's clock, read once at launch; a test file's
   `epoch now`) on any drive or test that talks to a real service, `snapback4 dev`
   included: a backend on real time otherwise sees the app's dates months early
-  ("Due in 403783 min"). (Bluesky clone, b12, 2026-10-07; app farm round 2.)
+  ("Due in 403783 min").
 
 - **A screenshot right after a state change shows a transition's start.** A
   `transition` (a background colour, an opacity) is held by the driver's clock,
@@ -2169,7 +2155,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   refuses `activate` from the background). Fix: read the focus from `state`, and
   for the ring itself make the presenter's window an `NSPanel` with
   `.nonactivatingPanel` in an XCTest (it becomes key without activating the app)
-  and read its pixels with `CGWindowListCreateImage`. (Issue #179, 2026-10-07.)
+  and read its pixels with `CGWindowListCreateImage`.
 
 - **A drive script kept in the app folder makes the build stale.** A `drive.py` beside
   `app.contract` made the driver refuse the next drive until `bun exact.mjs web-build`.
@@ -2180,8 +2166,6 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   never imports (with no `app.ts`, every one counts). Fix: keep drive scripts, evidence,
   logs and runtime files in the app's `.exact/` (no build, dev-loop watcher or freshness
   check reads a dot directory at the app's root), in `tools/`, or outside the app folder.
-  (Authoring bench, LLP 1087: five builders, 2026-10-05; Depot's evidence JSON,
-  2026-10-05.)
 
 - **A latency test passes at once, or a reply never lands.** Cause: every drive
   holds the app's clock, in every browser and on every host: `clock +N` moves the
@@ -2189,14 +2173,12 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   message arrives on real time. Fix: `clock settle` to land what is in flight;
   `clock +N real` to let N ms of wall time pass with the clock moving alongside
   (polling, a server push, a measured latency). `state` lists what is pending.
-  (Depot on three backends, 2026-10-05.)
 
 - **A date input reads `10/05/2026` beside a label the app wrote in UTC.** Cause:
   `input type="date"`/`"time"` show the browser's own locale format and mean a
   local wall time, as on the web; the app's label used another zone. Fix: label in
   the viewer's zone, or pass `--locale` and `--time-zone` on a drive (`locale` and
   `time-zone` lines in a test file) so both agree and the run stays reproducible.
-  (Depot, 2026-10-05.)
 
 - **The same test passes on the web and fails on iOS at a date past `max`.** Cause:
   the runner refuses a date, time or datetime outside `min`/`max` (the agent says the
@@ -2253,8 +2235,8 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   every view it moves. A phone pays this only with an assistive technology on
   (VoiceOver, Voice Control, Switch Control). `xctrace` and `sample` attached to
   the app stall it too, and so does an `agent ios --touch platform` drive, which turns
-  the simulator's accessibility on while it runs and puts it back at its end (euxy's
-  launch: 1.4 s more). Fix: time a plain launch; drive taps with `axe touch`
+  the simulator's accessibility on while it runs and restores it afterward.
+  One launch took 1.4 s longer. Time a plain launch and drive taps with `axe touch`
   (HID, no accessibility) or have the host press a row itself, and read frames
   from Save Trace or a temporary log, not from a run an accessibility client
   touched. (x2-perf, 2026-10-05.)
@@ -2372,7 +2354,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   saves unawaited has replied before the write fails, so no answer reports it;
   `logs` has `storage failed: …`, but the person sees nothing. Fix: keep the
   error in the module (`.catch((e) => { saveError = e.message; })`) and say it
-  in the next answer. (LLP 1097, x2apps drums.)
+  in the next answer. (LLP 1097.)
 
 - **A read misses a save chained on a promise.** `saving = saving.then(() =>
   storage.fs.atomicWriteFile(…))` issues the write only when the one before it
@@ -2393,8 +2375,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   does not close it for you, since an app may keep or share a handle across
   answers. `logs` says `storage: app:/data/x.db is still open after a failure in
   background work that opened it`. Fix: close in a finally,
-  `try { … } finally { await db.close(); }`. (LLP 1097 D7, Charlie,
-  2026-10-07.)
+  `try { … } finally { await db.close(); }`. (LLP 1097 D7.)
 
 - **Native button contents can be viewless.** Read color ownership from
   the face's `rows.title`, `rows.subtitle` and `rows.symbol` `written` fields.
@@ -2449,8 +2430,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   answering everything the view shows (a `snapshot`), and writes that
   `db.write` (admit; the device predicts) rather than `db.send`, so no write
   waits on a round: the write's `refreshes world` runs it. Gate the live
-  timer on `not pending(...)` of every mutation. (Harmony, `~/projects/harmony`,
-  2026-10-21.)
+  timer on `not pending(...)` of every mutation.
 
 - **The Mac or iOS app says `Snapback4: the native module is not available: …
   link exact_snapback4::Module`.** `exact new --snapback` wires the web's wasm
@@ -2611,7 +2591,6 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   `xcodebuild build-for-testing`, rebuild the embedded test archive with the
   Cargo step in `host/apple/build.mjs`'s `test` function, without
   `EXACT_BAKED` or a linked bake. Then relink and run the focused class.
-  (QUEUE 638 review, 2026-10-23.)
 
 - **A manual hosted XCTest rerun uses an older build.** The hosted
   `.xctestrun` loads the test bundle copied into `ExactTestHost.app/PlugIns`,
@@ -2679,7 +2658,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   outside a disabled-actions transaction implicitly animates the depth.
   Flush ranks before capture and disable actions for that flush, including
   mirror writes. A same-batch texture upload then sees the new front sibling.
-  (LLP 1083.000, Astra 6 regression.)
+  (LLP 1083.000.)
 - **A view's `accessibilityActionNames()` read in-process is not what
   VoiceOver is offered.** It answered `[]` for a `NodeView` while an
   assistive app read `AXPress`. Cause: that method is the legacy list;
@@ -2742,7 +2721,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   use `--dirty` when those files differ from the committed source. Mach-O helpers and libraries are signed in
   the bundle, which changes their signature bytes; other files stay identical.
   `exact release` signs these files with the release identity before sealing
-  the outer bundle. This field is macOS-only. (Issue #103, 2026-10-07.)
+  the outer bundle. This field is macOS-only.
 
 - **A background, border or radius makes a text field your own box.** A text
   field is the platform's own by default. Any such row, including a shorthand,
@@ -2788,7 +2767,7 @@ are in [Pitfalls when writing Exact games](game-pitfalls.md).
 
 - **A native view's frame ticket left on costs CPU on a still screen.** A
   live `context.frames` ticket keeps the display link running at the
-  display's rate, whether or not the view changes: euxy's step strips, beat
+  display's rate, whether or not the view changes. In one app the step strips, beat
   ticker and chip sweep each took one for life, 0.8% CPU idle on an iPhone 17
   simulator, 0.0% once each stopped its ticket at rest and took a new one
   when its engine started moving (docs/recipes/native-views.md). A view that
@@ -2796,7 +2775,7 @@ are in [Pitfalls when writing Exact games](game-pitfalls.md).
   `after(ms)` only while there is work.
 - **A layer that draws holds a bitmap of its whole bounds, drawing or not.**
   A `draw(in:)` layer keeps 36 bytes a point² on a 3× iPhone once it has
-  displayed, even when it drew nothing. euxy's five step strips each kept a
+  displayed, even when it drew nothing. In one app five step strips each kept a
   full-size playhead layer that is empty while stopped: hidden with its
   `contents` dropped until the playhead shows, 3.2 MB of its 38 MB idle
   footprint went. Give what moves a small layer of its own.

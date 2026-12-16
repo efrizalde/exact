@@ -1,5 +1,5 @@
 //! Exercise the real executable. Only address the window owned by this child.
-use display::{Frame, Host};
+use exact_windows::{Display, Frame, Input, Program};
 use std::{
     path::PathBuf,
     process::{Child, Command},
@@ -62,6 +62,25 @@ fn physical(v: i32, pixels: i32, units: i32) -> i32 {
     (2 * v + 1) * pixels / (2 * units)
 }
 
+// A native glyph may differ by a few levels between the hardware and
+// software rasterizers. Samples from two states must distinguish them.
+fn tolerance() -> u8 {
+    if cfg!(all(feature = "directwrite", feature = "quads")) {
+        12
+    } else {
+        0
+    }
+}
+
+fn difference(a: u32, b: u32) -> u8 {
+    a.to_le_bytes()
+        .into_iter()
+        .zip(b.to_le_bytes())
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap()
+}
+
 fn expect(hwnd: HWND, client: RECT, frame: &Frame, samples: &[usize], what: &str) {
     assert!(!samples.is_empty());
     until(what, || unsafe {
@@ -99,7 +118,9 @@ fn expect(hwnd: HWND, client: RECT, frame: &Frame, samples: &[usize], what: &str
                 let width = frame.width as i32;
                 let x = physical(i as i32 % width, client.right, width);
                 let y = physical(i as i32 / width, client.bottom, frame.height as i32);
-                GetPixel(dc, x, y) == frame.pixels[i].swap_bytes() >> 8
+                let actual = GetPixel(dc, x, y);
+                let expected = frame.pixels[i].swap_bytes() >> 8;
+                difference(actual, expected) <= tolerance()
             });
         SelectObject(dc, old);
         DeleteObject(bitmap);
@@ -202,6 +223,52 @@ fn key(hwnd: HWND, code: u16) {
     send(hwnd, &[press(0), press(KEYEVENTF_KEYUP)]);
 }
 
+fn reference(bytes: &[u8], route: &str, pixels: (u32, u32), dpi: u32) -> Display {
+    let program = Program::decode(bytes, route).unwrap();
+    #[cfg(feature = "directwrite")]
+    let program = program.with_directwrite();
+    let mut display = Display::open(&program, pixels, dpi, || {}).unwrap();
+    display
+        .dispatch(Input::Expose, |frame, _| Ok(frame))
+        .unwrap();
+    display
+}
+
+fn activate(display: &mut Display, at: POINT) {
+    for input in [Input::Down(at.x, at.y), Input::Up(at.x, at.y)] {
+        display.dispatch(input, |frame, _| Ok(frame)).unwrap();
+    }
+}
+
+#[test]
+fn seeded_desktop_reference_uses_the_executables_text_and_scale() {
+    let plan = contract::compile(include_str!("../labels.contract")).unwrap();
+    let mut display = reference(&plan.encode(), "/", (960, 720), 144);
+    let first = display.host.presented().unwrap();
+    let frame = &first.frame;
+    let native = cfg!(feature = "directwrite");
+    assert_eq!(
+        (frame.width, frame.height),
+        if native { (960, 720) } else { (640, 480) }
+    );
+    assert_eq!(
+        frame.pixels.iter().any(|&p| {
+            let [_, r, g, b] = p.to_be_bytes();
+            r != g || g != b
+        }),
+        native
+    );
+    let button = first.controls[0].rect;
+    activate(
+        &mut display,
+        POINT {
+            x: physical(button.x + 8, 960, 640),
+            y: physical(button.y + 8, 720, 480),
+        },
+    );
+    assert_eq!(display.host.text("status").as_deref(), Some("أهلاً وسهلاً"));
+}
+
 fn run(source: &str, drive: Drive) {
     let plan = contract::compile(source).unwrap();
     let path = std::env::temp_dir().join(format!(
@@ -209,7 +276,8 @@ fn run(source: &str, drive: Drive) {
         std::process::id(),
         std::thread::current().id()
     ));
-    std::fs::write(&path, plan.encode()).unwrap();
+    let bytes = plan.encode();
+    std::fs::write(&path, &bytes).unwrap();
     let route = matches!(drive, Drive::Routes).then_some("/items/a");
     let mut app = App {
         process: Command::new(env!("CARGO_BIN_EXE_exact-windows"))
@@ -246,19 +314,24 @@ fn run(source: &str, drive: Drive) {
     assert_ne!(unsafe { GetClientRect(hwnd, &mut rect) }, 0);
     let pixels = |units: f64| (units * dpi as f64 / 96.).round() as i32;
     assert_eq!((rect.right, rect.bottom), (pixels(640.), pixels(480.)));
-    let mut host = Host::boot(plan, route.unwrap_or("/"), (), (), (640, 480)).unwrap();
+    let mut display = reference(
+        &bytes,
+        route.unwrap_or("/"),
+        (rect.right as u32, rect.bottom as u32),
+        dpi as u32,
+    );
+    let host = &display.host;
     if matches!(drive, Drive::Fills) {
         let mut commands = Vec::new();
         let staged = host.stage_layers::<true>(Vec::new(), &mut commands, |_| Default::default());
         assert!(!commands.is_empty() && staged.frame.pixels.is_empty());
     }
-    host.present(host.stage()).unwrap();
     let shown = host.presented().unwrap();
     let initial = &shown.frame;
     let ink = initial
         .pixels
         .iter()
-        .position(|&p| p != 0xffffffff)
+        .position(|&p| difference(p, 0xffffffff) > 2 * tolerance())
         .unwrap();
     expect(
         hwnd,
@@ -302,22 +375,22 @@ fn run(source: &str, drive: Drive) {
         };
         let (x, y) = (button.x + button.w / 2, button.y + button.h / 2);
         let initial = initial.clone();
-        host.pointer_down(x as f32, y as f32).unwrap();
-        host.pointer_up(x as f32, y as f32).unwrap();
+        let at = POINT {
+            x: physical(x, rect.right, 640),
+            y: physical(y, rect.bottom, 480),
+        };
+        activate(&mut display, at);
+        let host = &display.host;
         if route.is_some() {
             assert_eq!(host.url(), "/about");
         } else if !matches!(drive, Drive::Fills) {
             assert_eq!(host.text("total").as_deref(), Some("Total: 1"));
         }
-        let added = host.stage().frame;
+        let added = &host.presented().unwrap().frame;
         let changed: Vec<_> = (0..added.pixels.len())
-            .filter(|&i| added.pixels[i] != initial.pixels[i])
+            .filter(|&i| difference(added.pixels[i], initial.pixels[i]) > 2 * tolerance())
             .collect();
         expect(hwnd, rect, &initial, &changed, "before activation");
-        let at = POINT {
-            x: physical(x, rect.right, 640),
-            y: physical(y, rect.bottom, 480),
-        };
         if matches!(drive, Drive::System) {
             click(hwnd, at);
         } else {
@@ -325,7 +398,7 @@ fn run(source: &str, drive: Drive) {
             post(WM_LBUTTONDOWN, 1, point);
             post(WM_LBUTTONUP, 0, point);
         }
-        expect(hwnd, rect, &added, &changed, "after activation");
+        expect(hwnd, rect, added, &changed, "after activation");
         unsafe {
             let mut info = GUITHREADINFO {
                 cbSize: size_of::<GUITHREADINFO>() as u32,

@@ -263,8 +263,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       event.window === window || (event.window == nil && event.windowNumber == window.windowNumber)
     else { return false }
     func active() -> Bool {
-      !host.retired && !host.routeSheets.transitioning && host.pointerRoot.window === window
-        && macInputWindow(host) === window
+      host.activePointerRoot(in: window) != nil
     }
     guard active() else { return false }
     switch event.type {

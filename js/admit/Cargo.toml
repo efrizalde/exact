@@ -5,3 +5,10 @@ version.workspace = true
 license.workspace = true
 publish = false
 description = "Total guarded-global JS/TS static admission pass implementing LLP 1192 D3.1 / LLP 1172.005 E17."
+
+[dependencies]
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true

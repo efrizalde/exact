@@ -1,5 +1,5 @@
 //! Relate the session's elapsed clock to the desktop date and zone (LLP 1231.000 D30).
-use exact_origin_state::time::{posix_locales, reads_wall_clock, WallTime};
+use exact_origin_state::time::{posix_locales, WallTime};
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -45,7 +45,7 @@ pub(crate) struct Clock {
 
 impl Clock {
     pub fn new(plan: &exact_plan::Plan) -> Result<Option<Box<Self>>, String> {
-        if !reads_wall_clock(plan) {
+        if !exact_linux_api::services::needs_clock(plan) {
             return Ok(None);
         }
         let seed = getrandom::u32().map_err(|e| e.to_string())?;

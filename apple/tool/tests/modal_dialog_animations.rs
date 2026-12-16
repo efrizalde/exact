@@ -409,6 +409,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
             &nav_path,
             &modal_path,
             &content_path,
+            &swift_dir.join("GestureScroll.swift"),
             &modal_harness_path,
         ],
     )?;
@@ -468,6 +469,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
                 &nav_file,
                 &modal_file,
                 &content_path,
+                &swift_dir.join("GestureScroll.swift"),
                 &modal_harness_path,
             ],
         )
@@ -1078,6 +1080,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         // Control suites must pass cleanly; verify zero unbalanced appearance transitions
         // warnings on compact-to-regular resize, race suites, and dialog suites.
         for case in [
+            "strip_back",
             "gating",
             "reorder_revert_race",
             "present_dismiss_race",

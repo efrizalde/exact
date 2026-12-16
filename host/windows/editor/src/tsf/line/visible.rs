@@ -70,7 +70,7 @@ pub(super) unsafe fn draw(
     let output = Output::Paint(
         target.cast()?,
         brush.clone(),
-        target.GetPixelSize().width as f32,
+        (area.right - area.left) as f32,
     );
     let renderer = visit(row, area, output)?;
     Ok(renderer.colored.get())

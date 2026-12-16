@@ -1,5 +1,4 @@
 surfaces: web
-agent: Claude Code, Claude Fable 5.2, with Codex GPT-6.2 Sol
 task: make a setup prompt work on a machine without Rust and in a browser without JavaScript
 
 ### Rough

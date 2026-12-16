@@ -24,6 +24,7 @@ pub(crate) enum Event {
         button: exact_windows_form::ButtonId,
         displayed: u64,
     },
+    Back,
     Paint(Viewport),
     Close,
 }

@@ -1,6 +1,6 @@
 # Recipe: porting an app, a release build, splitting the work
 
-**Name the port when you make it:** `exact new <path> --name "Euxy" --bundle-id com.yourcompany.euxy`,
+**Name the port when you make it:** `exact new <path> --name "Sample" --bundle-id com.yourcompany.sample`,
 with the original's name and bundle id if it replaces the original on a device. Changing the bundle id makes the next build cold and leaves the old app installed.
 Change app.json's `app.id` and any `appId` exported by app.ts together. An app ships the platforms app.json names: a native verb names
 its own on its first run, and `bun exact.mjs update --without <platform>` stops shipping one
@@ -10,8 +10,8 @@ control that ignores the design (NSSwitch's accent) until `update --without maco
 Symbols the web draws blank are one warning line.
 
 **Comparing with the original.** `agent ios --touch platform` makes each tap a real touch,
-opening UIKit menus and native module controls to compare screens with the original ([driving iOS](ios-driving.md)). A React Native or Tailwind port:
-read [its pitfalls](../agent-pitfalls.md#porting-a-react-native-app) first.
+opening UIKit menus and native module controls to compare screens with the original ([driving iOS](ios-driving.md)). For a mobile app,
+read [porting pitfalls](../agent-pitfalls.md#porting-a-mobile-app) first.
 
 **What ships.** `ios --release` builds what ships; it ignores `EXACT_AGENT`, so drive the
 development build. The first takes two minutes: start `--prebuild --release`; later

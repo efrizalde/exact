@@ -981,6 +981,17 @@ func runChecks(_ rootView: UIView) -> [String] {
         check(pressable.accessibilityTraits.contains(.button) && pressable.accessibilityTraits.contains(.selected),
               "D6: checked pressable switch traits")
 
+        s.rolesMap[4] = .checkbox
+        for checked in [false, true, false] {
+            s.authoredMap[4] = ExactSceneAuthored(node: 4, role: SceneRole.checkbox.rawValue,
+                state: checked ? SceneState.checked : 0, value: 0)
+            host.presentAccess(pressable, 4)
+            check(pressable.accessibilityTraits.contains(.selected) == checked, "Checkbox selection went stale")
+            if #available(iOS 17.0, *) {
+                check(pressable.accessibilityTraits.contains(.toggleButton), "Checkbox missing toggle trait")
+            }
+        }
+
         _ = host.accessibleTree(nil)
         if let elem = host.accessObjects[3]?.1 {
             check(elem.accessibilityTraits.contains(.button) && elem.accessibilityTraits.contains(.selected),

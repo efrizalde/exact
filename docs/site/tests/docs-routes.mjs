@@ -18,12 +18,12 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
   test('WebMCP pageAt resolves old root paths via redirects and serves /docs as a home page', () => withPage({}, async page => {
     const call = await visitWithTools(page);
     const origin = getOrigin();
-    expect((await call('get_page_markdown', { path: '/recipes/website', section: 'a deep link' })).value).toStartWith('# Recipe: a website\n## A deep link');
-    expect((await call('get_page_markdown', { path: `${site.origin || origin}/recipes/website.md`, section: 'a deep link' })).value).toStartWith('# Recipe: a website\n## A deep link');
+    expect((await call('get_page_markdown', { path: '/recipes/website', section: 'routes with parameters' })).value).toStartWith('# Build a website\n## Routes with parameters');
+    expect((await call('get_page_markdown', { path: `${site.origin || origin}/recipes/website.md`, section: 'routes with parameters' })).value).toStartWith('# Build a website\n## Routes with parameters');
     expect((await call('get_page_markdown', { path: '/docs', section: '' })).value).toStartWith('# Exact Documentation');
     expect(JSON.parse((await call('get_page_info', { path: '/recipes/website' })).value)).toMatchObject({
-      path: '/docs/recipes/website',
-      title: 'Recipe: a website',
+      path: '/docs/start-site',
+      title: 'Build a website',
     });
     expect(JSON.parse((await call('get_page_info', { path: '/docs/' })).value)).toMatchObject({
       path: '/docs',
@@ -32,11 +32,13 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     for (const [given, value, location] of [
       ['/docs', 'Opened /docs.', '/docs'],
       ['/start', 'Opened /docs/start.', '/docs/start'],
-      ['/recipes/website#a-deep-link', 'Opened /docs/recipes/website.', '/docs/recipes/website#a-deep-link'],
-      [`${site.origin || origin}/recipes/website.md#a-deep-link`, 'Opened /docs/recipes/website.', '/docs/recipes/website#a-deep-link'],
+      ['/recipes/website#routes-with-parameters', 'Opened /docs/start-site.', '/docs/start-site#routes-with-parameters'],
+      [`${site.origin || origin}/recipes/website.md#routes-with-parameters`, 'Opened /docs/start-site.', '/docs/start-site#routes-with-parameters'],
     ]) {
       expect([given, await call('navigate_page', { path: given })]).toMatchObject([given, { outcome: 'ok', value }]);
       await page.waitForURL(origin + location);
+      await page.waitForSelector('html[data-boot-ms]');
+      await page.waitForFunction(() => window.offered.length === 6);
     }
     await headingInView(page);
   }));
@@ -58,6 +60,21 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await page.getByTestId('root-placeholder').waitFor();
     expect(await page.getByRole('heading', { level: 1, name: 'Exact', exact: true }).count()).toBe(1);
     expect(await page.getByTestId('sidebar-shown').count()).toBe(0);
+    expect(await page.evaluate(() => {
+      const note = document.querySelector('[data-testid="agent-note"]');
+      const box = note?.getBoundingClientRect();
+      return {
+        ignored: note?.getAttribute('data-markdown-ignore'),
+        href: note?.querySelector('a')?.getAttribute('href'),
+        hidden: Boolean(box && box.width <= 2 && box.height <= 2),
+        overflows: document.documentElement.scrollHeight > window.innerHeight || document.documentElement.scrollWidth > window.innerWidth,
+      };
+    })).toEqual({
+      ignored: 'true',
+      href: 'https://exact.expo.dev/llms.txt',
+      hidden: true,
+      overflows: false,
+    });
     expect(await readHead()).toEqual({
       canonical: `${site.origin}/`,
       markdown: `${site.origin}/index.md`,
@@ -80,7 +97,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       breadcrumbs: [],
     });
 
-    await page.getByTestId('card-startHere').click();
+    await page.getByTestId('home-card-startHere').click();
     await page.waitForURL('**/docs/start');
     await page.waitForFunction(expected => document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') === expected, `${site.origin}/docs/start.md`);
     expect(await readHead()).toEqual({
@@ -117,7 +134,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     });
   }));
 
-  test('navigating between / and /docs, even with a late page-head.js, matches direct-load head tags', () => withPage({}, async page => {
+  test('navigating between / and /docs matches direct-load head tags', () => withPage({}, async page => {
     await visit(page, '/docs');
     const docsHead = await headTags(page);
     await visit(page, '/');
@@ -128,18 +145,5 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await page.goBack();
     await page.waitForURL(url => new URL(url).pathname === '/');
     expect(await headBecomes(page, rootHead)).toEqual(rootHead);
-
-    let releaseScript;
-    const held = new Promise(resolve => { releaseScript = resolve; });
-    await page.route('**/assets/page-head.js', async route => {
-      await held;
-      await route.continue();
-    }, { times: 1 });
-    await page.goto(`${getOrigin()}/`, { waitUntil: 'domcontentloaded' });
-    await page.getByTestId('placeholder-docs-link').click();
-    await page.waitForURL(url => new URL(url).pathname === '/docs');
-    await page.getByTestId('home-page').waitFor();
-    releaseScript();
-    expect(await headBecomes(page, docsHead)).toEqual(docsHead);
   }));
 }

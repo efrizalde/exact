@@ -5,7 +5,7 @@ Make the Exact app in this folder take signed over-the-air updates, and show a b
 
 2. If I did not say, ask me which platforms take updates (iOS, macOS, Android, Linux), where the channel is served (my HTTPS URL, or `"appdrop"`), and when an update applies (`next-launch`, `app-decides` or `immediate`). A new grant or native code needs a new binary, not an update.
 
-3. If app.json names no signing key, make one: `bun <exact2>/scripts/deploy.mjs keygen <name>` (add `--algorithm ed25519` for `"appdrop"`). It writes the private key to `~/.config/exact/keys/<name>.pem` and prints the public half. Never copy the private key into this folder or print it.
+3. If app.json names no signing key, make one: `bun <exact2>/scripts/deploy.mjs keygen <name>` (add `--algorithm ed25519` for `"appdrop"`). It writes the private key to `$HOME/.config/exact/keys/<name>.pem` and prints the public half. Never copy the private key into this folder or print it.
 
 4. In app.json, write `deploy` as the recipe shows: `store` with `"A"` for each platform that takes updates, `channels`, `signing` with the key and its public half, and `activate`.
 

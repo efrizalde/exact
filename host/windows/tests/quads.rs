@@ -530,9 +530,6 @@ fn seeded_hardware_retries_a_mixed_frame_without_losing_the_old_batch() {
     }
 }
 
-#[path = "../src/offsets.rs"]
-mod offsets;
-
 #[test]
 fn seeded_dense_offsets_borrow_only_unbroken_runs() {
     let mut map = std::collections::HashMap::new();
@@ -550,7 +547,7 @@ fn seeded_dense_offsets_borrow_only_unbroken_runs() {
         }
         let rows = [(ids[0], -1, 7), (ids[1], 0, 4), (ids[2], 9, -3)];
         map.clear();
-        let effects = offsets::Effects::rows(&rows, &mut map);
+        let effects = display::paint::Effects::rows(&rows, &mut map);
         for id in [0, 1, 16, 17, 18, 19, 20, top - 2, top - 1, top] {
             let effect = effects.get(id);
             let expected = rows

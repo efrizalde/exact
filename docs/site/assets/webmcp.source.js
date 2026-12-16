@@ -158,9 +158,9 @@
     return `Opened ${target.path}.`;
   }
 
-  const wrap = fn => async input => {
+  const run = async fn => {
     try {
-      const value = await fn(input ?? {});
+      const value = await fn();
       return { outcome: 'ok', value };
     } catch (error) {
       return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) };
@@ -188,7 +188,7 @@
         properties: { outcome: { type: 'string' }, value: { type: 'string' }, message: { type: 'string' } },
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      execute: wrap(({ query, limit }) => searchDocs(query, limit)),
+      execute: input => run(() => searchDocs(input?.query, input?.limit)),
     }, { signal: baseController.signal }),
     mc.registerTool({
       name: 'get_page_markdown',
@@ -207,7 +207,7 @@
         properties: { outcome: { type: 'string' }, value: { type: 'string' }, message: { type: 'string' } },
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      execute: wrap(({ path, section }) => getPageMarkdown(path, section)),
+      execute: input => run(() => getPageMarkdown(input?.path, input?.section)),
     }, { signal: baseController.signal }),
     mc.registerTool({
       name: 'get_page_info',
@@ -225,7 +225,7 @@
         properties: { outcome: { type: 'string' }, value: { type: 'string' }, message: { type: 'string' } },
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      execute: wrap(({ path }) => getPageInfo(path)),
+      execute: input => run(() => getPageInfo(input?.path)),
     }, { signal: baseController.signal }),
     mc.registerTool({
       name: 'get_site_overview',
@@ -240,7 +240,7 @@
         properties: { outcome: { type: 'string' }, value: { type: 'string' }, message: { type: 'string' } },
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      execute: wrap(() => getSiteOverview()),
+      execute: () => run(() => getSiteOverview()),
     }, { signal: baseController.signal }),
     mc.registerTool({
       name: 'list_sections',
@@ -259,7 +259,7 @@
         properties: { outcome: { type: 'string' }, value: { type: 'string' }, message: { type: 'string' } },
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      execute: wrap(({ area, section }) => listSections(area, section)),
+      execute: input => run(() => listSections(input?.area, input?.section)),
     }, { signal: baseController.signal }),
     registerNavigate(),
   ];
@@ -282,7 +282,7 @@
         properties: { outcome: { type: 'string' }, value: { type: 'string' }, message: { type: 'string' } },
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-      execute: wrap(({ path }) => navigatePage(path)),
+      execute: input => run(() => navigatePage(input?.path)),
     }, { signal: navController.signal });
   }
 

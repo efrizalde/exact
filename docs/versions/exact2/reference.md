@@ -28,7 +28,7 @@ with Exact's linked lean Hermes. Install Ibex's pinned, attested bundle once:
 cargo run --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target <triple>
 ```
 
-The verified install lives under `~/.cargo/hermes-lean-sys/`. Exact sets
+The verified install lives under `$HOME/.cargo/hermes-lean-sys/`. Exact sets
 `HERMES_LEAN_SYS_OFFLINE=1` in `.cargo/config.toml`, so an ordinary build
 neither downloads a bundle nor compiles Hermes; a missing install fails with
 the one-time command, after `exact setup` where an iOS or tvOS build lacks a
@@ -697,19 +697,18 @@ document tree uses this path, initializing its index on first open.
 ```sh
 bun scripts/exact.mjs list                       # the apps here, and their commands
 bun scripts/exact.mjs run markdown README.md     # build and launch, log on this terminal
-bun scripts/exact.mjs install markdown           # ~/Applications/Markdown.app + `mdview`
+bun scripts/exact.mjs install markdown           # $HOME/Applications/Markdown.app + `mdview`
 mdview README.md                                  # from anywhere, reusing a running copy
 ```
 
 `bun link` (or a symlink into a directory on `PATH`) makes it plain `exact`.
 Both verbs launch the executable inside `<Name>.app`, so the process has the
 app's bundle identity: its name in the menu bar, its Dock tile, and the
-document types Finder's Open With reads. `install` also writes a shim named by
-the manifest's `app.command` into the first of `~/.local/bin`, `/usr/local/bin`,
-`~/bin` that is already on `PATH` (`EXACT_BIN_DIR` overrides), and prints the
-line to add when none is. It replaces only this app's own: a bundle with
-another bundle identifier, a command it did not write, or a link at either
-path is refused, and nothing is changed. `exact uninstall` leaves them too.
+document types Finder's Open With reads. `install` writes the `app.command` shim in the first
+directory on `PATH` among `$HOME/.local/bin`, `/usr/local/bin` and `$HOME/bin`.
+`EXACT_BIN_DIR` overrides the choice. If none qualify, it prints how to add one.
+`install` and `uninstall` refuse to change anything if either path is a symlink,
+the bundle identifier differs or another program wrote the command.
 
 A standalone macOS app treats `kill -TERM <pid>` as an orderly quit: its
 `beforeunload` handlers can cancel, pending storage gets the same five-second
@@ -2036,11 +2035,11 @@ and its own Swift modules and packages, which Swift checks for availability as
 it compiles. A development build compiles it file by file and incrementally, and
 beside the app's Rust; the host's two Rust modules build in
 `<target>/apple-modules`, and a checkout that has not built one takes it from
-`~/.cache/exact/apple-modules` when another checkout of this machine compiled
+`$HOME/.cache/exact/apple-modules` when another checkout of this machine compiled
 it from the same bytes. A target directory that has compiled nothing starts
 with the registry crates this machine has compiled, and an app's also with the
 checkout's own crates (runner, kernel, hosts) another app naming that checkout
-compiled, when the app builds in its own `target/` (`~/.cache/exact/kept-crates`; Cargo decides which it can use, and a
+compiled, when the app builds in its own `target/` (`$HOME/.cache/exact/kept-crates`; Cargo decides which it can use, and a
 crate edited, pulled or switched since compiles again, across Apple, Android, Linux and Windows development-trust builds).
 A generation copies one target directory's units from
 `<profile>/build/<package>/<hash>/` with their fingerprints, outputs and times. An app's own crates are
@@ -2464,7 +2463,7 @@ resolver (`bun add --dev expo-modules-autolinking`; commit the lockfile).
 The `eas` CLI reads it from the app's `node_modules` on the machine that runs
 `eas build`, so run `bun install` there first: without it, `eas build -p ios`
 fails in its entitlements step, before anything is sent to Expo.
-Exact does not need Expo or React Native at run time. Pin the `eas` CLI in the app's
+Exact does not need Expo at run time. Pin the `eas` CLI in the app's
 dev dependencies too (`bun add --dev --exact eas-cli`). `exact new` and
 `bun exact.mjs update` record the Exact commit in `exact.mjs` as
 `const commit = "<40-hex>";`, so `.ci/prepare-native.sh` reads it directly
@@ -2582,7 +2581,7 @@ done
 ```
 
 Cache Cargo's registry and git downloads, `$CARGO_HOME/hermes-lean-sys`,
-Gradle's `GRADLE_USER_HOME` (default `~/.gradle`), and `~/.cache/exact` when
+Gradle's `GRADLE_USER_HOME` (default `$HOME/.gradle`), and `$HOME/.cache/exact` when
 useful. Restore app and Exact `target/` only under keys that distinguish
 OS/architecture, toolchain, lockfiles and build mode, and keep both
 checkouts at the same absolute paths between runs: Cargo's fingerprints
@@ -2641,7 +2640,7 @@ out of memory together. The Apple, Android and Linux builds take a
 | --- | --- | --- |
 | `EXACT_MAX_NATIVE_BUILDS` | one per 16 GB of memory, 1 to 3 | `0` turns the limit off |
 | `EXACT_MAX_SIM_BOOTS` | 1 with 16 GB or less, else 2 | `0` turns the limit off |
-| `EXACT_SLOTS_DIR` | `~/.cache/exact/slots` | where the slot locks are |
+| `EXACT_SLOTS_DIR` | `$HOME/.cache/exact/slots` | where the slot locks are |
 
 A build that waits says which builds hold the slots. It gives up when no slot
 has changed hands for 30 minutes (15 for a simulator boot), naming the
@@ -2940,7 +2939,7 @@ The [recipe](recipes/over-the-air-updates.md) goes from a signing key to an
 update banner. This section is what it leaves out (LLP 1030).
 
 `keygen <id> [--algorithm MLDSA65-Ed25519-SHA512|ed25519]` writes the private key
-to `~/.config/exact/keys/<id>.pem`, or to the directory `EXACT_SIGNING_KEY_DIR`
+to `$HOME/.config/exact/keys/<id>.pem`, or to the directory `EXACT_SIGNING_KEY_DIR`
 (or `--keys`) names; keep it out of the repository. Without `--algorithm`,
 `keygen` writes a composite `MLDSA65-Ed25519-SHA512` key (two PKCS#8 PEM blocks:
 ML-DSA-65 seed form then Ed25519) and prints
@@ -3133,8 +3132,8 @@ when the files it reads differ from that commit. Files Git ignores count as
 source too. The snapshot leaves out build outputs such as `target/`,
 `node_modules/`, and `dist/` at their build roots, generated workspaces
 under `.exact/`, and run records such as `app.contract.d.ts` and logs under
-`.exact/`. It also leaves out the repository's nested linked Git worktrees and untracked
-entries under `.claude/worktrees/`. You can deploy from a worktree. Relative
+`.exact/`. It also leaves out nested linked Git worktrees and untracked
+entries in the agent’s worktree directory. You can deploy from a worktree. Relative
 dependency paths through a symlink beside it are staged when they lead to
 captured source.
 
@@ -3593,7 +3592,7 @@ Build and launch the app's native client with that same address:
 ```sh
 bun host/apple/build.mjs --run --url http://127.0.0.1:8765/
 bun host/apple/build.mjs --ios --run --url http://127.0.0.1:8765/
-bun host/apple/build.mjs --device --run --url http://192.168.1.20:8765/
+bun host/apple/build.mjs --device --run --url http://192.0.2.20:8765/
 ```
 
 For a phone, replace the example with the server's reachable LAN or HTTPS
@@ -3706,7 +3705,7 @@ the layout viewport reported 320 CSS px at 1×, 2×, 2.74× and 4×. The outline
 one-device-pixel edge at every factor. WebKit lays text out again. A fluid paragraph
 took four lines at 1× and 2×, with a different last word on the first line at 2×.
 It took three lines at 2.74× and 4×. In the reporter's card the first line ended
-at “from” at 1× and “127.0.0.1.” at 2.74×. [Reproduction](https://github.com/expo/exact/issues/1276)
+at “from” at 1× and “127.0.0.1.” at 2.74×.
 
 Use `apple.magnification=z` for a sharp view of a fixed-width page, or to inspect
 detail in a WebKit-backed frame. It applies WebKit's pinch scale from the top left.
@@ -3741,7 +3740,7 @@ must allow framing. In a Mac window the child kept all four lines and their endi
 2× and 4×. The fixed outline went from solid to white in one device pixel at 2×
 and 4×. The reporter measured a ceiling of 8192 device pixels
 across one composited layer. On a 2× display a 1440 CSS-pixel-wide layer reaches
-that ceiling near 2.84× enlargement. [Canvas measurements](https://github.com/expo/exact/issues/1763)
+that ceiling near 2.84× enlargement.
 
 The Mac reapplies the authored factor after each main-frame load (including navigation
 and reload), each resize and each change of value. If `apple.allowsMagnification=true`,
@@ -4637,7 +4636,7 @@ This prevents a write to the settings from widening the folder grant. macOS uses
 (`videos:` is Movies); `screenshots:` reads Screenshot's `location-screenshot`
 preference, then `location`, then defaults to Desktop. A destination that is
 not an existing folder returns `'ENOENT'`. Linux reads `$XDG_CONFIG_HOME/user-dirs.dirs`
-(default `~/.config`), expanding only `$HOME`; unset, relative and disabled
+(default `$HOME/.config`), expanding only `$HOME`; unset, relative and disabled
 entries return `'ENOENT'`. Linux's `screenshots:` is the Pictures folder's
 untranslated `Screenshots`, and returns `'ENOENT'` when absent. Under the agent,
 all seven resolve inside `--home`, or a fresh, empty temporary home created
@@ -6202,7 +6201,7 @@ macOS's and Linux's), following no
 link below either root, nor below a native `fs.read` or `fs.write`
 directory (one is refused, as under `app:/`); a native line is reached
 through a system link such as macOS's `/var` but not through one the user
-owns or could replace (`~/Dropbox`): such a line must name the link's target, and a native
+owns or could replace (`$HOME/Dropbox`): such a line must name the link's target, and a native
 line names a directory, not a file; and it gains
 `lstat`, `readlink`, `access`, `chmod`, `symlink`, `digest(path, "SHA-256")`
 and `flock(path, {timeout})`, whose lock is held until the lock's `unlock()`,
@@ -9216,7 +9215,7 @@ and supply no paths usable by `std::fs` or native SQLite.
 artifacts with the host.
 
 On Apple, a GPU module keeps a Metal pipeline archive in the app's cache directory
-(`~/Library/Caches/exact-gpu-<app hash>`; `XDG_CACHE_HOME` replaces the parent), so a
+(`$HOME/Library/Caches/exact-gpu-<app hash>`; `XDG_CACHE_HOME` replaces the parent), so a
 warm launch compiles fewer pipelines. A shader change misses the archive and compiles
 normally. To preseed a matching install, put the `exact-*.bin` files in the bundle's
 `exact-pipelines/` resources, or point `EXACT_GPU_CACHE_SEED` at that directory. A seed
@@ -9807,7 +9806,7 @@ visibility deviation; other native hosts remain unqualified.
 | Host | Input delivered to `pinch` and `pinchrelease` |
 | --- | --- |
 | iOS and iPadOS | UIKit's simultaneous pinch recognizer. A drifting pair scrolls the list as it pinches. Lifting the pair leaves the list at its release offset; a surviving or later finger that moves again can still fling. An iPad trackpad pinch reaches this recognizer (unverified on hardware). |
-| Android, Web JS, Web wasm, macOS, painted Linux and Windows, terminal | Both bindings compile and stay silent. Android and touch-web recognizers are queued on `fable/pinch-report-1804`. |
+| Android, Web JS, Web wasm, macOS, painted Linux and Windows, terminal | Both bindings compile and stay silent. |
 
 Use `wheel` with `ctrlKey` for trackpad magnification on macOS and the web.
 On other desktops the same handler can consume a Control-held wheel where

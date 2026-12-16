@@ -36,6 +36,8 @@ pub struct Presentation {
     pub layout: TransitionTiming,
     /// Bit 6 animates the native layer that paints the background.
     pub background: TransitionTiming,
+    /// Bit 7 animates the layer’s planar rotation.
+    pub rotate: TransitionTiming,
     /// A handle carries the distance to its ancestor, never a global id.
     pub depth: u32,
     pub photo: bool,
@@ -115,11 +117,20 @@ pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool 
     let Some(gesture) = gesture_owner::<false>(p, node) else {
         return false;
     };
+    let planar = gesture != Gesture::Absent
+        || node.bindings.iter().any(|id| {
+            let b = p.binding(id);
+            if b.kind != BindingKind::Style || b.id != StyleId::Transition as u16 {
+                return false;
+            }
+            let mut policy = Presentation::default();
+            policy.style(p, &b).is_some() && policy.transitions & 128 != 0
+        });
     let mut computed = false;
     paired_rotations(p, node, |index, angle| {
         computed |= CHOICES && crate::literal_value(p, angle).is_none();
         (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, angle)))
-            && (gesture == Gesture::Absent || rotation_choices::<CHOICES>(p, angle, true).is_some())
+            && (!planar || rotation_choices::<CHOICES>(p, angle, true).is_some())
     })
 }
 
@@ -234,6 +245,11 @@ impl Presentation {
                 TransitionProperty::Property(Property::Opacity) => 1,
                 TransitionProperty::Property(Property::Translate) => 2,
                 TransitionProperty::Property(Property::Height) => 3,
+                TransitionProperty::Property(Property::Rotate) => {
+                    self.rotate = Self::timing(row)?;
+                    self.transitions |= 128;
+                    continue;
+                }
                 TransitionProperty::Property(Property::BackgroundColor) => {
                     self.background = Self::timing(row)?;
                     self.transitions |= 64;

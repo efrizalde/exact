@@ -9,7 +9,7 @@ private let pressDuration: CFTimeInterval = 0.12
 private let maxGhostPixels: CGFloat = 2048.0
 
 @inline(__always)
-private func pressShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
+private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
 
 @inline(__always)
 private func drawExitShadows<T: UIView>(
@@ -519,7 +519,7 @@ final class MotionHost: NSObject {
   }
 
   func clearShadowPress(_ id: UInt32, on session: SessionView) {
-    for layer in pressShadowLayers(session, id) {
+    for layer in outerShadowLayers(session, id) {
       layer.removeAnimation(forKey: "exact.press.transform")
     }
   }
@@ -600,7 +600,7 @@ final class MotionHost: NSObject {
     } else {
       inheritPressRelease(
         from: control.layer, to: paintLayerFor(id, on: session),
-        shadows: pressShadowLayers(session, id)
+        shadows: outerShadowLayers(session, id)
       )
     }
   }
@@ -707,7 +707,7 @@ final class MotionHost: NSObject {
       }
       animate(view.layer)
       if let paintLayer { animate(paintLayer) }
-      for layer in pressShadowLayers(session, id) { animate(layer) }
+      for layer in outerShadowLayers(session, id) { animate(layer) }
     }
 
     if row.flags & MotionPressFlag.hasBg != 0 {

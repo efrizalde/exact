@@ -246,6 +246,61 @@ fn seeded_retained_pixels_stop_at_both_changed_tails() {
 }
 
 #[test]
+fn seeded_highlight_covers_every_selection_without_repainting_whole_rows() {
+    use windows::Win32::Foundation::RECT;
+    let field = RECT {
+        left: 0,
+        top: 0,
+        right: 406,
+        bottom: 110,
+    };
+    let row = |left, right, top| RECT {
+        left,
+        right,
+        top,
+        bottom: top + 22,
+    };
+    let mut covered = Vec::new();
+    let mut painted = vec![false; 406 * 110];
+    let mut extend = |boxes: &[RECT]| {
+        let dirty = bounds::highlight(&mut covered, boxes, field);
+        if let Some(b) = dirty {
+            assert!(
+                b.left >= 0 && b.top >= 0 && b.right <= field.right && b.bottom <= field.bottom
+            );
+            for y in b.top..b.bottom {
+                for x in b.left..b.right {
+                    painted[(y * field.right + x) as usize] = true;
+                }
+            }
+        }
+        for b in boxes {
+            for y in b.top..b.bottom {
+                for x in b.left..b.right {
+                    assert!(painted[(y * field.right + x) as usize], "missing {x},{y}");
+                }
+            }
+        }
+        dirty
+    };
+    let first = row(180, 202, 88);
+    let start = extend(&[first]).unwrap();
+    assert!(start.left > 0 && start.right < field.right && start.top == 88);
+    assert!(extend(&[first]).is_none());
+    let longer = row(100, 202, 88);
+    assert_eq!(extend(&[longer]).unwrap().right, start.left);
+    let next = row(370, 406, 66);
+    assert_eq!(extend(&[longer, next]).unwrap().bottom, 88);
+    assert!(extend(&[first, next]).is_none());
+    extend(&[row(55, 330, 88), row(104, 156, 66)]);
+    extend(&[row(60, 400, 67)]);
+    for top in 0..20 {
+        extend(&[row(0, 10, top)]);
+    }
+    assert!(extend(&[field]).is_none());
+}
+
+#[test]
 fn seeded_horizontal_ink_includes_advances_offsets_and_both_font_edges() {
     use windows::Win32::Graphics::DirectWrite::*;
     let mut metrics = DWRITE_FONT_METRICS1 {

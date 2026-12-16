@@ -348,6 +348,38 @@ fn final_authorship_trailer_is_exempt_from_external_categories() {
 }
 
 #[test]
+fn seeded_public_label_is_scoped_to_its_file_and_external_category() {
+    let repo = Repo::new();
+    let mut opts = options(&repo);
+    repo.write("leaf/menu.txt", "Open Editor\n");
+    repo.write(
+        "loop/tables/privacy-exemptions.toml",
+        r#"[[exemption]]
+path = "leaf/menu.txt"
+category = "fixture"
+line_pattern = '^Open [Ee]ditor$'
+reason = "Public command label."
+"#,
+    );
+    let local = check(&opts).unwrap();
+    assert!(!local.unchecked.is_empty());
+    assert!(local.passed, "{local:?}");
+
+    let deny = repo.cache.path().join("deny.txt");
+    fs::write(&deny, "fixture\t^Open Editor\\b\n").unwrap();
+    opts.deny = Some(deny);
+    let report = check(&opts).unwrap();
+    assert!(report.passed && report.unchecked.is_empty(), "{report:?}");
+    assert_eq!(report.exemptions[0].exempted_lines, 1);
+
+    repo.write("leaf/menu.txt", "Open Editor with an attribution\n");
+    repo.write("leaf/other.txt", "Open Editor\n");
+    let report = check(&opts).unwrap();
+    assert_eq!(report.by_category["fixture"], 2);
+    assert_eq!(report.by_category["unused-exemption"], 1);
+}
+
+#[test]
 fn exemptions_count_lines_and_refuse_stale_rows() {
     let repo = Repo::new();
     let address = ["sample", "fixture.org"].join("@");

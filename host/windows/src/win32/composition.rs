@@ -1,5 +1,5 @@
 //! DirectComposition arms for the Win32 tally (LLP 1197 D4).
-use super::{retained, Frame, Quad};
+use super::{retained, Frame, Quad, TextLayer};
 use windows::{
     core::{Interface, Result},
     Win32::{
@@ -17,10 +17,10 @@ use windows::{
 pub(super) fn presenter(
     handle: usize,
     premultiplied: bool,
-) -> impl FnMut(&Frame, &[Quad], (u32, u32)) -> std::result::Result<(), String> {
+) -> impl FnMut(&Frame, &[Quad], (u32, u32), &TextLayer) -> std::result::Result<(), String> {
     let mut slot = None;
-    move |frame, batch, pixels| {
-        let (pitch, area) = if batch.is_empty() {
+    move |frame, batch, pixels, text| {
+        let (pitch, area) = if batch.is_empty() && text.is_empty() {
             let pitch = retained::pitch(frame.width, frame.height, frame.pixels.len())?;
             (
                 pitch,
@@ -35,11 +35,13 @@ pub(super) fn presenter(
         retained::submit(
             &mut slot,
             || Surface::open(handle, (area.2, area.3), premultiplied),
-            |surface| surface.present(frame, pitch, area, batch, pixels),
+            |surface| surface.present(frame, pitch, area, batch, pixels, text),
             |error| {
                 matches!(
                     error.code(),
-                    DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET
+                    DXGI_ERROR_DEVICE_REMOVED
+                        | DXGI_ERROR_DEVICE_RESET
+                        | windows::Win32::Foundation::D2DERR_RECREATE_TARGET
                 )
             },
         )
@@ -60,6 +62,8 @@ struct Surface {
     stretch: IDCompositionScaleTransform,
     #[cfg(feature = "quads")]
     pipeline: Option<super::quads::Pipeline>,
+    #[cfg(all(feature = "directwrite", feature = "quads"))]
+    text: Option<crate::DeviceText>,
 }
 
 impl Surface {
@@ -156,6 +160,8 @@ impl Surface {
                 stretch,
                 #[cfg(feature = "quads")]
                 pipeline: None,
+                #[cfg(all(feature = "directwrite", feature = "quads"))]
+                text: None,
             })
         }
     }
@@ -167,6 +173,7 @@ impl Surface {
         area: (u32, u32, u32, u32),
         batch: &[Quad],
         pixels: (u32, u32),
+        text: &TextLayer,
     ) -> Result<()> {
         let (x, y, width, height) = area;
         let size = (width, height);
@@ -206,7 +213,17 @@ impl Surface {
                 self.area = area;
             }
             let back: ID3D11Texture2D = self.chain.GetBuffer(0)?;
-            if batch.is_empty() {
+            if !text.is_empty() {
+                #[cfg(all(feature = "directwrite", feature = "quads"))]
+                {
+                    if self.text.is_none() {
+                        self.text = Some(crate::DeviceText::new(&self.context.GetDevice()?)?);
+                    }
+                    self.text.as_ref().unwrap().draw(&back, batch, text)?;
+                }
+                #[cfg(not(all(feature = "directwrite", feature = "quads")))]
+                unreachable!("only a DirectWrite hardware frame carries layouts");
+            } else if batch.is_empty() {
                 let start = y as usize * frame.width as usize + x as usize;
                 let source = &frame.pixels[start..];
                 // The checked pitch spans one row. The painter stores opaque

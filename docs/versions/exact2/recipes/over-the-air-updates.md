@@ -8,7 +8,7 @@ appstore` bakes `"0"`, App Review 2.4.5(vii); [store update](store-update.md);
 [reference](../reference.md#over-the-air-updates)).
 
 1. **Make a key.** `bun <exact2>/scripts/deploy.mjs keygen myapp` writes a
-   composite `MLDSA65-Ed25519-SHA512` key to `~/.config/exact/keys/myapp.pem`
+   composite `MLDSA65-Ed25519-SHA512` key to `$HOME/.config/exact/keys/myapp.pem`
    and prints the public half. For `"appdrop"`, add `--algorithm ed25519`.
 2. **Declare it in `app.json`:**
 

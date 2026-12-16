@@ -21,7 +21,7 @@ export function registerBottomDividerTests({ visit, withPage }) {
 
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       await withPage({ viewport }, async page => {
-        for (const path of ['/docs/reference/contract-grammar', '/docs/learn/contract-for-humans', '/docs/recipes/floating-window']) {
+        for (const path of ['/docs/reference/cli', '/docs/learn/contract-for-humans', '/docs/start']) {
           await visit(page, path);
           expect([viewport.width, path, await gaps(page)]).toEqual([viewport.width, path, centered]);
         }

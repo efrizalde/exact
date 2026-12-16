@@ -259,3 +259,48 @@ fn prepare_build_prepare_and_tool_build_packages_drive_selection_receipts_and_re
     assert!(!nav_rem.reused, "--remeasure app must remeasure nav");
     assert!(spare_rem.reused, "--remeasure app should still reuse spare");
 }
+
+#[test]
+fn lock_projection_preserves_order_cycles_and_ambiguous_references() {
+    let lock = r#"
+version = 4
+[[package]]
+name = "lib"
+version = "2"
+[[package]]
+name = "lib"
+version = "1"
+dependencies = ["app"]
+[[package]]
+name = "app"
+version = "1"
+dependencies = ["lib 2", "lib 1", "lib 2"]
+"#;
+    let names = ["app"].into();
+    assert_eq!(
+        crate::lock::projection(lock, &names).as_deref(),
+        Some(r#"[("app 1", {"lib 1", "lib 2"}), ("lib 1", {"app 1"}), ("lib 2", {})]"#)
+    );
+    assert!(crate::lock::projection(&lock.replace("lib 1", "lib"), &names).is_none());
+    // Two sources of one version: only the reference that names the source is unique.
+    let sourced = r#"
+version = 4
+[[package]]
+name = "lib"
+version = "2"
+source = "a"
+[[package]]
+name = "lib"
+version = "2"
+source = "b"
+[[package]]
+name = "app"
+version = "1"
+dependencies = ["lib 2 (a)"]
+"#;
+    assert_eq!(
+        crate::lock::projection(sourced, &names).as_deref(),
+        Some(r#"[("app 1", {"lib 2 (a)"}), ("lib 2 (a)", {})]"#)
+    );
+    assert!(crate::lock::projection(&sourced.replace("lib 2 (a)", "lib 2"), &names).is_none());
+}

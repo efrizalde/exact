@@ -422,7 +422,7 @@ fn select_uses_the_native_control_catalogue_during_admission() {
 }
 
 #[test]
-fn a_switch_is_admitted_as_a_native_control_and_on_checked_buttons() {
+fn checked_buttons_use_accessibility_without_linking_the_native_switch() {
     let switch = r#"component App:
   state on = false
   action toggle(v: bool):
@@ -439,6 +439,20 @@ fn a_switch_is_admitted_as_a_native_control_and_on_checked_buttons() {
     assert!(build.len() == 1 && build[0].contains("switch"), "{build:?}");
 
     for source in [
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    button "Include" role="checkbox" aria-checked=on press=flip
+"#,
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    button "Include" role=(on ? "checkbox" : "radio") appearance="none" aria-checked=on press=flip
+"#,
         r#"component App:
   state on = false
   action flip:
@@ -807,7 +821,11 @@ component App:
         "h2 \"Page\"",
         "if checked:\n              head title=\"Checked\"\n            h2 \"Page\"",
     );
-    for fixture in [history, conditional] {
+    let search = source.replace(
+        "h2 \"Page\"",
+        "h2 \"Page\"\n            if checked:\n              input type=\"search\" aria-label=\"Search\"",
+    );
+    for fixture in [history, conditional, search] {
         let (dir, plan) = compile_ios_plan(&fixture);
         admit_ios_plan(&plan, dir.path(), false).unwrap();
     }

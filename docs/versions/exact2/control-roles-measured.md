@@ -9,10 +9,10 @@ neither, and compares each control's pixels, closed and at rest, the two builds 
 any pixel either build moved between two looks with the app's clock held (an animation the clock does not drive):
 
 - **exact**: at least 4 pixels within ΔE00 3 of the authored colour where the plain build's are not;
-- **best-effort** (theme2's ruling): none so close, but at least 4 pixels further than ΔE00 3 from the
+- **best-effort**: none so close, but at least 4 pixels further than ΔE00 3 from the
   authored colour yet nearer it than the plain build's pixel there: moved by more than ΔE00 1, of the
   authored colour's hue (within 30°, chroma 10 or more), and not another colour the fixture asks for blended
-  over the pixel or the control's ground (theme2's 08:42 ruling adds the hue; an authored grey, chroma under
+  over the pixel or the control's ground (an authored grey, chroma under
   10, is judged by ΔE00 alone);
 - **none**: otherwise;
 - **unmeasured**: a frame with fewer than 16 pixels, frames that differ between the builds, or a frame the
@@ -37,7 +37,7 @@ the table's `select` is the closed button, as a person first sees it.
 - `measured`: the run above gave it.
 - `inferred: same painter, not measured`: Windows draws with Linux's painter (`host/windows` and `host/linux` both depend on `exact-painted`); Linux's row, until a Windows box exists.
 - `inferred from presenter, not measured`: the title-only segmented group on the web, Linux and Android. The web CSS in `host/web/neutral.css` and the Linux neutral painter in `host/painted/src/paint/segment.rs` use the page ground in light mode and the fill role in dark mode. The Android branch in that painter uses the Material selected container.
-- A `none` whose why says the host does not read a role yet is Exact's gap, not the platform's: each has a QUEUE line, and fixing the host flips the cell after a re-measure.
+- A `none` attributed to missing host support records a gap in Exact. Measure the cell again after the host starts reading that role.
 - `none by construction`: the terminal draws no colour and no control but progress as text.
 - `measured, key window via EXACT_AGENT_ACTIVATE`: the Mac's accent cells. An agent's Mac app is never activated by design (an accessory app, so a drive takes no focus), and AppKit draws an inactive app's controls grey; `measure-controls` activates the one run (stage 9 F2, 2026-10-18).
 

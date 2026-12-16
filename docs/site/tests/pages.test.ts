@@ -191,7 +191,7 @@ test('a recipe uses its own prompt or expands both source references in the fold
     const inherited = 'recipes/new-$&.md';
     const dedicated = '```prompt Dedicated\nRead docs/recipes/own.md.\n```';
     writeFileSync(join(dir, own), dedicated);
-    copyFileSync(join(site, 'prompts', 'recipes.md'), join(dir, 'recipes.md'));
+    copyFileSync(resolve(site, '../versions/exact2/prompts/recipes.md'), join(dir, 'recipes.md'));
     writeFileSync(join(dir, '..md'), 'A top-level document has no folder prompt.');
 
     const fallback = promptOf(dir, inherited);

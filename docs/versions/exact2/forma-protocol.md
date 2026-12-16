@@ -15,8 +15,8 @@ on macOS and Linux.
 - **A minor version** adds requests or fields. A client ignores fields it doesn't know.
 - **No request carries a client's version.** A client checks `hello`'s `protocol` itself and stops
   on a major version it doesn't speak.
-- The former `tamber/1` id is refused with `rename protocol tamber/1 to forma/1`;
-  a minor suffix is kept in the replacement. There is no alias for the former id.
+- Upgrade an older protocol id to `forma/1` and keep its minor suffix.
+  The previous id has no alias.
 - `forma/1.0` was LLP 1121 stage 3. `forma/1.1` added:
   - `history`, `revert`, `import` and `requires`;
   - the tool's files;
@@ -56,7 +56,7 @@ on macOS and Linux.
   The 1.9 window also takes LLP 1122 T2c's optional fields, marked *1.9*: a build's `planDigest`
   (on `register`, `status` and its record), and source maps by plan, each build joined and
   outlined from its own plan's map.
-  Stage 6 C added under the same version (the window's one version, theme2's ruling): the IR's
+  Stage 6 C added under the same version (the window's one version): the IR's
   `type` and `family` kinds and `resolve`'s type and family tuples. A transaction that changes the
   longhands a type token writes, or a type token's or family token's family, is `rebuild`; one that
   changes only a type token's style, weight, size or line height is `live`.
@@ -110,8 +110,8 @@ on macOS and Linux.
   file); `add-token` refuses a package's or the base scale's name, and a new name in a package's
   namespace, as `rename-token` refuses renaming onto one. A package design changed on disk is a
   `changed` event naming it in `edited`, with `packages`; a held proposal is planned again on
-  accept, on the packages as they are then. LLP 1122's queue item (1), landed before stage 11 closed (theme2's
-  2026-10-20 ruling): a selection's held `:hover` and `:focus-visible` rows carry their part's
+  accept, on the packages as they are then. In stage 11 a selection's
+  held `:hover` and `:focus-visible` rows carry their part's
   place as `source`, and the state rung or the template rung with `state`, as a held `:active`
   row does; and `uses` names a look's row at its part's line, not its node's (a correction). The
   source map behind them (development only, never on the wire) keys each state part by its row and
@@ -149,7 +149,7 @@ on macOS and Linux.
   (stage 13): a package icon's `describe` row carries `package` and `file`, its `resolve` answer
   `package`, `file` and `identity`, and its `explain` answer those and, when the app's design
   overrides it, `package_value`, as a package token's do (its `draws` reads the package's `assets/`).
-  Also in 1.16 (stage 13 E, the design tool's second hands-on pass, theme2's 09:29 ruling): a
+  Also in 1.16 (stage 13 E, the design tool's second hands-on pass): a
   selection's inherited row carries `fromAt: {file, line, component}` beside `from`, the source of the
   node it inherits from, joined from the plan site the page reports (`fromSite`, the server's alone; a
   host that gives none leaves `fromAt` out and a client falls back to `from`); and `inspect` takes
@@ -195,8 +195,8 @@ on macOS and Linux.
   design is planned folded with its packages' designs, so `changed` names a package's token derived from one the app
   sets (`reading.edge = reading.card`, the app setting `reading.card = brand`, then `brand` edited), under the app's
   design file.
-  And `inspect`'s `select` walks the page's own tree by the plan's copies (the third hands-on pass's #4, theme2's
-  rulings of the 25th): `copies` comes once per plan per registration to a build that registers the `copies`
+  And `inspect`'s `select` walks the page's own tree by the plan's copies.
+  `copies` comes once per plan per registration to a build that registers the `copies`
   capability, with the `on` frame or, on a plan change, alone, a `select` is `{up, plan, from, instance}` plus the
   1.16 `levels` for a page of an older build, and the page's selection reports `moved: {up, stepped}` (see The build channel's `inspect`). A slot's host
   is a step; past the last copy, the root. A plan past the copies limit (2^20 sites, 512 KiB encoded) gets none, and
@@ -305,8 +305,8 @@ statuses:
 - **The token** is random, minted in memory when the server starts, and never written to disk.
   Each run of the server has its own.
 - **`GET /__forma/token`** answers `{"token": "…"}` only to a request the development gate calls
-  local: loopback peer, loopback host, no forwarding header (`access.local`,
-  `scripts/install-page.mjs`). Any other request gets the install endpoint's not-found.
+  local (the `local` flag on `access` in `scripts/install-page.mjs`). It requires a loopback peer,
+  a loopback host and no forwarding header. Other requests get the install endpoint's not-found.
 - **Every POST** carries the token as `x-exact-forma-token`, never in a URL. Reads need it too,
   since a design may be unreleased.
 - **A client follows no redirects** when fetching the token.
@@ -324,9 +324,9 @@ statuses:
   - It serves `/__forma`, `/__forma/subscribe`, `/__forma/events`, `/__forma/pair`, and the
     design tool's own static files under `/__forma/tool/` (no token: they hold no secret). Every
     other path, `/__forma/token` and the app's pages included, is not found.
-  - A request there is never `access.local`: it is `{remote: true, tunnel: false, peer}`, the peer
-    its socket's (no forwarding header is read). Its `Cookie` header is removed before the wire
-    sees it, and a request whose `Origin` is not the listener's own is refused (403).
+  - The listener marks each request `{remote: true, tunnel: false, peer}`. It reads the peer
+    from the socket, ignores forwarding headers, strips `Cookie` and rejects any request
+    whose `Origin` differs from its own (403).
   - Its answers send no referrer (`referrer-policy: no-referrer`), but for the design tool's own
     files, which send their origin only (`strict-origin`).
 - **A trusted tunnel** (ssh -L, a VPN's forward; stage 10 B2) arrives on loopback looking local, so
@@ -334,7 +334,7 @@ statuses:
   for the tunnel's far end, said loudly at start-up. Its requests are routed as the remote
   listener's, `{remote: true, tunnel: true, peer}`, answering to loopback names at any port:
   only a paired token works through it, never the local one. The canvas has no tunnel port in
-  stage 10 (QUEUE). A tunnel with a certificate of its own (cloudflared, Tailscale Funnel) names
+  stage 10. A tunnel with a certificate of its own (cloudflared, Tailscale Funnel) names
   its public host with `--allow-host <name>` (port 443) or `--allow-host <name>:<port>`: the tunnel
   door answers to that host and port too (a Host with no port is 443; `name:80` is not), and takes
   a page of `https://<name>` at that port as its own origin. A port left out of an `Origin` or a
@@ -356,7 +356,7 @@ statuses:
   `--relay-acme <directory>`): one wildcard for the account's names (`*.<label>.<relay>`), by
   DNS-01, its record put up by the relay (which serves only names under the connector's own
   account) and taken down after; its key made here, kept with the ACME account's key and the
-  certificate under `~/.exact/relay/<label>/` (0600 in a 0700 directory), never sent anywhere; got
+  certificate under `$HOME/.exact/relay/<label>/` (0600 in a 0700 directory), never sent anywhere; got
   again 30 days before it ends (checked daily; one process at a time, by a lock file, and a process
   sharing the account adopts one another renewed). Every URL the ACME server gives must be https on
   its directory's origin, with a deadline and a size bound; an authorization must be for a name
@@ -387,7 +387,7 @@ statuses:
   system resolver without DNSSEC validation, and CAA binds the CAs that honour it, which every
   public CA must (RFC 8659, the Baseline Requirements). The relay's own domain keeps its residual:
   its operator controls its CAA. `--relay-cert`/`--relay-key` (PEM files) give
-  one of the developer's own instead. The account's token is `EXACT_RELAY_TOKEN` or `~/.exact/relay/<label>/token` (refused
+  one of the developer's own instead. The account's token is `EXACT_RELAY_TOKEN` or `$HOME/.exact/relay/<label>/token` (refused
   unless only its owner may read it), never logged, never in a URL. A relay whose own certificate
   fails WebPKI is never sent it, and no flag turns that check off. The session's names are the
   relay's (`<id>-tool.<label>.<relay>`, under `<label>.<relay>` whole, `<relay>` being the
@@ -610,7 +610,7 @@ A `client` given in a hello is not a write's attribution (see `transaction`).
     terminal's `<n>cell` (`0` for none); `source` where it comes from, `{kind: "metric", ref}` (a
     metrics row), `{kind: "measured", id}` or `{kind: "guideline", cite}` (an entry in
     docs/scale-measured.md), `{kind: "stretch", ref, why}` (a metrics row borrowed for a role it
-    doesn't name, where theme2 ruled it, with why in a line: the Mac's `space.xl`; the table carries
+    doesn't name, with why in a line: the Mac's `space.xl`; the table carries
     it since stage 13 D5), `{kind: "full"}` or `{kind: "terminal"}`. Every cell is the kernel's
     table's (`style::scale`), never a copy;
   - `override` is the line of the design file the request names (the app's, by default) that sets
@@ -1593,12 +1593,12 @@ The tool drives no input into an app; a command changes only what `prefer` would
     "exact-build", id}` to its parent each time it registers, so the page framing it finds which
     frame is which build by the message's source (the id grants nothing without the nonce).
   - The design tool frames each copy at a loopback name of its own,
-    `http://exact-copy-<n>.localhost:<port>/` (theme2's F1 ruling: a browser carries at most six
+    `http://exact-copy-<n>.localhost:<port>/` (a browser carries at most six
     HTTP/1.1 connections a host, and each copy holds a stream). The dev loop admits those names
     (`n` 1 to 99), never as local. Each copy is then its own origin, with its own storage.
   - In a copy (a page in an `exact-copy-<n>` frame) that is pinned, the pin holds over the app's
-    own `setScheme`, `setMode` and `setRootFontSize` for the facts it pins (theme2's F2 ruling;
-    elsewhere the app's own wins, LLP 1122 D3). What the app asked instead is kept, takes effect
+    own `setScheme`, `setMode` and `setRootFontSize` for the facts it pins
+    (elsewhere the app's own wins, LLP 1122 D3). What the app asked instead is kept, takes effect
     when the pin is handed back, and is said in the copy's `status` as `app`.
   - `plan` is the generation the build runs (the envelope's identity; the JS target, which runs
     no plan, sends none), and `design` its design digest. Before accepting a dev generation,
@@ -1813,7 +1813,7 @@ The tool drives no input into an app; a command changes only what `prefer` would
   report naming the last hold frame's revision counts (an
   older one is dropped, 204): a `held` report is then every client's event (`held {build, state,
   reason}`), and one that lets the hold go ends it at the server too; a hold `unsupported` ends it
-  and is its owner's `unsupported` event alone (theme2's 07:48 (c): `only` names the client, and no
+  and is its owner's `unsupported` event alone (`only` names the client, and no
   other subscription or poll sees it). A hold or its end announces `builds`. Holds
   are not kept across a server restart, as pins are not.
 - **A selection joined to source** (*1.3*, LLP 1122 D5). The server takes a `selected` report

@@ -583,8 +583,13 @@ extension SessionView {
         guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
           continue
         }
-        let hidden = syncChromeBackBindings(for: colGroup)
-        nav.navigationBar.prefersLargeTitles = colGroup.contains { chrome($0.node)?.large == 1 }
+        // A pushed page can hide its bar without changing the result root's title style.
+        let results = searchDetailRoot(nav)
+        let hidden =
+          syncChromeBackBindings(for: colGroup)
+          && !(results != nil && nav.topViewController === results)
+        nav.navigationBar.prefersLargeTitles =
+          results != nil || colGroup.contains { chrome($0.node)?.large == 1 }
         for entry in colGroup {
           guard let c = controllers[entry.visit] else { continue }
           worked("chrome", entry.node)
@@ -649,3 +654,9 @@ private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: 
 @inline(__always)
 private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
 {}
+
+@inline(__always) private func searchDetailRoot<T: UINavigationController>(_: T)
+  -> UIViewController?
+{
+  nil
+}

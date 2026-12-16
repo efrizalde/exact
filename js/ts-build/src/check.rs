@@ -43,7 +43,10 @@ pub fn types(
         "compilerOptions": {
             "target": "ES2020", "module": "ESNext", "moduleResolution": "bundler", "strict": true,
             "allowImportingTsExtensions": work.allow_ts_extensions,
-            "noEmit": true, "skipLibCheck": true, "lib": ["ES2020", "ES2022.Array", "ES2022.String", "DOM"]
+            "noEmit": true, "skipLibCheck": true, "lib": [
+                "ES2020", "ES2021.String", "ES2022.Array", "ES2022.Object", "ES2022.String",
+                "ES2023.Array", "DOM"
+            ]
         },
         "files": [req.entry_file, "app.contract.d.ts", "__exact_check.ts"]
     });

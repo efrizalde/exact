@@ -187,7 +187,7 @@ const EXPO = {
   legalName: '650 Industries, Inc.',
   description: 'Expo is an open-source platform for making universal native apps for Android, iOS, and the web with JavaScript and React.',
   url: 'https://expo.dev',
-  contactPoint: { '@type': 'ContactPoint', contactType: 'customer support', email: 'support@expo.dev' },
+  contactPoint: { '@type': 'ContactPoint', contactType: 'customer support', url: 'https://expo.dev/contact' },
   address: {
     '@type': 'PostalAddress',
     streetAddress: '624 University Ave, FL1',

@@ -90,3 +90,59 @@ pub(super) fn horizontal(
     }
     left..right
 }
+
+// Return one clip for this paint. Never join two rectangles across a gap.
+// A failed paint discards the layer along with its coverage.
+pub(super) fn highlight(covered: &mut Vec<RECT>, boxes: &[RECT], field: RECT) -> Option<RECT> {
+    let contains = |a: &RECT, b: &RECT| {
+        a.left <= b.left && a.right >= b.right && a.top <= b.top && a.bottom >= b.bottom
+    };
+    let same_row = |a: &RECT, b: &RECT| {
+        a.top == b.top && a.bottom == b.bottom && b.left <= a.right && b.right >= a.left
+    };
+    let mut damage = None::<RECT>;
+    for b in boxes {
+        if covered.iter().any(|a| contains(a, b)) {
+            continue;
+        }
+        // Start near the anchor. On extension, paint ahead only on the growing side.
+        let mut part = *b;
+        if let Some(a) = covered.iter().find(|a| same_row(a, b)) {
+            part.left = if b.left >= a.left {
+                a.right
+            } else {
+                (b.left - 144).max(0)
+            };
+            part.right = if b.right <= a.right {
+                a.left
+            } else {
+                b.right.saturating_add(144).min(field.right)
+            };
+        } else {
+            part.left = (b.left - 24).max(0);
+            part.right = b.right.saturating_add(24).min(field.right);
+        }
+        let area = damage.get_or_insert(part);
+        area.left = area.left.min(part.left);
+        area.top = area.top.min(part.top);
+        area.right = area.right.max(part.right);
+        area.bottom = area.bottom.max(part.bottom);
+    }
+    let mut strip = damage?;
+    if covered.len() >= 16 {
+        covered.clear();
+        strip = field;
+    }
+    let mut joined = strip;
+    covered.retain(|a| {
+        if same_row(a, &joined) {
+            joined.left = joined.left.min(a.left);
+            joined.right = joined.right.max(a.right);
+            false
+        } else {
+            !contains(&joined, a)
+        }
+    });
+    covered.push(joined);
+    Some(strip)
+}

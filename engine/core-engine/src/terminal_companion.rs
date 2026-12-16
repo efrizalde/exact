@@ -828,7 +828,7 @@ where
         payload: Option<exact_plan::Value>,
         args: &[exact_plan::Value],
     ) -> Result<(), String> {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.session.as_ref() else {
             return Ok(());
         };
         let Some(slot) = self.view.numbers.resolve(&session.reader(), node) else {
@@ -837,6 +837,8 @@ where
         if session.handler(slot, event).is_none() {
             return Ok(());
         }
+        self.sync_geometry_frames();
+        let session = self.session.as_mut().expect("mounted target");
         let changed = if args.is_empty() {
             session.dispatch_at(slot, event, payload, None)
         } else {

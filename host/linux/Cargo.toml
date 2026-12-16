@@ -31,6 +31,13 @@ exact-scene = { path = "../../scene" }
 exact-schema = { path = "../../kernel/schema" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+exact-canvas = { path = "../../canvas", optional = true }
+exact-canvas-painter = { path = "../../canvas-painter", optional = true }
+exact-gpu-device = { path = "../../gpu/device", optional = true }
+exact-gpu-painter = { path = "../../gpu/painter", optional = true }
+exact-gpu-vulkan = { path = "../../gpu/vulkan", optional = true }
+bytemuck = { version = "1", default-features = false }
+contract = { path = "../../contract/cli", optional = true }
 gstreamer = { version = "0.24", optional = true }
 gstreamer-app = { version = "0.24", optional = true }
 qrcodegen = { version = "=1.8.0", optional = true }
@@ -66,6 +73,11 @@ wayland-client = "0.31"
 # `staging` and `unstable` hold the protocol that gives the pointer its image.
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
+[build-dependencies]
+exact-gpu-bake = { path = "../../gpu/bake", optional = true, features = ["vulkan"] }
+exact-gpu-manifest = { path = "../../gpu/manifest", optional = true }
+exact-gpu-painter = { path = "../../gpu/painter", optional = true }
+
 [dev-dependencies]
 exact-module-door = { path = "../../modules/door" }
 exact-module-schema = { path = "../../modules/schema" }
@@ -84,11 +96,27 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+activities = ["query-clock", "dep:serde_json", "exact-linux-api/activities"]
+activity-queries = ["activities", "exact-linux-api/activity-queries"]
+vulkan-canvas = [
+    "drawing-activities",
+    "dep:exact-canvas",
+    "dep:exact-canvas-painter",
+    "dep:exact-gpu-bake",
+    "dep:exact-gpu-device",
+    "dep:exact-gpu-painter",
+    "dep:exact-gpu-vulkan",
+    "dep:exact-gpu-manifest",
+]
+drawing-activities = ["commands", "canvas-trial", "activity-queries", "exact-linux-api/drawing-activities"]
+activity-trial = ["activity-queries", "dep:contract", "exact-linux-api/activity-compiler"]
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]
-queries = ["dep:exact-engine-carrier"]
-query-clock = ["desktop", "queries", "dep:exact-origin-state", "dep:getrandom", "exact-linux-api/query-clock"]
+facts = ["exact-linux-api/facts"]
+queries = ["facts", "dep:exact-engine-carrier", "exact-linux-api/queries"]
+wall-clock = ["desktop", "facts", "dep:exact-origin-state", "dep:getrandom", "exact-linux-api/wall-clock"]
+query-clock = ["wall-clock", "queries", "exact-linux-api/query-clock"]
 commands = ["desktop", "dep:exact-markdown", "exact-core-engine/form-controls"]
 showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
@@ -175,9 +203,32 @@ required-features = ["origin"]
 test = false
 
 [[bin]]
+name = "exact-linux-activity-queries"
+path = "src/activity_queries_main.rs"
+required-features = ["activity-queries"]
+
+[[bin]]
+name = "exact-linux-activities"
+path = "src/activities_main.rs"
+required-features = ["activities"]
+test = false
+
+[[bin]]
 name = "exact-linux-timed-queries"
 path = "src/timed_queries_main.rs"
 required-features = ["query-clock"]
+test = false
+
+[[bin]]
+name = "exact-linux-timed-facts"
+path = "src/timed_facts_main.rs"
+required-features = ["wall-clock"]
+test = false
+
+[[bin]]
+name = "exact-linux-facts"
+path = "src/facts_main.rs"
+required-features = ["desktop", "facts"]
 test = false
 
 [[bin]]

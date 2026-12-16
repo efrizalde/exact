@@ -2264,7 +2264,7 @@ args = [
   { name = "host-pack", type = "string", required = false, help = "Trusted unpacked iOS host pack or matching macOS MacHostPack directory." },
   { name = "bundle-id", type = "string", required = false, help = "Override CFBundleIdentifier without mutating app.json." },
   { name = "version", type = "string", required = false, help = "Set the Debian version or override CFBundleShortVersionString." },
-  { name = "build-number", type = "string", required = false, help = "Override CFBundleVersion without mutating app.json." },
+  { name = "build-number", type = "string", required = false, help = "Set a Linux build number or override CFBundleVersion." },
   { name = "notary-profile", type = "string", required = false, help = "Submit a direct macOS release to Apple with this Keychain profile, then staple and verify tickets." },
   { name = "sign-identity", type = "string", required = false, help = "Codesign identity for macOS --release hardened-runtime signing." },
 ]

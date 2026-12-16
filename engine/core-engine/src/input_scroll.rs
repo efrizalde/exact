@@ -455,15 +455,34 @@ where
             (extent + padding - f64::from(client)).max(0.)
         };
         drop(style);
-        let previous = self.view.numbers.scroll_offset(id);
-        let next = apply(previous, maximum);
+        let previous = self.view.numbers.reported_scroll_offset(id);
+        let next = apply(previous.max(0.), maximum);
         if !next.is_finite() {
             return Err(Verdict::AppRefused);
         }
         let offset = next.clamp(0.0, maximum);
-        self.view.numbers.remember_offset(id, offset);
+        let reported = if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 }
+            && native_maximum.is_some()
+            && !horizontal
+            && next < 0.
+            && session.handler(id, exact_plan::EventKind::Scroll).is_some()
+        {
+            next
+        } else {
+            offset
+        };
+        self.view.numbers.remember_offset(id, reported);
         let position = ScrollPosition { offset, maximum };
-        let prior_action = self.scroll_action(id, previous, position, horizontal, writes)?;
+        let prior_action = self.scroll_action(
+            id,
+            previous,
+            ScrollPosition {
+                offset: reported,
+                ..position
+            },
+            horizontal,
+            writes,
+        )?;
         #[cfg(exact_native)]
         let _ = prior_action;
         Ok(Some(ScrollOutcome {
@@ -471,7 +490,8 @@ where
             #[cfg(not(exact_native))]
             prior_action,
             #[cfg(not(exact_native))]
-            scrollend_generation: scrollend_generation.filter(|_| previous != position.offset),
+            scrollend_generation: scrollend_generation
+                .filter(|_| previous.max(0.) != position.offset),
         }))
     }
 
