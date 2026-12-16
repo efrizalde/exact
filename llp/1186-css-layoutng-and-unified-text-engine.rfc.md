@@ -28,6 +28,7 @@
 | `1186/east-asian-width` | The 479 of 3,000 random strings on which the copied walker breaks differently from Chrome break as Chrome does, and the other 2,521 do not regress (E6). | — | unmeasured |
 | `1186/shaper-safe-lines` | With pinned fonts and host versions, every line's glyph ids, advances, offsets and cluster map equal the reference shaping of that line on the LLP 1185.001 E1 corpus, on each shaper, whether or not it reports unsafe-to-break (E8). | — | unmeasured |
 | `1186/edit-law` | Incremental line output agrees with fresh layout on the adversarial edit fixtures in the check (E9). | `cargo test -p exact-text --test streaming_edits adversarial_edits` | holds |
+| `1186/edit-retention` | Eight successive suffix replacements reuse earlier lines, release each preparation and leave the same lines as fresh layout (E9). | `cargo test -p exact-text --test streaming_edits retained_lines_release_their_preparation_windows -- --exact` | holds |
 | `1186/stream-law` | At 500 and 4,000 appends, the streaming check caps retained lines revisited at two and retained scalars included in preparation windows at 40 per append, bounds newly included scalars and lines by token length, and compares final lines with fresh layout (E9). | `cargo test -p exact-text --test streaming_edits stream_at_two_sizes` | holds |
 | `1186/receipts-equal-walk` | Applying receipts to a model scene gives the same result as a fresh fragment walk across edits, moves, removals, same-offset reorders and return to a cached root (E10). | `cargo test -p exact-layout-block receipt_edits_moves_removals_and_cached_return` | holds |
 | `1186/coretext-shaper-lines` | On the pinned glyph corpus, at 20 widths, every line the engine commits through the Core Text shaper has the glyph ids, advances, offsets and cluster map of that line's reference shaping, and each pinned fixture's glyphs are the ones its face's tables give (E8, step 5). | `cargo test -p exact-text-coretext --test spike` | holds |
@@ -743,6 +744,16 @@ Which UAX #14 mandatory-break characters other than a preserved segment break fo
 
 ### 5.2 Breaking (E6)
 
+For caret movement, [restart grapheme segmentation](../text/engine/src/grapheme.rs)
+at a boundary that holds for every possible prefix. Look backward one
+pair at a time. Allow a preceding Indic linker, pictograph or odd run
+of regional indicators to prevent a restart. Continue to the start
+if necessary. [Check every permitted pair](../text/engine/tests/unicode_conformance.rs)
+from every reachable state of the Unicode tables. Require a boundary
+and the same state as a fresh walk starting with the second scalar.
+This rule concerns graphemes only. Joining, bidi resolution and line
+breaking can still depend on earlier text.
+
 - **One UAX #14 implementation at the current Unicode version,** its tables generated from the Unicode Character Database by a build script whose version is pinned in one place. The breaker is a table-driven machine whose state carries every rule that reads context beyond a pair: quotation context (LB15a, LB15b), numeric sequences (LB25), regional-indicator parity (LB30a), Indic aksara (LB28a) and the rest. The untailored machine passes `LineBreakTest.txt` with no deviation.
 - **CSS tailorings are a separate layer** over the untailored machine, each checked by its own cases: `line-break` (`auto`, `loose`, `normal`, `strict`, `anywhere`), `word-break` (`normal`, `break-all`, `keep-all`; `break-word` is `normal` with `overflow-wrap: anywhere`, min-content included) and `overflow-wrap` (`anywhere` counts toward min-content; `break-word` does not).
 - **No break falls inside an extended grapheme cluster** (UAX #29): an opportunity UAX #14 or a tailoring produces inside one is dropped, under every value, `line-break: anywhere` and emergency wrapping included, since CSS breaks between typographic character units.
@@ -825,6 +836,28 @@ A paragraph's artifacts are items, bidi levels with their checkpoints, break opp
 5. **Lines** reflow from the line before the earliest changed line, unless that line ends in a forced break, since a shortened first word can move up a line. They converge when a new line ends at an old line's mapped end and the state entering the next line equals the old: the bidi and breaker checkpoints, the open inline boxes, and, only where an exclusion or fragmentainer is active, the block offset. Every later line is then the old line, re-placed. A balanced paragraph re-breaks all its lines, at most the balance limit.
 
 **The edit law.** A general edit costs the text from the checkpoints before it to the point where bidi, the breaker and the lines re-synchronize. That tail can be the rest of the paragraph: a regional-indicator pair whose parity flips, digits that change an earlier neutral's level, a taller fallback font or a float band that moves every later line.
+
+**What a line retains.** A single surviving line can keep a whole preparation window alive. Replacing successive suffixes can then retain a quadratic amount of text. Resolve grapheme and joining spans before splitting the window into lines. Each line keeps its restart state and two source ranges per cell, the cell itself and the span an edit touches. Keep one preceding cell for insertions at a wrap. Store the ranges relative to the preparation window and translate them from the current line start on lookup. Release the window after reflow. In the eight-edit check, only the paragraph still owns the shared settings table. LLP 1197 D3 measures the effect on Windows.
+
+**Locating a preparation window.** A paragraph can contain the same words at several offsets. A host that stores resolved faces by source position can use [`ParagraphState::apply_located`](../text/engine/src/edit.rs). Before preparing each window, including a wider retry, it reports the UTF-8 byte range in the edited source. Whitespace processing can change offsets within that range. Add the start directly to a fallback target only if the bytes correspond one to one. The host still has to establish that fallback outside the replacement is unchanged before claiming edit locality.
+
+**Bounding retries.** Start with three old lines of lookahead beyond the
+affected range and extend to a certified boundary. If the lines have
+yet to converge, request at least four times as many source bytes in
+the edited document, or the rest of the paragraph. Advancing the end
+by three times the current length works in old or new offsets because
+both ends of that advance lie after the edit. Round up to the next
+certified boundary. Keep the original restart point.
+
+Together, partial attempts may cover at most the bytes from that
+restart point to the end of the edited paragraph. If the next partial
+attempt would exceed this allowance, prepare the rest in one pass.
+Even if no lines converge, the sum of the window lengths is at most
+twice that span. The bound counts source bytes before whitespace
+processing. It does not bound the cost of shaping or painting.
+[Check a paste](../text/engine/tests/streaming_edits.rs) that shifts
+all later wraps, a short tail and a nearby line that restores the
+old breaks. Compare every resulting line with fresh layout.
 
 **The streaming case** is the special case the replay exercises, and its bound holds only under its conditions: the append is at the paragraph's end and starts at a break opportunity; it adds no paired bracket, no European or Arabic digit or terminator, no strong class absent from the paragraph's last level run and no bidi control; the paragraph has no unclosed bracket and is not balanced; the append leaves the existing lines' metrics unchanged; and no exclusion band is in force. At most two retained lines are revisited per append in the single-paragraph fixture. The preparation-window law counts scalars included in each window, including lookahead and each retry, with a cap of 40 retained scalars per append and newly included scalars bounded by the token length. The host probe independently caps scalars sent for shaping at 40 plus the token length. A seed that prepares from paragraph start exceeds the same bounds. Adversarial edit fixtures compare the result with fresh layout. The paragraph's box then takes a new epoch: its fragment is recomputed from its lines, its ancestors re-place it, and everything else comes back (§2.2).
 

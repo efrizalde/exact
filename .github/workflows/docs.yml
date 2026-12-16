@@ -5,6 +5,26 @@ on:
   push:
     branches: [main]
     paths:
+      - 'docs/**'
+      - 'web/AUTHORING.md'
+      - 'web/DATA.md'
+      - 'web/INTERACTIONS.md'
+      - 'web/ELEMENTS-AND-STYLES.md'
+      - 'web/README.md'
+      - 'modules/AUTHORING.md'
+      - 'game/GUIDE.md'
+      - 'toolchain/guides/app.md'
+      - 'toolchain/guides/store.md'
+      - 'cli/REFERENCE.md'
+      - 'diag/REFERENCE.md'
+      - 'apps/notes/README.md'
+      - 'apps/stocktake/README.md'
+      - 'package.json'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/**'
       - 'web/AUTHORING.md'
       - 'web/DATA.md'
       - 'web/INTERACTIONS.md'
@@ -27,48 +47,35 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'expo/exact' && github.ref == 'refs/heads/main'
+    if: github.repository == 'expo/exact' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
-      group: docs-build-exact3
+      group: docs-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
       cancel-in-progress: true
-    outputs:
-      docs_sha: ${{ steps.refs.outputs.docs_sha }}
-      main_sha: ${{ steps.refs.outputs.main_sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          ref: docs/exact3
           fetch-depth: 0
           filter: blob:none
-
-      - name: Fetch main guides and record revisions
-        id: refs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git -c credential.https://github.com.helper="!gh auth git-credential" fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
-          echo "docs_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "main_sha=$(git rev-parse refs/remotes/origin/main)" >> "$GITHUB_OUTPUT"
 
       - name: Rust (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.5
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-on-failure: true
 
-      - name: Bun dependencies
-        run: bun install --frozen-lockfile && bun install --frozen-lockfile --cwd docs/site
+      - name: Build Exact 3 CLI
+        run: cargo build --release --locked -p exact-cli --bin exact
 
-      - name: Web build tools
-        run: bun scripts/exact.mjs setup --platform web
+      - name: Bun dependencies
+        run: bun install --frozen-lockfile --cwd docs/site
 
       - name: Verify the committed routes
         working-directory: docs/site
@@ -80,11 +87,9 @@ jobs:
         working-directory: docs/site
         run: bun run build:pages
 
-      - name: Test pages, archives, Markdown and version switching
+      - name: Test pages, archives, Markdown and worker
         working-directory: docs/site
-        run: |
-          bun test --timeout 30000 ./tests/worker.test.ts ./tests/versions.test.ts ./tests/pages.test.ts ./tests/descriptions.test.ts ./tests/modules.test.ts
-          bun test --timeout 30000 ./tests/browser.test.mjs -t 'version switcher|direct load of archived|/docs/latest and|root renders a minimal|navigating between / and /docs|known moved paths'
+        run: bun test --timeout 30000 ./tests/worker.test.ts ./tests/versions.test.ts ./tests/pages.test.ts ./tests/descriptions.test.ts ./tests/headings.test.ts
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -96,7 +101,7 @@ jobs:
 
   deploy:
     needs: build
-    if: github.repository == 'expo/exact' && github.ref == 'refs/heads/main'
+    if: github.repository == 'expo/exact' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: docs
@@ -104,16 +109,12 @@ jobs:
       group: docs-deploy
       cancel-in-progress: false
     steps:
-      - name: Check that the build still matches the publishing branch
+      - name: Check that the build is still the newest
         id: newest
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
-        env:
-          DOCS_SHA: ${{ needs.build.outputs.docs_sha }}
         with:
           script: |
             const { owner, repo } = context.repo;
-            const { data } = await github.rest.repos.getBranch({ owner, repo, branch: 'docs/exact3' });
-            if (data.commit.sha !== process.env.DOCS_SHA) return core.notice('A newer docs/exact3 build supersedes this one.');
             const { data: runs } = await github.rest.actions.listWorkflowRuns({
               owner,
               repo,
@@ -123,7 +124,7 @@ jobs:
             });
             for (const run of runs.workflow_runs) {
               if (run.run_number <= context.runNumber) continue;
-              if (run.head_branch !== 'main' && run.head_branch !== 'docs/exact3') continue;
+              if (run.head_branch !== 'main') continue;
               const { data: jobList } = await github.rest.actions.listJobsForWorkflowRun({
                 owner,
                 repo,
@@ -140,13 +141,13 @@ jobs:
         if: steps.newest.outputs.publish
         with:
           persist-credentials: false
-          ref: 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
+          ref: main
           sparse-checkout: docs/site
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         if: steps.newest.outputs.publish
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.5
           no-cache: true
 
       - name: Install wrangler from the lockfile
@@ -166,7 +167,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          MAIN_SHA: ${{ needs.build.outputs.main_sha }}
         run: >-
           bun x --no-install wrangler pages deploy dist.pages --project-name=exact-docs --branch=main
-          --commit-hash="$MAIN_SHA" --commit-dirty=true --no-bundle
+          --commit-hash="$GITHUB_SHA" --commit-dirty=true --no-bundle

@@ -250,6 +250,15 @@ impl AsRef<[u8]> for Pixels {
 struct Pixels(Arc<api::Raster>);
 
 impl Photo {
+    #[cfg(feature = "canvas-trial")]
+    pub(super) fn canvas(bitmap: Option<Arc<api::Raster>>) -> Self {
+        Self {
+            asset: bitmap.map(Asset::Pixels),
+            failed: false,
+            fit: 0,
+        }
+    }
+
     pub fn apply(&self, widget: &Widget) {
         let area = super::drawing_area(widget);
         let asset = self.asset.clone();

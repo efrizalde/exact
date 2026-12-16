@@ -1,0 +1,159 @@
+use Page from "./shapes.contract"
+
+style Label:
+  text-transform="uppercase" font-family="var(--font-mono)" font-size="var(--text-xs)" font-weight=500 letter-spacing="-0.25px" color="var(--color-text-secondary)" margin-bottom=4
+
+style ActionText:
+  font-size="var(--text-xs)" font-weight=500 line-height=1.6 white-space="nowrap"
+
+style Round:
+  display="flex" align-items="center" justify-content="center" width=32 height=32 border="0.5px solid var(--color-border-default)" border-radius="var(--radius-full)" background-color="var(--color-background-default)" color="var(--color-icon-default)" cursor="pointer" transition="background-color 120ms ease, border-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    border-color="var(--color-border-hover)"
+    color="var(--color-text-default)"
+
+style Item:
+  display="flex" align-items="center" gap=6 height=30 padding="0 8px" border-radius="var(--radius-md)" color="var(--color-text-secondary)" cursor="pointer" transition="background-color 100ms ease, color 100ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+style EditPill:
+  padding="5px 12px" border-radius="var(--radius-full)" color="var(--color-text-secondary)" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+style SplitLeft:
+  display="flex" align-items="center" gap=5 padding="5px 10px 5px 12px" border-radius="var(--radius-full) 0 0 var(--radius-full)" color="var(--color-text-secondary)" cursor="pointer" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-subtle)"
+    color="var(--color-text-default)"
+
+style SplitRight:
+  display="flex" align-items="center" padding="5px 10px 5px 8px" border-radius="0 var(--radius-full) var(--radius-full) 0" color="var(--color-icon-default)" cursor="pointer" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-subtle)"
+    color="var(--color-text-default)"
+
+style TocLink:
+  margin-left=-13 padding="3px 0 3px 12px" border-left="1.5px solid transparent" color="var(--color-text-secondary)"
+  :hover:
+    color="var(--color-text-default)"
+    border-color="var(--color-border-hover)"
+
+style TocLinkActive:
+  margin-left=-13 padding="3px 0 3px 12px" border-left="1.5px solid transparent" color="var(--color-text-default)"
+  :hover:
+    color="var(--color-text-default)"
+    border-color="var(--color-border-hover)"
+
+component Helpful:
+  props:
+    href: string
+    place: string
+  view:
+    column gap=8 align-items="flex-start" testId=`helpful${place}`:
+      text "Is this helpful?" class=Label
+      row gap=6 padding="4px 0":
+        button appearance="none" aria-label="Yes" class=Round data-vote="yes" testId=`helpful-yes${place}`:
+          image "symbol:icon.check" aria-hidden=true width=14 height=14
+        button appearance="none" aria-label="No" class=Round data-vote="no" testId=`helpful-no${place}`:
+          image "symbol:icon.xclose" aria-hidden=true width=14 height=14
+      link href=href target="_blank" display="none" font-size="var(--text-xs)" color="var(--color-text-secondary)" text-decoration="underline" testId=`helpful-feedback${place}`:
+        text "Tell us what went wrong"
+
+component PageActions:
+  props:
+    page: Page
+  view:
+    row gap=6 align-items="center" flex-shrink=0 margin-left=-12 margin-top=4 testId="page-actions":
+      link href=page.editUrl target="_blank" class=EditPill testId="edit-page":
+        row align-items="center" gap=5:
+          image "symbol:icon.edit" aria-hidden=true width=12 height=12
+          text "Edit page" class=ActionText
+      row align-items="stretch" border="0.5px solid var(--color-border-default)" border-radius="var(--radius-full)" background-color="var(--color-background-default)":
+        button appearance="none" class=SplitLeft data-site-action="copy-link" testId="copy-link":
+          image "symbol:icon.copy" aria-hidden=true
+            width=12
+            height=12
+            color="currentColor"
+          text "Copy link" class=ActionText color="currentColor"
+        view width=1
+          height=14
+          align-self="center"
+          background-color="var(--color-border-secondary)"
+        button popovertarget="page-menu" appearance="none" class=SplitRight aria-label="More page actions" testId="actions":
+          image "symbol:icon.chevrondown" aria-hidden=true width=12 height=12
+      column id="page-menu" popover="auto" role="menu" aria-label="Page actions" position="absolute" position-area="bottom span-left" margin="6px 0 0" padding=6 gap=2 min-width=208 border="0.5px solid var(--color-border-default)" border-radius=12 background-color="var(--color-background-default)" box-shadow="0 10px 30px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06)" testId="actions-menu":
+        button appearance="none" class=Item data-site-action="copy-markdown" testId="copy-markdown":
+          image "symbol:icon.copy" aria-hidden=true
+            width=13
+            height=13
+            color="currentColor"
+          text "Copy markdown" class=ActionText color="currentColor"
+        link href=page.markdownUrl target="_blank" class=Item testId="view-markdown":
+          row align-items="center" gap=6:
+            image "symbol:icon.file" aria-hidden=true width=13 height=13
+            text "View markdown" class=ActionText
+        view height=1 margin="4px 2px" background-color="var(--color-border-secondary)"
+        link href=page.chatgptUrl target="_blank" class=Item testId="open-chatgpt":
+          row align-items="center" gap=6:
+            image "symbol:icon.openai" aria-hidden=true width=13 height=13
+            text "Open in ChatGPT" class=ActionText
+        button appearance="none" class=Item data-site-action="open-codex" testId="open-codex":
+          image "symbol:icon.codex" aria-hidden=true width=13 height=13
+          text "Open in Codex" class=ActionText
+        link href=page.claudeUrl target="_blank" class=Item testId="open-claude":
+          row align-items="center" gap=6:
+            image "symbol:icon.claude" aria-hidden=true width=13 height=13
+            text "Open in Claude" class=ActionText
+        button appearance="none" class=Item data-site-action="open-claude-code" testId="open-claude-code":
+          image "symbol:icon.claude" aria-hidden=true width=13 height=13
+          text "Open in Claude Code" class=ActionText
+        link href=page.cursorUrl target="_blank" class=Item testId="open-cursor":
+          row align-items="center" gap=6:
+            image "symbol:icon.cursor" aria-hidden=true width=13 height=13
+            text "Open in Cursor" class=ActionText
+        link href=page.t3Url target="_blank" class=Item testId="open-t3":
+          row align-items="center" gap=6:
+            image "symbol:icon.message" aria-hidden=true width=13 height=13
+            text "Open in T3 Chat" class=ActionText
+        link href=page.grokUrl target="_blank" class=Item testId="open-grok":
+          row align-items="center" gap=6:
+            image "symbol:icon.grok" aria-hidden=true width=13 height=13
+            text "Open in Grok" class=ActionText
+        link href=page.metaUrl target="_blank" class=Item testId="open-meta":
+          row align-items="center" gap=6:
+            image "symbol:icon.metaai" aria-hidden=true width=13 height=13
+            text "Open in Meta AI" class=ActionText
+
+component Rail:
+  props:
+    page: Page
+  view:
+    nav aria-label="Page" width="13rem" overflow="hidden" flex-shrink=0 margin-left=56 padding-top=4 padding-right=0 padding-bottom=0 padding-left=8 position="sticky" top=36 align-self="flex-start" testId="toc":
+      column gap=24:
+        Helpful(href=page.feedbackUrl, place="")
+        if page.toc.length > 0:
+          column gap=8:
+            text "On this page" class=Label
+            column id="toc-list" position="relative" gap=2 border-left="1px solid var(--color-border-secondary)" padding-left=12:
+              for i, idx in page.toc key=i.id:
+                link id=`toc-link-${i.href.slice(1)}` href=i.href class=(idx == 0 ? TocLinkActive : TocLink) testId=(idx == 0 ? "toc-active" : `toc-${i.id}`):
+                  row:
+                    text i.title font-size="var(--text-sm)"
+                      font-weight=(idx == 0 ? 500 : 400)
+                      line-height=1.4
+              view aria-hidden=true
+                pointer-events="none"
+                position="absolute"
+                left=-1.5
+                top=0
+                width=1.5
+                height=0
+                border-radius=1
+                background-color="var(--color-text-default)"
+                opacity=0
+                testId="toc-bar"

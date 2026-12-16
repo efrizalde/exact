@@ -1,0 +1,28 @@
+[package]
+name = "exact-windows-password"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Secure focus, masked presentation and accessibility for the Windows editor"
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+exact-windows-editor = { path = "../editor" }
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
+] }

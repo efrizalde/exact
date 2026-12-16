@@ -1,0 +1,8 @@
+component Note:
+  state note = ""
+  action edit(value: string):
+    note = value
+  view:
+    column gap=12 padding=16:
+      input value=note input=edit aria-label="Note" testId="editor" height=38
+      text note testId="echo"

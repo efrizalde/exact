@@ -309,3 +309,56 @@ fn seeded_sibling_ranks_change_order_but_leave_ties_in_source_order() {
     assert_eq!(colours(["", high, high]), [red, green, blue]);
     assert_eq!(colours([high, "", high]), [green, red, blue]);
 }
+
+#[test]
+fn seeded_compact_fill_matches_full_pixels_on_read_and_partial_paint() {
+    use exact_linux::frame::{opaque, Clip, Rect, SQUARE};
+    let mut compact = Frame {
+        width: 19,
+        height: 11,
+        pixels: vec![opaque(0x884422ff)],
+    };
+    let mut full = Frame::new(19, 11, 0x884422ff);
+    let bounds = full.bounds();
+    let all = Clip::to(bounds);
+    let sub = Rect {
+        x: 2,
+        y: 1,
+        w: 13,
+        h: 7,
+    };
+    let round = [(3, 3); 4];
+    for frame in [&mut compact, &mut full] {
+        frame.fill(bounds, SQUARE, all, 0x123456ff);
+        frame.fill(sub, SQUARE, all, 0x12345600);
+    }
+    assert_eq!(compact.pixels, [0xff123456]);
+    assert_eq!(compact.pixel(18, 10), full.pixel(18, 10));
+    assert_eq!(compact.pixel(19, 10), None);
+    assert_eq!(compact.scaled(2), full.scaled(2));
+    assert_eq!(compact.ppm(), full.ppm());
+
+    for (rect, radii, clip, rgba) in [
+        (sub, SQUARE, all, 0xabcdef80),
+        (bounds, SQUARE, all, 0xabcdef80),
+        (bounds, SQUARE, Clip::to(sub), 0xabcdefff),
+        (bounds, round, all, 0xabcdefff),
+        (
+            bounds,
+            SQUARE,
+            Clip {
+                round: Some((bounds, round)),
+                ..all
+            },
+            0xabcdefff,
+        ),
+    ] {
+        let (mut a, mut b) = (compact.clone(), full.clone());
+        a.fill(rect, radii, clip, rgba);
+        b.fill(rect, radii, clip, rgba);
+        assert_eq!(a, b);
+    }
+    compact.invert(sub, round, all);
+    full.invert(sub, round, all);
+    assert_eq!(compact, full);
+}

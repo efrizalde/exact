@@ -1,0 +1,43 @@
+{
+  "$schema": "../../tools/browser/app.schema.json",
+  "name": "Exact Docs",
+  "short_name": "Exact Docs",
+  "id": "dev.exact.docs",
+  "start_url": "/",
+  "display": "standalone",
+  "web_closure_limit": 4096,
+  "data": [
+    "markdown-ignore",
+    "home-section",
+    "site-action",
+    "vote",
+    "setup-tab"
+  ],
+  "app": {
+    "id": "dev.exact.docs",
+    "name": "Exact Docs"
+  },
+  "host": {
+    "web": {
+      "head": [
+        {
+          "script": {
+            "defer": true,
+            "src": "/assets/analytics.js"
+          }
+        },
+        {
+          "script": {
+            "defer": true,
+            "src": "/assets/site.js"
+          }
+        }
+      ]
+    }
+  },
+  "deploy": {
+    "store": {
+      "web": "0"
+    }
+  }
+}

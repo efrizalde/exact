@@ -19,13 +19,24 @@ Fragment vertex(uint index : SV_VertexID, int4 bounds : BOUNDS, int4 clipBox : L
     return result;
 }
 
+Texture2D<uint> strike : register(t0);
+
 float4 pixel(Fragment fragment) : SV_Target {
-    int2 centre = int2(fragment.position.xy) * 2 + 1;
-    int diameter = 2 * fragment.radius;
-    int2 delta = max(0, max(fragment.bounds.xy * 2 + diameter - centre,
-                            centre - (fragment.bounds.zw * 2 - diameter)));
-    if (delta.x * delta.x + delta.y * delta.y > diameter * diameter) {
-        discard;
+    if (fragment.radius < 0) {
+        uint scale = (fragment.bounds.z - fragment.bounds.x) / 16;
+        uint2 cell = uint2(int2(fragment.position.xy) - fragment.bounds.xy) / scale;
+        uint row = strike.Load(int3(cell.y, ~fragment.radius, 0));
+        if ((row & (0x8000u >> cell.x)) == 0) {
+            discard;
+        }
+    } else {
+        int2 centre = int2(fragment.position.xy) * 2 + 1;
+        int diameter = 2 * fragment.radius;
+        int2 delta = max(0, max(fragment.bounds.xy * 2 + diameter - centre,
+                                centre - (fragment.bounds.zw * 2 - diameter)));
+        if (delta.x * delta.x + delta.y * delta.y > diameter * diameter) {
+            discard;
+        }
     }
     uint c = fragment.rgba;
     return float4(c >> 24, (c >> 16) & 255, (c >> 8) & 255, 255) / 255.0;

@@ -1,0 +1,139 @@
+use Line from "./shapes.contract"
+
+style Frame:
+  border="0.5px solid var(--color-border-default)" border-radius=12 overflow="hidden" background-color="var(--color-background-code)"
+
+style Bar:
+  align-items="center" justify-content="space-between" min-height=40 padding="6px 6px 6px 16px" border-bottom="0.5px solid var(--color-border-secondary)" background-color="var(--color-background-subtle)"
+
+style Label:
+  font-family="var(--font-mono)" font-size="var(--text-xs)" font-weight=500 color="var(--color-text-secondary)"
+
+style Body:
+  padding="14px 16px" overflow-x="auto" background-color="var(--color-background-code)"
+
+style CopyAction:
+  display="flex" align-items="center" justify-content="center" width=28 height=28 border-radius="var(--radius-md)" color="var(--color-icon-default)" cursor="pointer" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+style PromptCopyBtn:
+  display="flex" align-items="center" gap=6 padding="6px 14px 6px 12px" border="0.5px solid var(--color-border-default)" border-radius="var(--radius-full)" background-color="var(--color-background-default)" color="var(--color-text-default)" cursor="pointer" transition="background-color 120ms ease, border-color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    border-color="var(--color-border-hover)"
+  :active:
+    background-color="var(--color-background-selected)"
+
+style PromptToggleBtn:
+  display="flex" align-items="center" gap=6 align-self="flex-start" min-height=28 padding="0 8px 0 4px" margin="-4px 0" border-radius="var(--radius-md)" color="var(--color-text-secondary)" cursor="pointer" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+component Lines:
+  props:
+    lines: Line[]
+  view:
+    view display="grid" grid-template-columns="minmax(100%, max-content)":
+      for l in lines key=l.id:
+        text font-family="var(--font-mono)" font-size="var(--text-sm)" line-height=1.7 white-space="pre" min-height="1.7em" margin="0 -16px" padding="0 16px 0 14px" border-left=(l.mark == "add" ? "2px solid var(--color-text-success)" : l.mark == "del" ? "2px solid var(--color-border-danger)" : "2px solid transparent") background-color=(l.mark == "add" ? "var(--color-background-success)" : l.mark == "del" ? "var(--color-background-danger)" : "transparent") testId=(l.mark == "" ? "" : `diff-${l.mark}`):
+          for t in l.tokens key=t.id:
+            text t.text color=(t.color == "" ? "var(--color-text-default)" : t.color)
+
+component CopyButton:
+  props:
+    id: string
+    source: string
+  view:
+    button appearance="none" aria-label="Copy" title="Copy" class=CopyAction testId="copy":
+      image "symbol:icon.copy" aria-hidden=true
+        width="0.95rem"
+        height="0.95rem"
+        color="currentColor"
+
+component CodeBlock:
+  props:
+    id: string
+    lang: string
+    title: string
+    source: string
+    lines: Line[]
+  view:
+    column class=Frame testId="code-block":
+      row class=Bar:
+        text (title != "" ? title : lang == "" ? "text" : lang) class=Label testId="code-title"
+        CopyButton(id=id, source=source)
+      view class=Body testId="code-body":
+        Lines(lines=lines)
+
+component Terminal:
+  props:
+    id: string
+    title: string
+    source: string
+    lines: Line[]
+  view:
+    column color-scheme="dark" class=Frame testId="terminal":
+      row class=Bar padding="6px 6px 6px 15px":
+        row align-items="center" gap=8:
+          image "symbol:icon.terminal" aria-hidden=true
+            width=14
+            height=14
+            color="var(--color-icon-default)"
+          text (title != "" ? title : "Terminal") class=Label
+        CopyButton(id=id, source=source)
+      view class=Body testId="code-body":
+        Lines(lines=lines)
+
+component AgentPrompt:
+  props:
+    id: string
+    title: string
+    source: string
+  view:
+    column border="0.5px solid var(--color-border-default)" border-radius="var(--radius-xl)" background-color="var(--color-background-subtle)" overflow="hidden" testId="agent-prompt":
+      row flex-wrap="wrap" align-items="center" gap=12 padding="14px 16px":
+        row flex="1 1 16rem" min-width=0 align-items="flex-start" gap=12:
+          view display="flex" align-items="center" justify-content="center" width=36 height=36 flex-shrink=0 border="0.5px solid var(--color-border-default)" border-radius="var(--radius-md)" background-color="var(--color-background-default)" box-shadow="0 1px 2px rgba(0, 0, 0, 0.04)":
+            image "symbol:icon.magicwand" aria-hidden=true
+              width="1.05rem"
+              height="1.05rem"
+              color="var(--color-icon-default)"
+          column gap=2 min-width=0 data-markdown-ignore="true":
+            text title font-size="var(--text-base)"
+              font-weight=600
+              line-height=1.35
+              color="var(--color-text-default)"
+            text "Paste this into Claude, Cursor, Codex, or another agent." font-size="var(--text-sm)"
+              line-height=1.4
+              color="var(--color-text-secondary)"
+        button appearance="none" class=PromptCopyBtn testId="agent-prompt-copy":
+          image "symbol:icon.copy" aria-hidden=true
+            width="0.95rem"
+            height="0.95rem"
+            color="var(--color-icon-default)"
+          text "Copy prompt" font-size="var(--text-sm)"
+            font-weight=500
+            color="var(--color-text-default)"
+      column padding=8 gap=12 border-top="0.5px solid var(--color-border-secondary)" background-color="var(--color-background-default)":
+        button appearance="none" aria-expanded=false class=PromptToggleBtn data-site-action="prompt-toggle" testId="agent-prompt-toggle":
+          image "symbol:icon.chevronleft" aria-hidden=true
+            width="0.9rem"
+            height="0.9rem"
+            color="var(--color-icon-tertiary)"
+            transition="rotate 200ms ease"
+            rotate="270deg"
+          text "Show prompt" font-size="var(--text-xs)" font-weight=500
+        text source display="none"
+          font-family="var(--font-mono)"
+          font-size="var(--text-sm)"
+          line-height=1.65
+          white-space="pre-wrap"
+          color="var(--color-text-default)"
+          padding="14px 16px"
+          border="0.5px solid var(--color-border-secondary)"
+          border-radius="var(--radius-lg)"
+          background-color="var(--color-background-code)"
+          testId="agent-prompt-text"

@@ -136,6 +136,90 @@ extension FoldHostProbeMain {
     check(
       strip.horizontalMoves == [90 - left],
       "the reported right edge disturbed the leading origin: \(strip.horizontalMoves)")
+    paidStrip(parent, left: left, right: band)
+  }
+
+  static func paidStrip(_ parent: UIScrollView, left: CGFloat, right: CGFloat) {
+    let host = SessionView(frame: parent.bounds)
+    host.snapshot?.header.revision = 9
+    let width = parent.bounds.width - left - right
+    let group = UIView(
+      frame: CGRect(x: left, y: parent.bounds.minY + 100, width: width, height: 48))
+    parent.addSubview(group)
+    defer { group.removeFromSuperview() }
+    let strip = ViewportScroll(frame: group.bounds)
+    group.addSubview(strip)
+    strip.tag = 11
+    strip.contentSize = CGSize(width: width + 40, height: 48)
+    let previousTag = parent.tag
+    parent.tag = 12
+    defer { parent.tag = previousTag }
+    host.views = [11: strip, 12: parent]
+    host.locateScrollInset(11, under: group)
+    host.locateScrollInset(12, under: parent.superview!)
+    host.sideCredit = ExactSafeAreaInsets(top: 0, right: Float(right), bottom: 0, left: Float(left))
+    func apply(_ cover: Bool = false) {
+      host.applyScrollInsets(cover: cover, barChanges: [])
+      strip.layoutIfNeeded()
+    }
+    apply()
+    check(
+      strip.frame.minX == -left && strip.bounds.width == parent.bounds.width,
+      "the safe-width strip clipped the next card")
+    check(
+      strip.adjustedContentInset.left == left && strip.adjustedContentInset.right == right
+        && strip.contentOffset.x == -left, "the strip lost its start")
+    check(
+      strip.horizontalScrollIndicatorInsets.right + strip.safeAreaInsets.right == right,
+      "the indicator lost its side inset")
+    check(strip.contentSize.width + right - strip.bounds.width + left == 40, "travel changed")
+    let port = CGRect(x: left, y: 100, width: width, height: 48)
+    check(strip.accessibilityFrame == port, "a wider view changed the accessible strip")
+    strip.contentOffset.x = 21 - left
+    apply()
+    check(strip.contentOffset.x == 21 - left, "a repeated pass moved the reader")
+    group.clipsToBounds = true
+    apply()
+    check(strip.frame == group.bounds && strip.contentOffset.x == 21, "a group clip was ignored")
+    group.clipsToBounds = false
+    strip.contentOffset.x = 40
+    apply()
+    check(strip.contentOffset.x == 40 - left, "the last card drifted")
+    apply(true)
+    check(strip.frame == group.bounds && strip.contentOffset.x == 40, "cover kept the extension")
+    host.sideCredit = nil
+    apply()
+    check(strip.frame == group.bounds, "a matching fixed gutter was borrowed")
+    host.sideCredit = .init(top: 0, right: Float(right), bottom: 0, left: Float(left))
+    host.padding.right = Float(right)
+    apply()
+    check(strip.frame == group.bounds, "a strip with its own side credit expanded")
+    host.padding.right = 0
+    strip.frame.size.width -= 8
+    apply()
+    check(
+      strip.frame == group.bounds.inset(by: .init(top: 0, left: 0, bottom: 0, right: 8)),
+      "a narrow strip reached the side band")
+    strip.frame = group.bounds
+    strip.contentSize.width = width
+    apply()
+    check(strip.frame == group.bounds, "an exact fit gained a scrolling axis")
+    parent.addSubview(strip)
+    defer { strip.removeFromSuperview() }
+    strip.frame = group.frame
+    strip.contentSize.width = parent.bounds.width + 40
+    apply()
+    check(
+      strip.frame.minX == 0 && strip.bounds.width == parent.bounds.width,
+      "a direct strip stopped at the safe edge")
+    check(
+      strip.adjustedContentInset.left == left && strip.adjustedContentInset.right == right,
+      "a direct strip counted the same inset twice")
+    check(
+      strip.contentInset == .zero && strip.horizontalScrollIndicatorInsets == .zero,
+      "a direct strip overrode native adjustment")
+    host.retireScrollInset(11, strip, keepingDisplay: false)
+    check(strip.frame == group.frame, "a recycled view kept its extension")
   }
 }
 

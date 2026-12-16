@@ -56,6 +56,55 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 }
 
+/// One representation in an authored drag assertion (LLP 1263.003 D1).
+#[cfg(all(feature = "development", not(exact_core_no_std)))]
+pub enum Offered {
+    /// A public text format or a local type and its exact data.
+    Value(String, String),
+    /// A bundled file path and its requested export name.
+    File(String, String),
+}
+
+#[cfg(all(feature = "development", not(exact_core_no_std)))]
+impl CoreEngine {
+    /// Read the published properties without starting a lift or consulting a provider.
+    pub fn offered(&self, node: u32) -> Result<Vec<Offered>, String> {
+        let props = self
+            .properties(node)
+            .ok_or("drag source is no longer mounted")?;
+        let Some(offer) = crate::transfer::offer(&props)? else {
+            return Ok(Vec::new());
+        };
+        let [a, b, c, d, e] = [
+            offer.plain_end,
+            offer.html_end,
+            offer.type_end,
+            offer.data_end,
+            offer.assets_end,
+        ]
+        .map(|n| n as usize);
+        let text = &offer.payload;
+        if offer.files {
+            return Ok(text[d..e]
+                .lines()
+                .zip(text[e..].lines())
+                .map(|(path, name)| Offered::File(path.into(), name.into()))
+                .collect());
+        }
+        let mut result = Vec::new();
+        for (kind, value) in [
+            ("text/plain", &text[..a]),
+            ("text/html", &text[a..b]),
+            (&text[b..c], &text[c..d]),
+        ] {
+            if !kind.is_empty() && (!value.is_empty() || kind.starts_with("x-exact/")) {
+                result.push(Offered::Value(kind.into(), value.into()));
+            }
+        }
+        Ok(result)
+    }
+}
+
 /// The native button's stacking policy is read only in a product with carried columns.
 pub(super) fn button_policy(properties: &exact_core::scene_delta::Properties) -> bool {
     use exact_core::scene_delta::columns::Value;

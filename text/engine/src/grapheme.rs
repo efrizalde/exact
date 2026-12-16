@@ -50,6 +50,34 @@ impl GraphemeState {
         split
     }
 }
+
+/// Number of preceding scalars to replay from a known grapheme boundary.
+/// Supply characters in reverse order, stopping at the start of the text
+/// or another known boundary. A nonempty prefix always replays at least one.
+pub fn restart_distance(mut before: impl Iterator<Item = char>) -> usize {
+    let Some(mut right) = before.next() else {
+        return 0;
+    };
+    let mut distance = 1;
+    for left in before {
+        // Assume every possible join across the pair. A preceding linker
+        // or pictograph may still apply. A regional indicator on the
+        // left may be the first of a pair. The other rules need only left.
+        let mut state = GraphemeState {
+            linker: true,
+            pictographic: true,
+            ..Default::default()
+        };
+        state.advance(left);
+        if state.advance(right) {
+            break;
+        }
+        right = left;
+        distance += 1;
+    }
+    distance
+}
+
 pub fn boundaries(text: &str) -> Vec<usize> {
     crate::work::finish(boundary_steps(text, 0, &mut Default::default()))
 }

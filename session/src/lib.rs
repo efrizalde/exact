@@ -114,6 +114,10 @@ pub trait Resolved {
         Err("the engine cannot read authored test values".into())
     }
     fn screen(&self) -> Result<Vec<String>, String>;
+    /// Read a mounted drag source without initiating a gesture.
+    fn drag_offer(&self, _node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
+        Err("this session cannot read mounted drag sources".into())
+    }
     /// The controls with this accessible name that a person could press now.
     fn named(&self, _name: &str) -> Result<Vec<u32>, String> {
         Err("the engine cannot find controls by name".into())
@@ -284,6 +288,9 @@ impl Resolved for CoreEngine {
     }
     fn screen(&self) -> Result<Vec<String>, String> {
         CoreEngine::screen(self)
+    }
+    fn drag_offer(&self, node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
+        self.offered(node)
     }
     fn named(&self, name: &str) -> Result<Vec<u32>, String> {
         self.named_controls(name)

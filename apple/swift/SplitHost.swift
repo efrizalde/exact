@@ -3,6 +3,16 @@ import UIKit
 /// Instance-owned adaptive multi-column split presenter (`LLP 1212.000` D2, `LLP 1212.003` D2; `P9`).
 @MainActor
 final class SplitHost {
+  // UIKit puts Show Sidebar on the secondary navigation item. A blank
+  // controller supplies that item without creating a route or a Back step.
+  private final class EmptyDetail: UIViewController {}
+
+  private func showEmptyDetail(in navigation: UINavigationController) {
+    guard !(navigation.topViewController is EmptyDetail) else { return }
+    navigation.setViewControllers([EmptyDetail()], animated: false)
+    navigation.setNavigationBarHidden(false, animated: false)
+  }
+
   private var columnNavs: [UInt64: UINavigationController] = [:]
   private var activeColumns: [UInt32: [UInt32]] = [:]
   private var fallbackWidths: [UInt32: [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)]] = [:]
@@ -55,6 +65,16 @@ final class SplitHost {
     makeNavController: (UInt32) -> UINavigationController
   ) -> Bool {
     guard entries.contains(where: { $0.column != 0 }) else {
+      // Keep the sidebar attached when the selection clears. Layout checks
+      // the current projection even when no route changed.
+      if activeColumns[outlet] == [0, 1], entries.count == 1, let root = entries.first,
+        let secondary = nav(outlet: outlet, column: 1), secondary.splitViewController != nil,
+        view.navigation[outlet]?.topViewController === buildController(root),
+        view.routeSplitWidths()[root.route] != nil
+      {
+        showEmptyDetail(in: secondary)
+        return false
+      }
       if activeColumns[outlet] == [0, 1],
         let top = nav(outlet: outlet, column: 1)?.topViewController,
         let last = entries.last, let primary = view.navigation[outlet],
@@ -116,6 +136,31 @@ final class SplitHost {
   }
 
   func layoutColumns(_ view: SessionView, outlet: UInt32) {
+    let secondary = nav(outlet: outlet, column: 1)
+    if activeColumns[outlet] == nil
+      || (activeColumns[outlet] == [0, 1] && secondary?.topViewController is EmptyDetail)
+    {
+      // A projected detail needs a native stack, even before its first visit.
+      guard
+        let frames = emptyDetailFrames(
+          view, outlet: outlet,
+          projected: {
+            engineSplitColumnFrames(view, activeCols: [0, 1], height: view.bounds.height)
+          })
+      else {
+        if secondary != nil { teardownSecondaryColumns(outlet: outlet) }
+        return
+      }
+      if secondary == nil {
+        activeColumns[outlet] = [0, 1]
+        let navigation = makeNav(
+          view: view, outlet: outlet, frame: frames[1], factory: view.makeNavigationController)
+        columnNavs[key(outlet, 1)] = navigation
+        showEmptyDetail(in: navigation)
+      }
+      place(view, outlet, [0, 1], frames)
+      return
+    }
     guard let activeCols = activeColumns[outlet], activeCols.count > 1 else { return }
     let frames = computeFrames(view: view, outlet: outlet, activeCols: activeCols)
     guard frames.count == activeCols.count else { return }
@@ -208,6 +253,10 @@ final class SplitHost {
     host.removeFromParent()
   }
 }
+
+@inline(__always) private func emptyDetailFrames<T: UIView>(
+  _ host: T, outlet: UInt32, projected: () -> [CGRect]
+) -> [CGRect]? { nil }
 
 @inline(__always) private func shareSplitColumns<T: UIViewController>(
   _ primary: T, _ secondary: T, _ frames: [CGRect]

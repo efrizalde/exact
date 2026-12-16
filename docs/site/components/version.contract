@@ -1,0 +1,125 @@
+use Nav, NavTab, NavGroup, VersionNav from "./shapes.contract"
+
+fn stripHash(url: string) -> string = match first(url.split("#")) { case some(p) => p, case none => url }
+
+fn cleanPath(url: string) -> string = match first(stripHash(url).split("?")) { case some(p) => p, case none => stripHash(url) }
+
+fn activeVersionOf(url: string, archived: VersionNav[]) -> string = match first(archived.filter(v => cleanPath(url) == v.prefix || cleanPath(url).startsWith(`${v.prefix}/`))) { case some(v) => v.id, case none => "latest" }
+
+fn versionTabs(nav: Nav, version: string) -> NavTab[] = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.tabs, case none => nav.tabs }
+
+fn versionGroups(nav: Nav, version: string) -> NavGroup[] = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.groups, case none => nav.groups }
+
+fn archivedLabelOf(nav: Nav, version: string) -> string = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.label, case none => "" }
+
+fn currentSlug(path: string, version: string) -> string = version == "latest" ? (cleanPath(path).startsWith("/docs/") ? cleanPath(path).slice(5) : "") : (cleanPath(path).startsWith(`/docs/${version}/`) ? cleanPath(path).slice(6 + version.length) : "")
+
+fn latestSwitchHref(nav: Nav, path: string, currentVersion: string) -> string = currentSlug(path, currentVersion) != "" && nav.latestSlugs.includes(currentSlug(path, currentVersion)) ? `/docs${currentSlug(path, currentVersion)}` : "/docs/start"
+
+fn archivedSwitchHref(target: VersionNav, path: string, currentVersion: string) -> string = currentSlug(path, currentVersion) != "" && target.slugs.includes(currentSlug(path, currentVersion)) ? `${target.prefix}${currentSlug(path, currentVersion)}` : target.fallback
+
+fn inGroups(groups: NavGroup[], route: string) -> bool = groups.filter(g => g.items.filter(i => i.route == route).length > 0).length > 0
+
+style VersionTrigger:
+  flex=1 display="flex" align-items="center" justify-content="space-between" gap=8 height=36 box-sizing="border-box" padding="0 14px" cursor="pointer"
+  border="0.5px solid var(--color-border-default)" border-radius="var(--radius-full)"
+  background-color="var(--color-background-default)" box-shadow="0 1px 2px rgba(0, 0, 0, 0.04)" color="var(--color-text-default)"
+  transition="background-color 120ms ease, border-color 120ms ease"
+  :hover:
+    background-color="var(--color-background-subtle)"
+    border-color="var(--color-border-hover)"
+  :active:
+    background-color="var(--color-background-element)"
+
+style VersionOption:
+  display="flex" align-items="center" justify-content="space-between" gap=8 width="100%" box-sizing="border-box" padding="7px 10px" cursor="pointer"
+  border-radius="var(--radius-md)" color="var(--color-text-secondary)" transition="background-color 100ms ease, color 100ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+style VersionOptionActive:
+  display="flex" align-items="center" justify-content="space-between" gap=8 width="100%" box-sizing="border-box" padding="7px 10px" cursor="pointer"
+  border-radius="var(--radius-md)" background-color="var(--color-background-selected)" color="var(--color-text-default)"
+  :hover:
+    background-color="var(--color-background-selected)"
+
+component VersionSwitcher:
+  props:
+    nav: Nav
+    active: string
+    currentPath: string
+    prefix: string
+  view:
+    if nav.archived.length > 0:
+      row flex=1 min-width=0:
+        button popovertarget=`${prefix}version-menu` appearance="none" aria-haspopup="menu" aria-label=(active == "latest" ? "Exact 3, switch documentation version" : `${archivedLabelOf(nav, active)} (archived), switch documentation version`) class=VersionTrigger testId=`${prefix}version-switcher`:
+          text (active == "latest" ? "Exact 3" : `${archivedLabelOf(nav, active)} (archived)`) font-size="var(--text-sm)"
+            font-weight=500
+            line-height=1.4
+            color="var(--color-text-default)"
+          image "symbol:icon.chevrondown" aria-hidden=true
+            width=14
+            height=14
+            color="var(--color-icon-default)"
+        column id=`${prefix}version-menu` popover="auto" role="menu" aria-label="Documentation versions" position="absolute" position-area="bottom span-right" margin="6px 0 0" padding=6 gap=2 box-sizing="border-box" min-width=(prefix == "menu-" ? "calc(100vw - 32px)" : "234px") border="0.5px solid var(--color-border-default)" border-radius=12 background-color="var(--color-background-default)" box-shadow="0 10px 30px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06)" testId=`${prefix}version-menu`:
+          if active == "latest":
+            link href=latestSwitchHref(nav, currentPath, active) role="menuitemradio" aria-checked=true class=VersionOptionActive testId=`${prefix}version-option-latest`:
+              row flex=1 align-items="center" justify-content="space-between" gap=8:
+                text "Exact 3" flex=1
+                  text-align="start"
+                  font-size="var(--text-sm)"
+                  font-weight=600
+                  line-height=1.4
+                image "symbol:icon.check" aria-hidden=true
+                  width=14
+                  height=14
+                  color="var(--color-text-default)"
+          else:
+            link href=latestSwitchHref(nav, currentPath, active) role="menuitemradio" aria-checked=false class=VersionOption testId=`${prefix}version-option-latest`:
+              row flex=1 align-items="center" justify-content="space-between" gap=8:
+                text "Exact 3" flex=1
+                  text-align="start"
+                  font-size="var(--text-sm)"
+                  font-weight=500
+                  line-height=1.4
+          for v in nav.archived key=v.id:
+            if active == v.id:
+              link href=archivedSwitchHref(v, currentPath, active) role="menuitemradio" aria-checked=true class=VersionOptionActive testId=`${prefix}version-option-${v.id}`:
+                row flex=1 align-items="center" justify-content="space-between" gap=8:
+                  text `${v.label} (archived)` flex=1
+                    text-align="start"
+                    font-size="var(--text-sm)"
+                    font-weight=600
+                    line-height=1.4
+                  image "symbol:icon.check" aria-hidden=true
+                    width=14
+                    height=14
+                    color="var(--color-text-default)"
+            else:
+              link href=archivedSwitchHref(v, currentPath, active) role="menuitemradio" aria-checked=false class=VersionOption testId=`${prefix}version-option-${v.id}`:
+                row flex=1 align-items="center" justify-content="space-between" gap=8:
+                  text `${v.label} (archived)` flex=1
+                    text-align="start"
+                    font-size="var(--text-sm)"
+                    font-weight=500
+                    line-height=1.4
+
+component ArchivedBanner:
+  props:
+    label: string
+    latestHref: string
+  view:
+    row gap=10 align-items="center" margin-bottom=20 padding="10px 14px" border="0.5px solid var(--color-border-warning)" border-radius="var(--radius-lg)" background-color="var(--color-background-warning)" role="status" data-markdown-ignore="true" testId="archived-banner":
+      image "symbol:icon.alert" aria-hidden=true
+        width="1.05rem"
+        height="1.05rem"
+        flex-shrink=0
+        color="var(--color-icon-warning)"
+      text flex=1 min-width=0 font-size="var(--text-sm)" line-height=1.5 color="var(--color-text-default)":
+        text `You are viewing archived ${label} docs. `
+        text "Switch to Exact 3" href=latestHref
+          font-weight=600
+          text-decoration="underline"
+          color="var(--color-text-default)"
+          testId="archived-switch-latest"

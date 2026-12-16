@@ -86,7 +86,7 @@ reason = "SVG parsing and resolved kernel scenes provide the retained SVG oracle
 [[copy]]
 path = "apps"
 from = "exact2 9d95ed765:apps/{hello,caltrain}"
-oracle = "Authored Caltrain compile, bake, codec round-trip and runner observations, with app data tests"
+oracle = "Authored Caltrain compile, bake, codec round-trip and runner observations, captured stack placements and app data tests"
 check = "cargo test --locked -p caltrain -p caltrain-data -p hello-data"
 gate = true
 budget_ms = 4600

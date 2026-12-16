@@ -19,7 +19,7 @@ mod native {
     type Signal = Arc<OnceLock<Option<OwnedHandle>>>;
     pub type Sender<T> = Arc<Post<T>>;
     pub struct Post<T> {
-        tx: Option<mpsc::Sender<T>>,
+        tx: Option<mpsc::SyncSender<T>>,
         signal: Signal,
     }
     pub struct Receiver<T> {
@@ -28,8 +28,8 @@ mod native {
         timer: OnceLock<Option<OwnedHandle>>,
     }
 
-    pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = mpsc::channel();
+    pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+        let (tx, rx) = mpsc::sync_channel(capacity);
         let signal = Signal::default();
         let post = Post {
             tx: Some(tx),
@@ -52,8 +52,8 @@ mod native {
             }
         }
 
-        pub fn send(&self, value: T) -> Result<(), mpsc::SendError<T>> {
-            self.tx.as_ref().unwrap().send(value)?;
+        pub fn try_send(&self, value: T) -> Result<(), mpsc::TrySendError<T>> {
+            self.tx.as_ref().unwrap().try_send(value)?;
             self.notify();
             Ok(())
         }

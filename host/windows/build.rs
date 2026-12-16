@@ -3,7 +3,10 @@
 #[path = "src/win32/compiler.rs"]
 mod compiler;
 
+mod manifest;
+
 fn main() {
+    manifest::main();
     println!("cargo:rustc-check-cfg=cfg(exact_baked_quads)");
     println!("cargo:rerun-if-changed=src/win32/quads.hlsl");
     #[cfg(all(windows, feature = "quads"))]

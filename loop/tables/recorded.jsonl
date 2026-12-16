@@ -1459,3 +1459,6 @@
 {"command":"cargo test -p exact-scroll-placement","seconds":0.146,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"env RUSTFLAGS='--cfg exact_android_canvas --cfg exact_native --cfg exact_native_views --cfg exact_local_calls --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images --cfg exact_vectors --cfg exact_vector_images --cfg exact_video --cfg exact_transforms --cfg exact_hrefs --cfg exact_dynamic_colours --cfg exact_dialogs' cargo test -p exact-android --features ibex-carrier,inline-text,app-modules","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-linux-api","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-windows-editor","seconds":0.327,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-windows-password","seconds":0.142,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-windows-form","seconds":0.247,"build_seconds":0.0,"evidence":"apportioned"}

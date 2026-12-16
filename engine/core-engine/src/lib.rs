@@ -106,7 +106,7 @@ mod draw_resources;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
 mod drawing;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
-pub use drawing::{requires_draws, CoreDrawing, DrawingCapability};
+pub use drawing::{requires_draws, CanvasBinding, CoreDrawing, DrawingCapability};
 #[cfg(feature = "ibex-carrier")]
 pub mod ibex_carrier;
 #[cfg(not(exact_core_no_std))]
@@ -136,8 +136,10 @@ mod publisher;
 mod refusal;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod reorder;
-#[cfg(any(exact_native, all(not(exact_core_no_std), feature = "typed-drag")))]
+#[cfg(any(exact_native, not(exact_core_no_std)))]
 mod transfer;
+#[cfg(all(feature = "development", not(exact_core_no_std)))]
+pub use carried::Offered;
 #[cfg(not(exact_core_no_std))]
 pub use reorder::ReorderPart;
 #[cfg_attr(exact_core_no_std, path = "stacking_absent.rs")]

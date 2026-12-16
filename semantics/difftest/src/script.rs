@@ -338,6 +338,8 @@ fn deliver(step: &Step) -> Result<Option<Item>, String> {
         Step::ExpectSound { .. } => Item::Observe(step.span()),
         // Displayed wake-lock holders have no Lean oracle (LLP 1125 D11).
         Step::ExpectWakelock { .. } => Item::Observe(step.span()),
+        // The mounted link offer is only observable through the session.
+        Step::ExpectDrag { .. } => Item::Observe(step.span()),
         // A control's `disabled` and the focus are read from the host's tree (LLP 1116.010 D3), which Lean has no
         // model of.
         Step::ExpectDisabled { .. } | Step::ExpectFocused { .. } => Item::Observe(step.span()),
@@ -384,6 +386,7 @@ fn delivered_kind(kind: &str) -> bool {
             | "ExpectTree"
             | "ExpectSound"
             | "ExpectWakelock"
+            | "ExpectDrag"
             | "ExpectDisabled"
             | "ExpectFocused"
             | "ExpectMediaSession"

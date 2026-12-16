@@ -94,7 +94,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return false
     #endif
   }
-  private func makeNavigationController(outlet: UInt32) -> UINavigationController {
+  func makeNavigationController(outlet: UInt32) -> UINavigationController {
     #if BACK_GUARDS
       if backGuardsActive { return GuardedNavigationController(outlet: outlet) }
     #endif
@@ -1050,10 +1050,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         layoutTabBarHostHook(self)
         continue
       }
-      if splitColumnCount(outlet) > 1 {
-        layoutSplitColumns(outlet)
-        continue
-      }
+      layoutSplitColumns(outlet)
+      if splitColumnCount(outlet) > 1 { continue }
       let placed =
         snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)
       var frame = bounds
