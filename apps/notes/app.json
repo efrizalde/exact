@@ -11,6 +11,13 @@
     "name": "Notes"
   },
   "host": {
+    "linux": {
+      "local": {
+        "version": 1,
+        "url": "https://notes.example/notes",
+        "seed": "data/notes.json"
+      }
+    },
     "ios": {
       "minimumOS": "17.0",
       "deviceFamily": [

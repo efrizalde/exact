@@ -63,7 +63,8 @@ pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
         .collect();
     for (index, faces) in by_node.iter().enumerate() {
         for &face in faces {
-            if face.0 == 9 {
+            // glass, prominent-glass and clear-glass
+            if (9..=11).contains(&face.0) {
                 content.glass.get_or_insert(NodesId(index as u32));
             }
             content.titles.entry(face).or_default();

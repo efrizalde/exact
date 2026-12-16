@@ -58,7 +58,7 @@ impl Answers for Process {
         let (key, source, args) = (self.key, source.to_string(), args.to_vec());
         let failed = |why: String| {
             let (kind, message) = (CallFailureKind::Unavailable, format!("{source}: {why}"));
-            Reply::Called(Err(CallFailure { kind, message }))
+            Reply::Called(Err(CallFailure::new(kind, message)))
         };
         let asked = Asked { key, source: source.clone(), args };
         if let Err(why) = self.carrier.ask(&asked) {

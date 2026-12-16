@@ -1,12 +1,9 @@
 //! LLP 1187 D3. One field order serves the bake seal, the file and its decoder.
 use super::*;
-use exact_gpu_device::{
-    BindingKind, ShaderBindingReflection, ShaderEntryReflection, VertexAttribute, VertexFormat,
-    VertexStep,
-};
+use exact_gpu_device::{ShaderBindingReflection, VertexAttribute, VertexStep};
 
 const MAGIC: [u8; 8] = *b"EXMTLMNF";
-const FILE_VERSION: u32 = 4;
+const FILE_VERSION: u32 = 5;
 type Read<T> = Result<T, &'static str>;
 
 #[derive(Default)]
@@ -210,6 +207,7 @@ tags!(MetalTarget, 0 => MetalTarget::MacOs, 1 => MetalTarget::Ios, 2 => MetalTar
     6 => MetalTarget::VisionOsSimulator);
 tags!(Stages, 0 => Stages::Vertex, 1 => Stages::Fragment, 2 => Stages::VertexFragment, 3 => Stages::Compute);
 tags!(VertexStep, 0 => VertexStep::Vertex, 1 => VertexStep::Instance);
+tags!(ScalarKind, 0 => ScalarKind::Float, 1 => ScalarKind::Sint, 2 => ScalarKind::Uint);
 tags!(VertexFormat, 0 => VertexFormat::Float32, 1 => VertexFormat::Float32x2,
     2 => VertexFormat::Float32x3, 3 => VertexFormat::Float32x4, 4 => VertexFormat::Uint32,
     5 => VertexFormat::Unorm8x4);
@@ -251,6 +249,7 @@ fields!(MetalAbi {
     compiler_version
 });
 fields!(ShaderReflection { key, entries });
+fields!(VertexInput { location, kind });
 fields!(VertexLayout {
     stride,
     step,
@@ -298,6 +297,28 @@ fields!(MetalBindingSlot {
     sampler,
     binding_array_size
 });
+
+/// The Vulkan and DXIL seals use the file codec for all reflected fields.
+pub(super) fn shader_digest(
+    tag: &[u8],
+    abi: &str,
+    reflection: &ShaderReflection,
+    binaries: impl ExactSizeIterator<Item = [u8; 32]>,
+    layouts: &[[u8; 32]],
+    interfaces: &[vulkan::StageInterface],
+) -> [u8; 32] {
+    let mut w = Writer::default();
+    w.raw(tag);
+    w.blob(abi.as_bytes());
+    reflection.put(&mut w);
+    (binaries.len() as u64).put(&mut w);
+    for hash in binaries {
+        hash.put(&mut w);
+    }
+    w.elements(layouts);
+    w.elements(interfaces);
+    sha256(&w.bytes)
+}
 
 macro_rules! entry_fields {
     ($($field:ident),+) => {
@@ -363,7 +384,7 @@ impl BakedMetalVariant {
 
     pub(crate) fn digest(&self) -> [u8; 32] {
         let mut w = Writer::default();
-        w.raw(b"exact-metal-manifest-v5\0");
+        w.raw(b"exact-metal-manifest-v6\0");
         let libraries = self.libraries.iter().map(|l| sha256(l)).collect::<Vec<_>>();
         libraries.put(&mut w);
         self.put_metadata(&mut w);
@@ -372,11 +393,17 @@ impl BakedMetalVariant {
 }
 fn ordered(entries: &[BakedMetalVariant]) -> Result<(), String> {
     let key = |v: &BakedMetalVariant| (v.key, v.vertex_layouts_hash);
-    if entries
-        .windows(2)
-        .any(|pair| key(&pair[0]) >= key(&pair[1]))
-    {
-        return Err("duplicate or reordered Metal manifest entries".into());
+    for pair in entries.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if key(a) >= key(b) {
+            return Err("duplicate or reordered Metal manifest entries".into());
+        }
+        if a.key == b.key && a.reflection != b.reflection {
+            return Err(
+                "conflicting Metal shader reflection; fix: rebake all layouts from the same WGSL"
+                    .into(),
+            );
+        }
     }
     for entry in entries {
         entry
@@ -408,7 +435,9 @@ pub fn decode_metal_manifest(bytes: &[u8]) -> Result<Vec<BakedMetalVariant>, Str
         return Err("invalid Metal manifest file magic".into());
     }
     if u32::get(&mut r)? != FILE_VERSION {
-        return Err("unsupported Metal manifest file version".into());
+        return Err(
+            "unsupported Metal manifest file version; fix: rebake the shader bundle".into(),
+        );
     }
     let entries = r.list()?;
     if !r.0.is_empty() {

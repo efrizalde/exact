@@ -7,7 +7,9 @@
 # One step covers UIKit selection across paragraphs and its mapping to source text.
 # One step covers optional range, switch and date controls, image callbacks and navigation.
 # One step covers text box restoration, pixel placement and native scroll edge ordering.
-applier_lines = 16500
+# One step covers sheet and search placement, toolbar foregrounds and editor focus.
+# One step covers grouped sidebar paint and selection across native column changes (LLP 1263.001).
+applier_lines = 17500
 # The full Swift host also covers keyboard layout, gesture delivery and scroll reporting.
 # One step covers the share presenter and bar menus. Device product byte ceilings live in apple/ledger.toml.
 # One step covers native link context menus and their shared action reader.
@@ -16,7 +18,8 @@ applier_lines = 16500
 # One step covers the shared snap target index and alignment against native visible bounds.
 # One step covers those controls, typography and image callbacks in the full host.
 # One step covers native scroll group moves and retained layer updates for sheet appearance.
-swift_lines = 23500
+# One step covers those changes and native symbol and editor measurement.
+swift_lines = 24000
 
 [device.hello]
 owed = 3781968

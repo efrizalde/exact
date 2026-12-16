@@ -622,3 +622,37 @@ fn rem_corners_follow_the_body_below_a_fixed_font() {
     assert_eq!(engine.resize(VIEWPORT), Verdict::Accepted);
     check(&mut engine, 24., 0.5);
 }
+
+#[test]
+fn vertical_feed_cannot_pan_sideways_but_its_carousel_can() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    scroll height=300 width=200 overflow-x="hidden":
+      view width=310 height=450 flex-shrink=0
+      scroll width=200 height=100 overflow-x="scroll" overflow-y="hidden" flex-shrink=0:
+        view width=360 height=100 flex-shrink=0
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let revision = engine.take_revision().unwrap().unwrap();
+    scene.apply(&revision).unwrap();
+    let mut apple = exact_apple_session::Held::default();
+    let raw = std::ptr::addr_of_mut!(apple).cast();
+    assert!(unsafe {
+        exact_apple_session::exact_snapshot_apply(raw, std::ptr::addr_of!(revision).cast())
+    });
+    let root = scene.item(scene.tables().roots[0]).unwrap();
+    let extent = |id| {
+        let (mut width, mut height) = (0., 0.);
+        unsafe {
+            exact_apple_session::exact_snapshot_scroll_extent(raw, id, &mut width, &mut height)
+        };
+        (width, height)
+    };
+    assert_eq!(extent(scene.tables().roots[0]), (200., 550.));
+    assert_eq!(extent(root.children[1]), (360., 100.));
+}

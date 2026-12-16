@@ -1,0 +1,20 @@
+prepare = "cargo test -p exact-android-tool --test defect_verifier_fail_open -- host_checks::"
+check = "cargo test -p exact-android-tool --test defect_verifier_fail_open -- --ignored --exact android_verifier_refuses_deficient_apks_and_catches_fail_open_seed --nocapture"
+hourly_seconds = 60.0
+
+unavailable_exit = 77
+
+gate = false
+# defects-android runs this unit each hour.
+daily = true
+platform = "macos"
+
+package = "exact-android-tool"
+builds = "Build a signed Android hybrid probe APK, verify it in-process, and check PackageManager rejection on an attached emulator."
+exclusive = ["build-directory"]
+
+paths = ["android/tool", "android/hybrid"]
+
+requires = ["command -v adb"]
+
+reason = "Verify an honest hybrid APK on an attached Android emulator, confirm fail-closed refusals for missing --app-dir, origin leaks, and modified plans, and require Android PackageManager to reject a modified APK accepted by a fail-open signature seed."

@@ -13,9 +13,10 @@ final class MacDragDropHost {
     view.registerForDraggedTypes(acceptedTypes)
   }
 
-  private func copyLocation(_ sender: NSDraggingInfo) -> NSPoint? {
+  private func copyLocation(_ sender: NSDraggingInfo, in view: SessionView) -> NSPoint? {
     guard sender.draggingSourceOperationMask.contains(.copy),
-      sender.draggingPasteboard.availableType(from: acceptedTypes) != nil
+      sender.draggingPasteboard.availableType(from: acceptedTypes) != nil,
+      view.activePointerRoot(in: sender.draggingDestinationWindow) != nil
     else { return nil }
     return sender.draggingLocation
   }
@@ -49,11 +50,11 @@ final class MacDragDropHost {
   }
 
   func validateDrag(_ sender: NSDraggingInfo, in view: SessionView) -> NSDragOperation {
-    target(copyLocation(sender), in: view) == nil ? [] : .copy
+    target(copyLocation(sender, in: view), in: view) == nil ? [] : .copy
   }
 
   func performDrop(_ sender: NSDraggingInfo, in view: SessionView) -> Bool {
-    insert(in: view, location: { self.copyLocation(sender) }) {
+    insert(in: view, location: { self.copyLocation(sender, in: view) }) {
       let pb = sender.draggingPasteboard
       if let urls = pb.readObjects(
         forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
@@ -81,9 +82,10 @@ final class MacDragDropHost {
     let field = control as? SceneTextField
     let area = (control as? SceneTextAreaScroll)?.textArea
     guard let responder = area as NSView? ?? field,
-      let window = view.window, window.makeFirstResponder(responder),
+      let window = control.window, view.activePointerRoot(in: window) != nil,
+      window.makeFirstResponder(responder),
       let point = location(), let live = currentTarget(point),
-      view.window === window, let editor = area ?? field?.activeEditor,
+      view.activePointerRoot(in: window) != nil, let editor = area ?? field?.activeEditor,
       window.firstResponder === editor, !editor.hasMarkedText()
     else { return false }
     let index = editor.characterIndexForInsertion(at: editor.convert(point, from: nil))

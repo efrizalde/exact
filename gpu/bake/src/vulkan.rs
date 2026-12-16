@@ -1,8 +1,8 @@
 #[path = "coordinate_one.rs"]
 mod coordinate_one;
-use crate::reflect::{Shader, interfaces, vertex_types};
+use crate::reflect::{Shader, interfaces};
 use exact_gpu_device::VertexLayout;
-use exact_gpu_manifest::{vertex_layouts_digest, vulkan::BakedVulkanShader};
+use exact_gpu_manifest::{check_vertex_layout, vertex_layouts_digest, vulkan::BakedVulkanShader};
 use naga::{
     back::spv::{self, BindingInfo, Capability, WriterFlags},
     proc::{BoundsCheckPolicies, BoundsCheckPolicy},
@@ -33,10 +33,6 @@ impl SpirvValidator {
 
     /// Validates one compiled SPIR-V module against Vulkan 1.1 with the pinned validator.
     pub fn validate_module(&self, words: &[u32]) -> Result<(), String> {
-        self.validate(words)
-    }
-
-    fn validate(&self, words: &[u32]) -> Result<(), String> {
         let mut child = Command::new(&self.0)
             .args(["--target-env", "vulkan1.1", "-"])
             .stdin(Stdio::piped())
@@ -75,14 +71,33 @@ pub fn bake_vulkan(
                 .into(),
         );
     }
-    let compute_only = shader
-        .reflection
-        .entries
-        .iter()
-        .all(|e| e.stage == exact_gpu_device::Stages::Compute);
-    if !compute_only {
-        vertex_types(&shader.module, layouts)?;
+    for layout in layouts {
+        check_vertex_layout(&shader.reflection.entries, layout)?;
     }
+    let modules = translate_modules(&shader)?;
+    for (entry, words) in shader.module.entry_points.iter().zip(&modules) {
+        validator
+            .validate_module(words)
+            .map_err(|e| format!("{}: {e}", entry.name))?;
+    }
+    let mut artifact = BakedVulkanShader {
+        reflection: shader.reflection,
+        vertex_layouts: layouts
+            .iter()
+            .map(|layout| vertex_layouts_digest(layout))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        manifest_sha256: [0; 32],
+        interfaces: interfaces(&shader.module)?,
+        modules,
+    };
+    artifact.manifest_sha256 = artifact.digest();
+    artifact.verify()?;
+    Ok(artifact)
+}
+
+fn translate_modules(shader: &Shader) -> Result<Vec<Vec<u32>>, String> {
     let restrict = BoundsCheckPolicy::Restrict;
     let options = spv::Options {
         lang_version: (1, 3),
@@ -137,26 +152,9 @@ pub fn bake_vulkan(
         let mut words = spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
             .map_err(|e| format!("Vulkan shader translation of {}: {e}", entry.name))?;
         coordinate_one::match_coordinate_type(&mut words);
-        validator
-            .validate(&words)
-            .map_err(|e| format!("{}: {e}", entry.name))?;
         modules.push(words);
     }
-    let mut artifact = BakedVulkanShader {
-        reflection: shader.reflection,
-        vertex_layouts: layouts
-            .iter()
-            .map(|layout| vertex_layouts_digest(layout))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect(),
-        manifest_sha256: [0; 32],
-        interfaces: interfaces(&shader.module)?,
-        modules,
-    };
-    artifact.manifest_sha256 = artifact.digest();
-    artifact.verify()?;
-    Ok(artifact)
+    Ok(modules)
 }
 
 #[cfg(test)]
@@ -165,13 +163,17 @@ mod tests {
 
     const SHADER: &str = "@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.); }";
 
+    fn pinned_validator() -> SpirvValidator {
+        SpirvValidator::open(
+            std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
+        )
+        .unwrap()
+    }
+
     #[test]
     #[ignore = "requires the pinned SPIR-V validator"]
     fn vulkan_bake_passes_the_pinned_validator() {
-        let validator = SpirvValidator::open(
-            std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
-        )
-        .unwrap();
+        let validator = pinned_validator();
         let artifact = bake_vulkan(SHADER, &[&[]], &validator).unwrap();
         assert_eq!(artifact.modules[0][1], 0x0001_0300);
         artifact.verify().unwrap();
@@ -186,10 +188,7 @@ mod tests {
     #[test]
     #[ignore = "requires the pinned SPIR-V validator"]
     fn unsigned_texture_coordinates_keep_their_bounds_check() {
-        let validator = SpirvValidator::open(
-            std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
-        )
-        .unwrap();
+        let validator = pinned_validator();
         let source = "@group(0) @binding(0) var t: texture_2d<f32>;
             @fragment fn f(@builtin(position) p: vec4f) -> @location(0) vec4f {
                 return textureLoad(t, vec2u(p.xy), 0);
@@ -246,7 +245,7 @@ mod tests {
         assert_eq!(changed, 1);
         assert!(
             validator
-                .validate(&words)
+                .validate_module(&words)
                 .unwrap_err()
                 .contains("vector element type")
         );
@@ -256,7 +255,7 @@ mod tests {
     fn a_vertex_layout_whose_types_disagree_with_the_shader_is_refused() {
         use exact_gpu_device::{VertexAttribute, VertexFormat, VertexStep};
         let wgsl = "@vertex fn vs(@location(0) i: u32, @location(1) p: vec2f) -> @builtin(position) vec4f { return vec4f(p, f32(i), 1.); }";
-        let module = Shader::parse(wgsl).unwrap().module;
+        let reflection = Shader::parse(wgsl).unwrap().reflection;
         let layout = |first| {
             vec![VertexLayout {
                 stride: 12,
@@ -275,8 +274,9 @@ mod tests {
                 ],
             }]
         };
-        vertex_types(&module, &[&layout(VertexFormat::Uint32)]).unwrap();
-        let error = vertex_types(&module, &[&layout(VertexFormat::Float32)]).unwrap_err();
+        check_vertex_layout(&reflection.entries, &layout(VertexFormat::Uint32)).unwrap();
+        let error =
+            check_vertex_layout(&reflection.entries, &layout(VertexFormat::Float32)).unwrap_err();
         assert!(error.contains("disagrees"), "{error}");
     }
 
@@ -292,63 +292,7 @@ mod tests {
                 return vec4f(f32(c.x), f32(c.y), f32(c.z), f32(c.w));
             }";
         let shader = Shader::parse(wgsl).expect("parse f16 WGSL");
-        let options = spv::Options {
-            lang_version: (1, 3),
-            flags: WriterFlags::FORCE_POINT_SIZE,
-            fake_missing_bindings: false,
-            binding_map: shader
-                .module
-                .global_variables
-                .iter()
-                .filter_map(|(_, v)| {
-                    let b = v.binding?;
-                    Some((
-                        b,
-                        BindingInfo {
-                            descriptor_set: b.group,
-                            binding: b.binding,
-                            binding_array_size: None,
-                            external_texture: false,
-                        },
-                    ))
-                })
-                .collect(),
-            capabilities: Some(
-                [
-                    Capability::Shader,
-                    Capability::Float16,
-                    Capability::ImageQuery,
-                    Capability::DerivativeControl,
-                    Capability::Sampled1D,
-                    Capability::Image1D,
-                    Capability::StorageBuffer16BitAccess,
-                    Capability::UniformAndStorageBuffer16BitAccess,
-                ]
-                .into_iter()
-                .collect(),
-            ),
-            bounds_check_policies: BoundsCheckPolicies {
-                index: BoundsCheckPolicy::Restrict,
-                buffer: BoundsCheckPolicy::Restrict,
-                image_load: BoundsCheckPolicy::Restrict,
-                binding_array: BoundsCheckPolicy::Restrict,
-            },
-            use_storage_input_output_16: false,
-            ..Default::default()
-        };
-        let modules: Vec<Vec<u32>> = shader
-            .module
-            .entry_points
-            .iter()
-            .map(|entry| {
-                let pipeline = spv::PipelineOptions {
-                    shader_stage: entry.stage,
-                    entry_point: entry.name.clone(),
-                };
-                spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
-                    .expect("translate f16 SPIR-V")
-            })
-            .collect();
+        let modules = translate_modules(&shader).expect("translate f16 SPIR-V");
         let mut artifact = BakedVulkanShader {
             reflection: shader.reflection,
             vertex_layouts: vec![vertex_layouts_digest(&[])],
@@ -363,29 +307,17 @@ mod tests {
         assert!(artifact.requires_shader_f16());
 
         let plain = Shader::parse(SHADER).expect("parse plain WGSL");
-        let plain_words = spv::write_vec(
-            &plain.module,
-            &plain.info,
-            &options,
-            Some(&spv::PipelineOptions {
-                shader_stage: plain.module.entry_points[0].stage,
-                entry_point: plain.module.entry_points[0].name.clone(),
-            }),
-        )
-        .expect("translate plain SPIR-V");
-        assert!(!exact_gpu_manifest::vulkan::spirv_uses_f16(&plain_words));
+        let plain_words = translate_modules(&plain).expect("translate plain SPIR-V");
+        assert!(!exact_gpu_manifest::vulkan::spirv_uses_f16(&plain_words[0]));
     }
 
     #[test]
     #[ignore = "requires the pinned SPIR-V validator"]
     fn seeded_vulkan_spirv_instruction_is_refused() {
-        let validator = SpirvValidator::open(
-            std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
-        )
-        .unwrap();
+        let validator = pinned_validator();
         let mut artifact = bake_vulkan(SHADER, &[&[]], &validator).unwrap();
         artifact.modules[0][5] &= 0xffff;
-        let error = validator.validate(&artifact.modules[0]).unwrap_err();
+        let error = validator.validate_module(&artifact.modules[0]).unwrap_err();
         assert!(error.contains("word count"), "{error}");
     }
 }

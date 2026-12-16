@@ -1,4 +1,4 @@
-# Only intended fixture shapes and filename examples are exempt.
+# Match only the intended fixtures, filenames and public integration literals.
 [[exemption]]
 path = "contract/cli/tests/it/lists.rs"
 category = "email"
@@ -82,3 +82,69 @@ path = "grants/tests/fixtures/grants.json"
 category = "home-path"
 line_pattern = '^\s*"nativeFs".*With Space'
 reason = "Synthetic filesystem case, drive and separator fixtures exercise grant boundaries."
+
+[[exemption]]
+path = "docs/site/app.forma"
+category = "reviewer"
+line_pattern = '^\s*icon\.(?:[Cc]laude|[Cc]odex|[Gg]rok) = icon\(svg "icons/(?:[Cc]laude|[Cc]odex|[Gg]rok)\.svg"\)$'
+reason = "The site maps public product icons to bundled SVG files."
+
+[[exemption]]
+path = "docs/site/app.test.contract"
+category = "reviewer"
+line_pattern = '^\s*expect tree has "open-(?:[Cc]laude(?:-code)?|[Cc]odex|[Gg]rok)"$'
+reason = "The tree assertions identify public menu actions."
+
+[[exemption]]
+path = "docs/site/assets/icons/expo-styleguide-icons-LICENSE.txt"
+category = "reviewer"
+line_pattern = '^\s*(?:[Cc]laude|[Cc]odex|[Gg]rok)\.svg$'
+reason = "The icon notice lists the licensed SVG filenames."
+
+[[exemption]]
+path = "docs/site/assets/site.js"
+category = "reviewer"
+line_pattern = '''^\s*(?:if \(act === 'open-[Cc]odex' \|\| act === 'open-[Cc]laude-code'\) \{|location\.assign\(act === 'open-[Cc]odex' \? `[Cc]odex://new\?prompt=\$\{prompt\}` : `[Cc]laude://new\?prompt=\$\{prompt\}`\);)$'''
+reason = "The buttons open the installed applications with a prompt."
+
+[[exemption]]
+path = "docs/site/components/home.contract"
+category = "reviewer"
+line_pattern = '^\s*(?:Avatar\(icon="symbol:icon\.[Cc]laude", fill="light-dark\(#D77655, #D77655\)", ink="light-dark\(#FFFFFF, #FFFFFF\)", first=true\)|Avatar\(icon="symbol:icon\.[Cc]odex", fill="light-dark\(#FFFFFF, #FFFFFF\)", ink="light-dark\(#000000, #000000\)", first=false\))$'
+reason = "The home page displays the product icons beside agent links."
+
+[[exemption]]
+path = "docs/site/components/toc.contract"
+category = "reviewer"
+line_pattern = '^\s*(?:button appearance="none" class=Item data-site-action="open-(?:[Cc]laude(?:-code)?|[Cc]odex|[Gg]rok)" testId="open-(?:[Cc]laude(?:-code)?|[Cc]odex|[Gg]rok)":|link href=page\.(?:[Cc]laude|[Gg]rok)Url target="_blank" class=Item testId="open-(?:[Cc]laude|[Gg]rok)":|image "symbol:icon\.(?:[Cc]laude|[Cc]odex|[Gg]rok)" aria-hidden=true width=13 height=13|text "Open in (?:[Cc]laude(?: Code)?|[Cc]odex|[Gg]rok)" class=ActionText)$'
+reason = "The page menu names the applications that can open the page."
+
+[[exemption]]
+path = "docs/site/tests/pages.test.ts"
+category = "reviewer"
+line_pattern = '''^\s*const fetcher = \{ Accept: 'text/html', 'User-Agent': '[Cc]laude-User/1\.0' \};$'''
+reason = "The Pages fixture requests Markdown for a public HTTP user agent."
+
+[[exemption]]
+path = "docs/site/tests/worker.test.ts"
+category = "reviewer"
+line_pattern = '''^\s*(?:const fetcher = \{ 'User-Agent': '[Cc]laude-User/1\.0' \};|for \(const agent of \['Mozilla/5\.0 AppleWebKit/537\.36 \(KHTML, like Gecko\); compatible; ChatGPT-User/1\.0; \+https://openai\.com/bot', '[Cc]laude-User/1\.0', 'Perplexity-User/1\.0'\]\) \{|for \(const agent of \['[Cc]laudeBot/1\.0', '[Cc]laude-User-Crawler/1\.0', 'My-Perplexity-User/1\.0', '[Cc]laude-User\.Crawler/1\.0', 'Other/[Cc]laude-User'\]\) \{)$'''
+reason = "The negotiation fixtures distinguish public user agents from near matches."
+
+[[exemption]]
+path = "docs/site/tools/gen.ts"
+category = "reviewer"
+line_pattern = '^\s*(?:[Cc]laudeUrl: `https://[Cc]laude\.ai/new\?q=\$\{promptQuery\(markdownUrl\)\}`,|[Cc]laudeCodeUrl: `[Cc]laude-cli://open\?q=\$\{promptQuery\(markdownUrl\)\}`,|[Cc]odexUrl: `[Cc]odex://new\?prompt=\$\{promptQuery\(markdownUrl\)\}`,|[Gg]rokUrl: `https://[Gg]rok\.com/\?q=\$\{promptQuery\(markdownUrl\)\}`,)$'
+reason = "The generator builds public URLs for the page menu."
+
+[[exemption]]
+path = "docs/site/tools/postbuild.ts"
+category = "reviewer"
+line_pattern = '''^\s*\['Anthropic', \['[Cc]laudeBot', '[Cc]laude-User', '[Cc]laude-SearchBot'\]\],$'''
+reason = "The agent catalog lists the public crawler and fetcher tokens."
+
+[[exemption]]
+path = "docs/site/worker/index.ts"
+category = "reviewer"
+line_pattern = '''^\s*const AI_USER_AGENTS = /\(\?<!\[\\w!#\$%&'\*\+\.\^`\|~/-\]\)\(\?:ChatGPT-User\|[Cc]laude-User\|Perplexity-User\)\(\?!\[\\w!#\$%&'\*\+\.\^`\|~-\]\)/i;$'''
+reason = "The worker recognizes public HTTP user agents that receive Markdown."

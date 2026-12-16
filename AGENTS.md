@@ -1,8 +1,7 @@
 # Agent instructions
 
-Building an app for the web? Start with the [website guide](web/AUTHORING.md).
-
-How work lands here, and where to look.
+Building for the web? Start with the [website guide](web/AUTHORING.md).
+Testing Windows remotely? [Reuse one SSH connection](llp/1197.001-reusing-ssh-for-windows-tests.research.md) for the batch.
 
 ## Read
 
@@ -43,10 +42,10 @@ A merge queue is the only writer to `main`. Do not push to `main`.
 
 ## Writing a fresh piece
 
-LLP 1177.010 binds a piece written fresh; its rules are W1 to W9. Before the piece has code:
+LLP 1177.010 binds a piece written fresh; its rules are W1 to W10. Before the piece has code:
 
 - **A check that has been seen to fail** (W1): one command or named test, and for each behaviour claimed a seeded mutation it refuses, kept in the tree as a test.
-- **A ceiling** (W2) is the sum of its `ceiling` base and `grow` pairs of signed lines and nonempty reasons; append one pair for growth or shrinkage. Fold to the sum and `grow = []` only in an otherwise unchanged row with no concurrent edit.
+- **A ceiling** (W2). Apply the [source growth rubric](llp/1177.010.000-reviewing-source-growth.principle.md) before setting or raising a limit in `pieces.toml`. Consider an installable module for independent features. A raise needs owner authorization and a `Ceiling-Reason:` in the commit message. Preserve existing `grow` entries as described in [§4](llp/1177.010-how-a-piece-is-written.principle.md#4-the-pieces-table).
 - **An interface fixed first** (W3), in its own small crate, with an interim implementation so nothing waits.
 
 Build one thin slice that runs end to end before widening it (W4). Report lines before and after, and delete what you replace (W5). Keep an instrument simpler than what it checks (W6). After three failed passes, make the piece smaller instead of patching it, without dropping what its check must establish (W9).

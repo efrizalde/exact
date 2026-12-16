@@ -138,6 +138,10 @@ fn seeded_tx_zero_request_routed_prunes_delivery_and_each() {
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let (_, pricing_js) = doc_script(dir.path(), "pricing/index.html");
     for dead in [
+        "resources:resources.map",
+        "mutations:mutations.map",
+        "ended=new Set()",
+        "sequence=saved.sequence",
         "function deliver(",
         "function land(",
         "function decodeReply(",

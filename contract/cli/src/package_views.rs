@@ -6,9 +6,9 @@
 //! which props bind a device (`"binds": true`); an implementation lists the
 //! tags it serves, or declares a view of its own the same way.
 //!
-//! The app's direct dependencies are the `dependencies` of the nearest
-//! `package.json` above it: its own for an app `exact new` made, the
-//! repository's for an app in it.
+//! View discovery reads the `dependencies` of the app's own `package.json`
+//! (`own_dependencies`), while the desktop host builders still consult the
+//! nearest enclosing `package.json` (`dependencies`).
 
 pub(crate) use crate::resolve::export;
 use contract_syntax::{Attr, Expr, Span};
@@ -66,14 +66,14 @@ pub struct DeclarationError {
     pub message: String,
 }
 
-/// Every view the app's direct dependencies declare, by tag. Layout prop
+/// Every view the listed direct dependencies declare, by tag. Layout prop
 /// names and two packages declaring one tag are refused.
 pub(crate) fn declared_with(
-    app_root: &Path,
+    names: impl IntoIterator<Item = String>,
     mut selected: impl FnMut(&str) -> Option<(PathBuf, Value)>,
 ) -> Result<BTreeMap<String, PackageView>, DeclarationError> {
     let mut out: BTreeMap<String, PackageView> = BTreeMap::new();
-    for name in dependencies(app_root) {
+    for name in names {
         let Some((root, json)) = selected(&name) else {
             continue;
         };
@@ -273,6 +273,46 @@ fn declared_view(
         events,
         ..Default::default()
     })
+}
+
+/// Direct `dependencies` declared by `app_root`'s own `package.json`, never
+/// walking into an enclosing directory's manifest.
+pub(crate) fn own_dependencies(
+    app_root: &Path,
+    policy: Option<&mut crate::workspace_policy::ActivePolicy>,
+    bounded: bool,
+) -> Vec<String> {
+    let path = app_root.join("package.json");
+    let text = if bounded || policy.is_some() {
+        let Ok(bound) = app_root.canonicalize() else {
+            return Vec::new();
+        };
+        if policy
+            .as_ref()
+            .is_some_and(|active| !bound.starts_with(&active.root))
+        {
+            return Vec::new();
+        }
+        let Ok(canonical) = path.canonicalize() else {
+            return Vec::new();
+        };
+        if !canonical.starts_with(&bound) {
+            return Vec::new();
+        }
+        let Ok(text) = crate::resolve::read_under_in(policy, &bound, &canonical) else {
+            return Vec::new();
+        };
+        text
+    } else {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        text
+    };
+    let json: Value = serde_json::from_str(&text).unwrap_or_default();
+    (json["dependencies"].as_object())
+        .map(|deps| deps.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// The nearest `package.json` above `app_root`: its `dependencies`' names.

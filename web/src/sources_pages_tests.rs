@@ -987,3 +987,81 @@ for(const deferred of [true,false]){
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn app_esm_and_mutations_preserve_bounded_source_error_codes() {
+    use crate::app_data::esm;
+    let compiled = contract::compile(
+        "component App:\n  resource meta = read() as shape number\n  view:\n    text meta.toString()\n",
+    )
+    .unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.facts.app_module.asset_path = "app.mjs".into();
+    plan.facts.app_module.exports.insert("read".into());
+    let app_mutation = include_str!("app-mutation.js");
+    let check = r#"
+const forced=new Set([0]),hidden=false;
+const meta={appEsm:"read",args:()=>[],gate:()=>true,decode:v=>v};
+const resources=[meta],turn=apply=>apply();
+const tagged=(code)=>{const e=new Error("boom");e.code=code;return e;};
+let getterRuns=0;
+const getterErr=new Error("getter");
+Object.defineProperty(getterErr,"code",{get(){getterRuns++;throw new Error("boom");}});
+const ownReturnGetter=new Error("own getter");
+Object.defineProperty(ownReturnGetter,"code",{get(){getterRuns++;return "POWN1";}});
+class ProtoGetterError extends Error {
+  get code(){getterRuns++;return "PGET1";}
+}
+class ProtoDataError extends Error {}
+ProtoDataError.prototype.code="PDATA1";
+const {proxy:revokedProxy,revoke}=Proxy.revocable({},{});
+revoke();
+const cases=[
+  ["XX000",()=> {throw tagged("XX000");}],
+  ["23505",()=> Promise.reject(tagged("23505"))],
+  ["PDATA1",()=> {throw new ProtoDataError("proto data");}],
+  ["error",()=> {throw new Error("plain");}],
+  ["error",()=> {throw tagged("");}],
+  ["error",()=> {throw tagged(42);}],
+  ["error",()=> {throw tagged("has space");}],
+  ["error",()=> {throw tagged("has\nnewline");}],
+  ["error",()=> {throw tagged("A".repeat(65));}],
+  ["error",()=> {throw getterErr;}],
+  ["error",()=> {throw ownReturnGetter;}],
+  ["error",()=> {throw new ProtoGetterError("proto getter");}],
+  ["error",()=> {throw revokedProxy;}],
+];
+for(const [expected,fn] of cases){
+  const mod={read:fn};
+  $appLoad=async()=>mod;
+  for(const loaded of [null,mod]){
+    $appMod=loaded;
+    appEsmSync();appEsmRelease();
+    await new Promise(setImmediate);
+    if(meta.pending||!meta.failed||meta.failure?.[0]!==expected)
+      throw Error('resource expected '+expected+' got '+JSON.stringify(meta.failure));
+  }
+}
+const mutations=[{active:[],decode:v=>v}];
+let completed=null;
+function complete(_cap,reply){completed=reply;}
+for(const [expected,fn] of cases){
+  completed=null;
+  $appLoad=async()=>({save:fn});
+  const entry={mutation:0,capability:1,request:{appSource:"save",args:[]}};
+  mutations[0].active=[entry];
+  await appMutationStart(entry);
+  const res=appMutationReply(entry,completed);
+  if(res.failure?.[0]!==expected)
+    throw Error('mutation expected '+expected+' got '+JSON.stringify(res));
+}
+if(getterRuns!==0)throw Error('code getter ran '+getterRuns+' times');
+"#;
+    let script = format!("{}{app_mutation}\n{check}", esm::runtime(&plan));
+    let output = crate::tests::bun::run(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

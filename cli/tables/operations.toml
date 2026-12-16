@@ -108,7 +108,8 @@ verbs = 53 # Inspect signing and export approved products (LLP 1265.000 D2).
 # +176 documents per-entry command evidence and literal sample input.
 # +1129 covers release diagnostics, approval and local export (LLP 1265.000 D2).
 # +320 covers release sets and strict fleet membership (LLP 1265.006 D4).
-help_bytes = 48052
+# +351 covers the Linux desktop CLI and Debian package options (LLP 1231.000).
+help_bytes = 48403
 
 [[flag]]
 name = "json"
@@ -2041,9 +2042,10 @@ web or iOS, serves its development web build on loopback HTTP and offers
 single-key TTY shortcuts (w web, i iOS Simulator, Shift+I pick simulator,
 m macOS, r rebuild, l logs, q quit). For `macos`, stamps and launches the
 native macOS dev host without starting the web server unless `w` is pressed.
-Pass `--once` to build once and return."""
+Linux opens a native window and restarts it after a valid edit. Saved
+data uses a separate dev directory. Pass `--once` to build and return."""
 handler = "crate::ops::dev::run"
-hosts = ["web", "ios", "macos"]
+hosts = ["web", "ios", "macos", "linux"]
 host_optional = true
 flags = [
   { name = "pick", help = "Open an interactive iOS Simulator picker before launching iOS." },
@@ -2065,8 +2067,9 @@ output = '''
   "required": ["url", "host", "rebuilds", "simulator", "interactive"],
   "properties": {
     "url": { "type": ["string", "null"], "description": "Loopback URL served by `exact dev`, or null under `--once`." },
-    "host": { "enum": ["web", "ios", "macos", null], "description": "Requested immediate launch host, or null." },
-    "rebuilds": { "type": "integer", "minimum": 0, "description": "Number of web builds completed." },
+    "host": { "enum": ["web", "ios", "macos", "linux", null], "description": "Requested immediate launch host, or null." },
+    "product_path": { "type": ["string", "null"], "description": "Movable Linux executable under --once." },
+    "rebuilds": { "type": "integer", "minimum": 0, "description": "Number of builds completed." },
     "simulator": {
       "anyOf": [
         { "type": "null" },
@@ -2131,7 +2134,7 @@ A named host checks target admission. Without a host, `--strict` checks preview
 session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
 For one editor buffer, use `--stdin` with optional `--stdin-as <path>`."""
 handler = "crate::ops::check::run"
-hosts = ["web", "ios", "macos", "android"]
+hosts = ["web", "ios", "macos", "android", "linux"]
 host_optional = true
 target = { name = "path", required = false, help = "Contract file to check (default app.contract)." }
 flags = [
@@ -2166,7 +2169,7 @@ output = '''
 verb = "setup"
 summary = "Check host prerequisites."
 description = """
-Checks SDK and host availability. Signing is unprobed."""
+Checks SDKs and installed hosts, including Linux presenters. Signing is unprobed."""
 handler = "crate::ops::release::setup"
 hosts = []
 flags = [{ name = "check", help = "Verify readiness without installing packs." }]
@@ -2234,13 +2237,15 @@ output = '''
 
 [[operation]]
 verb = "build"
-summary = "Build Web or Mac, stamp iOS, or export mobile packages."
+summary = "Build Web, Mac or Linux, stamp iOS, or export mobile packages."
 description = """
 Use --release with play or app-store, --store-input, --expect and a fresh
 --out. --plan checks inputs offline without signing. A blocked plan exits zero.
+Linux stamps a movable GTK 4 application. With --release it also builds
+an unsigned Debian package for x86-64. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK."""
 handler = "crate::ops::release::build"
-hosts = ["web", "ios", "android", "macos", "windows"]
+hosts = ["web", "ios", "android", "macos", "windows", "linux"]
 host_optional = true
 flags = [
   { name = "release", help = "Request release packaging." },
@@ -2258,8 +2263,8 @@ args = [
   { name = "out", type = "string", required = false, help = "Output directory for built or stamped artifacts." },
   { name = "host-pack", type = "string", required = false, help = "Trusted unpacked iOS host pack or matching macOS MacHostPack directory." },
   { name = "bundle-id", type = "string", required = false, help = "Override CFBundleIdentifier without mutating app.json." },
-  { name = "version", type = "string", required = false, help = "Override CFBundleShortVersionString without mutating app.json." },
-  { name = "build-number", type = "string", required = false, help = "Override CFBundleVersion without mutating app.json." },
+  { name = "version", type = "string", required = false, help = "Set the Debian version or override CFBundleShortVersionString." },
+  { name = "build-number", type = "string", required = false, help = "Set a Linux build number or override CFBundleVersion." },
   { name = "notary-profile", type = "string", required = false, help = "Submit a direct macOS release to Apple with this Keychain profile, then staple and verify tickets." },
   { name = "sign-identity", type = "string", required = false, help = "Codesign identity for macOS --release hardened-runtime signing." },
 ]
@@ -2314,6 +2319,7 @@ output = '''
     "bundle": { "type": ["string", "null"] },
     "entitlements_path": { "type": ["string", "null"] },
     "cohort_path": { "type": ["string", "null"] },
+    "debian_package": { "type": ["string", "null"] },
     "product_path": { "type": ["string", "null"] },
     "build_record_path": { "type": ["string", "null"] },
     "steps": { "type": "array" }

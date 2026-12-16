@@ -348,6 +348,25 @@ fn text_styles_presented() -> Result<()> {
 }
 
 #[test]
+fn hidden_text_alone_does_not_link_appearance() {
+    for (style, expected) in [
+        ("", false),
+        (r#"visibility="hidden""#, false),
+        (r##"background-color="#445566""##, true),
+    ] {
+        let source = format!(
+            "component App:\n  view:\n    scroll height=64:\n      text \"Caption\" {style}\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(
+            exact_apple_tool::selection::appearance(&plan),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn selectable_prose_requires_passive_uikit_text_or_a_box() {
     for (content, accepted) in [
         (

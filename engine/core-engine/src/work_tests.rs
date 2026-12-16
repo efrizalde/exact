@@ -1,7 +1,16 @@
 use super::*;
 
-use crate::failure_tests::{sized, test_host};
+use crate::failure_tests::{grid_engine, sized, test_host};
 use std::time::Instant;
+
+fn present_revision(host: &mut CoreEngine, session: u64) -> u64 {
+    let h = host.take_revision().unwrap().unwrap().header;
+    assert_eq!(
+        host.acknowledge(Acknowledgement::new(session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    h.revision
+}
 
 /// Rows the adapter reads from the core: the reader's and the pending delta's.
 fn observed_reads(engine: &CoreEngine) -> u64 {
@@ -52,16 +61,7 @@ fn reveal_spacing_follows_the_new_style_and_stays_with_its_command() {
 "#,
     )
     .unwrap();
-    let mut host = CoreEngine::new(
-        &plan,
-        7,
-        test_host(Viewport {
-            width: 320.,
-            height: 180.,
-            font: 16.,
-        }),
-    )
-    .unwrap();
+    let mut host = grid_engine(&plan, 7, 180.);
     host.open("/").unwrap();
     let h = host.take_revision().unwrap().unwrap().header;
     let ack = Acknowledgement::new(h.session, h.revision, h.generation);
@@ -101,16 +101,7 @@ fn timed_list_reveal_publishes_its_row_before_the_host_command() {
         view height=36 testId=`thread-${i}`
           text `Subject ${i}`
 "#).unwrap();
-    let mut host = CoreEngine::new(
-        &plan,
-        7,
-        test_host(Viewport {
-            width: 320.,
-            height: 180.,
-            font: 16.,
-        }),
-    )
-    .unwrap();
+    let mut host = grid_engine(&plan, 7, 180.);
     host.open("/").unwrap();
     let h = host.take_revision().unwrap().unwrap().header;
     let ack = Acknowledgement::new(h.session, h.revision, h.generation);
@@ -192,19 +183,54 @@ fn repeated_controls_read_the_role_of_each_mounted_row() {
     assert_eq!(host.engine.view.sites.repeated_reads.get(), 1);
 }
 
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn frame_reveals_leave_ordered_commands_on_the_worker() {
+    let plan = contract::compile("component App\n  view\n    text \"Row\"\n").unwrap();
+    let mut host = crate::failure_tests::grid_engine(&plan, 1, 180.);
+    let ack = Acknowledgement::new(1, 7, 3);
+    let align = |smooth| {
+        HostCommand::Reveal(
+            2,
+            RevealPosition::Align {
+                block: 1,
+                inline: 3,
+                smooth,
+            },
+        )
+    };
+    for commands in [
+        vec![align(true)],
+        vec![HostCommand::Reveal(2, RevealPosition::Offset(0))],
+        vec![HostCommand::Blur, align(false)],
+        vec![align(false), HostCommand::Focus(5)],
+    ] {
+        host.window.in_flight_host_commands = Some((ack, commands.clone()));
+        assert!(host.take_frame_reveals(ack).is_empty());
+        assert_eq!(host.take_acknowledged_host_commands(ack), commands);
+    }
+    let reveals = vec![HostCommand::RevealInsets(1, [64; 4]), align(false)];
+    host.window.in_flight_host_commands = Some((ack, reveals.clone()));
+    host.view.dialogs.in_flight = Some((
+        ack,
+        vec![DialogCommand {
+            target: 3,
+            action: DialogAction::Close,
+        }],
+    ));
+    assert!(host.take_frame_reveals(ack).is_empty());
+    host.view.dialogs.in_flight = None;
+    assert!(host
+        .take_frame_reveals(Acknowledgement::new(1, 6, 3))
+        .is_empty());
+    assert_eq!(host.take_frame_reveals(ack), reveals);
+    assert!(host.take_acknowledged_host_commands(ack).is_empty());
+}
+
 #[test]
 fn command_only_drain_waits_while_a_scene_is_in_flight() {
     let plan = contract::compile("component App\n  view\n    text \"Inbox\"\n").unwrap();
-    let mut host = CoreEngine::new(
-        &plan,
-        7,
-        test_host(Viewport {
-            width: 320.,
-            height: 640.,
-            font: 16.,
-        }),
-    )
-    .unwrap();
+    let mut host = grid_engine(&plan, 7, 640.);
     host.open("/").unwrap();
     let h = host.take_revision().unwrap().unwrap().header;
     // Another turn can finish after main takes a frame but before it acknowledges it.
@@ -238,26 +264,9 @@ fn a_batch_of_sender_images_uses_one_layout_turn_and_retires_with_its_rows() {
 "#,
     )
     .unwrap();
-    let mut host = CoreEngine::new(
-        &plan,
-        7,
-        test_host(Viewport {
-            width: 320.,
-            height: 640.,
-            font: 16.,
-        }),
-    )
-    .unwrap();
+    let mut host = grid_engine(&plan, 7, 640.);
     host.open("/").unwrap();
-    let present = |host: &mut CoreEngine| {
-        let h = host.take_revision().unwrap().unwrap().header;
-        assert_eq!(
-            host.acknowledge(Acknowledgement::new(7, h.revision, h.generation)),
-            Verdict::Accepted
-        );
-        h.revision
-    };
-    let revision = present(&mut host);
+    let revision = present_revision(&mut host, 7);
     let sizes: Vec<_> = host
         .image_and_vector_rows()
         .unwrap()
@@ -281,7 +290,7 @@ fn a_batch_of_sender_images_uses_one_layout_turn_and_retires_with_its_rows() {
     let before = turns(&host);
     assert_eq!(host.image_sizes(&sizes), Verdict::Accepted);
     assert_eq!(turns(&host) - before, 1);
-    present(&mut host);
+    present_revision(&mut host, 7);
     for size in &sizes {
         let node = host.view.scene.snapshot().item(size.node).unwrap().node;
         assert_eq!((node.width, node.height), (24., 12.));
@@ -297,7 +306,7 @@ fn a_batch_of_sender_images_uses_one_layout_turn_and_retires_with_its_rows() {
     };
     assert_eq!(host.post(Event::Press { node }), Verdict::Queued);
     assert_eq!(host.run(), Verdict::Accepted);
-    present(&mut host);
+    present_revision(&mut host, 7);
     assert!(host.host.image_intrinsics.is_empty());
     assert_eq!(host.image_sizes(&sizes), Verdict::Dropped);
 }
@@ -579,16 +588,7 @@ fn changed_label(position: &str) {
         let plan = contract::compile(&source).unwrap();
         let mut outputs = Vec::new();
         for seed in [false, true] {
-            let mut host = CoreEngine::new(
-                &plan,
-                1,
-                test_host(Viewport {
-                    width: 320.,
-                    height: 640.,
-                    font: 16.,
-                }),
-            )
-            .unwrap();
+            let mut host = grid_engine(&plan, 1, 640.);
             host.open("/").unwrap();
             let mut scene = exact_scene::Snapshot::default();
             let cold = host.take_revision().unwrap().unwrap();
@@ -1301,27 +1301,7 @@ fn label_projection_shares_stacking_inputs_until_opacity_changes() {
             let source = include_str!("../tests/fixtures/opacity-label.contract").to_owned()
                 + &"      view opacity=(dim ? 0.75 : 1) width=32 height=1\n".repeat(retained);
             let plan = contract::compile(&source).unwrap();
-            let mut engine = CoreEngine::new(
-                &plan,
-                7,
-                test_host(Viewport {
-                    width: 320.,
-                    height: 640.,
-                    font: 16.,
-                }),
-            )
-            .unwrap();
-            let present = |engine: &mut CoreEngine| {
-                let r = engine.take_revision().unwrap().unwrap();
-                assert_eq!(
-                    engine.acknowledge(Acknowledgement::new(
-                        7,
-                        r.header.revision,
-                        r.header.generation
-                    )),
-                    Verdict::Accepted
-                );
-            };
+            let mut engine = grid_engine(&plan, 7, 640.);
             let find = |engine: &mut CoreEngine, test_id: &str| {
                 let Answered::Node(Some(node)) = engine
                     .sync(Question::Find {
@@ -1334,7 +1314,7 @@ fn label_projection_shares_stacking_inputs_until_opacity_changes() {
                 node
             };
             engine.open("/").unwrap();
-            present(&mut engine);
+            present_revision(&mut engine, 7);
             let held = engine
                 .view
                 .last
@@ -1361,7 +1341,7 @@ fn label_projection_shares_stacking_inputs_until_opacity_changes() {
                 Verdict::Queued
             );
             assert_eq!(engine.run(), Verdict::Accepted);
-            present(&mut engine);
+            present_revision(&mut engine, 7);
             let elapsed = start.elapsed();
             let copied = engine.view.sites.stacking_written.get() - before;
             println!(
@@ -1392,7 +1372,7 @@ fn label_projection_shares_stacking_inputs_until_opacity_changes() {
             let node = find(&mut engine, "lighten");
             assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
             assert_eq!(engine.run(), Verdict::Accepted);
-            present(&mut engine);
+            present_revision(&mut engine, 7);
             let next = engine
                 .view
                 .last

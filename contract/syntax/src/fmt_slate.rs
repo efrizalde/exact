@@ -24,6 +24,9 @@ pub(crate) fn format_slate_in(src: &str, normalize: bool) -> Result<String, Synt
     let before = parse_source_partial_raw(src, 0).map_err(|mut p| p.errors.swap_remove(0))?;
     let canonical = crate::parser::shorten_optional_types(rewrite_legacy(src));
     let out = format_checked_in::<SyntaxError>(&canonical, |_| Ok(()), normalize)?;
+    if out == src {
+        return Ok(out);
+    }
     let after = parse_source_partial_raw(&out, 0).map_err(|mut p| p.errors.swap_remove(0))?;
     if !semantic_eq(before, after) {
         return Err(SyntaxError {

@@ -7,7 +7,18 @@ private final class ChromeBarCacheAssocKey {
 
 // A module can install a menu anywhere in the navigation item. Replace
 // only the buttons created here, in UIKit order from the outside edge.
-private class ProjectedBarButton: UIBarButtonItem {}
+private class ProjectedBarButton: UIBarButtonItem {
+  #if BUTTON
+    private var foreground: UInt64?
+    func applyTint(_ id: UInt32, in scene: Snapshot, host: SessionView) {
+      let ink: ExactSceneTextColour? = scene.row(id, .textcolour)
+      let next = ink.map { UInt64($0.light) << 32 | UInt64($0.dark) }
+      guard next != foreground else { return }
+      foreground = next
+      tintColor = ink.map { host.packedControlColour($0.light, $0.dark) }
+    }
+  #endif
+}
 
 @MainActor
 private func replacingProjectedButtons(
@@ -31,6 +42,7 @@ private func replacingProjectedButtons(
 
 private struct ChromeBarItemKey: Equatable {
   let id: UInt32
+  let generation: UInt32
   let flags: UInt32
   let spec: String
   let testId: String?
@@ -337,6 +349,14 @@ extension SessionView {
   var projectedBarItems: [UInt32: UIBarButtonItem] {
     ChromeBarCache.attached(to: self)?.itemsByNode ?? [:]
   }
+  #if BUTTON
+    func refreshChromeItemTints(_ touched: Set<UInt32>) {
+      guard let snapshot, let cache = ChromeBarCache.attached(to: self) else { return }
+      for (id, item) in cache.itemsByNode where touched.contains(id) {
+        (item as? ProjectedBarButton)?.applyTint(id, in: snapshot, host: self)
+      }
+    }
+  #endif
   func updateChromeBarItemTestIdentifier(_ id: UInt32, _ identifier: String?) {
     guard let cache = ChromeBarCache.attached(to: self) else { return }
     let next = (identifier?.isEmpty == false) ? identifier : nil
@@ -392,11 +412,11 @@ extension SessionView {
         if let item: ExactSceneChromeItem = s.row(id, .chromeitem),
           item.route == routeNode, item.header == chrome.header
         {
-          if s.node(id)?.kind == SceneKind.field.rawValue { continue }
+          guard let node = s.node(id), node.kind != SceneKind.field.rawValue else { continue }
           if (item.flags & 1) != 0 {
-            trailingRows.append((id, item))
+            trailingRows.append((node.generation, item))
           } else {
-            leadingRows.append((id, item))
+            leadingRows.append((node.generation, item))
           }
           continue
         }
@@ -405,26 +425,25 @@ extension SessionView {
       leadingRows.sort { $0.1.ordinal < $1.1.ordinal }
       trailingRows.sort { $0.1.ordinal < $1.1.ordinal }
     }
-    func itemKey(_ id: UInt32, _ row: ExactSceneChromeItem) -> ChromeBarItemKey {
-      let tid = testIdentifier(id)
+    func itemKey(_ generation: UInt32, _ row: ExactSceneChromeItem) -> ChromeBarItemKey {
+      let tid = testIdentifier(row.node)
       return ChromeBarItemKey(
-        id: id, flags: row.flags, spec: chromeItemSpec(id),
+        id: row.node, generation: generation, flags: row.flags, spec: chromeItemSpec(row.node),
         testId: (tid?.isEmpty == false) ? tid : nil)
     }
     let sig = ChromeBarSignature(
       back: backKey,
-      leading: leadingRows.map { itemKey($0.0, $0.1) },
-      trailing: trailingRows.map { itemKey($0.0, $0.1) })
+      leading: leadingRows.map(itemKey), trailing: trailingRows.map(itemKey))
     guard cache.updateSignature(sig, for: controller, route: routeNode) else { return }
     func makeBarItem(_ item: ChromeBarItemKey) -> UIBarButtonItem {
-      let id = item.id
+      let (id, generation) = (item.id, item.generation)
       let (title, symbol, label) = decodeChromeItemSpec(item.spec)
       let image = symbolImage(symbol, points: 22)
       let action = UIAction(title: image == nil ? title : "", image: image) { [weak self] _ in
-        guard let self, let snap = self.snapshot, let node = snap.node(id),
-          snap.acceptsTarget(node.node, generation: node.generation)
-        else { return }
-        self.dispatchPress(node.node, generation: node.generation, snapshot: snap)
+        guard let self, let snap = snapshot, snap.acceptsTarget(id, generation: generation) else {
+          return
+        }
+        self.dispatchPress(id, generation: generation, snapshot: snap)
       }
       let barButton = ProjectedBarButton(primaryAction: action)
       if let menu = barMenu(self, id, barButton) {
@@ -433,17 +452,19 @@ extension SessionView {
         barButton.image = image
         barButton.menu = menu
       }
-      if image == nil && title.isEmpty && !label.isEmpty {
-        barButton.title = label
-      }
       barButton.isEnabled = (item.flags & (1 << 1)) == 0
       let a11yLabel = !label.isEmpty ? label : title
       if !a11yLabel.isEmpty {
+        // UIKit reads the item's title when it moves an icon into the overflow menu.
+        if image != nil || title.isEmpty { barButton.title = a11yLabel }
         barButton.accessibilityLabel = a11yLabel
       }
       if let testId = item.testId {
         barButton.accessibilityIdentifier = testId
       }
+      #if BUTTON
+        barButton.applyTint(id, in: s, host: self)
+      #endif
       projectChromeBadge(self, id, barButton)
       cache.itemsByNode[id] = barButton
       cache.routeOfItem[id] = routeNode
@@ -517,6 +538,7 @@ extension SessionView {
       applyPanelChrome(nav, modalGroup.entries, s, group: modalGroup.group)
     }
     if let (nav, entry) = inspectorChrome(self) {
+      refreshInspectorPaint(self, nav, entry)
       applyPanelChrome(nav, [entry], s)
     }
     scheduleModalBoundsSyncHook(self)
@@ -561,8 +583,13 @@ extension SessionView {
         guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
           continue
         }
-        let hidden = syncChromeBackBindings(for: colGroup)
-        nav.navigationBar.prefersLargeTitles = colGroup.contains { chrome($0.node)?.large == 1 }
+        // A pushed page can hide its bar without changing the result root's title style.
+        let results = searchDetailRoot(nav)
+        let hidden =
+          syncChromeBackBindings(for: colGroup)
+          && !(results != nil && nav.topViewController === results)
+        nav.navigationBar.prefersLargeTitles =
+          results != nil || colGroup.contains { chrome($0.node)?.large == 1 }
         for entry in colGroup {
           guard let c = controllers[entry.visit] else { continue }
           worked("chrome", entry.node)
@@ -623,4 +650,13 @@ private func deferPendingNavigationBarHidden<T: UIView>(_: T, outlet: UInt32, hi
 @inline(__always)
 private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: Bool) -> Bool {
   false
+}
+@inline(__always)
+private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
+{}
+
+@inline(__always) private func searchDetailRoot<T: UINavigationController>(_: T)
+  -> UIViewController?
+{
+  nil
 }

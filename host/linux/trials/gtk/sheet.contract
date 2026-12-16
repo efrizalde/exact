@@ -1,0 +1,28 @@
+component Sheet:
+  state offset = 0
+  state count = 0
+  state speed = 0
+  action settle(target: number, velocity: number):
+    count = count + 1
+    offset = target
+    speed = velocity
+  action reset:
+    offset = 0
+  view:
+    column width="100%" padding=12 gap=6:
+      text `Sheet: ${offset}, releases: ${count}` testId="status"
+      button "Reset sheet" height=44 press=reset testId="reset"
+      column height=124
+      column width="100%" testId="sheet" background-color="#c3e4d9" border-radius=12 gap=6 padding=12 gesture="detents(translate, -120, -60, 0, resistance=0.2, scroll=handoff)" detentrelease=settle translate=`0px ${offset}px`:
+        text "Travel plans" font-size=18 font-weight=700
+        scroll width="100%" height=126 testId="inside":
+          column width="100%":
+            text "Oslo" height=42
+            text "Berlin" height=42
+            text "Lisbon" height=42
+            text "Nantes" height=42
+            text "Helsinki" height=42
+            text "Florence" height=42
+            text "Prague" height=42
+            text "Tallinn" height=42
+        text `Release speed: ${speed}` testId="speed"

@@ -2,8 +2,8 @@
 
 **Type:** RFC
 **Status:** Draft, 2026-12-08
-**Systems:** the Linux host (`host/linux`, crate `exact-linux`) and its first app (`apps/panel-monitor`)
-**Scope:** `rules/DEFERRED.md` defers Linux app hosts, and that line stays. This is code contributed ahead of the line's removal, for use when it is removed; no beta lane depends on it.
+**Systems:** the Linux host (`host/linux`, crate `exact-linux`), the panel monitor and the Notes desktop trial
+**Scope:** The Linux alpha waiver in `rules/DEFERRED.md` covers staged desktop work and focused checks. No beta lane depends on it.
 **Governs:** `host/linux/`, `apps/panel-monitor/`, `loop/tables/units/linux-host.toml`, `loop/tables/units/panel-monitor.toml`
 **Related:** LLP 1172.023 (the painted host; step 9, the desktop window); LLP 1211 (the terminal host, whose engine doors this host uses); LLP 1115.001.003 (D3, D4: a device with no pointer); LLP 1015 (exact2's Linux host, whose key map and input cases this host takes); LLP 1177.010 (W1 to W10); LLP 1207 (D8, scope); P1, P9, P11, P12, P13, P18
 
@@ -12,6 +12,7 @@
 | Id | Statement | Check | Status |
 |---|---|---|---|
 | `1231/pixels` | Where exact2's CPU painter drew a flat colour this host draws that colour, and where it blended an edge this host draws a flat colour beside it (D3). | `cargo test -p exact-linux --test pixels frames_agree_with_exact2s_cpu_painter` | holds |
+| `1231/compact-fill` | A desktop ground stored in one word agrees with a full image on reads, export, scaling and subsequent drawing (D3). | `cargo test -p exact-linux --test pixels seeded_compact_fill` | holds |
 | `1231/remote` | The arrows move the focus by the rules of LLP 1115.001.003 D4, on the cases exact2 holds its own remote to (D4). | `cargo test -p exact-linux --test remote` | holds |
 | `1231/shown` | A key reaches only what the presented frame shows (D2). | `cargo test -p exact-linux --test session a_button_not_yet_shown_takes_no_key` | holds |
 | `1231/acknowledged` | A revision is acknowledged when its frame is presented, and what changes before that arrives as one revision afterwards (D2). | `cargo test -p exact-linux --test session changes_made_while_a_frame_is_on_its_way_arrive_after_it` | holds |
@@ -47,11 +48,24 @@ These are the system interface's own rules, from its guide to writing an app (`d
 
 ## 2. The design
 
-- **D1. One crate, linked only by Linux binaries.** `exact-linux` holds the session's driver, the painter, the font, the keys and the Wayland surface. No other host carries a byte of it (P9). The Wayland module is compiled on Linux only; the rest runs anywhere, so its checks run on any machine.
+- **D1. CPU display and Linux surface.** `exact-linux` holds the session driver,
+  CPU painter, bitmap font and keys. The Windows comparison arm (LLP 1197)
+  shares those parts. Only Linux builds include the Wayland surface.
 - **D2. The engine's doors, and input against what was shown.**
   - The host drives `CoreEngine` as the terminal host does: turns run until idle, calls and HTTP work are answered through `deliver`, and a revision is taken with its companion (`take_revision_with_terminal`), which carries the facts the scene's core tables do not: ids, opacity, overflow extents, open dialogs, whether a node has handlers.
+  - The display has no reader for past turns. Once the engine is idle,
+    discard all but its newest turn. Check that turn numbers advance,
+    the draft reflects each edit and presenting the pending frame
+    releases the latest revision in
+    [the display test](../host/linux/src/host/stage.rs).
   - Before taking a revision, measure any new or resized windowed list against its actual viewport. The first frame fills that viewport even when the initial row count was too small (`seeded_windowed_rows_fill_the_first_and_resized_viewport`).
   - The style column is `Neutral`.
+  - The Windows CPU trial registers each window with the same `ExactApp`
+    before opening its URL. Each display takes a distinct session ID.
+    Dropping the engine removes the registration and its wake callback.
+  - A press on an enabled, active link
+    with an app path and no press handler opens the URL through the engine.
+    The router owns the resulting history and Back behavior.
   - A revision is acknowledged when its frame has been handed to the display, never before. While it waits, the engine keeps what changes and publishes it as one revision afterwards (`1231/acknowledged`).
   - A caller can stage into pixels retired by an earlier presentation. The painter resets every pixel to the display ground before drawing. Only a successful handoff releases the preceding frame's storage for reuse, so a refused frame leaves the displayed pixels and input targets intact.
   - Keys are aimed at the frame presented: a control the session has mounted and the display has not yet shown takes none (`1231/shown`).
@@ -64,10 +78,34 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - Each edge of a box is moved to the nearest pixel boundary, so boxes that share an edge in layout share it on the display. A pixel is in a shape when its centre is. Nothing is antialiased.
   - For opaque fills with four equal corners under a rectangular clip, fit the radii once. Each row has equal insets on both sides. Write the intersection of that span and the visible rectangle. The filled pixels must match those selected by inversion, including a clipped or oversized corner.
   - A presenter can collect opaque fills with equal circular corners under rectangular clips. Keep the fitted radius, unclipped box and visible edges in paint order. Cap the list at 65,536 and the longest box edge at 16,384 pixels so doubled distances fit the shader's integer arithmetic. At the first unsupported draw or exceeded bound, replay the prefix into the frame and finish there in the same walk. Input and scroll records are collected on either path.
+  - A window can pair its own measurer with a [native label painter](../host/linux/src/paint.rs).
+    Hand it the inherited clip and ink at the label's place in paint order.
+    A button title follows the border and precedes focus inversion. The
+    [Windows reference](1197-the-windows-host-in-exact3.rfc.md) uses this
+    path for both software and device frames. Project each logical edge to the
+    nearest physical pixel, rounding ties up. Derive border widths from
+    those edges. Keep controls and scrollports in layout units and map
+    each input pixel to the last edge that rounded to it or earlier.
+    Check every cell on both axes (`seeded_physical_clicks_hit_the_painted_cell`).
+    The panel uses one physical pixel per layout unit.
+  - A native painter can record each label at the number of fills that
+    precede it. Keep the fills and labels together through expose. The
+    Windows preview accepts up to 4,096 visible opaque labels with
+    rectangular clips. The first unsupported draw replays both lists
+    in order and finishes the frame on the CPU. At fractional scale a
+    button inset can have unequal corners. Use one rectangle for the
+    middle and a row per scanline at each end, up to 32 rows per end.
+    Check the switch to keyboard focus after a scaled button
+    (`seeded_native_text_stays_on_the_device_until_an_unsupported_draw`).
+  - The hardware path can also collect opaque bitmap text under rectangular clips. Use the same glyph index, advance, line breaks, alignment and integer scale as the CPU. Keep the original cell origin and clip its 16 columns and full height. A space advances without a command. A glyph index must fit one byte. Keep the same edge and command limits as for fills. If a line exceeds either, remove its incomplete commands, replay the prefix and paint the entire line on the CPU. Check overflow at the last slot (`seeded_bitmap_batch_falls_back_in_the_middle_of_a_line`).
+  - Draw an opaque button as its rounded outline filled with ink, the inset filled with the ground and its clipped caption. Keep keyboard focus inversion on the CPU. Check the same targets and pixels after a pointer press, Tab, Enter, expose and resize (`seeded_tally_labels_survive_keyboard_focus_and_a_new_count`). The panel, ordinary CPU frames and fill-only callers keep their existing text path.
+  - After painting a single static hardware scrollport, verify that the ordered input targets match the direct children. When they do, record two limits on how far ink reaches above and below a row’s top. Require a flat list of controls in child order, without editors, nested scrollers or role-drawn faces. Only passive text leaves may occur below each row. Include wrapped text beyond its box. Require integral vertical geometry within the exact translation range.
+  - On the same revision and surface size, shift every displayed target, including those outside the clip. Skip content only when the full vertical range misses the clip. A new revision, visible focus, open dialog, delegated drawing or sampled effect takes the full walk. Compare pixels, targets and selection with a full walk (`seeded_static_scroll_reuses_only_clipped_rows_and_keeps_every_target`, `seeded_static_scroll_preserves_overflow_and_falls_back_with_nested_boxes`).
+  - A desktop frame can store a uniform ground as one opaque pixel. An opaque square-cornered fill covering the viewport replaces that word. Expand it to the full image before drawing a partial or blended fill. Reading a pixel, scaling and exporting the image give the same result as drawing into the full buffer.
   - A hardware presenter can supply the ground for a nonempty batch. In that case an empty pixel buffer represents the uniform ground. Pixel reads, export and scaling see that colour. A CPU write initializes the surface before drawing. An empty scene or a fallback draw produces a complete CPU image, including the prefix of accepted fills (`seeded_hardware_batch_uses_no_cpu_surface_and_falls_back_completely`).
   - An app can translate a node by whole pixels and replace the colour of its background for one presentation. Move the origin before snapping edges and clipping. Descendants, focus, scroll ports and input targets inherit the translated coordinates. The parent clip stays fixed. The scene and its layout remain unchanged. Compare against a scene laid out at the destination, including a clipped corner and a fill that sends the frame to the CPU.
   - The snapshot gives node membership. A plain, opaque box with no control or scroll flags needs no companion entry. An opacity-only change can create or retire that entry. Check both directions while keeping a named sibling and the matching revision (`seeded_plain_box_gains_and_loses_opacity_without_a_geometry_change`).
-  - A presenter that accepts passive row displacements may keep the companion while the group is active. Membership, controls and the metadata styles stay fixed. Advance the companion stamp with the scene and take fresh metadata on the first ordinary publication (LLP 1190 C9.2).
+  - The shared painter looks up passive row displacements by mounted node number (LLP 1197 D4). A presenter that accepts them may keep the companion while the group is active. Membership, controls and the metadata styles stay fixed. Advance the companion stamp with the scene and take fresh metadata on the first ordinary publication (LLP 1190 C9.2).
   - A box's background, border, corner radii, clip and stacking are painted as CSS defines them: elliptical corners fitted to the box (CSS Backgrounds 3, section 5.5), a border's inner edge from its widths (section 5.3), and a scroller's content clipped at its padding edge, rounded where the scroller is.
   - The check is against images from outside the scene: exact2's CPU painter's drawings of six pages (`painted/tests/pixels`). exact2 antialiases and this host does not, so the two must agree where exact2 drew a flat colour, and this host must draw a neighbouring flat colour where exact2 blended an edge (`1231/pixels`). Six seeded pages, each one thing different, are refused.
   - A control the scene leaves to its host (a button, a field, a progress bar) is drawn plainly, as a small display's interface draws its own: black ink on white, a one pixel frame. The control the keys are on is shown with ink and ground swapped.
@@ -80,7 +118,8 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - A held key repeats at the compositor's rate. A repeat is not a press: an arrow keeps moving the focus, and a button, Enter, Back and Escape act once for one hold.
   - Back dismisses an open dialog, else goes back one entry, else asks the system, through the hook the app gave the host, to take the app to the background (D8). Where it does, the app keeps running there; otherwise the key reports that the app ends (`1231/leave`). Escape that nothing answers dismisses an open dialog and closes nothing, as on a keyboard (D10).
 - **D5. Text.** One strike of one bitmap font, the public-domain font the panel's interface sets a selected row in, drawn at 16 CSS pixels with an 18 pixel line. Another font size is shown at the nearest whole multiple. The font is a BDF file compiled to a table at build (P18). One line breaker answers layout's measurement and breaks the painter's lines, so a measured line is the painted line.
-- **D6. The surface.** The frame goes to the compositor as shared memory (`wl_shm`, `xdg-shell`), two buffers in one pool. The host draws when the compositor asks for a frame and not before, so an app whose output is slowed or hidden draws at that pace. A key is its Linux key code, whatever the keymap prints on it, since a keypad's table names those codes. A seat's devices come and go, and the host holds one object for each while the seat has it, so no key or press is heard twice. The binary links no C library but the system's.
+  - Feed each line to measurement and painting with the same trimmed width. Carry each glyph advance once, including trailing spaces before the next word. When a word breaks the line, discard the separator and carry the word's own advance. Compare the text and width against measuring each candidate in full across all five whitespace modes and exact fits (`seeded_line_advance_keeps_spaces_and_exact_breaks`).
+- **D6. The surface.** The frame goes to the compositor as shared memory (`wl_shm`, `xdg-shell`), two buffers in one pool. Each little-endian XRGB word already has the byte order the buffer needs. The write borrows the frame on little-endian hosts and converts the words on big-endian hosts. Only a released or unused buffer takes a write. The host draws when the compositor asks for a frame and not before, so an app whose output is slowed or hidden draws at that pace. A key is its Linux key code, whatever the keymap prints on it, since a keypad's table names those codes. A seat's devices come and go, and the host holds one object for each while the seat has it, so no key or press is heard twice. The binary links no C library but the system's.
 - **D7. The first app.** `apps/panel-monitor` is the panel's System Monitor: a menu and four pages, readings from `/proc` and `/sys` through one Rust function, a timer that reads them each second, two graphs of the last two minutes that the app draws as pictures (D9), and the soft keys' labels as buttons. Its plan is compiled at build, so the binary holds no Contract compiler. It also holds what the Flipper One gives an app beyond the display (`apps/panel-monitor/src/flipper.rs`): the panel's size, its keypad's table (D4), and the system interface's keyboard and background (D8), which it gives the host before showing the session.
 - **D8. What arrives from outside a turn.**
   - An app function answers a call at once, or keeps the answer and gives it later from any thread. A function that waits for a device, a child process or the network does not hold the display: it draws and takes keys meanwhile. An answer dropped without being given fails its call (`1231/late-answer`).
@@ -132,41 +171,74 @@ Each is a limit of this slice, stated so that no reader assumes otherwise.
 2. **The other faces.** The panel's interface sets a row at rest and its titles in two more fonts, one of which is share-alike. *Recommendation:* carry the permissively licensed one beside its notice; leave the share-alike face to an app that accepts its terms. *Confidence:* 60.
 3. **Where the engine's driver lives.** This host and the terminal host each hold the loop that settles a session. *Recommendation:* move it to one crate both link, once a second painted host needs it. *Confidence:* 65.
 
-## 5. Post-beta desktop trial
+## 5. Linux desktop alpha
 
-Can GTK 4 present the session's controls over the same painter while it owns the
-caret, selection and accessibility tree? This experiment in `host/linux/trials/gtk`
-(LLP 1177.010 §3) leaves the beta scope unchanged. The Linux desktop decision
-remains open under LLP 1209.010 D3 and LLP 1185.003 E1.
+LLP 1231.000 governs the installed desktop hosts, the CLI and durable
+local resources. The trial below remains an independent comparison.
 
-The worker compiles one Contract file and drives the Linux session. At each leaf
+The runner lane targets Ubuntu 24.04 x86-64 with the unmodified Notes app
+in `apps/notes/app.contract`. The GTK 4 trial in `host/linux/trials/gtk`
+uses the app's sample data to exercise the list, detail route, editor, save
+and refreshed list in one session. Its in-memory HTTP handler answers only
+`notes.example`. Relaunch restores the two original notes.
+
+The worker opens a compiled plan or compiles the form fixture. At each leaf
 the painter can hand its face and final rectangle to a toolkit. The worker sends
 the painted ground and the native leaves together and acknowledges that frame
 after the window's frame clock signals `after-paint`. GTK keeps each surviving
 entry by node id. An edit has a serial so that a publication answering an earlier
 edit cannot overwrite later typing. GTK applies a changed value from the app
-without sending it back as a new edit.
+without sending it back as a new edit. The Back button and Alt+Left post the
+same Back event to the router. The window keeps no history.
 
-On Linux with GTK 4 development libraries, run from the checkout:
+The window measures an entry and a button at startup. Auto-sized rows allow
+at least the taller control's minimum height. A plain button with one text
+child becomes a single unframed GTK button. Its child supplies the label.
+The panel still uses the bitmap font's line height.
+
+### Running the trial
+
+Use the pinned Rust toolchain with a C compiler, pkg-config and GTK 4 development
+files (`build-essential pkg-config libgtk-4-dev` on Ubuntu). From the checkout run
 
 ```sh
-cargo run --locked -p exact-linux --features gtk4 --example gtk-desktop -- host/linux/trials/gtk/form.contract
+cargo build --locked -p exact-linux --features gtk4 --examples
+cargo run --locked -p contract --bin contract -- build apps/notes/app.contract --target linux -o target/debug/examples/notes.plan
+target/debug/examples/gtk-notes
 ```
 
+For a relocatable trial build, run
+`cargo build --locked --release -p exact-linux --features gtk4 --example gtk-notes`.
+Copy `target/release/examples/gtk-notes` and the compiled `notes.plan` into
+one directory. Run `gtk-notes` there on a Linux desktop with GTK 4.
+The program reads the plan beside its executable. It needs neither Rust nor
+the source tree.
+
 With Xvfb, xauth, xdotool, D-Bus, AT-SPI, python3-pyatspi and python3-xlib,
-run this against the built example:
+run both windows through the external reader
 
 ```sh
-xvfb-run -a dbus-run-session -- /usr/bin/python3 host/linux/trials/gtk/desktop_test.py target/debug/examples/gtk-desktop
+xvfb-run -a dbus-run-session -- /usr/bin/python3 host/linux/trials/gtk/desktop_test.py target/debug/examples/gtk-desktop target/debug/examples/gtk-notes
 ```
 
 The test reads the form through AT-SPI, edits and pastes in the field, saves
 by keyboard and pointer, reads the changed ground pixel on the display, checks
-the wider field after resize and closes the window. The panel tests check that
-delegating faces preserves hit targets and leaves no duplicate ink.
+the wider field after resize and closes the window. In Notes it checks that
+the two rows do not overlap, edits Ideas, saves, goes back, reopens the row
+and reads the saved title. The panel tests check that delegating faces
+preserves hit targets and leaves no duplicate ink.
 
-Use flat forms with non-overlapping text, single-line fields and buttons sized
-for the native widgets. Layout retains the panel's text measurements. GTK draws
-the leaves in its own theme above the entire CPU surface. This does not qualify
-clipping, stacking, authored typography, scrolling, dialogs, input methods,
-fractional scale, frame cost or packaging. No renderer is selected by this trial.
+### Proposed alpha release criteria
+
+For alpha, require the same journey from a distributed build on a clean Ubuntu
+machine without Rust. Verify keyboard and pointer input, clipboard, input
+method composition, resize, focus and AT-SPI on Wayland and X11. A second
+machine should repeat the run when available. Record the display backend,
+scale and GPU with each result. Keep the release open until an author can
+build and run through the versioned toolchain and the app can save across
+relaunch using its real data path.
+
+The trial retains bitmap text widths and draws themed controls above the CPU
+surface. Clipping, stacking, authored typography, scrolling, dialogs, fractional
+scale and frame cost remain unqualified. The renderer decision stays with
+LLP 1185.003 E1. Production code follows LLP 1177.010 §3.

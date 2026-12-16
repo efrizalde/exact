@@ -7,7 +7,7 @@
 
 use crate::{
     cst::{CstChild, CstNode, SyntaxKind},
-    parser::{parse_cst_events, parse_tokens},
+    parser::parse_tokens,
     spans::VisitSpans,
     Attr, File, Lexer, Node, Span, SyntaxError, Token, TokenKind, TypeExpr,
 };
@@ -61,15 +61,20 @@ pub(crate) fn format_checked_in<E: From<SyntaxError>>(
     check: impl FnOnce(&File) -> Result<(), E>,
     normalize: bool,
 ) -> Result<String, E> {
-    let tokens = Lexer::tokenize(src, 1).map_err(SyntaxError::from)?;
-    let (file, tokens) = parse_tokens(src, tokens, normalize)?;
+    let (tokens, raw, errors) = Lexer::tokenize_with_raw(src, Span::point(1, 1));
+    if let Some(err) = errors.into_iter().next() {
+        return Err(SyntaxError::from(err).into());
+    }
+    let (file, tokens, events) = parse_tokens(src, tokens, normalize, true)?;
     check(&file)?;
-    let (raw, events) = parse_cst_events(src);
     let cst = crate::cst_build::build_cst(src, &raw, events);
     let lines: Vec<&str> = src.lines().collect();
     let mut layout = Layout::new(&tokens, &lines, &cst);
     layout.file(&file);
     let out = layout.render();
+    if out == src {
+        return Ok(out);
+    }
     // Spacing must never turn subtraction into a hyphenated name, join
     // punctuation, or alter a literal. Reparse the newly introduced breaks.
     let after = Lexer::tokenize(&out, 1).map_err(SyntaxError::from)?;
@@ -93,7 +98,7 @@ pub(crate) fn format_checked_in<E: From<SyntaxError>>(
     // Nor may a break change what a line means: a moved line that does not
     // begin `name=` would become a child. The tree, spans
     // aside, must be the one that was read.
-    let (formatted_file, _) = parse_tokens(&out, after, normalize)?;
+    let (formatted_file, _, _) = parse_tokens(&out, after, normalize, false)?;
     if !semantic_eq(file, formatted_file) {
         return Err(SyntaxError {
             id: "fmt-tree-change",
@@ -128,6 +133,7 @@ fn erase_spans(mut file: File) -> File {
     file
 }
 
+#[derive(Default)]
 struct CstHints {
     ternary_colons: BTreeSet<Span>,
     optional_qs: BTreeSet<Span>,
@@ -136,12 +142,10 @@ struct CstHints {
 }
 
 fn collect_cst_hints(cst: &CstNode) -> CstHints {
-    let mut hints = CstHints {
-        ternary_colons: BTreeSet::new(),
-        optional_qs: BTreeSet::new(),
-        paren_args_opens: BTreeSet::new(),
-        attrs: BTreeSet::new(),
-    };
+    let mut hints = CstHints::default();
+    fn span(t: &crate::cst::CstToken) -> Span {
+        Span::at(t.line, t.col, t.col + (t.end - t.start) as u32, 0)
+    }
     fn walk(node: &CstNode, hints: &mut CstHints) {
         match node.kind {
             SyntaxKind::TernaryExpr => {
@@ -149,12 +153,7 @@ fn collect_cst_hints(cst: &CstNode) -> CstHints {
                 for child in &node.children {
                     if let CstChild::Token(t) = child {
                         if t.kind == SyntaxKind::Punct && t.text == ":" {
-                            hints.ternary_colons.insert(Span::at(
-                                t.line,
-                                t.col,
-                                t.col + (t.end - t.start) as u32,
-                                0,
-                            ));
+                            hints.ternary_colons.insert(span(t));
                         }
                     }
                 }
@@ -163,23 +162,13 @@ fn collect_cst_hints(cst: &CstNode) -> CstHints {
                 if let Some(CstChild::Token(t)) = node.children.iter().rev().find(|c| {
                     matches!(c, CstChild::Token(t) if t.kind == SyntaxKind::Punct && t.text == "?")
                 }) {
-                    hints.optional_qs.insert(Span::at(
-                        t.line,
-                        t.col,
-                        t.col + (t.end - t.start) as u32,
-                        0,
-                    ));
+                    hints.optional_qs.insert(span(t));
                 }
             }
             SyntaxKind::ParenArgs => {
                 if let Some(CstChild::Token(t)) = node.children.first() {
                     if t.kind == SyntaxKind::Punct && t.text == "(" {
-                        hints.paren_args_opens.insert(Span::at(
-                            t.line,
-                            t.col,
-                            t.col + (t.end - t.start) as u32,
-                            0,
-                        ));
+                        hints.paren_args_opens.insert(span(t));
                     }
                 }
             }
@@ -190,12 +179,7 @@ fn collect_cst_hints(cst: &CstNode) -> CstHints {
                     if let CstChild::Token(t) = child {
                         match t.kind {
                             SyntaxKind::Ident => {
-                                prev_ident = Some(Span::at(
-                                    t.line,
-                                    t.col,
-                                    t.col + (t.end - t.start) as u32,
-                                    0,
-                                ));
+                                prev_ident = Some(span(t));
                             }
                             SyntaxKind::Punct if t.text == "=" => {
                                 if let Some(sp) = prev_ident.take() {

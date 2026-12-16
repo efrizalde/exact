@@ -201,28 +201,30 @@ fn code_span(content: &str, ticks: usize, padded: bool) -> (String, String) {
 
 fn inline(source: &str, sel: B, kind: u8, marker: &str) -> Draft {
     let analysis = analyze_selection(source, &sel);
-    // Match `selection()` for a collapsed caret so a caret on or after a nested
-    // construct's closing delimiter resolves to the enclosing construct rather
-    // than the finished inner one. Non-empty selections still match outer bounds
-    // so selecting a construct with its delimiters unwraps it.
-    let inside = analysis
-        .constructs
-        .iter()
+    let formats = analysis.constructs.iter().filter(|c| c.kind == kind);
+    // A caret toggles the innermost format. A range can include its delimiters.
+    let inside = formats
+        .clone()
         .filter(|c| {
-            c.kind == kind
-                && if sel.is_empty() {
-                    c.inner.start <= sel.start && sel.end <= c.inner.end
-                } else {
-                    c.outer.start <= sel.start && sel.end <= c.outer.end
-                }
+            let r = if sel.is_empty() { &c.inner } else { &c.outer };
+            r.start <= sel.start && sel.end <= r.end
         })
         .min_by_key(|c| c.outer.len());
-    if let Some(c) = inside {
+    let mut remove: Vec<_> = inside.into_iter().collect();
+    if remove.is_empty() && !sel.is_empty() && formats.clone().next().is_some() {
+        let samples = crate::selection::samples(source, &sel, &analysis);
+        if samples.iter().all(|s| s.0 & kind != 0) {
+            remove.extend(formats.filter(|c| c.inner.start < sel.end && sel.start < c.inner.end));
+        }
+    }
+    if !remove.is_empty() {
+        let mut reps = Vec::new();
+        for c in remove {
+            reps.push((c.outer.start..c.inner.start, String::new()));
+            reps.push((c.inner.end..c.outer.end, String::new()));
+        }
         return Draft {
-            reps: vec![
-                (c.outer.start..c.inner.start, String::new()),
-                (c.inner.end..c.outer.end, String::new()),
-            ],
+            reps,
             selection: None,
         };
     }

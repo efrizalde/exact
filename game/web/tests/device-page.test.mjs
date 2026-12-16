@@ -289,12 +289,12 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: '40454f26c7decc8d075c2325ca06ebef09bf3a3e2197049e8944ebe5c7bdba49',
-    worker: '52039e43e73af3140648c156238dc33dc3dce9064b8a371e9fb97b922d758ea8',
+    host: '99a9b0421ac44f7962fbf939f6f4f8ac2cf20ae618b08d53f19d445122b359d2',
+    worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: 'b76fc06acfbe35e3e18d7d50ad330502223270165c8672b6bf47c628769af39b',
-    worker: '952958d6593c01f46d72f9784962192d749d7bb42b894eb48603b6adb43c7973',
+    host: '4e69e398ff716dd91712e08175c0995532cede608e0b72dc9a60a4400edc85b3',
+    worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {
   for (const [side, anchor, leak] of [

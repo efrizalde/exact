@@ -94,6 +94,48 @@ extension ExactMacAppDelegate {
     window.layoutIfNeeded()
     precondition(clip.contentInsets.top == 13)
     check("first", clip.bounds.minY + 13)
+    let group = UInt32(snapshot.parent(header("first")))
+    guard let cardID = snapshot.children(group).last,
+      let card = host.views[cardID] as? SceneBoxView, let layer = card.layer
+    else { fatalError("missing grouped card") }
+    let frame = card.frame
+    let appearance = window.appearance
+    for (mode, rgba) in [(NSAppearance.Name.aqua, UInt32(0x0000_0008)), (.darkAqua, 0xffff_ff08)] {
+      window.appearance = NSAppearance(named: mode)
+      host.refreshAllAppearances()
+      card.displayIfNeeded()
+      let surfaces = [layer] + (layer.sublayers ?? [])
+      guard
+        surfaces.contains(where: {
+          $0.cornerRadius == 10 && $0.backgroundColor == packedNSColor(rgba).cgColor
+        })
+      else { fatalError("grouped card lost the window tint in \(mode)") }
+      let lines =
+        layer.sublayers?.compactMap { $0 as? CAShapeLayer }.filter {
+          $0.fillColor == packedNSColor((rgba & 0xffff_ff00) | 12).cgColor
+        } ?? []
+      guard lines.count == 1, let path = lines.first?.path else {
+        fatalError("missing grouped separators")
+      }
+      let rows = snapshot.children(cardID).compactMap { snapshot.node($0)?.frame }
+      precondition(rows.count == 5)
+      for (index, row) in rows.enumerated() {
+        let y = row.maxY + 0.5
+        let expected = index == 0 || index == 3
+        for x in [CGFloat(9.5), 10.5, frame.width - 10.5, frame.width - 9.5] {
+          let inside = x > 10 && x < frame.width - 10
+          precondition(path.contains(CGPoint(x: x, y: y)) == (expected && inside))
+        }
+        if index + 1 < rows.count {
+          precondition(abs(rows[index + 1].minY - row.maxY - 1) < 0.01)
+        }
+      }
+      precondition(card.frame == frame)
+      check("first", clip.bounds.minY + 13)
+      expectFront("first", 0xe4ec_f8ff)
+    }
+    window.appearance = appearance
+    host.refreshAllAppearances()
     let end = snapshot.node(snapshot.parent(header("first")))!.frame.maxY
     move(end - 5)
     check("first", end - first.height)

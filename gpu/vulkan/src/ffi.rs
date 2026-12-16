@@ -58,6 +58,7 @@ use crate::profile::{Path, Profile};
 use adapter::{Adapter, Extensions};
 use ash::{Entry, ext, khr, vk};
 use exact_gpu_device::Capabilities;
+pub(super) use gpu_allocator::MemoryLocation;
 use gpu_allocator::{
     AllocationSizes,
     vulkan::{Allocator, AllocatorCreateDesc},

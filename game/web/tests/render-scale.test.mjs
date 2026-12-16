@@ -193,6 +193,20 @@ for (const dpr of [1, 2]) test(`layout follows the accepted scale at DPR ${dpr}`
   await change;
   assert.deepEqual(requests().at(-1).facts, { width: 450, height: 110, ratio: dpr });
   accept(requests().at(-1));
+
+  const refused = game.renderScale({ renderScale: 0.25 });
+  await turns();
+  const request = requests().at(-1);
+  assert.deepEqual(request.facts, { width: 450, height: 110, ratio: dpr / 4 });
+  h.setSize(420, 130);
+  h.layout();
+  h.setDpr(dpr * 2);
+  assert.equal(requests().at(-1), request);
+  worker.onmessage({ data: { type: 'reply', id: request.id, error: 'E0106' } });
+  await assert.rejects(refused, /E0106/);
+  assert.deepEqual(requests().at(-1).facts, { width: 420, height: 130, ratio: dpr * 2 });
+  accept(requests().at(-1));
+  assert.deepEqual(await game.renderScale(), { maxPixelRatio: Infinity, renderScale: 1, ratio: dpr * 2 });
   await game.close();
 });
 
@@ -202,11 +216,11 @@ for (const [name, from, to] of [
   ['leaks maxPixelRatio/renderScale into workerOptions', 'delete workerOptions.maxPixelRatio; delete workerOptions.renderScale;', ''],
   ['accepts renderScale > 4', '|| factor > 4', ''],
   ['commits scale before worker accepts resize', 'resizing = true;', 'resizing = true; Object.assign(scaled, chosen);'],
-  ['omits live resize on renderScale()', "await request('resize', { facts: nextFacts });", ''],
+  ['omits live resize on renderScale()', "await request('resize', { facts: nextFacts });", 'await Promise.resolve();'],
 ]) {
   test(`W1 seed refused: ${name}`, async () => {
     assert(hostSource.includes(from), `seed anchor missing: ${name}`);
-    await assert.rejects(runScaleBehavior(s => s.replace(from, to)));
+    await assert.rejects(runScaleBehavior(s => s.replace(from, to)), assert.AssertionError);
   });
 }
 
@@ -226,6 +240,12 @@ for (const finish of ['reply', 'timeout']) test(`retiring an embed settles reque
   }
   await turns();
   assert.ok(worker.sent.some(m => m.type === 'resize'));
+  let readsAfterClose = 0;
+  const measure = h.canvas.getBoundingClientRect;
+  h.canvas.getBoundingClientRect = () => {
+    readsAfterClose++;
+    return measure();
+  };
   controller.abort();
   controller.abort();
   const stops = worker.sent.filter(m => m.type === 'stop');
@@ -238,6 +258,7 @@ for (const finish of ['reply', 'timeout']) test(`retiring an embed settles reque
   if (finish === 'reply') reply(stops[0]); else fallback();
   await turns();
   assert.equal(worker.terminated, 1);
+  assert.equal(readsAfterClose, 0, 'a retired resize must leave the canvas alone');
   assert.equal(outcomes.length, 4, 'all outstanding calls settle by retirement');
   for (const outcome of outcomes) assert.match(outcome, /closed|cancelled/);
   for (const m of worker.sent) reply(m);

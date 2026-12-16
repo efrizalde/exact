@@ -153,21 +153,32 @@ pub fn check_macos_plan(
         crate::resources::plan(app_dir)?;
         crate::launch::sources(app_dir, &config.launch)?;
         crate::reader::documents(plan, app_dir, is_origin)?;
-        exact_apple_tool::build::native_views::local::macos(plan, app_dir)?;
-        crate::calls::compile(plan, app_dir, &config, is_origin, false)?;
-        if config.store {
-            crate::calls::store_package(app_dir, false)?;
-        }
         Ok(config)
     });
-    let config = validation.map_err(|message| {
+    let general = |message| {
         vec![MacosAdmissionRefusal {
             sites: BTreeSet::new(),
             key: None,
             message,
             guidance: None,
         }]
+    };
+    let config = validation.map_err(general)?;
+    exact_apple_tool::build::native_views::local::check_macos(plan, app_dir).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|error| MacosAdmissionRefusal {
+                sites: error.node.into_iter().map(AdmissionSite::Node).collect(),
+                key: None,
+                message: error.message,
+                guidance: None,
+            })
+            .collect::<Vec<_>>()
     })?;
+    crate::calls::compile(plan, app_dir, &config, is_origin, false).map_err(general)?;
+    if config.store {
+        crate::calls::store_package(app_dir, false).map_err(general)?;
+    }
     let (mut refusals, has_motion_refusal) = presentation_refusals(plan);
     refusals.extend(check_clipboard(plan, app_dir, is_origin).err());
     if check_links && !is_origin {

@@ -11,11 +11,8 @@ fn main() {
     if let Err(error) = parts() {
         std::process::exit(refused(error));
     }
-    match std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(|s| s.to_str())
-    {
+    let first = std::env::args_os().nth(1);
+    match first.as_deref().and_then(std::ffi::OsStr::to_str) {
         #[cfg(unix)]
         Some("--session") => return session::main(),
         Some("--static-web") => return static_web::main(),
@@ -29,13 +26,12 @@ fn main() {
 // This is executable composition; operation handlers retain their existing inputs.
 fn parts() -> exact_toolchain::Result<()> {
     use exact_toolchain::Use;
-    let args = match std::env::args_os()
+    let Ok(args) = std::env::args_os()
         .skip(1)
-        .map(|s| s.into_string())
+        .map(std::ffi::OsString::into_string)
         .collect::<std::result::Result<Vec<_>, _>>()
-    {
-        Ok(args) => args,
-        Err(_) => return Ok(()),
+    else {
+        return Ok(());
     };
     if !args.first().is_some_and(|s| s == "--static-web")
         && !args.iter().find(|s| !s.starts_with('-')).is_some_and(|s| {
@@ -56,8 +52,13 @@ fn parts() -> exact_toolchain::Result<()> {
     let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT") else {
         return Ok(());
     };
-    let root = std::path::PathBuf::from(root);
-    let core = exact_toolchain::manifest(&root)?;
+    let root = std::path::Path::new(&root);
+    let core = exact_toolchain::manifest(root).map_err(|error| {
+        let path = root.join("manifest.json");
+        let fix = "For a source build, unset EXACT_TOOLCHAIN_ROOT.";
+        let message = format!("Cannot use {} ({}). {fix}", path.display(), error.reason);
+        exact_toolchain::Refusal::new("toolchain.invalid-root", message)
+    })?;
     // A bootstrap that names no app launched this command in its app: the command's own
     // directory is the one a part is separated from and whose record admits a complete one
     // (a command that opens nothing asks for no part, and its app is not read).
@@ -95,11 +96,12 @@ fn parts() -> exact_toolchain::Result<()> {
             return Err(missing(none));
         }
     }
-    exact_toolchain::install_core_parts(&root, &core, usage, &own.unwrap_or_default())?;
+    exact_toolchain::install_core_parts(root, &core, usage, &own.unwrap_or_default())?;
     Ok(())
 }
 
 fn refused(error: exact_toolchain::Refusal) -> i32 {
+    use exact_diag::{ids, Applicability, Diagnostic, Fix};
     use exact_op::{Envelope, Outcome, Receipt};
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -109,9 +111,17 @@ fn refused(error: exact_toolchain::Refusal) -> i32 {
         .ok()
         .and_then(|cwd| exact_cli::parse::parse(&exact_cli::grammar(), &args, &cwd).ok());
     let diagnostic = if error.code == "toolchain.browser-missing" {
-        exact_diag::Diagnostic::new(exact_diag::ids::CLI_HOST_UNSUPPORTED, error.to_string())
+        Diagnostic::new(ids::CLI_HOST_UNSUPPORTED, error.to_string())
             .lost("No browser started.")
             .host_fact("web", "an installed browser is required")
+    } else if error.code == "toolchain.invalid-root" {
+        Diagnostic::new(ids::BUILD_HOST_UNAVAILABLE, error.reason)
+            .actual(error.code)
+            .fix(Fix::command(
+                "Check the host after correcting EXACT_TOOLCHAIN_ROOT",
+                Applicability::None,
+                ["exact", "setup", "--check", "--json"],
+            ))
     } else {
         exact_cli::internal(&error.to_string(), None)
     };

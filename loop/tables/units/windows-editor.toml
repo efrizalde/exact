@@ -1,0 +1,9 @@
+check = "cargo test -p exact-windows-editor"
+measured_ms = 327
+budget_ms = 700
+readings_ms = [161, 203, 327, 282, 304]
+
+gate = true
+package = "exact-windows-editor"
+paths = ["host/windows/editor", "host/windows/manifest.rs", "host/windows/Exact.manifest"]
+reason = "Exercise UTF-16 edits, grapheme boundaries and composition ownership without opening a window. On Windows verify TSF lock upgrades, callback order and word movement against Rich Edit."

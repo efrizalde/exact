@@ -20,6 +20,8 @@ How to write, change and speed up a test in this repository so that it stays tru
 
 ## Waiting
 
+For [remote Windows tests](llp/1197.001-reusing-ssh-for-windows-tests.research.md), run the wait on Windows. Share one SSH connection across the batch and copy the results together. Opening a connection on every poll can leave the test running when the next connection fails.
+
 - **Wait on events rather than sleeping for a duration.** A fixed sleep is too long on a fast machine and too short on a slow one. Wait on:
   - Rust: a channel, a condition variable, a count to observe.
   - Swift: an expectation fulfilled by the callback, or a run-loop pass that returns once work has run: `RunLoop.main.run(mode: .default, before:)`. `RunLoop.main.run(until:)` waits out its whole slice; on a loaded Mac a 10 ms slice takes about 80 ms.

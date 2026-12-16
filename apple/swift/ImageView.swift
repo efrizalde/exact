@@ -65,6 +65,7 @@ final class SceneImageView: UIImageView {
   private var identity = UUID()
   private var source = "", label: String?, kind: UInt32 = 0, fit: UInt32 = 0
   var loadedKind: UInt32 { kind }
+  private var symbolFont: UIFont?
   private var pixels = CGSize.zero, natural = CGSize.zero
   private var loadPriority: ImagePriority = .visible
   var renewed = false
@@ -101,11 +102,13 @@ final class SceneImageView: UIImageView {
     }
     if Thread.isMainThread { cancel() } else { DispatchQueue.main.async(execute: cancel) }
   }
+  var listSymbol = false
   var recycledImage = false
   /// The view goes to another item: it returns to what a newly made view holds, whatever its
   /// previous source, so the entering item asks as a new view asks. The leaving item's request
   /// and natural-size callback are dropped by identity.
   func resetRecycledImage() {
+    listSymbol = false
     preferredSymbolConfiguration = nil
     imageEdges = 0
     recycledImage = true
@@ -148,6 +151,7 @@ final class SceneImageView: UIImageView {
   func cancelImage() {
     cancelImageRequest()
     (deferredLazyLoad, deferredLazySize) = (false, nil)
+    symbolFont = nil
     (source, displayedImage, pixels, natural) = ("", nil, .zero, .zero)
   }
   func retireImage(keepingDisplay: Bool) {
@@ -181,7 +185,7 @@ final class SceneImageView: UIImageView {
   func configure(
     source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
     loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,
-    onNatural: ((CGSize?) -> Void)? = nil
+    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil
   ) {
     self.lazyLoading = lazy
     let refit = self.fit != fit
@@ -214,19 +218,25 @@ final class SceneImageView: UIImageView {
         natural = previousSize
       }
       if source.isEmpty { onNatural?(nil) }
-      if kind == 2 {
-        #if VECTORS
-          displayedImage = template(initialSize ?? bounds.size) ?? UIImage(systemName: source)
-        #else
-          displayedImage = UIImage(systemName: source)
-        #endif
-        if displayedImage == nil {
-          NSLog(
-            "Exact refused image: unknown system symbol %@; choose an installed system symbol",
-            source)
-        }
-        natural = displayedImage?.size ?? .zero
-        if !source.isEmpty { onNatural?(displayedImage == nil ? nil : natural) }
+    }
+    if kind == 2 && (changed || self.symbolFont != symbolFont) {
+      self.symbolFont = symbolFont
+      let configuration = symbolFont.map { UIImage.SymbolConfiguration(font: $0) }
+      func symbol() -> UIImage? { UIImage(systemName: source, withConfiguration: configuration) }
+      #if VECTORS
+        displayedImage = template(initialSize ?? bounds.size) ?? symbol()
+      #else
+        displayedImage = symbol()
+      #endif
+      if displayedImage == nil {
+        NSLog(
+          "Exact refused image: unknown system symbol %@; choose an installed system symbol",
+          source)
+      }
+      let size = displayedImage?.size ?? .zero
+      if !source.isEmpty && (changed || size != natural) {
+        natural = size
+        onNatural?(displayedImage == nil ? nil : natural)
       }
     }
     #if COLOUR_SCOPES
@@ -251,6 +261,8 @@ final class SceneImageView: UIImageView {
   private func updateMode() {
     let mode: UIView.ContentMode
     switch fit {
+    // The slot aligns titles. UIKit draws its configured symbol at its own size.
+    case 2 where listSymbol && displayedImage?.isSymbolImage == true: mode = .center
     case 2: mode = .scaleAspectFit
     case 3: mode = .scaleAspectFill
     case 4: mode = .center

@@ -653,7 +653,7 @@ impl<W: Send + Clone + 'static> Pump<W> {
         mut pictured: impl FnMut(Pictured),
         posts: &exact_android_shell::PostInbox,
         on_record: Option<&(dyn Fn(&str) + Send + Sync)>,
-        mut audio: Option<&mut crate::audio::MobileAudioController>,
+        mut audio: Option<&mut crate::MobileAudioController>,
     ) -> Result<(), Refusal> {
         let mut reported = false;
         let mut pending_posts: Vec<(u64, Box<str>)> = Vec::new();
@@ -731,7 +731,7 @@ impl<W: Send + Clone + 'static> Pump<W> {
             }
             let audio_retry = audio
                 .as_deref()
-                .and_then(crate::audio::MobileAudioController::next_retry_delay);
+                .and_then(crate::MobileAudioController::next_retry_delay);
             let deadline = match next {
                 Next::Sleep(HostTime(at)) => {
                     let now = mount.host().monotonic().0;

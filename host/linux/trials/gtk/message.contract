@@ -1,0 +1,24 @@
+component App:
+  state note = ""
+  state saved = ""
+  action edit(value: string):
+    note = value
+  action clear:
+    note = ""
+  action save:
+    saved = note
+  view:
+    column padding=16 gap=12:
+      h1 "Message"
+      textarea value=note input=edit aria-label="Draft" height=148
+      row gap=8:
+        button press=save flex=1:
+          text "Save"
+        button press=clear flex=1:
+          text "Clear"
+      text `Saved: ${saved}` white-space="pre-wrap"
+      button commandfor="help" command="show-modal":
+        text "Show help"
+      dialog id="help" aria-label="Help" width=300 height=130:
+        button commandfor="help" command="close":
+          text "Resume editing"

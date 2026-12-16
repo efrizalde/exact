@@ -213,12 +213,7 @@ impl Store {
     }
 
     pub fn call(&mut self, source: &str, args: &[u8]) -> Reply {
-        let bad = |kind, msg: &str| {
-            Reply::Called(Err(CallFailure {
-                kind,
-                message: msg.into(),
-            }))
-        };
+        let bad = |kind, msg: &str| Reply::Called(Err(CallFailure::new(kind, msg)));
         let Ok(Value::List(values)) = Value::from_bytes(args) else {
             return bad(
                 CallFailureKind::BadArguments,

@@ -1271,11 +1271,12 @@ fn seeded_unconditional_submit_fails_the_absence_check() {
     check_uninstalled_submit(true);
 }
 
+fn submit_source() -> String {
+    SOURCE.replace("input focus=", "input submit=add focus=")
+}
+
 fn check_uninstalled_submit(seed_install: bool) {
-    let source = SOURCE.replace(
-        "input focus=focusField",
-        "input submit=add focus=focusField",
-    );
+    let source = submit_source();
     for companion in [false, true] {
         let mut p = Publication::selected_with(&source, companion, 7, |engine| {
             if seed_install {
@@ -1300,10 +1301,7 @@ fn check_uninstalled_submit(seed_install: bool) {
 
 #[test]
 pub(super) fn captured_submit_checks_construction_and_target() {
-    let source = SOURCE.replace(
-        "input focus=focusField",
-        "input submit=add focus=focusField",
-    );
+    let source = submit_source();
     let mut engine = captured::<false, true>(&source, 7);
     engine.install_field_policy();
     engine.install_field_submit();
@@ -1316,6 +1314,7 @@ pub(super) fn captured_submit_checks_construction_and_target() {
     };
     let before = d.capture();
     assert_eq!(d.e.post(event.clone()), Verdict::WrongSession);
+    assert_eq!(d.e.replay_event(event.clone(), None), Verdict::AppRefused);
     let foreign = captured::<false, true>(&source, 8).shown_identity();
     assert_eq!(
         post(&mut d.e, foreign, t.revision, t.generation),
@@ -1370,11 +1369,28 @@ pub(super) fn captured_submit_checks_construction_and_target() {
 }
 
 #[test]
+fn captured_submit_checks_construction_and_target_after_a_due_timer() {
+    let tick = "  task tick when visible key=draft:\n    after(10, hide)\n  view:";
+    let source = submit_source().replace("  view:", tick);
+    for companion in [false, true] {
+        let mut p = Publication::selected_with(&source, companion, 7, |e| {
+            e.set_captured_mode(true, true);
+            e.install_field_submit();
+        });
+        let target = p.target("field");
+        let owner = p.core.e.shown_identity();
+        assert_eq!(p.core.e.live_clock(Box::new(|| 10.)), Verdict::Accepted);
+        assert_eq!(p.core.e.armed_deadline().unwrap().time.at_ms, 10.);
+        let verdict = p.dispatch(owner, target, Event::Submit { target });
+        assert_eq!(verdict, Verdict::Dropped);
+        assert_eq!(p.core.e.state(&["count".into()]).unwrap(), ["0"]);
+        assert_eq!(p.core.e.state(&["visible".into()]).unwrap(), ["false"]);
+    }
+}
+
+#[test]
 fn image_companion_publishes_and_dispatches_the_submit_bit() {
-    let source = SOURCE.replace(
-        "input focus=focusField",
-        "input submit=add focus=focusField",
-    );
+    let source = submit_source();
     let mut p = Publication::selected_with(&source, true, 7, Captured::install_field_submit);
     let field = p.target("field");
     assert!(p
@@ -1402,10 +1418,7 @@ fn image_companion_publishes_and_dispatches_the_submit_bit() {
 
 #[test]
 fn captured_submit_checks_construction_and_target_in_imaged_fifo() {
-    let source = SOURCE.replace(
-        "input focus=focusField",
-        "input submit=add focus=focusField",
-    );
+    let source = submit_source();
     let mut core = captured::<false, true>(&source, 7);
     core.install_field_policy();
     core.install_field_submit();

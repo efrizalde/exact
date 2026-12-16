@@ -132,7 +132,8 @@ pub(crate) fn select(
     canvas: bool,
     resident: bool,
 ) -> Result<local::Packages, String> {
-    let packages = local::resolve(plan, app_dir, exact_module_schema::Target::Ios)?;
+    let mut packages = local::resolve(plan, app_dir, exact_module_schema::Target::Ios)?;
+    packages.resident = resident;
     if !packages.selected() {
         return Ok(packages);
     }

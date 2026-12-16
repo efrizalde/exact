@@ -314,9 +314,14 @@ pub unsafe extern "C" fn exact_worker_wake(
         return true;
     }
     let engine_now = s.clock.lock().unwrap().to_engine_ms(now);
+    let mut m = s.meta.0.lock().unwrap();
     let queued = s
         .queue_signal(WorkerSignal::Deadline(*arm, engine_now))
         .is_ok();
+    if queued {
+        m.armed_deadline
+            .take_if(|a| a.construction == (*arm).construction && a.owner == (*arm).owner);
+    }
     if !ran.is_null() {
         *ran = queued;
     }

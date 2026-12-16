@@ -122,3 +122,28 @@ fn seeded_dsl_parse_and_refusals() {
     assert_eq!(rt.touch_action_for_node(10), before_ta);
     let _ = PointerSample::new(1, PointerPhase::Down, 0.0, 0.0, 0.0);
 }
+
+#[test]
+fn a_refused_declaration_leaves_scrolling_and_slots_unchanged() {
+    use exact_motion::gesture::MAX_RECOGNIZERS;
+
+    let mut rt = GestureRuntime::new();
+    for node in 1..=MAX_RECOGNIZERS - 3 {
+        rt.register_dsl(node as u64, "pan(y)").unwrap();
+    }
+    let before = rt.touch_action_for_node(1);
+    for dsl in [
+        "pan(y); pan(y); swipe(right); pan(y)",
+        "photo-transform(); pan(y)",
+        "swipe(right); photo-transform()",
+    ] {
+        assert_eq!(
+            rt.register_dsl(1, dsl),
+            Err(GestureError::RecognizerLimitExceeded)
+        );
+        assert_eq!(rt.touch_action_for_node(1), before);
+    }
+    let pid = rt.register_dsl(1, "photo-transform()").unwrap()[0];
+    assert_eq!(pid.0 as usize, MAX_RECOGNIZERS - 2);
+    assert_eq!(rt.primary_gesture_id(pid).unwrap().0, pid.0);
+}

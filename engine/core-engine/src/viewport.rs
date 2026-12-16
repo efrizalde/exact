@@ -3,6 +3,8 @@ use exact_engine_api::{
     ContentOwnerId, EnvViewport, InsetViewport, OwnerSample, SafeAreaInsets, ViewportSample,
 };
 
+mod keyboard;
+
 fn inset_points(edges: [i32; 4]) -> SafeAreaInsets {
     let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.);
     SafeAreaInsets {
@@ -317,17 +319,24 @@ where
         }
     }
 
+    /// The plan fixes the keyboard policy. Each owner supplies its own geometry.
     pub fn keyboard_policy(&self) -> Option<KeyboardPolicy> {
-        let binding = self.plan.bindings.iter().find(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_core_plan::vocab::PropId::InteractiveWidget as u16
-        })?;
-        match exact_core_plan::literal_value(&self.plan, &binding)?.as_str()? {
-            "resizes-content" => Some(KeyboardPolicy::ResizeContent),
-            "resizes-visual" => Some(KeyboardPolicy::ResizeVisual),
-            "overlays-content" => Some(KeyboardPolicy::Overlay),
-            _ => None,
-        }
+        *self.view.sites.keyboard_policy.get_or_init(|| {
+            #[cfg(test)]
+            self.tests
+                .policy_scans
+                .set(self.tests.policy_scans.get() + 1);
+            let binding = self.plan.bindings.iter().find(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_core_plan::vocab::PropId::InteractiveWidget as u16
+            })?;
+            match exact_core_plan::literal_value(&self.plan, &binding)?.as_str()? {
+                "resizes-content" => Some(KeyboardPolicy::ResizeContent),
+                "resizes-visual" => Some(KeyboardPolicy::ResizeVisual),
+                "overlays-content" => Some(KeyboardPolicy::Overlay),
+                _ => None,
+            }
+        })
     }
 
     fn published_scroll(&self, revision: u64, node: u32) -> Option<exact_core::SlotId> {
@@ -664,6 +673,14 @@ where
 
     /// Commit the host measurement and the clearance already supplied by placement together.
     pub fn resize_placed(&mut self, sample_in: ViewportSample, gap: f32) -> Verdict {
+        self.resize_placed_at::<true>(sample_in, gap)
+    }
+
+    fn resize_placed_at<const DRAIN: bool>(
+        &mut self,
+        sample_in: ViewportSample,
+        gap: f32,
+    ) -> Verdict {
         self.log.resize_refused = None;
         if !gap.is_finite() || gap < 0. || sample_in.validate().is_err() {
             return Verdict::AppRefused;
@@ -699,7 +716,9 @@ where
         if !viewport_changed && !env_changed && !split_changed {
             return Verdict::Idle;
         }
-        self.drain();
+        if DRAIN {
+            self.drain();
+        }
         let linked_env = self
             .links
             .styles
@@ -810,41 +829,6 @@ where
         } else {
             Verdict::Idle
         }
-    }
-
-    /// LLP 1263.002 D2. Movement changes layout. Only a matching host completion
-    /// may report the committed overlap, including the part cleared by placement.
-    pub fn keyboard_settled(&mut self, height: f32) -> Verdict {
-        if !height.is_finite() || height < 0. {
-            return Verdict::AppRefused;
-        }
-        let Some(env) = self.window.env.as_ref() else {
-            return Verdict::Idle;
-        };
-        if env.env.keyboard_height != height || env.announced_keyboard == height {
-            return Verdict::Idle;
-        }
-        let kind = exact_plan::EventKind::Keyboardgeometrychange;
-        let Some(&root) = self.view.sites.roots.first() else {
-            return Verdict::Idle;
-        };
-        if self
-            .session
-            .as_ref()
-            .and_then(|s| s.handler(root, kind))
-            .is_none()
-        {
-            return Verdict::Idle;
-        }
-        use exact_plan::Value;
-        let payload = Value::record(vec![Value::Number(f64::from(height))]);
-        let result = self.deliver_action(root, kind, Some(payload), &mut Vec::new());
-        if result == Verdict::Accepted {
-            if let Some(env) = self.window.env.as_mut() {
-                env.announced_keyboard = height;
-            }
-        }
-        result
     }
 
     /// Return the current committed [`ViewportSample`] held by this engine (`LLP 1245.000` S1).
@@ -1048,15 +1032,13 @@ pub(super) fn measure_points(
                         letter_spacing: run.letter_spacing,
                         ..base
                     };
-                    TextRun::new(
-                        hyphens.shown(alloc::borrow::Cow::Borrowed(run.text)),
-                        run_style,
-                    )
+                    let shown = hyphens.shown(alloc::borrow::Cow::Borrowed(run.text));
+                    TextRun::new(shown, run_style)
                 })
                 .collect::<alloc::vec::Vec<_>>();
             &multi_runs
         };
-        let m = platform.measure(&TextMeasureRequest {
+        let request = TextMeasureRequest {
             runs,
             paragraph: Paragraph {
                 strut: style,
@@ -1105,7 +1087,14 @@ pub(super) fn measure_points(
             height: AxisOffer::MaxContent,
             exclusions: &[],
             atoms: Default::default(),
-        });
+        };
+        let m = if r.single_line_field {
+            platform.measure_single_line_field(&request)
+        } else if r.field {
+            platform.measure_field(&request)
+        } else {
+            platform.measure(&request)
+        };
         [m.width, m.height, m.baseline]
     })
 }
@@ -1338,6 +1327,7 @@ mod tests {
             direction: exact_core_plan::Direction::Ltr,
             alignment: 0,
             field: false,
+            single_line_field: false,
             white_space: 0,
             text_overflow: 0,
             face: TextFace::default(),
@@ -1409,6 +1399,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     clips: bool,
     extended: Option<exact_core::layout_seam::Extended>,
     item: &exact_scene::Node,
+    style: Option<&exact_core::style_ir::ComputedStyle>,
 ) -> Result<(), &'static str> {
     use super::publication::side;
     use exact_core::scene_delta::columns::Value;
@@ -1481,15 +1472,16 @@ pub(super) fn publish_overflow<const SELECT: u32>(
             0.
         }
     };
-    if dismissal != 0 || p.horizontal_maximum > 0. || p.maximum > 0. {
+    // Zero lets the host infer horizontal travel from clipped descendants.
+    let content_width = if style.is_some_and(|s| matches!(s.overflow[0], 1 | 4)) {
+        width
+    } else {
+        span(width, p.horizontal_maximum)
+    };
+    if dismissal != 0 || content_width > 0. || p.maximum > 0. {
         side(
             sides,
-            exact_scene::ScrollExtent::new(
-                node,
-                span(width, p.horizontal_maximum),
-                span(height, p.maximum),
-                dismissal,
-            ),
+            exact_scene::ScrollExtent::new(node, content_width, span(height, p.maximum), dismissal),
         );
     }
     Ok(())

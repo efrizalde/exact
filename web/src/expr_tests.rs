@@ -1338,3 +1338,22 @@ if ($range(3, (v, i) => v + i).join() !== '0,2,4') throw Error('lost map');
     assert!(!filtered.contains("$range(p0,"));
     assert!(filtered.contains(").map("));
 }
+
+#[test]
+fn seeded_nested_text_uses_the_enclosing_rows_cache() {
+    let source = include_str!("../tests/workloads/sheet.contract");
+    let caches = |source: &str| {
+        let page = build(source).unwrap();
+        assert!(page.contains("kept('n10',"));
+        assert!(page.contains("key:'n11'+k"));
+        page.contains("kept('n11',")
+    };
+    assert!(!caches(source), "each scalar cell has a separate cache");
+    for changed in [
+        source.replace("${cell}` testId", "${cell + amount}` testId"),
+        source.replace("cell-${cell}", "cell-${cell}-${i}"),
+    ] {
+        assert_ne!(changed, source);
+        assert!(caches(&changed), "a read outside the cell lost its cache");
+    }
+}

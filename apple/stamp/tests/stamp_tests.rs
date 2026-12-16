@@ -695,6 +695,33 @@ fn seeded_xml_escaping_and_bundle_identity_validation() {
 }
 
 #[test]
+fn seeded_protocol_routes_register_each_scheme_once_and_carry_their_templates() {
+    let app = contract::Manifest {
+        json: serde_json::json!({"host":{"ios":{"urlSchemes":["PocketLab-Exact"]}}}),
+        ..contract::Manifest::default()
+    };
+    let plain = PlistOptions::minimal("com.example.lab", "Lab").with_url_schemes(&app);
+    let unchanged = plain.clone().with_protocol_routes(BTreeMap::new());
+    assert_eq!(render_info_plist(&unchanged), render_info_plist(&plain));
+    assert!(!render_info_plist(&plain).contains("ExactProtocolRoutes"));
+    let routes = BTreeMap::from([
+        ("pocketlab-exact".to_owned(), "/open?u=%s".to_owned()),
+        ("scan".to_owned(), "/scan?from=lab&u=%s".to_owned()),
+    ]);
+    let mut options = plain.with_protocol_routes(routes);
+    options.add_url_scheme("EXACT3");
+    let xml = render_info_plist(&options);
+    assert!(
+        xml.contains("<key>CFBundleURLSchemes</key><array><string>exact3</string><string>PocketLab-Exact</string><string>scan</string></array>"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<key>ExactProtocolRoutes</key><dict><key>pocketlab-exact</key><string>/open?u=%s</string><key>scan</key><string>/scan?from=lab&amp;u=%s</string></dict>\n"),
+        "{xml}"
+    );
+}
+
+#[test]
 fn seeded_status_bar_follows_the_manifest_across_builds() {
     let mut app = contract::Manifest::default();
     for hidden in [None, Some(true), Some(false)] {
@@ -923,11 +950,15 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
     assert!(res.bundle_path.join("assets/readme.txt").is_file());
     assert!(res.bundle_path.join("PrivacyInfo.xcprivacy").is_file());
     assert!(res.bundle_path.join("exact-cohort.json").is_file());
-    assert!(res.entitlements_path.is_file());
+    assert!(fs::read_to_string(&res.entitlements_path)
+        .unwrap()
+        .contains("<key>get-task-allow</key>"));
     assert!(res.product_path.is_file());
     assert!(res.build_record_path.is_file());
 
     let plist = fs::read_to_string(res.bundle_path.join("Info.plist")).unwrap();
+    assert!(plist
+        .contains("<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>"));
     assert!(
         plist.contains("<key>CFBundleIdentifier</key><string>com.example.alder.preview</string>")
     );
@@ -1010,6 +1041,13 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
         fs::read(sim_res.bundle_path.join("vectors.bin")).unwrap(),
         0u32.to_le_bytes()
     );
+    let plist = fs::read_to_string(sim_res.bundle_path.join("Info.plist")).unwrap();
+    assert!(plist.contains(
+        "<key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>"
+    ));
+    assert!(!fs::read_to_string(&sim_res.entitlements_path)
+        .unwrap()
+        .contains("get-task-allow"));
 }
 
 #[test]

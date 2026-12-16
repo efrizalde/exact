@@ -207,6 +207,20 @@ fn flatten(marks: &[Mark], hidden: &[B], spans: &mut Vec<(B, u8, String)>) {
     }
 }
 
+fn scan_content(source: &str, block: &Block, out: &mut inline::Out) {
+    if block.kind == BlockKind::Table {
+        // Delimiters in one cell cannot pair with delimiters in another.
+        for cell in crate::segment::table_rows(source, block).flatten() {
+            let range = source
+                .substr_range(cell)
+                .expect("table cells borrow their source");
+            inline::scan(source, &[range.into()], out);
+        }
+    } else {
+        inline::scan(source, &block.content, out);
+    }
+}
+
 /// Keep every block for list renumbering. Inline syntax cannot cross a
 /// block boundary, so edits and toolbar queries need only the selected blocks.
 pub(crate) fn analyze_selection(source: &str, sel: &B) -> Analysis {
@@ -244,7 +258,7 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
     for block in blocks.iter() {
         if matches!(
             block.kind,
-            BlockKind::Fence | BlockKind::Code | BlockKind::Rule | BlockKind::Table
+            BlockKind::Fence | BlockKind::Code | BlockKind::Rule
         ) {
             continue;
         }
@@ -258,7 +272,7 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
             continue;
         }
         let mut out = inline::Out::default();
-        inline::scan(source, &block.content, &mut out);
+        scan_content(source, block, &mut out);
         for (range, label) in out.footnotes {
             let at = index(&mut footnotes, &mut ordinals, &label);
             footnotes[at].1.push(range);
@@ -305,7 +319,7 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
             }
         }
         match block.kind {
-            BlockKind::Fence | BlockKind::Code | BlockKind::Rule | BlockKind::Table => {}
+            BlockKind::Fence | BlockKind::Code | BlockKind::Rule => {}
             // A figure is one link or image span over its caption, or over
             // the bare URL; the syntax around a caption hides as usual.
             BlockKind::Embed | BlockKind::Image | BlockKind::Video => {
@@ -317,10 +331,10 @@ fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysi
                         flags: LINK,
                         href: Some(target.to_string()),
                     }),
-                    _ => inline::scan(source, &block.content, &mut out),
+                    _ => scan_content(source, block, &mut out),
                 }
             }
-            _ => inline::scan(source, &block.content, &mut out),
+            _ => scan_content(source, block, &mut out),
         }
         if !atoms.is_empty() {
             let found = atoms::recognize(source, &block.content, &out, atoms);

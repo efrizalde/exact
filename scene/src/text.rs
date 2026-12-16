@@ -43,4 +43,14 @@ pub struct Measurement<'a> {
 /// A platform that measures ordered, resolved runs and paragraph.
 pub trait StyledPlatform {
     fn measure(&self, request: &Measurement<'_>) -> crate::Metrics;
+
+    /// Single-line editors may use a different control from a text area.
+    fn measure_single_line_field(&self, request: &Measurement<'_>) -> crate::Metrics {
+        self.measure_field(request)
+    }
+
+    /// The native editor may reserve more height than its text.
+    fn measure_field(&self, request: &Measurement<'_>) -> crate::Metrics {
+        self.measure(request)
+    }
 }

@@ -2,6 +2,39 @@
 // The first source includes the fragment, the second omits or replaces it.
 pub const CASES: &[(&str, &str, &str, &str)] = &[
     (
+        "row-length",
+        r#"component App:
+  state amount = 100
+  action change:
+    amount = amount + 1
+  view:
+    column:
+      button "Go" press=change
+      for i in range(4) key=i:
+        view width=`${amount}px` height=6
+"#,
+        "`${amount}px`",
+        "amount",
+    ),
+    (
+        "fractional-percent",
+        r#"component App:
+  state amount = 100
+  state count = 0
+  action change:
+    amount = 73.4 / 74.1 * 100
+    count = 4
+  view:
+    column width=300:
+      view width=`${amount}%` height=6 testId="bar"
+      button "Go" press=change testId="go"
+      for i in range(count) key=i:
+        view width=`${amount}%` height=6 testId=`row-${i}`
+"#,
+        "width=`${amount}%` height=6 testId=`row-",
+        "width=\"100%\" height=6 testId=`row-",
+    ),
+    (
         "notice-inset",
         r#"fn phone(gap: number) -> string = `calc(env(safe-area-inset-top) + ${gap}px)`
 fn tablet(gap: number) -> string = `max(${gap}px, env(safe-area-inset-top))`
@@ -243,6 +276,22 @@ component App:
     ("state", "component App\n  state a = \"A\"\n  view\n    text a\n", "  state a = \"A\"\n  view\n    text a", "  view\n    text \"A\""),
     ("styles", "component App\n  view\n    text \"A\" width=80\n", " width=80", ""),
     ("hidden-text", "component App\n  view\n    text \"A\" font-size=16 visibility=\"hidden\"\n", " visibility=\"hidden\"", ""),
+    (
+        "hidden-scroll-text",
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    scroll height=40:
+      if shown:
+        for i in range(2) key=i:
+          text "Reserved" font-size=16 height=24 visibility="hidden"
+      button "Toggle" testId="apply" press=toggle
+"#,
+        " visibility=\"hidden\"",
+        "",
+    ),
     ("binding", "component App\n  state a = 40\n  action resize\n    a = 50\n  view\n    button \"Size\" press=resize testId=\"apply\" width=a\n", "width=a", "width=40"),
     (
         "display-toggle",

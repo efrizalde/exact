@@ -10,7 +10,7 @@ use exact_core_plan::{ActionError, TicketState, WorkCapability};
 
 #[derive(Clone, Debug)]
 pub struct Capability {
-    record: WorkCapability,
+    pub(super) record: WorkCapability,
     info: CapabilityInfo,
     stamp: reply_authority::ReplyStamp,
 }
@@ -25,9 +25,12 @@ impl Capability {
     }
 }
 
-/// What a delivery, a release and a turn record need of the product's sources. A
-/// product without sources answers each with nothing, so it links none of them.
+/// Products without sources link no delivery, release or replay handlers.
 pub trait DataPath {
+    /// Check the owner before handing queued HTTP work to a transport in the same turn.
+    fn http_owner(&self, _: &Capability) -> Option<HttpOwner<'_>> {
+        None
+    }
     fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict;
     #[cfg(feature = "ssr")]
     fn deliver_reply_unlanded(&mut self, cap: &Capability, reply: Reply) -> Verdict;
@@ -134,6 +137,9 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     }
     fn check_reply_admitted(&self, cap: &Capability) -> Result<(), Verdict> {
         CoreEngine::check_reply_admitted_data(self, cap)
+    }
+    fn http_owner(&self, cap: &Capability) -> Option<HttpOwner<'_>> {
+        self.live_http(cap)
     }
     #[cfg(not(exact_core_no_std))]
     fn replay_delivered(
@@ -550,7 +556,7 @@ where
                     not(exact_core_no_std),
                     not(exact_core_product)
                 ))]
-                if self.inspect.dev.is_some() {
+                if Self::dev_turn(&mut self.inspect, session, &mut self.view, &self.admitted) {
                     dev_turns.push((turn_pos, index, handler_name, old_slots, write_pcs));
                 }
                 #[cfg(not(exact_core_no_std))]
@@ -1114,7 +1120,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 Err(WorkFailure::new(code, &message, ""))
             }
             (false, Reply::Called(Err(error))) => {
-                Err(WorkFailure::new("error", &error.message, ""))
+                Err(WorkFailure::new(error.failure_code(), &error.message, ""))
             }
             (false, Reply::Called(Ok(bytes))) => {
                 let ty = session
@@ -1330,26 +1336,24 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         (verdict, writes)
     }
 
-    /// Window activation is independent of the first responder and session activity.
-    /// Keep the sample across opens, including a window opened in the background.
-    pub fn set_window_focus(&mut self, focused: bool) -> Verdict {
-        let page = self
-            .host
+    fn window_page(&self) -> exact_plan::page::Page {
+        self.host
             .facts
             .as_ref()
             .and_then(|f| f.window_page)
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// Window activation is independent of the first responder and session activity.
+    /// Keep the sample across opens, including a window opened in the background.
+    pub fn set_window_focus(&mut self, focused: bool) -> Verdict {
+        let page = self.window_page();
         self.set_window_page(focused, page.persisted, page.restores)
     }
 
     /// The host sends a complete sample. A retry can arrive after several restores.
     pub fn set_window_page(&mut self, focused: bool, kept: bool, restores: u16) -> Verdict {
-        let current = self
-            .host
-            .facts
-            .as_ref()
-            .and_then(|f| f.window_page)
-            .unwrap_or_default();
+        let current = self.window_page();
         let page = exact_plan::page::Page {
             has_focus: focused && !kept,
             hidden: kept,

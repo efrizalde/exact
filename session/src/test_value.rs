@@ -58,12 +58,21 @@ pub(super) fn read(engine: &CoreEngine, path: &str) -> Result<TestValue, String>
                 ty = field.ty;
                 value = fields.get(index).ok_or("missing field value")?;
             }
+            // Contract's `list.length`. A record's own `length` field is read above.
+            Value::List(items) if part == "length" => {
+                return match parts.next() {
+                    None => Ok(TestValue::Number(items.len() as f64)),
+                    Some(next) => Err(format!("cannot read {next:?} through a list's length")),
+                };
+            }
             Value::List(items) => {
                 let index = part
                     .parse::<usize>()
                     .ok()
                     .filter(|_| part == "0" || matches!(part.as_bytes().first(), Some(b'1'..=b'9')))
-                    .ok_or_else(|| format!("invalid list index {part:?}"))?;
+                    .ok_or_else(|| {
+                        format!("invalid list index {part:?}: use a position or `length`")
+                    })?;
                 ty = row.elem.ok_or("missing list element type")?;
                 value = items.get(index).ok_or_else(|| {
                     format!("index {index} outside list of length {}", items.len())

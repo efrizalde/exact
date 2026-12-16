@@ -22,6 +22,7 @@ pub struct Packages {
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
     pub(super) installed_abi: bool,
+    pub(super) resident: bool,
     pub views: bool,
     pub calls: bool,
 }
@@ -54,29 +55,92 @@ pub fn macos(plan: &Plan, app: &Path) -> Result<Packages, String> {
 }
 
 pub(super) fn resolve(plan: &Plan, app: &Path, target: Target) -> Result<Packages, String> {
-    let mut result = Packages {
-        calls: has_calls(plan),
-        routes: local::protocol_routes(app)?,
-        lock: app.join("modules/Package.resolved"),
-        views: has_views(plan),
-        ..Packages::default()
+    check(plan, app, target).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|error| error.message)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+pub struct ViewRefusal {
+    pub node: Option<exact_plan::NodesId>,
+    pub message: String,
+}
+
+pub fn check_macos(plan: &Plan, app: &Path) -> Result<Packages, Vec<ViewRefusal>> {
+    check(plan, app, Target::Macos)
+}
+
+pub(crate) fn check(plan: &Plan, app: &Path, target: Target) -> Result<Packages, Vec<ViewRefusal>> {
+    let general = |message| {
+        vec![ViewRefusal {
+            node: None,
+            message,
+        }]
     };
-    let legacy = plan.nodes.iter().flat_map(|n| n.bindings.iter()).any(|id| {
-        let b = plan.binding(id);
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_schema::PropId::NativeViewModuleName as u16
-            && crate::selection::literal_string(plan, b.expr)
-                .and_then(|tag| plan.view_named(tag))
-                .is_none_or(|v| !plan.str(v.package).starts_with("local/"))
-    });
-    if legacy {
-        result.views = true;
-        result.legacy_root = Some(app.join("modules/apple"));
-        result.legacy = super::discover_swift_sources(app)?;
-        if result.legacy.is_empty() {
-            return Err("native views require an implementation in `modules/apple/*.swift`. Define an `ExactModule` subclass and `let exactModule: ExactModule.Type = ...`.".into());
+    let mut seen = BTreeSet::new();
+    let mut uses = Vec::new();
+    for (index, node) in plan.nodes.iter().enumerate() {
+        for id in node.bindings.iter() {
+            let b = plan.binding(id);
+            if b.kind != exact_plan::BindingKind::Prop
+                || b.id != exact_schema::PropId::NativeViewModuleName as u16
+            {
+                continue;
+            }
+            let tag = crate::selection::literal_string(plan, b.expr);
+            if tag
+                .and_then(|name| plan.view_named(name))
+                .is_some_and(|v| plan.str(v.package).starts_with("local/"))
+            {
+                continue;
+            }
+            if seen.insert(tag) {
+                uses.push((exact_plan::NodesId(index as u32), tag));
+            }
         }
     }
+    let mut result = Packages {
+        calls: has_calls(plan),
+        routes: local::protocol_routes(app).map_err(general)?,
+        lock: app.join("modules/Package.resolved"),
+        views: has_views(plan) || !uses.is_empty(),
+        ..Packages::default()
+    };
+    if !uses.is_empty() {
+        result.legacy_root = Some(app.join("modules/apple"));
+        result.legacy = super::discover_swift_sources(app).map_err(general)?;
+        if result.legacy.is_empty() {
+            const FIX: &str =
+                "Define an `ExactModule` subclass and `let exactModule: ExactModule.Type = ...`.";
+            return Err(uses
+                .into_iter()
+                .map(|(node, tag)| {
+                    let view = tag.map_or_else(
+                        || "A native view".into(),
+                        |name| format!("Native view `{name}`"),
+                    );
+                    ViewRefusal {
+                        node: Some(node),
+                        message: format!(
+                            "{view} requires an implementation in `modules/apple/*.swift`. {FIX}"
+                        ),
+                    }
+                })
+                .collect());
+        }
+    }
+    resolve_packages(plan, app, target, result).map_err(general)
+}
+
+fn resolve_packages(
+    plan: &Plan,
+    app: &Path,
+    target: Target,
+    mut result: Packages,
+) -> Result<Packages, String> {
     let mut seen = BTreeMap::new();
     for id in plan
         .package_extensions()

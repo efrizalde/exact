@@ -9,6 +9,5 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 game=$(cd "$here/../.." && pwd)
 bun "$here/art/pin.mjs" "$here/assets/art"
 mkdir -p "$here/target/art"
-cargo run $build_profile --manifest-path "$game/Cargo.toml" -p exact-game-plant-life --example description --quiet -- "$here/target/art/description"
-rm -rf "$here/target/art/baked"
+cargo run $build_profile --manifest-path "$game/Cargo.toml" -p exact-game-plant-life --no-default-features --features native-window --example description --quiet -- "$here/target/art/description"
 cargo run --manifest-path "$game/Cargo.toml" -p exact-game-scene-text --bin scene-check --quiet -- "$here/target/art/description" "$here/looks" --looks "$here/target/art/looks" --look-rust "$here/target/art/looks.rs" --look-package exact-game-plant-life --assets "$here/assets" "$here/target/art/baked"

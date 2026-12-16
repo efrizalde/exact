@@ -28,5 +28,33 @@
         "minHeight": 480
       }
     }
+  },
+  "regions": {
+    "version": 1,
+    "profile": "showcase",
+    "transport": "private-sample",
+    "artifacts": "native-preview",
+    "sites": [
+      {
+        "anchor": "showcase-feed",
+        "provider": "showcaseScreen"
+      },
+      {
+        "anchor": "mortgage",
+        "provider": "mortgage"
+      },
+      {
+        "anchor": "quiz",
+        "provider": "quiz"
+      },
+      {
+        "anchor": "visuals",
+        "provider": "visuals"
+      },
+      {
+        "anchor": "pendulum",
+        "provider": "preview"
+      }
+    ]
   }
 }

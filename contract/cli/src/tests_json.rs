@@ -295,6 +295,13 @@ fn step_json(step: &Step, s: &mut String) {
         Step::Fold { degrees, .. } => {
             s.push_str(&format!("{{\"op\":\"fold\",\"degrees\":{degrees}"));
         }
+        Step::KeyboardHeight { points, .. } => {
+            s.push_str("{\"op\":\"keyboard-height\",");
+            match points {
+                Some(value) => s.push_str(&format!("\"points\":{value}")),
+                None => s.push_str("\"clear\":true"),
+            }
+        }
         Step::AwaitKeyboard { overlap, .. } => {
             s.push_str(&format!(
                 "{{\"op\":\"await-keyboard\",\"overlap\":{overlap}"
@@ -412,6 +419,26 @@ fn step_json(step: &Step, s: &mut String) {
             }
             if let Some(tolerance) = tolerance {
                 s.push_str(&format!(",\"tolerance\":{tolerance}"));
+            }
+        }
+        Step::ExpectDrag {
+            target,
+            present,
+            kind,
+            value,
+            name,
+            ..
+        } => {
+            s.push_str(r#"{"op":"expect-drag","target":"#);
+            q(target, s);
+            s.push_str(&format!(r#","present":{present}"#));
+            for (key, part) in [("kind", kind), ("value", value), ("name", name)] {
+                if let Some(part) = part {
+                    s.push(',');
+                    q(key, s);
+                    s.push(':');
+                    q(part, s);
+                }
             }
         }
         Step::ExpectText { target, value, .. } => {

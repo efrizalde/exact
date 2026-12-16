@@ -92,6 +92,10 @@ path = "contract"
 owner = "contract"
 
 [[owner]]
+path = "docs"
+owner = "contract"
+
+[[owner]]
 path = "forma"
 owner = "contract"
 

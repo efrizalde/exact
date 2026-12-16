@@ -356,6 +356,13 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// Commit a resting keyboard overlap in an authored test.
+    KeyboardHeight {
+        /// Logical points, or None to release the test override.
+        points: Option<f64>,
+        /// Where.
+        span: Span,
+    },
     /// `await keyboard overlap` / `await keyboard no overlap` (LLP 1039 D11):
     /// wait on iOS simulator or Android API 31+ for the current generation's
     /// accepted resting overlap to be > 0 or == 0.
@@ -440,6 +447,21 @@ pub enum Step {
         /// The text.
         value: String,
         /// Where.
+        span: Span,
+    },
+    /// Inspect a mounted source without starting a drag (LLP 1263.003 D1).
+    ExpectDrag {
+        /// Source test ID.
+        target: String,
+        /// A missing kind asks for the complete absence of an offer.
+        kind: Option<String>,
+        /// A required representation, or a forbidden one.
+        present: bool,
+        /// Optional exact text or app-local value.
+        value: Option<String>,
+        /// Optional exported file name.
+        name: Option<String>,
+        /// Source extent.
         span: Span,
     },
     /// `reload`: the app restarts on the scratch store it had, so what it

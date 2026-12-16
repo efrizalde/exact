@@ -1,0 +1,22 @@
+{
+  "app": {
+    "id": "org.exact.assistant",
+    "name": "Notes Assistant"
+  },
+  "regions": {
+    "version": 1,
+    "profile": "assistant",
+    "transport": "private-sample",
+    "artifacts": "none",
+    "sites": [
+      {
+        "anchor": "assistant-feed",
+        "provider": "assistantFeed"
+      },
+      {
+        "anchor": "conversation",
+        "provider": "messages.id"
+      }
+    ]
+  }
+}

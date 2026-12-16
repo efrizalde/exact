@@ -178,6 +178,14 @@ impl VulkanDevice {
         Self::open(requested, false, true)
     }
 
+    /// Open an offscreen queue whose main transfer is a picture back to the CPU.
+    /// Prefer coherent host-cached staging for this queue, including its uploads.
+    pub fn for_readback(requested: Capabilities) -> Result<Self, String> {
+        let mut device = Self::new(requested)?;
+        device.belt = Belt::readback();
+        Ok(device)
+    }
+
     pub fn with_validation(requested: Capabilities) -> Result<Self, String> {
         Self::open(requested, true, true)
     }
@@ -345,7 +353,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     || entry
                         .vertex_inputs
                         .iter()
-                        .any(|&v| v >= limits.max_vertex_input_attributes)
+                        .any(|v| v.location >= limits.max_vertex_input_attributes)
             }) {
                 return Err("Vulkan shader slot limit; fix: reduce shader binding groups or vertex locations".into());
             }
@@ -447,6 +455,7 @@ impl<M: Mode> GraphicsQueue<M> {
             .map_err(failed)?;
         let mut next = Self::from_context(cx, self.capabilities(), self.validation, self.timeline)
             .map_err(failed)?;
+        next.belt.readback = self.belt.readback;
         #[cfg(all(test, feature = "surface-tests"))]
         if let Some(b) = &mut self.cx.trace.borrow_mut().boundary {
             b.next = Some(next.cx.trace.clone());

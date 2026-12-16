@@ -174,6 +174,21 @@ fn screen_urls_boot_the_picker_and_the_deck() {
 }
 
 #[test]
+fn station_markers_center_on_the_drawn_line() {
+    let mut engine = caltrain::boot(caltrain::build().unwrap()).unwrap();
+    let tables = engine.project_tables().unwrap().unwrap();
+    let item = |id| tables.items.iter().find(|i| i.node.node == id).unwrap();
+    let map = item(node_of(&mut engine, "line-map"));
+    assert!(map.node.width > 0.);
+    for station in ["map-sf", "map-mv"] {
+        let row = item(node_of(&mut engine, station));
+        let marker = item(row.children[1]).node;
+        let center = row.node.x + marker.x + marker.width / 2.;
+        assert_eq!(center, map.node.width / 2., "{station}");
+    }
+}
+
+#[test]
 fn the_home_screen_shows_both_boards_with_live_countdowns() {
     let mut data = caltrain_data::Caltrain;
     let mut engine = caltrain::boot(caltrain::build().unwrap()).unwrap();

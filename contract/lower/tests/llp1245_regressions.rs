@@ -688,3 +688,157 @@ fn a_conditional_range_error_survives_an_inactive_zero_denominator() {
         );
     }
 }
+
+#[test]
+fn grouped_row_padding_applies_to_nested_rows_and_respects_authored_boxes() {
+    use exact_kernel_style::{PropId, StyleId};
+    use exact_plan::{BindingKind, Code, Opcode, StrId};
+
+    let source = r##"style FixedHeight
+  height=68
+style Tight
+  padding-block=4
+component App
+  state fixed = false
+  view
+    list listStyle="inset-grouped"
+      section
+        row gap=12 testId="nested"
+          row flex=1 gap=10 align-items="center"
+            image "symbol:star" width=24 height=24
+            column
+              text "Steps"
+              text "42"
+          row flex=1 gap=10 align-items="center"
+            image "symbol:heart" width=24 height=24
+            column
+              text "Streak"
+              text "7"
+        row testId="plain"
+          text "Title"
+        row testId="subtitle-row"
+          column testId="subtitle-col"
+            text "Title"
+            text "Detail"
+        row height=68 testId="fixed-68"
+          text "Tall"
+        row height=44 testId="fixed-44"
+          text "Compact"
+        row class=FixedHeight testId="fixed-class"
+          text "Class height"
+        row testId="boxed-sub-row"
+          column testId="boxed-sub-col" background-color="#eeeeee"
+            text "Title"
+            text "Detail"
+        row padding-block=4 testId="pad-block"
+          text "Block"
+        row padding=8 testId="pad-all"
+          text "All"
+        row padding-top=6 testId="pad-top"
+          text "Top only"
+        row class=Tight testId="pad-class"
+          text "Class pad"
+        row height=(fixed ? 68 : none) testId="cond-fixed"
+          text "Conditional"
+"##;
+    let (plan, _) = lower_all_with_design(source, None).expect("grouped list compiles");
+
+    let const_str = |code: Code| -> Option<&str> {
+        let (bytes, _) = plan.read_code(plan.code(code));
+        if bytes.len() == 6 && bytes[0] == Opcode::Str as u8 && bytes[5] == Opcode::Return as u8 {
+            Some(plan.str(StrId(u32::from_le_bytes(bytes[1..5].try_into().ok()?))))
+        } else {
+            None
+        }
+    };
+    let const_num = |code: Code| -> Option<f64> {
+        let (bytes, _) = plan.read_code(plan.code(code));
+        if bytes.len() == 10 && bytes[0] == Opcode::Number as u8 && bytes[9] == Opcode::Return as u8
+        {
+            Some(f64::from_le_bytes(bytes[1..9].try_into().ok()?))
+        } else {
+            None
+        }
+    };
+    let node_by_id = |id: &str| -> usize {
+        plan.nodes
+            .iter()
+            .position(|node| {
+                node.bindings.iter().any(|bid| {
+                    let row = plan.bindings.get(bid.0 as usize).unwrap();
+                    row.kind == BindingKind::Prop
+                        && row.id == PropId::TestId as u16
+                        && const_str(row.expr) == Some(id)
+                })
+            })
+            .unwrap_or_else(|| panic!("missing node with testId={id:?}"))
+    };
+    let last_style = |id: &str, style: StyleId| {
+        let node = plan.nodes.get(node_by_id(id)).unwrap();
+        node.bindings
+            .iter()
+            .map(|bid| plan.bindings.get(bid.0 as usize).unwrap())
+            .filter(|row| row.kind == BindingKind::Style && row.id == style as u16)
+            .last()
+    };
+
+    for id in ["nested", "plain", "subtitle-row"] {
+        for side in [StyleId::PaddingTop, StyleId::PaddingBottom] {
+            let binding = last_style(id, side).unwrap_or_else(|| panic!("{id} missing {side:?}"));
+            assert!(!binding.written, "{id} {side:?} should come from sheet");
+            assert_eq!(
+                const_str(binding.expr),
+                Some("-exact-grouped-row-padding-block"),
+                "{id} {side:?}"
+            );
+        }
+    }
+    for side in [StyleId::PaddingTop, StyleId::PaddingBottom] {
+        let binding = last_style("subtitle-col", side).expect("subtitle-col padding");
+        assert!(!binding.written);
+        assert_eq!(
+            const_str(binding.expr),
+            Some("-exact-grouped-lines-padding-block")
+        );
+    }
+    for id in [
+        "fixed-68",
+        "fixed-44",
+        "fixed-class",
+        "boxed-sub-row",
+        "boxed-sub-col",
+    ] {
+        for side in [StyleId::PaddingTop, StyleId::PaddingBottom] {
+            assert!(
+                last_style(id, side).is_none(),
+                "{id} should omit {side:?} when an authored box is present"
+            );
+        }
+    }
+    for (id, expected) in [("pad-block", 4.0), ("pad-all", 8.0), ("pad-class", 4.0)] {
+        for side in [StyleId::PaddingTop, StyleId::PaddingBottom] {
+            let binding = last_style(id, side).unwrap_or_else(|| panic!("{id} missing {side:?}"));
+            assert!(binding.written, "{id} {side:?} should stay authored");
+            assert_eq!(const_num(binding.expr), Some(expected), "{id} {side:?}");
+        }
+    }
+    let top = last_style("pad-top", StyleId::PaddingTop).expect("pad-top top");
+    assert!(top.written);
+    assert_eq!(const_num(top.expr), Some(6.0));
+    let bottom = last_style("pad-top", StyleId::PaddingBottom).expect("pad-top bottom");
+    assert!(!bottom.written);
+    assert_eq!(
+        const_str(bottom.expr),
+        Some("-exact-grouped-row-padding-block")
+    );
+    for side in [StyleId::PaddingTop, StyleId::PaddingBottom] {
+        let binding =
+            last_style("cond-fixed", side).unwrap_or_else(|| panic!("cond-fixed {side:?}"));
+        assert!(!binding.written);
+        assert_eq!(
+            const_str(binding.expr),
+            None,
+            "conditional box should keep conditional {side:?}"
+        );
+    }
+}

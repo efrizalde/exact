@@ -9,6 +9,11 @@ use exact_engine_api::*;
 use exact_plan::Plan;
 use exact_scene::Snapshot;
 
+#[path = "support/indexed.rs"]
+mod indexed;
+#[path = "support/line_clamp.rs"]
+mod line_clamp;
+
 const VIEWPORT: Viewport = Viewport {
     width: 390.,
     height: 844.,
@@ -64,6 +69,64 @@ fn find(engine: &mut impl Engine, id: &str) -> Node {
         panic!("missing {id}");
     };
     node
+}
+
+fn check_fractional_bars(mut engine: impl Engine) {
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    drain_scene(&mut engine, &mut scene);
+    let bar = find(&mut engine, "bar");
+    assert_eq!(scene.item(bar).unwrap().node.width, 300.);
+    let go = find(&mut engine, "go");
+    assert_eq!(engine.post(Event::Press { node: go }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    drain_scene(&mut engine, &mut scene);
+    for id in ["bar", "row-0", "row-1", "row-2", "row-3"] {
+        let node = find(&mut engine, id);
+        let width = scene.item(node).unwrap().node.width;
+        assert!((width - 297.18).abs() <= 1. / 64., "{id}: {width}");
+    }
+}
+
+fn fractional_bar_plan() -> Plan {
+    Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/fractional-percent.plan"
+    )))
+    .unwrap()
+}
+
+#[test]
+fn fractional_percent_widths_update_existing_bars_and_mount_new_rows() {
+    check_fractional_bars(CoreEngine::new(&fractional_bar_plan(), 7, measured()).unwrap());
+}
+
+#[test]
+fn fractional_percent_parser_is_absent_for_numeric_and_pixel_rows() {
+    const PIXELS: Links = include!(concat!(env!("OUT_DIR"), "/row-length.with.rs"));
+    const NUMBER: Links = include!(concat!(env!("OUT_DIR"), "/row-length.without.rs"));
+    assert_eq!(
+        [NUMBER, PIXELS].map(|links| links.selection() & (BOUND_STYLE | MOUNTED_STYLE)),
+        [BOUND_STYLE; 2]
+    );
+}
+
+#[test]
+fn fractional_percent_widths_reach_mounted_rows_in_a_generated_product() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/fractional-percent.with.rs"));
+    const STATIC_ROWS: Links = include!(concat!(env!("OUT_DIR"), "/fractional-percent.without.rs"));
+    let plan = fractional_bar_plan();
+    check_fractional_bars(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, measured(), LINKS)
+        .unwrap(),
+    );
+    assert_ne!(LINKS.selection() & MOUNTED_STYLE, 0);
+    assert_eq!(STATIC_ROWS.selection() & MOUNTED_STYLE, 0);
 }
 
 #[test]
@@ -1158,6 +1221,15 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
             | exact_core_plan::CENTERED_CAPTION
             | exact_core_plan::GUARD_CALLS
     );
+    // The same bit selects the regional reader in a product with keyed rows.
+    bits = 0;
+    pair!(
+        "hidden-scroll-text",
+        HIDDEN_TEXT,
+        "style.visibility",
+        "regions.arm-bindings"; [48., 0., 48.]
+    );
+    assert_eq!(bits, HIDDEN_TEXT);
     pair!("bound-block", 0, "style.value-unlinked"; [28., 0., 28.]);
     pair!("block-slot", 0, "style.value-unlinked"; [0., 24., 0.]);
     pair!("block-option", 0, "style.value-unlinked"; [24., 0., 24.]);
@@ -1391,3 +1463,6 @@ fn optional_display_selects_only_the_option_match() {
         assert_eq!(actual.item(button).unwrap().node.y, y);
     }
 }
+
+#[path = "support/apple_forms.rs"]
+mod apple_forms;

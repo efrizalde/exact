@@ -105,6 +105,12 @@ const NAMED: [&str; 14] = [
 /// `Meta+Shift+K`) is the key `name` (`KeyboardEvent.key`) with exactly the modifiers
 /// `held`. The key is compared without case. A keypad's keys hold no modifier.
 pub fn chord_matches(chord: &str, name: &str, held: Held) -> bool {
+    parse_chord(chord).is_some_and(|(key, modifiers)| {
+        modifiers == held && key.to_lowercase() == name.to_lowercase()
+    })
+}
+
+pub(crate) fn parse_chord(chord: &str) -> Option<(&str, Held)> {
     let mut parts: Vec<&str> = chord.split('+').collect();
     // A chord that ends in the plus key is spelt with `Plus` or with a second `+`.
     let key = if chord == "+" {
@@ -126,16 +132,20 @@ pub fn chord_matches(chord: &str, name: &str, held: Held) -> bool {
         .and_then(|n| n.parse::<u8>().ok())
         .is_some_and(|n| (1..=35).contains(&n) && key == format!("F{n}"));
     if key.chars().count() != 1 && !NAMED.contains(&key) && !function {
-        return false;
+        return None;
     }
     let modifier = |part: &&str| matches!(*part, "Meta" | "Control" | "Alt" | "Shift");
     if !parts.iter().all(modifier) {
-        return false;
+        return None;
     }
     let has = |modifier: &str| parts.contains(&modifier);
-    has("Meta") == held.meta
-        && has("Control") == held.control
-        && has("Alt") == held.alt
-        && has("Shift") == held.shift
-        && key.to_lowercase() == name.to_lowercase()
+    Some((
+        key,
+        Held {
+            meta: has("Meta"),
+            control: has("Control"),
+            alt: has("Alt"),
+            shift: has("Shift"),
+        },
+    ))
 }

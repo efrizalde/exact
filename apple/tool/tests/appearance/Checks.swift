@@ -84,7 +84,9 @@ final class AppearanceChecks {
       return
     }
     ticks = 0
-    if CommandLine.arguments.contains("--paint-runs") {
+    if CommandLine.arguments.contains("--paint-runs")
+      || CommandLine.arguments.contains("--paint-glyphs")
+    {
       readParagraph(host)
       return
     }
@@ -238,6 +240,35 @@ final class AppearanceChecks {
       finish()
     }
   }
+  func checkGroupedLines(_ host: SessionView, _ snapshot: Snapshot) {
+    let labels = host.views.values.compactMap { $0 as? UILabel }
+    guard let label = labels.first(where: { $0.text == "Atlas" }),
+      let card = UInt32(exactly: snapshot.parent(snapshot.parent(label.tag))),
+      let layer = host.layers[card] ?? host.views[card]?.layer,
+      let shape = layer.sublayers?.compactMap({ $0 as? CAShapeLayer }).first,
+      let path = shape.path
+    else {
+      check(false, "missing grouped row separators")
+      return
+    }
+    func line(_ title: String, _ x: CGFloat?) -> Bool {
+      guard let label = labels.first(where: { $0.text == title }),
+        let text = snapshot.node(label.tag), let row = snapshot.node(snapshot.parent(label.tag))
+      else { return false }
+      let y = row.frame.maxY
+      func inside(_ x: CGFloat, _ dy: CGFloat = -0.5) -> Bool {
+        path.contains(CGPoint(x: x, y: y + dy))
+      }
+      guard let x else { return !inside(100) }
+      let end = row.frame.maxX - 20
+      return abs(text.frame.minX - x) < 0.5 && inside(x + 0.5) && !inside(x - 0.5)
+        && inside(end - 0.5) && !inside(end + 0.5) && !inside(100, -1.5) && !inside(100, 0.5)
+    }
+    check(line("Atlas", 20), "plain row separator")
+    check(line("Starred", 60), "symbol row separator")
+    check(line("Offset", stage == 1 ? 31 : 24), "separator follows title")
+    check(line("Custom", nil) && line("Last", nil), "author and end edges")
+  }
   func checkHeaders(_ host: SessionView) {
     guard let snapshot = host.snapshot,
       let label = host.views.values.compactMap({ $0 as? UILabel }).first(where: {
@@ -257,6 +288,7 @@ final class AppearanceChecks {
       check(false, "header geometry missing")
       return
     }
+    checkGroupedLines(host, snapshot)
     let natural = section.frame.minY + header.frame.minY
     let bottom = section.frame.maxY - header.frame.height
     let content = scroll.contentSize
@@ -322,8 +354,7 @@ final class AppearanceChecks {
       ])
     }
     guard let snapshot = host.snapshot,
-      let pair = host.views.first(where: { $0.value.accessibilityIdentifier == "runs" }),
-      let label = pair.value as? UILabel
+      let pair = host.views.first(where: { $0.value.accessibilityIdentifier == "runs" })
     else {
       check(false, "missing paragraph")
       report()
@@ -337,6 +368,42 @@ final class AppearanceChecks {
         return
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+      return
+    }
+    if CommandLine.arguments.contains("--paint-glyphs") {
+      let view = pair.value
+      check(type(of: view) == host.tier2TextViewType(pair.key), "expected a shaped paragraph")
+      let width = Int(view.bounds.width)
+      let height = Int(view.bounds.height)
+      guard
+        let ctx = CGContext(
+          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+        let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self)
+      else {
+        check(false, "empty paragraph")
+        report()
+        return
+      }
+      view.layer.render(in: ctx)
+      let yellow = stride(from: 0, to: width * height * 4, by: 4).contains { i in
+        bytes[i] > 240 && bytes[i + 1] > 200 && bytes[i + 2] < 20
+      }
+      check(yellow == (stage == 0), "unexpected highlight")
+      if stage == 0 {
+        paintRevision = snapshot.header.revision
+        stage += 1
+        button("Advance")?.sendActions(for: .touchUpInside)
+        DispatchQueue.main.async { self.next() }
+      } else {
+        report()
+      }
+      return
+    }
+    guard let label = pair.value as? UILabel else {
+      check(false, "expected a label")
+      report()
       return
     }
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
@@ -434,6 +501,12 @@ final class AppearanceChecks {
       let expected = UIFont.systemFont(ofSize: 17, weight: stage == 0 ? .semibold : .regular)
       check(font == expected, "run font \(String(describing: font))")
       for offset in [0, 6] {
+        let fill = runs.attribute(.backgroundColor, at: offset, effectiveRange: nil) as? UIColor
+        let background = colour(fill, host.traitCollection)?.map { Int(($0 * 255).rounded()) }
+        let highlighted = offset == 6 && stage == 0
+        check(
+          highlighted ? background == [255, 221, 0, 255] : (background?.last ?? 0) == 0,
+          "run background at \(offset) in stage \(stage): \(String(describing: background))")
         let ink = runs.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? UIColor
         let rgba = colour(ink, host.traitCollection)?.map { Int(($0 * 255).rounded()) }
         let expected =

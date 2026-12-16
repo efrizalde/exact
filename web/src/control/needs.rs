@@ -42,11 +42,7 @@ impl Needs {
     }
 }
 
-pub(crate) fn readonly_diagnostic(
-    site: usize,
-    map: &contract::SourceMap,
-    app: &Path,
-) -> exact_diag::Diagnostic {
+pub(crate) fn readonly_diagnostic(range: Option<exact_diag::Range>) -> exact_diag::Diagnostic {
     let id = exact_diag::Id {
         name: "web.control-readonly",
         class: exact_diag::Class::Finding,
@@ -57,7 +53,7 @@ pub(crate) fn readonly_diagnostic(
         id,
         "This bound text field defaults to readonly. To allow edits, add a reader or set readonly=false.",
     );
-    finding.range = crate::provenance::range(map, site, app).ok();
+    finding.range = range;
     finding
 }
 
@@ -76,6 +72,7 @@ pub(crate) fn needs(plan: &Plan, map: &contract::SourceMap, app: &Path) -> Needs
         early_input_source: verdict.location(plan, map, app),
         ..Needs::default()
     };
+    let mut ranges = crate::provenance::NodeRanges::new(map);
     for (site, node) in plan.nodes.iter().enumerate() {
         if !crate::regions::included(plan, node.parent, node.arm) {
             continue;
@@ -109,18 +106,16 @@ pub(crate) fn needs(plan: &Plan, map: &contract::SourceMap, app: &Path) -> Needs
         ].into_iter().filter_map(|(name, selected)| selected.then_some(name)).collect();
         if !parts.is_empty() {
             needs.union.extend(parts.iter().copied());
-            let tag = crate::projection::nodes::plan_element(plan, &node)
-                .ok()
-                .map(|(tag, _)| tag);
-            let test_id = props::literal(plan, site, PropId::TestId);
-            let source = crate::provenance::range(map, site, app)
-                .ok()
-                .map(|r| format!("{}:{}", r.file, r.line));
             needs.control_sources.push(ControlSource {
                 site,
-                tag,
-                test_id,
-                source,
+                tag: crate::projection::nodes::plan_element(plan, &node)
+                    .ok()
+                    .map(|(tag, _)| tag),
+                test_id: props::literal(plan, site, PropId::TestId),
+                source: ranges
+                    .range(site, app)
+                    .ok()
+                    .map(|r| format!("{}:{}", r.file, r.line)),
                 parts: parts.clone(),
             });
             needs.controls.push((site, parts));

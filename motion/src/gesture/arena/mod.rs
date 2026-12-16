@@ -72,7 +72,7 @@ enum SpecState {
     },
     Pinch {
         pair: Option<[ContactKey; 2]>,
-        anchor_span: Option<f64>,
+        anchor: Option<(f64, [f64; 2])>,
         scale: f64,
         focal: [f64; 2],
         tracker: VelocityTracker,
@@ -116,7 +116,7 @@ impl SpecState {
             },
             GestureSpec::Pinch { .. } => Self::Pinch {
                 pair: None,
-                anchor_span: None,
+                anchor: None,
                 scale: 1.0,
                 focal: [0.0, 0.0],
                 tracker: VelocityTracker::new(),
@@ -242,7 +242,7 @@ struct SequenceEdge {
 /// Session-scoped gesture recognizer arena and unified contact table (`LLP 1215.000`).
 #[derive(Debug, Clone, Default)]
 pub struct GestureArena {
-    next_gesture_id: u32,
+    pub(super) next_gesture_id: u32,
     next_generation: u64,
     last_time_s: f64,
     contacts: BTreeMap<u32, ActiveContact>,
@@ -295,6 +295,13 @@ impl GestureArena {
             },
         );
         Ok(id)
+    }
+
+    pub(super) fn pinch_anchor(&self, id: GestureId) -> Option<[f64; 2]> {
+        match &self.recognizers.get(&id)?.spec_state {
+            SpecState::Pinch { anchor, .. } => anchor.map(|(_, focal)| focal),
+            _ => None,
+        }
     }
 
     pub(super) fn register_photo_pair(

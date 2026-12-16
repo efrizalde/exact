@@ -509,6 +509,7 @@ component App:
     for host in [
         AdmissionHost::AppKit,
         AdmissionHost::UIKit,
+        AdmissionHost::Gtk,
         AdmissionHost::AndroidCanvas,
         AdmissionHost::Portable,
     ] {
@@ -546,7 +547,7 @@ component App:
                 ))
             ));
         }
-        if host == AdmissionHost::Portable {
+        if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
                 "style.layout_transition",
                 "style.rotate",
@@ -585,7 +586,7 @@ component App:
         } else {
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
-        if !apple {
+        if !apple && host != AdmissionHost::Gtk {
             for edge in ["top", "right", "bottom", "left"] {
                 assert!(expected.remove(&format!("style.scroll_margin_{edge}")));
                 assert!(expected.remove(&format!("style.scroll_padding_{edge}")));
@@ -595,15 +596,16 @@ component App:
         assert_eq!(
             classified.missing.keys().cloned().collect::<BTreeSet<_>>(),
             keys.difference(&expected).cloned().collect(),
-            "appkit={}, uikit={}",
+            "appkit={}, uikit={}, gtk={}",
             host == AdmissionHost::AppKit,
-            host == AdmissionHost::UIKit
+            host == AdmissionHost::UIKit,
+            host == AdmissionHost::Gtk
         );
     }
 }
 
 #[test]
-fn apple_hosts_admit_error_only_on_images() {
+fn desktop_and_apple_hosts_admit_error_only_on_images() {
     let source = r#"component App:
   state result = ""
   action failed(message: string):
@@ -616,7 +618,11 @@ fn apple_hosts_admit_error_only_on_images() {
     let image = contract::compile(source).unwrap();
     let inspect = |host, plan: &Plan| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap();
     let iframe = contract::compile(&source.replace("image \"", "iframe src=\"")).unwrap();
-    for host in [AdmissionHost::UIKit, AdmissionHost::AppKit] {
+    for host in [
+        AdmissionHost::UIKit,
+        AdmissionHost::AppKit,
+        AdmissionHost::Gtk,
+    ] {
         let accepted = inspect(host, &image);
         assert_eq!(accepted.used.get("handlers.event.error"), Some(&1));
         assert!(!accepted.missing.contains_key("handlers.event.error"));
@@ -1164,4 +1170,34 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
         support::held_kind(column),
         Some(exact_core::scene_delta::columns::Kind::Str)
     ));
+}
+
+#[test]
+fn clip_rule_needs_a_literal_on_a_vector_node() {
+    let inspect = |body: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  state rule = \"evenodd\"\n  view:\n    {body}\n"
+        ))
+        .unwrap();
+        DYNAMIC
+            .admit_on(AdmissionHost::AppKit, &plan, |_, _| {})
+            .unwrap()
+            .missing
+    };
+    let svg = |rule| {
+        format!(
+            r#"svg width=24 height=24 viewBox="0 0 24 24" clip-rule="nonzero":
+      path d="M0 0H1V1Z" clip-rule={rule}"#
+        )
+    };
+    let accepted = inspect(&svg(r#""evenodd""#));
+    assert!(accepted.is_empty(), "{accepted:?}");
+    for body in [svg("rule"), r#"view clip-rule="nonzero""#.into()] {
+        let missing = inspect(&body);
+        assert_eq!(
+            missing.get("value.style.clip_rule"),
+            Some(&1),
+            "{missing:?}"
+        );
+    }
 }

@@ -2,6 +2,47 @@
 //! to stay under the 1,500-line source cap).
 use super::*;
 
+// The box already adds authored padding. A UIKit title needs the fallback
+// allowance only along axes whose insets the button still owns.
+#[derive(Clone, Copy)]
+pub(super) struct ButtonChrome {
+    pub(super) standard: bool,
+    horizontal: bool,
+    vertical: bool,
+}
+
+impl ButtonChrome {
+    fn for_title(style: &ComputedStyle) -> Self {
+        use exact_core::style_ir::StylePropId as P;
+        let owns = |a, b| {
+            !cfg!(target_os = "ios")
+                || !(style.written(P::PADDING) || (style.written(a) && style.written(b)))
+        };
+        Self {
+            standard: style.appearance != 2,
+            horizontal: owns(P::PAD_LEFT, P::PAD_RIGHT),
+            vertical: owns(P::PAD_TOP, P::PAD_BOTTOM),
+        }
+    }
+
+    pub(super) fn dimensions(self, height: i32) -> [i32; 3] {
+        // AppKit's push cell adds 24 points to the rounded title width.
+        [
+            if self.standard && self.horizontal {
+                24 * 64
+            } else {
+                0
+            },
+            if self.standard && self.vertical {
+                12 * 64
+            } else {
+                0
+            },
+            if self.vertical { height } else { 0 },
+        ]
+    }
+}
+
 impl CoreLayoutDriver {
     /// Rebuild dirty native buttons and pop-ups once per flush after installing
     /// the session's `TextSource` (`LLP 1258.003` D1).
@@ -29,9 +70,6 @@ impl CoreLayoutDriver {
             let face = symbol.and_then(|child| self.intrinsic.get(&child).copied());
             let effective_font =
                 caption_font.unwrap_or_else(|| font_size(LayoutKind::Button, style));
-            // AppKit's push cell adds 24 pt to the rounded title width.
-            // The signed window checks this allowance against cellSize.
-            let chrome_x = if style.appearance == 2 { 0 } else { 24 * 64 };
             #[cfg(exact_button_metrics)]
             let measured = leaf::button::configured(style, &self.measurer.borrow());
             #[cfg(exact_button_metrics)]
@@ -57,7 +95,7 @@ impl CoreLayoutDriver {
                 None,
                 effective_font,
                 face,
-                Some(chrome_x),
+                Some(ButtonChrome::for_title(style)),
                 self.measurer.clone(),
                 self.asked.clone(),
             );

@@ -53,8 +53,7 @@ pub fn bake_metal(
 /// Translates each entry the library holds on its own, as the reference executor's
 /// translator gives a driver: a translation of several vertex entries that pull vertices
 /// declares each pulled buffer's type once for each of them. A vertex entry is held only
-/// when the layouts serve it (`exact_gpu_manifest::serves`); no pipeline can pair any other
-/// with them, and a layout whose formats disagree with an input is refused as on Vulkan.
+/// when the layouts supply all its input locations with compatible numeric kinds.
 pub(super) fn translate(
     shader: &Shader,
     layouts: &[VertexLayout],
@@ -67,7 +66,7 @@ pub(super) fn translate(
     if layouts.len() > usize::from(SIZES_BUFFER_SLOT) {
         return Err("vertex buffer slot overflow: reserve buffer 30 for sizes".into());
     }
-    crate::reflect::vertex_types(&shader.module, &[layouts])?;
+    check_vertex_layout(&shader.reflection.entries, layouts)?;
     let mappings = vertex_mappings(layouts)?;
     let entries = &shader.reflection.entries;
     let mut options = msl::Options {

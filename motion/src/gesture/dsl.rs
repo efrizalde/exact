@@ -171,7 +171,16 @@ pub fn parse_gesture_dsl(input: &str) -> Result<GestureDsl, GestureError> {
             }
         }
     }
-    for rel in &relations {
+    add_relations(&mut arena, &relations, &clause_gids)?;
+    Ok(GestureDsl { clauses, relations })
+}
+
+pub(super) fn add_relations(
+    arena: &mut GestureArena,
+    relations: &[DslRelation],
+    clause_gids: &[GestureId],
+) -> Result<(), GestureError> {
+    for rel in relations {
         let lookup = |idx: usize| -> Result<GestureId, GestureError> {
             clause_gids
                 .get(idx)
@@ -203,7 +212,7 @@ pub fn parse_gesture_dsl(input: &str) -> Result<GestureDsl, GestureError> {
         arena.add_relation(arena_rel)?;
     }
 
-    Ok(GestureDsl { clauses, relations })
+    Ok(())
 }
 
 fn split_top_level(input: &str) -> Result<Vec<&str>, GestureError> {

@@ -180,7 +180,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate {
     // The selected slot takes the outlet's navigation controller before UIKit shows it.
     let entered = adoptOutletNav(
       outlet: bar.outlet, into: slotControllers[selectedTabIndex], on: session)
-    selectTab(tbc: tbc, index: selectedTabIndex)
+    selectTab(tbc: tbc, index: selectedTabIndex, animate: !entered && !hidden && bar.hidden == 0)
     // On an unfolded iPhone Duo, UIKit needs a visibility refresh when an outside stack enters
     // a visible tab bar. Showing it on a route that hides the bar causes a flash.
     if entered, bar.hidden == 0, #available(iOS 18.0, *), !tbc.isTabBarHidden {
@@ -641,8 +641,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate {
     currentItems = items
   }
 
-  /// Select tab `index` without animation, so its slot is in the window when the selection returns.
-  private func selectTab(tbc: UITabBarController, index: Int) {
+  private func selectTab(tbc: UITabBarController, index: Int, animate: Bool = false) {
     let select: () -> Void
     if #available(iOS 18.0, *) {
       guard tbc.tabs.indices.contains(index) else { return }
@@ -655,7 +654,15 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate {
     }
     updating = true
     defer { updating = false }
-    UIView.performWithoutAnimation(select)
+    // The initial slot must be mounted synchronously. Once visible, suppressing
+    // animations also prevents the glass highlight from moving between tabs.
+    if #available(iOS 26.0, *), animate, tbc.viewIfLoaded?.window != nil,
+      !UIAccessibility.isReduceMotionEnabled
+    {
+      select()
+    } else {
+      UIView.performWithoutAnimation(select)
+    }
   }
 
   private func activeContainerController(in tbc: UITabBarController) -> UIViewController? {

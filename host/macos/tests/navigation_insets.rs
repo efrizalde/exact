@@ -6,6 +6,15 @@ use std::path::Path;
 
 #[cfg(target_os = "macos")]
 #[test]
+fn grouped_card_lines_follow_visible_rows_and_author_edges() {
+    run_appkit(&[
+        include_str!("../swift/GroupedLines.swift"),
+        include_str!("GroupedLines.swift"),
+    ]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
     // On a logged-in Mac the native wheel implementation can start a
     // tracking loop that needs real input before it returns.

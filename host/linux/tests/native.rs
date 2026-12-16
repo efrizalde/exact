@@ -1,5 +1,6 @@
 //! A platform can take the faces without changing layout or input (LLP 1231).
 use exact_linux::Host;
+use exact_scene::text::{Measurement, StyledPlatform};
 use exact_scene::Kind;
 
 const FORM: &str = r##"component App
@@ -12,6 +13,46 @@ const FORM: &str = r##"component App
       button "Save" testId="save" press=save height=40
       text (saved ? "Saved" : "Ready") testId="status"
 "##;
+
+#[test]
+fn seeded_panel_metrics_overlap_native_rows() {
+    struct Desktop;
+    impl StyledPlatform for Desktop {
+        fn measure(&self, _: &Measurement<'_>) -> exact_scene::Metrics {
+            exact_scene::Metrics::new(70.0, 38.0, 22.0)
+        }
+    }
+    let source = r#"component App:
+  action tap:
+    close()
+  view:
+    column:
+      button press=tap appearance="none" testId="first":
+        text "One"
+      button press=tap appearance="none" testId="second":
+        text "Two"
+"#;
+    let spacing = |platform: Box<dyn StyledPlatform>| {
+        let plan = contract::compile(source).unwrap();
+        let links = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Neutral);
+        let host: Host =
+            Host::boot_measured(plan, "/", (), (), (320, 200), links, platform).unwrap();
+        let painted = host.stage();
+        let top = |name| {
+            let id = host.find(name).unwrap();
+            painted
+                .controls
+                .iter()
+                .find(|c| c.node == id)
+                .unwrap()
+                .rect
+                .y
+        };
+        top("second") - top("first")
+    };
+    assert!(spacing(Box::new(exact_linux::font::Measurer)) < 38);
+    assert_eq!(spacing(Box::new(Desktop)), 38);
+}
 
 #[test]
 fn native_faces_leave_the_ground_and_the_presented_targets() {

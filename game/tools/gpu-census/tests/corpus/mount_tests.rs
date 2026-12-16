@@ -48,7 +48,7 @@ fn pipeline(frame: &mut Frame, target: Option<Format>) {
 
 /// One module's first frame on a mount that states `mount`: a pipeline that draws to the
 /// mount's target, one that draws linear light and one that writes depth alone.
-fn first_frame(mount: &Format) -> Frame {
+pub(super) fn first_frame(mount: &Format) -> Frame {
     let code = ByteRange {
         offset: 0,
         length: TEXT.len() as u32,

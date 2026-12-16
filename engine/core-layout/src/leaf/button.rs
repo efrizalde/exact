@@ -11,7 +11,7 @@ pub(crate) fn configured(
     }
     let style = match style {
         0 => 1,
-        1 | 6 | 8 | 9 => style,
+        1 | 6 | 8 | 9 | 10 | 11 => style,
         _ => return None,
     };
     Some(([style, size], source.buttons()?.clone()))

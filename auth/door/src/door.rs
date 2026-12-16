@@ -315,6 +315,28 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         }
     }
 
+    /// Stop accepting input and drain this window's writer without changing the login.
+    pub fn begin_close(mut self) -> Option<Closing<Engine, Fenced>> {
+        self.drop_sign_in();
+        match std::mem::replace(&mut self.stage, Stage::Failed) {
+            Stage::Inside(started, _) => {
+                let wake = self.wake.clone();
+                Some(started.begin_close(move || wake()))
+            }
+            Stage::Closing(closing) => Some(closing),
+            _ => None,
+        }
+    }
+
+    /// Inspect the current scene without driving the engine or pumping the door.
+    pub fn engine_ref(&self) -> Option<&AccountEngine> {
+        match &self.stage {
+            Stage::Inside(started, _) => Some(&started.engine.0),
+            Stage::Outside(engine, _) => Some(engine),
+            _ => None,
+        }
+    }
+
     /// The engine shown now; none while a partition starts or closes.
     pub fn engine(&mut self) -> Option<&mut AccountEngine> {
         current(&mut self.stage)
@@ -657,10 +679,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             Some(row) => value(&self.plan, row.ty),
             None => Err(format!("the plan declares no source `{source}`")),
         };
-        let failure = |message| CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message,
-        };
+        let failure = |message: String| CallFailure::new(CallFailureKind::Unavailable, message);
         Reply::Called(value.map(|v| v.to_bytes()).map_err(failure))
     }
 

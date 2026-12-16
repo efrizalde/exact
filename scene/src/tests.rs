@@ -45,7 +45,7 @@ fn schema_owns_tiering_roles_and_debug_fields() {
     assert!(C_HEADER.contains("uint64_t session;") && C_HEADER.contains("uint32_t text_offset;"));
     assert!(SWIFT.contains("var texts: UnsafeBufferPointer<ExactSceneText>"));
     assert!(SWIFT.contains("case .`button`: return .button"));
-    assert!(SWIFT.contains("case .`switch`: return .button"));
+    assert!(SWIFT.contains("case .`switch`: return []"));
     assert!(SWIFT.contains("case `graphicsdocument` = "));
     assert!(SWIFT.contains("case .`box`: t = .`nothing`"));
 }
@@ -211,6 +211,7 @@ fn appkit_inherits_native_controls_and_adds_desktop_controls() {
     assert!(!Kind::Checkbox.presented(Host::Uikit));
     for host in [Host::Uikit, Host::Appkit] {
         assert!(Role::Switch.presented(host));
+        assert!(Role::Checkbox.presented(host));
         assert_eq!(Kind::Switch.presented(host), Kind::Select.presented(host));
         assert_eq!(Kind::Range.presented(host), Kind::Select.presented(host));
         assert_eq!(Role::Slider.presented(host), Kind::Range.presented(host));
@@ -219,7 +220,6 @@ fn appkit_inherits_native_controls_and_adds_desktop_controls() {
     assert!(!Kind::Radio.presented(Host::Appkit));
     assert!(!Kind::WebView.presented(Host::Uikit));
     assert_eq!(Kind::WebView.presented(Host::Appkit), Kind::Video.presented(Host::Uikit));
-    assert!(Role::Checkbox.presented(Host::Appkit) && !Role::Checkbox.presented(Host::Uikit));
     assert!(Role::Dialog.presented(Host::Appkit) && !Role::Dialog.presented(Host::Uikit));
     assert!(Role::Listbox.presented(Host::Appkit));
     assert!(!Role::Listbox.presented(Host::Uikit));
@@ -726,4 +726,20 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
             number += 1;
         }
     }
+}
+
+#[test]
+fn switch_role_uses_optional_accessibility_traits_without_growing_core_traits() {
+    assert!(Role::Switch.presented(Host::Uikit));
+    assert!(Role::Switch.control() && Role::Switch.from_content());
+    assert!(
+        !SWIFT.contains("toggleButton"),
+        "core Scene.swift must not import iOS 17 toggleButton into apps without accessibility"
+    );
+    assert!(SWIFT.contains("case .`switch`: return []"));
+    assert!(ACCESSIBILITY_SWIFT.contains("case .`switch`:"));
+    assert!(ACCESSIBILITY_SWIFT.contains("var t: UIAccessibilityTraits = [.button]"));
+    assert!(
+        ACCESSIBILITY_SWIFT.contains("if #available(iOS 17.0, *) { t.formUnion([.toggleButton]) }")
+    );
 }

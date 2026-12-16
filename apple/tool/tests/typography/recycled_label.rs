@@ -471,6 +471,28 @@ struct RecycledLabelMain {
         checkNoStaleAttributes(tl, context: "recycled SceneButton.titleLabel")
       }
 
+      do {
+        var face = UIButton.Configuration.filled()
+        if #available(iOS 26.0, *) { face = .prominentGlass() }
+        face.title = "Plain Button"
+        btn.tintColor = .systemIndigo
+        btn.configuration = face
+        btn.layoutIfNeeded()
+        let title = btn.titleLabel!.attributedText
+        let ink = btn.titleLabel!.textColor
+        host.buttonFace(50)
+        check(btn.titleLabel!.attributedText == title && btn.titleLabel!.textColor == ink,
+              "a plain title write replaced the configured button label")
+        face.title = "Next"
+        btn.configuration = face
+        btn.layoutIfNeeded()
+        check(btn.titleLabel?.text == "Next", "a configuration change kept the old caption")
+        host.resetRecycledButton(btn)
+        check(btn.configuration == nil, "recycling kept a configured face")
+        host.buttonFace(50)
+        check(btn.titleLabel?.text == "Plain Button", "a plain button kept the configured title")
+      }
+
       let link = LinkTextControl(frame: CGRect(x: 0, y: 0, width: 160, height: 24))
       host.views[60] = link
       snap.styles[60] = snap.styles[6]
@@ -678,6 +700,23 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
         &mode_seed_bin,
     );
 
+    let plain = button_src.replace("guard button.configuration == nil else { return }", "");
+    assert_ne!(plain, button_src);
+    fs::write(&button_path, plain).unwrap();
+    let plain_bin = tmp.path().join("recycled_label_plain_title");
+    compile_swift(
+        &[
+            &recycle_path,
+            &typo_path,
+            &text_style_path,
+            &button_path,
+            &href_path,
+            &harness_path,
+        ],
+        &defines,
+        &plain_bin,
+    );
+
     let sim = Simulator::fresh_named("recycled-label").expect("owned simulator");
     let run = |path: &Path, extra_args: &[&str]| -> exact_apple_tool::Result<String> {
         let mut args = vec!["spawn", &sim.id, path.to_str().unwrap()];
@@ -721,6 +760,14 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     assert!(
         align_err.contains("stale NSParagraphStyle lineHeight retained"),
         "unexpected align seed error: {align_err}"
+    );
+
+    let plain_err = run(&plain_bin, &["--only=button_and_link"])
+        .expect_err("a legacy title write must disturb the configured label")
+        .to_string();
+    assert!(
+        plain_err.contains("replaced the configured button label"),
+        "unexpected title seed error: {plain_err}"
     );
 
     let mode_err = run(&mode_seed_bin, &["--only=mode_only"])

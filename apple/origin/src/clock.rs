@@ -1,8 +1,11 @@
 //! Clock open entries selected from the product's plan.
+#[path = "../../src/utc_offset.rs"]
+mod local;
 use exact_engine_api::{Engine, Verdict};
 use exact_engine_origin::Collecting;
 use exact_origin_state::time::{extending_launch, Launch, WallTime};
 use exact_origin_state::MAX_CLOCK_MS;
+use local::utc_offset;
 #[cfg(any(test, not(feature = "timer")))]
 use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,25 +18,6 @@ fn wall_time(date: SystemTime, elapsed: f64) -> Result<WallTime, String> {
         epoch_at_zero: epoch.as_secs_f64() * 1_000. - elapsed,
         utc_offset: utc_offset(epoch.as_secs())?,
     })
-}
-
-#[cfg(unix)]
-fn utc_offset(epoch: u64) -> Result<f64, String> {
-    let unavailable = || "the local UTC offset is unavailable; check the device time zone".into();
-    let seconds = libc::time_t::try_from(epoch).map_err(|_| unavailable())?;
-    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // localtime_r initializes the record when it returns a non-null pointer.
-    unsafe {
-        if libc::localtime_r(&seconds, local.as_mut_ptr()).is_null() {
-            return Err(unavailable());
-        }
-        Ok(local.assume_init().tm_gmtoff as f64 / 60.)
-    }
-}
-
-#[cfg(not(unix))]
-fn utc_offset(_: u64) -> Result<f64, String> {
-    Err("local wall time requires an Apple or Unix host".into())
 }
 
 fn open_location(engine: &mut Collecting, url: &str) -> Result<String, String> {

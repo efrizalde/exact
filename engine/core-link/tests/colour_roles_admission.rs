@@ -177,3 +177,45 @@ fn uikit_release_refuses_an_accent_without_a_paint_reader() {
             .contains("PaintOp::accent_color"));
     }
 }
+
+#[test]
+fn pressed_background_accepts_transparent_and_opaque_colors() {
+    use exact_core_plan::{paint::PaintOp, Declaration};
+    use exact_kernel_style::StyleId;
+    use exact_plan::{BindingKind, Value};
+
+    let plan = contract::compile(
+        r##"component App:
+  state glass = true
+  state pressed = "#146428"
+  action toggle:
+    glass = !glass
+  view:
+    button appearance="none" press=toggle:
+      :active:
+        background-color=(glass ? "transparent" : pressed)
+      text "Toggle"
+"##,
+    )
+    .unwrap();
+    exact_core_link::admit_ios(&plan, false).unwrap();
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| b.kind == BindingKind::Style && b.id == StyleId::PressBackgroundColor as u16)
+        .unwrap();
+    let parse = |s: &str| exact_core_plan::parse_scalar_open(&plan, &binding, &Value::str(s));
+    for (input, color) in [
+        ("transparent", 0),
+        ("Transparent", 0),
+        ("#146428", 0x146428ff),
+    ] {
+        assert_eq!(
+            parse(input),
+            Some(Declaration::Paint(PaintOp::press_background_color(
+                [color; 2]
+            )))
+        );
+    }
+    assert_eq!(parse("not-a-color"), None);
+}

@@ -1053,12 +1053,11 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(links_opt.contains("func deactivateAppWindowMenus(_ host: SessionView)"));
 
     // 6. WebView package AppKit slice, async policy decider, and isolated WKContentWorld height (`LLP 1253.002`).
-    let ws_root = manifest_dir.join("../..");
-    let webview_swift =
-        fs::read_to_string(ws_root.join("modules/packages/webview/swift/ExactWebView.swift"))
-            .unwrap();
+    let webview = manifest_dir.join("../../modules/packages/webview/swift");
+    let webview_swift = fs::read_to_string(webview.join("ExactWebView.swift")).unwrap();
+    let embed = fs::read_to_string(webview.join("ExactWebViewEmbed.swift")).unwrap();
     assert!(webview_swift.contains("#elseif canImport(AppKit)"));
-    assert!(webview_swift.contains("allowsContentJavaScript: Bool = true"));
+    assert!(embed.contains("allowsContentJavaScript: Bool = true"));
     assert!(webview_swift.contains("asyncPolicyDecider:"));
     assert!(webview_swift.contains("WKContentWorld.world(name: \"exact.webview.measure\")"));
 

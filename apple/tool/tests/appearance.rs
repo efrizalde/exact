@@ -78,7 +78,7 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                     failures.len()
                 );
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 114, "{row}");
+                    assert_eq!(row["comparisons"], 126, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(
@@ -285,6 +285,10 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
     }
     return ScrollPolicyPan(target: nil, action: nil)
 }
+@MainActor func outerShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] {
+    if CommandLine.arguments.contains("--omit-fade-shadow") { return [] }
+    return view.shadows[id] ?? []
+}
 func syncBoxShadowTransformHook(_: SessionView, _: UInt32, _: CATransform3D) {}
 func reapplyMotionTransformsHook(_: SessionView, _: SceneRevision) {}
 func presentsTransforms(_: SessionView) -> Bool { true }
@@ -380,6 +384,7 @@ func observeLaunchForeground(_ screen: ScreenController) {}
 typealias PlatformLabel = UILabel
 final class SessionView: UIView {
     var moves: [CGFloat] = []
+    var shadows: [UInt32: [CALayer]] = [:]
     let identity: UInt64
     var snapshot: Snapshot? = Snapshot()
     var views: [UInt32: UIView] = [:]
@@ -589,10 +594,12 @@ final class SessionView: UIView {
 
     private func checkGradient(_ s: Snapshot, _ check: (Bool, String) -> Void) {
         let id: UInt32 = 89
-        let box = SceneBox(frame: CGRect(x: 0, y: 0, width: 64, height: 80))
-        s.add(id, parent: -1, kind: .box, flags: 0, frame: box.frame)
+        let initial = CGRect(x: 12, y: 8, width: 64, height: 80)
+        let box = SceneBox(frame: .zero)
+        let stale = CommandLine.arguments.contains("--stale-gradient")
+        s.add(id, parent: -1, kind: .box, flags: 0, frame: stale ? box.frame : initial)
         views[id] = box
-        let parent = UIView(frame: box.frame)
+        let parent = UIView(frame: initial)
         addSubview(parent)
         parent.addSubview(box)
         defer {
@@ -617,6 +624,7 @@ final class SessionView: UIView {
             check(false, "missing gradient layer")
             return
         }
+        box.frame = initial
         check(gradient.frame == box.bounds && gradient.startPoint.y == 1 && gradient.endPoint.y == 0,
               "the gradient reversed or missed the box")
         check(gradient.locations == [0,0.5,1], "the transparent half lost its stop")
@@ -630,8 +638,10 @@ final class SessionView: UIView {
         }
         check(box.traitCollection.userInterfaceStyle == .dark, "the box did not inherit dark mode")
         check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient missed inherited appearance")
-        box.bounds.size.width = 120
+        let wider = CGRect(x: 14, y: 11, width: 120, height: 88)
+        s.add(id, parent: -1, kind: .box, flags: 0, frame: wider)
         style(id)
+        box.frame = wider
         check(box.layer.sublayers?.count == 1 && gradient.frame == box.bounds,
               "resize replaced the gradient or left it behind")
         check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient ignored the local appearance")
@@ -683,6 +693,17 @@ final class SessionView: UIView {
         check(box.layer.transform.m41 == -72, "scale pivot kept the old width")
         check(box.layer.animation(forKey: "exact.transform.translation.x") == nil,
               "resizing started a second scale transition")
+
+        row.transitions = 128
+        row.axis_z = 1
+        row.rotate_timing.duration = 0.25
+        present(1)
+        row.angle = 90
+        present(1)
+        let turn = box.layer.animation(forKey: "exact.transform.rotation.z") as? CABasicAnimation
+        check((turn?.fromValue as? NSNumber)?.doubleValue == 0, "rotation missed the initial angle")
+        check((turn?.toValue as? NSNumber)?.doubleValue == Double.pi / 2, "rotation needs radians")
+        row.angle = 0
 
         let name = "exact.backgroundColor"
         let red = UIColor.red.cgColor
@@ -824,6 +845,39 @@ final class SessionView: UIView {
             s.paint = nil
             style(id)
         }
+
+        // The highlight is transparent until a drag enters. Its outer shadows are siblings.
+        let outer = [CALayer(), CALayer()]
+        shadows[id] = outer
+        let fadeKey = "exact.opacity"
+        row.transitions = 2
+        row.opacity_timing.duration = 0.15
+        s.transform = row
+        presenter.sync(id, on: self)
+        func highlight(_ opacity: Float) {
+            effect.opacity = opacity
+            s.effects[id] = effect
+            applyNativeAppearance(id)
+            presenter.finish(in: self)
+        }
+        highlight(0)
+        let hidden = outer.allSatisfy { $0.opacity == 0 }
+        highlight(0.75)
+        let shown = outer.allSatisfy { $0.opacity == 0.75 }
+        let clock = box.layer.animation(forKey: fadeKey) as? CABasicAnimation
+        presenter.finish(in: self)
+        let follows = outer.allSatisfy { l in
+            let fade = l.animation(forKey: fadeKey) as? CABasicAnimation
+            return fade != nil && fade?.beginTime == clock?.beginTime &&
+                fade?.duration == clock?.duration && (fade?.toValue as? NSNumber)?.doubleValue == 0.75
+        }
+        _ = presenter.release(id)
+        check(hidden && shown && follows && outer.allSatisfy { $0.animation(forKey: fadeKey) == nil },
+              "the outer shadows did not follow the highlight opacity")
+        shadows.removeValue(forKey: id)
+        s.effects.removeValue(forKey: id)
+        applyNativeAppearance(id)
+        row.transitions = 1
 
         // An action can remove a transition on its very first movement.
         row.touch_action = 4 | 8
@@ -1144,8 +1198,16 @@ final class SessionView: UIView {
         for (arguments, expected) in [
             (&[][..], serde_json::json!([])),
             (
+                &["--stale-gradient"][..],
+                serde_json::json!(["the gradient reversed or missed the box"]),
+            ),
+            (
                 &["--flush-gesture"][..],
                 serde_json::json!(["gesture drew before the rest of the frame"]),
+            ),
+            (
+                &["--omit-fade-shadow"][..],
+                serde_json::json!(["the outer shadows did not follow the highlight opacity"]),
             ),
             (
                 &["--omit-gesture-shadow"][..],

@@ -37,10 +37,10 @@ impl Store {
 
     pub fn call(&mut self, source: &str, args: &[u8]) -> Reply {
         let invalid = || {
-            Reply::Called(Err(CallFailure {
-                kind: CallFailureKind::BadArguments,
-                message: "Expected a mailbox and a bounded offset".into(),
-            }))
+            Reply::Called(Err(CallFailure::new(
+                CallFailureKind::BadArguments,
+                "Expected a mailbox and a bounded offset",
+            )))
         };
         let Ok(Value::List(args)) = Value::from_bytes(args) else {
             return invalid();

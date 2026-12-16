@@ -130,15 +130,8 @@ fn redact_auth_headers(input: &str) -> (String, usize) {
     let mut i = 0usize;
     while i < bytes.len() {
         let rest_lower = &lower[i..];
-        let matched_prefix = if rest_lower.starts_with("proxy-authorization") {
-            Some("proxy-authorization".len())
-        } else if rest_lower.starts_with("authorization") {
-            Some("authorization".len())
-        } else {
-            None
-        };
-        if let Some(plen) = matched_prefix {
-            let mut j = i + plen;
+        if let Some(rest) = rest_lower.strip_prefix("authorization") {
+            let mut j = input.len() - rest.len();
             if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
                 j += 1;
             }
@@ -157,16 +150,11 @@ fn redact_auth_headers(input: &str) -> (String, usize) {
                 } else {
                     None
                 };
-                let scheme_rest = &lower[j..];
-                let scheme_len = if scheme_rest.starts_with("bearer ") {
-                    Some(7)
-                } else if scheme_rest.starts_with("basic ") || scheme_rest.starts_with("token ") {
-                    Some(6)
-                } else {
-                    None
-                };
-                if let Some(slen) = scheme_len {
-                    let val_start = j + slen;
+                if let Some(value) = ["bearer ", "basic ", "token "]
+                    .iter()
+                    .find_map(|scheme| lower[j..].strip_prefix(scheme))
+                {
+                    let val_start = input.len() - value.trim_start_matches(' ').len();
                     let mut val_end = val_start;
                     while val_end < bytes.len() {
                         let b = bytes[val_end];
@@ -311,23 +299,12 @@ fn is_ident_byte(b: u8) -> bool {
 }
 
 fn is_secret_key_name(key_lower: &str) -> bool {
-    const SUFFIXES: &[&str] = &[
-        "api_key",
-        "apikey",
-        "secret",
-        "password",
-        "passwd",
-        "pwd",
-        "token",
-        "private_key",
-        "access_key",
-        "client_secret",
-    ];
-    SUFFIXES.iter().any(|suf| {
-        key_lower == *suf
-            || key_lower.ends_with(&format!("_{suf}"))
-            || key_lower.ends_with(&format!("-{suf}"))
-    })
+    let mut parts = key_lower.rsplit(['_', '-']);
+    match parts.next() {
+        Some("apikey" | "secret" | "password" | "passwd" | "pwd" | "token") => true,
+        Some("key") => matches!(parts.next(), Some("api" | "private" | "access")),
+        _ => false,
+    }
 }
 
 fn redact_kv_secrets(input: &str) -> (String, usize) {
@@ -365,6 +342,10 @@ fn redact_kv_secrets(input: &str) -> (String, usize) {
                     };
                     let val_start = j;
                     let mut val_end = val_start;
+                    // Keep the closing bracket of an existing mask inside the value.
+                    if input[val_start..].starts_with("[redacted]") {
+                        val_end += "[redacted]".len();
+                    }
                     while val_end < bytes.len() {
                         let b = bytes[val_end];
                         if let Some(q) = quote {
@@ -542,4 +523,18 @@ fn char_class(b: u8) -> u8 {
     } else {
         4
     }
+}
+
+#[test]
+fn masks_short_header_credentials() {
+    let report = redact_text(
+        "X-API-Key: demo\nAuthorization: Bearer  test\nProxy-Authorization: Basic   YTpi ok",
+    );
+    assert_eq!(report.redacted, "X-API-Key: [redacted]\nAuthorization: Bearer  [redacted]\nProxy-Authorization: Basic   [redacted] ok");
+    assert_eq!(report.secret_matches, 3);
+    assert_eq!(redact_text(&report.redacted).secret_matches, 0);
+    assert_eq!(
+        redact_text("--api-key=demo").redacted,
+        "--api-key=[redacted]"
+    );
 }

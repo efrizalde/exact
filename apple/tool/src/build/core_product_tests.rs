@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn seeded_manifest_id_survives_directory_changes_and_rejects_invalid_names() {
+    let action = BuildAction::LinkSimulatorApp;
+    assert!(Selected::of(&action).is_core());
+    let manifest = |id: &str| contract::Manifest {
+        id: id.into(),
+        json: serde_json::json!({"app":{"id":id}}),
+        ..Default::default()
+    };
+    for id in ["notes", "org.example_bad", "org..notes"] {
+        assert!(
+            publication::manifest_id(&action, &manifest(id)).is_err(),
+            "{id}"
+        );
+    }
+    let app = manifest("org.example.notes");
+    for directory in ["checkout", "copy"] {
+        let recipe = (directory, "-core", "release");
+        let id = publication::manifest_id(&action, &app).unwrap();
+        let name = publication::identifier(id, recipe, None, None);
+        assert_eq!(name, "org.example.notes");
+        let isolated = publication::manifest_id(&BuildAction::LinkOwn(Own::Core), &app).unwrap();
+        assert_eq!(
+            publication::identifier(isolated, recipe, None, None),
+            format!("org.exact.skeleton.{directory}-core.release")
+        );
+    }
+}
+
+#[test]
 fn core_products_admit_session_transport_shown_and_inputs_and_refuse_companions() {
     for development in [false, true] {
         for catalogue in [
@@ -335,6 +364,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_bound_path",
         "exact_file_input",
         "exact_date_input",
+        "exact_wall_clock",
     ] {
         assert_eq!(flags.matches(&format!("'{cfg}'")).count(), 1, "{flags}");
         assert!(flags.contains(&format!("'--cfg','{cfg}'")), "{flags}");
@@ -913,6 +943,68 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
 }
 
 #[test]
+fn standalone_wall_clock_is_selected_by_exact_time_alone() {
+    let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
+    let viewport = contract::compile(
+        r#"type Size = { width: number }
+component App:
+  resource size = exactViewport() as shape Size
+  view:
+    text size.width
+"#,
+    )
+    .unwrap();
+    let wall = contract::compile(
+        r#"component App:
+  resource wall = exactTime()
+  view:
+    text wall.epochAtZero
+"#,
+    )
+    .unwrap();
+    let place = contract::compile(
+        r#"type Place = { timeZone: string, formatLocale: string }
+component App:
+  resource place = exactTime() as shape Place
+  view:
+    text place.timeZone
+"#,
+    )
+    .unwrap();
+    for (app, selected) in [
+        (&hello, false),
+        (&viewport, false),
+        (&wall, true),
+        (&place, true),
+    ] {
+        let ordinary = SessionArchive::for_plan(app, false);
+        assert_eq!(ordinary.is_some(), selected);
+        assert_eq!(ordinary.is_some_and(|archive| archive.wall_clock), selected);
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.register(
+            app,
+            None,
+            false,
+            false,
+            false,
+            false,
+            &mut String::new(),
+            &mut String::new(),
+        )
+        .unwrap();
+        for piece in ["session", "inputs"] {
+            let plan = own.ios_plan(false, ("rust", "aarch64-apple-ios", piece), false);
+            let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_wall_clock")),
+                selected
+            );
+            assert_eq!(plan.uses_no_std(), piece == "session");
+        }
+    }
+}
+
+#[test]
 fn only_ios_products_with_a_select_measure_option_labels() {
     let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
     let select = contract::compile(
@@ -979,12 +1071,16 @@ fn button_plan(attributes: &str) -> exact_plan::Plan {
 fn button_metrics_admit_supported_uikit_faces() {
     use exact_core_plan::{AdmissionHost, StyleColumn};
     let dir = tempfile::tempdir().unwrap();
-    let glass = button_plan(r#"buttonStyle="glass" -exact-control-size="regular""#);
-    let errors = crate::admit_ios_plan(&glass, dir.path(), false).unwrap_err();
-    assert!(
-        errors.iter().any(|e| e.message.contains("minimumOS")),
-        "{errors:?}"
-    );
+    for style in ["glass", "prominent-glass", "clear-glass"] {
+        let glass = button_plan(&format!(
+            r#"buttonStyle="{style}" -exact-control-size="regular""#
+        ));
+        let errors = crate::admit_ios_plan(&glass, dir.path(), false).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains("minimumOS")),
+            "{style}: {errors:?}"
+        );
+    }
     std::fs::write(
         dir.path().join("app.json"),
         r#"{"app":{"id":"org.exact.buttons","name":"Buttons"},"host":{"ios":{"minimumOS":"26.0"}}}"#,
@@ -995,6 +1091,8 @@ fn button_metrics_admit_supported_uikit_faces() {
         ("bordered", 6),
         ("bordered-prominent", 8),
         ("glass", 9),
+        ("prominent-glass", 10),
+        ("clear-glass", 11),
     ] {
         for (size, code) in [("small", 1), ("regular", 2), ("large", 3)] {
             let plan = button_plan(&format!(
@@ -1022,6 +1120,30 @@ fn button_metrics_admit_supported_uikit_faces() {
             }
         }
     }
+    let add = contract::compile(
+        r##"component App:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    button press=add buttonStyle="prominent-glass" -exact-control-size="large" accent-color="#245c46":
+      text "Add a little"
+"##,
+    )
+    .unwrap();
+    crate::admit_ios_plan(&add, dir.path(), false).unwrap();
+    let mut registry = String::new();
+    button_metrics::emit(
+        &add,
+        false,
+        &mut Vec::new(),
+        &mut String::new(),
+        &mut registry,
+    );
+    assert!(
+        registry.contains(r#"ButtonFace(style: 10, size: 3): ["Add", "a", "little"]"#),
+        "{registry}"
+    );
     let custom = button_plan(r#"font-size=20 -exact-control-size="large""#);
     let errors = crate::admit_ios_plan(&custom, dir.path(), false).unwrap_err();
     assert!(errors
@@ -1057,6 +1179,7 @@ fn button_metrics_refuse_unqualified_faces_at_check_and_link() {
         r#"button "Go" -exact-control-size="mini""#,
         r#"button "Go" -exact-control-size="giant""#,
         r#"button "Go" buttonStyle="filled" -exact-control-size="small""#,
+        r#"button "Go" buttonStyle="prominent-clear-glass" -exact-control-size="small""#,
         r#"button "Go" buttonStyle=(active ? "plain" : "tinted") -exact-control-size="small""#,
         r#"button "Go" appearance="none" -exact-control-size="small""#,
         r#"text "Go" -exact-control-size="small""#,
@@ -1236,5 +1359,34 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
             );
             assert_eq!(own.links.unwrap(), registered_links(&hello, Own::Core));
         }
+    }
+}
+
+#[test]
+fn standalone_uikit_links_root_settings_only_for_persisted_slots() {
+    for (marker, expected) in [(" persist", true), ("", false)] {
+        let plan = contract::compile(&format!(
+            "component App\n  state size = 12{marker}\n  view\n    text `Size ${{size}}`\n"
+        ))
+        .unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.register(
+            &plan,
+            None,
+            false,
+            false,
+            false,
+            false,
+            &mut String::new(),
+            &mut String::new(),
+        )
+        .unwrap();
+        let archive = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
+        let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_root_settings")),
+            expected
+        );
+        assert_eq!(archive.uses_no_std(), !expected);
     }
 }

@@ -19,18 +19,14 @@ pub fn signatures_from_plan(plan: &Plan) -> Result<BTreeMap<String, CallSignatur
         let mut args = Vec::with_capacity(source.params.len as usize);
         for param_id in source.params.iter() {
             let ty = plan.source_param(param_id).ty;
-            let shape = shapes
-                .shape(ty)
-                .map_err(|detail| RuntimeFault::RuntimeError {
-                    detail: format!("{name}: param shape: {detail}"),
-                })?;
+            let shape = shapes.shape(ty).map_err(|detail| {
+                RuntimeFault::runtime_error(format!("{name}: param shape: {detail}"))
+            })?;
             args.push(shape);
         }
-        let result = shapes
-            .shape(source.ty)
-            .map_err(|detail| RuntimeFault::RuntimeError {
-                detail: format!("{name}: return shape: {detail}"),
-            })?;
+        let result = shapes.shape(source.ty).map_err(|detail| {
+            RuntimeFault::runtime_error(format!("{name}: return shape: {detail}"))
+        })?;
         out.insert(
             name.to_string(),
             CallSignature {
@@ -95,17 +91,16 @@ impl IbexRuntime {
             args: PlanValue::list(args.to_vec()).to_bytes(),
         };
         match self.dispatcher.answer(&call) {
-            Reply::Called(Ok(bytes)) => {
-                PlanValue::from_bytes(&bytes).map_err(|e| RuntimeFault::RuntimeError {
-                    detail: format!("decode answer for `{source}`: {e:?}"),
-                })
-            }
+            Reply::Called(Ok(bytes)) => PlanValue::from_bytes(&bytes).map_err(|e| {
+                RuntimeFault::runtime_error(format!("decode answer for `{source}`: {e:?}"))
+            }),
             Reply::Called(Err(failure)) => Err(RuntimeFault::RuntimeError {
                 detail: failure.message,
+                source_code: failure.source_code,
             }),
-            other => Err(RuntimeFault::RuntimeError {
-                detail: format!("unexpected reply for `{source}`: {other:?}"),
-            }),
+            other => Err(RuntimeFault::runtime_error(format!(
+                "unexpected reply for `{source}`: {other:?}"
+            ))),
         }
     }
 }
