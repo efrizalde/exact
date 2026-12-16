@@ -32,6 +32,30 @@
         "minWidth": 820,
         "minHeight": 540
       }
+    },
+    "linux": {
+      "store": {
+        "adapter": "fieldbook",
+        "version": 1,
+        "sources": [
+          "listNotes", "saveNote", "removeNote",
+          "libraryVersion", "checkpointDraft", "discardDraft"
+        ]
+      },
+      "workspace": {
+        "panes": ["sidebar", "note-list-pane", "editor-pane"],
+        "dividers": ["sidebar-size", "list-size"],
+        "documentField": "editor-body",
+        "documentTitle": "editor-title",
+        "unsavedIndicator": "unsaved-indicator",
+        "rows": "notes-scroll"
+      },
+      "window": {
+        "width": 1160,
+        "height": 760,
+        "minWidth": 820,
+        "minHeight": 540
+      }
     }
   }
 }

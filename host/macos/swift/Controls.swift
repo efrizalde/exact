@@ -10,6 +10,7 @@ class SceneBoxView: SceneIdentifiedView {
   var paint: ExactScenePaint?
   var hasAuthoredPaint: Bool = false
   var headerFace = MacHeaderFace()
+  var groupedLines = MacGroupedLines()
   var pointerEventsNone: Bool = false
   var isDisabled: Bool = false
   var isPressable: Bool = false
@@ -115,6 +116,7 @@ class SceneBoxView: SceneIdentifiedView {
     paint = nil
     hasAuthoredPaint = false
     headerFace = MacHeaderFace()
+    groupedLines.clear()
     pointerEventsNone = false
     isDisabled = false
     isPressable = false
@@ -154,6 +156,7 @@ class SceneBoxView: SceneIdentifiedView {
     defer {
       NativeGradient.current(self)?.paint(fillLayer ?? layer, dark: dark)
       backgroundTransition.painted(fillLayer ?? layer)
+      groupedLines.paint(layer, fillLayer, dark)
       CATransaction.commit()
     }
     guard hasAuthoredPaint, let p = paint else {

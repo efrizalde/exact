@@ -1057,16 +1057,19 @@ fn write_js_value(
 }
 
 fn map_vm_exc(vm: &mut Vm, exc: JsValue) -> ReplyDecodeErr {
-    let (msg, timed, oom) = crate::exc_facts(vm, exc);
-    if timed {
+    let facts = crate::exc_facts(vm, exc);
+    if facts.timed_out {
         return ReplyDecodeErr::Fault(RuntimeFault::TurnTimeout { timeout_ms: 0 });
     }
-    if oom {
+    if facts.oom {
         return ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
             limit_bytes: vm.heap.max_heap_bytes,
         });
     }
-    ReplyDecodeErr::Fault(RuntimeFault::RuntimeError { detail: msg })
+    ReplyDecodeErr::Fault(RuntimeFault::RuntimeError {
+        detail: facts.msg,
+        source_code: facts.source_code,
+    })
 }
 
 fn get_prop_checked(vm: &mut Vm, obj: JsValue, atom: u32) -> Result<JsValue, ReplyDecodeErr> {

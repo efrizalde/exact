@@ -478,20 +478,11 @@ export function formatCount(count: number): { label: string } {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn mac_worker_wakes_the_owner_and_delivers_a_typed_reply() {
-    use exact_apple_session::{
-        core_engine,
-        mac_calls::{
-            exact_mac_calls_close, exact_mac_calls_idle, exact_mac_calls_pump,
-            exact_mac_calls_start,
-        },
-        Session, DEFAULT_VIEWPORT,
-    };
+#[cfg(any(target_os = "macos", feature = "app-modules"))]
+fn worker_session(plan: &[u8]) -> exact_apple_session::Session {
+    use exact_apple_session::{core_engine, Session, DEFAULT_VIEWPORT};
     use exact_engine_api::Platform;
     use exact_scene::Metrics;
-    use std::{ffi::c_void, sync::mpsc, thread, time::Duration};
 
     struct Fixed;
     impl Platform for Fixed {
@@ -503,6 +494,22 @@ fn mac_worker_wakes_the_owner_and_delivers_a_typed_reply() {
             }
         }
     }
+    Session::prepared::<true>(core_engine(plan, 1, Box::new(Fixed), DEFAULT_VIEWPORT).unwrap())
+        .unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_worker_wakes_the_owner_and_delivers_a_typed_reply() {
+    use exact_apple_session::{
+        mac_calls::{
+            exact_mac_calls_close, exact_mac_calls_idle, exact_mac_calls_pump,
+            exact_mac_calls_start,
+        },
+        Session,
+    };
+    use std::{ffi::c_void, sync::mpsc, thread, time::Duration};
+
     type Signal = mpsc::Sender<thread::ThreadId>;
     unsafe extern "C" fn wake(ctx: *mut c_void, _refused: bool) {
         let _ = (&*ctx.cast::<Signal>()).send(thread::current().id());
@@ -527,10 +534,7 @@ fn mac_worker_wakes_the_owner_and_delivers_a_typed_reply() {
         )
     };
     assert!(!worker.is_null());
-    let mut session = Session::prepared::<true>(
-        core_engine(&plan, 1, Box::new(Fixed), DEFAULT_VIEWPORT).unwrap(),
-    )
-    .unwrap();
+    let mut session = worker_session(&plan);
     let ptr = (&mut session as *mut Session).cast();
     let pump = || assert!(unsafe { exact_mac_calls_pump(worker, ptr) });
     assert!(unsafe { exact_mac_calls_idle(worker) });
@@ -577,4 +581,169 @@ fn mac_worker_wakes_the_owner_and_delivers_a_typed_reply() {
         .texts
         .values()
         .any(|(_, s)| s == "Count: 10"));
+}
+
+#[cfg(feature = "app-modules")]
+#[test]
+fn nested_imports_finish_while_the_scene_and_ordinary_replies_wait() {
+    use exact_apple_session::{
+        app_modules::{exact_app_modules_live, exact_app_modules_reply, exact_app_modules_take},
+        mac_calls::{
+            exact_mac_calls_close, exact_mac_calls_idle, exact_mac_calls_pump,
+            exact_mac_calls_start, exact_mac_calls_transfer,
+        },
+        Session,
+    };
+    use exact_engine_api::{Acknowledgement, Engine};
+    use exact_plan::{builder::PlanBuilder, TypeKind};
+    use std::{ffi::c_void, ptr::null_mut, sync::mpsc, time::Duration};
+
+    type Signal = mpsc::Sender<bool>;
+    unsafe extern "C" fn wake(ctx: *mut c_void, refused: bool) {
+        let _ = (&*ctx.cast::<Signal>()).send(refused);
+    }
+    unsafe extern "C" fn release(ctx: *mut c_void) {
+        drop(Box::from_raw(ctx.cast::<Signal>()));
+    }
+    type Starts = Vec<(u64, Vec<u8>)>;
+    unsafe extern "C" fn start(
+        ctx: *mut c_void,
+        id: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: bool,
+        target: *const u8,
+        len: usize,
+        _: *const u8,
+        _: usize,
+    ) {
+        let name = std::slice::from_raw_parts(target, len).to_vec();
+        (*ctx.cast::<Starts>()).push((id, name));
+    }
+    unsafe extern "C" fn cancel(ctx: *mut c_void, id: u64) {
+        (*ctx.cast::<Starts>()).push((id, b"cancelled".to_vec()));
+    }
+    fn raw(session: &mut Session) -> *mut c_void {
+        (session as *mut Session).cast()
+    }
+    fn take(session: &mut Session) -> Starts {
+        let mut starts = Starts::new();
+        let ctx = (&mut starts as *mut Starts).cast();
+        unsafe { exact_app_modules_take(raw(session), ctx, false, start, cancel) };
+        starts
+    }
+
+    let contract = r#"
+component App:
+  resource label = title() as shape string else empty()
+  resource count = write() as shape number else empty()
+  view:
+    text `${label}: ${count}`
+"#;
+    let mut builder = PlanBuilder::from_plan(contract::compile(contract).unwrap());
+    let number = builder.primitive(TypeKind::Number);
+    let stamp = builder.source("stamp", &[], number);
+    builder.module(
+        stamp,
+        ("probe", "local/probe"),
+        "stamp",
+        true,
+        false,
+        "",
+        "",
+        "",
+    );
+    let plan = builder.finish().unwrap().encode();
+    // The local import bridge needs only one outstanding promise for this loop.
+    let source = r#"
+let finish;
+function stamp() {
+  __exact_turn_host("local/probe#stamp", "{}");
+  return new Promise(resolve => { finish = resolve; });
+}
+export function __exactLocalPump() {
+  const reply = __exact_turn_host("poll", "");
+  if (!reply) return false;
+  finish(Number(reply.slice(reply.indexOf(":+") + 2)));
+  return true;
+}
+export function title() { return "Saved"; }
+export async function write() {
+  let total = 0;
+  for (let i = 0; i < 6; i++) total += await stamp();
+  return total;
+}
+"#;
+    let ibc = compile_module("app.ts", source).unwrap().bytes;
+    let mut session = worker_session(&plan);
+    let (tx, rx) = mpsc::channel::<bool>();
+    let worker = unsafe {
+        exact_mac_calls_start(
+            plan.as_ptr(),
+            plan.len(),
+            ibc.as_ptr(),
+            ibc.len(),
+            null_mut(),
+            Box::into_raw(Box::new(tx)).cast(),
+            wake,
+            release,
+        )
+    };
+    assert!(!worker.is_null());
+    let wait = || assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(false));
+    assert!(take(&mut session).is_empty());
+    assert!(!unsafe { exact_mac_calls_transfer(worker, raw(&mut session)) });
+    assert!(unsafe { exact_mac_calls_pump(worker, raw(&mut session)) });
+    let revision = session.take().unwrap();
+    let mut snapshot = exact_scene::Snapshot::default();
+    snapshot.apply(&revision).unwrap();
+    let before = session.engine().unwrap().next_turn_index();
+
+    // The first wake also carries title's ordinary reply. No engine pump until acknowledgement.
+    for value in 1..=6 {
+        wait();
+        assert!(!unsafe { exact_mac_calls_transfer(worker, null_mut()) });
+        assert!(unsafe { exact_mac_calls_transfer(worker, raw(&mut session)) });
+        assert!(!unsafe { exact_mac_calls_transfer(null_mut(), raw(&mut session)) });
+        // The last normal pump can leave an import in the inbox ahead of its wake.
+        assert!(unsafe { exact_mac_calls_transfer(worker, raw(&mut session)) });
+        let starts = take(&mut session);
+        let [(id, target)] = starts.as_slice() else {
+            panic!("expected one import at step {value}, got {starts:?}");
+        };
+        assert_eq!(target, b"local/probe.stamp");
+        assert!(unsafe { exact_app_modules_live(raw(&mut session), *id) });
+        let body = value.to_string();
+        assert!(!unsafe {
+            exact_app_modules_reply(raw(&mut session), *id, true, body.as_ptr(), body.len())
+        });
+        assert!(!unsafe { exact_app_modules_live(raw(&mut session), *id) });
+        assert_eq!(session.engine().unwrap().next_turn_index(), before);
+    }
+    wait();
+    assert!(!unsafe { exact_mac_calls_transfer(worker, raw(&mut session)) });
+    assert!(!unsafe { exact_mac_calls_idle(worker) });
+    assert_eq!(session.engine().unwrap().next_turn_index(), before);
+    assert!(session.acknowledge_revision(Acknowledgement {
+        session: revision.header.session,
+        revision: revision.header.revision,
+        generation: revision.header.generation,
+    }));
+    assert!(unsafe { exact_mac_calls_pump(worker, raw(&mut session)) });
+    assert!(unsafe { exact_mac_calls_idle(worker) });
+    unsafe { exact_mac_calls_close(worker) };
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    // close clears the Swift handle. A late wake must never use the freed address.
+    assert!(!unsafe { exact_mac_calls_transfer(null_mut(), raw(&mut session)) });
+    snapshot.apply(&session.take().unwrap()).unwrap();
+    assert!(snapshot
+        .tables()
+        .sides
+        .texts
+        .values()
+        .any(|(_, text)| text == "Saved: 21"));
 }

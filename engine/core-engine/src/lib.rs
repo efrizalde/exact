@@ -30,6 +30,33 @@ mod clock_arm;
 mod covered;
 mod data;
 pub use data::{Capability, DataPath};
+
+/// The source declared by the live owner of a one-shot HTTP capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpOwner<'a> {
+    Resource(&'a str),
+    Mutation(&'a str),
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    fn live_http(&self, cap: &Capability) -> Option<HttpOwner<'_>> {
+        self.check_reply_admitted(cap).ok()?;
+        let session = self.session.as_ref()?;
+        if !session.is_http(cap.record) {
+            return None;
+        }
+        let target = session.work_target(cap.record)?;
+        let mutation = matches!(target, exact_core_plan::WorkTarget::Mutation { .. });
+        let (name, _) = session.work_source(target);
+        Some(if mutation {
+            HttpOwner::Mutation(name)
+        } else {
+            HttpOwner::Resource(name)
+        })
+    }
+}
 #[cfg(all(
     feature = "development",
     not(exact_core_no_std),
@@ -86,6 +113,10 @@ pub mod ibex_carrier;
 mod image_sizes;
 #[cfg(not(exact_core_no_std))]
 pub use image_sizes::{ImageNodeRow, VectorNodeRow};
+#[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
+pub mod drag;
+#[cfg(any(exact_native, all(feature = "form-controls", not(exact_core_no_std))))]
+pub mod forms;
 #[cfg(not(exact_core_no_std))]
 mod host_commands;
 mod input;
@@ -103,8 +134,12 @@ mod publish;
 #[cfg(not(exact_native))]
 mod publisher;
 mod refusal;
-#[cfg(exact_native)]
+#[cfg(any(exact_native, not(exact_core_no_std)))]
 mod reorder;
+#[cfg(any(exact_native, all(not(exact_core_no_std), feature = "typed-drag")))]
+mod transfer;
+#[cfg(not(exact_core_no_std))]
+pub use reorder::ReorderPart;
 #[cfg_attr(exact_core_no_std, path = "stacking_absent.rs")]
 mod stacking;
 mod state;
@@ -128,11 +163,18 @@ pub use submit::ExternalHrefOutcome;
 #[cfg(not(exact_core_no_std))]
 mod terminal_companion;
 #[cfg(not(exact_core_no_std))]
+pub mod terminal_height;
+#[cfg(not(exact_core_no_std))]
+pub mod terminal_menus;
+#[cfg(not(exact_core_no_std))]
 mod terminal_reload;
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::CarryReport;
 #[cfg(not(exact_core_no_std))]
-pub use terminal_companion::{TerminalCompanion, TerminalNodeMeta, TerminalSurfaceSample};
+pub use terminal_companion::{
+    DesktopCommand, FieldPreferences, ParagraphFacts, SnapFacts, TerminalCompanion,
+    TerminalNodeMeta, TerminalSurfaceSample,
+};
 
 use alloc::collections::VecDeque;
 use exact_core::layout_seam::{Constraints, LayoutRefusalKey, LayoutRetirement, SessionInputs};
@@ -210,6 +252,8 @@ pub struct CoreEngine<
     /// The plan as construction admitted it under `links`, which open boots.
     admitted: Admitted<DATA, SELECT>,
     session: Option<Session<DATA, SELECT>>,
+    #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
+    drag_owner: Option<drag::Owner>,
     /// The release queue of a session a launch booted and the routes table refused.
     closed: Option<LayoutRetirement>,
     /// True once `retire_step` has begun closing this engine.
@@ -368,27 +412,27 @@ where
         host: HostInputs,
         links: Links,
     ) -> Result<Self, String> {
-        let shared = plan.into_plan();
-        let links = Links {
-            // Explicit product metrics can differ from the host's typography.
-            style_column: links.style_column.or(Some(host.column)),
-            ..links
-        };
+        Self::product_with(plan.into_plan(), id, host, links, Admitted::new)
+    }
+
+    fn product_with(
+        shared: exact_core_plan::PlanRef,
+        id: u64,
+        host: HostInputs,
+        mut links: Links,
+        admit: impl FnOnce(exact_core_plan::PlanRef, Links) -> Result<Admitted<DATA, SELECT>, String>,
+    ) -> Result<Self, String> {
+        // Explicit product metrics can differ from the host's typography.
+        links.style_column.get_or_insert(host.column);
         let column = exact_core_plan::vocab::column_index(host.column);
         // A product without a router (`ROUTES` false) links no location check either.
-        let routes = if ROUTES {
-            links.routes.map(routing::checked)
-        } else {
-            None
-        };
-        let links = Links { routes, ..links };
+        links.routes = links.routes.filter(|_| ROUTES).map(routing::checked);
         let sample = sample(host.viewport)
             .map_err(LayoutRefusalKey::key)?
             .ok_or("use a representable viewport and body font")?;
         Self::build_shell(
-            shared,
+            admit(shared, links)?,
             id,
-            links,
             |used| {
                 let points = (DATA && used.contains_key("resource.exactViewport"))
                     .then_some([host.viewport.width, host.viewport.height]);
@@ -399,14 +443,13 @@ where
     }
 
     pub(crate) fn build_shell(
-        shared: exact_core_plan::PlanRef,
+        admitted: Admitted<DATA, SELECT>,
         id: u64,
-        links: Links,
         make_window: impl FnOnce(&alloc::collections::BTreeMap<String, usize>) -> WindowState,
         host: HostConfig,
     ) -> Result<Self, String> {
+        let (shared, links) = admitted.selection();
         let plan = &*shared;
-        let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), links)?;
         let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
@@ -437,6 +480,8 @@ where
             links,
             admitted,
             session: None,
+            #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
+            drag_owner: None,
             closed: None,
             retired: false,
             url: String::new(),
@@ -679,6 +724,15 @@ where
         self.record_with_arrival(cause, verdict, writes, None);
     }
 
+    /// Sample Unix milliseconds and minutes east of UTC at the first elapsed
+    /// reading. The same sample can supply the device's time zone and locale.
+    #[cfg(any(exact_wall_clock, feature = "development"))]
+    pub fn set_wall_clock(&mut self, sample: WallClock) {
+        if DATA && self.admitted.used().contains_key("resource.exactTime") {
+            self.timing.wall_clock = Some(sample);
+        }
+    }
+
     fn open_with_seed(
         &mut self,
         url: &str,
@@ -752,6 +806,17 @@ where
             });
         #[cfg(exact_core_no_std)]
         let boot_now = self.timing.boot_clock;
+        #[cfg(any(exact_wall_clock, feature = "development"))]
+        if let Some(sample) = self.timing.wall_clock {
+            let facts = self.host.facts.get_or_insert_with(Default::default);
+            let (epoch, offset) = sample(facts).map_err(|detail| Refusal {
+                reason: Reason::Missing,
+                detail: detail.into(),
+                fix: "check the device date and time zone and reopen",
+            })?;
+            facts.epoch_at_zero = epoch - boot_now;
+            facts.utc_offset = offset;
+        }
         let opened = self.admitted.boot_with_kept(
             inputs,
             self.window.viewport,
@@ -805,10 +870,18 @@ where
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
         self.session = Some(session);
+        #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
+        {
+            self.drag_owner = Some(drag::Owner::default());
+        }
         #[cfg(not(exact_core_no_std))]
         {
             self.host.image_intrinsics.clear();
             self.calls.reset();
+            #[cfg(all(feature = "development", not(exact_core_product)))]
+            if let Some(dev) = &mut self.inspect.dev {
+                dev.open_menu = None;
+            }
             #[cfg(feature = "app-modules")]
             self.module_samples.clear();
         }
@@ -1059,6 +1132,11 @@ where
                 .map(|id| session.reader().number(id).ok_or(Verdict::AppRefused))
                 .transpose()
                 .map(Answered::Node),
+            Question::Disabled { test_id } => Ok(Answered::Disabled(
+                session
+                    .target(&test_id)
+                    .map(|id| self.view.slot_disabled(&session.reader(), id)),
+            )),
             Question::Text { node } => self.texts(node).map(Answered::Texts),
             #[cfg(not(exact_core_no_std))]
             Question::Sources => {

@@ -7,9 +7,7 @@ extension SessionView {
       snapshot.entries.contains(where: { $0.node == id.node && $0.modal_group != 0 })
     else { return false }
     if let current = routeOwners.pane(id.node, id.generation), current !== pane { return false }
-    var parent = pane.window?.sheetParent
-    while let current = parent, current !== window { parent = current.sheetParent }
-    guard parent === window else { return false }
+    guard pane.belongsToSheet(of: window) else { return false }
     let oldOrigin = placement(id.node, in: snapshot).2
     routeOwners.mounts[id.node] = .init(generation: id.generation, pane: pane)
     placeRoute(page, id.node, snapshot, from: oldOrigin)

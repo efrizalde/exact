@@ -59,6 +59,7 @@ mod sdui;
 mod world;
 mod world_target;
 pub use canvas::typecheck_caltrain_canvas_inputs;
+pub use world::link_swift_product;
 pub use world_target::{build_target_world_archive, build_target_world_archive_with_options};
 pub(crate) mod button_metrics;
 mod captured_inputs;
@@ -69,7 +70,7 @@ mod core_product;
 pub mod mac_store;
 pub use core_product::{
     build_app_core, build_app_core_from, build_app_core_seed, build_core, build_core_seed,
-    build_dev_device, build_observed_pair, build_target_core_archive,
+    build_dev_device, build_observed_pair, build_simulator_app, build_target_core_archive,
     build_target_dynamic_core_archive, build_tier2, core_archive_recipe, CoreArchivePlan,
 };
 pub mod dev_host;
@@ -137,6 +138,7 @@ enum BuildAction<'a> {
     LinkWithLaunchAudit(&'a Path),
     /// Link the product with a session archive of its own (LLP 1190 C8).
     LinkOwn(core_product::Own),
+    LinkSimulatorApp,
     ModuleHost(&'a Path),
     /// Link that product again, with the host's launch mark compiled in.
     LinkObserved(core_product::Own),
@@ -190,6 +192,7 @@ fn build_at(
         .parent()
         .ok_or("app source needs a parent directory")?;
     let manifest = contract::Manifest::read(app_dir)?;
+    let manifest_id = publication::manifest_id(&action, &manifest)?;
     let launch_link = launch_link(&manifest.json)?;
     let app_worlds = worlds(&manifest.json)?;
     let contact_surfaces = world::contact_surfaces(&manifest.json, &app_worlds)?;
@@ -216,6 +219,7 @@ fn build_at(
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
             BuildAction::ModuleHost(_)
+            | BuildAction::LinkSimulatorApp
             | BuildAction::LinkOwn(core_product::Own::Core | core_product::Own::DynamicCore)
             | BuildAction::LinkObserved(core_product::Own::Core) => origin::Target::Core,
             _ => origin::Target::Standalone(app_dir, compile_only),
@@ -376,15 +380,12 @@ fn build_at(
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
-    let identifier = format!(
-        "org.exact.skeleton.{app}{engine}.{flavor}{}",
-        resident
-            .map(|(id, _, _)| format!(".{id}"))
-            .unwrap_or_default()
+    let identifier = publication::identifier(
+        manifest_id,
+        (app, engine, flavor),
+        resident.map(|(id, _, _)| id),
+        probe.map(|p| p.name),
     );
-    let identifier = probe.map_or(identifier.clone(), |probe| {
-        format!("{identifier}.probe.{}", probe.name)
-    });
     let executable = bundle.join("Hello");
     let (
         mut navigation,
@@ -1224,11 +1225,7 @@ fn build_at(
                     )),
             images,
         );
-        hooks.pinned_headers = appearance
-            && (dynamic_core || ordinary_resident || crate::selection::pinned_headers(&plan));
-        if hooks.pinned_headers {
-            sources.push(root().join("apple/swift/SectionHeaders.swift"));
-        }
+        hooks.select_list_paint(&plan, dynamic_core || ordinary_resident, &mut sources);
         hooks.emit(&mut registry);
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
         let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);

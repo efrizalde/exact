@@ -73,6 +73,27 @@ pub fn hosted_with_bundle_for(
     capabilities: Capabilities,
     eager_pipelines: bool,
 ) -> Result<HostedWorld, Refusal> {
+    make_hosted(args, bundle, capabilities, eager_pipelines, false)
+}
+
+/// Keep the overlay and its coverage while the host completes all submissions.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn hosted_for_readback(
+    args: Args,
+    bundle: Option<&[u8]>,
+    capabilities: Capabilities,
+) -> Result<HostedWorld, Refusal> {
+    make_hosted(args, bundle, capabilities, false, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn make_hosted(
+    args: Args,
+    bundle: Option<&[u8]>,
+    capabilities: Capabilities,
+    eager_pipelines: bool,
+    readback: bool,
+) -> Result<HostedWorld, Refusal> {
     let mut session = Session::new(0, 0);
     if bundle.is_some() {
         session.record_shader_selections().map_err(Refusal)?;
@@ -103,7 +124,10 @@ pub fn hosted_with_bundle_for(
     }));
     let tel_for_record = Rc::clone(&telemetry);
     let mut last_record = String::new();
-    let overlay = SwarmOverlay::new(capabilities, telemetry);
+    let mut overlay = SwarmOverlay::new(capabilities, telemetry);
+    if readback {
+        overlay.readback = Some(Box::default());
+    }
 
     Ok(HostedWorld::new(session, bundle.map(<[u8]>::to_vec))?
         .with_posts(parse_post)

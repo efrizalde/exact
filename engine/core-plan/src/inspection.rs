@@ -1013,8 +1013,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if name == Some("Control") && !button && !progress && !form_control && !controls() {
             mapped("layout.control-metrics".into(), 1);
         }
+        let refresh_owner = is_refresh_owner(n.node_type);
         for h in n.handlers.iter().map(|id| p.handler(id)) {
-            if h.event == exact_plan::EventKind::Drop
+            use exact_plan::EventKind;
+            let handles = |event, key| h.event == event && lookup(key).is_some();
+            if h.event == EventKind::Drop
                 && !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
                     b.kind == BindingKind::Prop
                         && catalog::name(catalog::PROPS, b.id) == Some("dropAccept")
@@ -1022,14 +1025,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 mapped("handlers.drop-target".into(), 1);
             }
-            if h.event == exact_plan::EventKind::Selectionchange
-                && lookup("handlers.event.selectionchange").is_some()
+            if handles(EventKind::Selectionchange, "handlers.event.selectionchange")
                 && !native_tables::is_textarea(p, &n)
             {
                 mapped("handlers.selectionchange-target".into(), 1);
             }
-            if h.event == exact_plan::EventKind::Submit
-                && lookup("handlers.event.submit").is_some()
+            if handles(EventKind::Submit, "handlers.event.submit")
                 && name != Some("NativeView")
                 && (name != Some("TextInput")
                     || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
@@ -1041,20 +1042,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 mapped("handlers.submit-target".into(), 1);
             }
-            if h.event == exact_plan::EventKind::Error
-                && lookup("handlers.event.error").is_some()
-                && name != Some("Image")
-            {
+            if handles(EventKind::Error, "handlers.event.error") && name != Some("Image") {
                 mapped("handlers.error-target".into(), 1);
             }
-            if h.event == exact_plan::EventKind::Refresh
-                && lookup("handlers.event.refresh").is_some()
-                && !is_refresh_owner(n.node_type)
-            {
+            if handles(EventKind::Refresh, "handlers.event.refresh") && !refresh_owner {
                 mapped("handlers.refresh-target".into(), 1);
             }
         }
-        if !is_refresh_owner(n.node_type) && node_binds_refreshing(p, &n) {
+        if !refresh_owner && node_binds_refreshing(p, &n) {
             mapped("prop.refreshing-target".into(), 1);
         }
         let kind = BoxKind {
@@ -1139,6 +1134,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 refuse(location, "value.style.control_size".into());
             }
+            if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
+                refuse(location, "value.style.clip_rule".into());
+            }
             if (is_style(StyleId::FieldSizing) || is_style(StyleId::Resize))
                 && bindings[id.0 as usize].rule.is_some()
                 && !sites::editor_sizing(p, &n, &b)
@@ -1149,6 +1147,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && (name != Some("Text") || crate::has_press_action(p, &n))
             {
                 refuse(location, "value.style.press_haptic".into());
+            }
+            if is_style(StyleId::FlexDirection)
+                && matches!(name, Some("ScrollView" | "List"))
+                && sites::reverses_scroll(p, &b)
+            {
+                let key = exact_core::layout_seam::LayoutRefusalKey::ReverseScroll;
+                refuse(location, key.key().into());
             }
             if name != Some("View") && is_style(StyleId::BackgroundImage) {
                 refuse(location, "value.style.background_image".into());

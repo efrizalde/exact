@@ -51,6 +51,7 @@ import UIKit
   var navigation: [UInt32: UINavigationController] = [:]
   var outlets: [UInt32: UInt32] = [:]
   var order: [UInt32] = []
+  var inspectorFills: (owner: ObjectIdentifier?, route: UInt32, scroll: UInt32) = (nil, 0, 0)
   var reportedBounds: [UInt32: CGSize] = [:]
   var boundsUpdatePending = false
   var dismissalOwners: [UInt32: (visit: UInt64, node: UInt32, generation: UInt32)] = [:]

@@ -385,11 +385,17 @@ impl TurnLog {
     }
 }
 
+#[cfg(any(exact_wall_clock, feature = "development"))]
+pub(super) type WallClock =
+    fn(&mut exact_core_plan::host_facts::HostFacts) -> Result<(f64, f64), &'static str>;
+
 /// Live clock source, boot timestamp, and armed timer deadline state.
 #[derive(Default)]
 pub(super) struct ClockState {
     pub(super) clock: Option<Box<dyn FnMut() -> f64>>,
     pub(super) boot_clock: f64,
+    #[cfg(any(exact_wall_clock, feature = "development"))]
+    pub(super) wall_clock: Option<WallClock>,
     #[cfg(not(exact_core_no_std))]
     pub(super) arm: clock_arm::ClockArm,
 }

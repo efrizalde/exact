@@ -10,6 +10,19 @@ use directory::Directory;
 mod oauth;
 pub use oauth::OAuthFileStore;
 
+// The lease and the backend choice are nonsecret. Opening them must not
+// announce or authorize a credential fallback.
+#[cfg(all(target_os = "linux", feature = "linux-service"))]
+impl OAuthFileStore {
+    pub(crate) fn coordination(dir: PathBuf) -> Result<Self, SecretError> {
+        LoggedFileBackend {
+            dir,
+            journal: Arc::default(),
+        }
+        .oauth_store()
+    }
+}
+
 /// Explicitly selected `0600` file backend.
 /// Logs its use on initialization (LLP 1172.009 E5, LLP 1198 D2).
 #[derive(Clone)]

@@ -4,7 +4,7 @@
 //! creates each module by the key of exactly the text a session without it sends.
 use super::source;
 use exact_game_render_core::{PIXEL_CLEAR, Row, Selection, ShaderKeys, TableBuilder};
-use exact_gpu_bake::shader_key;
+use exact_gpu_bake::{check_render_entries, reflect_wgsl, shader_key};
 use exact_gpu_device::{Command, Frame, decode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, path::Path, process::Command as Process};
@@ -344,27 +344,67 @@ fn capture(
                 let text = source(&frame, *code).to_string();
                 let at = seen;
                 seen += 1;
-                match selections.get(at).cloned().flatten() {
-                    Some(s) => {
-                        let row = Row::new(shader_key(&text).unwrap(), &text);
-                        failures.extend(rows.insert(s, row, from).err());
+                let Some(selection) = selections.get(at).cloned().flatten() else {
+                    if !only {
+                        failures.push(format!(
+                            "{from}: module {at} has no selection; fix: record what selects its text"
+                        ));
                     }
-                    None if only => continue,
-                    None => failures.push(format!(
-                        "{from}: module {at} has no selection; fix: record what selects its text"
-                    )),
-                }
-                modules.insert(h.index, text);
+                    continue;
+                };
+                let (key, reflection) = reflect_wgsl(&text).unwrap();
+                failures.extend(rows.insert(selection, Row::new(key, &text), from).err());
+                modules.insert(*h, (text, reflection));
             }
             Command::CreateRenderPipeline(_, desc) => {
-                if let Some(text) = modules.get(&desc.shader.index) {
-                    requests.push((text.clone(), desc.vertices.clone()));
+                if let Some((text, reflection)) = modules.get(&desc.shader) {
+                    match check_render_entries(reflection, &frame, desc) {
+                        Ok(()) => requests.push((text.clone(), desc.vertices.clone())),
+                        Err(e) => failures.push(format!("{from}: {e}")),
+                    }
+                } else if !only {
+                    failures.push(format!("{from}: pipeline references an unknown shader"));
                 }
             }
             _ => (),
         }
     }
     failures
+}
+
+#[test]
+fn a_captured_pipeline_cannot_name_the_wrong_stage_for_a_known_layout() {
+    use exact_gpu_device::{Format, encode};
+    let mut frame = super::mount_tests::first_frame(&Format::Rgba8Unorm);
+    let check = |frame: &Frame| {
+        let selection = Selection {
+            name: "test".into(),
+            words: vec![],
+        };
+        capture(
+            &encode(frame),
+            vec![Some(selection)],
+            "test",
+            false,
+            &mut TableBuilder::default(),
+            &mut Vec::new(),
+        )
+    };
+    assert!(check(&frame).is_empty());
+    let pipeline = frame
+        .commands
+        .iter_mut()
+        .find_map(|command| match command {
+            Command::CreateRenderPipeline(_, desc) if desc.fragment_entry.is_some() => Some(desc),
+            _ => None,
+        })
+        .unwrap();
+    pipeline.vertex_entry = pipeline.fragment_entry.unwrap();
+    let errors = check(&frame);
+    assert!(
+        errors.iter().any(|e| e.contains("Vertex entry `f`")),
+        "{errors:?}"
+    );
 }
 
 /// Each game's bundle, from what `gather` reads in `dir`, then the manifest

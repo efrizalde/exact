@@ -428,6 +428,81 @@ fn mac_changed_row_heights_still_refill_a_nested_window_at_rest() {
 }
 
 #[cfg(exact_host_appkit)]
+#[test]
+fn mac_padded_list_keeps_loaded_rows_for_a_turn_at_either_edge() {
+    let mut s = boot(
+        r#"component App
+  view
+    list listStyle="none" virtualized=true estimated-item-height=36 height=728 width=120 box-sizing="border-box" padding-top=4 padding-bottom=8 testId="window"
+      for i in range(170) key=i
+        view height=36 testId=`row-${i}`
+"#,
+    );
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    let limit = 4. + 170. * 36. + 8. - 728.;
+    for (edge, direction) in [(limit, -1.), (0., 1.)] {
+        for step in (0..=30).rev() {
+            settle(
+                &mut s,
+                id,
+                edge + direction * (72. + 172. * f64::from(step)),
+            );
+        }
+        let before = mounted_rows(&s, id);
+        settle(&mut s, id, edge);
+        let rows = mounted_rows(&s, id);
+        // Four clip movements can arrive before the first refill.
+        let start = (edge + direction * 1200. - 4.) as usize;
+        for i in start / 36..(start + 728).div_ceil(36) {
+            assert!(before.contains(&i), "approach missed row {i}");
+            assert!(rows.contains(&i), "dropped row {i} at {edge}");
+        }
+        assert!(rows.iter().all(|i| before.contains(i)));
+        assert!(rows.len() <= 62);
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_continuous_scroll_keeps_a_bounded_return_window() {
+    let mut s = boot(
+        r#"component App
+  state offset = 0
+  action moved(x: number, y: number)
+    offset = y
+  view
+    list listStyle="none" scroll=moved virtualized=true estimated-item-height=5 height=96 width=120 testId="window"
+      for i in range(200) key=i
+        view height=5 testId=`row-${i}`
+"#,
+    );
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    assert_eq!(mounted_rows(&s, id).len(), 41);
+    for (edge, direction) in [(904., -1.), (0., 1.)] {
+        let at = |distance: f64| edge + direction * distance;
+        for n in (0..=36).rev() {
+            let before = mounted_rows(&s, id);
+            settle(&mut s, id, at(25. * f64::from(n)));
+            let rows = mounted_rows(&s, id);
+            assert!(rows.len() <= 101);
+            assert!(rows.iter().filter(|i| !before.contains(i)).count() <= 11);
+        }
+        assert!(s.window_quiet_interval(id).is_none());
+        for (distance, future) in [(0., 300.), (24., 300.), (72., 300.), (134., 380.)] {
+            settle(&mut s, id, at(distance));
+            let rows = mounted_rows(&s, id);
+            let start = at(future) as usize;
+            for i in start / 5..(start + 96).div_ceil(5) {
+                assert!(rows.contains(&i), "missing row {i} after {distance}");
+            }
+            assert!(rows.len() <= 101);
+        }
+    }
+}
+
+#[cfg(exact_host_appkit)]
 fn dense_mac_list() -> Session {
     boot(
         r#"component App
@@ -437,6 +512,34 @@ fn dense_mac_list() -> Session {
         view height=5 testId=`row-${i}`
 "#,
     )
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_dense_list_covers_acceleration_before_the_fast_buffer() {
+    let mut s = dense_mac_list();
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    for (edge, direction) in [(904., -1.), (0., 1.)] {
+        let at = |distance: f64| edge + direction * distance;
+        for i in (0..=30).rev() {
+            settle(&mut s, id, at(64. + 27. * f64::from(i)));
+        }
+        // The first two movements add up to one report. The next
+        // movement is 44 points, followed by two at 58 before a reply.
+        for (distance, future) in [(108., 210.), (152., 268.)] {
+            settle(&mut s, id, at(distance));
+            let rows = mounted_rows(&s, id);
+            let start = at(future) as usize;
+            for i in start / 5..(start + 96).div_ceil(5) {
+                assert!(rows.contains(&i), "missing row {i} at {future}");
+            }
+            // Two viewports and three steps, rounded out to whole rows.
+            assert!(rows.len() <= (192_usize + 3 * 44).div_ceil(5) + 1);
+        }
+        settle(&mut s, id, at(160.));
+        assert!(mounted_rows(&s, id).len() <= 59);
+    }
 }
 
 #[cfg(exact_host_appkit)]
@@ -1250,4 +1353,29 @@ fn growing_a_local_list_keeps_rows_that_only_read_the_item() {
             assert_eq!(s.core().table_work().read().rows_rendered - before, 2);
         }
     }
+}
+
+#[test]
+fn scrolling_a_time_into_view_formats_it_and_retires_the_old_deadline() {
+    let mut s = boot(
+        r#"component App
+  view
+    column
+      list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="window"
+        for i in range(100) key=i
+          row height=24
+            time datetime=(i < 30 ? -119000 : -300000) format="relative" testId=`age-${i}`
+"#,
+    );
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    assert!(s.target("age-50").is_none());
+    assert_eq!(s.due().unwrap().0, 1000.);
+    settle(&mut s, id, 1200.);
+    let age = s.target("age-50").unwrap();
+    assert_eq!(s.reader().get(age).unwrap().text, "5 min. ago");
+    assert_eq!(s.due().unwrap().0, 60000.);
+    s.advance(60000.).unwrap();
+    s.run_due().unwrap();
+    assert_eq!(s.reader().get(age).unwrap().text, "6 min. ago");
 }

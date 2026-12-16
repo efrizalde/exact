@@ -1235,9 +1235,12 @@ fn an_accessibility_role_or_state_selects_its_presenter_and_hello_and_notes_sele
     for body in [
         "      row role=(on ? \"tablist\" : \"list\")\n",
         "      button aria-selected=on aria-label=\"Go\"\n        text \"Go\"\n",
+        "      button role=\"switch\" aria-label=\"Enabled\"\n        text \"Enabled\"\n",
         "      progress aria-label=\"Busy\"\n",
     ] {
-        assert!(accessibility(&view(body)), "{body}");
+        let plan = view(body);
+        assert!(accessibility(&plan), "{body}");
+        assert!(!switch_control(&plan, false, false), "{body}");
     }
 }
 

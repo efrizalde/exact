@@ -30,6 +30,8 @@ Bind `close=dismissed` on the `dialog` to handle Escape, light dismissal with `c
 
 For a delayed hint, give its element `id="hint" role="tooltip" popover="manual"` and reference it from the control with `aria-describedby="hint"`. Inside a dialog, put both elements in that dialog. In a keyed list, give each row its own pair. The browser shows the hint near the pointer after 380 ms or centered on a keyboard-focused control after 180 ms. Escape dismisses the hint and keeps focus on the control.
 
+After Tab, moving the pointer inside another control replaces the pending or visible keyboard tooltip with that control’s delayed hint. A dialog that reopens under a stationary pointer keeps its keyboard hint centered on the focused control.
+
 Use `aria-controls="hint"` when the hint repeats the button's accessible name. Use `aria-describedby` for additional help. To show the current platform's shortcut, give the button its actual chords, for example `aria-keyshortcuts="Control+Z Meta+Z"`, and set `show_shortcuts` in the manifest. A visual hint will display ⌘Z on Apple platforms and Ctrl+Z elsewhere.
 
 ```json
@@ -37,6 +39,8 @@ Use `aria-controls="hint"` when the hint repeats the button's accessible name. U
 ```
 
 With these settings, any key dismisses a pending or open hint and continues to its usual handler. Escape closes the active dialog, and shortcuts can still activate their buttons. A below-first hint flips above when space runs out. The inset reserves space on all four sides, in CSS pixels. A long hint wraps to its available width and fits within the available height.
+
+Set `web_tooltips.ignore_drags` to `true` to prevent hover hints from opening as you drag across controls. Set `web_tooltips.dismiss_on_background_move` to `true` to cancel a pending or visible keyboard hint when the pointer moves over the page background. Keyboard focus stays on the control. Both settings default to `false`.
 
 Set `web_tooltips.focus_delay_ms` and `hover_delay_ms` to choose each delay in milliseconds. With `follow_on_resize: true`, a focused or hovered hint follows its target while the viewport or target resizes. Set `pointer_center_max_width: 160` to center pointer hints on controls up to 160 CSS pixels wide. Wider controls use the pointer’s entry position.
 

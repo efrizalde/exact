@@ -1,6 +1,10 @@
-function gameSend(name,[topic,value,requestId]){
+function gameSend(name,[topic,value,requestId,outcomes]){
   const state=[...gameHandles.values()].find(m=>m.name===name);
-  if(!state?.ready){gameStatus(name,false,'The world is not ready');return;}
+  if(!state?.ready){
+    if(state&&outcomes)queueMicrotask(()=>state.input?.({type:'inputRefused',topic,requestId}));
+    gameStatus(name,false,'The world is not ready');
+    return;
+  }
   function refused(error){
     if(requestId===undefined)return state.refused(error);
     if(error?.code!=='game.input-capacity'||!error.ready){
@@ -16,6 +20,9 @@ function gameSend(name,[topic,value,requestId]){
       state.input({type:'inputReady'});
     });
   }
-  try{Promise.resolve(state.handle.send(topic,value)).catch(refused);}
+  try{
+    const sent=Promise.resolve(state.handle.send(topic,value));
+    sent.then(outcomes?()=>state.input({type:'inputAccepted',topic,requestId}):undefined,refused);
+  }
   catch(error){refused(error);}
 }

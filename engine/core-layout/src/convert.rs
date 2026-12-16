@@ -88,19 +88,24 @@ impl CoreLayoutDriver {
         Ok(Some((Rc::new(next), Rc::new(solved))))
     }
 
-    fn grouped_margin(
+    fn grouped_length(
         &mut self,
         value: StyleValue,
         mounted: impl FnOnce([i32; 2]) -> i32,
     ) -> Result<LengthValue, CoreFault> {
-        if let StyleValue::ControllerMargin(fallback) = value {
-            let slot = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
-            self.observe_query(slot);
-            let minimum = self.observations.as_ref().unwrap().queries[&slot].minimum_margins;
-            let units = minimum.map_or(fallback, mounted);
-            return Ok(LengthValue::Px(units as f32 / 64.));
-        }
-        self.box_length(value, true, LengthValue::Px(0.))
+        let (fallback, inset) = match value {
+            StyleValue::ControllerMargin(x) => (x, 0),
+            StyleValue::ControllerPadding(x, y) => (x, y),
+            _ => return self.box_length(value, true, LengthValue::Px(0.)),
+        };
+        let slot = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
+        self.observe_query(slot);
+        let minimum = self.observations.as_ref().unwrap().queries[&slot].minimum_margins;
+        let units = minimum
+            .map_or(fallback, mounted)
+            .checked_add(inset)
+            .ok_or(CoreFault::IntegerOverflow)?;
+        Ok(LengthValue::Px(units as f32 / 64.))
     }
 
     fn padding_lengths(
@@ -114,6 +119,8 @@ impl CoreLayoutDriver {
             if let StyleValue::Math(id) = value {
                 (padding[edge], limits[edge]) =
                     self.resolve_math(id, false, initial, Some(edge))?;
+            } else if matches!(value, StyleValue::ControllerPadding(..)) {
+                padding[edge] = self.grouped_length(value, |m| m[usize::from(edge == 1)])?;
             } else {
                 padding[edge] = self.box_length(value, false, initial)?;
             }
@@ -134,6 +141,11 @@ impl CoreLayoutDriver {
                 .ok_or(CoreFault::IntegerOverflow)?;
             Ok(LayoutUnit::from_raw(sum))
         };
+        if kind == LayoutKind::Scroll && style.flex_direction.reversed() {
+            return Err(CoreFault::LayoutRefused(
+                exact_core::layout_seam::LayoutRefusalKey::ReverseScroll,
+            ));
+        }
         let mut ov = style.overflow;
         if kind == LayoutKind::Scroll && !style.written(StylePropId::OVERFLOW_Y) {
             ov[1] = 3;
@@ -256,10 +268,10 @@ impl CoreLayoutDriver {
             padding: self.padding_lengths(style.padding, &mut limits)?,
             margin: [
                 // A headerless first section starts at the controller’s list origin.
-                self.grouped_margin(style.margin[0], |_| 0)?,
-                self.grouped_margin(style.margin[1], |m| m[1])?,
+                self.grouped_length(style.margin[0], |_| 0)?,
+                self.grouped_length(style.margin[1], |m| m[1])?,
                 self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
-                self.grouped_margin(style.margin[3], |m| m[0])?,
+                self.grouped_length(style.margin[3], |m| m[0])?,
             ],
             border: LayoutSides {
                 top: border_side(0)?,
@@ -271,6 +283,8 @@ impl CoreLayoutDriver {
             flex_direction: match style.flex_direction {
                 CoreFlexDir::Row => FlexDirection::Row,
                 CoreFlexDir::Column => FlexDirection::Column,
+                CoreFlexDir::RowReverse => FlexDirection::RowReverse,
+                CoreFlexDir::ColumnReverse => FlexDirection::ColumnReverse,
             },
             flex_wrap: match style.wrap {
                 0 => FlexWrap::Nowrap,

@@ -19,6 +19,7 @@ pub struct ImageNodeRow {
     pub symbol_rendering: u32,
     pub palette: Option<exact_core_plan::paint::Palette>,
     pub lazy: bool,
+    pub observes_result: bool,
 }
 
 /// Snapshot row for a mounted `Svg` / `SvgPart` node (`VectorPaint`).
@@ -77,7 +78,7 @@ where
 
     /// Resolve only the reader rows in this revision. Copy new source bytes on the
     /// owner thread so a delayed measurement can still name the exact document.
-    #[cfg(exact_native)]
+    #[cfg(any(exact_native, feature = "document-reader"))]
     pub fn webview_grant(&self, node: u32) -> Option<(Target, u32, alloc::sync::Arc<str>)> {
         let (session, target) = {
             let scene = self.view.scene.snapshot();
@@ -88,14 +89,40 @@ where
             );
             (scene.header.session, target)
         };
-        let document = self.webview_policy(session, target)?;
-        let scene = self.view.scene.snapshot();
-        let (_, source) = scene.row::<exact_scene::WebViewSource>(node)?;
-        Some((target, document, source.as_str().into()))
+        #[cfg(exact_native)]
+        {
+            let document = self.webview_policy(session, target)?;
+            let scene = self.view.scene.snapshot();
+            let (_, source) = scene.row::<exact_scene::WebViewSource>(node)?;
+            Some((target, document, source.as_str().into()))
+        }
+        #[cfg(not(exact_native))]
+        {
+            // An in-process reader has no native scene column. Only copy
+            // the source after the current revision has been projected.
+            if self.view.status.dirty() {
+                return None;
+            }
+            let (slot, document) = self.webview_target(session, target)?;
+            Some((target, document, self.document_source(slot)?.into()))
+        }
+    }
+
+    #[cfg(any(exact_native, feature = "document-reader"))]
+    fn document_source(&self, slot: exact_core::SlotId) -> Option<alloc::string::String> {
+        use exact_core::scene_delta::columns::Value;
+        use exact_core_plan::vocab::PropId;
+        let reader = self.session.as_ref()?.reader();
+        let row = reader.get(slot)?;
+        let columns = row.properties.carried()?;
+        let Value::Str(current) = columns.get(PropId::Src as u16)? else {
+            return None;
+        };
+        current.try_string().ok()
     }
 
     /// The owner may already have replaced the body at the same node and width.
-    #[cfg(exact_native)]
+    #[cfg(any(exact_native, feature = "document-reader"))]
     pub fn webview_size_for_source(
         &mut self,
         session: u64,
@@ -110,27 +137,12 @@ where
     }
 
     /// A shown document can still be delivering events while its replacement is pending.
-    #[cfg(exact_native)]
+    #[cfg(any(exact_native, feature = "document-reader"))]
     pub fn webview_source_matches(&self, session: u64, target: Target, source: &str) -> bool {
-        use exact_core::scene_delta::columns::Value;
-        use exact_core_plan::vocab::PropId;
         let Some((slot, _)) = self.webview_target(session, target) else {
             return false;
         };
-        let Some(loaded) = self.session.as_ref() else {
-            return false;
-        };
-        let reader = loaded.reader();
-        let Some(row) = reader.get(slot) else {
-            return false;
-        };
-        let Some(columns) = row.properties.carried() else {
-            return false;
-        };
-        let Some(Value::Str(current)) = columns.get(PropId::Src as u16) else {
-            return false;
-        };
-        current.try_string().ok().as_deref() == Some(source)
+        self.document_source(slot).as_deref() == Some(source)
     }
 
     /// Accept an isolated height observation at the width of this frame (LLP 1253.002 D3).
@@ -318,7 +330,21 @@ where
                                 .as_ref()
                                 .map(|p| p.symbol(img_kind))
                                 .unwrap_or_default();
+                            let observes_result = site.declaration != exact_core_plan::lists::VIEW
+                                && self
+                                    .plan
+                                    .node(exact_plan::NodesId(site.declaration))
+                                    .handlers
+                                    .iter()
+                                    .any(|id| {
+                                        matches!(
+                                            self.plan.handler(id).event,
+                                            exact_plan::EventKind::Load
+                                                | exact_plan::EventKind::Error
+                                        )
+                                    });
                             images.push(ImageNodeRow {
+                                observes_result,
                                 symbol_rendering,
                                 palette: if colors.is_empty() {
                                     None
@@ -635,6 +661,43 @@ where
             Vec::new(),
         );
         Verdict::Accepted
+    }
+
+    /// A receipt can outlive a mount or a change of source at the same node.
+    pub fn terminal_image_result(
+        &mut self,
+        image: &ImageNodeRow,
+        generation: u32,
+        loaded: bool,
+    ) -> Result<(), String> {
+        use exact_plan::EventKind;
+        let Some(session) = self.session.as_ref() else {
+            return Ok(());
+        };
+        let Some(slot) = session.shown_target(&self.view.numbers, image.node, generation) else {
+            return Ok(());
+        };
+        let Some(row) = session.reader().get(slot) else {
+            return Ok(());
+        };
+        #[cfg(exact_canvas_images)]
+        let portable = self.view.sites.portable_symbols;
+        #[cfg(not(exact_canvas_images))]
+        let portable = false;
+        if resolved_image_source(&row, portable)?
+            .is_none_or(|(kind, src, _)| kind != image.kind || src != image.source)
+        {
+            return Ok(());
+        }
+        if loaded {
+            self.companion_event(image.node, EventKind::Load, None)
+        } else {
+            self.companion_event(
+                image.node,
+                EventKind::Error,
+                Some(exact_plan::Value::str("error")),
+            )
+        }
     }
 
     /// Live generation of host node `node` in the current mounted session, if mounted.

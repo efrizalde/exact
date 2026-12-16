@@ -49,24 +49,24 @@ component NotesAssistant:
     view navigationKey=`${current.id}` navigate=follow width="100%" height="100%":
       if current.name == "assistant" || current.name == "section":
         main width="100%" height="100%":
-          column width="100%" height="100%" gap=12:
+          column width="100%" height="100%" gap=12 box-sizing="border-box" padding=16:
             nav aria-label="Notes sections":
-              row gap=8:
+              row gap=20:
                 link href=path("section", "recent") testId="tab-recent":
                   text "Recent"
                 link href=path("section", "pinned") testId="tab-pinned":
                   text "Pinned"
-            remote-surface testId="notes-remote-feed" width="100%":
+            remote-surface id="assistant-feed" testId="notes-remote-feed" width="100%" min-height=144:
               text "Loading dynamic notes feed..."
-            column width="100%" flex=1 gap=8 testId="assistant-chat-list":
+            scroll width="100%" flex=1 min-height=0 gap=8 id="conversation" testId="assistant-chat-list":
               for m in messages key=m.id:
                 column gap=6 testId=`msg-${formatId(m.id)}`:
                   text m.body
                   if m.hasWidget:
-                    widget-surface testId=`widget-${formatId(m.id)}` width="100%":
+                    widget-surface testId=`widget-${formatId(m.id)}` width="100%" min-height=436:
                       text "Generated widget"
             row gap=8:
-              input value=prompt
+              input value=prompt flex=1 min-width=0 placeholder="Ask Notes Assistant"
                 input=editPrompt
                 aria-label="Ask Notes Assistant"
                 testId="assistant-prompt"

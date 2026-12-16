@@ -104,6 +104,7 @@ final class SessionView: UIView {
   #endif
   #if APPEARANCE
     var layers: [UInt32: CALayer] = [:]
+    let groupedLines = GroupedLines()
     var paintCache: [ObjectIdentifier: LayerPaint] = [:]
   #endif
   #if COLOUR_SCOPES

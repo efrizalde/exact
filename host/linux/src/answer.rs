@@ -1,8 +1,7 @@
-//! What reaches a session from outside its turn (LLP 1231 D8): an app function's answer
-//! and the text a person typed on the system's keyboard. Either may be given later and
-//! from another thread; the session's loop delivers it.
+//! Deliver function results, HTTP replies and keyboard input to the session (LLP 1231 D8).
 
-use exact_engine_api::{CallFailure, CallFailureKind};
+use exact_core_engine::Capability;
+use exact_engine_api::{CallFailure, CallFailureKind, FailureKind, Reply};
 use exact_plan::Value;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -10,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub(crate) enum Mail {
     /// The answer to the call with this number.
     Called(u64, Result<Vec<u8>, CallFailure>),
+    Fetched(Capability, Reply),
     /// What was typed for this field, or nothing if the keyboard was put away.
     Typed(u32, Option<String>),
 }
@@ -43,18 +43,76 @@ impl Mailbox {
     }
 }
 
+/// A pending request keeps its original engine capability, even if the
+/// session has moved to another route by the time the response arrives.
+pub struct HttpAnswer {
+    capability: Option<Capability>,
+    mailbox: std::sync::Weak<Mailbox>,
+}
+
+impl HttpAnswer {
+    pub(crate) fn to(capability: Capability, mailbox: &Arc<Mailbox>) -> Self {
+        Self {
+            capability: Some(capability),
+            mailbox: Arc::downgrade(mailbox),
+        }
+    }
+
+    pub fn closed(&self) -> bool {
+        self.mailbox.strong_count() == 0
+    }
+
+    pub fn give(mut self, reply: Reply) {
+        self.deliver(reply);
+    }
+
+    fn deliver(&mut self, reply: Reply) {
+        if let (Some(capability), Some(mail)) = (self.capability.take(), self.mailbox.upgrade()) {
+            mail.put(Mail::Fetched(capability, reply));
+        }
+    }
+}
+
+impl Drop for HttpAnswer {
+    fn drop(&mut self) {
+        if self.capability.is_some() {
+            self.deliver(Reply::Failed {
+                kind: FailureKind::Refused,
+                message: "HTTP provider dropped the request".into(),
+            });
+        }
+    }
+}
+
 /// The answer to one call of an app function. Give it once, now or later, from any
 /// thread. One dropped without an answer fails its call, so that no call waits for ever.
 pub struct Answer {
     call: u64,
+    #[cfg(any(test, feature = "providers"))]
+    pub(crate) activated: bool,
     mailbox: Arc<Mailbox>,
     given: bool,
 }
 
 impl Answer {
+    #[cfg(all(
+        target_os = "linux",
+        any(test, feature = "queries", feature = "providers")
+    ))]
+    pub(crate) fn key(&self) -> u64 {
+        self.call
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "providers")))]
+    pub(crate) fn discard(mut self) {
+        self.given = true;
+    }
+
     pub(crate) fn to(call: u64, mailbox: Arc<Mailbox>) -> Self {
         Self {
             call,
+            #[cfg(any(test, feature = "providers"))]
+            activated: false,
             mailbox,
             given: false,
         }
@@ -70,9 +128,12 @@ impl Answer {
         self.fail_or(encoded, CallFailureKind::Unavailable);
     }
 
-    pub(crate) fn fail_or(mut self, value: Result<Vec<u8>, String>, kind: CallFailureKind) {
+    pub(crate) fn fail_or(self, value: Result<Vec<u8>, String>, kind: CallFailureKind) {
+        self.complete(value.map_err(|message| CallFailure::new(kind, message)));
+    }
+
+    pub(crate) fn complete(mut self, reply: Result<Vec<u8>, CallFailure>) {
         self.given = true;
-        let reply = value.map_err(|message| CallFailure { kind, message });
         self.mailbox.put(Mail::Called(self.call, reply));
     }
 }
@@ -82,7 +143,7 @@ impl Drop for Answer {
         if !self.given {
             let message = "the function dropped its answer without giving one".to_string();
             let kind = CallFailureKind::Unavailable;
-            let failure = CallFailure { kind, message };
+            let failure = CallFailure::new(kind, message);
             self.mailbox.put(Mail::Called(self.call, Err(failure)));
         }
     }

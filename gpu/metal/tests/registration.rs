@@ -225,7 +225,7 @@ fn seeded_conflicting_reflections_refuse_the_whole_registration_batch() {
         .find(|e| e.stage == Stages::Vertex)
         .unwrap()
         .vertex_inputs
-        .push(0);
+        .push(VertexInput::new(0, ScalarKind::Float));
     let conflicting = BakedMetalVariant::new(
         conflicting.vertex_layouts,
         conflicting.abi,

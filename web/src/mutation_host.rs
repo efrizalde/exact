@@ -78,7 +78,11 @@ pub(super) fn host_runtime(
             components && census.session_selection,
         )
     };
-    runtime.push_str(&callers(include_str!("host-dev-style.js")));
+    runtime.push_str(&crate::routes::select_template(
+        &callers(include_str!("host-dev-style.js")),
+        "token-links",
+        !plan.theme.is_empty() || census.paint.is_some(),
+    ));
     runtime.push_str(if census.session_selection {
         "  mounted:(sites,elements=[...r.querySelectorAll('[data-site]')])=>elements."
     } else {

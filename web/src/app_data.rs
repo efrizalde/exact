@@ -14,6 +14,9 @@ pub(crate) mod esm;
 mod rust;
 #[path = "app_data_rust_plan.rs"]
 pub(crate) mod rust_plan;
+#[path = "app_data_snapshot.rs"]
+pub mod rust_snapshot;
+pub use rust_plan::{Entry as RustBakeEntry, Refusal as RustBakeRefusal};
 #[path = "app_data_types.rs"]
 pub(crate) mod types;
 

@@ -361,9 +361,11 @@ pop. Exclude space already occupied by native rows from the measured
 view. Leave automatic scroll adjustment with the scroll view.
 
 Keep the last admitted report per mount. When the worker queue fills,
-retain just the latest pending value, including a clear. Returning to
-the admitted value cancels a pending change. Retry on a worker drain,
-even without a scene. Drop retired generations. The engine checks
+retain a weak reference to the reporting pane or an explicit clear.
+On a worker drain, even without a scene, read the current geometry of
+the same mounted pane. Returning to the admitted value cancels the
+pending change. A push cancels the covered page’s measurement and
+preserves an outstanding clear. Drop retired generations. The engine checks
 generation again on delivery (LLP 1250.001 D2).
 
 While a page is attached, place its root at the sheet content origin.
@@ -573,7 +575,9 @@ The document and its route sheets share one primary pointer capture. Only the fo
 
 Link mouse delivery when a press action can accept an argument after
 its bound values. Follow action properties through component uses and
-count the arguments bound at each use. On release, send the viewport
+count the arguments bound at each use. Only the selected mouse binding
+names the native activation event. A plain button can therefore compile
+without the native event type. On release, send the viewport
 position in points and the Shift, Control, Option and Command bits on
 the shown activation. Ordinary buttons, dialog controls and presses
 after pointer capture use the same release sample. A cancelled drag
@@ -897,6 +901,10 @@ A burst of scripted reveals inside the quiet range reports the final offset once
    - **Slice 1b:** Measure 100-row vs 10,000-row virtualized list key latency (`F13` post-commit, `j`/`k`, `Tab` swap, field typing: median, p95, missed 8.33 ms frames) and 120 Hz wheel scrolling (live `NSTrackingArea` count = 1, key-loop rebuilds on non-Tab keys = 0, quiet-interval suppressed wake count, warmed `created == 0` recycled row views/layers).
 
 ### D6. App calls in a Mac window
+
+Use the shared desktop source partition, import tracking and TypeScript
+build from LLP 1231.000 D25. The Mac host owns its store declaration,
+workspace settings and archive selection.
 
 For an ordinary plan, `exact check macos`, `exact dev macos` and
 `exact build macos` use the shared TypeScript build in LLP 1207. The entry
@@ -2092,10 +2100,20 @@ doing all the work in one refill can delay the rows needed first.
 Away from the ends, Core can spread the growth across two movements
 while keeping the next two steps covered within the lead limit.
 As a dense list slows into an edge, keep the measured rows that fit in
-the clipped part of the three-step buffer. A return can accelerate before
-the worker replies. Carry the reserve forward for up to three current
+the clipped part of the three-step buffer. Entering the padding at either
+end still leaves those rows available for the return. Measure the buffer
+from the row bounds and report the actual clip position, including padding.
+
+A return can accelerate before the worker replies. Even without a previous
+fast movement, allow three steps ahead up to the ordinary limit of one and
+a half viewports. Carry a larger reserve forward for up to three current
 steps and release it as movement slows (LLP 1190 C10).
-AppKit continues to report the actual clip position.
+
+A scroll handler receives each position. For a dense list reporting those
+movements, grow the reserve gradually toward two viewports ahead. Allow
+more during acceleration and keep the far row on a turn. Use the remaining
+space inside the fast window for rows already mounted behind the clip
+(LLP 1190 C10). This keeps the opening cost unchanged.
 
 The mail test holds the quiet interval fixed near the end of the list.
 Small steps and a reversal stay quiet. Two successive movements of 0.17

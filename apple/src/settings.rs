@@ -1,4 +1,4 @@
-//! Preferences for named apps on the UIKit catalogue (LLP 1172.009 E3, E4).
+//! Preferences for named Apple apps (LLP 1172.009 E3, E4).
 use core_foundation::{base::TCFType, propertylist::CFPropertyList, string::CFString};
 use core_foundation_sys::{
     bundle::{CFBundleGetIdentifier, CFBundleGetMainBundle},

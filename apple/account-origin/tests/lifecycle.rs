@@ -1246,7 +1246,9 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
     host.carrier.pick("acct-b");
     post(host.engine(), "sign-in", None);
     wait_for(&mut host, |host| {
-        host.phase() == Some(Phase::Inside) && host.profile().as_deref() == Some("acct-b")
+        host.phase() == Some(Phase::Inside)
+            && host.origin.mount() != 0
+            && host.profile().as_deref() == Some("acct-b")
     });
     assert!(host.notes().is_empty());
     assert!(host.draft().is_empty());

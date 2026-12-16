@@ -299,7 +299,17 @@ extension SessionView {
     adoptRecycledViews(recycled)
     let pairedChildSet = recycledPairedChildren(recycle, snapshot)
     #if NAVIGATION
-      if navChanged { try presentEntries(animatePush: prevAnim && !whole) }
+      if navChanged {
+        try presentEntries(animatePush: prevAnim && !whole)
+        // A retained scroll view can already expose its accessibility elements while still
+        // blocking touches. Select gates from the change in coverage before updating views.
+        if !whole {
+          let changedEntries: [UInt32] = entryNodes.filter {
+            snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0)
+          }
+          gates.formUnion(snapshot.subtree(changedEntries))
+        }
+      }
       #if BACK_GUARDS && RESIDENT
         if usesBackGuards { applyBackGuards(revision.entries) }
       #elseif BACK_GUARDS
@@ -528,21 +538,13 @@ extension SessionView {
         }
       }
     #endif
-    var gateSubtrees = snapshot.subtree(movedChildren)
-    #if NAVIGATION
-      if navChanged {
-        gateSubtrees += snapshot.subtree(
-          entryNodes.filter {
-            snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0)
-          })
-      }
-    #endif
+    let movedSubtrees = snapshot.subtree(movedChildren)
     #if ACCESSIBILITY_HIDDEN
       if !whole { projectUnmountedHidden() }
-      gates.formUnion(gateSubtrees)
+      gates.formUnion(movedSubtrees)
     #else
       gates.formUnion(
-        gateSubtrees.filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) })
+        movedSubtrees.filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) })
     #endif
     #if AUTHORED_INERT
       let (inertNodes, effectiveInert, inputInert) = inertGateProjection(snapshot, inertRoots)
@@ -669,8 +671,11 @@ extension SessionView {
           revision, mounted: created + replaced + reparented + movedRoots + entryScope)
       }
     #endif
-    #if APPEARANCE && (SCROLL || NOTES)
-      applySectionHeaders(self, snapshot, scrolls, touched)
+    #if APPEARANCE
+      groupedLines.apply(self, snapshot, touched, ancestors)
+      #if SCROLL || NOTES
+        applySectionHeaders(self, snapshot, scrolls, touched)
+      #endif
     #endif
     announceModal()
     #if ALERTS
@@ -788,6 +793,7 @@ extension SessionView {
       view.removeFromSuperview()
     }
     #if APPEARANCE
+      groupedLines.retire(id, departing)
       if let layer = layers.removeValue(forKey: id) {
         paintCache.removeValue(forKey: ObjectIdentifier(layer))
         #if NAVIGATION || ALERTS

@@ -59,50 +59,23 @@ fn seeded_verify_isolated_exports_refuses_empty_missing_partial_and_extra_global
     let expected =
         expected_world_exports(include_str!("../../../world/include/exact_world.h")).unwrap();
 
-    // Full header-derived set passes cleanly.
-    let full_nm: String = expected
-        .iter()
-        .enumerate()
-        .map(|(i, sym)| format!("{i:016x} T {sym}\n"))
-        .collect();
-    verify_isolated_exports(&full_nm, &expected).unwrap();
-
-    // W1 seed 1: empty nm output refused.
-    assert!(verify_isolated_exports("", &expected)
-        .unwrap_err()
-        .to_string()
-        .contains("zero global symbols"));
-
-    // W1 seed 2: missing _exact_world_take_refusal refused.
-    let missing_refusal: String = expected
-        .iter()
-        .filter(|s| s.as_str() != "_exact_world_take_refusal")
-        .enumerate()
-        .map(|(i, sym)| format!("{i:016x} T {sym}\n"))
-        .collect();
-    let err = verify_isolated_exports(&missing_refusal, &expected)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("_exact_world_take_refusal"), "{err}");
-
-    // W1 seed 3: partial mount + close only refused.
-    let partial = "0000000000000000 T _exact_world_mount\n0000000000000010 T _exact_world_close\n";
-    let err = verify_isolated_exports(partial, &expected)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("missing required"), "{err}");
-
-    // W1 seed 4: extra _exact_world_debug or _rust_eh_personality refused.
-    let extra_debug = format!("{full_nm}000000000000ffff T _exact_world_debug\n");
-    assert!(verify_isolated_exports(&extra_debug, &expected)
-        .unwrap_err()
-        .to_string()
-        .contains("_exact_world_debug"));
-    let extra_eh = format!("{full_nm}000000000000fffe T _rust_eh_personality\n");
-    assert!(verify_isolated_exports(&extra_eh, &expected)
-        .unwrap_err()
-        .to_string()
-        .contains("_rust_eh_personality"));
+    verify_isolated_exports(&expected, &expected).unwrap();
+    let refusal = |found| {
+        verify_isolated_exports(&found, &expected)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(refusal(BTreeSet::new()).contains("zero global symbols"));
+    let mut missing = expected.clone();
+    missing.remove("_exact_world_take_refusal");
+    assert!(refusal(missing).contains("_exact_world_take_refusal"));
+    let partial = BTreeSet::from(["_exact_world_mount".into(), "_exact_world_close".into()]);
+    assert!(refusal(partial).contains("missing required"));
+    for name in ["_exact_world_debug", "_rust_eh_personality"] {
+        let mut extra = expected.clone();
+        extra.insert(name.into());
+        assert!(refusal(extra).contains(name));
+    }
 }
 
 #[test]
@@ -125,6 +98,14 @@ exact_game_core-abc.o:
         .unwrap_err()
         .to_string()
         .contains("zero defined symbols"));
+
+    // A defined symbol can end in a colon just like an archive heading.
+    assert!(
+        audit_archive_symbols(&format!("{clean}0000000000000080 t _dev_driver_tail:\n"))
+            .unwrap_err()
+            .to_string()
+            .contains("_dev_driver_tail:")
+    );
 
     // W1 seed 2: local demangled naga symbol refused.
     let with_naga = format!("{clean}0000000000000090 t naga::front::wgsl::parse_str\n");

@@ -422,7 +422,7 @@ fn select_uses_the_native_control_catalogue_during_admission() {
 }
 
 #[test]
-fn a_switch_is_admitted_as_a_native_control_and_its_role_stays_with_it() {
+fn a_switch_is_admitted_as_a_native_control_and_on_checked_buttons() {
     let switch = r#"component App:
   state on = false
   action toggle(v: bool):
@@ -438,7 +438,14 @@ fn a_switch_is_admitted_as_a_native_control_and_its_role_stays_with_it() {
     let build = product_refusals(&plan, true, false);
     assert!(build.len() == 1 && build[0].contains("switch"), "{build:?}");
 
-    let (dir, button) = compile_ios_plan(
+    for source in [
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    button "Enabled" role="switch" aria-checked=on press=flip
+"#,
         r#"component App:
   state on = false
   action flip:
@@ -448,12 +455,45 @@ fn a_switch_is_admitted_as_a_native_control_and_its_role_stays_with_it() {
       button role="switch" aria-checked=on press=flip:
         text "Wi-Fi"
 "#,
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main:
+      button role="switch" aria-checked=on appearance="none" press=flip:
+        text "Wi-Fi"
+"#,
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    button "Enabled" role=(on ? "switch" : "button") aria-checked=on press=flip
+"#,
+    ] {
+        let (dir, button) = compile_ios_plan(source);
+        admit_ios_plan(&button, dir.path(), false).unwrap();
+        check_ios_plan(&button, dir.path(), false, false).unwrap();
+        assert!(product_refusals(&button, true, false).is_empty());
+        assert!(!crate::selection::switch_control(&button, false, false));
+        assert!(crate::selection::accessibility(&button));
+    }
+
+    let (dir, mixed) = compile_ios_plan(
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    button "Enabled" role=(on ? "switch" : "article") aria-checked=on press=flip
+"#,
     );
-    let refused = admit_ios_plan(&button, dir.path(), false).unwrap_err();
+    let refused = admit_ios_plan(&mixed, dir.path(), false).unwrap_err();
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(
         refused[0].key.as_deref(),
-        Some("host.ios.unpresented-role.switch")
+        Some("host.ios.unpresented-role.article")
     );
 }
 

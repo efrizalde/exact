@@ -1128,6 +1128,15 @@ component App:
             selected
         );
         assert_eq!(hooks.owner.enabled && hooks.owner.owner_keyboard, selected);
+        for (chrome, appearance) in [(true, true), (true, false), (false, true)] {
+            let mut sources = Vec::new();
+            hooks.appearance = appearance;
+            hooks.select_chrome_badges(chrome, &mut sources);
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with("InspectorPaint.swift")),
+                selected && chrome && appearance
+            );
+        }
     }
 }
 

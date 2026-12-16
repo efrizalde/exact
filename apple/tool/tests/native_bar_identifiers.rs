@@ -202,6 +202,7 @@ fn search_font_survives_editor_changes_and_style_removal() {
         ("$0.family != 0", "false", "authored face"),
         ("if previous == nil {", "if true {", "restore first"),
         ("editor.font = previous.font", "editor.font = nil", "restore first"),
+        ("editor.adjustsFontForContentSizeCategory = false", "", "restore current size"),
         ("editor.adjustsFontForContentSizeCategory = previous.scales", "editor.adjustsFontForContentSizeCategory = true", "restore replacement"),
         ("objc_setAssociatedObject(editor, SearchFont.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)", "_ = previous", "live change"),
     ] {

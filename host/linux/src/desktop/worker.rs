@@ -1,0 +1,1293 @@
+//! The worker is the sole owner of the app. An input names the visit the user saw.
+use super::*;
+use crate::{paint, Host, Rect};
+use backend::{Backend, Surface};
+use exact_engine_api::Engine;
+use exact_scene::{flag, state, Authored, Role, Text};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Target {
+    pub visit: u64,
+    pub node: u32,
+    pub generation: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Receipt {
+    pub id: u64,
+    #[cfg(feature = "world-trial")]
+    pub canvas: Option<world::Key>,
+    hold: Option<(Target, u64)>,
+}
+
+impl Receipt {
+    pub fn accepts(self, target: Target, origin: u64) -> bool {
+        origin == self.id || self.hold == Some((target, origin))
+    }
+}
+
+pub(super) enum Action {
+    #[cfg(feature = "providers")]
+    Child(Target, views::Message),
+    #[cfg(feature = "drag-trial")]
+    Transfer(Box<drag::Event>),
+    #[cfg(feature = "world-trial")]
+    Canvas(world::Event),
+    #[cfg(feature = "reader-trial")]
+    Approve(Box<reader::Grant>, futures_channel::oneshot::Sender<bool>),
+    #[cfg(feature = "reader-trial")]
+    Measured(Box<reader::Measurement>),
+    #[cfg(feature = "commands")]
+    Active(bool),
+    #[cfg(feature = "commands")]
+    Open(String),
+    Presented(u64),
+    Image(String, u64, Option<api::Raster>),
+    Wake,
+    Size(i32, i32),
+    Back(u64),
+    Scroll(Target, exact_engine_api::ScrollPosition),
+    Press(Target),
+    Menu(Target, Box<layers::Command>),
+    Dismiss(u64, u64, usize),
+    #[cfg(feature = "commands")]
+    Choose(Target, u64, Box<exact_core_engine::forms::Choice>),
+    #[cfg(feature = "commands")]
+    Control(Target, exact_core_engine::forms::ControlEdit),
+    #[cfg(feature = "commands")]
+    Command(Target, Option<commands::Chord>),
+    Submit(Target),
+    Hover(Target, bool),
+    Height(Target, Box<height::Event>),
+    Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
+    Editor(Target, u64, bool),
+    Edit(Target, u64, String),
+    End,
+}
+
+pub(super) struct Port {
+    pub extent: (i32, i32),
+    pub hide_bars: bool,
+    pub quiet: Option<(f64, f64)>,
+    pub snap: [scroll::Stops; 2],
+}
+
+#[cfg(feature = "providers")]
+impl Control {
+    pub fn child_data(&self) -> Result<(&str, &str), String> {
+        self.child
+            .as_deref()
+            .and_then(|data| data.split_once('\0'))
+            .ok_or_else(|| "invalid Linux view payload".into())
+    }
+}
+
+pub(super) struct Control {
+    #[cfg(feature = "providers")]
+    child: Option<String>,
+    #[cfg(feature = "commands")]
+    pub form: Option<Box<exact_core_engine::forms::FormState>>,
+    #[cfg(feature = "commands")]
+    pub choices: Option<std::sync::Arc<exact_core_engine::forms::Choices>>,
+    #[cfg(feature = "drag-trial")]
+    pub transfer: Option<Box<drag::Site>>,
+    #[cfg(feature = "reader-trial")]
+    pub document: Option<Box<reader::Packet>>,
+    #[cfg(feature = "showcase")]
+    pub region: Option<Box<regions::Packet>>,
+    pub port: Option<Port>,
+    pub sticky: Option<scroll::Sticky>,
+    pub material: Option<u32>,
+    pub background: Option<exact_scene::Paint>,
+    pub target: Target,
+    pub kind: Kind,
+    pub rect: Rect,
+    pub enabled: bool,
+    pub title: String,
+    pub runs: Vec<text::Run>,
+    pub name: String,
+    pub meta: exact_core_engine::TerminalNodeMeta,
+    pub menu: Option<Box<layers::Command>>,
+    pub handle: Option<Box<height::Handle>>,
+    pub role: Role,
+    pub state: u32,
+    pub value: u32,
+    pub symbol: Option<&'static str>,
+    pub graphic: Option<vector::Graphic>,
+    pub photo: Option<raster::Photo>,
+    pub multiline: bool,
+    pub hidden: bool,
+    pub parent: Option<Target>,
+    pub group: bool,
+    pub modal: bool,
+    pub font: Option<f32>,
+    pub ink: Option<u32>,
+    pub style: Option<exact_scene::TextStyle>,
+}
+
+fn material(meta: &exact_core_engine::TerminalNodeMeta) -> Option<u32> {
+    let base = match meta.background_material.as_deref()? {
+        "glass" => 0xe9e9eeaa,
+        "glass-clear" => 0xffffff60,
+        _ => return None,
+    };
+    Some(meta.glass_tint.map_or(base, |pair| pair[0]))
+}
+
+pub(super) struct Modal {
+    pub material: Option<u32>,
+    pub radius: f32,
+    pub title: String,
+    pub rect: Rect,
+    pub alert: bool,
+}
+#[derive(Default)]
+pub(super) struct Frame {
+    #[cfg(feature = "account")]
+    pub screen: account::Screen,
+    #[cfg(feature = "commands")]
+    pub commands: commands::Bindings,
+    pub title: Option<String>,
+    pub url: String,
+    pub live: Vec<(Target, bool, String)>,
+    pub pixels: Vec<u8>,
+    pub size: (u32, u32),
+    pub controls: Vec<Control>,
+    pub layers: layers::Stack,
+    pub dialog: Option<Modal>,
+    pub back: Option<u64>,
+    pub edit: u64,
+    pub receipt: Receipt,
+    pub parts: HashMap<u32, exact_core_engine::ReorderPart>,
+    pub blur: Option<crate::host::Editor>,
+    pub aim: Vec<(u32, bool)>,
+}
+
+// A region starts quietly. Speak only additions and changed labels in reading order.
+#[derive(Default)]
+struct LiveRegions(HashMap<Target, HashMap<Target, String>>);
+
+impl LiveRegions {
+    fn changes(&mut self, controls: &[Control]) -> Vec<(Target, bool, String)> {
+        let before = std::mem::take(&mut self.0);
+        let mut owners = HashMap::new();
+        let mut messages = Vec::new();
+        for c in controls {
+            let owner = match (c.hidden, c.meta.live.as_deref()) {
+                (true, _) | (_, Some("off")) => None,
+                (_, Some(level @ ("polite" | "assertive"))) => {
+                    self.0.insert(c.target, HashMap::new());
+                    messages.push((c.target, level == "assertive", String::new()));
+                    Some(messages.len() - 1)
+                }
+                _ => c.parent.and_then(|id| owners.get(&id).copied()),
+            };
+            let Some(index) = owner else { continue };
+            if c.group {
+                owners.insert(c.target, index);
+            }
+            if !matches!(c.kind, Kind::Text | Kind::Button | Kind::Pressable) || c.title.is_empty()
+            {
+                continue;
+            }
+            let (id, _, message) = &mut messages[index];
+            if before
+                .get(id)
+                .is_some_and(|old| old.get(&c.target) != Some(&c.title))
+            {
+                if !message.is_empty() {
+                    message.push(' ');
+                }
+                message.push_str(&c.title);
+            }
+            self.0
+                .get_mut(id)
+                .unwrap()
+                .insert(c.target, c.title.clone());
+        }
+        messages.retain(|(_, _, message)| !message.is_empty());
+        messages
+    }
+}
+
+pub(super) fn dimensions(w: i32, h: i32) -> Result<(u32, u32), String> {
+    match w.checked_mul(h) {
+        Some(1..=16_777_216) if w > 0 => Ok((w as u32, h as u32)),
+        _ => Err("Linux window exceeds the 16 megapixel limit".into()),
+    }
+}
+
+struct Pictures<'a> {
+    #[cfg(feature = "commands")]
+    panes: &'a [String],
+    #[cfg(feature = "reader-trial")]
+    documents: Option<&'a reader::Documents>,
+    #[cfg(feature = "showcase")]
+    registry: Option<&'a dyn regions::Registry>,
+    drawings: HashMap<u32, vector::Graphic>,
+    photos: HashMap<u32, raster::Photo>,
+    images: &'a [exact_core_engine::ImageNodeRow],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Visits {
+    serial: u64,
+    page: u64,
+    active: u64,
+}
+
+impl Visits {
+    fn change(&mut self, new_page: bool, modal: bool) {
+        if new_page {
+            self.serial += 1;
+            self.page = self.serial;
+        }
+        self.active = if modal {
+            self.serial += 1;
+            self.serial
+        } else {
+            self.page
+        };
+    }
+}
+
+#[test]
+fn seeded_modal_suspend_keeps_the_page_and_retires_the_dialog() {
+    let mut visits = Visits::default();
+    visits.change(true, false);
+    let page = visits.active;
+    visits.change(false, true);
+    let dialog = visits.active;
+    assert_eq!(visits.page, page);
+    assert_ne!(dialog, page);
+    visits.change(false, false);
+    assert_eq!(visits.active, page);
+    visits.change(false, true);
+    assert_ne!(visits.active, dialog);
+    visits.change(true, true);
+    assert_ne!(visits.page, page);
+    assert_ne!(visits.page, visits.active);
+}
+
+fn project(
+    host: &Surface<'_>,
+    ground: Option<crate::Frame>,
+    visits: Visits,
+    routed: bool,
+    parts: &HashMap<u32, exact_core_engine::ReorderPart>,
+    Pictures {
+        #[cfg(feature = "commands")]
+        panes,
+        #[cfg(feature = "reader-trial")]
+        documents,
+        #[cfg(feature = "showcase")]
+        registry,
+        mut drawings,
+        mut photos,
+        images,
+    }: Pictures<'_>,
+    #[cfg(feature = "world-trial")] receipt: &mut Receipt,
+) -> Result<(crate::Painted, Vec<Control>, Option<Modal>), String> {
+    let active = visits.active;
+    let scene = host.view.snapshot;
+    let companion = host.view.companion;
+    for meta in companion.nodes.values() {
+        if let Some(data) = &meta.dataset {
+            api::check_dataset(data, meta.has_gesture)?;
+        }
+    }
+    let symbol_ink = images
+        .iter()
+        .filter(|row| row.kind == 2)
+        .filter_map(|row| Some((row.node, row.tint?[0])))
+        .collect::<HashMap<_, _>>();
+    let top = companion.open_modals.last().and_then(|id| {
+        companion.nodes.iter().find_map(|(&node, m)| {
+            (m.id.as_ref() == Some(id) || m.test_id.as_ref() == Some(id)).then_some(node)
+        })
+    });
+    let mut dialog = None;
+    let mut in_dialog = false;
+    let mut controls = Vec::new();
+    let mut delegated = std::collections::HashSet::new();
+    let mut groups = HashMap::new();
+    let mut unsupported = None;
+    #[cfg(feature = "world-trial")]
+    {
+        receipt.canvas = None;
+    }
+    let over_world = ground.is_some();
+    let mut canvas = ground.as_ref().map(crate::Frame::bounds);
+    let mut native = |node: u32, kind: Kind, mut rect: crate::Rect| {
+        if kind == Kind::Canvas && canvas == Some(rect) {
+            #[cfg(feature = "world-trial")]
+            if top.is_none() && !host.inert(node) {
+                let generation = scene.item(node).unwrap().node.generation;
+                receipt.canvas = Some((
+                    Target {
+                        visit: active,
+                        node,
+                        generation,
+                    },
+                    host.view.size,
+                ));
+            }
+            canvas = None;
+            return true;
+        }
+        if delegated.contains(&node) || matches!(kind, Kind::SvgPart | Kind::Head) {
+            return true;
+        }
+        let item = scene.item(node).unwrap();
+        let flags = item.node.flags;
+        // The sparse display omits ordinary boxes. Their children remain visible.
+        let mut meta = companion.nodes.get(&node).cloned().unwrap_or_else(|| {
+            exact_core_engine::TerminalNodeMeta {
+                opacity: 1.,
+                ..Default::default()
+            }
+        });
+        if matches!(kind, Kind::Button | Kind::Pressable) {
+            meta.retain_focus = companion.retains_focus(scene, node);
+        }
+        let mut name = scene.name(node).unwrap_or_default();
+        let role = if meta.href.is_some() {
+            Role::Link
+        } else {
+            scene.role(node).unwrap_or(Role::None)
+        };
+        let authored = scene
+            .row::<Authored>(node)
+            .map(|(r, _)| *r)
+            .unwrap_or_default();
+        if meta.semantic_tag.as_deref() == Some("dialog") {
+            in_dialog = true;
+            if top == Some(node) {
+                dialog = Some(Modal {
+                    material: material(&meta),
+                    radius: scene
+                        .row::<exact_scene::Paint>(node)
+                        .map_or(0., |(p, _)| p.top_left_x),
+                    rect,
+                    title: name,
+                    alert: role == Role::Alertdialog,
+                });
+            }
+            return false;
+        }
+        if in_dialog && dialog.is_none() {
+            return true;
+        }
+        let target = Target {
+            // Covering a page suspends its input. Replacing the widgets
+            // would also discard drafts and the GTK scroll adjustments.
+            visit: if in_dialog { active } else { visits.page },
+            node,
+            generation: item.node.generation,
+        };
+        let icon = |n| {
+            companion
+                .nodes
+                .get(&n)?
+                .image_source
+                .as_deref()
+                .and_then(api::symbol)
+        };
+        let mut symbol = icon(node);
+        let mut photo = photos.remove(&node);
+        let mut graphic = drawings.remove(&node);
+        let mut group = false;
+        let mut port = None;
+        let mut ancestor = scene.parent(node);
+        let root = companion.menu_root(node);
+        let mut moving = meta.has_gesture || meta.height_owner || root;
+        let mut in_port = false;
+        let mut top = item.node.y;
+        let mut sticky = None;
+        while let Some(id) = ancestor {
+            if companion.menu_root(id) {
+                moving = true;
+                break;
+            }
+            moving |= companion
+                .nodes
+                .get(&id)
+                .is_some_and(|m| m.has_gesture || m.height_owner);
+            if scene
+                .item(id)
+                .is_some_and(|a| a.node.flags & flag::SCROLLS != 0)
+            {
+                in_port = true;
+                if meta.sticky {
+                    if let Some(&(owner, _)) = groups.get(&id) {
+                        let parent = scene.parent(node).and_then(|p| scene.item(p)).unwrap();
+                        let travel = (parent.node.height - item.node.y - item.node.height).max(0.);
+                        sticky = Some(scroll::Sticky { owner, top, travel });
+                    }
+                }
+                break;
+            }
+            if let Some(a) = scene.item(id) {
+                top += a.node.y;
+            }
+            ancestor = scene.parent(id);
+        }
+        let raised = scene
+            .row::<exact_scene::PaintOrder>(node)
+            .is_some_and(|(r, _)| r.rank > 1);
+        let background = paint::box_paint(scene, node).filter(|p| {
+            in_port
+                || material(&meta).is_some()
+                || moving
+                || (over_world
+                    && (p.background_light & 255 != 0 || p.top + p.bottom + p.left + p.right > 0.))
+                || matches!(kind, Kind::Pressable | Kind::Button)
+                || (raised && p.background_light & 255 == 255 && meta.opacity == 1.)
+        });
+        #[cfg(feature = "showcase")]
+        let region = registry
+            .filter(|_| {
+                matches!(
+                    meta.semantic_tag.as_deref(),
+                    Some("remote-surface" | "widget-surface")
+                )
+            })
+            .and_then(|registry| regions::resolve(registry, host.engine, node));
+        #[cfg(feature = "showcase")]
+        let bound = region.is_some();
+        #[cfg(not(feature = "showcase"))]
+        let bound = false;
+        #[cfg(feature = "drag-trial")]
+        let transfer = drag::Site::read(host.engine, node, kind);
+        #[cfg(feature = "drag-trial")]
+        let bound = bound || transfer.is_some();
+        #[cfg(feature = "commands")]
+        let bound = bound
+            || meta
+                .test_id
+                .as_ref()
+                .is_some_and(|name| panes.contains(name));
+        let mut runs = Vec::new();
+        let title = match kind {
+            #[cfg(feature = "providers")]
+            Kind::NativeView => String::new(),
+            Kind::Text => {
+                let mut text = String::new();
+                runs = text::runs(scene, companion, node, &mut text);
+                if scene.row::<exact_scene::Label>(node).is_none() {
+                    name = scene
+                        .row::<Text>(node)
+                        .map(|(_, raw)| raw.clone())
+                        .unwrap_or_else(|| text.clone());
+                }
+                text
+            }
+            Kind::Svg if graphic.is_some() => String::new(),
+            Kind::Button => {
+                if let Some(id) = paint::button_symbol(scene,companion,node) {
+                    symbol=icon(id);
+                    graphic=drawings.remove(&id);
+                } else if let [child]=item.children.as_slice() {
+                    symbol=icon(*child);
+                    graphic=drawings.remove(child);
+                    photo=photos.remove(child);
+                }
+                paint::label(scene,node)
+            }
+            #[cfg(feature="commands")]
+            Kind::Checkbox|Kind::Switch|Kind::Range=>String::new(),
+            #[cfg(feature="commands")]
+            Kind::Select => {
+                delegated.extend(item.children.iter().copied());
+                String::new()
+            }
+            Kind::Pressable
+                // Empty strings can leave a text node without a Text row.
+                if paint::single_caption(scene,node) =>
+            {
+                delegated.extend(item.children.iter().copied());
+                let title = paint::label(scene, node);
+                if role==Role::Menuitem && scene.row::<exact_scene::Label>(node).is_none() {
+                    name=item.children.iter().filter(|&&id|scene.row::<Authored>(id).is_none_or(|(a,_)|a.state & state::HIDDEN ==0))
+                        .filter_map(|&id|scene.row::<Text>(id).map(|(_,text)|text.as_str())).collect::<Vec<_>>().join(" ");
+                }
+                if name.is_empty() {
+                    name = title.clone();
+                }
+                title
+            }
+            Kind::Pressable if item.children.len() != 1 || item.children.first().is_some_and(|&id|scene.item(id).is_some_and(|item|Kind::of(item.node.kind)==Some(Kind::Box))) => {
+                group = true;
+                if name.is_empty() {
+                    name = paint::label(scene, node);
+                }
+                String::new()
+            }
+            Kind::Pressable => {
+                let child = &item.children[0];
+                symbol = icon(*child);
+                photo = photos.remove(child);
+                graphic = drawings.remove(child);
+                delegated.insert(*child);
+                if let Some((_, title)) = scene.row::<Text>(*child) {
+                    title.clone()
+                } else if symbol.is_some() || graphic.is_some() || photo.is_some() {
+                    String::new()
+                } else {
+                    unsupported = Some(kind);
+                    return false;
+                }
+            }
+            Kind::Scroll => {
+                let extent = scene
+                    .row::<exact_scene::ScrollExtent>(node)
+                    .map(|(e, _)| (e.width.round() as i32, e.height.round() as i32))
+                    .unwrap_or_default();
+                port = Some(Port {
+                    extent,
+                    hide_bars: flags & flag::SCROLLBARHIDDEN != 0,
+                    quiet: host.engine.scroll_quiet_interval(node),
+                    snap: scroll::stops(scene, companion, node),
+                });
+                group = true;
+                String::new()
+            }
+            #[cfg(feature = "reader-trial")]
+            Kind::WebView => String::new(),
+            Kind::Progress => String::new(),
+            Kind::Field => paint::field_value(scene, companion, host.view.typed, node).to_owned(),
+            _ if symbol.is_some() || photo.is_some() || graphic.is_some() => String::new(),
+            Kind::Box if flags & (flag::SCROLLS | flag::EDITABLE | flag::PRESSABLE) == 0 => {
+                if background.is_none()
+                    && material(&meta).is_none()
+                    && sticky.is_none()
+                    && !parts.contains_key(&node)
+                    && !meta.height_drag
+                    && !meta.has_gesture
+                    && !meta.has_hover
+                    && !bound
+                    && meta.id.is_none()
+                    && meta.live.is_none()
+                    && !matches!(
+                        role,
+                        Role::Tablist
+                            | Role::Tabpanel
+                            | Role::Radiogroup
+                            | Role::Group
+                            | Role::Alertdialog
+                    )
+                {
+                    return false;
+                }
+                group = true;
+                String::new()
+            }
+            _ => {
+                unsupported = Some(kind);
+                return false;
+            }
+        };
+        if rect.is_empty() {
+            return true;
+        }
+        let mut ancestor = scene.parent(node).filter(|_| !root);
+        let mut parent = None;
+        let mut hidden = authored.state & state::HIDDEN != 0;
+        if let Some(icon) = &graphic {
+            if name.is_empty() {
+                name = icon.label().to_owned();
+            }
+            hidden |= !matches!(kind, Kind::Pressable | Kind::Button) && name.is_empty();
+        }
+        if photo.is_some() && !matches!(kind, Kind::Pressable | Kind::Button) {
+            hidden |= name.is_empty();
+        }
+        let mut offset = dialog.as_ref().filter(|_| !root).map(|d| d.rect);
+        while let Some(id) = ancestor {
+            if let Some(&(owner, origin)) = groups.get(&id) {
+                parent = Some(owner);
+                offset = Some(origin);
+                break;
+            }
+            hidden |= scene
+                .row::<Authored>(id)
+                .is_some_and(|(row, _)| row.state & state::HIDDEN != 0);
+            ancestor = scene.parent(id);
+        }
+        if group {
+            groups.insert(node, (target, rect));
+            // Shift the port while keeping children relative to its original origin.
+            if let Some((_, amount)) = host.nav.expand.iter().find(|(id, _)| *id == node) {
+                rect.y -= amount;
+                rect.h += amount;
+            }
+        }
+        if let Some(origin) = offset {
+            rect.x -= origin.x;
+            rect.y -= origin.y;
+        }
+        let style_node = if matches!(kind, Kind::Button | Kind::Pressable) {
+            item.children.first().copied().unwrap_or(node)
+        } else {
+            node
+        };
+        if style_node != node && symbol.is_none() && graphic.is_none() && photo.is_none() {
+            runs = text::runs(scene, companion, style_node, &mut String::new());
+        }
+        let font = scene
+            .row::<exact_scene::Font>(style_node)
+            .map(|(r, _)| r.size);
+        let ink = symbol_ink.get(&style_node).copied().or_else(|| {
+            paint::text_ink(scene, style_node).or_else(|| paint::text_ink(scene, node))
+        });
+        let style = scene
+            .row::<exact_scene::TextStyle>(style_node)
+            .map(|(r, _)| *r);
+        let multiline =
+            flags & flag::FIELDMULTILINE != 0 || meta.semantic_tag.as_deref() == Some("textarea");
+        let menu = layers::Command::read(host, node);
+        let resolved = root || meta.popover.is_none() || menu.is_some();
+        controls.push(Control {
+            #[cfg(all(feature = "providers", not(exact_native)))]
+            child: None,
+            #[cfg(all(feature = "providers", exact_native))]
+            child: scene
+                .row::<exact_scene::NativeViewData>(node)
+                .map(|(_, data)| data.clone()),
+            handle: if meta.height_drag {
+                height::resolve(host, node)
+            } else {
+                None
+            },
+            menu,
+            #[cfg(feature = "commands")]
+            form: matches!(kind, Kind::Checkbox | Kind::Switch | Kind::Range)
+                .then(|| host.engine.form_state(node))
+                .flatten()
+                .map(Box::new),
+            #[cfg(feature = "commands")]
+            choices: exact_core_engine::forms::Choices::read(scene, node).map(std::sync::Arc::new),
+            #[cfg(feature = "drag-trial")]
+            transfer,
+            #[cfg(feature = "reader-trial")]
+            document: documents
+                .filter(|_| kind == Kind::WebView)
+                .and_then(|d| d.packet(host, active, node, rect.w)),
+            #[cfg(feature = "showcase")]
+            region,
+            port,
+            sticky,
+            material: material(&meta),
+            background,
+            target,
+            kind,
+            rect,
+            title,
+            runs,
+            name,
+            parent,
+            role,
+            symbol,
+            graphic,
+            photo,
+            hidden,
+            multiline,
+            state: authored.state,
+            value: authored.value,
+            enabled: resolved
+                && !host.inert(node)
+                && flags & flag::DISABLED == 0
+                && (routed || meta.href.as_deref().is_none_or(api::web_link) || meta.has_press),
+            group,
+            modal: in_dialog,
+            font,
+            ink,
+            style,
+            meta,
+        });
+        true
+    };
+    let staged = paint::paint_with::<false>(
+        &host.view,
+        host.nav,
+        ground,
+        Vec::new(),
+        &mut native,
+        None,
+        &|_| paint::Effect::default(),
+        None,
+    );
+    if canvas.is_some() {
+        return Err("world requires one full-window canvas".into());
+    }
+    if let Some(kind) = unsupported {
+        return Err(format!("Linux cannot present {kind:?}"));
+    }
+    if top.is_some() && dialog.is_none() {
+        return Err("missing active dialog".into());
+    }
+    // Alert actions must stay legible even if the authored button row is narrower
+    // than its labels at the user's text size. Give each action a full row.
+    if let Some(modal) = dialog.as_mut().filter(|d| d.alert) {
+        let width = (host.view.size.0 as i32 - 56).clamp(160, 360);
+        let mut y = 0;
+        for c in controls
+            .iter_mut()
+            .filter(|c| c.modal && c.parent.is_none())
+        {
+            c.rect = Rect {
+                x: 0,
+                y,
+                w: width,
+                h: c.rect.h.max(36),
+            };
+            y += c.rect.h + 6;
+        }
+        modal.rect.w = width;
+        modal.rect.h = (y - 6).max(0);
+    }
+    Ok((staged, controls, dialog))
+}
+
+pub(super) struct Channels {
+    #[cfg(feature = "commands")]
+    pub commands: bool,
+    #[cfg(feature = "commands")]
+    pub port: Option<windows::Port>,
+    pub input: Sender<Action>,
+    pub events: Receiver<Action>,
+    pub frames: UnboundedSender<Result<Frame, String>>,
+}
+
+#[derive(Default)]
+pub(super) struct Interactions {
+    routed: bool,
+    reorder: bool,
+}
+
+pub(super) fn work<const MOTION: bool, H: Http>(
+    plan: exact_plan::Plan,
+    reorder: bool,
+    (calls, http): (impl crate::Calls, H),
+    catalogue: vector::Catalogue,
+    images: api::Images,
+    font: text::Font,
+    channels: Channels,
+) -> Result<(), String> {
+    #[cfg(feature = "commands")]
+    let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
+    #[cfg(feature = "commands")]
+    let mut early = Vec::new();
+    let (w, h) = loop {
+        match channels.events.recv() {
+            Ok(Action::Size(w, h)) => break (w, h),
+            #[cfg(feature = "commands")]
+            Ok(Action::Active(value)) => focused = value,
+            #[cfg(feature = "commands")]
+            Ok(Action::Open(url)) => early.push(url),
+            _ => return Ok(()),
+        }
+    };
+    #[cfg(feature = "commands")]
+    let start = windows::start(channels.port.as_ref(), focused);
+    #[cfg(not(feature = "commands"))]
+    let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
+    let routed = plan.router.is_some();
+    let links = api::desktop_links();
+    let symbol_size = font.row;
+    let mut host: Host<_, H> = Host::start_measured(
+        plan,
+        start,
+        calls,
+        http,
+        dimensions(w, h)?,
+        links,
+        Box::new(font.measurer()),
+    )?;
+    host.settle()?;
+    #[cfg(feature = "commands")]
+    for url in early {
+        host.input(Action::Open(url))?;
+    }
+    let origin = Instant::now();
+    let clock = move || origin.elapsed().as_secs_f64() * 1000.;
+    host.lend_clock(Box::new(clock))?;
+    host.take_native_aim();
+    let notify = channels.input.clone();
+    host.wake_with(Box::new(move || {
+        let _ = notify.send(Action::Wake);
+    }));
+    // A request can finish between boot and installing the mailbox wake.
+    host.settle()?;
+    drive::<MOTION>(
+        host,
+        Interactions { routed, reorder },
+        catalogue,
+        images,
+        symbol_size,
+        origin,
+        channels,
+    )
+}
+
+pub(super) fn drive<const MOTION: bool>(
+    mut host: impl Backend,
+    Interactions { routed, reorder }: Interactions,
+    catalogue: vector::Catalogue,
+    images: api::Images,
+    symbol_size: f32,
+    origin: Instant,
+    Channels {
+        input,
+        events,
+        frames,
+        #[cfg(feature = "commands")]
+        commands,
+        #[cfg(feature = "commands")]
+        mut port,
+    }: Channels,
+) -> Result<(), String> {
+    let mut live = LiveRegions::default();
+    let symbols = vector::symbols(&images)?;
+    let mut cache = raster::Cache::new(images, input);
+    let clock = move || origin.elapsed().as_secs_f64() * 1000.;
+    let result = (|| {
+        #[cfg(feature = "drag-trial")]
+        let mut transfers = drag::Session::default();
+        let mut pending = None;
+        let mut queued = std::collections::VecDeque::new();
+        let mut receipt = Receipt::default();
+        let mut hold = None;
+        let mut edit = 0;
+        let mut previous = None;
+        let mut visits = Visits::default();
+        let mut changed = false;
+        let mut draining = false;
+        let mut flushing = false;
+        #[cfg(feature = "account")]
+        let mut screen = account::Screen::Fixed;
+        loop {
+            #[cfg(feature = "commands")]
+            if let Some(port) = &mut port {
+                host.report(port);
+            }
+            #[cfg(feature = "account")]
+            {
+                let current = host.screen();
+                if screen.expired() {
+                    // A retired screen may never paint. Its receipts and input cannot
+                    // advance another engine, even if the scene starts at the same ids.
+                    pending = None;
+                    queued.clear();
+                    previous = None;
+                    hold = None;
+                    live = LiveRegions::default();
+                    let blank = Frame {
+                        pixels: vec![255; 4],
+                        size: (1, 1),
+                        screen: account::Screen::Waiting,
+                        ..Default::default()
+                    };
+                    if frames.unbounded_send(Ok(blank)).is_err() {
+                        return Ok(());
+                    }
+                }
+                screen = current;
+                if matches!(screen, account::Screen::Waiting) {
+                    if draining {
+                        break;
+                    }
+                    match account::wait(&events, host.deadline(), clock()) {
+                        Action::End => break,
+                        size @ Action::Size(..) => host.input(size)?,
+                        _ => host.settle()?,
+                    }
+                    continue;
+                }
+            }
+            if MOTION && pending.is_none() && queued.is_empty() {
+                host.advance_height(clock())?;
+            }
+            let ground = if pending.is_none() {
+                host.picture(clock())?
+            } else {
+                None
+            };
+            let surface = host.surface();
+            let scope = (
+                surface.nav.visit,
+                surface.nav.panels.clone(),
+                surface.view.companion.open_modals.last().cloned(),
+            );
+            if previous.as_ref() != Some(&scope) {
+                let new_page = previous
+                    .as_ref()
+                    .is_none_or(|old| old.0 != scope.0 || old.1 != scope.1);
+                visits.change(new_page, scope.2.is_some());
+                previous = Some(scope);
+                #[cfg(feature = "drag-trial")]
+                if transfers.active() {
+                    host.transfer(&mut transfers, drag::Event::Close)?;
+                    changed = true;
+                    continue;
+                }
+            }
+            let active = visits.active;
+            if pending.is_none() && (ground.is_some() || host.stale() || changed) {
+                changed = false;
+                let scene = surface.view.snapshot;
+                let (rows, vectors) = surface
+                    .media
+                    .map(|(r, v)| (r.as_slice(), v.as_slice()))
+                    .unwrap_or_default();
+                let (photos, sizes) = cache.resolve(host.provider(), scene, rows, symbol_size);
+                let mut drawings = vector::resolve(scene, &catalogue, vectors)?;
+                for row in rows.iter().filter(|row| row.kind == 2) {
+                    let Some(record) = surface
+                        .view
+                        .companion
+                        .nodes
+                        .get(&row.node)
+                        .and_then(|m| m.image_source.as_ref())
+                        .and_then(|source| symbols.get(source))
+                    else {
+                        continue;
+                    };
+                    if let Some(item) = scene.item(row.node) {
+                        let size = (
+                            item.node.width.round() as i32,
+                            item.node.height.round() as i32,
+                        );
+                        drawings.insert(row.node, vector::Graphic::symbol(record, row.tint, size));
+                    }
+                }
+                let outcomes = cache.outcomes(scene, rows, &drawings);
+                let mut parts = HashMap::new();
+                if MOTION && reorder {
+                    use exact_core_engine::ReorderPart::*;
+                    for part in surface.engine.terminal_reorders() {
+                        let (List { node, .. } | Row { node, .. } | Handle { node, .. }) = part;
+                        parts.insert(node, part);
+                    }
+                }
+                let (staged, controls, dialog) = project(
+                    &surface,
+                    ground,
+                    visits,
+                    routed,
+                    &parts,
+                    Pictures {
+                        #[cfg(feature = "commands")]
+                        panes: port
+                            .as_ref()
+                            .and_then(|p| p.workspace.as_ref())
+                            .map_or(&[], |w| w.layout.panes.as_slice()),
+                        #[cfg(feature = "showcase")]
+                        registry: host.provider().regions(),
+                        #[cfg(feature = "reader-trial")]
+                        documents: host.provider().documents(),
+                        drawings,
+                        photos,
+                        images: rows,
+                    },
+                    #[cfg(feature = "world-trial")]
+                    &mut receipt,
+                )?;
+                receipt.id += 1;
+                receipt.hold = hold.take();
+                let frame = Frame {
+                    #[cfg(feature = "account")]
+                    screen: screen.clone(),
+                    #[cfg(feature = "commands")]
+                    commands: if commands {
+                        commands::Bindings::read(&surface, active)
+                    } else {
+                        Default::default()
+                    },
+                    parts,
+                    url: surface.engine.url(),
+                    title: surface.title(),
+                    live: live.changes(&controls),
+                    layers: layers::Stack::read(&surface, active),
+                    pixels: staged
+                        .frame
+                        .pixels
+                        .iter()
+                        .flat_map(|p| p.to_ne_bytes())
+                        .collect(),
+                    size: surface.view.size,
+                    controls,
+                    back: (dialog.is_some() || surface.nav.back).then_some(active),
+                    dialog,
+                    edit,
+                    receipt,
+                    blur: host.blur(),
+                    aim: host.aim(),
+                };
+                if frames.unbounded_send(Ok(frame)).is_err() {
+                    return Ok(());
+                }
+                host.hold();
+                pending = Some((staged, sizes, outcomes));
+            }
+            let ready = if draining || flushing || pending.is_none() {
+                queued.pop_front()
+            } else {
+                None
+            };
+            if ready.is_none() {
+                flushing = false;
+            }
+            let action = if let Some(action) = ready {
+                action
+            } else if draining {
+                break;
+            } else if let Some(deadline) = host.deadline() {
+                match events.recv_timeout(Duration::from_secs_f64(
+                    ((deadline - clock()) / 1000.).max(0.),
+                )) {
+                    Ok(a) => a,
+                    Err(RecvTimeoutError::Timeout) => {
+                        host.wake(clock())?;
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                events.recv().unwrap_or(Action::End)
+            };
+            // The worker must not wait on the frame clock. Hold only inputs that
+            // might refer to the incoming frame until the display confirms it.
+            match action {
+                // No more frames are guaranteed. Finish earlier user actions in order,
+                // still checking each against the displayed and mounted controls.
+                Action::End if host.durable() && !queued.is_empty() => {
+                    draining = true;
+                    continue;
+                }
+                Action::End => {
+                    #[cfg(feature = "drag-trial")]
+                    if transfers.active() {
+                        host.transfer(&mut transfers, drag::Event::Close)?;
+                    }
+                    break;
+                }
+                #[cfg(feature = "commands")]
+                Action::Active(_) | Action::Open(_) => {
+                    host.input(action)?;
+                    continue;
+                }
+                Action::Wake => {
+                    host.settle()?;
+                    #[cfg(feature = "reader-trial")]
+                    {
+                        changed |= host.provider().documents().is_some();
+                    }
+                    #[cfg(feature = "drag-trial")]
+                    {
+                        changed |= transfers.active();
+                    }
+                    // A resource handle can change without a layout or text change.
+                    #[cfg(feature = "showcase")]
+                    {
+                        changed |= host.provider().regions().is_some();
+                    }
+                    continue;
+                }
+                Action::Presented(id) => {
+                    if id == receipt.id {
+                        if let Some((staged, sizes, outcomes)) = pending.take() {
+                            host.present(staged, &sizes)?;
+                            if !outcomes.is_empty() {
+                                host.image_results(outcomes)?;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Action::Image(url, serial, image) => {
+                    cache.finish(url, serial, image);
+                    changed = true;
+                    continue;
+                }
+                _ if pending.is_some() && !draining && !flushing => {
+                    // Focus loss and hide can suspend painting indefinitely.
+                    // Process the earlier actions against the last displayed view.
+                    #[cfg(feature = "world-trial")]
+                    if matches!(&action, Action::Canvas(event) if event.boundary()) {
+                        flushing = true;
+                    }
+                    // A burst of motion before the next paint has one final offset.
+                    // Preserve ordering across distinct ports, edits and activations.
+                    match (queued.back_mut(), &action) {
+                        (Some(Action::Scroll(a, value)), Action::Scroll(b, next)) if a == b => {
+                            *value = *next;
+                        }
+                        (Some(Action::Height(a, prev)), Action::Height(b, next))
+                            if a == b && prev.follows(next) =>
+                        {
+                            prev.input = next.input;
+                        }
+                        (Some(Action::Size(w, h)), Action::Size(x, y)) => {
+                            (*w, *h) = (*x, *y);
+                        }
+                        _ => queued.push_back(action),
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let surface = host.surface();
+            #[cfg(feature = "commands")]
+            if let Action::Command(target, key) = &action {
+                if commands
+                    && commands::Bindings::read(&surface, active).owns(*target, key.as_ref())
+                {
+                    host.input(Action::Press(*target))?;
+                }
+                continue;
+            }
+            #[cfg(feature = "reader-trial")]
+            if let Action::Approve(grant, answer) = action {
+                let _ = answer.send(grant.current(&surface, active));
+                continue;
+            }
+            let live = |t: Target| {
+                surface.view.snapshot.item(t.node).is_some_and(|i| {
+                    t.visit == active && i.node.generation == t.generation && !surface.inert(t.node)
+                })
+            };
+            #[cfg(feature = "drag-trial")]
+            if let Action::Transfer(event) = action {
+                if event.current(receipt.id, live) {
+                    changed |= !matches!(*event, drag::Event::Preview { .. });
+                    host.transfer(&mut transfers, *event)?;
+                }
+                continue;
+            }
+            let shown = |t: Target| {
+                let n = surface.view.snapshot.item(t.node)?.node;
+                if !live(t)
+                    || n.flags & flag::DISABLED != 0
+                    || !surface.presented?.controls.iter().any(|c| c.node == t.node)
+                {
+                    return None;
+                }
+                Kind::of(n.kind)
+            };
+            match &action {
+                #[cfg(feature = "world-trial")]
+                Action::Canvas(event) if event.current(receipt.canvas) => {}
+                #[cfg(feature = "reader-trial")]
+                Action::Measured(value) if value.grant.current(&surface, active) => {}
+                #[cfg(feature = "providers")]
+                Action::Child(t, message)
+                    if message.active()
+                        && live(*t)
+                        && surface.view.snapshot.item(t.node).is_some_and(|i| {
+                            i.node.flags & flag::DISABLED == 0
+                                && Kind::of(i.node.kind) == Some(Kind::NativeView)
+                        }) => {}
+                Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
+                Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
+                Action::Height(t, _) if MOTION && live(*t) => {}
+                Action::Gesture(t, frame, kind)
+                    if t.visit == active && receipt.accepts(*t, *frame) =>
+                {
+                    use exact_motion::gesture::GestureCommitKind::{
+                        LongPress, PanRelease, TransformRelease,
+                    };
+                    if *frame != receipt.id && !matches!(kind, PanRelease { .. }) {
+                        continue;
+                    }
+                    if *kind == LongPress {
+                        hold = Some((*t, *frame));
+                    }
+                    changed |= matches!(kind, LongPress | TransformRelease { .. });
+                }
+                Action::Dismiss(v, serial, depth)
+                    if *v == active
+                        && surface
+                            .view
+                            .menus
+                            .is_some_and(|m| m.serial == *serial && *depth < m.stack.len()) => {}
+                Action::Menu(t, binding)
+                    if matches!(shown(*t), Some(Kind::Button | Kind::Pressable))
+                        && layers::Command::read(&surface, t.node).as_ref() == Some(binding) => {}
+                Action::Back(v) if active == *v => {}
+                Action::Press(t) if matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) => {
+                    if surface
+                        .view
+                        .companion
+                        .nodes
+                        .get(&t.node)
+                        .is_some_and(|m| m.popover.is_some())
+                    {
+                        continue;
+                    }
+                    let link = surface
+                        .view
+                        .companion
+                        .nodes
+                        .get(&t.node)
+                        .filter(|meta| !meta.has_press)
+                        .and_then(|meta| meta.href.as_deref())
+                        .filter(|url| api::web_link(url));
+                    if let Some(url) = link {
+                        #[cfg(feature = "reader-trial")]
+                        if host.provider().documents().is_some() {
+                            continue;
+                        }
+                        #[cfg(feature = "showcase")]
+                        if host.provider().regions().is_some() {
+                            continue;
+                        }
+                        let url = url.to_owned();
+                        glib::idle_add_once(move || {
+                            gtk4::UriLauncher::new(&url).launch(
+                                None::<&Window>,
+                                None::<&gtk4::gio::Cancellable>,
+                                |result| {
+                                    if let Err(error) = result {
+                                        eprintln!("Could not open link: {error}");
+                                    }
+                                },
+                            );
+                        });
+                        continue;
+                    }
+                }
+                #[cfg(feature = "commands")]
+                Action::Control(t, _)
+                    if matches!(shown(*t), Some(Kind::Checkbox | Kind::Switch | Kind::Range)) =>
+                {
+                    changed = true;
+                }
+                #[cfg(feature = "commands")]
+                Action::Choose(t, frame, _) => {
+                    changed = true;
+                    if *frame != receipt.id || shown(*t) != Some(Kind::Select) {
+                        continue;
+                    }
+                }
+                Action::Editor(t, _, true) | Action::Submit(t)
+                    if shown(*t) == Some(Kind::Field) => {}
+                Action::Editor(t, _, false) if live(*t) => {}
+                Action::Edit(t, n, _) if shown(*t) == Some(Kind::Field) => {
+                    edit = *n;
+                }
+                _ => continue,
+            }
+            #[cfg(feature = "reader-trial")]
+            {
+                changed |= host.provider().documents().is_some();
+            }
+            host.input(action)?;
+        }
+        host.close()
+    })();
+    let finish = host.finish(&events);
+    result.and(finish)
+}

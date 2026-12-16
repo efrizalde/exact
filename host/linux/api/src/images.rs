@@ -1,0 +1,391 @@
+//! The installed package is the only source of local image bytes.
+use super::*;
+use image::{ImageDecoder, ImageFormat};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MIB: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Images {
+    pub files: BTreeMap<String, Vec<u8>>,
+    urls: BTreeSet<String>,
+    origins: BTreeSet<String>,
+}
+
+pub fn origin(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?']).next()?;
+    Some(&url[..scheme.len() + 3 + authority.len()])
+}
+
+// Prove the whole domain of a direct row.field over a fixed list. The
+// publication fold emits the same literal records as a Contract derive.
+fn row_images(
+    p: &Plan,
+    node: &exact_plan::NodesRow,
+    b: &exact_plan::BindingsRow,
+) -> Option<BTreeSet<String>> {
+    use exact_plan::{
+        bytecode::instructions,
+        Opcode::{Bool, Field, List, LoadDerive, LoadItem, Number, Record, Return, Str, Unit},
+    };
+    let mut expr = instructions(p.code(b.expr));
+    let load = expr.next()?.ok()?;
+    let field = expr.next()?.ok()?;
+    if load.op != LoadItem
+        || load.args[0] != 0
+        || field.op != Field
+        || expr.next()?.ok()?.op != Return
+        || expr.next().is_some()
+    {
+        return None;
+    }
+    let region = p.region(p.arm(node.arm?).region);
+    if region.kind != exact_plan::RegionKind::Each {
+        return None;
+    }
+    let id = exact_core_plan::direct(p.code(region.subject), LoadDerive)?;
+    let d = p.derives.get(id as usize)?;
+    if d.owner.is_some() || d.unsettled {
+        return None;
+    }
+    let ty = p.type_(d.ty).elem?;
+    let fields = p.type_(ty).fields;
+    let index = field.args[0] as usize;
+    if p.type_(d.ty).kind != exact_plan::TypeKind::List
+        || p.type_(ty).kind != exact_plan::TypeKind::Record
+        || p.type_(p.field(fields.iter().nth(index)?).ty).kind != exact_plan::TypeKind::String
+    {
+        return None;
+    }
+    let mut values = BTreeSet::new();
+    let mut ops = instructions(p.code(d.body));
+    let mut rows = 0;
+    loop {
+        let mut op = ops.next()?.ok()?;
+        if op.op == List {
+            return (op.args[0] == rows && ops.next()?.ok()?.op == Return && ops.next().is_none())
+                .then_some(values);
+        }
+        for i in 0..fields.len as usize {
+            if i == index {
+                if op.op != Str {
+                    return None;
+                }
+                values.insert(p.str(exact_plan::StrId(op.args[0] as u32)).to_owned());
+            } else if !matches!(op.op, Str | Number | Bool | Unit | exact_plan::Opcode::None) {
+                return None;
+            }
+            op = ops.next()?.ok()?;
+        }
+        if op.op != Record || op.args[0] != u64::from(ty.0) {
+            return None;
+        }
+        rows += 1;
+    }
+}
+
+impl Images {
+    pub fn remote(&self) -> bool {
+        !self.urls.is_empty() || !self.origins.is_empty()
+    }
+
+    pub fn permits(&self, url: &str) -> bool {
+        read_url(url)
+            && (self.urls.contains(url) || origin(url).is_some_and(|o| self.origins.contains(o)))
+    }
+
+    pub fn empty(&self) -> bool {
+        self.files.is_empty() && !self.remote()
+    }
+
+    fn required(plan: &Plan) -> Result<Self, String> {
+        let mut images = Self::default();
+        for node in plan.nodes.iter() {
+            for item in node
+                .bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16)
+            {
+                if let Some(id) =
+                    exact_core_plan::direct(plan.code(item.expr), exact_plan::Opcode::Str)
+                {
+                    images.require(plan.str(exact_plan::StrId(id)), true)?;
+                    continue;
+                }
+                let mut values = BTreeSet::new();
+                let closed = exact_core_plan::closed_string_words(plan, &item, |s| {
+                    values.insert(s.to_owned());
+                });
+                let domain = if closed && !values.is_empty() {
+                    Some(values)
+                } else {
+                    row_images(plan, &node, &item)
+                };
+                if domain
+                    .as_ref()
+                    .is_none_or(|keys| keys.iter().any(|s| read_url(s)))
+                {
+                    // Only an authored fetch can authorize a computed URL.
+                    for f in plan.fetches.iter() {
+                        let url = plan.str(f.url);
+                        if read_url(url) {
+                            images.origins.insert(origin(url).unwrap().to_owned());
+                        }
+                    }
+                    if images.origins.is_empty() {
+                        return Err(
+                            "Linux needs a declared data origin for dynamic image URLs".into()
+                        );
+                    }
+                }
+                for value in domain.into_iter().flatten() {
+                    if !(read_url(&value)
+                        && origin(&value).is_some_and(|o| images.origins.contains(o)))
+                    {
+                        images.require(&value, false)?;
+                    }
+                }
+            }
+        }
+        Ok(images)
+    }
+
+    fn require(&mut self, value: &str, direct: bool) -> Result<(), String> {
+        if symbol(value).is_some() {
+            return Ok(());
+        }
+        if let Some(name) = value.strip_prefix("symbol:") {
+            if exact_schema::symbol_path(name).is_none() {
+                return Err(format!("unsupported Linux Image source {value:?}"));
+            }
+            self.files.entry(value.to_owned()).or_default();
+        } else if read_url(value) && direct {
+            self.urls.insert(value.to_owned());
+        } else if value.starts_with("assets/")
+            && (value.ends_with(".png") || value.ends_with(".svg") || photo_format(value).is_some())
+            && value
+                .split('/')
+                .all(|part| !matches!(part, "" | ".." | "."))
+        {
+            self.files.entry(value.to_owned()).or_default();
+        } else {
+            return Err(format!("unsupported Linux Image source {value:?}"));
+        }
+        Ok(())
+    }
+
+    fn baked(plan: &Plan) -> Result<Self, String> {
+        let mut images = Self::required(plan)?;
+        let mut remaining = 16 * MIB;
+        for (key, data) in &mut images.files {
+            if let Some(name) = key.strip_prefix("symbol:") {
+                *data = artwork::glyph(name)?;
+                remaining = remaining
+                    .checked_sub(data.len())
+                    .ok_or("icons exceed 16 MiB")?;
+            }
+        }
+        Ok(images)
+    }
+
+    /// Embedded trials supply a plan without a project directory.
+    pub fn symbols(plan: &Plan) -> Result<Self, String> {
+        let images = Self::baked(plan)?;
+        if images.remote() || images.files.keys().any(|key| !key.starts_with("symbol:")) {
+            return Err("the world HUD requires self-contained symbols".into());
+        }
+        images.check(plan)?;
+        Ok(images)
+    }
+
+    pub(super) fn collect(root: &Path, plan: &Plan) -> Result<Self, String> {
+        let mut images = Self::baked(plan)?;
+        if !images.files.is_empty() {
+            let base = root.canonicalize().map_err(|e| e.to_string())?;
+            let mut remaining = 16 * MIB;
+            let mut source_budget = 16 * MIB;
+            for (source, bytes) in &mut images.files {
+                if source.starts_with("symbol:") {
+                    continue;
+                }
+                let file = base.join(source.as_str());
+                let path = file.canonicalize().map_err(|e| format!("{source}: {e}"))?;
+                let meta = path.metadata().map_err(|e| e.to_string())?;
+                if path != file || !meta.is_file() || meta.len() > source_budget.min(8 * MIB) as u64
+                {
+                    return Err(format!(
+                        "expected a project image within the image budget at {source}"
+                    ));
+                }
+                *bytes = fs::read(path).map_err(|e| e.to_string())?;
+                source_budget = source_budget
+                    .checked_sub(bytes.len())
+                    .ok_or("image sources exceed 16 MiB")?;
+                if source.ends_with(".svg") {
+                    *bytes = artwork::compile(bytes).map_err(|e| format!("{source}: {e}"))?;
+                } else if let Some(format) = photo_format(source) {
+                    *bytes = bake_photo(bytes, format).map_err(|e| format!("{source}: {e}"))?;
+                }
+                remaining = remaining
+                    .checked_sub(bytes.len())
+                    .ok_or("images exceed 16 MiB")?;
+            }
+        }
+        Ok(images)
+    }
+
+    pub(super) fn check(&self, plan: &Plan) -> Result<(), String> {
+        let required = Self::required(plan)?;
+        if self.urls != required.urls
+            || self.origins != required.origins
+            || !self.files.keys().eq(required.files.keys())
+        {
+            return Err("image catalogue does not match the Linux plan".into());
+        }
+        let mut pixels = 8 * MIB;
+        let mut remaining = 16 * MIB;
+        for (name, data) in &self.files {
+            remaining = remaining
+                .checked_sub(data.len())
+                .ok_or("images exceed 16 MiB")?;
+            if data.len() > 8 * MIB {
+                return Err(format!("{name} exceeds 8 MiB"));
+            }
+            if name.starts_with("symbol:") {
+                let glyph = exact_vector::record::decode_runtime(data)?;
+                if !glyph.rows.is_empty() || glyph.nodes.is_empty() {
+                    return Err("expected a static symbol".into());
+                }
+                continue;
+            }
+            if name.ends_with(".svg") {
+                illustration(data).map_err(|e| format!("{name}: {e}"))?;
+                continue;
+            }
+            let decoded = png(data).map_err(|e| format!("{name}: {e}"))?;
+            pixels = pixels
+                .checked_sub(decoded.rgba.len() / 4)
+                .ok_or("bundled images exceed 8 megapixels")?;
+        }
+        Ok(())
+    }
+}
+
+pub struct Raster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+fn photo_format(source: &str) -> Option<ImageFormat> {
+    match source.rsplit_once('.')?.1 {
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "webp" => Some(ImageFormat::WebP),
+        _ => None,
+    }
+}
+
+// Only the CLI and the network worker need the photographic codecs.
+// Local presenters keep the existing installed PNG representation.
+fn bake_photo(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, String> {
+    if image::guess_format(bytes).ok() != Some(format) {
+        return Err("image format does not match extension".into());
+    }
+    let photo = raster(bytes)?;
+    let mut data = vec![];
+    let mut encoder = png::Encoder::new(&mut data, photo.width, photo.height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer
+        .write_image_data(&photo.rgba)
+        .map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
+/// Decode static response bytes independently of URL suffix and metadata.
+pub fn raster(bytes: &[u8]) -> Result<Raster, String> {
+    if bytes.len() > 8 * MIB {
+        return Err("image exceeds 8 MiB".into());
+    }
+    let input = std::io::Cursor::new(bytes);
+    match image::guess_format(bytes).ok() {
+        Some(ImageFormat::Png) => png(bytes),
+        Some(ImageFormat::Jpeg) if bytes.ends_with(&[0xff, 0xd9]) => {
+            photograph(image::codecs::jpeg::JpegDecoder::new(input).map_err(|e| e.to_string())?)
+        }
+        Some(ImageFormat::WebP)
+            if bytes.len() >= 12
+                && u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize
+                    == bytes.len() - 8 =>
+        {
+            let webp = image::codecs::webp::WebPDecoder::new(input).map_err(|e| e.to_string())?;
+            if webp.has_animation() {
+                return Err("expected a static WebP".into());
+            }
+            photograph(webp)
+        }
+        _ => Err("expected a complete PNG, JPEG or WebP".into()),
+    }
+}
+
+fn photograph(mut decoder: impl ImageDecoder) -> Result<Raster, String> {
+    let (w, h) = decoder.dimensions();
+    if !valid_dimensions(w, h) {
+        return Err("expected an image within 8192 pixels per side and 4 megapixels".into());
+    }
+    let orientation = decoder.orientation().map_err(|e| e.to_string())?;
+    let mut pixels = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    pixels.apply_orientation(orientation);
+    Ok(Raster {
+        width: pixels.width(),
+        height: pixels.height(),
+        rgba: pixels.into_rgba8().into_raw(),
+    })
+}
+
+fn valid_dimensions(width: u32, height: u32) -> bool {
+    (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 4 * MIB as u32
+}
+
+pub fn png(bytes: &[u8]) -> Result<Raster, String> {
+    use png::ColorType::*;
+    if bytes.len() > 8 * MIB {
+        return Err("PNG exceeds 8 MiB".into());
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_limits(png::Limits { bytes: 32 * MIB });
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let info = reader.info();
+    if info.animation_control.is_some() || !valid_dimensions(info.width, info.height) {
+        return Err("expected a static PNG within 8192 pixels per side and 4 megapixels".into());
+    }
+    let mut data = vec![0; reader.output_buffer_size().ok_or("invalid PNG size")?];
+    let frame = reader.next_frame(&mut data).map_err(|e| e.to_string())?;
+    reader.finish().map_err(|e| e.to_string())?;
+    let rgba = match frame.color_type {
+        Rgba => data,
+        Rgb => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
+            .collect(),
+        Grayscale => data.into_iter().flat_map(|v| [v, v, v, 255]).collect(),
+        GrayscaleAlpha => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[gray, a]| [gray, gray, gray, a])
+            .collect(),
+        Indexed => return Err("PNG palette was not expanded".into()),
+    };
+    Ok(Raster {
+        width: frame.width,
+        height: frame.height,
+        rgba,
+    })
+}

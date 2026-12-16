@@ -87,13 +87,6 @@ fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
     }
     route_owner(plan, parent?.0 as usize)
 }
-fn id_binding(plan: &crate::plan::Plan, site: usize) -> Option<exact_plan::BindingsRow> {
-    plan.node(exact_plan::NodesId(site as u32))
-        .bindings
-        .iter()
-        .map(|b| plan.binding(b))
-        .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Id as u16)
-}
 fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
     let n = plan.node(exact_plan::NodesId(site as u32));
     site_scope(plan, n.parent, n.arm)
@@ -101,7 +94,7 @@ fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
 // An injective template of the list key names one possible row. Other data
 // expressions cannot prove a unique target and retain the named refusal.
 fn keyed_template(plan: &crate::plan::Plan, site: usize) -> Option<(String, String)> {
-    let binding = id_binding(plan, site)?;
+    let binding = binding(plan, site, PropId::Id)?;
     let context = arms(plan, site);
     let region = plan.region(plan.arm(*context.last()?).region);
     if region.kind != exact_plan::RegionKind::Each {
@@ -144,7 +137,7 @@ fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
             .and_then(|s| s.strip_suffix(&suffix))
             .is_some();
     }
-    let Some(binding) = id_binding(plan, site) else {
+    let Some(binding) = binding(plan, site, PropId::Id) else {
         return false;
     };
     let mut found = false;
@@ -160,12 +153,12 @@ fn existing_target(
     from: Option<usize>,
     name: &str,
 ) -> Result<usize, String> {
-    let candidates: Vec<_> = declarations(plan)
-        .sites
-        .iter()
-        .copied()
-        .filter(|&i| possible_id(plan, i, name))
-        .collect();
+    let ids = declarations(plan);
+    let mut candidates = ids.constants.get(name).cloned().unwrap_or_default();
+    candidates.extend(&ids.dynamic);
+    candidates.sort_unstable();
+    candidates.dedup();
+    candidates.retain(|&i| possible_id(plan, i, name));
     let context = from.map(|i| arms(plan, i)).unwrap_or_default();
     let visible: Vec<_> = candidates
         .iter()
@@ -223,7 +216,7 @@ impl IdText {
 
 #[derive(Default)]
 pub(crate) struct Declarations {
-    sites: Vec<usize>,
+    dynamic: Vec<usize>,
     constants: BTreeMap<String, Vec<usize>>,
     open: Vec<IdText>,
 }
@@ -233,10 +226,15 @@ fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
         let proof = plan.unselected();
         let mut declarations = Declarations::default();
         for site in 0..plan.nodes.len() {
-            let Some(id) = id_binding(plan, site) else {
+            let Some(id) = binding(plan, site, PropId::Id) else {
                 continue;
             };
-            declarations.sites.push(site);
+            // Computed IDs and row keys still need the current scope's proof.
+            if crate::routes::split::literal_value(plan, id.expr).is_none()
+                || repeated_site(plan, site)
+            {
+                declarations.dynamic.push(site);
+            }
             match crate::expr::id_text(&proof, id.expr, &id_scope(&proof, site)) {
                 Some(IdText::Constant(text)) => {
                     declarations.constants.entry(text).or_default().push(site);
@@ -526,7 +524,7 @@ pub(super) fn alert_id(plan: &Plan, site: usize) -> Result<String, String> {
     if let Some(text) = literal(plan, site, PropId::Id) {
         return Ok(text);
     }
-    let Some(id) = id_binding(plan, site) else {
+    let Some(id) = binding(plan, site, PropId::Id) else {
         return Ok(format!("_exact_alert_{site}"));
     };
     let name = text_constant(plan, site, id.expr)
@@ -593,13 +591,13 @@ pub(super) fn expression(
                 }
                 Err(_) => {
                     let matches = declarations(plan)
-                        .sites
+                        .dynamic
                         .iter()
                         .copied()
                         .filter(|&target| {
                             keyed_template(plan, target).is_some()
                                 && arms(plan, target) == arms(plan, site)
-                                && id_binding(plan, target).is_some_and(|b| {
+                                && super::binding(plan, target, PropId::Id).is_some_and(|b| {
                                     crate::expr::lower(plan, b.expr, scope).as_deref()
                                         == Ok(reference.as_str())
                                 })

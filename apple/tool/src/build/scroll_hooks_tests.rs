@@ -156,3 +156,24 @@ fn refresh_hooks_are_opt_in_and_ios_admission_accepts_refresh_on_scroll_and_list
         );
     }
 }
+
+#[test]
+fn only_grouped_cards_link_the_row_separator_painter() {
+    for (list, expected) in [("none", false), ("inset-grouped", true)] {
+        let source = format!("component App:\n  view:\n    list listStyle=\"{list}\":\n      section:\n        row:\n          text \"Trail\"\n");
+        let plan = contract::compile(&source).unwrap();
+        let mut hooks = SwiftHooks {
+            appearance: true,
+            ..Default::default()
+        };
+        let mut sources = vec![];
+        hooks.select_list_paint(&plan, false, &mut sources);
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("GroupedLines.swift")),
+            expected
+        );
+        assert_eq!(out.contains("struct GroupedLines"), !expected);
+    }
+}

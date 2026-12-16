@@ -7,6 +7,7 @@
 
 use crate::font;
 use crate::frame::{faded, inner, Clip, Frame, Picture, Radii, Rect, SQUARE};
+use crate::navigation::Navigation;
 use exact_core_engine::{TerminalCompanion, TerminalNodeMeta};
 use exact_scene::text::WhiteSpace;
 use exact_scene::{flag, state, Authored, ClipRect, Font, Heading, Kind, Paint, PaintOrder};
@@ -53,12 +54,138 @@ pub struct Painted {
     pub scrollers: Vec<Scroller>,
     /// How many scene nodes the walk painted or passed through.
     pub visited: usize,
+    rows: Option<RowRun>,
+}
+
+/// The largest distance a row's ink can reach above or below its top.
+/// The displayed hit targets already hold the individual row positions.
+#[derive(Clone, Copy, Debug)]
+struct RowRun {
+    revision: u64,
+    above: i32,
+    below: i32,
+}
+
+impl RowRun {
+    fn check(view: &View<'_>, shown: &Painted) -> Option<Self> {
+        let [port] = shown.scrollers.as_slice() else {
+            return None;
+        };
+        if view.snapshot.roots() != [port.node] || !view.companion.open_modals.is_empty() {
+            return None;
+        }
+        let root = view.snapshot.item(port.node)?;
+        if root.children.is_empty()
+            || root.children.len() != shown.controls.len()
+            || !whole(root.node.y)
+            || !whole(port.offset.round())
+        {
+            return None;
+        }
+        let mut run = Self {
+            revision: view.companion.revision,
+            above: 0,
+            below: 0,
+        };
+        for (&id, control) in root.children.iter().zip(&shown.controls) {
+            if id != control.node {
+                return None;
+            }
+            let row = view.snapshot.item(id)?;
+            let r = row.node;
+            let kind = Kind::of(r.kind)?;
+            if r.flags & (flag::SCROLLS | flag::EDITABLE) != 0
+                || kind == Kind::Text
+                || kind.drawn_by_role()
+                || !whole(r.y)
+                || !whole(r.height)
+            {
+                return None;
+            }
+            run.below = run.below.max(control.rect.h);
+            for &label in &row.children {
+                let child = view.snapshot.item(label)?;
+                let c = child.node;
+                if !child.children.is_empty()
+                    || Kind::of(c.kind)? != Kind::Text
+                    || c.flags
+                        & (flag::SCROLLS | flag::PRESSABLE | flag::FOCUSABLE | flag::EDITABLE)
+                        != 0
+                    || !whole(c.y)
+                    || !whole(c.height)
+                {
+                    return None;
+                }
+                let (_, text) = view.snapshot.row::<Text>(label)?;
+                // A line consumes at least one byte. A label can wrap below
+                // its layout box, or precede the top of its containing row.
+                let lines = i32::try_from(text.len()).ok()?.checked_add(1)?;
+                let line = font::LINE.checked_mul(text_scale(view.snapshot, label))?;
+                let reach = lines.checked_mul(i32::try_from(line).ok()?)?;
+                run.above = run.above.max(-(c.y as i32));
+                run.below = run
+                    .below
+                    .max((c.y as i32).checked_add(reach.max(c.height as i32))?);
+            }
+        }
+        Some(run)
+    }
+}
+
+// Integer translations commute with snapping only while the composed
+// positions (port, offset, row, label and height) stay exact in f32.
+fn whole(n: f32) -> bool {
+    n.abs() <= (1 << 21) as f32 && n.fract() == 0.
+}
+
+impl Painted {
+    /// This frame's input rows were verified to contain no editors.
+    pub fn has_only_readonly_rows(&self) -> bool {
+        self.rows.is_some()
+    }
+}
+
+pub(crate) fn paint_static<const HARDWARE: bool>(
+    view: &View<'_>,
+    navigation: &Navigation,
+    pixels: Vec<u32>,
+    quads: &mut Vec<Quad>,
+    previous: Option<&Painted>,
+) -> Painted {
+    let eligible = HARDWARE
+        && view.focus.is_none()
+        && view.caret.is_none()
+        && view.companion.open_modals.is_empty()
+        && view.snapshot.roots().len() == 1;
+    let reuse = previous.filter(|old| {
+        eligible
+            && old
+                .rows
+                .is_some_and(|run| run.revision == view.companion.revision)
+            && (old.frame.width, old.frame.height) == view.size
+            && old.scrollers.len() == 1
+    });
+    let mut painted = paint_with::<HARDWARE>(
+        view,
+        navigation,
+        None,
+        pixels,
+        &mut |_, _, _| false,
+        Some(quads),
+        &|_| Effect::default(),
+        reuse,
+    );
+    if eligible && painted.rows.is_none() {
+        painted.rows = RowRun::check(view, &painted);
+    }
+    painted
 }
 
 /// What a frame is painted from: one applied revision and the host's presentation state.
 pub struct View<'a> {
     pub snapshot: &'a Snapshot,
     pub companion: &'a TerminalCompanion,
+    pub menus: Option<&'a exact_core_engine::terminal_menus::Menus>,
     /// Each scroller's offset down its content, in pixels.
     pub scroll: &'a HashMap<u32, f32>,
     /// The control the keys are on, where that is shown.
@@ -75,6 +202,7 @@ pub struct View<'a> {
 /// What a subtree inherits from above it.
 #[derive(Clone, Copy)]
 struct Inherited {
+    moving: bool,
     origin: (f32, f32),
     clip: Clip,
     ink: u32,
@@ -82,9 +210,16 @@ struct Inherited {
 }
 
 pub fn paint(view: &View<'_>) -> Painted {
-    paint_with::<false>(view, Vec::new(), &mut |_, _, _| false, None, &|_| {
-        Effect::default()
-    })
+    paint_with::<false>(
+        view,
+        &Navigation::read(view.snapshot, view.companion, None),
+        None,
+        Vec::new(),
+        &mut |_, _, _| false,
+        None,
+        &|_| Effect::default(),
+        None,
+    )
 }
 
 /// One opaque fill in paint order. Clipping does not move the corners.
@@ -123,7 +258,6 @@ fn flush(frame: &mut Frame, batch: &mut Option<&mut Vec<Quad>>) {
     }
 }
 
-/// Offer a face to the platform at its final position before drawing its fallback.
 /// Presentation changes for one node in the current snapshot.
 /// Translation carries descendants. Background replaces an existing fill only.
 #[derive(Clone, Copy, Debug, Default)]
@@ -136,10 +270,13 @@ pub struct Effect {
 
 pub(crate) fn paint_with<const HARDWARE: bool>(
     view: &View<'_>,
+    navigation: &Navigation,
+    base: Option<Frame>,
     pixels: Vec<u32>,
     native: &mut impl FnMut(u32, Kind, Rect) -> bool,
     mut batch: Option<&mut Vec<Quad>>,
     effect: &impl Fn(u32) -> Effect,
+    previous: Option<&Painted>,
 ) -> Painted {
     let (width, height) = view.size;
     let mut frame = Frame {
@@ -149,6 +286,8 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     };
     if let Some(quads) = &mut batch {
         quads.clear();
+    } else if let Some(base) = base {
+        frame = base;
     } else {
         ground(&mut frame);
     }
@@ -157,9 +296,11 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         controls: Vec::new(),
         scrollers: Vec::new(),
         visited: 0,
+        rows: None,
     };
     let bounds = out.frame.bounds();
     let whole = Inherited {
+        moving: false,
         origin: (0.0, 0.0),
         clip: Clip::to(bounds),
         ink: INK,
@@ -167,7 +308,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     };
     for &root in view.snapshot.roots() {
         node(
-            view, &mut out, root, whole, false, native, &mut batch, effect,
+            view, &mut out, root, whole, false, navigation, native, &mut batch, effect, previous,
         );
     }
     for dialog in open_dialogs(view) {
@@ -191,9 +332,44 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             dialog,
             Inherited { origin, ..whole },
             true,
+            navigation,
             native,
             &mut batch,
             effect,
+            None,
+        );
+    }
+    for binding in view.menus.into_iter().flat_map(|m| &m.stack) {
+        let Some(anchor) = out
+            .controls
+            .iter()
+            .find(|c| c.node == binding.opener.node)
+            .map(|c| c.rect)
+        else {
+            break;
+        };
+        let id = binding.root.node;
+        let Some(item) = view.snapshot.item(id) else {
+            break;
+        };
+        let record = item.node;
+        let (x, y) = binding.place(
+            [anchor.x, anchor.y, anchor.w, anchor.h],
+            [record.width.round() as i32, record.height.round() as i32],
+            view.size,
+        );
+        let origin = (x as f32 - record.x, y as f32 - record.y);
+        node(
+            view,
+            &mut out,
+            id,
+            Inherited { origin, ..whole },
+            true,
+            navigation,
+            native,
+            &mut batch,
+            effect,
+            None,
         );
     }
     if let Some(quads) = batch {
@@ -226,15 +402,18 @@ fn is_dialog(meta: Option<&TerminalNodeMeta>) -> bool {
     meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn node(
     view: &View<'_>,
     out: &mut Painted,
     id: u32,
     from: Inherited,
-    in_dialog: bool,
+    top_root: bool,
+    navigation: &Navigation,
     native: &mut impl FnMut(u32, Kind, Rect) -> bool,
     batch: &mut Option<&mut Vec<Quad>>,
     effect: &impl Fn(u32) -> Effect,
+    previous: Option<&Painted>,
 ) {
     let snapshot = view.snapshot;
     let Some(item) = snapshot.item(id) else {
@@ -242,7 +421,9 @@ fn node(
     };
     let meta = view.companion.nodes.get(&id);
     // A covered entry is under the one shown; a dialog is painted when open, above the rest.
-    if snapshot.navigation_covered(id) || (!in_dialog && is_dialog(meta)) {
+    if navigation.covered(snapshot, id)
+        || (!top_root && (is_dialog(meta) || view.companion.menu_root(id)))
+    {
         return;
     }
     out.visited += 1;
@@ -256,35 +437,39 @@ fn node(
     let alpha =
         (from.alpha as f32 * meta.map_or(1.0, |m| m.opacity.clamp(0.0, 1.0))).round() as u32;
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
-    let own_ink = snapshot
-        .row::<TextColour>(id)
-        .map(|(colour, _)| colour.light);
+    let own_ink = text_ink(snapshot, id);
     let ink = own_ink.unwrap_or(from.ink);
+    let delegated = native(id, kind, rect);
+    // GTK composes the controls over a canvas and moves a gesture subtree.
+    // Baking the same backgrounds underneath would double their opacity.
+    let moving = from.moving
+        || (delegated
+            && (view.companion.menu_root(id)
+                || kind == Kind::Canvas
+                || meta.is_some_and(|m| m.has_gesture || m.height_owner)));
     // The corners of the node's own shape, and its padding edge if it has a border.
     let (mut radii, mut padding) = (SQUARE, (rect, SQUARE));
-    if let Some((paint, _)) = snapshot.row::<Paint>(id) {
-        radii = corners(paint);
-        let tinted;
-        let paint = if let Some(background_light) = sample.background {
-            tinted = Paint {
-                background_light,
-                ..*paint
-            };
-            &tinted
-        } else {
-            paint
-        };
-        padding = boxed(&mut out.frame, paint, rect, radii, from.clip, alpha, batch);
+    if let Some(mut paint) =
+        box_paint(snapshot, id).filter(|_| !moving && !navigation.transparent(id))
+    {
+        radii = corners(&paint);
+        if let Some(background) = sample.background {
+            paint.background_light = background;
+        }
+        padding = boxed(&mut out.frame, &paint, rect, radii, from.clip, alpha, batch);
     }
     let source = meta.and_then(|m| m.image_source.as_deref());
     if let Some(picture) = source.and_then(|source| view.pictures.get(source)) {
         flush(&mut out.frame, batch);
-        out.frame.picture(picture, rect, from.clip);
+        let fit = meta.map_or(0, |m| m.object_fit);
+        let (iw, ih) = (picture.width.into(), picture.height.into());
+        let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
+        let dest = Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h);
+        out.frame.picture(picture, dest, from.clip.within(rect));
     }
     if kind.drawn_by_role() || kind == Kind::Text {
         flush(&mut out.frame, batch);
     }
-    let delegated = native(id, kind, rect);
     if kind.drawn_by_role() && !delegated {
         let disabled = record.flags & flag::DISABLED != 0;
         radii = face(view, out, id, kind, rect, from.clip, alpha, disabled);
@@ -302,7 +487,7 @@ fn node(
         }
     }
     let reachable = flag::PRESSABLE | flag::EDITABLE | flag::FOCUSABLE;
-    if record.flags & reachable != 0 && !snapshot.inert(id) {
+    if record.flags & reachable != 0 && !snapshot.authored_inert(id) {
         out.controls.push(Control {
             node: id,
             rect,
@@ -311,6 +496,7 @@ fn node(
     }
     if !kind.drawn_by_role() {
         let mut below = Inherited {
+            moving,
             origin,
             ink,
             alpha,
@@ -344,7 +530,12 @@ fn node(
                 content,
                 offset,
             });
-            below.origin.1 -= offset.round();
+            if delegated {
+                // A native viewport moves its own backgrounds together with its children.
+                below.clip = Clip::to(Rect::default());
+            } else {
+                below.origin.1 -= offset.round();
+            }
         }
         let order = snapshot.rows::<PaintOrder>();
         let rank = |&c: &u32| order.get(&u64::from(c)).map_or(0, |(row, _)| row.rank);
@@ -352,14 +543,65 @@ fn node(
         if children.len() > 1 && !order.is_empty() && !children.iter().map(rank).is_sorted() {
             children.to_mut().sort_by_key(rank);
         }
-        for &child in children.iter() {
-            node(view, out, child, below, in_dialog, native, batch, effect);
+        if let Some((old, run, port)) = previous.and_then(|old| {
+            let port = out.scrollers.first()?;
+            (port.node == id && old.controls.len() == children.len() && whole(port.offset.round()))
+                .then_some((old, old.rows?, *port))
+        }) {
+            let shift = old.scrollers[0].offset.round() as i32 - port.offset.round() as i32;
+            let clip = below.clip.rect;
+            out.rows = Some(run);
+            out.controls.reserve_exact(children.len());
+            for (&child, mut target) in children.iter().zip(old.controls.iter().copied()) {
+                target.rect.y += shift;
+                if target.node == child
+                    && (target.rect.y.saturating_add(run.below) <= clip.y
+                        || target.rect.y.saturating_sub(run.above) >= clip.y + clip.h)
+                {
+                    out.controls.push(target);
+                } else {
+                    node(
+                        view, out, child, below, false, navigation, native, batch, effect, None,
+                    );
+                }
+            }
+        } else {
+            for &child in children.iter() {
+                node(
+                    view, out, child, below, false, navigation, native, batch, effect, None,
+                );
+            }
         }
     }
     if view.focus == Some(id) {
         flush(&mut out.frame, batch);
         out.frame.invert(rect, radii, from.clip);
     }
+}
+
+// Scene role indices are one-based. A literal colour has no role.
+fn neutral(role: exact_scene::ColourRole) -> Option<u32> {
+    let id = (role as u8).checked_sub(1)?;
+    Some(exact_schema::metrics::role_of(id)?.neutral_light)
+}
+
+pub(crate) fn text_ink(scene: &Snapshot, id: u32) -> Option<u32> {
+    scene
+        .row::<exact_scene::ColourRoles>(id)
+        .and_then(|(r, _)| neutral(r.text))
+        .or_else(|| scene.row::<TextColour>(id).map(|(r, _)| r.light))
+}
+
+pub(crate) fn box_paint(scene: &Snapshot, id: u32) -> Option<Paint> {
+    let mut paint = scene.row::<Paint>(id)?.0;
+    if let Some((roles, _)) = scene.row::<exact_scene::ColourRoles>(id) {
+        paint.background_light = neutral(roles.background).unwrap_or(paint.background_light);
+        paint.top_light = neutral(roles.top).unwrap_or(paint.top_light);
+        paint.right_light = neutral(roles.right).unwrap_or(paint.right_light);
+        paint.bottom_light = neutral(roles.bottom).unwrap_or(paint.bottom_light);
+        paint.left_light = neutral(roles.left).unwrap_or(paint.left_light);
+    }
+    Some(paint)
 }
 
 fn corners(paint: &Paint) -> Radii {
@@ -516,7 +758,31 @@ pub(crate) fn field_value<'a>(
     typed.or(published).or(held).unwrap_or("")
 }
 
-/// The text a control's face shows: the text nodes under it, in reading order.
+/// A menu caption can include a trailing disclosure mark. Other
+/// pressables with several labels keep each label's layout and ink.
+pub fn single_caption(scene: &Snapshot, node: u32) -> bool {
+    let Some(it) = scene.item(node) else {
+        return false;
+    };
+    (it.children.len() <= 1 || scene.role(node) == Some(exact_scene::Role::Menuitem))
+        && it.children.iter().all(|&id| {
+            scene
+                .item(id)
+                .is_some_and(|item| Kind::of(item.node.kind) == Some(Kind::Text))
+        })
+}
+
+/// A native button measures its face as one box. Its symbol and caption
+/// can have zero-sized layout boxes even when both should be visible.
+pub fn button_symbol(scene: &Snapshot, companion: &TerminalCompanion, node: u32) -> Option<u32> {
+    let [image, caption] = scene.item(node)?.children.as_slice() else {
+        return None;
+    };
+    let source = companion.nodes.get(image)?.image_source.as_deref()?;
+    (source.starts_with("symbol:") && scene.row::<Text>(*caption).is_some()).then_some(*image)
+}
+
+/// A control's text nodes in reading order.
 pub fn label(snapshot: &Snapshot, control: u32) -> String {
     let (mut texts, mut stack) = (Vec::new(), vec![control]);
     while let Some(id) = stack.pop() {
@@ -528,6 +794,12 @@ pub fn label(snapshot: &Snapshot, control: u32) -> String {
         }
     }
     texts.join(" ")
+}
+
+fn text_scale(snapshot: &Snapshot, id: u32) -> u32 {
+    let size = snapshot.row::<Font>(id).map(|(font, _)| font.size);
+    let size = size.or(snapshot.row::<Heading>(id).map(|(heading, _)| heading.size));
+    font::scale(size.unwrap_or(font::SIZE))
 }
 
 /// A text node's lines, broken as layout measured them.
@@ -545,9 +817,7 @@ fn lines(
         return;
     }
     let snapshot = view.snapshot;
-    let size = snapshot.row::<Font>(id).map(|(font, _)| font.size);
-    let size = size.or(snapshot.row::<Heading>(id).map(|(heading, _)| heading.size));
-    let scale = font::scale(size.unwrap_or(font::SIZE));
+    let scale = text_scale(snapshot, id);
     let white_space = match view.companion.nodes.get(&id).map_or(0, |m| m.white_space) {
         1 => WhiteSpace::Nowrap,
         2 => WhiteSpace::Pre,
@@ -559,19 +829,26 @@ fn lines(
         .row::<TextStyle>(id)
         .map_or(0, |(style, _)| style.alignment);
     let limit = rect.w.max(0) as u32 / scale;
-    for (index, line) in wrapped_for_paint(text, limit, white_space, scale, rect.y, clip.rect.y)
-        .iter()
-        .enumerate()
-    {
-        let spare = rect.w - (font::width(line.trim_end()) * scale) as i32;
-        let left = match alignment {
-            1 => rect.x + spare.max(0) / 2,
-            2 => rect.x + spare.max(0),
-            _ => rect.x,
-        };
-        let top = rect.y + (index as u32 * font::LINE * scale) as i32;
-        frame.text(line, left, top, scale, clip, ink);
-    }
+    let mut index = 0;
+    wrapped_for_paint(
+        text,
+        limit,
+        white_space,
+        scale,
+        rect.y,
+        clip.rect.y,
+        |line, width| {
+            let spare = rect.w - (width * scale) as i32;
+            let left = match alignment {
+                1 => rect.x + spare.max(0) / 2,
+                2 => rect.x + spare.max(0),
+                _ => rect.x,
+            };
+            let top = rect.y + (index * font::LINE * scale) as i32;
+            frame.text(line, left, top, scale, clip, ink);
+            index += 1;
+        },
+    );
 }
 
 fn wrapped_for_paint(
@@ -581,34 +858,39 @@ fn wrapped_for_paint(
     scale: u32,
     top: i32,
     clip_top: i32,
-) -> Vec<String> {
+    emit: impl FnMut(&str, u32),
+) {
     if top < clip_top {
         // Each additional line consumes at least one byte, even a blank
         // paragraph. The layout box alone cannot rule out visible overflow.
         let line = u64::from(font::LINE) * u64::from(scale);
         let bound = line.saturating_mul(text.len() as u64 + 1);
         if bound <= u64::from(clip_top.abs_diff(top)) {
-            return Vec::new();
+            return;
         }
     }
-    font::wrap(text, Some(limit), space)
+    font::each_line(text, Some(limit), space, emit);
 }
 
 #[test]
 fn seeded_distant_text_skips_wrap_but_keeps_visible_overflow() {
+    let collect = |text: &str, limit, space, scale, top, clip_top| {
+        let mut lines = Vec::new();
+        wrapped_for_paint(text, limit, space, scale, top, clip_top, |line, _| {
+            lines.push(line.to_owned())
+        });
+        lines
+    };
     use WhiteSpace::*;
     let height = font::LINE as i32 * 2;
     for space in [Normal, Nowrap, Pre, PreLine, PreWrap] {
         for text in ["a b c", "\n\nA", " \n\n x  ", "ä 文 x", ""] {
             let lines = font::wrap(text, Some(1), space);
             let last = lines.len() as i32 * height;
-            assert_eq!(wrapped_for_paint(text, 1, space, 2, -last, -1), lines);
-            assert!(wrapped_for_paint(text, 1, space, 2, -400_000, 0).is_empty());
+            assert_eq!(collect(text, 1, space, 2, -last, -1), lines);
+            assert!(collect(text, 1, space, 2, -400_000, 0).is_empty());
         }
     }
-    assert_eq!(
-        wrapped_for_paint("\n\nA", 1, Pre, 2, -3 * height + 1, 0).len(),
-        3
-    );
-    assert!(!wrapped_for_paint("x", 1, Pre, u32::MAX, i32::MIN, i32::MAX).is_empty());
+    assert_eq!(collect("\n\nA", 1, Pre, 2, -3 * height + 1, 0).len(), 3);
+    assert!(!collect("x", 1, Pre, u32::MAX, i32::MIN, i32::MAX).is_empty());
 }

@@ -63,10 +63,7 @@ fn owe(engine: &mut Collecting, writer: &mut OriginInterim<'_>) -> Ticket {
 }
 
 fn failed(message: &str) -> Reply {
-    Reply::Called(Err(CallFailure {
-        kind: CallFailureKind::Unavailable,
-        message: message.into(),
-    }))
+    Reply::Called(Err(CallFailure::new(CallFailureKind::Unavailable, message)))
 }
 
 fn published(engine: &Collecting, from: u64, owed: Ticket) {

@@ -263,7 +263,6 @@ final class SceneRangeView: NSView {
   override func accessibilityChildren() -> [Any]? {
     slider.cell?.isAccessibilityElement() == false ? [] : super.accessibilityChildren()
   }
-  private var stepValue: Double = 1.0
   private var syncing = false
 
   init(nodeId: UInt32, frame: NSRect) {
@@ -298,14 +297,12 @@ final class SceneRangeView: NSView {
     value: Double,
     min: Double,
     max: Double,
-    step: Double,
     disabled: Bool,
     label: String,
     testId: String?
   ) {
     syncing = true
     defer { syncing = false }
-    stepValue = step
     slider.minValue = min
     slider.maxValue = Swift.max(min, max)
     slider.doubleValue = Swift.min(slider.maxValue, Swift.max(min, value))
@@ -316,39 +313,22 @@ final class SceneRangeView: NSView {
     slider.setAccessibilityIdentifier(testId ?? "")
   }
 
+  // Let the engine snap both inputs using the authored step. The scene narrows it to Float.
   func setValueFromScript(_ raw: String) -> Bool {
     guard let parsed = Double(raw.trimmingCharacters(in: .whitespaces)), parsed.isFinite else {
       return false
     }
-    let snapped = snap(parsed)
-    slider.doubleValue = snapped
     postMacControlValue(
-      host: host, nodeId: nodeId, value: formatNumber(snapped), emitInput: true, emitChange: true)
+      host: host, nodeId: nodeId, value: String(parsed), emitInput: true, emitChange: true)
     return true
-  }
-
-  private func snap(_ raw: Double) -> Double {
-    let clamped = Swift.min(slider.maxValue, Swift.max(slider.minValue, raw))
-    guard stepValue > 0 else { return clamped }
-    var v = slider.minValue + floor((clamped - slider.minValue) / stepValue + 0.5) * stepValue
-    if v > slider.maxValue { v -= stepValue }
-    return Swift.min(slider.maxValue, Swift.max(slider.minValue, (v * 1e9).rounded() / 1e9))
-  }
-
-  private func formatNumber(_ v: Double) -> String {
-    if v.rounded() == v && abs(v) < 1e12 {
-      return String(Int64(v))
-    }
-    return String(v)
   }
 
   @objc private func sliderChanged(_ sender: NSSlider) {
     guard !syncing else { return }
-    let snapped = snap(sender.doubleValue)
     let eventType = NSApp.currentEvent?.type
     let isCommit = eventType == .leftMouseUp || eventType == .keyDown || eventType == nil
     postMacControlValue(
-      host: host, nodeId: nodeId, value: formatNumber(snapped), emitInput: true,
+      host: host, nodeId: nodeId, value: String(sender.doubleValue), emitInput: true,
       emitChange: isCommit)
   }
 }

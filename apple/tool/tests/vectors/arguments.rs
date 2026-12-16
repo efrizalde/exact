@@ -39,17 +39,16 @@ fn source(count: usize, dynamic: bool) -> String {
     let (_, icon) = include_str!("../../../../vector/tests/arguments/app.contract")
         .split_once("component Icon")
         .unwrap();
-    let mut out =
-        "component App\n  state ticks = 0\n  action bump\n    ticks = ticks + 1\n".to_string();
+    let mut out = "component App:\n  state ticks = 0\n".to_string();
     if dynamic {
         for (i, value) in values.iter().cycle().take(count).enumerate() {
             out += &format!("  state arg{i} = {value:?}\n");
         }
     }
-    out += "  view\n    column\n      row gap=8\n";
+    out += "  action bump:\n    ticks = ticks + 1\n  view:\n    column:\n";
     for (i, value) in values.iter().cycle().take(count).enumerate() {
-        if i > 0 && i % values.len() == 0 {
-            out += "      row gap=8\n";
+        if i % values.len() == 0 {
+            out += "      row gap=8:\n";
         }
         out += &format!(
             "        Icon(name={})\n",
@@ -60,16 +59,13 @@ fn source(count: usize, dynamic: bool) -> String {
             }
         );
     }
-    out += "      button press=bump aria-label=\"Unrelated\"\n        text \"Unrelated\"\n      text `${ticks}`\n\ncomponent Icon";
-    let icon = attach(icon, "  view\n    svg", "  state on = false\n  action change\n    on = !on\n  view\n    button press=change aria-label=\"Change icon\"\n      svg").unwrap();
-    let icon = attach(&icon, "stroke=\"blue\"", "stroke=(on ? \"red\" : \"blue\")").unwrap();
-    for line in icon.lines() {
-        if line.trim_start().starts_with("if ") || line.starts_with("        ") {
-            out += "  ";
-        }
-        out += line;
-        out += "\n";
-    }
+    out += "      button press=bump aria-label=\"Unrelated\":\n        text \"Unrelated\"\n      text `${ticks}`\n\ncomponent Icon";
+    let icon = attach(icon, "stroke=\"blue\"", "stroke=(on ? \"red\" : \"blue\")").unwrap();
+    let (props, svg) = icon.split_once("  view:\n    svg").unwrap();
+    out += props;
+    out += "  state on = false\n  action change:\n    on = !on\n  view:\n    button press=change aria-label=\"Change icon\":\n      svg";
+    out += &svg.trim_end().replace('\n', "\n  ");
+    out.push('\n');
     out
 }
 struct Text;

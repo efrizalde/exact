@@ -4,6 +4,7 @@ use exact_markdown::*;
 
 #[test]
 fn inline_formats_leave_block_prefixes_outside_the_markers() {
+    assert!(selection("**one**\ntwo", Range::new(2, 11)).mixed);
     for (command, marker) in [
         (Command::Bold, "**"),
         (Command::Italic, "*"),
@@ -30,6 +31,14 @@ fn inline_formats_leave_block_prefixes_outside_the_markers() {
             run("😀 |é\n- 字|", command.clone()),
             format!("😀 {marker}|é{marker}\n- {marker}字|{marker}")
         );
+        let lines = "one\ntwo\n\nthree";
+        let change = edit(lines, Range::new(0, lines.len() as u32), command.clone());
+        let text = change.apply(lines);
+        let selected = selection(&text, change.selection);
+        assert!(!selected.mixed);
+        assert_eq!(wire::command(&selected.formats, ""), Some(command.clone()));
+        let undo = edit(&text, change.selection, command.clone());
+        assert_eq!(undo.apply(&text), lines);
         let source = "- one\n- ";
         let edit = edit(source, Range::new(0, 8), command);
         assert_eq!(edit.apply(source), format!("- {marker}one{marker}\n- "));

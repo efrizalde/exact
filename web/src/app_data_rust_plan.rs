@@ -32,7 +32,7 @@ impl Refusal {
 
 /// The app calls whose arguments the publication entry has.
 pub struct Entry<'a> {
-    plan: &'a Plan,
+    pub(super) plan: &'a Plan,
     known: Vec<bool>,
     name: &'a str,
     names: BTreeSet<&'a str>,

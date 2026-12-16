@@ -505,3 +505,65 @@ fn seeded_computed_and_aliased_capability_access_refused_in_app_authored() {
         );
     }
 }
+
+#[test]
+fn digest_requires_a_direct_call_and_crypto_grant() {
+    let grants = GrantedCapabilities {
+        crypto_random: true,
+        ..Default::default()
+    };
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for (call, span_text) in [
+            ("crypto.subtle.digest('SHA-256', bytes)", "crypto.subtle.digest"),
+            (
+                "export async function h(b) { return await crypto.subtle?.digest('SHA-256', b); }",
+                "crypto.subtle?.digest",
+            ),
+            (
+                "export async function h(b) { return await crypto?.subtle?.digest?.('SHA-256', b); }",
+                "crypto?.subtle?.digest",
+            ),
+            (
+                "export async function h(b) { return await crypto.subtle['digest']('SHA-256', b); }",
+                "crypto.subtle['digest']",
+            ),
+        ] {
+            let report = admit_source(call, origin, grants);
+            assert!(report.passed(), "{origin:?}: {call}: {report:?}");
+            let mark = &report.bridged_e14[0];
+            assert_eq!(&call[mark.byte_start..mark.byte_end], span_text);
+            assert!(!admit_source(call, origin, Default::default()).passed());
+        }
+        for value in [
+            "crypto.subtle",
+            "crypto.subtle.digest",
+            "crypto.subtle.sign()",
+            "crypto.subtle.digest = other",
+            "crypto.subtle.digest(crypto)",
+            "crypto.subtle.digest.call(null, 'SHA-256', bytes)",
+            "crypto.subtle.digest?.call(null, 'SHA-256', bytes)",
+            "crypto.subtle[method]('SHA-256', bytes)",
+            "crypto.subtle.constructor",
+        ] {
+            let report = admit_source(value, origin, grants);
+            assert!(!report.passed(), "{origin:?}: {value}");
+            if origin == ModuleOrigin::AppAuthored {
+                let in_fn = format!("export function f() {{ return {value}; }}");
+                assert!(
+                    !admit_source(&in_fn, origin, grants).passed_after_trap_rewrite(),
+                    "AppAuthored in-fn must refuse: {value}"
+                );
+            }
+        }
+    }
+    let ungranted_dep =
+        "export async function h(b) { return await crypto?.subtle?.digest?.('SHA-256', b); }";
+    let (rewritten, report) =
+        admit_and_rewrite_traps(ungranted_dep, ModuleOrigin::NodeModules, Default::default())
+            .unwrap();
+    assert!(report.passed_after_trap_rewrite(), "{report:?}");
+    assert!(
+        rewritten.contains("ExactForbiddenGlobalError(\"crypto.subtle.digest\")"),
+        "{rewritten}"
+    );
+}

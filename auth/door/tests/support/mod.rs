@@ -963,6 +963,21 @@ impl Host<'_> {
         self.door.phase()
     }
 
+    /// Drain the writer through its real notifications, without presenting another frame.
+    pub fn close(self) -> Option<exact_origin_start::Ended> {
+        use exact_origin_start::CloseProgress;
+        let mut closing = self.door.begin_close()?;
+        let bound = Instant::now() + BOUND;
+        loop {
+            let seen = self.signal.count();
+            match closing.pump() {
+                CloseProgress::Closed(ended) => return Some(ended),
+                CloseProgress::Closing(next) => closing = next,
+            }
+            self.signal.after(seen, bound, bound);
+        }
+    }
+
     /// How many wakes the door's writers rang.
     pub fn wakes(&self) -> u64 {
         self.signal.count()
@@ -1148,10 +1163,7 @@ pub fn called(
         .iter()
         .find(|row| plan.str(row.name) == source)
         .unwrap();
-    let failure = |message| CallFailure {
-        kind: CallFailureKind::Unavailable,
-        message,
-    };
+    let failure = |message: String| CallFailure::new(CallFailureKind::Unavailable, message);
     Reply::Called(value(plan, row.ty).map(|v| v.to_bytes()).map_err(failure))
 }
 

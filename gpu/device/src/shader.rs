@@ -34,12 +34,31 @@ pub struct ShaderBindingReflection {
     pub min_binding_size: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScalarKind {
+    Float,
+    Sint,
+    Uint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VertexInput {
+    pub location: u32,
+    pub kind: ScalarKind,
+}
+
+impl VertexInput {
+    pub fn new(location: u32, kind: ScalarKind) -> Self {
+        Self { location, kind }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShaderEntryReflection {
     pub name: String,
     pub stage: Stages,
     pub bindings: Vec<ShaderBindingReflection>,
-    pub vertex_inputs: Vec<u32>,
+    pub vertex_inputs: Vec<VertexInput>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -3,7 +3,10 @@
 mod reflect;
 mod rewrite;
 pub use reflect::{reflect_wgsl, shader_key, validate_effect_snippet, validate_wgsl};
-pub use rewrite::{RewrittenRecording, rewrite_frames, rewrite_frames_source_only};
+pub use rewrite::{
+    RewrittenRecording, check_compute_entry, check_render_entries, rewrite_frames,
+    rewrite_frames_source_only,
+};
 
 mod compiler;
 mod metal;

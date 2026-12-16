@@ -872,7 +872,8 @@ impl<M: Mode> GraphicsQueue<M> {
                 CreateBuffer(_, d) => {
                     let size = d.size.next_multiple_of(4);
                     Object::Buffer(Rc::new(
-                        cx.buffer(size, cv::buffer_usage(d), false).map_err(fail)?,
+                        cx.buffer(size, cv::buffer_usage(d), ffi::MemoryLocation::GpuOnly)
+                            .map_err(fail)?,
                     ))
                 }
                 CreateTexture(_, d) => {

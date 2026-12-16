@@ -1,7 +1,11 @@
+#[cfg(exact_core_no_std)]
+#[allow(unused_imports)]
+use crate::no_std_prelude::*;
 use exact_plan::Value;
 use exact_scene::Kind;
 
-pub(super) fn payload(
+#[cfg(any(exact_native, all(feature = "form-controls", not(exact_core_no_std))))]
+pub(crate) fn payload(
     node_kind: Option<Kind>,
     value: &str,
     properties: impl FnOnce() -> Option<exact_core::scene_delta::Properties>,
@@ -51,7 +55,10 @@ pub(super) fn payload(
 // Import URLs stay on the device. Each selected file contributes four UTF-8
 // fields. A filename can include newlines but never a NUL. Picked fields
 // follow contract/types/src/selection.rs, including absent media metrics.
-#[cfg(any(not(exact_core_product), exact_file_input))]
+#[cfg(all(
+    any(exact_native, all(feature = "form-controls", not(exact_core_no_std))),
+    any(not(exact_core_product), exact_file_input)
+))]
 fn picked_files(wire: &str, multiple: bool) -> Option<exact_plan::Value> {
     let mut fields = wire.split('\0');
     let mut files = Vec::new();
@@ -84,7 +91,138 @@ fn picked_files(wire: &str, multiple: bool) -> Option<exact_plan::Value> {
     Some(Value::list(files))
 }
 
-#[cfg(all(test, any(not(exact_core_product), exact_file_input)))]
+#[cfg(any(not(exact_core_product), exact_date_input))]
+fn valid_date_or_time(
+    kind: Kind,
+    text: &str,
+    properties: Option<&exact_core::scene_delta::Properties>,
+) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    use exact_core::scene_delta::columns::Value as ColumnValue;
+    use exact_core_plan::vocab::PropId;
+    let carried = properties.and_then(|p| p.carried());
+    match kind {
+        Kind::Date => {
+            let Some(day) = exact_stdlib::time::iso_day(text) else {
+                return false;
+            };
+            let bound = |id: PropId| {
+                let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
+                    return None;
+                };
+                s.with_str(exact_stdlib::time::iso_day)
+            };
+            let (min, max) = (bound(PropId::Min), bound(PropId::Max));
+            if min.is_some_and(|lo| day < lo) {
+                return false;
+            }
+            let effective_max = max.filter(|hi| min.is_none_or(|lo| *hi >= lo));
+            !effective_max.is_some_and(|hi| day > hi)
+        }
+        Kind::Time => {
+            let Some(minutes) = exact_core_plan::clock_minutes(text) else {
+                return false;
+            };
+            let bound = |id: PropId| {
+                let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
+                    return None;
+                };
+                s.with_str(exact_core_plan::clock_minutes)
+            };
+            match (bound(PropId::Min), bound(PropId::Max)) {
+                (Some(lo), Some(hi)) if lo > hi => minutes >= lo || minutes <= hi,
+                (min, max) => {
+                    min.is_none_or(|lo| minutes >= lo) && max.is_none_or(|hi| minutes <= hi)
+                }
+            }
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(not(exact_core_product), exact_date_input))]
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    crate::CoreEngine<DATA, EDITS, ROUTES, SELECT>
+where
+    Self: crate::DataPath,
+{
+    /// Deliver `Event::Text` to a `date` or `time` control, matching UIKit's `input` then
+    /// `change` order while enforcing canonical syntax, `min`/`max` bounds, and `readonly`.
+    pub(super) fn dispatch_date_or_time_text(
+        &mut self,
+        id: exact_core::SlotId,
+        kind: Kind,
+        text: &str,
+        writes: &mut Vec<exact_engine_api::Write>,
+    ) -> exact_engine_api::Verdict {
+        use exact_engine_api::Verdict;
+        use exact_plan::EventKind::{Change, Input};
+        let (has_input, has_change) = {
+            let session = self.session.as_ref().expect("mounted target");
+            let reader = session.reader();
+            let row = reader.get(id);
+            if const { SELECT & exact_core_plan::CARRIED != 0 }
+                && row.as_ref().is_some_and(|r| {
+                    r.properties
+                        .flag(exact_core_plan::vocab::PropId::Editable as u16)
+                        == Some(false)
+                })
+            {
+                return Verdict::Dropped;
+            }
+            if !valid_date_or_time(kind, text, row.as_ref().map(|r| &r.properties)) {
+                return Verdict::CommitRefused;
+            }
+            (
+                session.handler(id, Input).is_some(),
+                session.handler(id, Change).is_some(),
+            )
+        };
+        let make_record =
+            || Value::record(vec![Value::str(text), Value::str(""), Value::Bool(false)]);
+        if !has_input && !has_change {
+            return self.deliver_control_event(id, Input, Value::str(text), make_record(), writes);
+        }
+        if has_input {
+            let verdict =
+                self.deliver_control_event(id, Input, Value::str(text), make_record(), writes);
+            if verdict != Verdict::Accepted || !has_change {
+                return verdict;
+            }
+            let still_live = self.session.as_ref().is_some_and(|session| {
+                let reader = session.reader();
+                let Some(row) = reader.get(id) else {
+                    return false;
+                };
+                !self.view.slot_inert(&reader, id)
+                    && !self.view.slot_disabled(&reader, id)
+                    && !(const { SELECT & exact_core_plan::CARRIED != 0 }
+                        && row
+                            .properties
+                            .flag(exact_core_plan::vocab::PropId::Editable as u16)
+                            == Some(false))
+                    && session.handler(id, Change).is_some()
+            });
+            if still_live {
+                // `input` already committed state in this turn, so a refused `change`
+                // must not downgrade the turn verdict to `CommitRefused` (which tells
+                // sessions the turn made no state writes and breaks checkpoint reopen).
+                let refused_before = self.log.refused.len();
+                if self.deliver_control_event(id, Change, Value::str(text), make_record(), writes)
+                    != Verdict::Accepted
+                {
+                    self.log.refused.truncate(refused_before);
+                }
+            }
+            return Verdict::Accepted;
+        }
+        self.deliver_control_event(id, Change, Value::str(text), make_record(), writes)
+    }
+}
+
+#[cfg(all(test, exact_native, any(not(exact_core_product), exact_file_input)))]
 #[test]
 fn file_picker_rejects_incomplete_or_unexpected_selections() {
     let file = "app:/tmp/picked/key/0\0fruit.png\0image/png\x0012";

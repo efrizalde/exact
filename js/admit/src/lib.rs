@@ -670,17 +670,31 @@ pub fn admit_source(
             let bare_assign_lhs = is_assignment_target(&tokens, i, i + 1);
 
             if name == "crypto" {
-                let (sym, next_i, end) = match &static_mem {
-                    Some((m, ni, e)) => (format!("crypto.{m}"), *ni, *e),
-                    None => ("crypto".into(), i + 1, tok.end),
+                let digest = static_mem
+                    .as_ref()
+                    .filter(|(m, _, _)| m == "subtle")
+                    .and_then(|(_, ni, _)| static_member_after(&tokens, ni - 1))
+                    .filter(|(m, ni, _)| {
+                        m == "digest"
+                            && matches!(
+                                (
+                                    tokens.get(*ni).map(|t| &t.kind),
+                                    tokens.get(ni + 1).map(|t| &t.kind),
+                                ),
+                                (Some(TokKind::LParen), _)
+                                    | (Some(TokKind::OptDot), Some(TokKind::LParen))
+                            )
+                    });
+                let (sym, next_i, end) = match (&digest, &static_mem) {
+                    (Some((_, ni, e)), _) => ("crypto.subtle.digest".into(), *ni, *e),
+                    (None, Some((m, ni, e))) => (format!("crypto.{m}"), *ni, *e),
+                    (None, None) => ("crypto".into(), i + 1, tok.end),
                 };
                 let assign_lhs = is_assignment_target(&tokens, i, next_i);
                 if !assign_lhs
                     && grants.crypto_random
-                    && matches!(
-                        static_mem.as_ref().map(|(m, _, _)| m.as_str()),
-                        Some("getRandomValues" | "randomUUID")
-                    )
+                    && (digest.is_some()
+                        || matches!(sym.as_str(), "crypto.getRandomValues" | "crypto.randomUUID"))
                 {
                     report.bridged_e14.push(Finding {
                         symbol: sym,

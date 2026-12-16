@@ -184,10 +184,10 @@ fn an_equal_app_reply_retries_owed_rows_when_the_resource_status_changes() {
 #[test]
 fn an_app_failure_with_the_same_value_retries_the_owed_collection_failure() {
     let failed = || {
-        Reply::Called(Err(CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message: "heading is unavailable".into(),
-        }))
+        Reply::Called(Err(CallFailure::new(
+            CallFailureKind::Unavailable,
+            "heading is unavailable",
+        )))
     };
     app_reply_with_owed_rows("!failed(label)", failed(), Verdict::Accepted);
     app_reply_with_owed_rows(

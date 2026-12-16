@@ -39,8 +39,9 @@ pub const ANDROID_PARTITIONED_SOURCES: [&str; 2] = [
     "android/ExactWebViewPartitioned.kt",
     "android/ExactWebViewProfileHelpers.kt",
 ];
-pub const IOS_EMBED_SOURCES: [&str; 2] = [
+pub const IOS_EMBED_SOURCES: [&str; 3] = [
     "swift/ExactWebView.swift",
+    "swift/ExactWebViewEmbed.swift",
     "swift/ExactWebViewProfileHelpers.swift",
 ];
 pub const IOS_PARTITIONED_SOURCES: [&str; 2] = [

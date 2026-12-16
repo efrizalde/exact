@@ -3,7 +3,7 @@
 use crate::engine::{Change, Engine, HoldEnd, HoldToken, TransformHold};
 use crate::gesture::arena::GestureArena;
 use crate::gesture::commit::{GestureCommit, GestureCommitKind};
-use crate::gesture::dsl::{parse_gesture_dsl, DslRelation, GestureClause};
+use crate::gesture::dsl::{add_relations, parse_gesture_dsl, GestureClause, GestureDsl};
 use crate::gesture::program::{
     clamp_velocity, domain_floors, eval_scalar_bounds, mask_and_clamp_velocity, rubber_band_inv,
     scale_rubber_band, scale_rubber_band_inv, select_detent, CommitDirection, CrossingDirection,
@@ -12,7 +12,7 @@ use crate::gesture::program::{
 };
 use crate::gesture::types::{
     GestureError, GestureEvent, GestureEventKind, GestureId, GesturePayload, GestureSpec, PanAxes,
-    PlatformFeel, PointerSample, ProgramId, Relation, ScrollPolicy, TouchAction,
+    PlatformFeel, PointerSample, ProgramId, ScrollPolicy, TouchAction,
 };
 use crate::property::{Property, Value};
 use std::collections::BTreeMap;
@@ -232,37 +232,37 @@ impl GestureRuntime {
     /// mutating the runtime if parsing or validation fails.
     pub fn register_dsl(&mut self, node: u64, dsl: &str) -> Result<Vec<ProgramId>, GestureError> {
         let parsed = parse_gesture_dsl(dsl)?;
-        let mut program_ids = Vec::new();
-        let mut clause_gids: Vec<GestureId> = Vec::with_capacity(parsed.clauses.len());
-        let mut rollback_gids: Vec<GestureId> = Vec::new();
+        let program = self.next_program_id;
+        let gesture = self.arena.next_gesture_id;
+        self.register_clauses(node, parsed).inspect_err(|_| {
+            // New IDs have no contacts or holds until registration returns.
+            while self.next_program_id > program {
+                self.programs.remove(&ProgramId(self.next_program_id));
+                self.next_program_id -= 1;
+            }
+            while self.arena.next_gesture_id > gesture {
+                let id = GestureId(self.arena.next_gesture_id);
+                self.by_gesture.remove(&id);
+                self.arena.unregister(id, self.arena.now());
+                self.arena.next_gesture_id -= 1;
+            }
+        })
+    }
+
+    fn register_clauses(
+        &mut self,
+        node: u64,
+        parsed: GestureDsl,
+    ) -> Result<Vec<ProgramId>, GestureError> {
+        let mut program_ids = Vec::with_capacity(parsed.clauses.len());
+        let mut clause_gids = Vec::with_capacity(parsed.clauses.len());
 
         for clause in parsed.clauses {
-            match clause {
+            let (pid, gid) = match clause {
                 GestureClause::Program(prog) => {
-                    let mapped = prog.with_node(node);
-                    match self.register(mapped) {
-                        Ok(pid) => {
-                            let primary_gid = match self.programs.get(&pid) {
-                                Some(
-                                    RegisteredProgram::Single { gesture_id, .. }
-                                    | RegisteredProgram::Recognizer { gesture_id, .. },
-                                ) => *gesture_id,
-                                Some(RegisteredProgram::TransformPair { pan_id, .. }) => *pan_id,
-                                None => unreachable!(),
-                            };
-                            program_ids.push(pid);
-                            clause_gids.push(primary_gid);
-                        }
-                        Err(e) => {
-                            for pid in program_ids {
-                                self.programs.remove(&pid);
-                            }
-                            for g in rollback_gids {
-                                let _ = self.arena.unregister(g, self.arena.now());
-                            }
-                            return Err(e);
-                        }
-                    }
+                    let pid = self.register(prog.with_node(node))?;
+                    let gid = self.primary_gesture_id(pid).expect("registered program");
+                    (pid, gid)
                 }
                 GestureClause::Recognizer { mut spec, scroll } => {
                     if let Some(feel) = self.feel {
@@ -276,75 +276,31 @@ impl GestureRuntime {
                             _ => {}
                         }
                     }
-                    let Some(next) = self.next_program_id.checked_add(1) else {
-                        for pid in program_ids {
-                            self.programs.remove(&pid);
-                        }
-                        for g in rollback_gids {
-                            self.by_gesture.remove(&g);
-                            let _ = self.arena.unregister(g, self.arena.now());
-                        }
-                        return Err(GestureError::RecognizerLimitExceeded);
-                    };
-                    match self.arena.register(node, spec, scroll) {
-                        Ok(gid) => {
-                            self.next_program_id = next;
-                            let pid = ProgramId(next);
-                            self.by_gesture.insert(gid, pid);
-                            self.programs.insert(
-                                pid,
-                                RegisteredProgram::Recognizer {
-                                    id: pid,
-                                    gesture_id: gid,
-                                    node,
-                                    active: None,
-                                },
-                            );
-                            rollback_gids.push(gid);
-                            program_ids.push(pid);
-                            clause_gids.push(gid);
-                        }
-                        Err(e) => {
-                            for pid in program_ids {
-                                self.programs.remove(&pid);
-                            }
-                            for g in rollback_gids {
-                                self.by_gesture.remove(&g);
-                                let _ = self.arena.unregister(g, self.arena.now());
-                            }
-                            return Err(e);
-                        }
-                    }
+                    let next = self
+                        .next_program_id
+                        .checked_add(1)
+                        .ok_or(GestureError::RecognizerLimitExceeded)?;
+                    let gid = self.arena.register(node, spec, scroll)?;
+                    self.next_program_id = next;
+                    let pid = ProgramId(next);
+                    self.by_gesture.insert(gid, pid);
+                    self.programs.insert(
+                        pid,
+                        RegisteredProgram::Recognizer {
+                            id: pid,
+                            gesture_id: gid,
+                            node,
+                            active: None,
+                        },
+                    );
+                    (pid, gid)
                 }
-            }
-        }
-
-        for rel in parsed.relations {
-            let arena_rel = match rel {
-                DslRelation::Simultaneous(a, b) => {
-                    Relation::Simultaneous(clause_gids[a], clause_gids[b])
-                }
-                DslRelation::Exclusive { winner, loser } => Relation::Exclusive {
-                    winner: clause_gids[winner],
-                    loser: clause_gids[loser],
-                },
-                DslRelation::Sequence {
-                    first,
-                    second,
-                    mode,
-                } => Relation::Sequence {
-                    first: clause_gids[first],
-                    second: clause_gids[second],
-                    mode,
-                },
-                DslRelation::RequireFailure { waiter, dependency } => Relation::RequireFailure {
-                    waiter: clause_gids[waiter],
-                    dependency: clause_gids[dependency],
-                },
             };
-            self.arena.add_relation(arena_rel)?;
+            program_ids.push(pid);
+            clause_gids.push(gid);
         }
 
+        add_relations(&mut self.arena, &parsed.relations, &clause_gids)?;
         Ok(program_ids)
     }
 
@@ -679,7 +635,17 @@ impl GestureRuntime {
                 program,
                 active,
             } => apply_transform_event(
-                *id, *pan_id, *pinch_id, *rotate_id, program, active, ev, now_s, engine, out,
+                *id,
+                *pan_id,
+                *pinch_id,
+                *rotate_id,
+                program,
+                active,
+                ev,
+                now_s,
+                &self.arena,
+                engine,
+                out,
             ),
             RegisteredProgram::Recognizer {
                 id, node, active, ..
@@ -1003,6 +969,7 @@ fn apply_transform_event(
     active: &mut Option<ActiveTransform>,
     ev: GestureEvent,
     now_s: f64,
+    arena: &GestureArena,
     engine: &mut Engine,
     out: &mut Vec<GestureProgramEvent>,
 ) -> Result<(), GestureError> {
@@ -1047,7 +1014,10 @@ fn apply_transform_event(
                 let s = if rotate_id.is_some() { s.max(1e-4) } else { s };
                 let focal = match ev.payload {
                     GesturePayload::Pan { x, y, .. } => [x, y],
-                    GesturePayload::Pinch { focal, .. } => focal,
+                    // The first move past slop already changes both span and midpoint.
+                    GesturePayload::Pinch { focal, .. } => {
+                        arena.pinch_anchor(pinch_id).unwrap_or(focal)
+                    }
                     GesturePayload::Rotate { focal, .. } => focal,
                     _ => program.center,
                 };

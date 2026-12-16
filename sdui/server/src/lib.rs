@@ -5,6 +5,7 @@
 //! Client apps never link this crate (`P9`); they link only `exact-sdui-wire` + `exact-sdui-host`.
 #![forbid(unsafe_code)]
 
+pub mod assistant;
 pub mod contract_screen;
 pub mod demo;
 pub mod diagnostics;

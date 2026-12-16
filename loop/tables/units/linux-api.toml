@@ -1,0 +1,5 @@
+check = "cargo test -p exact-linux-api"
+gate = false
+package = "exact-linux-api"
+paths = ["host/linux/api"]
+reason = "The Linux host unit checks application admission and decoding in its desktop tests. The standalone interface package also compiles independently."

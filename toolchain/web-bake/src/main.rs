@@ -1,7 +1,7 @@
 mod selection;
 
 use exact_plan::Plan;
-use exact_static_web::{RustBakeEntry, RustBakeRefusal};
+use exact_static_web::{rust_snapshot, RustBakeEntry, RustBakeRefusal};
 use exact_web_bake::{Module, Refusal, Work};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -155,7 +155,8 @@ fn plan(
     #[cfg(debug_assertions)]
     let trace = std::env::var_os("EXACT_WEB_BAKE_TRACE").is_some();
     let work = Work::default();
-    let wasm = selection::build(Path::new(&app), &package, &names, &work).map_err(convert)?;
+    let wasm =
+        selection::build(Path::new(&app), &package, &names, &work, false).map_err(convert)?;
     let module = Module::compile(&wasm, &work).map_err(convert)?;
     #[cfg(debug_assertions)]
     if trace {
@@ -194,22 +195,60 @@ fn plan(
     output.flush().map_err(protocol)
 }
 
+fn snapshot(
+    output: &mut impl Write,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(), RustBakeRefusal> {
+    let usage = || protocol("Expected exact-web-bake snapshot APP");
+    let app = Path::new(&args.next().ok_or_else(usage)?)
+        .canonicalize()
+        .map_err(protocol)?;
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    let package = &rust_snapshot::package(&app)?
+        .ok_or_else(|| protocol("Declare rust.module.package in app.json"))?;
+    let plan = contract::CompileSession::new()
+        .compile_path_ported_for_target(&app.join("app.contract"), "linux")
+        .map_err(|errors| protocol(contract::format_compile_errors(&errors)))?;
+    let contract::PortCompiled::Ordinary(plan, _) = plan else {
+        return Err(protocol("Snapshots require an ordinary plan"));
+    };
+    let entry = RustBakeEntry::new(&plan)?;
+    let inputs = rust_snapshot::inputs(&app, package)?;
+    let work = Work::default();
+    let wasm =
+        selection::build(&app, package, &source_names(&entry), &work, true).map_err(convert)?;
+    let module = Module::compile(&wasm, &work).map_err(convert)?;
+    let mut batch = module.batch(&work);
+    let data = rust_snapshot::prepare(&entry, inputs.clone(), &wasm, |request| {
+        batch.evaluate(request).map_err(convert)
+    })?;
+    batch.finish().map_err(convert)?;
+    if rust_snapshot::inputs(&app, package)? != inputs {
+        return Err(protocol("Rust inputs changed during preparation"));
+    }
+    output.write_all(&data).map_err(protocol)?;
+    output.flush().map_err(protocol)
+}
+
 fn main() -> std::process::ExitCode {
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     let mut stdin = io::stdin().lock();
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
+        Some("snapshot") => snapshot(&mut stdout, args),
         Some("plan") => plan(&mut stdin, &mut stdout, args),
         Some("build") => {
             let work = Work::default();
             build_app(args, compile_publication, |app, package, names| {
-                selection::build(app, package, names, &work)
+                selection::build(app, package, names, &work, false)
                     .map(|_| ())
                     .map_err(convert)
             })
         }
         _ => Err(protocol(
-            "Expected exact-web-bake plan APP PACKAGE or build APP",
+            "Expected exact-web-bake plan APP PACKAGE, build APP or snapshot APP",
         )),
     };
     if let Err(error) = result {

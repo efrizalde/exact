@@ -927,6 +927,49 @@ extension ExactMacAppDelegate {
     guard let label = fresh.subviews.compactMap({ $0 as? NSTextField }).first,
       !label.isHidden, label.stringValue == "New message"
     else { fatalError("missing placeholder after reopening the editor") }
+    host.checkInterruptedEditor()
     print("Checked field transitions and Tab order, worker=\(macCoreOffMain)")
+  }
+}
+
+extension SessionView {
+  @MainActor func checkInterruptedEditor() {
+    guard let window else { fatalError("field has no window") }
+    let field = SceneTextField(nodeId: 0, frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+    addSubview(field)
+    defer {
+      window.makeFirstResponder(self)
+      field.removeFromSuperview()
+    }
+    func enter() -> NSTextView {
+      guard window.makeFirstResponder(field), let editor = field.activeEditor
+      else { fatalError("could not enter the single-line field") }
+      return editor
+    }
+    func interrupt() {
+      field.isEnabled = false
+      field.isEditable = false
+      window.makeFirstResponder(self)
+      field.isEnabled = true
+      field.isEditable = true
+    }
+    let value = "Plan 🌊 meeting"
+    let range = NSRange(location: 5, length: 2)
+    let editor = enter()
+    editor.insertText(value, replacementRange: editor.selectedRange())
+    precondition(field.lastAuthoredValue == value)
+    editor.setSelectedRange(range)
+    interrupt()
+    field.applyControlledValue(value)
+    let resumed = enter()
+    precondition(resumed.string == value, "disabling the field dropped its live edit")
+    precondition(resumed.selectedRange() == range, "the panel changed the selection")
+    resumed.insertText("the", replacementRange: resumed.selectedRange())
+    precondition(resumed.string == "Plan the meeting")
+    resumed.setSelectedRange(NSRange(location: 4, length: 0))
+    interrupt()
+    field.applyControlledValue("New")
+    let reset = enter()
+    precondition(reset.string == "New", "a suspended edit won over the new value")
   }
 }

@@ -417,15 +417,16 @@ fn a_disabled_press_cue_needs_no_presenter() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"component App:
   state on = false
+  state query = "typed"
   action toggle:
     on = !on
+    query = ""
   view:
     column:
-      button "Toggle" press=toggle testId="toggle" -exact-press-haptic=(on ? "none" : "none")
+      button "Toggle" press=toggle testId="toggle" -exact-press-haptic=(GUARD ? "none" : "none")
       text (on ? "On" : "Off") testId="status" -exact-press-haptic="impact-light"
 "#;
     let entry = dir.path().join("app.contract");
-    std::fs::write(&entry, source).unwrap();
     std::fs::write(
         dir.path().join("app.test.contract"),
         "test \"toggle\":\n  tap \"toggle\"\n  expect text \"status\" == \"On\"\n",
@@ -441,24 +442,31 @@ fn a_disabled_press_cue_needs_no_presenter() {
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         (out.status.code().unwrap(), report)
     };
-    for host in ["--strict", "android", "macos", "ios"] {
-        let (code, report) = run(&["check", host]);
+    for guard in ["on", "query.isEmpty()"] {
+        let input = source.replace("GUARD", guard);
+        std::fs::write(&entry, &input).unwrap();
+        for host in ["--strict", "android", "macos", "ios"] {
+            let (code, report) = run(&["check", host]);
+            assert_eq!(code, 0, "{guard}: {report}");
+        }
+        let (code, report) = run(&["test"]);
         assert_eq!(code, 0, "{report}");
-    }
-    let (code, report) = run(&["test"]);
-    assert_eq!(code, 0, "{report}");
-    let active = source.replace(r#"? "none""#, r#"? "selection""#)
-        + r#"      text "Open diary" href="/" -exact-press-haptic="selection"
+
+        let active = input.replace(r#"? "none""#, r#"? "selection""#)
+            + r#"      text "Open diary" href="/" -exact-press-haptic="selection"
 "#;
-    std::fs::write(entry, active).unwrap();
-    for host in ["--strict", "android", "macos"] {
-        let (code, report) = run(&["check", host]);
-        assert_eq!(code, 1, "{report}");
-        let finding = &report["findings"][0];
-        assert_eq!(finding["actual"], "value.style.press_haptic", "{report}");
-        assert_eq!(finding["range"]["line"], 7);
-        assert_eq!(finding["related"].as_array().unwrap().len(), 1);
-        assert_eq!(finding["related"][0]["range"]["line"], 9);
+        std::fs::write(&entry, active).unwrap();
+        let (code, report) = run(&["check", "ios"]);
+        assert_eq!(code, 0, "{report}");
+        for host in ["--strict", "android", "macos"] {
+            let (code, report) = run(&["check", host]);
+            assert_eq!(code, 1, "{report}");
+            let finding = &report["findings"][0];
+            assert_eq!(finding["actual"], "value.style.press_haptic", "{report}");
+            assert_eq!(finding["range"]["line"], 9);
+            assert_eq!(finding["related"].as_array().unwrap().len(), 1);
+            assert_eq!(finding["related"][0]["range"]["line"], 11);
+        }
     }
 }
 

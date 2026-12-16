@@ -17,49 +17,9 @@ pub(super) fn height_release_allowed<const DATA: bool, const SELECT: u32>(
         .and_then(|c| c.get(exact_schema::PropId::HeightDragFor as u16))
     {
         None => true,
-        Some(Value::Str(name)) => height_owner(session.core(), &reader, row, name).is_some(),
+        Some(Value::Str(_)) => session.height_owner(handle).is_some(),
         _ => false,
     }
-}
-
-fn height_owner(
-    core: &exact_core::CoreSession,
-    reader: &exact_core::scene_delta::ReaderProjection,
-    mut row: exact_core::scene_delta::TextNode,
-    name: &exact_core::scene_delta::Text,
-) -> Option<exact_core::SlotId> {
-    use exact_core::scene_delta::StringProperty;
-    use exact_core::style_ir::{Display, StyleValue};
-
-    if name.with_str(str::is_empty) {
-        return None;
-    }
-    let handle = row.id;
-    let mut owner = None;
-    loop {
-        let layout = row.layout?;
-        if layout.display == Display::None
-            || row.properties.flag(exact_schema::PropId::Disabled as u16) == Some(true)
-        {
-            return None;
-        }
-        if row.id != handle && row.properties.string(StringProperty::Id).as_ref() == Some(name) {
-            if owner.is_some() {
-                return None;
-            }
-            owner = Some(row.id);
-        }
-        let Some(parent) = layout.parent else { break };
-        row = reader.get(parent)?;
-    }
-    let owner = owner?;
-    let style = core.computed_style(owner)?;
-    let points = match style.height {
-        StyleValue::Length(units) => units as f32 / 64.,
-        StyleValue::Points(bits) => f32::from_bits(bits),
-        _ => return None,
-    };
-    (style.border_box && points.is_finite() && points >= 0.).then_some(owner)
 }
 
 fn parse_n(s: &str, expected: usize) -> Option<Vec<f64>> {

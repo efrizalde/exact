@@ -1,7 +1,7 @@
 use super::{
     named, range, tokens, BodyFont, ComputedStyle, CoreFault, Display, InlineStyle, MalformedStyle,
     SelectorState, StyleOperand, StylePropId, StyleSite, StyleValue, TokenWork, GRID_REM,
-    INHERITS_INSET_VISIBILITY, INSETS_READ,
+    INHERITS_COLOR, INHERITS_INSET_VISIBILITY, INSETS_READ,
 };
 use alloc::vec::Vec;
 
@@ -56,8 +56,6 @@ impl StyleSite {
         if let Some(p) = parent {
             style.text = p.text;
             style.text.presence &= !8;
-            style.color = p.color;
-            style.dark = p.dark;
             style.direction = p.direction;
             style.font_size = p.font_size;
         }
@@ -260,6 +258,10 @@ impl StyleSite {
             style.appearance,
             &mut style.inherits,
         );
+        if let Some(p) = parent.filter(|_| style.inherits & INHERITS_COLOR != 0) {
+            style.color = p.color;
+            style.dark = p.dark;
+        }
         Ok(style)
     }
 }

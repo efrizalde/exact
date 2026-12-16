@@ -1,0 +1,17 @@
+component App:
+  state taps = 0
+  state holds = 0
+  state result = "Ready"
+  action readTotals:
+    result = `Taps ${taps}, holds ${holds}`
+  action tap:
+    taps = taps + 1
+  action hold:
+    holds = holds + 1
+  view:
+    column gap=20 padding=20:
+      text result
+      button "Direct" press=tap gesture="long-press(duration=0.5)" longpress=hold
+      row gesture="long-press(duration=0.5)" longpress=hold:
+        button "Nested" press=tap
+      button "Read totals" press=readTotals

@@ -365,7 +365,8 @@ for(const mode of ['direct','forwarded','siblings','guarded','routed','shell'])t
           if e.assistant:
             text e.text markup="markdown" testId=e.id
           else:
-            text e.text`:siblings?`text e.id
+            text e.text
+          button "Review" press=choose(e.id)`:siblings?`text e.id
         text e.text markup="markdown" testId="reply"
         text "**plain**"`:'text e.text markup="markdown" testId="reply"';
   const app=mkdtempSync(join(tmpdir(),'exact-live-transcript-'));
@@ -379,7 +380,10 @@ type Reply = { entries: Message[] }
 
 component App:
   state query = "Hello"
-  ${guarded?`state ready = false
+  ${guarded?`state selected = ""
+  action choose(id: string):
+    selected = id
+  state ready = false
   action start:
     ready = true
   action hide:
@@ -395,7 +399,8 @@ component App:
     query = "literal"
   view:
     column:
-      ${guarded?`button "Start" press=start
+      ${guarded?`text selected testId="selected"
+      button "Start" press=start
       button "Hide" press=hide
       `:''}button "Change" press=change
       button "Swap" press=reorder
@@ -482,13 +487,19 @@ component Transcript:
     }
     await show(['**Hello**','*café*'],0);
     await page.evaluate(()=>loadReader());
+    const reviewFirst=async id=>{
+      await page.getByRole('button',{name:'Review'}).first().click();
+      await until(async()=>await page.getByTestId('selected').textContent()===id,'selected '+id);
+    };
     await show(['Hello','café'],2);
+    if(guarded)await reviewFirst('one');
     const first=await rows.first().elementHandle();
     expect(await first.evaluate(el=>Number(getComputedStyle(el.firstElementChild).fontWeight))).toBeGreaterThan(500);
     await click('Change');
     await show(['World','café'],3);
     await click('Swap');
     await show(['café','World'],3);
+    if(guarded)await reviewFirst('two');
     expect(await rows.last().evaluate((el,prior)=>el===prior,first)).toBe(true);
     await click('Remove');
     await show(['World'],3);

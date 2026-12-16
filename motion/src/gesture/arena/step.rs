@@ -239,7 +239,7 @@ impl GestureArena {
                         let rec = self.recognizers.get_mut(&id).unwrap();
                         if let SpecState::Pinch {
                             pair: p_slot,
-                            anchor_span,
+                            anchor,
                             scale,
                             focal,
                             tracker,
@@ -251,7 +251,7 @@ impl GestureArena {
                             if let Some((f, span, _)) = geom {
                                 *focal = f;
                                 if span >= MIN_PINCH_SPAN {
-                                    *anchor_span = Some(span);
+                                    *anchor = Some((span, f));
                                     if rec.photo_handle {
                                         newly_qualified.push(id);
                                     }
@@ -550,7 +550,7 @@ impl GestureArena {
                     let state = rec.state;
                     let rec = self.recognizers.get_mut(&id).unwrap();
                     if let SpecState::Pinch {
-                        anchor_span,
+                        anchor,
                         scale,
                         focal,
                         tracker,
@@ -559,9 +559,9 @@ impl GestureArena {
                     } = &mut rec.spec_state
                     {
                         *focal = f;
-                        let Some(base) = *anchor_span else {
+                        let Some((base, _)) = *anchor else {
                             if span >= MIN_PINCH_SPAN {
-                                *anchor_span = Some(span);
+                                *anchor = Some((span, f));
                             }
                             continue;
                         };

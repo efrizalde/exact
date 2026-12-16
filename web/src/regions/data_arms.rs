@@ -173,24 +173,16 @@ pub(super) fn split(
     }) else {
         return Ok(library.to_owned());
     };
-    let declares: BTreeMap<&str, usize> = a
-        .statements
+    let declares: BTreeMap<_, _> = a.declarations().collect();
+    let references = a.references();
+    let edges: Vec<BTreeSet<_>> = references
         .iter()
-        .enumerate()
-        .flat_map(|(i, s)| s.names.iter().map(move |n| (n.as_str(), i)))
+        .map(|uses| {
+            uses.iter()
+                .filter_map(|(n, _)| declares.get(n).copied())
+                .collect()
+        })
         .collect();
-    let within = |at: usize| {
-        let i = a.statements.partition_point(|s| s.end <= at);
-        (i < a.statements.len() && a.statements[i].start <= at).then_some(i)
-    };
-    let mut edges = vec![BTreeSet::new(); a.statements.len()];
-    for (name, uses) in &a.bound {
-        if let Some(&to) = declares.get(name.as_str()) {
-            for i in uses.iter().filter_map(|u| within(u.at)) {
-                edges[i].insert(to);
-            }
-        }
-    }
     // A route's arms are the top-level functions its recorded conditionals call, each called
     // nowhere else and selected for no other route.
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -250,7 +242,7 @@ pub(super) fn split(
         for &i in &own {
             let s = &a.statements[i];
             let mut points = vec![];
-            for (name, u) in a.uses_in(s) {
+            for &(name, u) in &references[i] {
                 if declares.get(name).is_some_and(|d| own.contains(d)) {
                     continue;
                 }

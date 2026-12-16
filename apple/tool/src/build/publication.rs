@@ -2,6 +2,45 @@
 use super::*;
 use exact_session_host::{BuildInput, BuildRecord};
 
+/// Apply the opt-in before linking because the Simulator reads its Keychain
+/// group from the executable even when the bundle has an ad hoc signature.
+pub(super) fn manifest_id(
+    action: &BuildAction<'_>,
+    manifest: &contract::Manifest,
+) -> Result<Option<String>> {
+    if !matches!(action, BuildAction::LinkSimulatorApp) {
+        return Ok(None);
+    }
+    if !manifest.json["app"]["id"].is_string() {
+        return Err("--manifest-id requires an explicit app.id in app.json".into());
+    }
+    let id = &manifest.id;
+    exact_apple_stamp::plist::validate_bundle_id(id).map_err(|error| error.to_string())?;
+    if id.contains('_') {
+        return Err("use only letters, digits, periods and hyphens in app.id for Simulator".into());
+    }
+    Ok(Some(id.clone()))
+}
+
+pub(super) fn identifier(
+    manifest_id: Option<String>,
+    (app, engine, flavor): (&str, &str, &str),
+    session: Option<&str>,
+    probe: Option<&str>,
+) -> String {
+    if let Some(id) = manifest_id {
+        return id;
+    }
+    let mut id = format!("org.exact.skeleton.{app}{engine}.{flavor}");
+    if let Some(session) = session {
+        id.push_str(&format!(".{session}"));
+    }
+    if let Some(probe) = probe {
+        id.push_str(&format!(".probe.{probe}"));
+    }
+    id
+}
+
 pub(super) fn add_launch_sources(
     sources: &mut Vec<PathBuf>,
     out: &Path,

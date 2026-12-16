@@ -7,6 +7,22 @@ pub enum Literal<'a> {
 }
 use super::{Align, Direction, Display, FlexDirection, StylePropId as P, StyleValue as V};
 
+impl FlexDirection {
+    pub fn from_word(word: &str) -> Option<Self> {
+        Some(match word {
+            "row" => Self::Row,
+            "column" => Self::Column,
+            "row-reverse" => Self::RowReverse,
+            "column-reverse" => Self::ColumnReverse,
+            _ => return None,
+        })
+    }
+
+    pub fn reversed(self) -> bool {
+        matches!(self, Self::RowReverse | Self::ColumnReverse)
+    }
+}
+
 /// Clear spellings a mounted row recognizes without the product's declaration table.
 pub fn clears(text: &str) -> bool {
     matches!(text.trim(), "" | "inherit" | "unset" | "initial")
@@ -188,6 +204,9 @@ pub fn value_in(
         }
         (P::POSITION, Literal::Str("absolute")) => Some(V::Keyword(2)),
         (P::POSITION, Literal::Str("sticky")) => Some(V::Keyword(3)),
+        (P::LINE_CLAMP, Literal::Number(n)) if n == f64::from(n as u32) => {
+            Some(V::Integer(n as u32))
+        }
         (P::SHRINK | P::FLEX_GROW, Literal::Number(n))
             if n == 0. || (1. / 1048576. ..=1048576.).contains(&n) =>
         {
@@ -317,11 +336,7 @@ pub fn value_in(
             "grid" => Display::Grid,
             _ => return None,
         })),
-        (P::FLEX_DIRECTION, Literal::Str(s)) => Some(V::FlexDirection(match s {
-            "row" => FlexDirection::Row,
-            "column" => FlexDirection::Column,
-            _ => return None,
-        })),
+        (P::FLEX_DIRECTION, Literal::Str(s)) => FlexDirection::from_word(s).map(V::FlexDirection),
         (P::DIRECTION, Literal::Str(s)) => Some(V::Direction(match s {
             "ltr" => Direction::Ltr,
             "rtl" => Direction::Rtl,

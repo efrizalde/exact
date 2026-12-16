@@ -77,7 +77,11 @@ fn archive_with(
     let header = if let Some((declarations, _)) = &bindings {
         let out_header = out.join("Carrier.h");
         let contents = fs::read_to_string(header).map_err(|e| e.to_string())?;
-        fs::write(&out_header, contents + declarations).map_err(|e| e.to_string())?;
+        let contents = contents + declarations;
+        // Swift records the bridging header's timestamp in the imported module.
+        if fs::read(&out_header).as_deref().ok() != Some(contents.as_bytes()) {
+            fs::write(&out_header, contents).map_err(|e| e.to_string())?;
+        }
         out_header
     } else {
         fs::copy(&header, out.join("Carrier.h")).map_err(|e| e.to_string())?;

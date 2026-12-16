@@ -110,7 +110,11 @@ fn check_pixels_and_retirement(mut device: VulkanDevice) {
 
     // The backend has retired its view. The original image still belongs to us.
     let output = cx
-        .buffer(16, vk::BufferUsageFlags::TRANSFER_DST, true)
+        .buffer(
+            16,
+            vk::BufferUsageFlags::TRANSFER_DST,
+            crate::ffi::MemoryLocation::CpuToGpu,
+        )
         .unwrap();
     let encoder = cx.begin::<Plain>(&device.command_pools).unwrap();
     let cmd = &encoder.commands;

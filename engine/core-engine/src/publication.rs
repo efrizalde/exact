@@ -382,7 +382,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(exact_native)]
             if let Some(tree) = &mut navigation {
                 let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-                tree.node(&host, site, site.control(&self.plan).unwrap_or("text"))?;
+                tree.node(&host, site, &self.plan)?;
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
@@ -642,12 +642,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(exact_native)]
             if let Some(nav) = &mut next.nav {
                 let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-                let update = crate::native::Navigation::extract(
-                    &host,
-                    site,
-                    site.control(&self.plan).unwrap_or("text"),
-                    None,
-                )?;
+                let update = crate::native::Navigation::extract(&host, site, &self.plan, None)?;
                 nav.apply(node, update);
             }
             #[cfg(exact_native)]
@@ -940,6 +935,12 @@ impl<const SELECT: u32> Sites<SELECT> {
             .binary_search_by_key(&site.declaration, |(declaration, _)| *declaration)
             .map(|index| self.presentation[index].1)
             .unwrap_or_default();
+        #[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
+        if presentation.grouped_edges != 0 {
+            let mut record = exact_scene::Site::new(node, site.declaration);
+            record.grouped_edges = presentation.grouped_edges;
+            side(sides, record);
+        }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
             sides,
@@ -1004,6 +1005,12 @@ impl<const SELECT: u32> Sites<SELECT> {
             && row.layout.is_some_and(|l| {
                 l.text.directed() && l.direction == exact_core_plan::Direction::Rtl
             });
+        #[cfg(all(exact_native, target_os = "ios"))]
+        let rtl = rtl
+            || (presentation.grouped_edges != 0
+                && row
+                    .layout
+                    .is_some_and(|l| l.direction == exact_core_plan::Direction::Rtl));
         let indicators = match extended.map(|e| e.scrollbar_width()) {
             Some(1) => exact_scene::flag::SCROLLBARTHIN,
             Some(2) => exact_scene::flag::SCROLLBARHIDDEN,

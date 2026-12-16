@@ -9,11 +9,9 @@ import assert from 'node:assert/strict';
 import { make } from './art/pin.mjs';
 
 assertBunVersion();
-const contract = process.argv.includes('--contract'), native = process.argv.includes('--window') || contract;
-if (!native) await import('../../web/bundler-pin.mjs'); // a page build refuses its bundler before the art is rewritten
-make(join(import.meta.dir, 'assets/art'));
+const contract = process.argv.includes('--contract');
 const root = join(import.meta.dir, '../../..');
-if (native) {
+if (process.argv.includes('--window') || contract) {
   const nativeProfile = process.argv.includes('--release') ? ['--release'] : [];
   const art = Bun.spawnSync(['sh', 'game/fixtures/plant-life/scripts/art', ...nativeProfile], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] });
   if (art.exitCode) process.exit(art.exitCode);
@@ -31,13 +29,13 @@ if (native) {
     process.exit(0);
   }
   const args = process.argv.slice(2).filter(a => !['--release', '--gallery'].includes(a));
-  if (process.argv.includes('--window')) {
-    const bake = Bun.spawnSync(['cargo', 'run', ...nativeProfile, '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'bake_shaders'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
-    if (bake.exitCode) process.exit(bake.exitCode);
-  }
-  const run = Bun.spawnSync(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', ...(process.argv.includes('--release') ? ['--release'] : []), ...(process.argv.includes('--gallery') ? ['--example', 'gallery'] : []), '--', ...args], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+  const bake = Bun.spawnSync(['cargo', 'run', ...nativeProfile, '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'bake_shaders'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+  if (bake.exitCode) process.exit(bake.exitCode);
+  const run = Bun.spawnSync(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', ...nativeProfile, ...(process.argv.includes('--gallery') ? ['--example', 'gallery'] : []), '--', ...args], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
   process.exit(run.exitCode ?? 1);
 }
+await import('../../web/bundler-pin.mjs'); // Refuse a mismatched bundler before rewriting the art.
+make(join(import.meta.dir, 'assets/art'));
 const args = [process.execPath, 'game/web/build.mjs', '--game', 'plant-life', ...process.argv.slice(2)];
 const build = Bun.spawnSync(args, { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] });
 process.exit(build.exitCode ?? 1);

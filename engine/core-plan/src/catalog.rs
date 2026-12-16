@@ -23,6 +23,7 @@ pub fn name(rows: &[(u16, &'static str)], id: u16) -> Option<&'static str> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionHost {
     Portable,
+    Gtk,
     UIKit,
     AppKit,
     AndroidCanvas,

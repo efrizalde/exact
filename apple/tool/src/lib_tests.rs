@@ -18,6 +18,71 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
     }
 }
 
+#[test]
+fn apple_tools_directory_replaces_only_xcrun_and_codesign() {
+    let cwd = Path::new("/work");
+    let tools = Some(OsStr::new("/opt/apple-tools"));
+    for (program, expected) in [
+        ("xcrun", "/opt/apple-tools/xcrun"),
+        ("/usr/bin/codesign", "/opt/apple-tools/codesign"),
+        ("cargo", "cargo"),
+        ("/usr/bin/lipo", "/usr/bin/lipo"),
+    ] {
+        assert_eq!(
+            tool_program(OsStr::new(program), tools, cwd),
+            Path::new(expected)
+        );
+    }
+    assert_eq!(
+        tool_program(OsStr::new("xcrun"), Some(OsStr::new("bin")), cwd),
+        Path::new("/work/bin/xcrun")
+    );
+    assert_eq!(
+        tool_program(OsStr::new("xcrun"), None, cwd),
+        Path::new("xcrun")
+    );
+}
+
+/// Every Apple tool the build's own code runs goes through `tool_command`, so the override
+/// reaches it; tests may run the system's.
+#[test]
+fn production_code_runs_apple_tools_only_through_tool_command() {
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.to_string_lossy().ends_with("_tests.rs")
+            {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut bypasses = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        // A file's inline test module is test code.
+        let production = text.split("#[cfg(test)]\nmod ").next().unwrap();
+        for tool in ["xcrun", "codesign"] {
+            for spelling in [
+                format!("Command::new(\"{tool}\")"),
+                format!("Command::new(\"/usr/bin/{tool}\")"),
+            ] {
+                if production.contains(&spelling) {
+                    bypasses.push(format!("{}: {spelling}", file.display()));
+                }
+            }
+        }
+    }
+    assert!(bypasses.is_empty(), "{bypasses:#?}");
+}
+
 #[cfg(target_os = "macos")]
 const LIMIT_PROBE: &str = "EXACT_TEST_OPEN_FILE_LIMIT";
 

@@ -1,6 +1,6 @@
 //! A native document is proved from a cold SSR snapshot and navigate action probe.
 use crate::plan::Plan;
-use exact_core_engine::{DevStyleSnapshot, SsrViewId};
+use exact_core_engine::DevStyleSnapshot;
 use exact_core_eval::{lower as lower_eval, run as eval_run, Scope, Step, Trap};
 use exact_kernel_style::PropId;
 use exact_plan::{EventKind, Opcode, RenderPolicy, SlotsId, StrId, Value};
@@ -424,31 +424,6 @@ fn check_expr_reason_inner(
     None
 }
 
-fn visible(plan: &Plan, runner: &DevStyleSnapshot) -> Vec<SsrViewId> {
-    let list = crate::routes::split::selected(plan)
-        .then(|| crate::routes::split::cold_root(plan, runner))
-        .flatten();
-    let mut pending: Vec<_> = runner.roots().into_iter().map(|id| (id, false)).collect();
-    let mut out = vec![];
-    while let Some((id, in_list)) = pending.pop() {
-        if let Some(node) = runner.view_node(id) {
-            let in_list = in_list
-                || list.as_deref().is_some_and(|key| {
-                    node.props.str(PropId::NavigationKey) == Some(key)
-                        && runner.view_site(id).is_some_and(|site| {
-                            crate::routes::split::width(plan, site.0 as usize).is_some()
-                        })
-                });
-            if !in_list && runner.inactive(id) {
-                continue;
-            }
-            pending.extend(node.child_nodes().map(|n| (n.id, in_list)));
-            out.push(id);
-        }
-    }
-    out
-}
-
 fn active_timer_task(plan: &Plan, snap: &DevStyleSnapshot) -> Option<Option<String>> {
     let mut best: Option<(f64, String)> = None;
     for timer in &plan.timers {
@@ -622,7 +597,17 @@ pub(crate) fn prove(
     }
     let (mut owners, mut targets) = (BTreeSet::new(), BTreeSet::new());
     let (mut visible_sites, mut active_arms) = (BTreeSet::new(), BTreeSet::new());
-    let visible_nodes = visible(plan, &runner);
+    let list = crate::routes::split::selected(plan)
+        .then(|| crate::routes::split::cold_root(plan, runner))
+        .flatten();
+    let visible_nodes = runner.visible_views(|id, props| {
+        list.as_deref().is_some_and(|key| {
+            props.str(PropId::NavigationKey) == Some(key)
+                && runner.view_site(id).is_some_and(|site| {
+                    crate::routes::split::width(plan, site.0 as usize).is_some()
+                })
+        })
+    });
     for &id in &visible_nodes {
         let Some(site) = runner.view_site(id) else {
             return Proof::Refused(Reason::UnmappedNode);

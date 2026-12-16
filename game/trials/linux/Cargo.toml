@@ -1,0 +1,38 @@
+[package]
+name = "exact-game-linux-trial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = ["chrono"]
+chrono = ["dep:chronobounce"]
+swarm = ["dep:exact-game-vector-swarm"]
+plant = ["dep:exact-game-plant-life", "dep:cpal"]
+system-text = ["dep:pangocairo", "dep:exact-game-os-text", "dep:exact-gpu-painter"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18.2", optional = true }
+exact-game-plant-life = { path = "../../fixtures/plant-life", default-features = false, optional = true }
+chronobounce = { path = "../../fixtures/chronobounce", optional = true }
+exact-game-vector-swarm = { path = "../../fixtures/vector-swarm", optional = true }
+exact-game-core.workspace = true
+exact-game-durable.workspace = true
+exact-game-native = { path = "../../native", default-features = false }
+exact-gpu-manifest.workspace = true
+exact-game-session.workspace = true
+rustix = { version = "1", features = ["time"] }
+exact-game-host.workspace = true
+exact-game-os-text = { workspace = true, optional = true }
+exact-gpu-painter = { workspace = true, optional = true }
+pangocairo = { version = "0.21", optional = true }
+exact-game-hosted.workspace = true
+exact-gpu-device.workspace = true
+exact-gpu-vulkan = { path = "../../../gpu/vulkan" }
+
+[dev-dependencies]
+serde_json = "1"

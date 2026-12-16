@@ -34,6 +34,86 @@ fn seeded_tools_resolve_relative_paths_before_running_in_the_snapshot() {
 }
 
 #[test]
+fn seeded_installed_typescript_package_checks_with_its_platform_binary() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    // The layout `bun add esbuild typescript` leaves: no top-level `lib/`, and
+    // `bin/tsc` a Node launcher for the platform package's binary.
+    let tools_dir = tempfile::tempdir().unwrap();
+    let file = |name: &Path, contents: &str| {
+        let path = tools_dir
+            .path()
+            .join(name)
+            .with_extension(env::consts::EXE_EXTENSION);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        path.canonicalize().unwrap()
+    };
+    file(Path::new("bin/esbuild"), "esbuild");
+    let launcher = file(Path::new("bin/tsc"), "#!/usr/bin/env node\n");
+    let native = file(&platform_checker(), "native tsc");
+    let outside = tempfile::tempdir().unwrap();
+    let outside_dir = outside.path().canonicalize().unwrap();
+    let lib_dirs = [
+        native.parent().unwrap(),
+        launcher.parent().unwrap(),
+        outside_dir.as_path(),
+    ];
+    for dir in lib_dirs {
+        fs::write(dir.join("lib.es5.d.ts"), "").unwrap();
+    }
+    let tools = Tools::resolve_in(tools_dir.path()).unwrap();
+    assert_eq!(tools.checker(), native);
+
+    let app = tempfile::tempdir().unwrap();
+    let stage = app.path().canonicalize().unwrap();
+    fs::write(stage.join("app.ts"), "").unwrap();
+    let req = BuildRequest {
+        app_dir: &stage,
+        entry_file: "app.ts",
+        contract_dts: "",
+        expected_sources: &[],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let check = |lib_dir: &Path| {
+        let runner = |cmd: &mut Command| {
+            assert_eq!(cmd.get_program(), native.as_os_str());
+            let stdout = if cmd.get_args().eq(["--version"]) {
+                "Version 7.0.2\n".to_owned()
+            } else {
+                let listed = [stage.join("app.ts"), lib_dir.join("lib.es5.d.ts")];
+                format!("{}\n{}\n", listed[0].display(), listed[1].display())
+            };
+            Ok(ProcessOutput {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+            })
+        };
+        let work = Default::default();
+        check::types(&tools.checker, &stage, &req, "", &runner, None, &work)
+    };
+    let digest = check(lib_dirs[0]).unwrap();
+    assert_eq!(digest.version, "7.0.2");
+    assert_eq!(digest.sha256, sha256_hex(b"native tsc"));
+    for &dir in &lib_dirs[1..] {
+        let err = check(dir).unwrap_err();
+        assert!(err.message.contains("outside the staged sources"), "{err}");
+    }
+
+    let pinned = file(Path::new("lib/tsc"), "pinned tsc");
+    assert_eq!(
+        Tools::resolve_in(tools_dir.path()).unwrap().checker(),
+        pinned
+    );
+}
+
+#[test]
 fn define_args_are_mode_specific_sorted_json_literals() {
     let env = PublicEnv::try_from_pairs([("Z_LAST", "tail"), ("A_FIRST", "quote\"\n\\")]).unwrap();
     assert_eq!(env.keys().collect::<Vec<_>>(), ["A_FIRST", "Z_LAST"]);

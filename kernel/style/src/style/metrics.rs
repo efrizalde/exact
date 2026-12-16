@@ -175,7 +175,8 @@ mod tests {
         for (name, ios, mac) in [
             ("grouped-row-min-height", Number(52.0), Number(36.0)),
             ("grouped-separator-end", Number(0.0), Number(10.0)),
-            ("grouped-row-padding-block", Text("unset"), Number(10.0)),
+            ("grouped-row-padding-block", Number(15.0), Number(10.0)),
+            ("grouped-lines-padding-block", Number(0.0), Number(0.0)),
             ("grouped-card-radius", Number(26.0), Number(10.0)),
             ("grouped-card-inset", Number(16.0), Number(20.0)),
             ("grouped-section-max-width", Text("unset"), Number(744.0)),

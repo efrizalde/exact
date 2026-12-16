@@ -1074,6 +1074,11 @@ mod tests {
             "[::ffff:169.254.169.254]",
             "[::ffff:a9fe:a9fe]",
             "[fd00:ec2::254]",
+            "[fd20:ce::254]",
+            "[fd00:ec2::23]",
+            "169.254.170.23",
+            "169.254.170.2",
+            "[::ffff:a9fe:aa02]",
         ] {
             assert!(!fetch(Origin::new("http", host, 80)));
             assert!(!socket(Origin::new("ws", host, 80)));

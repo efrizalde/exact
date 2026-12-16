@@ -27,13 +27,18 @@ Without one of the two, a reviewer refuses the change.
 
 ## Platforms
 
-- **Windows, Linux, watchOS and tvOS app hosts.** They follow the beta. A change to shared
+- **Windows, watchOS and tvOS app hosts.** They follow the beta. A change to shared
   code keeps them compiling where they compile today; nothing is built for them, and no check is
   added that only they read. An owner waiver on 2026-12-13 covers four experiments and their
   focused checks only. The Win32 tally, GTK 4 form, watchOS counter and tvOS scorekeeper may
   use the shared runtime without a shipping app. The beta targets and release criteria stay
   unchanged. *(Native macOS AppKit host moved into active staged bring-up under
   an explicit owner waiver on 2026-12-10; see `LLP 1252` below.)*
+- **Linux desktop alpha.** An owner waiver on 2026-12-14 admits staged Linux desktop
+  work and its focused checks. The first target is Ubuntu x86-64 with `apps/notes`
+  ([LLP 1231 §5](../llp/1231-linux-host-on-the-flipper-one-panel.rfc.md)).
+  LLP 1231.000 requires authoring and installation away from the build tree. The beta release criteria
+  stay unchanged. Full desktop qualification still follows LLP 1209.010 D3.
 - **Direct3D 12.** Games reach Metal, Vulkan and the web's command ring first (D9). Last commit
   holding the retired `gpu/d3d12` code: `9b7ab6c51`.
 - **Android controls drawn or native beyond the settled set.** Text input, system dialogs, sheets,
@@ -228,8 +233,7 @@ Without one of the two, a reviewer refuses the change.
   through four thin `P9` vertical slices (session-owned `LayoutEnv` + single `ViewportFold` +
   `FoldHost.swift`, multiline `textarea` via shared `TextInputView`, atomic owner clearance +
   unified scroll-inset writer, and HTML menu popovers + opt-in iOS 27.1 `ArrangementHost.swift`),
-  keeping desktop hosts (`macOS`/`Windows`/`Linux`/`watchOS`/`tvOS`) deferred, `SCHEMA_DIGEST`
-  unchanged, and `apps/hello` at `+0 B`.
+  leaving desktop scope to §Platforms, `SCHEMA_DIGEST` unchanged, and `apps/hello` at `+0 B`.
 - **Contract Slate v1 single-syntax cutover and Plan Format-7 sparse-directory container**
   ([LLP 1248](../llp/1248-contract-slate-and-format7-cutover.rfc.md) D1–D5; owner waiver
   2026-12-10): amends `LLP 1172.013` §6 Q6 and `LLP 1209.009` D2, supersedes `LLP 1223.000`, and
@@ -242,7 +246,7 @@ Without one of the two, a reviewer refuses the change.
 - **Native macOS AppKit host (`host/macos/`)**
   ([LLP 1252](../llp/1252-native-macos-appkit-host.rfc.md) D1–D5; owner waiver 2026-12-10): lifts
   the macOS app-host deferral and the "no check is added that only they read" clause for
-  `host/macos/` tests (`Windows`, `Linux` desktop, `watchOS`, and `tvOS` remain deferred). Builds
+  `host/macos/` tests. Builds
   native `aarch64-apple-darwin` AppKit `.app` bundles over `exact-apple-session` and `exact-scene`
   in hardware-measured vertical slices (`1a` -> `1b` -> `1c` -> `2` -> `3`), keeping `apple/swift/`
   ratchets and iOS `apps/hello` bytes at `+0 B` (`P9`).

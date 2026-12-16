@@ -6,7 +6,7 @@
 //! Input is aimed at the frame that was presented, and a revision is acknowledged only
 //! once its frame has been handed to the display.
 
-use crate::answer::{Answer, Mail, Mailbox, Typed};
+use crate::answer::{Answer, HttpAnswer, Mail, Mailbox, Typed};
 use crate::font;
 use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
@@ -23,13 +23,33 @@ use exact_scene::{flag, Kind, Snapshot};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub mod height;
 mod pointer;
+mod stage;
 mod typing;
 
 pub use pointer::TOUCH_SLOP;
 
 /// The app's own functions, which answer the sources its plan asks as calls.
 pub trait Calls {
+    /// A durable worker needs the final queued inputs and their replies before close.
+    fn durable() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    /// A cancellable queue can withdraw a retired call before writing it.
+    fn cancellable() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    fn cancel(&mut self, _key: u64) {}
+
     /// Answer the call, here or by moving `answer` to the thread that does the work. A
     /// function that would wait (for a device, a child process, the network) answers
     /// later, so that the display keeps drawing and taking keys meanwhile.
@@ -46,10 +66,39 @@ impl Calls for () {
 
 /// What carries the plan's HTTP work.
 pub trait Http {
-    fn fetch(&mut self, method: &str, url: &str, body: &[u8]) -> Reply;
-}
+    #[cfg(all(target_os = "linux", feature = "reader-trial"))]
+    fn documents(&self) -> Option<&crate::desktop::reader::Documents> {
+        None
+    }
 
-impl Http for () {
+    #[cfg(all(target_os = "linux", feature = "showcase"))]
+    fn regions(&self) -> Option<&dyn crate::desktop::regions::Registry> {
+        None
+    }
+
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    fn image(
+        &self,
+        _url: String,
+        _answer: Box<dyn FnOnce(Option<exact_linux_api::Raster>) + Send>,
+    ) -> bool {
+        false
+    }
+
+    /// A queued provider can check the live owner at dispatch without retaining the engine.
+    fn dispatch<'a>(
+        &mut self,
+        _owner: &dyn Fn(&Capability) -> Option<exact_core_engine::HttpOwner<'a>>,
+    ) {
+    }
+
+    fn finished(&mut self, _capability: &Capability) {}
+
+    /// A device or network request can return its answer from another thread.
+    fn submit(&mut self, work: &exact_engine_api::Work<Capability>, answer: HttpAnswer) {
+        answer.give(self.fetch(&work.method, &work.url, &work.body));
+    }
+
     fn fetch(&mut self, _: &str, url: &str, _: &[u8]) -> Reply {
         Reply::Failed {
             kind: FailureKind::Refused,
@@ -57,6 +106,8 @@ impl Http for () {
         }
     }
 }
+
+impl Http for () {}
 
 /// What the app does after a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +133,21 @@ pub type Leave = Box<dyn FnMut() -> bool>;
 /// or nothing to keep the one it gave last.
 pub type Pictures = Box<dyn FnMut(&str) -> Option<Picture>>;
 
+/// One focus interval on a mounted field. The same widget can be
+/// focused again while a request to blur its previous edit is in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Editor {
+    pub node: u32,
+    pub generation: u32,
+    pub serial: u64,
+}
+
+struct Editing {
+    field: Editor,
+    initial: Option<String>,
+    changed: Option<String>,
+}
+
 /// What an action asks of a node it names.
 #[derive(Clone, Copy)]
 enum Aimed {
@@ -93,6 +159,12 @@ enum Aimed {
 /// direction.
 pub type Search = fn(Direction, Rect, &[(u32, Rect)]) -> Option<u32>;
 
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub(crate) type Media = (
+    Vec<exact_core_engine::ImageNodeRow>,
+    Vec<exact_core_engine::VectorNodeRow>,
+);
+
 /// A session's engine with the product's selections (`exact_core_engine::CoreEngine`).
 pub struct Host<
     C: Calls = (),
@@ -102,7 +174,7 @@ pub struct Host<
     const ROUTES: bool = true,
     const SELECT: u32 = { u32::MAX },
 > {
-    engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
+    pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
     calls: C,
     http: H,
     /// What reaches the session from other threads, until a pass delivers it.
@@ -112,9 +184,15 @@ pub struct Host<
     calls_asked: u64,
     size: (u32, u32),
     snapshot: Snapshot,
+    pub(crate) navigation: crate::navigation::Navigation,
     companion: TerminalCompanion,
+    sheet: Option<Box<height::Sheet>>,
+    pub(crate) menus: exact_core_engine::terminal_menus::Menus,
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    pub(crate) media: Option<Box<Media>>,
     /// The revision applied and not yet presented.
     unshown: Option<u64>,
+    awaiting_display: bool,
     presented: Option<Painted>,
     focus: Option<u32>,
     scroll: HashMap<u32, f32>,
@@ -125,6 +203,9 @@ pub struct Host<
     posted: bool,
     /// What actions asked of a node by name, until the revision that may hold it is applied.
     aimed: Vec<(Aimed, String)>,
+    native_aim: Option<Vec<(u32, bool)>>,
+    editor: Option<Editing>,
+    blur: Option<Editor>,
     closed: bool,
     /// What is presented no longer shows the session: a new frame is due.
     stale: bool,
@@ -153,6 +234,17 @@ pub struct Host<
 }
 
 impl<C: Calls, H: Http> Host<C, H> {
+    #[cfg(all(target_os = "linux", feature = "reader-trial"))]
+    pub(crate) fn size_document(
+        &mut self,
+        measurement: crate::desktop::reader::Measurement,
+    ) -> Result<(), String> {
+        if measurement.apply(&mut self.engine) {
+            self.settle()?;
+        }
+        Ok(())
+    }
+
     /// Boot `plan` at `url` on a display of `size` pixels, with links that admit any plan.
     /// A product boots with its own ([`Host::boot_product`]).
     pub fn boot(
@@ -186,14 +278,69 @@ where
         size: (u32, u32),
         links: Links,
     ) -> Result<Self, String> {
+        let platform = Box::new(font::Measurer);
+        Self::boot_measured(plan, url, calls, http, size, links, platform)
+    }
+
+    /// Use the toolkit's measurements when it draws the text and controls.
+    pub fn boot_measured(
+        plan: Plan,
+        url: &str,
+        calls: C,
+        http: H,
+        size: (u32, u32),
+        links: Links,
+        platform: Box<dyn exact_scene::text::StyledPlatform>,
+    ) -> Result<Self, String> {
+        let mut host = Self::open_measured(plan, url, calls, http, size, links, platform)?;
+        host.settle()?;
+        Ok(host)
+    }
+
+    /// A world supplies its first public record before taking the initial revision.
+    pub(crate) fn open_measured(
+        plan: Plan,
+        url: &str,
+        calls: C,
+        http: H,
+        size: (u32, u32),
+        links: Links,
+        platform: Box<dyn exact_scene::text::StyledPlatform>,
+    ) -> Result<Self, String> {
+        Self::start_measured(plan, (1, url, |_| {}), calls, http, size, links, platform)
+    }
+
+    pub(crate) fn start_measured(
+        plan: Plan,
+        (session, url, configure): (
+            u64,
+            &str,
+            impl FnOnce(&mut CoreEngine<DATA, EDITS, ROUTES, SELECT>),
+        ),
+        calls: C,
+        http: H,
+        size: (u32, u32),
+        links: Links,
+        platform: Box<dyn exact_scene::text::StyledPlatform>,
+    ) -> Result<Self, String> {
         let inputs = HostInputs {
             viewport: viewport(size),
-            platform: Box::new(font::Measurer),
+            platform,
             column: StyleColumn::Neutral,
         };
-        let mut engine = CoreEngine::product(plan, 1, inputs, links)?;
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        let media = plan
+            .nodes
+            .iter()
+            .any(|node| {
+                use exact_core_plan::vocab::NodeType;
+                node.node_type == NodeType::Image as u8 || node.node_type == NodeType::Svg as u8
+            })
+            .then(Box::default);
+        let mut engine = CoreEngine::product(plan, session, inputs, links)?;
+        configure(&mut engine);
         engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
-        let mut host = Self {
+        Ok(Self {
             engine,
             calls,
             http,
@@ -202,8 +349,14 @@ where
             calls_asked: 0,
             size,
             snapshot: Snapshot::default(),
+            navigation: Default::default(),
             companion: TerminalCompanion::default(),
+            sheet: None,
+            menus: Default::default(),
+            #[cfg(all(target_os = "linux", feature = "desktop"))]
+            media,
             unshown: None,
+            awaiting_display: false,
             presented: None,
             focus: None,
             scroll: HashMap::new(),
@@ -211,6 +364,9 @@ where
             prevented: false,
             posted: false,
             aimed: Vec::new(),
+            native_aim: None,
+            editor: None,
+            blur: None,
             closed: false,
             stale: true,
             search: |direction, from, stops| nearest(direction, from, stops.iter().copied()),
@@ -225,13 +381,21 @@ where
             slop: TOUCH_SLOP,
             pressed: None,
             contact: None,
-        };
-        host.settle()?;
-        Ok(host)
+        })
     }
 
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
+    }
+
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    pub(crate) fn engine(&self) -> &CoreEngine<DATA, EDITS, ROUTES, SELECT> {
+        &self.engine
+    }
+
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    pub(crate) fn provider(&self) -> &H {
+        &self.http
     }
 
     /// Plain passive boxes have no entry. Use the snapshot for node membership.
@@ -296,10 +460,17 @@ where
 
     /// Lay the session out again for a display of `size` pixels.
     pub fn resize(&mut self, size: (u32, u32)) -> Result<(), String> {
+        if self.size != size {
+            self.cancel_height()?;
+        }
+        self.set_viewport(size);
+        self.settle()
+    }
+
+    pub(crate) fn set_viewport(&mut self, size: (u32, u32)) {
         self.size = size;
         self.engine.resize(viewport(size));
         self.stale = true;
-        self.settle()
     }
 
     /// Run every turn that is ready, answer the calls and the HTTP work they release, do
@@ -307,14 +478,29 @@ where
     /// acknowledged when its frame is presented ([`Host::present`]). This is the one place
     /// that runs the engine: what posts input sets `posted` and leaves the turn to it.
     pub fn settle(&mut self) -> Result<(), String> {
-        // Each pass runs what the last one released or posted.
-        for _ in 0..64 {
+        self.settle_from(false)
+    }
+
+    fn settle_from(&mut self, press: bool) -> Result<(), String> {
+        for turn in 0..64 {
             while self.engine.run() != Verdict::Idle {}
             let calls: Vec<exact_engine_api::Call<Capability>> = self.engine.released_calls();
             let work = self.engine.take_work();
+            if C::cancellable() {
+                for retired in self.engine.take_cancelled() {
+                    self.asked.retain(|key, capability| {
+                        if capability.ticket() != retired {
+                            return true;
+                        }
+                        self.calls.cancel(*key);
+                        false
+                    });
+                }
+            }
             let commands = self.engine.drain_terminal_commands();
             for call in &calls {
-                self.ask(call);
+                // A completion in the next turn cannot reuse the initiating press.
+                self.ask(call, press && turn == 0);
             }
             // What a function answered at once is here already; the rest arrives later.
             let mail = self.mailbox.take();
@@ -327,6 +513,10 @@ where
                             self.engine.deliver(&capability, Reply::Called(reply));
                         }
                     }
+                    Mail::Fetched(capability, reply) => {
+                        self.http.finished(&capability);
+                        self.engine.deliver(&capability, reply);
+                    }
                     Mail::Typed(field, text) => {
                         self.typing = None;
                         if let Some(text) = text {
@@ -336,15 +526,16 @@ where
                 }
             }
             for item in work {
-                let reply = self.http.fetch(&item.method, &item.url, &item.body);
-                self.engine.deliver(&item.capability, reply);
+                let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
+                self.http.submit(&item, answer);
             }
+            self.http.dispatch(&|cap| self.engine.http_owner(cap));
             for (name, arguments) in commands {
                 self.command(&name, &arguments);
             }
             self.take()?;
             if quiet && !std::mem::take(&mut self.posted) {
-                if self.unshown.is_none() {
+                if self.unshown.is_none() && !self.awaiting_display {
                     let open = self.engine.open_modals();
                     if self.companion.open_modals != open {
                         self.companion.open_modals = open;
@@ -367,7 +558,7 @@ where
     /// changes and publishes it as one revision once that frame is presented, so a call
     /// that returns here loses nothing: [`Host::present`] settles again.
     fn take(&mut self) -> Result<(), String> {
-        if self.unshown.is_some() {
+        if self.unshown.is_some() || self.awaiting_display {
             return Ok(());
         }
         self.engine
@@ -385,7 +576,39 @@ where
         if let Some((revision, companion)) = taken {
             self.snapshot.apply(&revision)?;
             if let Some(companion) = companion {
+                // A later turn can replace a route before GTK paints this revision.
+                #[cfg(all(target_os = "linux", feature = "desktop"))]
+                if let Some(media) = self.media.as_deref_mut() {
+                    *media = self.engine.image_and_vector_rows()?;
+                }
+                let navigation = crate::navigation::Navigation::read(
+                    &self.snapshot,
+                    &companion,
+                    self.engine.selected_tab_orders(),
+                );
+                if (navigation.visit, &navigation.panels)
+                    != (self.navigation.visit, &self.navigation.panels)
+                {
+                    self.menus.dismiss(0);
+                    self.editor = None;
+                } else {
+                    self.menus.refresh(&self.snapshot, &companion, |n| {
+                        navigation.covered(&self.snapshot, n)
+                    });
+                }
+                self.navigation = navigation;
+                self.navigation.back = self.engine.back_top_visit().is_some();
                 self.companion = companion;
+                if self.editor.as_ref().is_some_and(|e| {
+                    let field = e.field;
+                    self.inert(field.node)
+                        || self
+                            .snapshot
+                            .item(field.node)
+                            .is_none_or(|i| i.node.generation != field.generation)
+                }) {
+                    self.editor = None;
+                }
             } else {
                 self.companion.revision = revision.header.revision;
             }
@@ -403,6 +626,11 @@ where
             let Some(node) = self.find(&target) else {
                 continue;
             };
+            if let Some(requests) = &mut self.native_aim {
+                requests.push((node, matches!(name, Aimed::Focus)));
+                self.stale = true;
+                continue;
+            }
             match name {
                 Aimed::Focus => {
                     self.focus = Some(node);
@@ -415,10 +643,16 @@ where
     }
 
     /// Hand a call to the app's function, with the answer it is to give.
-    fn ask(&mut self, call: &exact_engine_api::Call<Capability>) {
+    fn ask(&mut self, call: &exact_engine_api::Call<Capability>, _activated: bool) {
         self.calls_asked += 1;
         self.asked.insert(self.calls_asked, call.capability.clone());
         let answer = Answer::to(self.calls_asked, self.mailbox.clone());
+        #[cfg(any(test, feature = "providers"))]
+        let answer = {
+            let mut answer = answer;
+            answer.activated = _activated;
+            answer
+        };
         let mut reader = exact_plan::bytes::Reader::new(&call.args);
         match Value::decode(&mut reader) {
             Ok(Value::List(items)) => self.calls.call(&call.source, &items, answer),
@@ -460,125 +694,16 @@ where
             ("close", Some(dialog)) => {
                 self.engine.close_terminal_modal_silently(dialog);
             }
+            ("blur", _) => {
+                self.blur = self.editor.as_ref().map(|e| e.field);
+                self.stale |= self.blur.is_some();
+            }
             ("focus", Some(target)) => self.aimed.push((Aimed::Focus, target.to_string())),
             ("scrollIntoView", Some(target)) => {
                 self.aimed.push((Aimed::Reveal, target.to_string()));
             }
             _ => {}
         }
-    }
-
-    fn painted_focus(&self) -> (Option<u32>, Option<u32>) {
-        let field = self.focus.filter(|&focus| self.editable(focus));
-        let ring = self.focus.filter(|_| self.ring).or(field);
-        (ring, field.filter(|_| self.keys == Keys::Keyboard))
-    }
-
-    /// Paint the session as it stands. The frame takes input once it is presented. The
-    /// focus is shown where a key put it; where a pointer put it, only a field shows it.
-    pub fn stage(&self) -> Painted {
-        self.stage_with(|_, _, _| false)
-    }
-
-    /// A platform that returns true for a node draws its face over the frame.
-    pub fn stage_with(&self, native: impl FnMut(u32, Kind, Rect) -> bool) -> Painted {
-        self.stage_in(Vec::new(), native)
-    }
-
-    /// Paint into retired storage. The displayed pixels and input targets stay live.
-    pub fn stage_in(
-        &self,
-        pixels: Vec<u32>,
-        mut native: impl FnMut(u32, Kind, Rect) -> bool,
-    ) -> Painted {
-        paint_with::<false>(&self.view(), pixels, &mut native, None, &|_| {
-            Effect::default()
-        })
-    }
-
-    /// The presenter must draw the returned batch over the base frame, including on expose.
-    pub fn stage_quads(&self, pixels: Vec<u32>, quads: &mut Vec<crate::paint::Quad>) -> Painted {
-        self.stage_effects(pixels, quads, |_| Effect::default())
-    }
-
-    /// Only for a presenter that samples the offsets on every committed turn.
-    pub fn project_positions(&mut self) -> Option<()> {
-        self.engine.project_positions()
-    }
-
-    pub fn presentation_offsets(&self) -> Option<(u64, &[(u32, i16, i16)])> {
-        self.engine.presentation_offsets()
-    }
-
-    /// Paint a sample of this snapshot, including its input targets, without a layout edit.
-    pub fn stage_effects(
-        &self,
-        pixels: Vec<u32>,
-        quads: &mut Vec<crate::paint::Quad>,
-        effect: impl Fn(u32) -> Effect,
-    ) -> Painted {
-        self.stage_layers::<false>(pixels, quads, effect)
-    }
-
-    /// With a hardware clear, a nonempty batch carries only the dimensions
-    /// of its base. An empty batch always carries the complete CPU image.
-    pub fn stage_layers<const HARDWARE: bool>(
-        &self,
-        pixels: Vec<u32>,
-        quads: &mut Vec<crate::paint::Quad>,
-        effect: impl Fn(u32) -> Effect,
-    ) -> Painted {
-        paint_with::<HARDWARE>(
-            &self.view(),
-            pixels,
-            &mut |_, _, _| false,
-            Some(quads),
-            &effect,
-        )
-    }
-
-    fn view(&self) -> View<'_> {
-        let (focus, caret) = self.painted_focus();
-        View {
-            snapshot: &self.snapshot,
-            companion: &self.companion,
-            scroll: &self.scroll,
-            focus,
-            caret,
-            typed: &self.typed,
-            pictures: &self.given,
-            size: self.size,
-        }
-    }
-
-    /// `painted` has been handed to the display: input is aimed at it from now on. The
-    /// revision it shows is acknowledged, and what the session changed while the frame
-    /// was on its way is applied, for the next frame.
-    pub fn present(&mut self, painted: Painted) -> Result<(), String> {
-        self.present_recycling(painted).map(drop)
-    }
-
-    /// Present and give the caller the pixels of the frame this one replaced.
-    pub fn present_recycling(&mut self, painted: Painted) -> Result<Vec<u32>, String> {
-        let previous = self.presented.replace(painted);
-        self.stale = false;
-        if let Some(revision) = self.unshown.take() {
-            self.engine.acknowledge(self.acknowledgement(revision));
-            self.settle()?;
-        }
-        Ok(previous.map(|old| old.frame.pixels).unwrap_or_default())
-    }
-
-    /// Paint and present in one step, where nothing is between the two: a test, or a
-    /// frame written to a file.
-    pub fn frame(&mut self) -> Result<&Frame, String> {
-        let staged = self.stage();
-        self.present(staged)?;
-        Ok(&self
-            .presented
-            .as_ref()
-            .expect("a frame was just presented")
-            .frame)
     }
 
     /// A key of a keypad, against the frame presented. A shown button whose
@@ -600,6 +725,12 @@ where
     }
 
     fn strike(&mut self, key: Key, repeat: bool) -> Result<After, String> {
+        if !self.menus.stack.is_empty() && matches!(key, Key::Back | Key::Named("Escape")) {
+            if !repeat {
+                self.dismiss_menu(self.menus.stack.len() - 1);
+            }
+            return Ok(self.after());
+        }
         if let Some(name) = key.name() {
             if let Some(button) = self.answers(name, Held::default()) {
                 if !repeat && self.enabled(button) {
@@ -659,10 +790,209 @@ where
         }
     }
 
+    pub(crate) fn inert(&self, node: u32) -> bool {
+        self.navigation.covered(&self.snapshot, node)
+            || self.snapshot.authored_inert(node)
+            || self.menus.hidden(&self.snapshot, &self.companion, node)
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.companion
+            .nodes
+            .values()
+            .find_map(|m| m.head_title.as_deref())
+    }
+
+    pub fn submit(&mut self, node: u32) -> Result<(), String> {
+        if self.enabled(node) && !self.inert(node) {
+            self.engine.terminal_submit(node)?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    pub fn commands<K: Clone + Ord>(
+        &self,
+        normalize: impl Fn(&str) -> Option<K>,
+    ) -> Vec<exact_core_engine::DesktopCommand<K>> {
+        self.engine
+            .desktop_commands(&self.snapshot, |node| !self.inert(node), normalize)
+    }
+
+    pub fn region(
+        &self,
+        node: u32,
+        sites: &[exact_core_plan::remote::Site],
+    ) -> Option<(usize, exact_core_plan::remote::Content<'_>)> {
+        self.engine.terminal_region(node, sites)
+    }
+
+    pub fn reorders(&self) -> Vec<exact_core_engine::ReorderPart> {
+        self.engine.terminal_reorders()
+    }
+
+    pub fn gesture(
+        &mut self,
+        node: u32,
+        generation: u32,
+        kind: exact_motion::gesture::GestureCommitKind,
+    ) -> Result<(), String> {
+        use exact_motion::gesture::GestureCommitKind::*;
+        if !kind.is_valid() {
+            return Ok(());
+        }
+        if self.companion.nodes.get(&node).is_some_and(|m| {
+            (m.has_gesture || matches!(kind, ReorderDrop(_))) && !m.pointer_ignored
+        }) && self.snapshot().item(node).is_some_and(|n| {
+            n.node.generation == generation && n.node.flags & exact_scene::flag::DISABLED == 0
+        }) && !self.inert(node)
+        {
+            if matches!(kind, ReorderDrop(_)) {
+                self.engine
+                    .terminal_reorder(node, generation, &kind.format_payload())?;
+                return self.settle();
+            }
+            use exact_plan::{EventKind as Event, Value::Number};
+            let (event, args): (_, &[exact_plan::Value]) = match kind {
+                SwipeLeft => (Event::Swipeleft, &[]),
+                SwipeRight => (Event::Swiperight, &[]),
+                DoubleTap => (Event::Dblclick, &[]),
+                TransformRelease {
+                    x,
+                    y,
+                    scale,
+                    vx,
+                    vy,
+                    vscale,
+                } if [x, y, scale].iter().all(|&a| (a as f32).is_finite()) && scale as f32 > 0. => {
+                    (
+                        Event::Transformrelease,
+                        &[
+                            Number(x),
+                            Number(y),
+                            Number(scale),
+                            Number(vx),
+                            Number(vy),
+                            Number(vscale),
+                        ],
+                    )
+                }
+                LongPress => (Event::Longpress, &[]),
+                PanRelease { vx, vy } => (Event::Panrelease, &[Number(vx), Number(vy)]),
+                HeightRelease { height, velocity } => {
+                    (Event::Heightrelease, &[Number(height), Number(velocity)])
+                }
+                DetentRelease { target, velocity } if (target as f32).is_finite() => {
+                    (Event::Detentrelease, &[Number(target), Number(velocity)])
+                }
+                _ => return Ok(()),
+            };
+            self.engine.terminal_gesture(node, event, args)?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    pub fn hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
+        if self
+            .companion
+            .nodes
+            .get(&node)
+            .is_some_and(|m| m.has_hover && !m.pointer_ignored)
+            && !self.inert(node)
+        {
+            self.engine.terminal_hover(node, entered)?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
     /// Press `node` as the frame shows it.
     pub fn press(&mut self, node: u32) -> Result<(), String> {
-        self.engine.post(Event::Press { node });
-        self.settle()
+        let meta = self.companion.nodes.get(&node);
+        if !self.enabled(node) || self.inert(node) {
+            return Ok(());
+        }
+        if meta.is_some_and(|m| m.popover.is_some()) {
+            let Some(binding) = self.menu_binding(node) else {
+                return Ok(());
+            };
+            if meta.is_some_and(|m| m.has_press) {
+                self.prevented = false;
+                self.engine.post(Event::Press { node });
+                self.settle_from(true)?;
+                if self.prevented || self.menu_binding(node).as_ref() != Some(&binding) {
+                    return Ok(());
+                }
+            }
+            self.menus.activate(binding);
+            self.stale = true;
+            return Ok(());
+        }
+        if let Some(path) = meta
+            .filter(|m| !m.has_press)
+            .and_then(|m| m.href.as_deref())
+            .filter(|path| path.starts_with('/') && !path.starts_with("//"))
+        {
+            let fragment = path.split_once('#').map(|(_, part)| part.to_owned());
+            if self.engine.open(path).is_ok() {
+                if let Some(target) = fragment {
+                    self.aimed.push((Aimed::Reveal, target));
+                }
+                self.settle()?;
+            }
+            return Ok(());
+        }
+        let command = meta.and_then(|m| m.dialog_command.clone());
+        self.prevented = false;
+        if command.is_none() || meta.is_some_and(|m| m.has_press) {
+            self.engine.post(Event::Press { node });
+            self.settle_from(true)?;
+        }
+        if let Some((action, id)) = command.filter(|_| !self.prevented && self.enabled(node)) {
+            match action.as_str() {
+                "show-modal" if self.find(&id).is_some() => {
+                    self.engine.show_terminal_modal(&id);
+                    self.settle()?;
+                }
+                "close" | "request-close" => self.close_dialog(&id, action == "request-close")?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn menu_binding(&self, node: u32) -> Option<exact_core_engine::terminal_menus::Binding> {
+        self.companion.menu_binding(&self.snapshot, node, |n| {
+            self.navigation.covered(&self.snapshot, n)
+        })
+    }
+
+    pub(crate) fn dismiss_menu(&mut self, depth: usize) {
+        self.menus.dismiss(depth);
+        self.stale = true;
+    }
+
+    fn close_dialog(&mut self, id: &str, request: bool) -> Result<(), String> {
+        let Some(node) = self.find(id) else {
+            return Ok(());
+        };
+        if !self.companion.open_modals.iter().any(|s| s == id) {
+            return Ok(());
+        }
+        if request {
+            self.prevented = false;
+            self.engine.terminal_dialog_event(node, true)?;
+            self.settle()?;
+            if self.prevented {
+                return Ok(());
+            }
+        }
+        if self.engine.close_terminal_modal_silently(id) {
+            self.engine.terminal_dialog_event(node, false)?;
+            self.settle()?;
+        }
+        Ok(())
     }
 
     /// A native editor sees the same outstanding draft as a painted field.
@@ -677,10 +1007,44 @@ where
     }
 
     fn type_text(&mut self, field: u32, text: String) {
+        if !self.enabled(field)
+            || self.inert(field)
+            || self
+                .companion
+                .nodes
+                .get(&field)
+                .and_then(|m| m.preferences.as_deref())
+                .is_some_and(|p| p.read_only)
+        {
+            return;
+        }
+        if let Some(e) = self
+            .editor
+            .as_mut()
+            .filter(|e| e.field.node == field && e.initial.is_some())
+        {
+            e.changed = Some(text.clone());
+        }
         self.typed.insert(field, text.clone());
         self.stale = true;
         self.posted = true;
         self.engine.post(Event::Text { node: field, text });
+    }
+
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    pub(crate) fn size_images(
+        &mut self,
+        sizes: &[exact_image_api::ImageSize],
+    ) -> Result<(), String> {
+        use exact_engine_api::Verdict;
+        if !sizes.is_empty() {
+            match self.engine.image_sizes(sizes) {
+                Verdict::Accepted => self.settle()?,
+                Verdict::Idle | Verdict::Dropped => (),
+                verdict => return Err(format!("could not measure images: {verdict:?}")),
+            }
+        }
+        Ok(())
     }
 
     /// Use `pictures` as the app's pictures: each image the scene holds shows the picture
@@ -923,6 +1287,33 @@ where
         }
     }
 
+    /// Transfer focus and reveal requests to the presenter that owns the scroll offsets.
+    pub fn take_native_aim(&mut self) -> Vec<(u32, bool)> {
+        std::mem::take(self.native_aim.get_or_insert_with(Vec::new))
+    }
+
+    /// GTK keeps the live offset and reports only travel the engine observes.
+    pub fn scroll_quiet_interval(&self, node: u32) -> Option<(f64, f64)> {
+        self.engine.scroll_quiet_interval(node)
+    }
+
+    pub fn report_scroll(&mut self, node: u32, position: ScrollPosition) -> Result<(), String> {
+        if !self
+            .presented
+            .iter()
+            .flat_map(|p| &p.scrollers)
+            .any(|p| p.node == node)
+        {
+            return Ok(());
+        }
+        self.engine.post(Event::Scroll {
+            node,
+            motion: ScrollMotion::Offset(position.offset),
+            position: Some(position),
+        });
+        self.settle()
+    }
+
     /// A scroller's top in the window, its port's height and its content's.
     fn port(&self, node: u32) -> Option<(f32, f32, f32)> {
         let item = self.snapshot.item(node)?;
@@ -996,9 +1387,7 @@ where
     /// app has no step left to take.
     fn back(&mut self) -> Result<After, String> {
         if let Some(dialog) = self.companion.open_modals.last().cloned() {
-            let node = self.find(&dialog);
-            self.engine.dismiss_terminal_modal(&dialog, node)?;
-            self.settle()?;
+            self.close_dialog(&dialog, true)?;
             return Ok(self.after());
         }
         let before = self.engine.url();
@@ -1040,7 +1429,7 @@ where
     }
 }
 
-fn viewport(size: (u32, u32)) -> Viewport {
+pub(crate) fn viewport(size: (u32, u32)) -> Viewport {
     Viewport {
         width: size.0 as f32,
         height: size.1 as f32,

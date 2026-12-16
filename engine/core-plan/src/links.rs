@@ -370,7 +370,7 @@ pub(crate) fn held(a: &exact_plan::Value, b: &exact_plan::Value) -> bool {
     a == b || exact_core_eval::equivalent(a, b)
 }
 
-pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS;
+pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HIDDEN_TEXT;
 
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
     tree: &regions::RegionTree {
@@ -428,7 +428,7 @@ pub const KEYED_REGIONS: regions::RegionLinks = regions::RegionLinks {
     ..REGIONS
 };
 /// [`REGIONS`] with the plan's [`crate::unread_rows`] and the bits for
-/// guard calls, images and component calls that its arms can use.
+/// guard calls, images, hidden labels and component calls that its arms can use.
 pub const fn regions_with<const ROWS: u32>() -> regions::RegionLinks {
     REGIONS.with_rows::<ROWS>()
 }

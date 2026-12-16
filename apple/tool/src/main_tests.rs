@@ -134,3 +134,42 @@ fn native_archive_commands_report_the_required_build_host() {
         Err(Failure::Environment(_))
     ));
 }
+
+#[test]
+fn manifest_id_requires_an_explicit_simulator_app_identity() {
+    use exact_diag::Class::Usage;
+    let flag = "--manifest-id";
+    let path = "example/app.contract";
+    for args in [
+        &["prebuild", "simulator", flag][..],
+        &["build", "simulator", "core", flag],
+        &["build", "simulator", "core", "--app", "hello", flag],
+        &["build", "simulator", "--app", path, flag],
+        &["build", "device", "core", "--app", path, flag],
+        &["build", "simulator", "core", "--app", path, flag, flag],
+        &[
+            "build",
+            "simulator",
+            "core",
+            "--app",
+            path,
+            flag,
+            "development",
+        ],
+    ] {
+        assert_eq!(class(args), Usage, "{args:?}");
+    }
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("app.contract");
+    let args = [
+        "build",
+        "simulator",
+        "--app",
+        source.to_str().unwrap(),
+        flag,
+        "core",
+    ]
+    .map(String::from);
+    let error = operation(&args).unwrap_err();
+    assert!(error.to_string().contains("app.id"), "{error}");
+}

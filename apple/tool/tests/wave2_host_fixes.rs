@@ -1240,3 +1240,39 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
         "{out:?}"
     );
 }
+
+#[test]
+fn grouped_row_lines_follow_the_label_and_card_lifetime() {
+    let source = fs::read_to_string(repo_root().join("apple/swift/GroupedLines.swift")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = repo_root().join("apple/tool/tests/appearance/GroupedLineProbe.swift");
+    let file = tmp.path().join("Lines.swift");
+    let sim = acquire_simulator();
+    for (name, before, after) in [
+        ("positive", "", ""),
+        ("direction", "row.flags & SceneFlag.layoutRtl != 0", "false"),
+        ("symbol", "source.kind == 2", "source.kind != 0"),
+        ("top", "site.grouped_edges & 2 == 0", "true"),
+        ("bottom", "site.grouped_edges & 4 == 0", "true"),
+        ("retire", "old?.removeFromSuperlayer()", "_ = old"),
+    ] {
+        let changed = source.replacen(before, after, 1);
+        assert_eq!(changed == source, name == "positive", "{name}");
+        fs::write(&file, changed).unwrap();
+        let binary = tmp.path().join(name);
+        compile_swift(&[&file, &harness], &["ACCESSIBILITY"], &binary);
+        if let Some(sim) = &sim {
+            let result = run_on_sim(sim, &binary);
+            let error = String::from_utf8_lossy(&result.stderr);
+            if name == "positive" {
+                assert!(result.status.success(), "{error}");
+                assert!(String::from_utf8_lossy(&result.stdout).contains("grouped rows passed"));
+            } else {
+                assert!(
+                    !result.status.success() && error.contains("Precondition failed"),
+                    "{name}: {error}"
+                );
+            }
+        }
+    }
+}
