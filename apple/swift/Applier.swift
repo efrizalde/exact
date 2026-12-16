@@ -317,7 +317,7 @@ final class SessionView: UIView {
         views[id]?.removeFromSuperview()
         (views[id], field.tag) = (field, Int(id))
         adoptedPromptFields.insert(id)
-        installField(field)
+        installField(field, inPrompt: true)
         fieldFace(id)
         if let node = snapshot?.node(id) { updateHover(field, node) }
         updateTestIdentifier(id)

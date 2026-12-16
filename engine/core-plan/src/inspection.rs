@@ -173,14 +173,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             mapped(catalog::qualified(prefix, value), 1);
         }
     });
-    let native_clipboard = matches!(
-        host,
-        AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
-    );
     let writer = links.property_mask & CLIPBOARD_WRITER != 0;
     let mut required = None;
     let mut admits_clipboard = |site| {
-        native_clipboard
+        host.supports_clipboard()
             && links
                 .clipboard
                 .is_some_and(|check| check(p, site, writer, &mut required))

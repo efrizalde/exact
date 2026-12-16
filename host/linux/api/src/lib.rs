@@ -80,6 +80,8 @@ pub enum Provider {
     #[cfg(feature = "providers")]
     Providers,
     Queries,
+    #[cfg(feature = "query-clock")]
+    TimedQueries,
     #[cfg(feature = "account")]
     Account,
     #[cfg(feature = "script")]
@@ -154,7 +156,7 @@ impl App {
         match &self.payload {
             #[cfg(feature = "providers")]
             Some(Payload::Providers(_)) => return Provider::Providers,
-            Some(Payload::Queries(_)) => return Provider::Queries,
+            Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
             Some(Payload::Script(_)) => return Provider::Script,
             #[cfg(feature = "script")]
@@ -195,6 +197,8 @@ impl Provider {
             #[cfg(feature = "providers")]
             Self::Providers => "rust-module-v2",
             Self::Queries => "rust-queries-v1",
+            #[cfg(feature = "query-clock")]
+            Self::TimedQueries => "timed-rust-queries-v1",
             Self::Regions => "private-regions-v1",
             Self::World(world) => &world.protocol(),
             Self::Origin => "origin-v1",
@@ -224,6 +228,8 @@ impl Provider {
             #[cfg(feature = "providers")]
             Self::Providers => "exact-linux-provider",
             Self::Queries => "exact-linux-queries",
+            #[cfg(feature = "query-clock")]
+            Self::TimedQueries => "exact-linux-timed-queries",
             Self::Regions => "exact-linux-regions",
             Self::World(world) => world.runner(),
             Self::Origin => "exact-linux-origin",
@@ -678,6 +684,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let links = match &app.payload {
         #[cfg(feature = "account")]
         Some(Payload::Account(_)) => account::links(p),
+        #[cfg(feature = "providers")]
+        Some(Payload::Providers(_)) => providers::links(p),
         _ => desktop_links(),
     };
     let admission = links.admit(p)?;

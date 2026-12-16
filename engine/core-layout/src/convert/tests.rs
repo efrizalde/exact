@@ -119,3 +119,50 @@ fn a_changed_box_keeps_one_computed_style_across_rollback() {
     assert_eq!(original.height, StyleValue::Length(29 * 64));
     assert_eq!(retained(&session).height, StyleValue::Length(53 * 64));
 }
+
+#[test]
+fn a_zero_inset_caption_replaces_and_restores_the_default() {
+    use exact_core::{
+        layout_seam::Constraints,
+        style_ir::{StyleOperand, StyleSite},
+        CoreSession,
+    };
+
+    let mut session = CoreSession::new(1);
+    session.set_native_button_sizing(true);
+    session.set_layout_driver(Some(crate::driver_all_without_inline()));
+    let button = session
+        .turn(|turn| {
+            let button = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Button,
+                Constraints::new(500 * 64, 200 * 64),
+                StyleSite::default(),
+            )?;
+            turn.layout_node(
+                "Select",
+                Some(button),
+                LayoutKind::Text,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            Ok(button)
+        })
+        .unwrap();
+    let initial = session.layout_output(button).unwrap().rect;
+    let padding = StylePropId::PADDING;
+    for authored in [true, false, true] {
+        let value = authored.then_some(StyleOperand::Value(StyleValue::Length(0)));
+        session
+            .turn(|turn| turn.set_style_value(button, padding, value))
+            .unwrap();
+        let driver = session.layout_driver().unwrap() as &dyn core::any::Any;
+        let driver = driver.downcast_ref::<CoreLayoutDriver>().unwrap();
+        let held = &driver.nodes.find(&crate::slot_key(button)).unwrap().style;
+        assert_eq!(held.written(padding), authored);
+        if !cfg!(target_os = "ios") || !authored {
+            assert_eq!(session.layout_output(button).unwrap().rect, initial);
+        }
+    }
+}

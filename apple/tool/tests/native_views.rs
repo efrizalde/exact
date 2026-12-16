@@ -397,6 +397,18 @@ fn map_overlay(fixture: &str, routes: &str, root: &str) -> exact_apple_tool::Res
           column position="absolute" left=32 top=300 align-items="flex-start":
             button press=toggle buttonStyle="prominent-glass":
               text (open ? "View Directions" : "Learn More")
+          column position="absolute" left=32 top=370 align-items="flex-start":
+            button press=toggle padding=0:
+              text (open ? "Select All" : "Select")
+          column position="absolute" left=32 top=430 align-items="flex-start":
+            button press=toggle padding-inline=4:
+              text "Select"
+          column position="absolute" left=32 top=490 align-items="flex-start":
+            button press=toggle padding-block=3:
+              text "Select"
+          column position="absolute" left=32 top=550 align-items="flex-start":
+            button press=toggle:
+              text "Select"
           column position="absolute" inset=0 pointer-events="none" padding-bottom="var(--exact-safe-area-inset-bottom, 0px)":
             column flex=1 position="relative" pointer-events="none":
               column position="absolute" right=16 bottom=16 width=74 align-items="center" glassGroup=16 pointer-events="auto":
@@ -494,6 +506,26 @@ final class MapSurface: ExactNativeInstance {
       failures.append("caption \(expected) frame \(more.bounds.size) preferred \(preferred) label \(title.bounds.size) text \(text)")
     }
     if trail.bounds.size != CGSize(width: 152, height: 46) { failures.append("fixed frame") }
+    func caption(_ y: CGFloat) -> UIButton? {
+      window.hitTest(CGPoint(x: 42, y: y + 10), with: nil) as? UIButton
+    }
+    guard let bare = caption(370), let inline = caption(430), let block = caption(490),
+          let standard = caption(550), let title = bare.titleLabel, let caption = standard.titleLabel else {
+      finish("padded button hit")
+      return
+    }
+    let textSize = caption.intrinsicContentSize
+    if bare.currentTitle != (open ? "Select All" : "Select")
+        || bare.bounds.width < title.intrinsicContentSize.width
+        || bare.bounds.width - title.intrinsicContentSize.width > 1
+        || title.bounds.height > title.font.lineHeight + 1
+        || abs(bare.bounds.height - title.intrinsicContentSize.height) > 1
+        || abs(inline.bounds.width - textSize.width - 8) > 1
+        || abs(block.bounds.height - textSize.height - 6) > 1
+        || inline.bounds.height != standard.bounds.height || block.bounds.width != standard.bounds.width
+        || standard.bounds.height <= textSize.height || standard.bounds.width <= textSize.width {
+      failures.append("button padding title \(textSize) zero \(bare.bounds.size) inline \(inline.bounds.size) block \(block.bounds.size) default \(standard.bounds.size)")
+    }
     let safe = window.safeAreaLayoutGuide.layoutFrame
     let point = CGPoint(x: safe.maxX - 53, y: safe.maxY - 39)
     guard let button = window.hitTest(point, with: nil) as? UIButton, button !== surface else {
@@ -816,4 +848,169 @@ fn manifest_id_reaches_the_bundle_and_both_keychain_sections() -> exact_apple_to
         );
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compares mounted UIKit text fields and labels on an owned simulator"]
+fn single_line_height_comes_from_the_editor_without_changing_label_metrics(
+) -> exact_apple_tool::Result<()> {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    fs::create_dir_all(app.join("modules/apple")).unwrap();
+    fs::write(app.join("app.json"), r#"{"name":"Field","app":{"id":"dev.exact.field","name":"Field"},"modules":["field-panel"]}"#).unwrap();
+    let source = app.join("app.contract");
+    fs::write(
+        &source,
+        r#"component App:
+  state name = "Towering Peaks"
+  action edit(value: string):
+    name = value
+  view:
+    main:
+      column:
+        text "00000000000000000000" white-space="pre"
+        input value=name input=edit border="none" padding=16 aria-label="Padded"
+        input value=name input=edit border="none" font-size=23 aria-label="Large"
+        input value=name input=edit height=47 border="none" aria-label="Fixed"
+        field-panel width=1 height=1
+"#,
+    )
+    .unwrap();
+    fs::write(app.join("modules/apple/FieldPanel.swift"), r#"import UIKit
+let exactModule: ExactModule.Type = FieldModule.self
+final class FieldModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    ["field-panel": ExactNativeFactory(for: FieldModule.self) { _, _, events in FieldProbe(events: events) }]
+  }
+}
+final class FieldProbe: ExactNativeInstance {
+  private let child = UIView()
+  override var view: UIView { child }
+  override init(events: ExactNativeEvents) {
+    super.init(events: events)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.check() }
+  }
+  private func check() {
+    guard let window = child.window else { return }
+    window.layoutIfNeeded()
+    var fields = [UITextField]()
+    var labels = [UILabel]()
+    func visit(_ view: UIView) {
+      if let field = view as? UITextField {
+        if field.text == "Towering Peaks" { fields.append(field) }
+        return
+      }
+      if let label = view as? UILabel, label.text == "00000000000000000000" { labels.append(label) }
+      view.subviews.forEach(visit)
+    }
+    visit(window)
+    fields.sort { $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY }
+    var failures = [String]()
+    if fields.count != 3 || labels.count != 1 { failures.append("fields \(fields.count), labels \(labels.count)") }
+    for (index, field) in fields.enumerated() {
+      let native = UITextField()
+      native.borderStyle = .none
+      native.font = field.font
+      native.text = field.text
+      let expected = index == 2 ? 47 : native.intrinsicContentSize.height + (index == 0 ? 32 : 0)
+      if abs(field.bounds.height - expected) > 0.5 {
+        failures.append("field \(index) height \(field.bounds.height) expected \(expected)")
+      }
+    }
+    if let label = labels.first, abs(label.bounds.height - label.intrinsicContentSize.height) > 0.5 {
+      failures.append("field measurement changed a label")
+    }
+    let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    try? (failures.isEmpty ? "visible" : failures.joined(separator: ", ")).write(
+      to: dir.appendingPathComponent("result"), atomically: true, encoding: .utf8)
+  }
+}
+"#).unwrap();
+    run_native_panel(&source, "field-metrics")
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compares UIKit default Return with submission, Next and composition"]
+fn plain_field_return_releases_only_its_own_keyboard() -> exact_apple_tool::Result<()> {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    fs::create_dir_all(app.join("modules/apple")).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"name":"Exit","app":{"id":"dev.exact.exit","name":"Exit"},"modules":["exit-panel"]}"#,
+    )
+    .unwrap();
+    let source = app.join("app.contract");
+    fs::write(
+        &source,
+        r#"component App:
+  state name = "sample"
+  action edit(value: string):
+    name = value
+  action submit:
+    name = "submitted"
+  view:
+    main:
+      column:
+        input value=name input=edit enterkeyhint="enter" aria-label="Plain"
+        input value=name input=edit enterkeyhint="next" aria-label="Next"
+        input value=name input=edit submit=submit aria-label="Send"
+        exit-panel width=1 height=1
+"#,
+    )
+    .unwrap();
+    fs::write(app.join("modules/apple/ExitPanel.swift"), r#"import UIKit
+let exactModule: ExactModule.Type = ExitModule.self
+final class ExitModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    ["exit-panel": ExactNativeFactory(for: ExitModule.self) { _, _, events in ExitProbe(events: events) }]
+  }
+}
+final class ExitProbe: ExactNativeInstance {
+  private let child = UIView()
+  override var view: UIView { child }
+  override init(events: ExactNativeEvents) {
+    super.init(events: events)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.check() }
+  }
+  private func check() {
+    guard let window = child.window else { return }
+    var fields = [UITextField]()
+    func visit(_ view: UIView) {
+      if let field = view as? UITextField {
+        if field.text == "sample" { fields.append(field) }
+        return
+      }
+      view.subviews.forEach(visit)
+    }
+    visit(window)
+    fields.sort { $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY }
+    var failures = [String]()
+    if fields.count == 3 {
+      let plain = fields[0], next = fields[1], send = fields[2]
+      if !plain.becomeFirstResponder() { failures.append("no focus") }
+      plain.setMarkedText("候", selectedRange: NSRange(location: 1, length: 0))
+      if plain.markedTextRange == nil { failures.append("no marked text") }
+      plain.sendActions(for: .editingDidEndOnExit)
+      if !plain.isFirstResponder { failures.append("interrupted composition") }
+      plain.unmarkText()
+      plain.sendActions(for: .editingDidEndOnExit)
+      if plain.isFirstResponder { failures.append("plain Return kept focus") }
+      if next.returnKeyType != .next || !next.becomeFirstResponder() { failures.append("no Next") }
+      plain.sendActions(for: .editingDidEndOnExit)
+      next.sendActions(for: .editingDidEndOnExit)
+      if !next.isFirstResponder { failures.append("lost Next focus") }
+      if !send.becomeFirstResponder() { failures.append("no submit focus") }
+      send.sendActions(for: .editingDidEndOnExit)
+      if !send.isFirstResponder { failures.append("overrode submit") }
+    } else { failures.append("fields \(fields.count)") }
+    let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    try? (failures.isEmpty ? "visible" : failures.joined(separator: ", ")).write(
+      to: dir.appendingPathComponent("result"), atomically: true, encoding: .utf8)
+  }
+}
+"#).unwrap();
+    run_native_panel(&source, "field-exit")
 }

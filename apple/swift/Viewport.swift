@@ -1,6 +1,33 @@
 import UIKit
 
 #if SCROLL && VIEWPORT
+  class ViewportScroll: ViewportScrollBase {
+    fileprivate weak var insetOwner: SessionView?
+
+    override var accessibilityFrame: CGRect {
+      get {
+        guard let window, let owner = insetOwner, let id = UInt32(exactly: tag),
+          owner.views[id] === self
+        else { return super.accessibilityFrame }
+        // Indicators keep the full obstruction even when document padding
+        // pays for it. Ignore other indicator margins and refresh space.
+        let extra = owner.scrollInsets.applied[id]?.indicators ?? .zero
+        let safe = safeAreaInsets
+        func edge(_ local: CGFloat, _ reported: CGFloat) -> CGFloat {
+          automaticallyAdjustsScrollIndicatorInsets ? local + reported : max(local, reported)
+        }
+        let inset = UIEdgeInsets(
+          top: edge(safe.top, extra.top), left: edge(safe.left, extra.left),
+          bottom: edge(safe.bottom, extra.bottom), right: edge(safe.right, extra.right))
+        guard inset != .zero else { return super.accessibilityFrame }
+        let port = bounds.inset(by: inset)
+        guard port.size.width > 0, port.size.height > 0 else { return .zero }
+        return UIAccessibility.convertToScreenCoordinates(convert(port, to: window), in: window)
+      }
+      set { super.accessibilityFrame = newValue }
+    }
+  }
+
   // A search field in chrome or over a sibling list can move the safe
   // area before the keyboard frame arrives. UIKit clamps the list then.
   @MainActor
@@ -125,6 +152,7 @@ import UIKit
       return saved.y
     }
     func retireScrollInset(_ id: UInt32, _ view: UIView?, keepingDisplay: Bool) {
+      (view as? ViewportScroll)?.insetOwner = nil
       let old = scrollInsets.remove(id)
       guard !keepingDisplay, let scroll = view as? UIScrollView else { return }
       if let old { ViewportScrollInsets.Contribution().replace(old, on: scroll) }
@@ -139,6 +167,7 @@ import UIKit
       if let previous = scrollInsets.routes[id], previous != route {
         _ = takeSearchOrigin(self, id, scroll)
       }
+      if let port = scroll as? ViewportScroll, port.insetOwner !== self { port.insetOwner = self }
       scrollInsets.locate(id, route: route)
     }
     #if NAV_CHROME

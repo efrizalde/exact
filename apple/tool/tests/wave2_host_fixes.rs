@@ -991,10 +991,17 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
 
     fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
     let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
+    let control_path = repo_root().join("apple/swift/Control.swift");
     let identifiers = repo_root().join("apple/swift/NoTestIdentifiers.swift");
     compile_swift(
-        &[&chrome_path, &badge_path, &identifiers, &harness_path],
-        &["TEXT_STYLES"],
+        &[
+            &chrome_path,
+            &badge_path,
+            &control_path,
+            &identifiers,
+            &harness_path,
+        ],
+        &["TEXT_STYLES", "BUTTON"],
         &bin,
     );
 
@@ -1008,8 +1015,14 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let mutant = tmp.path().join("chrome_bar_items_seed");
     fs::write(&seed, &seeded_chrome).unwrap();
     compile_swift(
-        &[&seed, &badge_path, &identifiers, &harness_path],
-        &["TEXT_STYLES"],
+        &[
+            &seed,
+            &badge_path,
+            &control_path,
+            &identifiers,
+            &harness_path,
+        ],
+        &["TEXT_STYLES", "BUTTON"],
         &mutant,
     );
 
@@ -1034,6 +1047,16 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     );
     let badge_src = fs::read_to_string(&badge_path).unwrap();
     for (from, to, failure) in [
+        (
+            "barButton.applyTint(id, in: s, host: self)",
+            "_ = id",
+            "symbol item lost its authored foreground",
+        ),
+        (
+            "guard next != foreground else { return }",
+            "guard foreground == nil else { return }",
+            "foreground change missed or replaced the symbol item",
+        ),
         (
             "item is ProjectedBarButton ? replacements.next() : item",
             "item is ProjectedBarButton ? replacements.next() : nil",
@@ -1142,8 +1165,8 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         assert_eq!(source.matches(from).count(), 1, "{from}");
         fs::write(&seed, source.replace(from, to)).unwrap();
         compile_swift(
-            &[&seed, other, &identifiers, &harness_path],
-            &["TEXT_STYLES"],
+            &[&seed, other, &control_path, &identifiers, &harness_path],
+            &["TEXT_STYLES", "BUTTON"],
             &mutant,
         );
         let result = run_on_sim(&sim, &mutant);

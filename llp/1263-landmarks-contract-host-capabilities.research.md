@@ -61,11 +61,13 @@ Check the gallery with no launch argument, then Home with an explicit root and C
 
 ### R7. A fixture has to reach the app
 
-Thirteen original hostless scenarios reached the migrated app’s data module. The entry imported a JSON file, so compiling the entry alone stopped all thirteen before the first observation. Run the original scenario bodies with the app’s own import through the native development build (LLP 1208 D4). Five checks observe badges, the map, gallery, detail and collection layouts. Four more read committed collection edits. The remaining four require a context menu, a search control or a navigation input.
+Thirteen original hostless scenarios reached the migrated app’s data module. The entry imported a JSON file, so compiling the entry alone stopped all thirteen before the first observation. Run the original scenario bodies with the app’s own import through the native development build (LLP 1208 D4). Five checks observe badges, the map, gallery, detail and collection layouts. Four more read committed collection edits. Two exercise search focus and a new location with the same inspector selection. Two open context menus.
 
 Remove the earned badge from the first landmark in a copy of the data. Opening the badge list must fail the check for `badge-1001`. Restore the data and run the same check again. This distinguishes live fixture data from a constant answer. It does not measure home indicator clearance on a device.
 
-The complete 31-test file stops at the first `keyboard height` step in the hostless runner. Running each original test separately on the same port gave nine passes and four input refusals among the thirteen cases above. Five other tests require a named host. The remaining thirteen stop at the keyboard step or one of twelve transfer scenarios. A platform replay of the search field can establish the visible behavior independently of whether the runner accepts that step.
+Running the 31 original tests individually on the migrated app gives fourteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
+
+The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. Five tests require a named host. Twelve require transfer operations. The complete file stops at the first `expect drag` assertion.
 
 ### R8. A visible label can outlive a wrong edit
 
@@ -124,6 +126,38 @@ LLP 1263.004 D5 uses the measured inner distances. A change in the controller’
 An inset-grouped table in a navigation controller supplied a default header, a plain text row and a footer. Six simulator runs measured the leading edges of the three label frames at 3× display scale. In left-to-right layout the phone at 402 × 874 on iOS 27.2 placed the card at 16 points and all three labels at 36. The Duo at 466 × 678 and 951 × 669 on iOS 27.1 placed the card at 20 and the labels at 40. In right-to-left layout the row ended 20 points inside the opposite card edge, including on the Duo with its 84-point right safe area. The footer extended one display pixel beyond the row label and the heading extended two. On the open Duo the three right edges were 847, 847⅓ and 847⅔ points.
 
 In the open Duo inspector the list began at 587 points, the Metadata heading at 619 and the Coordinates row at 627. A fixed 32-point label inset missed the row by eight points on the Duo and four on the phone. LLP 1263.004 D6 follows the card and its text inset independently. This comparison covers the default text size and plain rows. An image can move a row’s title farther inward.
+
+### R16. A badge can fit while its symbol is too small
+
+On a 402 by 874 point iPhone simulator, the map and route filled the window. Opening the five badges left the toggle 50 points above the bottom edge. The 76 point badge tiles alone could pass every frame check while a default-size hexagon hid behind each white glyph. Measure the system image with its requested font (LLP 1172.006 §1 and LLP 1252). In each 3× screenshot, count pixels within 12 levels per RGB channel of the badge color in the central 60 point square. The reference and the corrected host both gave 141 by 158 pixel bounds on all five hexagons. Omitting the font reduced their width to 49 or 50 pixels.
+
+In the collection editor the name, description and grid each left 26 points at both sides. The Select button began 20 points inside the card. The first tile began 20 points below the button. Check both distances relative to the native button because its intrinsic height can change. These are native view observations, separate from the authored tests in R7.
+
+### R17. A symbol-only command can lose its foreground
+
+On an iPhone 17 Pro simulator with iOS 27.2 the collection editor gave Delete a system red foreground. Its header button had a symbol and an accessible name but no caption. The bar kept the action and lost the colour. The scene needs the button's own foreground independently of the caption. LLP 1172.007 E7 lets UIKit resolve the tint. In light and dark appearances Delete was red both before the alert and after Keep. Back stayed disabled until Done. Opening the collection by URL and pressing Back after Done returned to the home menu.
+
+### R18. A zero inset can change the grid below a button
+
+Select with zero padding measured 72 by 34 points. The reference measured 48⅓ by 20⅓. Both cards left 20 points above and below Select. At 17 point body size the UIKit label measured 48 by 20⅓. A button width of 47⅔ moved the final letter to a second line. With outward title rounding and the box supplying both insets, the button measured 48 by 20⅓ and the card matched the reference height of 394⅓. Its top still differed by 1⅔ points. At the largest standard text size, the 62⅓ by 27⅔ point title fit on one line in a 63 by 27⅔ point button.
+
+For AppKit push cells the measured width of each of three captions at 13, 17 and 23 points exceeded the rounded text width by 24 points. Keep this allowance on AppKit. LLP 1258.003 D1 distinguishes an axis with two authored insets on UIKit.
+
+### R19. The editor can be taller than its text
+
+The missing 1⅔ points in R18 came from the Name field. A 17 point label measured 20⅓ points high. A borderless UIKit text field with the same font measured 22. With 16 points of padding on each edge the field grew from 52⅓ to 54. The Description field, grid and first tile then began at 282, 462 and 522⅓ points down the window, matching the reference on the 402 by 874 point iOS 27.2 simulator.
+
+At the largest standard text size the field measured 61⅓ points including padding. In both runs the Description field kept its explicit 120 point outer height. Compare the single-line editor with the native control at each size and measure a label with the same sample separately (LLP 1172.006 §1).
+
+### R20. A stable field frame can hide a keyboard difference
+
+Typing in Name left the field and grid at the same coordinates in both hosts. After Return the reference had no keyboard and the port still had one. The single-line field has an Enter hint and no submit handler. Compare first responder ownership as well as the final frames (LLP 1263.002 D3).
+
+### R21. Scroll travel and the accessible frame can disagree
+
+On the 402 by 874 point iPhone simulator, the collection editor reached the same last row in both builds. The grid ended at 520 points with the keyboard up and 814 after Return. Yet the scroll view reported the entire 874 point window to accessibility even while the keyboard covered its lower portion.
+
+Read the scroll frame, the Name field and the grid at rest, on focus, at the end, after Return and back at the top. With the visible area from LLP 1245.000 S3, the frame began at 116 points throughout. Its five heights were 724, 430, 430, 724 and 724 points, matching the reference. The two content frames kept their positions at each checkpoint. On the Duo simulator, changing just the share of an inset paid by document padding left the accessible edge aligned with the reorder target.
 
 ## Confidence and exit criteria
 

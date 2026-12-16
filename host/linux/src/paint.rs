@@ -445,7 +445,7 @@ fn node(
     let moving = from.moving
         || (delegated
             && (view.companion.menu_root(id)
-                || kind == Kind::Canvas
+                || matches!(kind, Kind::Canvas | Kind::Pressable)
                 || meta.is_some_and(|m| m.has_gesture || m.height_owner)));
     // The corners of the node's own shape, and its padding edge if it has a border.
     let (mut radii, mut padding) = (SQUARE, (rect, SQUARE));
@@ -839,11 +839,7 @@ fn lines(
         clip.rect.y,
         |line, width| {
             let spare = rect.w - (width * scale) as i32;
-            let left = match alignment {
-                1 => rect.x + spare.max(0) / 2,
-                2 => rect.x + spare.max(0),
-                _ => rect.x,
-            };
+            let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
             let top = rect.y + (index * font::LINE * scale) as i32;
             frame.text(line, left, top, scale, clip, ink);
             index += 1;

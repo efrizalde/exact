@@ -50,13 +50,14 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
         } else if args[3] == "cold" {
           _ = try await fixture.show(args[1] + "/fresh-control", row: 0)
           _ = try await fixture.show(args[1] + "/expired", row: 0)
+        } else if args[3] == "app-files" {
           let portrait = CGSize(width: 20, height: 40)
-          let asset: LoadedImage = try await withCheckedThrowingContinuation { reply in
-            fixture.loader.loadAsset("rotated.png", pixels: portrait) { reply.resume(with: $0) }
-          }
+          let asset = try await fixture.asset("rotated.png")
           guard asset.natural == portrait, asset.image.size == portrait else {
             throw NSError(domain: "bundled image ignored its orientation", code: 1)
           }
+          try await fixture.checkAppImages()
+          report["appFiles"] = true
         } else if args[3] == "refusal" {
           try await fixture.checkRefusal(args[1])
         } else if args[3] == "abort" {
@@ -290,6 +291,98 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
       loader.load(url, pixels: CGSize(width: 40, height: 20), fit: 2) {
         continuation.resume(with: $0)
       }
+    }
+  }
+
+  func asset(_ name: String) async throws -> LoadedImage {
+    try await withCheckedThrowingContinuation { reply in
+      loader.loadAsset(name, pixels: CGSize(width: 20, height: 40)) { reply.resume(with: $0) }
+    }
+  }
+
+  private func refused(_ name: String, domain: String, code: Int) async throws {
+    do {
+      _ = try await asset(name)
+    } catch let error as NSError where error.domain == domain && error.code == code {
+      return
+    }
+    throw NSError(domain: "unexpected image at \(name)", code: 1)
+  }
+
+  func checkAppImages() async throws {
+    let manager = FileManager.default
+    let support = try manager.url(
+      for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    let caches = try manager.url(
+      for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    let key = UUID().uuidString
+    let data = support.appendingPathComponent("data/\(key)")
+    let sibling = support.appendingPathComponent("data-evil/\(key)")
+    let cache = caches.appendingPathComponent("cache/\(key)")
+    let tmp = manager.temporaryDirectory.appendingPathComponent(key)
+    let directories = [data, sibling, cache, tmp]
+    defer {
+      for dir in directories { try? manager.removeItem(at: dir) }
+    }
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let size = CGSize(width: 512, height: 256)
+    let renderer = UIGraphicsImageRenderer(size: size, format: format)
+    let draw = { (context: UIGraphicsImageRendererContext) in
+      context.fill(CGRect(origin: .zero, size: size))
+    }
+    let png = renderer.pngData(actions: draw)
+    for dir in directories {
+      try manager.createDirectory(at: dir, withIntermediateDirectories: true)
+      try png.write(to: dir.appendingPathComponent("a b.png"))
+    }
+    try renderer.jpegData(withCompressionQuality: 0.9, actions: draw).write(
+      to: tmp.appendingPathComponent("preview.jpg"))
+    loader.setDecodedLimit(1024 * 1024)
+    for source in ["data/\(key)/a b.png", "cache/\(key)/a b.png", "tmp/\(key)/preview.jpg"] {
+      let image = try await asset("app:/\(source)")
+      guard image.natural == size, image.image.cgImage?.width == 128, !image.decodedOnMain else {
+        throw NSError(domain: "app image ignored its decode bucket or queue", code: 1)
+      }
+    }
+
+    let base = "app:/data/\(key)"
+    let name = "\(base)/a b.png"
+    let path = data.appendingPathComponent("a b.png")
+    let rotated = try Data(
+      contentsOf: Bundle.main.url(forResource: "rotated.png", withExtension: nil)!)
+    try rotated.write(to: path, options: .atomic)
+    let replaced = try await asset(name)
+    guard replaced.natural == CGSize(width: 20, height: 40) else {
+      throw NSError(domain: "a replaced app image stayed cached", code: 1)
+    }
+    let large = try FileHandle(forWritingTo: path)
+    try large.truncate(atOffset: 16 * 1024 * 1024 + 1)
+    try large.close()
+    try await refused(
+      name, domain: NSCocoaErrorDomain, code: CocoaError.fileReadCorruptFile.rawValue)
+    try Data("invalid".utf8).write(to: path)
+    try await refused(name, domain: "image header cannot be decoded", code: 1)
+    try manager.removeItem(at: path)
+    try await refused(name, domain: NSPOSIXErrorDomain, code: Int(ENOENT))
+
+    for invalid in [
+      "app:/", "app:/data", "app:/data/", "app://data/a", "app:/unknown/a",
+      "app:/../secret.jpg", "app:/data/../../secret.jpg", "app:/data/%2e%2e/secret.jpg",
+      "app:/data/sub/..", "\(base)/./a", "\(base)//a", "\(base)/a\\b", "\(base)/a\0b",
+      "\(base)/%252e%252e%2fsecret.jpg", "\(base)/%5csecret.jpg",
+    ] {
+      try await refused(
+        invalid, domain: NSCocoaErrorDomain, code: CocoaError.fileReadInvalidFileName.rawValue)
+    }
+
+    try manager.createSymbolicLink(
+      at: path, withDestinationURL: sibling.appendingPathComponent("a b.png"))
+    try manager.createSymbolicLink(
+      at: data.appendingPathComponent("link"), withDestinationURL: sibling)
+    for escaped in [name, "\(base)/link/a b.png"] {
+      try await refused(
+        escaped, domain: NSCocoaErrorDomain, code: CocoaError.fileReadNoPermission.rawValue)
     }
   }
 

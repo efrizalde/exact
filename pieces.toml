@@ -368,6 +368,8 @@ grow = [
   [11, "Distinguish pointer movement from layout changes while a keyboard tooltip is active (LLP 1172.011 E3)."],
   [53, "Share the enclosing row cache across nested scalar text and check the scope of its reads (LLP 1172.011 E4)."],
   [7, "Expose typed preparation alongside the shared app data types (LLP 1231.000)."],
+  [28, "Encode the checked tab context directly and test opening and live URLs without query declarations (LLP 1212 D4)."],
+  [27, "Check that local turns omit request snapshots and retain slot rollback while delivery turns keep request state (LLP 1172.011 E16)."],
 ]
 
 [[piece]]
@@ -476,6 +478,8 @@ grow = [
   [-3, "Let the module schema check Linux grants (LLP 1231.000)."],
   [23, "Select GStreamer and the matching SDK lockfile only for a camera package (LLP 1231.000)."],
   [27, "Refuse unsupported Android element reveals and file inputs at their source sites (LLP 1209.002.000)."],
+  [8, "Select the Linux clipboard provider and its SDK lockfile only for a callable writer (LLP 1231.000 D29)."],
+  [2, "Verify and reload Linux query apps that read the clock (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -1242,6 +1246,12 @@ grow = [
   [64, "Keep Simulator preferences and the app identity stable across directory changes."],
   [22, "Forward nested app.ts imports while UIKit waits to acknowledge a scene (LLP 1172.008.003 D4)."],
   [8, "Account for the 8 spare Apple lines consumed before forwarding nested app.ts imports landed (LLP 1172.008.003 D4)."],
+  [5, "Measure standalone UIKit symbols with the same font as the displayed system image (LLP 1172.006 §1)."],
+  [59, "Load local previews through the existing image pipeline."],
+  [25, "Apply the authored foreground to a retained UIKit bar item and restore inherited tint on removal."],
+  [27, "Measure the sample in a UIKit text field and keep label measurements separate."],
+  [-7, "Share editor cleanup and delivery hooks while handling default UIKit Return."],
+  [35, "Expose the visible scroll area to UIKit accessibility and select the viewport scroll base."],
 ]
 
 [[piece]]
@@ -1297,6 +1307,8 @@ grow = [
   [17, "Check enabled and disabled controls against the committed value during authored tests (LLP 1172.025 A2)."],
   [27, "Resolve a unique visible control by accessible name when a test ID is absent."],
   [73, "Check persistence across reloads without sharing settings between test cases."],
+  [18, "Carry a context gesture through the authored test and its replay record (LLP 1172.025.000 §1.5)."],
+  [17, "Record and replay keyboard height and release in authored tests (LLP 1172.025.000 §1.6)."],
 ]
 
 [[piece]]
@@ -1922,7 +1934,15 @@ grow = [
   [11, "Keep relative labels and their refresh deadlines correct on scroll."],
   [51, "Resolve a unique visible control by accessible name when a test ID is absent."],
   [14, "Align inset section labels with the current controller margin and row text inset (LLP 1263.004 D6)."],
-  [3, "Resolve the shared style parser’s plan import in unit tests."]
+  [3, "Resolve the shared style parser’s plan import in unit tests."],
+  [72, "Keep authored focus on a live editor and deliver incoming locations to the root handler (LLP 1172.025.000 §1.4)."],
+  [45, "Resolve and deliver an authored context gesture on the current menu surface (LLP 1172.025.000 §1.5)."],
+  [63, "Commit authored keyboard measurements in input order through the viewport and settlement path (LLP 1263.002 D2)."],
+  [78, "Toggle change-only checkbox and switch controls on hostless Event::Press and record fallback handler details."],
+  [3, "Recognize the standard writer on GTK under the same declaration checks as the other native hosts (LLP 1231.000 D29)."],
+  [5, "Carry a native button foreground independently of its caption, including a system colour role."],
+  [34, "Resolve UIKit title allowances per axis and retain authored zero padding across layout updates (LLP 1258.003 D1)."],
+  [3, "Dispatch single-line editor measurement separately from text areas."],
 ]
 
 [[piece]]
@@ -3417,6 +3437,9 @@ grow = [
   [26, "Check the calling package before writing to the active GTK clipboard (LLP 1231.000)."],
   [21, "Resolve package storage for Linux workers and expose QR encoding to GTK views (LLP 1231.000)."],
   [472, "Own a camera prompt and its PipeWire stream per package and revoke previews on unmount (LLP 1231.000)."],
+  [81, "Bind ordered GTK writes to one foreground interval and retire them on focus loss (LLP 1231.000 D29)."],
+  [172, "Route each committed view command to its original GTK child after applying the frame and retire it on focus loss (LLP 1231.000 D29)."],
+  [146, "Keep local time and handle late wakes in a separate GTK query presenter (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3429,6 +3452,9 @@ grow = [
   [61, "Bind a Linux service presenter to its compiled package and plan (LLP 1231.000 D29)."],
   [20, "Validate local and remote sources together and select the transport (LLP 1231.000)."],
   [7, "Admit declared native children in linked presenters (LLP 1231.000)."],
+  [12, "Admit declared standard writes beside Linux package operations (LLP 1231.000 D29)."],
+  [23, "Check read-only delivery and activity shapes before a Rust query app opens and refuse update commands (LLP 1231.000 D30)."],
+  [16, "Bind a query plan and worker to the presenter that provides its clock (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

@@ -18,6 +18,16 @@ pub const LINE: u32 = table::LINE;
 /// The baseline's distance below a line's top at scale one, in pixels.
 pub const ASCENT: u32 = table::ASCENT;
 
+// Scene values reserve zero for an unspecified alignment.
+pub(crate) fn xalign(alignment: u32, rtl: bool) -> f32 {
+    match alignment {
+        1 => 0.,
+        2 => 0.5,
+        3 => 1.,
+        _ => f32::from(rtl),
+    }
+}
+
 /// The whole multiple of the strike that shows text of `size` CSS pixels.
 pub fn scale(size: f32) -> u32 {
     if size.is_finite() {

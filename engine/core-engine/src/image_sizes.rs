@@ -302,7 +302,7 @@ where
                         {
                             let fit = paint.as_ref().map_or(0, |p| p.object_fit);
                             let mut tint_role = None;
-                            let (_, tint) = self.view.sites.image_paint(
+                            let tint = self.view.sites.image_paint(
                                 core,
                                 &row,
                                 img_kind,

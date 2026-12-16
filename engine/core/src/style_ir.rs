@@ -1154,6 +1154,7 @@ impl ComputedStyle {
             | (1 << (StylePropId::DISPLAY.0 - 1))
             | (1 << (StylePropId::BOX_SIZING.0 - 1))
             | (1 << (StylePropId::OVERFLOW_Y.0 - 1))
+            | (1 << (StylePropId::PADDING.0 - 1))
             | (1 << (StylePropId::PAD_TOP.0 - 1))
             | (1 << (StylePropId::PAD_RIGHT.0 - 1))
             | (1 << (StylePropId::PAD_BOTTOM.0 - 1))
