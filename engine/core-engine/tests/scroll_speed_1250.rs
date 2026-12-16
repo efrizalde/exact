@@ -996,3 +996,313 @@ fn native_scroll_range_remeasures_a_grown_row_before_a_single_final_jump() {
     assert!(writes.iter().any(|w| w.value == "5000"), "{writes:?}");
     assert!(find(&mut engine, "item-79").is_some(), "missing last row");
 }
+
+fn text_of(engine: &mut CoreEngine, test_id: &str) -> String {
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: test_id.into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing node {test_id}");
+    };
+    let Answered::Texts(parts) = engine.sync(Question::Text { node }).unwrap() else {
+        panic!("expected text for {test_id}");
+    };
+    parts.join(" ")
+}
+
+#[cfg(not(exact_native))]
+#[test]
+fn hostless_scroll_delivers_scrollend_once_when_offset_changes() {
+    let src = r#"component App:
+  state left = -1
+  state stopped = false
+  state stops = 0
+  action moved(x: number, y: number):
+    left = x
+  action stop:
+    stopped = true
+    stops = stops + 1
+  view:
+    column:
+      scroll width=200 height=60 overflow-x="auto" overflow-y="hidden" scroll=moved scrollend=stop testId="list":
+        row:
+          column width=200 height=50 flex-shrink=0
+          column id="last" testId="last" width=200 height=50 flex-shrink=0
+      text `${left}:${stopped}:${stops}` testId="summary"
+"#;
+    let (mut engine, node) = boot(src);
+    assert_eq!(text_of(&mut engine, "summary"), "-1:false:0");
+
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(200.));
+    let turn = engine.turns(0).pop().unwrap();
+    let Cause::Event(Event::Scroll {
+        position: Some(pos),
+        ..
+    }) = turn.cause
+    else {
+        panic!("missing scroll position: {:?}", turn.cause);
+    };
+    assert_eq!((pos.offset, pos.maximum), (200., 200.));
+    assert_eq!(text_of(&mut engine, "summary"), "200:true:1");
+
+    for repeat in [ScrollMotion::Offset(200.), ScrollMotion::End] {
+        scroll_and_take(&mut engine, node, repeat);
+        assert!(
+            engine.turns(0).pop().unwrap().writes.is_empty(),
+            "no-op scroll {repeat:?} must not re-fire scrollend"
+        );
+        assert_eq!(text_of(&mut engine, "summary"), "200:true:1");
+    }
+
+    scroll_and_take(&mut engine, node, ScrollMotion::Start);
+    assert_eq!(text_of(&mut engine, "summary"), "0:true:2");
+
+    scroll_and_take(&mut engine, node, ScrollMotion::Start);
+    assert!(engine.turns(0).pop().unwrap().writes.is_empty());
+    assert_eq!(text_of(&mut engine, "summary"), "0:true:2");
+}
+
+#[cfg(not(exact_native))]
+#[test]
+fn hostless_vertical_scroll_and_virtual_list_deliver_scrollend_only_on_movement() {
+    let vertical = r#"component App:
+  state top = 0
+  state result = ""
+  state stops = 0
+  action moved(x: number, y: number):
+    top = y
+  action settled(visit: number):
+    result = `${visit}:${top}:${stops + 1}`
+    stops = stops + 1
+  view:
+    column:
+      scroll width=200 height=80 scroll=moved scrollend=settled(7) testId="list":
+        column width=200 height=300 flex-shrink=0
+      text `${result}|${stops}` testId="summary"
+"#;
+    let (mut engine, node) = boot(vertical);
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(0.));
+    assert!(engine.turns(0).pop().unwrap().writes.is_empty());
+    assert_eq!(text_of(&mut engine, "summary"), "|0");
+
+    scroll_and_take(&mut engine, node, ScrollMotion::By(90.));
+    assert_eq!(text_of(&mut engine, "summary"), "7:90:1|1");
+
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(90.));
+    assert!(engine.turns(0).pop().unwrap().writes.is_empty());
+    assert_eq!(text_of(&mut engine, "summary"), "7:90:1|1");
+
+    let scrollend_only = r#"component App:
+  state stops = 0
+  action settled:
+    stops = stops + 1
+  view:
+    column:
+      scroll width=200 height=80 scrollend=settled testId="list":
+        column width=200 height=300 flex-shrink=0
+      text `${stops}` testId="summary"
+"#;
+    let (mut engine, node) = boot(scrollend_only);
+    scroll_and_take(&mut engine, node, ScrollMotion::By(60.));
+    assert_eq!(text_of(&mut engine, "summary"), "1");
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(60.));
+    assert!(engine.turns(0).pop().unwrap().writes.is_empty());
+    assert_eq!(text_of(&mut engine, "summary"), "1");
+
+    let vlist = VIRTUAL_LIST
+        .replace(
+            "  view",
+            r#"  state top = 0
+  state stops = 0
+  action moved(x: number, y: number)
+    top = y
+  action settled
+    stops = stops + 1
+  view"#,
+        )
+        .replace("list id=", "list scroll=moved scrollend=settled id=")
+        + "      text `${top}:${stops}` testId=\"summary\" height=0\n";
+    let (mut engine, node) = boot(&vlist);
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(0.));
+    assert!(engine.turns(0).pop().unwrap().writes.is_empty());
+    assert_eq!(text_of(&mut engine, "summary"), "0:0");
+
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(120.));
+    assert_eq!(text_of(&mut engine, "summary"), "120:1");
+
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(120.));
+    assert!(engine.turns(0).pop().unwrap().writes.is_empty());
+    assert_eq!(text_of(&mut engine, "summary"), "120:1");
+
+    scroll_and_take(&mut engine, node, ScrollMotion::End);
+    assert_eq!(text_of(&mut engine, "summary"), "3000:2");
+
+    scroll_and_take(&mut engine, node, ScrollMotion::End);
+    assert!(engine.turns(0).pop().unwrap().writes.is_empty());
+    assert_eq!(text_of(&mut engine, "summary"), "3000:2");
+}
+
+#[cfg(not(exact_native))]
+#[test]
+fn hostless_scroll_skips_scrollend_when_absent_unmounted_or_inert() {
+    let without_scrollend = r#"component App:
+  state top = 0
+  action moved(x: number, y: number):
+    top = y
+  view:
+    column:
+      scroll width=200 height=80 scroll=moved testId="list":
+        column width=200 height=300 flex-shrink=0
+      text `${top}` testId="summary"
+"#;
+    let (mut engine, node) = boot(without_scrollend);
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(80.));
+    assert_eq!(text_of(&mut engine, "summary"), "80");
+
+    let unmounts = r#"component App:
+  state visible = true
+  state top = 0
+  state stops = 0
+  action moved(x: number, y: number):
+    top = y
+    visible = false
+  action stop:
+    stops = stops + 1
+  view:
+    column:
+      if visible:
+        scroll width=200 height=80 scroll=moved scrollend=stop testId="list":
+          column width=200 height=300 flex-shrink=0
+      text `${top}:${stops}` testId="summary"
+"#;
+    let (mut engine, node) = boot(unmounts);
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(80.));
+    assert_eq!(text_of(&mut engine, "summary"), "80:0");
+    assert_eq!(
+        engine
+            .sync(Question::Find {
+                test_id: "list".into()
+            })
+            .unwrap(),
+        Answered::Node(None)
+    );
+
+    let becomes_inert = r#"component App:
+  state muted = false
+  state top = 0
+  state stops = 0
+  action moved(x: number, y: number):
+    top = y
+    muted = true
+  action stop:
+    stops = stops + 1
+  view:
+    column:
+      column inert=muted:
+        scroll width=200 height=80 scroll=moved scrollend=stop testId="list":
+          column width=200 height=300 flex-shrink=0
+      text `${top}:${stops}` testId="summary"
+"#;
+    let (mut engine, node) = boot(becomes_inert);
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(80.));
+    assert_eq!(text_of(&mut engine, "summary"), "80:0");
+}
+
+#[cfg(not(exact_native))]
+#[test]
+fn hostless_scroll_keeps_committed_writes_when_scrollend_refuses_and_refuses_when_scrollend_only() {
+    let with_scroll = r#"component App:
+  state left = -1
+  state n = 1
+  state log = ""
+  action moved(x: number, y: number):
+    left = x
+    n = 0.5
+  action stop(parts: string):
+    log = parts
+  view:
+    column:
+      scroll width=200 height=60 overflow-x="auto" overflow-y="hidden" scroll=moved scrollend=stop(range(n).join(",")) testId="list":
+        row:
+          column width=200 height=50 flex-shrink=0
+          column width=200 height=50 flex-shrink=0
+      text `${left}:${n}:${log}` testId="summary"
+"#;
+    let (mut engine, node) = boot(with_scroll);
+    scroll_and_take(&mut engine, node, ScrollMotion::Offset(200.));
+    let turn = engine.turns(0).pop().unwrap();
+    assert_eq!(turn.verdict, Verdict::Accepted);
+    let Cause::Event(Event::Scroll {
+        position: Some(pos),
+        ..
+    }) = turn.cause
+    else {
+        panic!("missing scroll position: {:?}", turn.cause);
+    };
+    assert_eq!((pos.offset, pos.maximum), (200., 200.));
+    assert!(engine.refusal(turn.index).is_none());
+    assert!(engine.action_refusal(turn.index).is_none());
+    assert_eq!(text_of(&mut engine, "summary"), "200:0.5:");
+
+    let scrollend_only = r#"component App:
+  state n = 0.5
+  state log = ""
+  action stop(parts: string):
+    log = parts
+  view:
+    column:
+      scroll width=200 height=60 overflow-x="auto" overflow-y="hidden" scrollend=stop(range(n).join(",")) testId="list":
+        row:
+          column width=200 height=50 flex-shrink=0
+          column width=200 height=50 flex-shrink=0
+      text `${n}:${log}` testId="summary"
+"#;
+    let (mut engine, node) = boot(scrollend_only);
+    assert_eq!(
+        engine.post(Event::Scroll {
+            node,
+            motion: ScrollMotion::Offset(200.),
+            position: None,
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::CommitRefused);
+    let turn = engine.turns(0).pop().unwrap();
+    assert_eq!(turn.verdict, Verdict::CommitRefused);
+    assert!(turn.writes.is_empty(), "{:?}", turn.writes);
+    assert!(engine.action_refusal(turn.index).is_some());
+    assert_eq!(text_of(&mut engine, "summary"), "0.5:");
+}
+
+#[cfg(exact_native)]
+#[test]
+fn native_event_scroll_defers_scrollend_to_completed_observation() {
+    let src = r#"component App:
+  state left = -1
+  state stops = 0
+  action moved(x: number, y: number):
+    left = x
+  action stop:
+    stops = stops + 1
+  view:
+    column:
+      scroll width=200 height=60 overflow-x="auto" overflow-y="hidden" scroll=moved scrollend=stop testId="list":
+        row:
+          column width=200 height=50 flex-shrink=0
+          column width=200 height=50 flex-shrink=0
+      text `${left}:${stops}` testId="summary"
+"#;
+    let (mut engine, mut scroll) = boot_report(src);
+    if let Some(rev) = scroll_and_take(&mut engine, scroll.node, ScrollMotion::Offset(200.)) {
+        scroll.revision = rev.header.revision;
+        scroll.generation = rev.header.generation;
+    }
+    assert_eq!(text_of(&mut engine, "summary"), "200:0");
+    assert_eq!(
+        report(&mut engine, scroll, "200", exact_scene::Phase::Completed),
+        Verdict::Accepted
+    );
+    assert_eq!(text_of(&mut engine, "summary"), "200:1");
+}

@@ -33,7 +33,7 @@ exact setup
 
 `rustup` fetches the pinned compiler the first time. The install takes several minutes and puts `exact` in Cargo's `bin` directory, which `rustup` adds to your `PATH`. Keep the clone: `exact` uses its sources to build apps. `exact setup` reports which platforms this machine can build for.
 
-iOS and macOS need Xcode. Android needs the Android SDK and NDK. Windows needs the Visual Studio C++ build tools. For iOS and Android, also add their Rust targets from the clone:
+iOS and macOS need Xcode. Android needs JDK 17 or newer, the Android SDK with platform 36, build-tools and the NDK, and the Kotlin compiler (on macOS, the one in Android Studio; otherwise `kotlinc` on `PATH`, or set `KOTLINC`). Windows needs the Visual Studio C++ build tools. For iOS and Android, also add their Rust targets from the clone:
 
 ```sh
 rustup target add aarch64-apple-ios-sim aarch64-linux-android

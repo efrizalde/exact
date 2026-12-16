@@ -64,7 +64,7 @@ fn a_queued_microtask_that_throws_fails_the_call() {
         .call_with_turn_host(&module, "run", &[], None, &turn(Some(0)))
         .expect_err("the queued throw fails the call");
     assert!(
-        matches!(&fault, RuntimeFault::RuntimeError { detail } if detail.contains("queued boom")),
+        matches!(&fault, RuntimeFault::RuntimeError { detail, .. } if detail.contains("queued boom")),
         "{fault:?}"
     );
     let plain = engine(config(0))

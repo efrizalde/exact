@@ -34,6 +34,8 @@ What crosses a boundary is a record generated from the schema.
 
 A feature an app does not use costs it no bytes, launch time or runtime work. An optional subsystem is its own link unit, reached only from the generated registry: no cargo features on core crates, no constructor-time registries, and on Apple Swift no new `#if` feature or acceptance matrices inside `SessionView` (route optional hooks through generated `Links.swift` stubs). An always-on feature is a recorded exception, with both reasons.
 
+Use the [source growth rubric](../llp/1177.010.000-reviewing-source-growth.principle.md) to review shared and optional code separately.
+
 *Checked by:* ratchets on hello's size, launch and web bytes (LLP 1172.006 E9); an unused package's cost, gated at zero (E12); Swift preprocessor and formatting checks in `apple/tests/source_contract.rs`.
 
 ## P10. Every navigable state is a URL

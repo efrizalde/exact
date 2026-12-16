@@ -817,17 +817,18 @@ fn uikit_selects_only_the_declared_press_cues() {
     let src = r#"component App:
   state heavy = false
   view:
-    button "Choose" -exact-press-haptic=(heavy ? "impact-heavy" : "selection")
+    button "Choose" -exact-press-haptic=CUE
 "#;
-    let plan = contract::compile(src).unwrap();
-    let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
-    assert!(
-        links.contains("PaintOp::press_haptic(5)") && links.contains("PaintOp::press_haptic(1)")
-    );
-    assert!(exact_core_link::emit_appkit(&plan, false, false, true, false).is_err());
-    let quiet =
-        contract::compile(&src.replace(r#"(heavy ? "impact-heavy" : "selection")"#, r#""none""#))
-            .unwrap();
+    let compile = |cue: &str| contract::compile(&src.replace("CUE", cue)).unwrap();
+    for first in ["impact-heavy", "selection"] {
+        let plan = compile(&format!(r#"(heavy ? "{first}" : "selection")"#));
+        let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        assert!(links.contains("PaintOp::press_haptic(1)"));
+        let heavy = links.contains("PaintOp::press_haptic(5)");
+        assert_eq!(heavy, first == "impact-heavy");
+        assert!(exact_core_link::emit_appkit(&plan, false, false, true, false).is_err());
+    }
+    let quiet = compile(r#""none""#);
     let links = exact_core_link::emit_uikit(&quiet, false, false, false, false).unwrap();
     assert!(links.contains("native: None"));
 }
@@ -1446,6 +1447,8 @@ mod bodies;
 mod edges;
 #[path = "product_native/filters.rs"]
 mod filters;
+#[path = "product_native/line_clamp.rs"]
+mod line_clamp;
 
 #[test]
 fn linear_background_needs_a_native_box_and_its_paint_table() {

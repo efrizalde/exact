@@ -1,0 +1,19 @@
+component Drawer:
+  state size = 64
+  state releases = 0
+  state speed = 0
+  action resize(h: number, v: number):
+    size = h
+    speed = v
+    releases = releases + 1
+  action toggle:
+    size = size > 90 ? 64 : 124
+  view:
+    column width="100%" padding=16 gap=8:
+      text "Pull the handle up to open the drawer"
+      column height=64
+      column height=`${size}px` width="100%" padding=10 background-color="#c8d9fb" border-radius=12 box-sizing="border-box" role="group" aria-label="Adjustable drawer" testId="drawer" gesture="height-drag(min=64, max=124, detents=64 124)" heightrelease=resize:
+        text "Handle" font-size=18
+      text `Height: ${size}, releases: ${releases}` testId="result"
+      text `Speed: ${speed}` testId="speed"
+      button "Toggle drawer" height=44 press=toggle

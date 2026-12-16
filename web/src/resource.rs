@@ -453,12 +453,10 @@ fn nested(
                     if head.is_none()
                         && !inert_key
                         && (nav
-                            && (crate::routes::joined(plan)
+                            && (document_root && crate::routes::has_pattern_shell(plan)
+                                || crate::routes::joined(plan)
                                 || census.development && plan.router.is_some()
-                                || plan
-                                    .handlers
-                                    .iter()
-                                    .any(|h| h.event == exact_plan::EventKind::Navigate))
+                                || crate::routes::has_navigate_handler(plan))
                             || prop == PropId::Value && tag == "select" && !controlled()
                             || prop == PropId::SemanticTag
                             || matches!(

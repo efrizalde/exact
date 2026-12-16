@@ -1,0 +1,35 @@
+component App:
+  state enabled = false
+  state includeRead = true
+  state locked = false
+  state amount = 10
+  state trail = ""
+  state steps = 0
+  state commits = 0
+  action check(code: string, next: bool):
+    enabled = next
+    trail = trail + code
+  action include(next: bool):
+    includeRead = next
+    trail = trail + "S"
+  action preview(next: number):
+    amount = next
+    steps = steps + 1
+  action commit(next: number):
+    amount = next
+    commits = commits + 1
+  action lock:
+    locked = !locked
+  view:
+    column gap=7 padding=16:
+      text "Message preferences" role="heading" aria-level=1 font-size="1.25rem"
+      text "Flag messages for review"
+      input type="checkbox" checked=enabled input=check("I") change=check("C") disabled=locked aria-label="Flag" width=40 height=34
+      text "Include read messages"
+      input type="checkbox" switch checked=includeRead change=include disabled=locked aria-label="Include read" width=60 height=34
+      text "Messages per batch"
+      input type="range" min=5 max=50 step=5 value=amount input=preview change=commit disabled=locked aria-label="Batch size" width=280 height=42
+      button "Lock" press=lock
+      text `Status ${enabled ? "flagged" : "plain"} ${includeRead ? "all" : "unread"} ${amount}`
+      text `Trail ${trail}`
+      text `Adjustments ${steps} / ${commits}`

@@ -1,15 +1,10 @@
-// Law 2 of LLP 1183.009 §5: the engine line holds. With the checkout at another commit; with
-// a file changed under its `game/`, `gpu/` or `android/shell/`, or in the root manifest, the root
-// toolchain file or a JavaScript manifest; with a profile or a package field in the game's manifest that is not the engine's;
-// or with the game's lock resolving a crate the engine's lock names to another version: every
-// command of a game's directory refuses and names the fix, the crate among it, and runs
-// nothing. Each case is a game made on a scratch engine with a Git of its own, read by Git as
-// the tool reads any checkout. The seeds are the check skipped, which lets every command run,
-// and a lock made fresh, whose other version `new` refuses before it leaves a game behind.
+// LLP 1183.009 §5, law 2. Every command refuses a broken engine pin and names the fix.
+// Each case gets a copy of the same scaffold and its own real Git checkout.
+// Two seeds bypass the check or resolve a fresh lock in place of the engine's.
 import { afterAll, describe, setDefaultTimeout, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { stat, utimes } from 'node:fs/promises';
-import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { BODIES, main as command, NAMES } from '../tool.mjs';
 import { assertLock, cargoEnv, engineState, holds, INPUTS, OUTPUTS, readGame, Refusal } from '../line.mjs';
@@ -23,20 +18,24 @@ const main = (argv, options = {}) => command(argv, { ...scratched, ...options })
 
 const root = scratch('line'), read = (...path) => readFileSync(join(...path), 'utf8');
 afterAll(root.remove);
-let made = 0;
-/** A scratch engine and a game on it, of this case alone. */
-function fresh(lock = copiedLock) {
-  const at = join(root.dir, String(made++)), engine = scratchEngine(at);
-  return { at, engine, game: scaffold({ engine, dir: join(at, 'skiff'), lock, env: {} }).dir };
+const template = scaffold({ engine: scratchEngine(join(root.dir, 'seed')), dir: join(root.dir, 'skiff'), lock: copiedLock, env: {} }).dir;
+rmSync(join(template, 'engine'));
+
+function fresh() {
+  const at = mkdtempSync(join(root.dir, 'case-')), engine = scratchEngine(at);
+  const game = join(at, 'skiff');
+  cpSync(template, game, { recursive: true });
+  symlinkSync(engine, join(game, 'engine'), 'dir');
+  return { at, engine, game };
 }
 const edit = (file, from, to) => { const text = read(file); assert(text.includes(from), `${file} holds ${from}`); writeFileSync(file, text.replace(from, to)); };
 /** A crate the engine's lock names once and takes from a registry, with a version it does not name. */
-function another(engine) {
-  const packages = Bun.TOML.parse(read(engine, 'game/Cargo.lock')).package, crate = packages.find(p => p.checksum && packages.filter(q => q.name === p.name).length === 1);
-  return { ...crate, other: `${crate.version.split('.')[0]}.999.0`, entry: `name = "${crate.name}"\nversion = "${crate.version}"` };
-}
+const packages = Bun.TOML.parse(read(template, 'Cargo.lock')).package;
+const pinned = packages.find(p => p.checksum && packages.filter(q => q.name === p.name).length === 1);
+const crate = { ...pinned, other: `${pinned.version.split('.')[0]}.999.0`, entry: `name = "${pinned.name}"\nversion = "${pinned.version}"` };
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const wrongSource = new RegExp(`^Cargo\\.lock holds ${escaped(crate.name)} ${escaped(crate.version)} from another source, or with another checksum, than the engine's lock; fix: rm Cargo\\.lock && \\./game engine --at engine, which seeds the lock again from the engine's$`);
 const RAN = NAMES.filter(name => name !== 'engine');
 /** The commands' bodies replaced by a record of what ran: the check before them is the tool's own. */
 function spied() {
@@ -146,20 +145,17 @@ const BROKEN = {
     edit(join(game, 'Cargo.toml'), 'license.workspace = true\n', '');
     return /^Cargo\.toml's package\.license is absent, and the engine's is "[^"]+"; fix: write license\.workspace = true under \[package\] in Cargo\.toml$/;
   },
-  'the lock resolving a crate the engine names to another version': ({ engine, game }) => {
-    const crate = another(engine);
+  'the lock resolving a crate the engine names to another version': ({ game }) => {
     edit(join(game, 'Cargo.lock'), crate.entry, `name = "${crate.name}"\nversion = "${crate.other}"`);
     return new RegExp(`^Cargo\\.lock resolves ${escaped(crate.name)} to ${escaped(crate.other)}, and the engine's lock names ${escaped(crate.version)}; fix: cargo update -p ${escaped(crate.name)}@${escaped(crate.other)} --precise ${escaped(crate.version)}$`);
   },
-  'the lock resolving a crate from another source': ({ engine, game }) => {
-    const crate = another(engine);
+  'the lock resolving a crate from another source': ({ game }) => {
     edit(join(game, 'Cargo.lock'), `${crate.entry}\nsource = "${crate.source}"`, `${crate.entry}\nsource = "registry+another-index"`);
-    return new RegExp(`^Cargo\\.lock holds ${escaped(crate.name)} ${escaped(crate.version)} from another source, or with another checksum, than the engine's lock; fix: rm Cargo\\.lock && \\./game engine --at engine, which seeds the lock again from the engine's$`);
+    return wrongSource;
   },
-  'the lock holding another checksum for a crate': ({ engine, game }) => {
-    const crate = another(engine);
+  'the lock holding another checksum for a crate': ({ game }) => {
     edit(join(game, 'Cargo.lock'), `checksum = "${crate.checksum}"`, `checksum = "${'0'.repeat(64)}"`);
-    return new RegExp(`^Cargo\\.lock holds ${escaped(crate.name)} ${escaped(crate.version)} from another source, or with another checksum, than the engine's lock; fix: rm Cargo\\.lock && \\./game engine --at engine, which`);
+    return wrongSource;
   },
   'no lock': ({ game }) => {
     rmSync(join(game, 'Cargo.lock'));
@@ -343,7 +339,7 @@ esac
   });
 
   test('seeded: a lock made fresh instead of seeded is refused by new, which names the crate and leaves no game', () => {
-    const at = join(root.dir, 'fresh'), engine = scratchEngine(at), crate = another(engine);
+    const at = join(root.dir, 'fresh'), engine = scratchEngine(at);
     // What a resolution from nothing gives: the newest version of a crate, where the engine's lock keeps an older one.
     const made = (dir, from) => writeFileSync(join(dir, 'Cargo.lock'), read(from, 'game/Cargo.lock').replace(crate.entry, `name = "${crate.name}"\nversion = "${crate.other}"`));
     assert.throws(() => scaffold({ engine, dir: join(at, 'skiff'), lock: made }), new RegExp(`^Refusal: Cargo\\.lock resolves ${escaped(crate.name)} to ${escaped(crate.other)}, and the engine's lock names ${escaped(crate.version)}; fix: cargo update -p ${escaped(crate.name)}@${escaped(crate.other)} --precise ${escaped(crate.version)}$`));
@@ -406,10 +402,9 @@ describe('the launcher and the engine command', () => {
   });
 
   test('the fix a lock of another source names puts the engine\'s entry back', async () => {
-    const { engine, game } = fresh(), crate = another(engine), { ran, commands } = spied();
-    edit(join(game, 'Cargo.lock'), `checksum = "${crate.checksum}"`, `checksum = "${'0'.repeat(64)}"`);
-    const refused = await main(['--dir', game, 'test'], { commands }).then(() => null, error => error.message);
-    assert.match(refused, /; fix: rm Cargo\.lock && \.\/game engine --at engine, which seeds the lock again from the engine's$/);
+    const { engine, game } = fresh(), { ran, commands } = spied();
+    const refusal = BROKEN['the lock holding another checksum for a crate']({ game });
+    await assert.rejects(main(['--dir', game, 'test'], { commands }), { message: refusal });
     // As printed, from the game's directory: the lock goes, and the engine command seeds it.
     rmSync(join(game, 'Cargo.lock'));
     await main(['--dir', game, 'engine', '--at', 'engine'], { cwd: game, commands, lock: copiedLock });

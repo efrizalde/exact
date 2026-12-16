@@ -1,5 +1,6 @@
 //! Scalar leaves update through the same prepared rows and DOM patcher.
 use crate::{active, plan::Plan, projection::props};
+use exact_kernel_style::PropId;
 use exact_plan::{BindingKind, NodesId, Opcode, TypeKind};
 use std::collections::BTreeSet;
 
@@ -7,7 +8,6 @@ use std::collections::BTreeSet;
 // behind an editable textarea, including through a derive.
 pub(crate) fn text_preview(plan: &Plan) -> bool {
     use crate::projection::nodes;
-    use exact_kernel_style::PropId;
     let visible = |n: &exact_plan::NodesRow| crate::regions::included(plan, n.parent, n.arm);
     let drafts = plan
         .view_nodes()
@@ -31,7 +31,6 @@ pub(crate) fn row_covers_value(
     site: NodesId,
     binding: &exact_plan::BindingsRow,
 ) -> Result<bool, String> {
-    use exact_kernel_style::PropId;
     if !scope.flat
         || scope.direct_rows
         || plan.facts.development
@@ -90,24 +89,18 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
             })
             .collect::<BTreeSet<_>>();
         let mut observed = BTreeSet::new();
+        let mut exclude = |reads: BTreeSet<u32>| {
+            for id in reads {
+                eligible.remove(&id);
+            }
+        };
         for (id, node) in plan.nodes.iter().enumerate() {
             // List styling copies each immediate row before the DOM attaches it.
             let copied = flat
                 && node.parent.is_some_and(|parent| {
-                    props::has_prop(
-                        plan,
-                        parent.0 as usize,
-                        exact_kernel_style::PropId::Virtualized,
-                    )
+                    props::has_prop(plan, parent.0 as usize, PropId::Virtualized)
                 });
-            let leaf = plan
-                .nodes_at(Some(NodesId(id as u32)), node.arm)
-                .next()
-                .is_none()
-                && plan
-                    .regions_at(Some(NodesId(id as u32)), node.arm)
-                    .next()
-                    .is_none();
+            let leaf = matches!(plan.children(Some(NodesId(id as u32)), node.arm), ([], []));
             let mut arm = node.arm;
             let mut repeated = false;
             while let Some(current) = arm {
@@ -133,11 +126,8 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                         )
                     }));
                 }
-                let ops = exact_plan::bytecode::instructions(plan.code(binding.expr))
+                let body = exact_plan::bytecode::instructions(plan.code(binding.expr))
                     .map(Result::unwrap)
-                    .collect::<Vec<_>>();
-                let body = ops
-                    .iter()
                     .filter(|i| i.op != Opcode::Return)
                     .collect::<Vec<_>>();
                 let direct = body.first().is_some_and(|i| i.op == Opcode::LoadSlot)
@@ -147,33 +137,22 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                             && body[1].op == Opcode::Call
                             && body[1].args[0] == exact_plan::Stdlib::ToString as u64);
                 let plain = binding.kind == BindingKind::Prop
-                    && [
-                        exact_kernel_style::PropId::Text as u16,
-                        exact_kernel_style::PropId::Value as u16,
-                    ]
-                    .contains(&binding.id)
-                    || flat
-                        && binding.kind == BindingKind::Prop
-                        && matches!(
-                            exact_kernel_style::PropId::from_wire(binding.id),
-                            Some(
-                                exact_kernel_style::PropId::Checked
-                                    | exact_kernel_style::PropId::AccessibilityChecked
-                            )
-                        );
+                    && match PropId::from_wire(binding.id) {
+                        Some(PropId::Text | PropId::Value) => true,
+                        Some(PropId::Checked | PropId::AccessibilityChecked) => flat,
+                        _ => false,
+                    };
                 if copied || !leaf || !direct || !plain {
-                    eligible.retain(|id| !reads.contains(id));
+                    exclude(reads);
                 }
             }
             for argument in crate::drawing::codes(plan, &node) {
-                let reads = active::access(plan, argument, Opcode::LoadSlot);
-                eligible.retain(|id| !reads.contains(id));
+                exclude(active::access(plan, argument, Opcode::LoadSlot));
             }
         }
         for region in &plan.regions {
-            let mut reads = active::access(plan, region.subject, Opcode::LoadSlot);
-            reads.extend(active::access(plan, region.key, Opcode::LoadSlot));
-            eligible.retain(|id| !reads.contains(id));
+            exclude(active::access(plan, region.subject, Opcode::LoadSlot));
+            exclude(active::access(plan, region.key, Opcode::LoadSlot));
         }
         eligible.retain(|id| observed.contains(id));
         eligible

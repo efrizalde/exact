@@ -345,8 +345,9 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
         (true, " scrollend=settled"),
     ] {
         for (hidden, visibility) in [(false, ""), (true, r#" visibility="hidden""#)] {
-            let source = format!(
-                r#"component App
+            for wrapper in ["", "view height=200\n        "] {
+                let source = format!(
+                    r#"component App
   state y = 0
   action moved(x: number, v: number, e: ScrollEvent)
     y = v
@@ -354,15 +355,16 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
     y = 1
   view
     scroll height=100{callback}
-      view height=200
-        text "Label"{visibility}
+      {wrapper}text "Label"{visibility}
 "#
-            );
-            let mask = generated_mask(&contract::compile(&source).unwrap());
-            assert_eq!(
-                (mask & SCROLL_ACTIONS != 0, mask & HIDDEN_TEXT != 0),
-                (scroll, hidden)
-            );
+                );
+                let mask = generated_mask(&contract::compile(&source).unwrap());
+                assert_eq!(
+                    (mask & SCROLL_ACTIONS != 0, mask & HIDDEN_TEXT != 0),
+                    (scroll, hidden),
+                    "{source}"
+                );
+            }
         }
     }
 }

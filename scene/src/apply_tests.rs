@@ -146,7 +146,7 @@ pub(super) fn populate_all_sides_for_node(
     sides
         .slops
         .insert(key, (Slop { node, top: 4.0, right: 4.0, bottom: 4.0, left: 4.0 }, String::new()));
-    sides.sites.insert(key, (Site { node, site: node }, String::new()));
+    sides.sites.insert(key, (Site::new(node, node), String::new()));
     sides.paints.insert(
         key,
         (
@@ -333,6 +333,9 @@ pub(super) fn populate_all_sides_for_node(
         sides.drop_targets.insert(key, (DropTarget::new(node, 4, 1, 1, 1), "link".into()));
         sides.press_cues.insert(key, (PressCue::new(node, 1), String::new()));
         sides.text_selections.insert(key, (TextSelection::new(node, 1), String::new()));
+        sides
+            .paragraph_links
+            .insert(key, (ParagraphLinks::new(node), "0:1:https://example.org/".into()));
         let mut ramp = GradientRamp { count: 2, ..Default::default() };
         ramp.stops[0] = GradientStop::new(0., 0xff000000);
         ramp.stops[1] = GradientStop::new(1., 0xffffffff);

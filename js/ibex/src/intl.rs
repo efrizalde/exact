@@ -38,10 +38,9 @@ pub struct IntlProvider {
 impl IntlProvider {
     /// Decode and verify an immutable `icu.postcard` blob (`BufferProvider`, zero compiled data).
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, RuntimeFault> {
-        let catalogue =
-            IntlCatalogue::from_postcard(bytes).map_err(|detail| RuntimeFault::RuntimeError {
-                detail: format!("invalid icu.postcard blob: {detail}"),
-            })?;
+        let catalogue = IntlCatalogue::from_postcard(bytes).map_err(|detail| {
+            RuntimeFault::runtime_error(format!("invalid icu.postcard blob: {detail}"))
+        })?;
         Ok(Self {
             catalogue: Rc::new(RefCell::new(catalogue)),
         })

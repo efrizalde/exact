@@ -100,28 +100,44 @@ export async function shortcutHints(build, visit) {
   });
 }
 
-export async function followingHints(build, visit) {
-  const manifest = {name:'Hints', app:{id:'dev.exact.hints',name:'Hints'}, web_tooltips:{
+async function visitHints(build, visit, name, contract, run, policy = {}) {
+  const manifest = {name:'Hints', app:{id:'dev.exact.hints',name:'Hints'}, web_shortcuts:{}, web_tooltips:{
     focus_delay_ms:100, hover_delay_ms:380, follow_on_resize:true, pointer_center_max_width:160,
-    placement:'below', viewport_inset:6, dismiss_on_keydown:true,
+    placement:'below', viewport_inset:6, dismiss_on_keydown:true, ...policy,
   }};
-  const {result,out} = build('following-hints', source.replace('Use the preview controls to zoom in or out. '.repeat(12), 'Fit graph'), false, {'app.json':JSON.stringify(manifest)});
+  const {result,out} = build(name, contract, false, {'app.json':JSON.stringify(manifest)});
   expect(result.exitCode, result.stdout.toString()).toBe(0);
   await visit(readFileSync(join(out,'index.html'),'utf8'), async (page, url) => {
     await page.setViewportSize({width:800,height:600});
     await page.goto(url.href);
-    await page.addStyleTag({content:'button[aria-controls]{width:160px;margin-left:15vw;padding:0;border:0}'});
     await page.clock.install();
     await page.clock.pauseAt(new Date(Date.now()+1000));
     const tip = page.locator('[role=tooltip]:popover-open');
     const center = async (anchor, offset) => {
+      expect(await tip.count()).toBe(1);
       const box = await tip.boundingBox(), target = await anchor.boundingBox();
       expect(Math.abs(box.x + box.width / 2 - (target.x + (offset ?? target.width / 2)))).toBeLessThan(1);
       expect(box.y).toBeGreaterThanOrEqual(target.y + target.height);
       expect(box.x).toBeGreaterThanOrEqual(6);
     };
+    const resize = async width => {
+      await page.evaluate(() => {
+        window.resized = new Promise(resolve => window.addEventListener('resize', () => resolve(true), {once:true}));
+      });
+      await page.setViewportSize({width,height:600});
+      await page.evaluate(() => window.resized);
+    };
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    await run(page, tip, center, resize);
+    expect(errors).toEqual([]);
+  });
+}
+
+export async function followingHints(build, visit) {
+  const contract = source.replace('Use the preview controls to zoom in or out. '.repeat(12), 'Fit graph');
+  await visitHints(build, visit, 'following-hints', contract, async (page, tip, center, resize) => {
+    await page.addStyleTag({content:'button[aria-controls]{width:160px;margin-left:15vw;padding:0;border:0}'});
     const change = async text => tip.evaluate((node, text) => new Promise(resolve => {
       const observer = new ResizeObserver(() => {
         observer.disconnect();
@@ -154,11 +170,7 @@ export async function followingHints(build, visit) {
       await anchor.evaluate(n=>n.style.transform='');
       await page.clock.runFor(50);
       await center(anchor);
-      await page.evaluate(() => {
-        window.resized = new Promise(resolve => window.addEventListener('resize', () => resolve(true), {once:true}));
-      });
-      await page.setViewportSize({width:modal ? 760 : 720,height:600});
-      await page.evaluate(() => window.resized);
+      await resize(modal ? 760 : 720);
       expect(await anchor.evaluate(n=>document.activeElement===n)).toBe(true);
       await center(anchor);
       await update(anchor);
@@ -200,6 +212,176 @@ export async function followingHints(build, visit) {
         expect(await tip.count()).toBe(0);
       }
     }
-    expect(errors).toEqual([]);
+  });
+}
+
+export async function pointerPolicies(build, visit) {
+  const contract = `component App:
+  view:
+    column:
+      button "A" width=200 height=40 aria-controls="first"
+      text "First" id="first" role="tooltip" popover="manual"
+      button "B" width=200 height=40
+      view width=600 height=120 testId="background"
+`;
+  for (const drag of [false, true]) for (const background of [false, true]) {
+    const policy = {ignore_drags:drag, dismiss_on_background_move:background};
+    await visitHints(build, visit, `pointer-policy-${drag}-${background}`, contract, async (page, tip) => {
+      const a = page.getByRole('button', {name:'A'});
+      const box = await a.boundingBox();
+      expect(await page.evaluate(() => document.elementFromPoint(20, 500) === document.documentElement)).toBe(true);
+      for (const y of [150, 500]) {
+        await page.mouse.move(10, 150);
+        for (const visible of [false, true]) {
+          await page.getByRole('button', {name:'B'}).focus();
+          await page.keyboard.press('Shift+Tab');
+          await page.clock.runFor(visible ? 100 : 50);
+          expect(await tip.count()).toBe(visible ? 1 : 0);
+          if (visible) {
+            const target = y === 500 ? page.locator('html') : page.getByTestId('background');
+            await target.dispatchEvent('pointerover', {pointerType:'mouse', clientX:20, clientY:y});
+            expect(await tip.count()).toBe(1);
+          }
+          await page.mouse.move(visible ? 30 : 20, y);
+          await page.clock.runFor(100);
+          expect(await tip.count()).toBe(background ? 0 : 1);
+          expect(await a.evaluate(n => n === document.activeElement)).toBe(true);
+        }
+      }
+
+      await page.mouse.down();
+      await page.mouse.move(box.x + 30, box.y + 20);
+      await page.clock.runFor(380);
+      expect(await tip.count()).toBe(drag ? 0 : 1);
+      await page.mouse.up();
+      await page.mouse.move(10, 500);
+      await page.mouse.move(box.x + 30, box.y + 20);
+      await page.clock.runFor(380);
+      expect(await tip.allTextContents()).toEqual(['First']);
+    }, policy);
+  }
+}
+
+export async function pointerHints(build, visit, engine) {
+  const contract = `component App:
+  view:
+    row:
+      button "A" width=200 height=40 aria-controls="first"
+      text "First" id="first" role="tooltip" popover="manual"
+      button width=200 height=40 aria-controls="second":
+        text "B" testId="label"
+      text "Second" id="second" role="tooltip" popover="manual"
+      view width=200 height=60 padding=10 testId="outer" aria-describedby="outer-hint":
+        button "Inner" width=100 height=40 aria-controls="inner-hint"
+      text "Outer hint" id="outer-hint" role="tooltip" popover="manual"
+      text "Inner hint" id="inner-hint" role="tooltip" popover="manual"
+`;
+  await visitHints(build, visit, 'pointer-hints-' + engine, contract, async (page, tip, center) => {
+    const a = page.getByRole('button', {name:'A'}), b = page.getByRole('button', {name:'B'});
+    const box = await b.boundingBox(), x = Math.round(box.x + 30), y = Math.round(box.y + box.height / 2);
+    await page.mouse.move(x, y);
+    for (const visible of [false, true]) {
+      await page.keyboard.press('Tab');
+      if (visible) await page.keyboard.press('Shift+Tab');
+      expect(await a.evaluate(n => n === document.activeElement)).toBe(true);
+      await page.clock.runFor(visible ? 100 : 50);
+      if (visible) await center(a);
+      else expect(await tip.count()).toBe(0);
+
+      await page.mouse.move(x + 3, y);
+      expect(await tip.count()).toBe(0);
+      await page.clock.runFor(200);
+      await page.mouse.move(x + 10, y);
+      await page.clock.runFor(179);
+      expect(await tip.count()).toBe(0);
+      await page.clock.runFor(1);
+      await center(b, x + 3 - box.x);
+      expect(await a.evaluate(n => n === document.activeElement)).toBe(true);
+
+      if (visible) await page.mouse.click(x + 10, y);
+      else await page.keyboard.press('x');
+      expect(await tip.count()).toBe(0);
+      await page.mouse.move(x, y);
+      await page.getByTestId('label').evaluate(child => {
+        child.dispatchEvent(new PointerEvent('pointerover', {bubbles:true, pointerType:'mouse', relatedTarget:child.parentElement}));
+      });
+      await page.clock.runFor(380);
+      expect(await tip.count()).toBe(0);
+    }
+    await page.mouse.move(1, 599);
+    await page.mouse.move(x, y);
+    await page.clock.runFor(380);
+    await center(b, x - box.x);
+
+    const outer = await page.getByTestId('outer').boundingBox();
+    const inner = await page.getByRole('button', {name:'Inner'}).boundingBox();
+    const edge = outer.x + 5, middle = inner.x + inner.width / 2;
+    await page.mouse.move(1, 599);
+    const hints = [];
+    for (const left of [edge, middle, edge]) {
+      await page.mouse.move(left, inner.y + inner.height / 2);
+      await page.clock.runFor(380);
+      hints.push(await tip.allTextContents());
+    }
+    expect(hints).toEqual([['Outer hint'], ['Inner hint'], ['Outer hint']]);
+
+    await page.mouse.move(1, 599);
+    await page.mouse.down();
+    await page.mouse.move(x, y);
+    await page.clock.runFor(380);
+    await center(b, x - box.x);
+    await page.mouse.up();
+  });
+}
+
+export async function dialogHints(build, visit) {
+  const contract = `component App:
+  action open:
+    showModal("settings")
+  view:
+    column:
+      button "Open" aria-keyshortcuts="Control+O" press=open
+      dialog id="settings":
+        button "Close" width=200 height=40 aria-controls="hint"
+        text "Close" id="hint" role="tooltip" popover="manual"
+`;
+  await visitHints(build, visit, 'dialog-hints', contract, async (page, tip, center, resize) => {
+    await page.addStyleTag({content:'dialog{position:fixed;inset:180px auto auto 50vw;margin:0;padding:0;border:0}'});
+    const close = page.getByRole('button', {name:'Close'});
+    await page.keyboard.press('Control+o');
+    const box = await close.boundingBox(), x = Math.round(box.x + 30), y = Math.round(box.y + box.height / 2);
+    await page.clock.runFor(100);
+    await center(close);
+    for (const type of ['pointerover', 'pointermove'])
+      await close.dispatchEvent(type, {pointerType:'touch', clientX:x + 1, clientY:y});
+    await close.dispatchEvent('pointermove', {pointerType:'mouse', buttons:1, clientX:x + 2, clientY:y});
+    await center(close);
+
+    await page.mouse.move(x, y);
+    await page.clock.runFor(379);
+    expect(await tip.count()).toBe(0);
+    await page.clock.runFor(1);
+    await center(close, x - box.x);
+    await page.locator('dialog').evaluate(n => {
+      window.dialogClosed = new Promise(resolve => n.addEventListener('close', () => resolve(true), {once:true}));
+    });
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.dialogClosed);
+    expect(await tip.count()).toBe(0);
+
+    await page.keyboard.press('Control+o');
+    await page.clock.runFor(9);
+    // Replay the layout boundary at a fixed point in the focus delay, independent of frame timing.
+    await close.dispatchEvent('pointerover', {pointerType:'mouse', clientX:x, clientY:y});
+    await page.clock.runFor(90);
+    expect(await tip.count()).toBe(0);
+    await page.clock.runFor(1);
+    await center(close);
+    await close.dispatchEvent('pointermove', {pointerType:'mouse', clientX:x, clientY:y});
+    await resize(1200);
+    await page.clock.runFor(50);
+    expect((await close.boundingBox()).x).toBeGreaterThan(x);
+    expect(await close.evaluate(n => n === document.activeElement && !n.matches(':hover'))).toBe(true);
+    await center(close);
   });
 }

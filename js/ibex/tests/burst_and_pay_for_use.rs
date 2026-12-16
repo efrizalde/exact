@@ -245,9 +245,7 @@ impl JsEngine for Retained {
         &self.config
     }
     fn compile_module(&self, _: &str, _: &str) -> Result<CompiledModule, RuntimeFault> {
-        Err(RuntimeFault::RuntimeError {
-            detail: "the runtime compiles nothing".into(),
-        })
+        Err(RuntimeFault::runtime_error("the runtime compiles nothing"))
     }
     fn call_stateless(
         &mut self,
@@ -284,9 +282,7 @@ impl JsEngine for Retained {
                 limit_bytes: self.config.memory_limit_bytes,
             });
         }
-        let out = result.map_err(|e| RuntimeFault::RuntimeError {
-            detail: vm.format_value(e),
-        })?;
+        let out = result.map_err(|e| RuntimeFault::runtime_error(vm.format_value(e)))?;
         let mut field = |name: &str| {
             let atom = vm.roots.atoms.intern(name);
             ibex_vm::object::get_prop_by_atom(vm, out, atom)

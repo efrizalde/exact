@@ -102,3 +102,75 @@ fn native_bundle_selects_app_exports_beside_host_account_sources() {
         );
     }
 }
+
+#[test]
+fn execution_preserves_source_error_code_across_stateless_reply() {
+    let plan = contract::compile(
+        r#"component App:
+  resource syncItem = syncCode() as shape string else empty()
+  resource asyncItem = asyncCode() as shape string else empty()
+  resource plainItem = plainError() as shape string else empty()
+  resource badItem = badCode() as shape string else empty()
+  view:
+    text syncItem + asyncItem + plainItem + badItem
+"#,
+    )
+    .unwrap();
+    let ibc = exact_js_ibex_compile::compile_module(
+        "app.ts",
+        r#"
+        export function syncCode(): string {
+            const err = new Error("sync") as Error & { code: string };
+            err.code = "XX000";
+            throw err;
+        }
+        export async function asyncCode(): Promise<string> {
+            await null;
+            const err = new Error("async") as Error & { code: string };
+            err.code = "23505";
+            throw err;
+        }
+        export function plainError(): string { throw new Error("plain"); }
+        export function badCode(): string {
+            const err = new Error("bad") as Error & { code: string };
+            err.code = "bad code";
+            throw err;
+        }
+        "#,
+    )
+    .unwrap();
+    let options = Options::default();
+    let compiled = Compiled {
+        plan,
+        bytecode: ibc.bytes,
+    };
+    let mut execution = Execution::open(&compiled, &options).unwrap();
+    let empty_args = exact_plan::Value::list(vec![]).to_bytes();
+    for (key, source, expected_code) in [
+        (1, "syncCode", Some("XX000")),
+        (2, "asyncCode", Some("23505")),
+        (3, "plainError", None),
+        (4, "badCode", None),
+    ] {
+        let reply = execution.run(
+            &Asked {
+                key,
+                source: source.into(),
+                args: empty_args.clone(),
+            },
+            &options,
+        );
+        match reply {
+            Reply::Called(Err(failure)) => {
+                assert_eq!(failure.kind, CallFailureKind::Unavailable, "{source}");
+                assert_eq!(
+                    failure.source_code.as_deref(),
+                    expected_code,
+                    "{source}: {failure:?}"
+                );
+                assert_eq!(failure.failure_code(), expected_code.unwrap_or("error"));
+            }
+            other => panic!("{source}: expected Called(Err), got {other:?}"),
+        }
+    }
+}

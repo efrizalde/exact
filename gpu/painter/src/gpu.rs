@@ -177,6 +177,64 @@ pub struct Replay {
     pub(crate) refused: Option<String>,
 }
 
+/// One overlay at a time, kept on its original texture through the last submission.
+#[derive(Default)]
+pub struct OverlayReadback {
+    strokes: stroke::StrokeCache,
+    pending: Option<Replay>,
+}
+
+impl OverlayReadback {
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Accept the same commands as [Replay::new_overlay].
+    pub fn begin(
+        &mut self,
+        canvas: Handle<Texture>,
+        view: Handle<TextureView>,
+        [width, height]: [u32; 2],
+        list: &PaintList,
+        rasterizer: &mut dyn GlyphRasterizer,
+    ) -> Result<(), String> {
+        if self.pending() {
+            return Err("finish the pending overlay first".into());
+        }
+        self.pending = Some(Replay::build::<true>(
+            canvas,
+            view,
+            width,
+            height,
+            list,
+            Some(rasterizer),
+            |path, style, t, w, h| self.strokes.coverage(path, style, t, w, h),
+        ));
+        Ok(())
+    }
+
+    /// On true, submit the frame and deliver its completion to the painter
+    /// before stepping again. On false, the texture is ready to read.
+    pub fn step(
+        &mut self,
+        painter: &mut Painter,
+        generation: u32,
+        out: &mut Frame,
+    ) -> Result<bool, String> {
+        let Some(replay) = &mut self.pending else {
+            return Ok(false);
+        };
+        match painter.encode_step(generation, replay, out)?.0 {
+            Progress::Submitted => Ok(true),
+            Progress::Complete => {
+                self.pending = None;
+                Ok(false)
+            }
+            Progress::Pending => Err("missing painter completion".into()),
+        }
+    }
+}
+
 impl Replay {
     pub fn new(
         canvas: Handle<Texture>,
@@ -185,7 +243,7 @@ impl Replay {
         height: u32,
         list: &PaintList,
     ) -> Self {
-        Self::build::<false>(canvas, view, width, height, list, None)
+        Self::build::<false>(canvas, view, width, height, list, None, stroke::coverage)
     }
 
     /// Prepare `list` with a host/game-provided glyph rasterizer for `PainterCommand::GlyphRuns`.
@@ -197,7 +255,15 @@ impl Replay {
         list: &PaintList,
         rasterizer: &mut dyn GlyphRasterizer,
     ) -> Self {
-        Self::build::<false>(canvas, view, width, height, list, Some(rasterizer))
+        Self::build::<false>(
+            canvas,
+            view,
+            width,
+            height,
+            list,
+            Some(rasterizer),
+            stroke::coverage,
+        )
     }
 
     /// Prepare an unclipped list of source-over fills and strokes, glyph runs
@@ -211,7 +277,15 @@ impl Replay {
         list: &PaintList,
         rasterizer: &mut dyn GlyphRasterizer,
     ) -> Self {
-        Self::build::<true>(canvas, view, width, height, list, Some(rasterizer))
+        Self::build::<true>(
+            canvas,
+            view,
+            width,
+            height,
+            list,
+            Some(rasterizer),
+            stroke::coverage,
+        )
     }
 
     fn build<const OVERLAY: bool>(
@@ -221,6 +295,7 @@ impl Replay {
         height: u32,
         list: &PaintList,
         mut rasterizer: Option<&mut dyn GlyphRasterizer>,
+        mut stroke: impl FnMut(&Path, StrokeStyle, Transform, u32, u32) -> SparseStripMask,
     ) -> Self {
         assert_eq!(canvas.generation, view.generation);
         let mut batches = VecDeque::new();
@@ -324,12 +399,7 @@ impl Replay {
                         continue;
                     }
                     (
-                        raster_contours(
-                            &stroke::outline(path, *style, *transform),
-                            FillRule::NonZero,
-                            width,
-                            height,
-                        ),
+                        stroke(path, *style, *transform, width, height),
                         Ink::solid(*color, *alpha),
                         *op,
                     )

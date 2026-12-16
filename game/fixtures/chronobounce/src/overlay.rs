@@ -29,7 +29,7 @@ use exact_game_render_core::{Selection, ShaderKeys};
 use exact_gpu_device::{self as d, Command, ShaderKey, SubmissionId, TextureView, VertexLayout};
 use exact_gpu_painter::{
     decode_exgl, encode_exgl_v3, vertex_layout as painter_vertex_layout, Color, CompositeOp,
-    FillRule, LineCap, LineJoin, PaintList, Painter, PainterCommand, Path, Progress, Replay,
+    FillRule, LineCap, LineJoin, OverlayReadback, PaintList, Painter, PainterCommand, Path, Replay,
     StrokeStyle, Transform, EXGL_DECO_UNDERLINE,
 };
 use std::collections::VecDeque;
@@ -129,6 +129,7 @@ impl ArenaSnapshot {
 /// Native GPU vector, frosted blur, and OS-glyph overlay for ChronoBounce.
 pub struct ChronoOverlay {
     painter: Option<Painter>,
+    readback: Option<Box<OverlayReadback>>,
     picture_view: Option<(Handle<Texture>, Handle<TextureView>)>,
     next_view_index: u32,
     glyphs: OsGlyphEngine,
@@ -151,6 +152,7 @@ impl ChronoOverlay {
     pub fn new() -> Self {
         Self {
             painter: None,
+            readback: None,
             picture_view: None,
             next_view_index: OVERLAY_HANDLE_BASE + 16,
             glyphs: OsGlyphEngine::new(),
@@ -160,6 +162,14 @@ impl ChronoOverlay {
             last_shards: 0,
             bumper_pulse: 0.0,
             frames_encoded: 0,
+        }
+    }
+
+    /// The host drains each replay before reading pixels or advancing time.
+    pub fn for_readback() -> Self {
+        Self {
+            readback: Some(Box::default()),
+            ..Self::new()
         }
     }
 
@@ -680,37 +690,51 @@ impl FrameOverlay for ChronoOverlay {
         _format: Format,
         frame: &mut Frame,
     ) -> Result<(), Refusal> {
+        if self
+            .readback
+            .as_deref()
+            .is_some_and(OverlayReadback::pending)
+        {
+            return Err(Refusal("finish the pending overlay first".into()));
+        }
         let snap = ArenaSnapshot::from_sim(sim);
         self.update_render_state(&snap);
 
         if self.painter.is_some() {
             let picture_view = self.ensure_picture_view(picture, frame);
             let list = self.build_paint_list(&snap, pixels);
-            let mut replay = Replay::new_with_rasterizer(
-                picture,
-                picture_view,
-                pixels[0],
-                pixels[1],
-                &list,
-                &mut self.glyphs,
-            );
-            if let Some(painter) = self.painter.as_mut() {
-                if painter.can_encode() {
-                    match painter.encode_step(generation, &mut replay, frame) {
-                        Ok((Progress::Submitted, _))
-                        | Ok((Progress::Complete, _))
-                        | Ok((Progress::Pending, _)) => {}
-                        Err(e) => {
-                            return Err(Refusal(format!(
-                                "chronobounce painter encode failed: {e}"
-                            )));
-                        }
-                    }
-                }
+            if let Some(readback) = &mut self.readback {
+                readback
+                    .begin(picture, picture_view, pixels, &list, &mut self.glyphs)
+                    .map_err(Refusal)?;
+                self.continue_frame(generation, frame)?;
+            } else if let Some(painter) = self.painter.as_mut().filter(|p| p.can_encode()) {
+                let mut replay = Replay::new_with_rasterizer(
+                    picture,
+                    picture_view,
+                    pixels[0],
+                    pixels[1],
+                    &list,
+                    &mut self.glyphs,
+                );
+                painter
+                    .encode_step(generation, &mut replay, frame)
+                    .map_err(|e| Refusal(format!("chronobounce painter encode failed: {e}")))?;
             }
         }
         self.frames_encoded = self.frames_encoded.saturating_add(1);
         Ok(())
+    }
+
+    fn continue_frame(&mut self, generation: u32, frame: &mut Frame) -> Result<bool, Refusal> {
+        let Some(readback) = &mut self.readback else {
+            return Ok(false);
+        };
+        let painter = self
+            .painter
+            .as_mut()
+            .ok_or_else(|| Refusal("missing painter".into()))?;
+        readback.step(painter, generation, frame).map_err(Refusal)
     }
 
     fn on_replies(&mut self, replies: &[Reply]) {
@@ -724,7 +748,7 @@ impl FrameOverlay for ChronoOverlay {
     }
 
     fn set_os_text_bridge(&mut self, bridge: std::sync::Arc<dyn OsTextBridge>) {
-        self.glyphs.set_android_bridge(bridge);
+        self.glyphs.set_host_bridge(bridge.backend_name(), bridge);
     }
 }
 

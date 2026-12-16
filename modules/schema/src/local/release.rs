@@ -243,6 +243,16 @@ pub(super) fn release_for(
         let pkg = id.to_string();
         let mut implementation = implementation(&app, id, target, files)?;
         let grants = &unit.schema.slices[0].grants;
+        if target == Target::Linux && !grants.is_empty() {
+            linux_access(&unit.schema)?;
+            let manifest: Value = serde_json::from_slice(
+                &fs::read(child(&app, "app.json")?).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            for grant in grants {
+                approved_capability(&manifest, id, grant)?;
+            }
+        }
         if target.is_apple() && !grants.is_empty() {
             let approvals = apple_access(&app, id, target, grants)?;
             for scheme in &approvals.schemes {

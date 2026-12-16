@@ -1,0 +1,20 @@
+component Hold:
+  state holds = 0
+  state drops = 0
+  state speed = 0
+  action lift:
+    holds = holds + 1
+  action place(vx: number, vy: number):
+    drops = drops + 1
+    speed = vx - vy
+  action reset:
+    holds = 0
+    drops = 0
+  view:
+    column width="100%" padding=16 gap=10:
+      text "Hold a parcel before moving it"
+      button "Start over" press=reset height=44 testId="reset"
+      column width=240 height=76 padding=12 background-color="#f3dbb6" border-radius=12 testId="parcel" gesture="long-press(duration=0.35); pan; sequence(0, 1)" longpress=lift panrelease=place:
+        text "Parcel" font-size=18
+        text `Holds: ${holds}, drops: ${drops}` testId="status"
+      text `Speed: ${speed}` testId="speed"

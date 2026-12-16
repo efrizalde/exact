@@ -57,7 +57,7 @@ Verbs:
   check            Check Contract files and host admission or emit editor grammars.
   setup            Check host prerequisites.
   release          Inspect, sign or stage a mobile release.
-  build            Build Web or Mac, stamp iOS, or export mobile packages.
+  build            Build Web, Mac or Linux, stamp iOS, or export mobile packages.
   push             Check, stage or publish local updates.
   symbolicate      Resolve a release fault record offline against a sidecar symbol archive.
   migrate          Emit the exact2-to-exact3 migration checklist or 1.0 stability inventory.
@@ -4057,9 +4057,10 @@ web or iOS, serves its development web build on loopback HTTP and offers
 single-key TTY shortcuts (w web, i iOS Simulator, Shift+I pick simulator,
 m macOS, r rebuild, l logs, q quit). For `macos`, stamps and launches the
 native macOS dev host without starting the web server unless `w` is pressed.
-Pass `--once` to build once and return.
+Linux opens a native window and restarts it after a valid edit. Saved
+data uses a separate dev directory. Pass `--once` to build and return.
 
-Hosts: web, ios, macos; optional (with none, serves the app interactively).
+Hosts: web, ios, macos, linux; optional (with none, serves the app interactively).
 Target: none.
 Arguments:
   --port <integer>  optional. Loopback HTTP port (0 selects an ephemeral port; omitted scans 8765..=8864).
@@ -4087,6 +4088,7 @@ Its result, when it passes:
         "web",
         "ios",
         "macos",
+        "linux",
         null
       ]
     },
@@ -4094,8 +4096,15 @@ Its result, when it passes:
       "description": "Whether interactive TTY controls were enabled.",
       "type": "boolean"
     },
+    "product_path": {
+      "description": "Movable Linux executable under --once.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "rebuilds": {
-      "description": "Number of web builds completed.",
+      "description": "Number of builds completed.",
       "minimum": 0,
       "type": "integer"
     },
@@ -4212,7 +4221,7 @@ A named host checks target admission. Without a host, `--strict` checks preview
 session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
 For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
 
-Hosts: web, ios, macos, android; optional (with none, serves the app interactively).
+Hosts: web, ios, macos, android, linux; optional (with none, serves the app interactively).
 Target: <path>, optional. Contract file to check (default app.contract).
 Arguments:
   --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
@@ -4270,7 +4279,7 @@ exact setup: Check host prerequisites.
 
 Usage: exact setup [--check]
 
-Checks SDK and host availability. Signing is unprobed.
+Checks SDKs and installed hosts, including Linux presenters. Signing is unprobed.
 
 Hosts: none; it takes no host.
 Target: none.
@@ -4423,15 +4432,17 @@ Its result, when it passes:
 ## `build`
 
 ```text
-exact build: Build Web or Mac, stamp iOS, or export mobile packages.
+exact build: Build Web, Mac or Linux, stamp iOS, or export mobile packages.
 
 Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--release] [--plan] [--unsigned] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
 
 Use --release with play or app-store, --store-input, --expect and a fresh
 --out. --plan checks inputs offline without signing. A blocked plan exits zero.
+Linux stamps a movable GTK 4 application. With --release it also builds
+an unsigned Debian package for x86-64. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK.
 
-Hosts: web, ios, android, macos, windows; optional (with none, serves the app interactively).
+Hosts: web, ios, android, macos, windows, linux; optional (with none, serves the app interactively).
 Target: none.
 Arguments:
   --store-input <string>  optional. Prepared Play module or App Store archive directory.
@@ -4441,7 +4452,7 @@ Arguments:
   --out <string>  optional. Output directory for built or stamped artifacts.
   --host-pack <string>  optional. Trusted unpacked iOS host pack or matching macOS MacHostPack directory.
   --bundle-id <string>  optional. Override CFBundleIdentifier without mutating app.json.
-  --version <string>  optional. Override CFBundleShortVersionString without mutating app.json.
+  --version <string>  optional. Set the Debian version or override CFBundleShortVersionString.
   --build-number <string>  optional. Override CFBundleVersion without mutating app.json.
   --notary-profile <string>  optional. Submit a direct macOS release to Apple with this Keychain profile, then staple and verify tickets.
   --sign-identity <string>  optional. Codesign identity for macOS --release hardened-runtime signing.
@@ -4490,6 +4501,12 @@ Its result, when it passes:
       ]
     },
     "cohort_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "debian_package": {
       "type": [
         "string",
         "null"

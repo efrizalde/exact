@@ -45,7 +45,7 @@ fn schema_owns_tiering_roles_and_debug_fields() {
     assert!(C_HEADER.contains("uint64_t session;") && C_HEADER.contains("uint32_t text_offset;"));
     assert!(SWIFT.contains("var texts: UnsafeBufferPointer<ExactSceneText>"));
     assert!(SWIFT.contains("case .`button`: return .button"));
-    assert!(SWIFT.contains("case .`switch`: return .button"));
+    assert!(SWIFT.contains("case .`switch`: return []"));
     assert!(SWIFT.contains("case `graphicsdocument` = "));
     assert!(SWIFT.contains("case .`box`: t = .`nothing`"));
 }
@@ -704,7 +704,8 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("KeyboardHints"), 61);
     assert_eq!(pos("ScrollPlacement"), 62);
     assert_eq!(pos("BorderPattern"), 63);
-    assert_eq!(pos("ColourRoles"), 64);
+    assert_eq!(pos("ParagraphLinks"), 64);
+    assert_eq!(pos("ColourRoles"), 65);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
     // The runtime catalogue includes the selected tables. The vectors header always
@@ -715,7 +716,7 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
         [(admission, cfg!(exact_vectors), cfg!(exact_tier2_text)), (vectors, true, false)]
     {
         let mut number = 42;
-        for row in &tables[42..=pos("BorderPattern")] {
+        for row in &tables[42..=pos("ParagraphLinks")] {
             let name = row["name"].as_str().unwrap().to_ascii_lowercase();
             let prefix = format!("case `{name}` = ");
             if (name == "vectorpaint" && !paint) || (name == "glyphlines" && !glyphs) {
@@ -726,4 +727,20 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
             number += 1;
         }
     }
+}
+
+#[test]
+fn switch_role_uses_optional_accessibility_traits_without_growing_core_traits() {
+    assert!(Role::Switch.presented(Host::Uikit));
+    assert!(Role::Switch.control() && Role::Switch.from_content());
+    assert!(
+        !SWIFT.contains("toggleButton"),
+        "core Scene.swift must not import iOS 17 toggleButton into apps without accessibility"
+    );
+    assert!(SWIFT.contains("case .`switch`: return []"));
+    assert!(ACCESSIBILITY_SWIFT.contains("case .`switch`:"));
+    assert!(ACCESSIBILITY_SWIFT.contains("var t: UIAccessibilityTraits = [.button]"));
+    assert!(
+        ACCESSIBILITY_SWIFT.contains("if #available(iOS 17.0, *) { t.formUnion([.toggleButton]) }")
+    );
 }

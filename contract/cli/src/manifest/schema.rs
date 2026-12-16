@@ -471,6 +471,49 @@ fn every_app_schema_pattern_compiles_including_auth_secret_lookaheads() {
     assert!(!secret.is_match("oauth-token\n"));
 }
 
+/// `Manifest::read` applies the schema's `auth.callback` pattern and the manifest's own rules
+/// together, so one could admit more than another unseen. Each answers the corpus alone: a
+/// `callback` case by its shape, which the pattern and the rule both read, and a
+/// `callback-query` case by the names in its query, which no pattern can decode and count.
+#[cfg(test)]
+#[test]
+fn the_callback_pattern_and_the_manifest_rules_each_answer_the_corpus() {
+    let pattern = resolve("/properties/auth/oneOf")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find_map(|kind| kind.pointer("/properties/callback/pattern")?.as_str())
+        .expect("the PKCE callback pattern");
+    let pattern = pattern_regex(pattern).unwrap();
+    let cases: Vec<(String, bool, Value)> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/account/pkce-cases.json"
+    ))
+    .unwrap();
+    let (mut hosts, mut queries) = (0, 0);
+    for (field, valid, callback) in &cases {
+        let shape = match field.as_str() {
+            "callback" => *valid,
+            "callback-query" => true,
+            _ => continue,
+        };
+        let callback = callback.as_str().unwrap();
+        assert_eq!(pattern.is_match(callback), shape, "pattern: {callback:?}");
+        assert_eq!(
+            super::auth::callback_ok(callback),
+            shape,
+            "rule: {callback:?}"
+        );
+        if shape {
+            let named = super::auth::callback_query(callback);
+            assert_eq!(named.is_ok(), *valid, "query: {callback:?}: {named:?}");
+        }
+        hosts += usize::from(*valid && callback.contains("://"));
+        queries += usize::from(!valid && field == "callback-query");
+    }
+    assert!(hosts > 0, "the corpus admits no callback with a host");
+    assert!(queries > 0, "the corpus refuses no callback for its query");
+}
+
 #[cfg(test)]
 #[test]
 fn one_of_narrows_by_kind_for_field_level_auth_diagnostics() {

@@ -4,62 +4,35 @@ use super::*;
 // Only reachable arithmetic can make a finite input non-finite.
 pub(crate) fn guarded(plan: &Plan, root: Option<exact_plan::Code>) -> bool {
     match root {
-        Some(_) => arithmetic(plan, root),
-        None => *plan.facts.guarded.get_or_init(|| arithmetic(plan, None)),
+        Some(code) => crate::derive::effects(plan, code).arithmetic,
+        None => *plan.facts.guarded.get_or_init(|| arithmetic(plan)),
     }
 }
 
-fn arithmetic(plan: &Plan, root: Option<exact_plan::Code>) -> bool {
-    let mut codes: Vec<_> = root.map_or_else(
-        || {
-            if plan.facts.route_arms.is_some() {
-                crate::regions::codes(plan)
-            } else {
-                plan.view_bindings()
-                    .map(|b| b.expr)
-                    .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
-                    .chain(
-                        plan.view_handlers()
-                            .flat_map(|h| crate::active::handler_codes(plan, &h)),
-                    )
-                    .chain(
-                        plan.mutations
-                            .iter()
-                            .filter_map(|m| m.then.map(|a| plan.action(a).body)),
-                    )
-                    .chain(
-                        plan.timers
-                            .iter()
-                            .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
-                    )
-                    .chain(
-                        plan.resources
-                            .iter()
-                            .flat_map(|r| crate::active::resource_inputs(plan, r)),
-                    )
-                    .collect()
-            }
-        },
-        |code| vec![code],
-    );
-    if root.is_none() {
-        codes.extend(
-            plan.derives
-                .iter()
-                .filter(|d| d.owner.is_none())
-                .map(|d| d.body),
-        );
+fn arithmetic(plan: &Plan) -> bool {
+    let mut codes = if plan.facts.route_arms.is_some() {
+        crate::regions::codes(plan)
+    } else {
+        let mut roots: Vec<_> = plan.view_bindings().map(|b| b.expr).collect();
+        roots.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
+        for h in plan.view_handlers() {
+            roots.extend(crate::active::handler_codes(plan, &h));
+        }
+        for a in plan.mutations.iter().filter_map(|m| m.then) {
+            roots.push(plan.action(a).body);
+        }
+        for t in plan.timers.iter() {
+            roots.extend([t.gate, t.key, plan.action(t.action).body]);
+        }
+        for r in &plan.resources {
+            roots.extend(crate::active::resource_inputs(plan, r));
+        }
+        roots
+    };
+    for d in plan.derives.iter().filter(|d| d.owner.is_none()) {
+        codes.push(d.body);
     }
-    crate::active::walk(plan, codes).iter().any(|i| {
-        matches!(
-            i.op,
-            exact_plan::Opcode::Add
-                | exact_plan::Opcode::Sub
-                | exact_plan::Opcode::Mul
-                | exact_plan::Opcode::Div
-                | exact_plan::Opcode::Rem
-        )
-    })
+    crate::derive::summarize(plan, codes).arithmetic
 }
 
 pub(crate) fn can_cycle_gates(plan: &Plan) -> bool {

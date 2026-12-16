@@ -496,6 +496,30 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
     if !open_style_supported(property) {
         return None;
     }
+    let percentage = value
+        .as_str()
+        .and_then(|s| {
+            s.trim_matches(['\t', '\n', '\u{c}', '\r', ' '])
+                .strip_suffix('%')
+        })
+        .filter(|_| crate::binding_closed_values(_p, b, |_| Some(())).is_none());
+    if let Some(number) = percentage {
+        use exact_core::style_ir::StylePropId as P;
+        let id = crate::vocab::StyleId::from_bit(u32::from(b.id))?;
+        if id.codec() != exact_schema::StyleCodec::Dimension || id.refuses_percent() {
+            return None;
+        }
+        let percent = parse_css_number_open(number)?;
+        let signed = property.margin_side().is_some()
+            || matches!(property, P::TOP | P::RIGHT | P::BOTTOM | P::LEFT);
+        if percent < 0. && !signed {
+            return None;
+        }
+        let points = crate::vocab::f64_round(percent * 100.);
+        return (f64::from(i32::MIN)..=f64::from(i32::MAX))
+            .contains(&points)
+            .then_some(Declaration::Set(StyleValue::Percent(points as i32)));
+    }
     if property == exact_core::style_ir::StylePropId::FONT_FAMILY {
         match value {
             Value::Number(n)

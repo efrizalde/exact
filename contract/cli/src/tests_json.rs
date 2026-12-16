@@ -295,6 +295,13 @@ fn step_json(step: &Step, s: &mut String) {
         Step::Fold { degrees, .. } => {
             s.push_str(&format!("{{\"op\":\"fold\",\"degrees\":{degrees}"));
         }
+        Step::KeyboardHeight { points, .. } => {
+            s.push_str("{\"op\":\"keyboard-height\",");
+            match points {
+                Some(value) => s.push_str(&format!("\"points\":{value}")),
+                None => s.push_str("\"clear\":true"),
+            }
+        }
         Step::AwaitKeyboard { overlap, .. } => {
             s.push_str(&format!(
                 "{{\"op\":\"await-keyboard\",\"overlap\":{overlap}"

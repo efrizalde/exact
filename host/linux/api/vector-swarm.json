@@ -1,0 +1,26 @@
+{
+  "world": "exact-game-vector-swarm",
+  "abi": 1,
+  "save": 1,
+  "commands": [
+    "pulse",
+    "spawn",
+    "toggle_blur",
+    "reset"
+  ],
+  "numbers": {},
+  "record": {
+    "wave": "number",
+    "score": "number",
+    "combo": "number",
+    "destroyed": "number",
+    "alive": "number",
+    "blur": "bool",
+    "indirect": "bool",
+    "painterReady": "bool",
+    "painterKib": "number",
+    "frames": "number",
+    "mode": "string",
+    "glyphBackend": "string"
+  }
+}

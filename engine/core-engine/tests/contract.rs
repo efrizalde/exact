@@ -49,6 +49,10 @@ mod button_metrics;
 #[path = "contract/text.rs"]
 mod text;
 
+#[cfg(exact_native)]
+#[path = "contract/textarea_selection.rs"]
+mod textarea_selection;
+
 /// Twelve characters of 3 million points, a size inside the range of a font size: one
 /// line where the offer holds them, and twelve lines, 36 million points and past the
 /// solvers' range, where it holds one.
@@ -603,6 +607,9 @@ mod scroll_overflow;
 
 #[path = "contract/bound_display.rs"]
 mod bound_display;
+
+#[path = "contract/back_guards.rs"]
+mod back_guards;
 
 #[test]
 fn a_refused_resize_runs_the_input_queued_before_it() {
@@ -1366,6 +1373,14 @@ fn native_button_sizing_follows_the_label_from_open() {
 
 #[path = "contract/positioned.rs"]
 mod positioned;
+
+#[cfg(feature = "typed-drag")]
+#[path = "contract/drag.rs"]
+mod drag;
+
+#[cfg(feature = "form-controls")]
+#[path = "contract/forms.rs"]
+mod forms;
 
 #[path = "contract/reader.rs"]
 mod reader;

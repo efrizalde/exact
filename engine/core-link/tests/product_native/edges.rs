@@ -2,6 +2,153 @@ use exact_core::layout_seam::Constraints;
 use exact_core_plan::StyleColumn;
 
 #[test]
+fn fractional_percent_literals_stay_exact_in_closed_choices() {
+    use exact_kernel_style::StyleId;
+    use exact_plan::{BindingKind, Value};
+
+    for width in [r#""33.333%""#, r#"(on ? "33.333%" : "50%")"#] {
+        let source = format!(
+            r#"component App:
+  state on = false
+  action toggle:
+    on = !on
+  view:
+    column:
+      view width={width}
+      button "Toggle" press=toggle
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let binding = plan
+            .bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Style && b.id == StyleId::Width as u16)
+            .unwrap();
+        for parse in [
+            exact_core_link::parse_style,
+            exact_core_plan::parse_scalar_open,
+        ] {
+            assert_eq!(
+                parse(&plan, &binding, &Value::str("33.333%")),
+                None,
+                "{width}"
+            );
+        }
+        assert!(exact_core_link::emit(&plan).is_err(), "{width}");
+        let exact = contract::compile(&source.replace("33.333%", "33.33%")).unwrap();
+        exact_core_link::emit(&exact).unwrap();
+    }
+}
+
+#[test]
+fn fractional_percent_dimensions_use_the_same_precision_in_both_parsers() {
+    use exact_core_plan::{Declaration, StyleValue};
+    use exact_kernel_style::StyleId::*;
+    use exact_plan::{BindingKind, Value};
+
+    let plan = contract::compile(
+        r#"component App:
+  state amount = 100
+  action change:
+    amount = 73.4 / 74.1 * 100
+  view:
+    column width=300:
+      view width=`${amount}%` height=6
+      button "Go" press=change
+"#,
+    )
+    .unwrap();
+    let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(links.contains("parse_scalar_open") && links.contains("bind_scalar_style"));
+    let literal =
+        contract::compile("component App:\n  view:\n    view width=\"0.291%\"\n").unwrap();
+    let authored = literal
+        .bindings
+        .iter()
+        .find(|b| b.kind == BindingKind::Style && b.id == Width as u16)
+        .unwrap();
+    let mut binding = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == BindingKind::Style
+                && b.id == Width as u16
+                && exact_core_plan::literal_value(&plan, b).is_none()
+        })
+        .unwrap();
+    for parse in [
+        exact_core_link::parse_style,
+        exact_core_plan::parse_scalar_open,
+    ] {
+        assert_eq!(parse(&literal, &authored, &Value::str("0.291%")), None);
+        let mut check = |id: exact_kernel_style::StyleId, text: &str, expected: Option<i32>| {
+            binding.id = id as u16;
+            assert_eq!(
+                parse(&plan, &binding, &Value::str(text)),
+                expected.map(|n| Declaration::Set(StyleValue::Percent(n))),
+                "{} {text}",
+                id.name()
+            );
+        };
+        for id in [
+            Width,
+            Height,
+            MinWidth,
+            MinHeight,
+            MaxWidth,
+            MaxHeight,
+            FlexBasis,
+            PaddingTop,
+            PaddingRight,
+            PaddingBottom,
+            PaddingLeft,
+            ScrollPaddingTop,
+        ] {
+            check(id, "99.055330634278%", Some(9906));
+            check(id, "-0.001%", None);
+        }
+        for id in [
+            Top,
+            Right,
+            Bottom,
+            Left,
+            MarginTop,
+            MarginRight,
+            MarginBottom,
+            MarginLeft,
+        ] {
+            check(id, "-33.3333%", Some(-3333));
+            check(id, "-1.25e-1%", Some(-13));
+        }
+        check(Width, "0%", Some(0));
+        check(Width, "100%", Some(10000));
+        check(Width, "+.125%", Some(13));
+        check(Width, "1.005000001%", Some(101));
+        check(Width, "2.147483647E7%", Some(i32::MAX));
+        check(Top, "-21474836.48%", Some(i32::MIN));
+        check(Top, "-21474836.49%", None);
+        check(ScrollMarginTop, "12.345%", None);
+        for bad in [
+            "21474836.48%",
+            "1e308%",
+            "1e999%",
+            "NaN%",
+            "inf%",
+            "-Infinity%",
+            "--2%",
+            "-+2%",
+            "1e%",
+            "1.2.3%",
+            "12px%",
+            "%",
+            "garbage%",
+        ] {
+            check(Width, bad, None);
+        }
+    }
+}
+
+#[test]
 fn open_edge_publishes_inside_and_outside_a_region() {
     let source = include_str!("../fixtures/open-edge.contract");
     let plan = contract::compile(source).unwrap();

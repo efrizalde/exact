@@ -447,7 +447,14 @@ where
         {
             return Verdict::AppRefused;
         }
-        self.replay_single_clock_step(firing, step)
+        let verdict = self.replay_single_clock_step(firing, step);
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        self.apply_authored_offsets();
+        verdict
     }
 
     pub(super) fn post_worker_input(

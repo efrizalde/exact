@@ -205,6 +205,6 @@ function releasePageApp(entry){
     try{decoded=row.decode(value);}
     catch(error){return settle({failure:['shape',source+': '+$appMessage(error),'']});}
     settle({value:decoded});
-  },error=>settle({failure:['error',source+': '+$appMessage(error),'']}));
+  },error=>settle({failure:[$appCode(error),source+': '+$appMessage(error),'']}));
 }
 /*}else{*//*}page-app*/

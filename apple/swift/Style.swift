@@ -348,6 +348,7 @@ extension SessionView {
   }
   func style(_ id: UInt32) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
+    defer { paintGroupedLines(self, id) }
     defer { paintFitSheet(self, id) }
     defer { syncGradient(self, id, snapshot) }
     defer { boxShadowFaceHook(self, id) }
@@ -377,7 +378,7 @@ extension SessionView {
         }
       }
     }
-    guard let p: ExactScenePaint = snapshot.row(id, .paint) else {
+    guard var p: ExactScenePaint = snapshot.row(id, .paint) else {
       clearDirectBackground()
       removePaintLayer(id)
       #if IMAGES
@@ -389,6 +390,7 @@ extension SessionView {
       clipBoxCorners(id, nil)
       return
     }
+    adjustInspectorPaint(self, id, &p)
     #if COLOUR_SCOPES
       let solidDirect = p.background_light == p.background_dark
     #else
@@ -730,3 +732,7 @@ private func borderPatternsHook<T: UIView>(_: T, _: ExactScenePaint) -> UInt32 {
 private func borderStrokeHook<T: UIView>(
   _: T, _: ExactScenePaint, _: UInt32, _: CGSize, _: [CGFloat], _: Radii
 ) -> BorderStroke? { nil }
+@inline(__always)
+private func adjustInspectorPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
+
+@inline(__always) private func paintGroupedLines<T: UIView>(_: T, _: UInt32) {}

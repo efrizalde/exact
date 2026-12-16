@@ -67,10 +67,7 @@ impl Runtime {
     }
 
     fn unavailable(message: &str) -> Reply {
-        Reply::Called(Err(CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message: message.to_owned(),
-        }))
+        Reply::Called(Err(CallFailure::new(CallFailureKind::Unavailable, message)))
     }
 
     #[cfg(exact_mac_store)]
@@ -216,11 +213,18 @@ impl Worker {
         Ok(())
     }
 
+    #[cfg(all(feature = "app-modules", feature = "ibex-carrier"))]
+    fn drain_nested(&self) -> impl Iterator<Item = crate::app_modules::Nested<Ticket>> + '_ {
+        self.nested
+            .try_iter()
+            .map(move |work| work.bind(self.requests.clone()))
+    }
+
     fn pump(&mut self, session: &mut Session) -> Result<(), String> {
         #[cfg(all(feature = "app-modules", feature = "ibex-carrier"))]
-        for work in self.nested.try_iter() {
+        for work in self.drain_nested() {
             let pending = session.modules.as_mut().ok_or("provider host missing")?;
-            pending.inbox.push(work.bind(self.requests.clone()));
+            pending.inbox.push(work);
         }
         self.exchange(|answers| {
             for (ticket, reply) in answers {
@@ -248,17 +252,36 @@ pub unsafe fn take_worker_modules(raw: *mut c_void, inbox: &mut crate::app_modul
     #[cfg(feature = "ibex-carrier")]
     if let Some(worker) = raw.cast::<Worker>().as_mut() {
         let before = inbox.requests.len();
-        inbox.requests.extend(
-            worker
-                .nested
-                .try_iter()
-                .map(|work| work.bind(worker.requests.clone())),
-        );
+        inbox.requests.extend(worker.drain_nested());
         return inbox.requests.len() != before;
     }
     #[cfg(not(feature = "ibex-carrier"))]
     let _ = (raw, inbox);
     false
+}
+
+/// Report nested imports ready for Swift without redeeming any engine replies.
+///
+/// # Safety
+/// Non-null pointers belong to the same live window, exclusively borrowed on main.
+#[cfg(all(feature = "app-modules", feature = "ibex-carrier"))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_mac_calls_transfer(raw: *mut c_void, session: *mut c_void) -> bool {
+    let (Some(worker), Some(session)) = (
+        raw.cast::<Worker>().as_ref(),
+        session.cast::<Session>().as_mut(),
+    ) else {
+        return false;
+    };
+    if session.engine.is_none() {
+        return false;
+    }
+    let modules = &mut session.modules;
+    for work in worker.drain_nested() {
+        modules.get_or_insert_default().inbox.push(work);
+    }
+    // The last pump before a take may already have moved a request ahead of its wake.
+    modules.as_ref().is_some_and(|p| !p.inbox.is_empty())
 }
 
 /// Exchange owned application calls. Only the engine thread can redeem the answers.

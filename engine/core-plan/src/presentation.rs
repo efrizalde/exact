@@ -11,11 +11,17 @@ use exact_scene::TransitionTiming;
 use exact_schema::{PropId, StyleId};
 use std::collections::BTreeMap;
 
+/// Distance in points from a UIKit grouped cell's edge to the default
+/// content and the trailing end of its separator (LLP 1263 R14).
+pub const UIKIT_GROUPED_ROW_INSET: i32 = 20;
+
 /// Active policies, sorted by declaration, including drag handles and their targets.
 pub type Policies = Box<[(u32, Presentation)]>;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Presentation {
+    /// The declaration owns edge overrides. The mounted order decides adjacency.
+    pub grouped_edges: u32,
     pub continuous: bool,
     /// A local selection boundary. Unspecified children inherit from their owner.
     pub selection: Option<bool>,
@@ -479,6 +485,28 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
     })
 }
 
+pub fn grouped_row(b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Prop && !b.written && b.id == PropId::GroupedRowSeparator as u16
+}
+
+fn grouped_edges(plan: &Plan, node: &NodesRow) -> u32 {
+    let mut edges = 1;
+    for b in node.bindings.iter().map(|id| plan.binding(id)) {
+        if b.written && b.kind == BindingKind::Style {
+            edges |= match StyleId::from_bit(b.id.into()) {
+                Some(StyleId::BorderWidthTop | StyleId::BorderStyleTop) => 2,
+                Some(
+                    StyleId::BorderWidthBottom
+                    | StyleId::BorderStyleBottom
+                    | StyleId::BackgroundImage,
+                ) => 4,
+                _ => 0,
+            };
+        }
+    }
+    edges
+}
+
 pub fn resolve(plan: &Plan) -> Policies {
     let mut rows = BTreeMap::<u32, Presentation>::new();
     let selection = crate::uses_selection_group(plan);
@@ -488,10 +516,12 @@ pub fn resolve(plan: &Plan) -> Policies {
             .bindings
             .iter()
             .map(|id| plan.binding(id))
-            .filter(resolves_policy)
+            .filter(|b| resolves_policy(b) || grouped_row(b))
         {
             if b.kind == BindingKind::Style {
                 row.style(plan, &b);
+            } else if grouped_row(&b) {
+                row.grouped_edges = grouped_edges(plan, &node);
             } else {
                 let photo = b.id == PropId::TransformDragFor as u16;
                 if let Some((target, depth)) = drag(plan, NodesId(i as u32), photo) {
@@ -518,7 +548,7 @@ pub fn resolve(plan: &Plan) -> Policies {
         if selection {
             row.selection = crate::style_selection::selection_boundary(plan, &node);
         }
-        if row.styled() || row.depth != 0 || row.selection.is_some() {
+        if row.styled() || row.depth != 0 || row.selection.is_some() || row.grouped_edges != 0 {
             let entry = rows.entry(i as u32).or_default();
             row.target = entry.target;
             *entry = row;

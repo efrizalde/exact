@@ -193,8 +193,7 @@ fn scan_required_links(
         requests: requests.then(|| RequestFlag(needs_account())),
         transport: transport.then_some(()),
         router: plan.router.is_some().then_some(()),
-        settings: (!origin && plan.slots.iter().any(|s| s.persist && s.owner.is_none()))
-            .then_some(()),
+        settings: (!origin && plan.root_settings_required()).then_some(()),
         lists: lists.then_some(ListFlag(seek && lists)),
         canvas: node(NodeType::Canvas).then_some(()),
         format: format.then_some(()),
@@ -522,6 +521,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || textarea_selection(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || fields::content_insets(plan, exact_schema::NodeType::Text)
@@ -579,6 +579,7 @@ fn selects_style(
             .expect("kernel schema");
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
+            && !exact_core_plan::visibility::declaration(&b)
             && schema["styles"].as_array().unwrap().iter().any(|s| {
                 let field = s["field"].as_str().unwrap();
                 s["bit"].as_u64() == Some(u64::from(b.id)) && selects(s, field)
@@ -683,6 +684,11 @@ pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
 };
 pub use fields::{growing_textarea, textarea};
+
+/// Selects the observer and field hints on both Apple hosts.
+pub fn textarea_selection(plan: &exact_plan::Plan) -> bool {
+    field_handles(plan, exact_plan::EventKind::Selectionchange)
+}
 
 fn scene_table() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")

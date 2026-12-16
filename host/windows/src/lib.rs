@@ -210,15 +210,17 @@ fn dispatch_frame<const HARDWARE: bool>(
             };
             host.stage_layers::<HARDWARE>(pixels, &mut a.pending, |id| effects.get(id))
         } else if let Some(quads) = batch.as_deref_mut() {
-            host.stage_layers::<HARDWARE>(pixels, quads, |_| Effect::default())
+            host.stage_static_layers::<HARDWARE>(pixels, quads)
         } else {
             host.stage_in(pixels, |_, _, _| false)
         };
-        if painted.controls.iter().any(|control| {
-            host.snapshot()
-                .item(control.node)
-                .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
-        }) {
+        if !painted.has_only_readonly_rows()
+            && painted.controls.iter().any(|control| {
+                host.snapshot()
+                    .item(control.node)
+                    .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
+            })
+        {
             return Err(
                 "this Windows trial has no text services yet; use a page without fields".into(),
             );

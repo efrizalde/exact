@@ -16,6 +16,9 @@ impl Packages {
         mac: bool,
         registration: Option<&mut String>,
     ) -> Option<String> {
+        if self.resident && !mac {
+            return Some([TABLE, ENCODE, IOS_HEAD, RESIDENT_GUARD, IOS_BODY].concat());
+        }
         if !self.installed_abi && self.routes.is_empty() && (mac || self.callbacks.is_empty()) {
             return None;
         }
@@ -25,7 +28,11 @@ impl Packages {
         } else {
             mapper(&self.routes, &self.callbacks, false)
         };
-        code.push_str(if mac { MAC } else { IOS });
+        code.push_str(&if mac {
+            MAC.into()
+        } else {
+            [IOS_HEAD, IOS_BODY].concat()
+        });
         Some(code)
     }
 }
@@ -64,20 +71,38 @@ fn mapper(
             .unwrap();
         }
     }
-    swift.push_str(r#"  default: return raw
-  }
-  let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!*'()")
+    swift.push_str("  default: return raw\n  }\n");
+    swift.push_str(ENCODE);
+    swift
+}
+
+const ENCODE: &str = r#"  let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!*'()")
   guard recipients == 1, let value = raw.addingPercentEncoding(withAllowedCharacters: allowed)
   else { return nil }
   return template.replacingOccurrences(of: "%s", with: value)
 }
-"#);
-    swift
-}
+"#;
 
-const IOS: &str = r#"@MainActor
+/// A development host serves every app, so it reads the table the app's Info.plist carries.
+const TABLE: &str = r#"import Foundation
+let appProtocolRoutes =
+  Bundle.main.object(forInfoDictionaryKey: "ExactProtocolRoutes") as? [String: String] ?? [:]
+func appProtocolRoute(_ raw: String, recipients: Int) -> String? {
+  tableProtocolRoute(raw, recipients: recipients, appProtocolRoutes)
+}
+func tableProtocolRoute(_ raw: String, recipients: Int, _ routes: [String: String]) -> String? {
+  guard let scheme = URLComponents(string: raw)?.scheme?.lowercased(), let template = routes[scheme]
+  else { return raw }
+"#;
+
+const IOS_HEAD: &str = r#"@MainActor
 func sceneLocation(_ screen: ScreenController, _ raw: String, _ entries: @autoclosure () -> Int) -> String? {
-  guard entries() <= 1 else { return nil }
+"#;
+
+/// Without a table the development host opens a URL as a linked app without handlers does.
+const RESIDENT_GUARD: &str = "  guard !appProtocolRoutes.isEmpty else { return raw }\n";
+
+const IOS_BODY: &str = r#"  guard entries() <= 1 else { return nil }
   let count = screen.sessions.isEmpty ? (CommandLine.arguments.contains("--two") ? 2 : 1) : screen.sessions.count
   return appProtocolRoute(raw, recipients: count)
 }
@@ -104,29 +129,6 @@ extension ExactMacAppDelegate {
 }
 "#;
 
-#[cfg(all(test, target_os = "macos"))]
-#[test]
-fn only_one_recipient_gets_the_encoded_link_and_sdk_callbacks_stay_private() {
-    let temp = tempfile::tempdir().unwrap();
-    let source = temp.path().join("Launch.swift");
-    let mut code = mapper(
-        &BTreeMap::from([
-            ("sample".into(), "/p?url=%s".into()),
-            ("appauth".into(), "/auth/%s".into()),
-        ]),
-        &BTreeSet::from(["appauth".into()]),
-        false,
-    );
-    code.push_str(r#"
-precondition(appProtocolRoute("sample://p/abc", recipients:1) == "/p?url=sample%3A%2F%2Fp%2Fabc")
-precondition(appProtocolRoute("Sample://p/a%20b?q=x&y=1#tail", recipients:1) == "/p?url=Sample%3A%2F%2Fp%2Fa%2520b%3Fq%3Dx%26y%3D1%23tail")
-precondition(appProtocolRoute("sample://p/!*'()", recipients:1) == "/p?url=sample%3A%2F%2Fp%2F!*'()")
-precondition(appProtocolRoute("sample://p/abc", recipients:2) == nil)
-precondition(appProtocolRoute("sample://p/abc", recipients:0) == nil)
-precondition(appProtocolRoute("APPAUTH://ok", recipients:1) == nil)
-precondition(appProtocolRoute("/local", recipients:1) == "/local")
-precondition(appProtocolRoute("exact3:///path", recipients:1) == "exact3:///path")
-"#);
-    std::fs::write(&source, code).unwrap();
-    crate::run("xcrun", &["swift".to_owned(), source.display().to_string()]).unwrap();
-}
+#[cfg(test)]
+#[path = "routes_tests.rs"]
+mod tests;

@@ -3,7 +3,6 @@ use super::limits::{check_compute_workgroup_size, check_transient_texture, verte
 use super::{Minimums, Preflight, minimums};
 use crate::{convert as cv, *};
 use ash::vk;
-use exact_gpu_manifest::vertex_layouts_digest;
 
 impl Preflight<'_> {
     pub(super) fn texture(&self, d: &TextureDesc, levels: u32) -> Result<(), String> {
@@ -124,16 +123,6 @@ impl Preflight<'_> {
         let shader = self
             .shader(desc.shader.index)
             .ok_or("unknown Vulkan shader module; fix: create it from a registered shader")?;
-        if shader
-            .artifact
-            .vertex_layouts
-            .binary_search(&vertex_layouts_digest(&desc.vertices))
-            .is_err()
-        {
-            return Err(
-                "missing Vulkan vertex layout; fix: bake this shader with its vertex layout".into(),
-            );
-        }
         if desc.targets.len() > limits.max_color_attachments as usize
             || desc.vertices.len() > limits.max_vertex_input_bindings as usize
         {
@@ -159,15 +148,8 @@ impl Preflight<'_> {
             if name.contains(&0) {
                 return Err("Vulkan entry contains a null byte".into());
             }
-            let reflected = &shader.artifact.reflection.entries;
-            let position = reflected
-                .iter()
-                .position(|e| e.stage == stage && e.name.as_bytes() == name)
-                .ok_or(
-                    "Vulkan shader entry mismatch; fix: name a baked entry of the correct stage",
-                )?;
-            let entry = &reflected[position];
-            stages.push(&shader.artifact.interfaces[position]);
+            let (entry, interface) = shader.artifact.render_entry(stage, name, &desc.vertices)?;
+            stages.push(interface);
             for b in &entry.bindings {
                 let found = match groups.get(b.group as usize) {
                     Some(g) => view.bindings(g)?.iter().find(|e| e.binding == b.binding),
@@ -189,7 +171,6 @@ impl Preflight<'_> {
             l.max_fragment_output_attachments,
         ];
         stages[0].pair(stages.get(1).copied(), bounds, desc.targets.len())?;
-        let mut locations = std::collections::BTreeSet::new();
         for vertex in &desc.vertices {
             if vertex.stride > u64::from(limits.max_vertex_input_binding_stride) {
                 return Err("Vulkan vertex stride limit; fix: reduce stride".into());
@@ -197,20 +178,13 @@ impl Preflight<'_> {
             for a in &vertex.attributes {
                 if a.offset > u64::from(limits.max_vertex_input_attribute_offset)
                     || a.location >= limits.max_vertex_input_attributes
-                    || !locations.insert(a.location)
                 {
-                    return Err("Vulkan vertex attribute limit or duplicate location; fix: use distinct supported locations and offsets".into());
+                    return Err(
+                        "Vulkan vertex attribute limit; fix: use supported locations and offsets"
+                            .into(),
+                    );
                 }
             }
-        }
-        if entries[0]
-            .vertex_inputs
-            .iter()
-            .any(|location| !locations.contains(location))
-        {
-            return Err(
-                "missing Vulkan vertex attribute; fix: supply every reflected location".into(),
-            );
         }
         Ok(minimums(&entries))
     }

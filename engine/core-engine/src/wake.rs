@@ -326,9 +326,16 @@ pub(crate) fn requests(row: &exact_core::scene_delta::TextNode) -> bool {
 
 /// What hides a node's subtree beside its own display: the route entries hidden now, read
 /// once a revision, and the dialogs open.
-struct Shown<'a> {
+pub(crate) struct Shown<'a> {
     routes: core::cell::OnceCell<BTreeSet<u64>>,
     open: &'a [String],
+}
+
+impl<'a> Shown<'a> {
+    pub(crate) fn new(open: &'a [String]) -> Self {
+        let routes = core::cell::OnceCell::new();
+        Self { routes, open }
+    }
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -385,10 +392,7 @@ where
         let reader = session.reader();
         let open = session.open_modals().unwrap_or(&[]);
         let moved = wake.reopened(open);
-        let shown = Shown {
-            routes: core::cell::OnceCell::new(),
-            open,
-        };
+        let shown = Shown::new(open);
         let judge = |id| self.judge_wake(&reader, &shown, id);
         let now = |id| {
             let row = reader.get(id)?;
@@ -525,7 +529,7 @@ where
     }
 
     /// Whether a holder is displayed on a visible route, and the chain that decides it.
-    fn judge_wake(
+    pub(crate) fn judge_wake(
         &self,
         reader: &exact_core::scene_delta::ReaderProjection,
         shown: &Shown<'_>,

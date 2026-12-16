@@ -749,12 +749,15 @@ pub(super) fn add_editor_sources(
     sources: &mut Vec<PathBuf>,
     keyboard: bool,
     insets: bool,
-    textarea: bool,
+    [textarea, growing, selection]: [bool; 3],
 ) {
     for (selected, name) in [
         (keyboard, "KeyboardHost"),
         (insets, "InsetTextField"),
         (textarea, "TextArea"),
+        (growing, "GrowingTextArea"),
+        (selection, "FieldSelection"),
+        (selection, "TextAreaSelection"),
     ] {
         if selected {
             sources.push(crate::root().join(format!("apple/swift/{name}.swift")));

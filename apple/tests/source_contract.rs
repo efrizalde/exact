@@ -480,6 +480,8 @@ fn startup_and_input_count_toward_total_swift_and_presenters_count_toward_both_l
             "{presenter} applies revisions"
         );
     }
+    assert!(NON_APPLIER.contains(&"FieldSelection.swift"));
+    assert!(NON_APPLIER.contains(&"TextAreaSelection.swift"));
 }
 
 #[test]

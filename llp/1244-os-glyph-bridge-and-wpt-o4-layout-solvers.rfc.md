@@ -30,6 +30,14 @@ Following `LLP 1236` and `LLP 1239`, two owner-waived follow-ups close the remai
   - **Web:** The browser writes each shaped line or bitmap into an exclusive caller-owned buffer. The bridge reuses a session buffer for serial calls and allocates a temporary buffer when calls overlap. Both paths retry at most once, up to 256 KiB per packet.
   - The game unsafe inventory names the individual CoreText, CoreGraphics and WebAssembly bridge functions that cross the host boundary. Vector Swarm's custom WebAssembly session exports are listed individually.
   - **Android (`ExactWorldGlyphs.java`, `world_surface.rs`):** Session-owned instance on `ExactWorldSurface` compiled strictly when `world_game` is set (`P9` verified in `android/tool/src/hybrid_verify.rs`), using `TextRunShaper.shapeTextRun`, `Font.getGlyphBounds` (with scratch-box + transparent-border trim fallback for color emoji), and `Canvas.drawGlyphs` into `ARGB_8888` bitmaps packed as fail-closed `"EXSL"` / `"EXOG"` buffers (`decode.rs`).
+  - **Linux game trial.** Enable `system-text` only for the GTK build.
+    Shape a line in visual order with Pango at absolute pixel sizes.
+    Rasterize each new glyph with the resolved font and Cairo. Use
+    grey antialiasing so subpixel fringes cannot turn a mask into
+    coloured ink. Retain at most 64 faces, 512 glyphs and 2 MiB of
+    bitmap packets per window. Keep the fallback face indices
+    separate so a line refused at capacity can still draw. A test
+    reassembles the packets and compares the pixels with Pango.
   - **Fallback (`fallback.rs`):** Deterministic 5×7 ASCII + procedural `Rgba8` emoji badges (`⚡`, `🔥`, `🛡️`, `★`) for headless Linux / offline shader baking, retiring duplicated `game/fixtures/vector-swarm/src/glyphs.rs`.
 - Memoize rasterized glyphs in a bounded 512-entry per-session cache on `OsGlyphEngine` (`P12`) so warm frames perform zero CoreGraphics / zero JNI calls.
 - Wire `OsGlyphEngine` into `game/fixtures/vector-swarm`, rendering live OS system typography + real OS color emoji (`⚡`, `🛡️`, `🔥`) inside the GPU Gaussian blurred HUD banner and publishing `glyphBackend` (`"CoreText"` / `"AndroidCanvas"` / `"Fallback"`) in the HUD telemetry record.

@@ -14,7 +14,7 @@ pub fn font_size(kind: LayoutKind, style: &ComputedStyle) -> FontSize {
         point_bits: points.to_bits(),
         direction: style.direction,
         alignment: style.text.alignment,
-        flags: u8::from(field) | (ws << 1) | (to << 4),
+        flags: u8::from(field) | (ws << 1) | (to << 4) | (u8::from(kind == LayoutKind::Field) << 5),
         weight: match (style.text.weight, start.weight) {
             (0, 0) => 400,
             (0, start) => start,
@@ -69,6 +69,7 @@ pub struct TextRequest<'a> {
     /// One plus the format-6 text alignment, or zero for the initial value.
     pub alignment: u8,
     pub field: bool,
+    pub single_line_field: bool,
     pub white_space: u8,
     pub text_overflow: u8,
     pub face: crate::style_ir::TextFace,
@@ -153,6 +154,7 @@ impl PlatformText {
             direction: size.direction,
             alignment: size.alignment,
             field: size.field(),
+            single_line_field: size.flags & 32 != 0,
             white_space: size.white_space(),
             text_overflow: size.text_overflow(),
             leading: size.leading(),

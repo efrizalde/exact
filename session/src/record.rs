@@ -197,6 +197,14 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             }
             Cause::Event(Event::Clock { by_ms }) => return clock(*by_ms),
             Cause::ClockFired(firing) => return clock(firing.step.map(|step| step.by_ms)),
+            Cause::Event(Event::KeyboardHeight { points }) => {
+                let points = points.map(|height| height.to_string());
+                return (Input::KeyboardHeight { points }, action());
+            }
+            Cause::Event(Event::ContextMenu { node }) => {
+                let target = label(*node);
+                return (Input::ContextMenu { target }, action());
+            }
             Cause::Event(Event::Press { node }) => (*node, None),
             Cause::Event(Event::Text { node, text }) => (*node, Some(text.clone())),
             Cause::Event(Event::Shown { .. }) => return other("shown"),

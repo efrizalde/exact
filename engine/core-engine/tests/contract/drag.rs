@@ -1,0 +1,180 @@
+use super::*;
+
+#[test]
+fn seeded_drag_offer_and_live_rejection_share_the_mounted_item() {
+    let plan = contract::compile(
+        r#"component App:
+  state members: string[] = []
+  state phase = ""
+  state received = ""
+  action record(name: string):
+    phase = phase + name
+  action block:
+    members = ["a É"]
+  action take(e: DragEvent):
+    received = `${e.items.map((it) => it.data).join("")}/${e.clientX}/${e.offsetY}`
+  view:
+    column:
+      link href="/detail" draggable=true dataTransfer=DataTransfer(text="Public", type="x-exact/card", data="a É") dragstart=record("S") dragend=record("E"):
+        text "Card"
+      view dropAccept="x-exact/card" dropReject=members drop=take:
+        text "Destination"
+      button "Block" press=block
+      text `${phase}/${received}`
+"#,
+    ).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let update = |engine: &mut exact_core_engine::CoreEngine, scene: &mut Snapshot| {
+        let shown = received(engine, scene);
+        assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    };
+    update(&mut engine, &mut scene);
+    let row = scene.item(scene.tables().roots[0]).unwrap();
+    let (card, tile, block, result) = (
+        row.children[0],
+        row.children[1],
+        row.children[2],
+        row.children[3],
+    );
+    assert!(engine.drag_source(tile).is_none());
+    let source = engine.drag_source(card).expect("mounted text offer");
+    let receiver = engine.drop_receiver(tile).expect("mounted target");
+    assert_eq!(source.text(), "Public");
+    // Each independent desktop can start numbering sessions at one.
+    let mut other = exact_core_engine::CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+    other.open("/").unwrap();
+    update(&mut other, &mut Snapshot::default());
+    assert!(!other.drop_receiver(tile).unwrap().accepts(&source));
+    assert!(other.begin_drag(&source).unwrap().is_none());
+    assert!(receiver.accepts(&source));
+    let mut drag = engine.begin_drag(&source).unwrap().unwrap();
+    update(&mut engine, &mut scene);
+    assert!(engine
+        .drop_item(&mut drag, &receiver, [28., 42., 3., 9.])
+        .unwrap());
+    assert!(!engine.drop_item(&mut drag, &receiver, [99.; 4]).unwrap());
+    engine.end_drag(drag).unwrap();
+    update(&mut engine, &mut scene);
+    assert_eq!(scene.row::<Text>(result).unwrap().1, "SE/a É/28/9");
+
+    let mut drag = engine.begin_drag(&source).unwrap().unwrap();
+    update(&mut engine, &mut scene);
+    assert_eq!(engine.post(Event::Press { node: block }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    if let Some(rev) = engine.take_revision().unwrap() {
+        scene.apply(&rev).unwrap();
+        assert_eq!(engine.acknowledge(receipt(rev.header)), Verdict::Accepted);
+    }
+    assert!(!engine.drop_receiver(tile).unwrap().accepts(&source));
+    assert!(!engine.drop_item(&mut drag, &receiver, [99.; 4]).unwrap());
+    engine.end_drag(drag).unwrap();
+    update(&mut engine, &mut scene);
+    assert_eq!(scene.row::<Text>(result).unwrap().1, "SESE/a É/28/9");
+}
+
+#[test]
+fn seeded_drag_cannot_write_after_the_origin_is_replaced() {
+    let plan = contract::compile(
+        r#"component App:
+  state visible = true
+  state trail = ""
+  action toggle:
+    visible = !visible
+  action take(e: DragEvent):
+    trail = trail + "D"
+  action finish:
+    trail = trail + "E"
+  view:
+    column:
+      button "Toggle" press=toggle
+      view dropAccept="x-exact/card" drop=take:
+        text "Target"
+      text `Trail ${trail}`
+      if visible:
+        link href="/item" draggable=true dataTransfer=DataTransfer(text="Public", type="x-exact/card", data="a") dragend=finish:
+          text "Card"
+"#,
+    ).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let receipt = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(receipt), Verdict::Accepted);
+    let root = scene.tables().roots[0];
+    let row = scene.item(root).unwrap();
+    let (toggle, tile, result, card) = (
+        row.children[0],
+        row.children[1],
+        row.children[2],
+        row.children[3],
+    );
+    let source = engine.drag_source(card).unwrap();
+    let mut held = engine.begin_drag(&source).unwrap().unwrap();
+    for count in [3, 4] {
+        assert_eq!(engine.post(Event::Press { node: toggle }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let receipt = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(receipt), Verdict::Accepted);
+        assert_eq!(scene.item(root).unwrap().children.len(), count);
+    }
+    let receiver = engine.drop_receiver(tile).unwrap();
+    assert!(receiver.accepts(&source));
+    assert!(engine.begin_drag(&source).unwrap().is_none());
+    assert!(!engine.drop_item(&mut held, &receiver, [0.; 4]).unwrap());
+    engine.end_drag(held).unwrap();
+    assert!(engine.take_revision().unwrap().is_none());
+    assert_eq!(scene.row::<Text>(result).unwrap().1, "Trail ");
+}
+
+#[test]
+fn seeded_drag_walks_ancestors_once_and_closes_only_the_remaining_previews() {
+    let plan = contract::compile(
+        r#"component App:
+  state trail = ""
+  action mark(phase: string):
+    trail = trail + phase
+  action aim(e: DragEvent):
+    trail = trail + `/${e.items.length}:${e.offsetY}`
+  view:
+    column:
+      link href="/item" draggable=true dataTransfer=DataTransfer(text="Public", type="x-exact/card", data="a") dragend=mark("E"):
+        text "Card"
+      view dragenter=mark("P") dragover=aim dragleave=mark("p"):
+        view dropAccept="x-exact/card" drop=mark("D") dragenter=mark("C") dragover=aim dragleave=mark("c"):
+          text "Target"
+      text `Trail ${trail}`
+"#,
+    ).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let receipt = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(receipt), Verdict::Accepted);
+    let row = scene.item(scene.tables().roots[0]).unwrap();
+    let (card, parent, result) = (row.children[0], row.children[1], row.children[2]);
+    let tile = scene.item(parent).unwrap().children[0];
+    let source = engine.drag_source(card).unwrap();
+    let outer = engine.drop_receiver(parent).expect("untyped observer");
+    let inner = engine.drop_receiver(tile).unwrap();
+    assert!(!outer.accepts(&source));
+    let mut held = engine.begin_drag(&source).unwrap().unwrap();
+    let mut path = [(inner, [11., 24., 4., 5.]), (outer, [11., 24., 4., 14.])];
+    for _ in 0..2 {
+        engine.preview_drag(&mut held, &path).unwrap();
+    }
+    path[0].1[3] = 7.;
+    engine.preview_drag(&mut held, &path).unwrap();
+    engine.preview_drag(&mut held, &[]).unwrap();
+    engine.preview_drag(&mut held, &path).unwrap();
+    assert!(engine.drop_item(&mut held, &path[0].0, path[0].1).unwrap());
+    engine.preview_drag(&mut held, &path).unwrap();
+    engine.end_drag(held).unwrap();
+    let receipt = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(receipt), Verdict::Accepted);
+    assert_eq!(
+        scene.row::<Text>(result).unwrap().1,
+        "Trail P/0:14C/0:5/0:7cpP/0:14C/0:7DpE"
+    );
+}

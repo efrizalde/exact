@@ -19,7 +19,7 @@ use exact_apple_tool::{
     build::{
         build_target_core_archive, build_target_dynamic_core_archive,
         build_target_origin_archive_with_options, build_target_world_archive_with_options,
-        core_archive_recipe, delivery,
+        core_archive_recipe, delivery, link_swift_product,
         native_views::{local, reuse},
         scene_headers,
     },
@@ -398,13 +398,12 @@ fn build_compiled(
     } else {
         None
     };
-    let mut world_archive: Option<PathBuf> = None;
-    if let Some((w_arc, _)) = world_build {
+    let world_archive = world_build.map(|(archive, _)| archive);
+    if world_archive.is_some() {
         selected.worlds = true;
         selected.archive_plan.worlds = true;
         selected.no_std = false;
         selected.styled_measure = true;
-        world_archive = Some(w_arc);
     }
 
     if selected.origin
@@ -667,6 +666,10 @@ fn build_compiled(
     }
     if selected.field {
         swift_sources.push(swift_dir.join("Field.swift"));
+        if selection::textarea_selection(&plan) {
+            swift_sources.push(ws.join("apple/swift/FieldSelection.swift"));
+            swift_sources.push(swift_dir.join("TextAreaSelection.swift"));
+        }
         if selected.recipient_fields {
             swift_sources.push(swift_dir.join("Recipients.swift"));
         }
@@ -841,7 +844,7 @@ fn build_compiled(
         swift_args.push(w_arc.display().to_string());
     }
     swift_args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
-    run_swift(&swift_args, &work_dir)
+    link_swift_product(&mut swift_args, &work_dir, &stage_exec, selected.worlds)
         .map_err(|e| format!("compile/link macOS Swift host: {e:?}"))?;
 
     let dsym_archive = if options.release {
@@ -1252,6 +1255,7 @@ pub fn build_dev_generation_observing(
                 "Documents.swift",
                 "DragDrop.swift",
                 "Field.swift",
+                "TextAreaSelection.swift",
                 "Recipients.swift",
                 "Images.swift",
                 "Vectors.swift",
@@ -1263,6 +1267,7 @@ pub fn build_dev_generation_observing(
             ])
             .map(|f| swift_dir.join(f))
             .collect();
+        sources.push(ws.join("apple/swift/FieldSelection.swift"));
         sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
         sources.push(ws.join("apple/transport/Carrier.swift"));
         sources.push(work_dir.join("ShadowWire.swift"));

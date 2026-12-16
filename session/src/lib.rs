@@ -114,8 +114,17 @@ pub trait Resolved {
         Err("the engine cannot read authored test values".into())
     }
     fn screen(&self) -> Result<Vec<String>, String>;
+    /// The controls with this accessible name that a person could press now.
+    fn named(&self, _name: &str) -> Result<Vec<u32>, String> {
+        Err("the engine cannot find controls by name".into())
+    }
     /// The scene as a whole snapshot would carry it; none before the app has a root.
     fn resolved(&self) -> Result<Option<Tables>, String>;
+    /// How far each scrolled container's content has travelled across and down, by node.
+    /// The scene holds no offset, and a hostless session has no platform to ask.
+    fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
+        Vec::new()
+    }
     fn style_trace(
         &mut self,
         node: u32,
@@ -276,9 +285,15 @@ impl Resolved for CoreEngine {
     fn screen(&self) -> Result<Vec<String>, String> {
         CoreEngine::screen(self)
     }
+    fn named(&self, name: &str) -> Result<Vec<u32>, String> {
+        self.named_controls(name)
+    }
 
     fn resolved(&self) -> Result<Option<Tables>, String> {
         self.walk()
+    }
+    fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
+        CoreEngine::scroll_offsets(self)
     }
 }
 

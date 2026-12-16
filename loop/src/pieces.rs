@@ -1,7 +1,7 @@
 //! Source ceilings for pieces and additive bounds for dependency replay.
 use crate::tree::{prefetch, Inputs};
 pub use exact_piece_table::{ceilings, transition, validate};
-use exact_piece_table::{is_counted, revision_transition_retiring, source_lines};
+use exact_piece_table::{is_counted, revision_transition_retiring, source_lines, SOURCE_REVIEW};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 
@@ -58,7 +58,7 @@ pub(crate) fn check_transition_with_changed(
     for (path, lines) in counts {
         let limit = revision.checked_ceilings[path];
         if lines > limit {
-            failures.push(format!("piece[{path}]: {lines} source lines exceed ceiling {limit}; raise it to {lines} or delete lines"));
+            failures.push(format!("piece[{path}]: {lines} source lines exceed ceiling {limit}. Reduce the piece or consult {SOURCE_REVIEW} before requesting a raise."));
         }
     }
     if failures.is_empty() {

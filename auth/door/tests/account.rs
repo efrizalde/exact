@@ -45,6 +45,25 @@ fn cold_signed_out(world: &World) -> Host<'_> {
 }
 
 #[test]
+fn seeded_account_close_drains_the_last_edit_without_signing_out() {
+    let world = World::new();
+    assert!(cold_signed_out(&world).close().is_none());
+    let mut host = world.launch();
+    sign_in(&mut host, "alice");
+    host.post("draft", Some("before close"));
+    host.post("add", None);
+    let ended = host.close().unwrap();
+    assert_eq!((ended.unsaved, ended.unconfirmed), (0, 0));
+    assert!(ended.store_close.is_none());
+
+    world.stop_idp();
+    let mut next = world.launch();
+    assert_eq!(next.phase(), Phase::Inside);
+    assert_eq!(next.listed(), ["before close"]);
+    assert_eq!(next.account().1, "alice");
+}
+
+#[test]
 fn notebook_signs_in_relaunches_offline_signs_out_and_isolates_accounts() {
     let world = World::new();
     // 1. A cold boot, signed out: no partition, nothing on disk.

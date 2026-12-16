@@ -90,6 +90,7 @@ pub enum LayoutRefusalKey {
     Node,
     /// A font size outside its range, or an `em` length past the coordinates.
     FontRange,
+    ReverseScroll,
 }
 impl LayoutRefusalKey {
     pub fn key(self) -> &'static str {
@@ -108,19 +109,21 @@ impl LayoutRefusalKey {
             Self::Leaf => "layout.measured-leaf",
             Self::Node => "layout.node",
             Self::FontRange => "layout.font-range",
+            Self::ReverseScroll => "layout.reverse-scroll",
         }
     }
     /// What the author does about the refusal.
     pub fn fix(self) -> &'static str {
         match self {
             Self::GridTrackLimit => "limit the grid to 4,096 tracks per axis",
+            Self::ReverseScroll => "put the reversed row or column inside the scroll container",
             Self::FontRange => "keep each font size at or under 3,355,443 points",
             _ => "repair the plan or launch URL, or regenerate its evaluator links",
         }
     }
     /// The refusal a key names.
     pub fn named(key: &str) -> Option<Self> {
-        const ALL: [LayoutRefusalKey; 14] = [
+        const ALL: [LayoutRefusalKey; 15] = [
             LayoutRefusalKey::GridTrackLimit,
             LayoutRefusalKey::WritingMode,
             LayoutRefusalKey::PositionedBlockAlignment,
@@ -135,6 +138,7 @@ impl LayoutRefusalKey {
             LayoutRefusalKey::Leaf,
             LayoutRefusalKey::Node,
             LayoutRefusalKey::FontRange,
+            LayoutRefusalKey::ReverseScroll,
         ];
         ALL.into_iter().find(|k| k.key() == key)
     }

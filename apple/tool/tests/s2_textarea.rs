@@ -180,7 +180,7 @@ import Foundation
 import UIKit
 
 enum SceneTable: UInt32 { case fieldhints = 1, textcolour = 2, fieldinsets = 3 }
-enum SceneNativeEvent: UInt32 { case focus = 4, blur = 5 }
+enum SceneNativeEvent: UInt32 { case focus = 4, blur = 5, fieldselection = 40 }
 enum SceneFlag {
   static let pressable: UInt32 = 1 << 0
   static let editable: UInt32 = 1 << 1
@@ -209,6 +209,7 @@ struct ExactSceneNode { var node: UInt32; var generation: UInt32; var flags: UIn
 struct ExactSceneTextColour { var light: UInt32; var dark: UInt32 }
 struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
 struct ExactSceneFieldHints {
+  var selection_change: UInt32 = 0
   var content_sizing: UInt32 = 0
   var capitalization: UInt32 = 1
   var keyboard: UInt32 = 0
@@ -303,6 +304,7 @@ final class SessionView: UIView {
   var changeDrafts: [UInt32: FieldChangeDraft] = [:]
   var composingFields: [UInt32: FieldComposition] = [:]
   var postedRuns = 0
+  var selections: [(UInt32, UInt64, String)] = []
   var acknowledgement: CFRunLoopObserver?
 
   deinit { session?.deallocate() }
@@ -330,6 +332,9 @@ final class SessionView: UIView {
   ) {
     guard let shown = snapshot?.shown(target) else { settleFields(); return }
     _ = deliverText(shown, delivered, capture: capture)
+  }
+  func nativeInput(_ target: NativeTarget, _ kind: SceneNativeEvent, request: UInt64, value: String) {
+    if kind == .fieldselection { selections.append((target.target.node, request, value)) }
   }
   func nativeInput(_ target: NativeTarget, _ kind: SceneNativeEvent) {
     g_posted_focus.append((target.target.node, kind))
@@ -521,7 +526,33 @@ struct TextAreaProbeMain {
     NotificationCenter.default.removeObserver(observer)
     host.settleFields()
     area.becomeFirstResponder()
+    // Offsets span source UTF-16 units. A retired target cannot post from a queued callback.
+    func settleSelection() {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    area.text = "B🌊c"
+    area.selectedRange = NSRange(location: 1, length: 2)
+    host.textViewDidChangeSelection(area)
+    settleSelection()
+    check(host.selections.isEmpty, "a textarea without selectionchange posted an event")
+    s.hints[2]!.selection_change = 1
+    host.textViewDidChangeSelection(area)
+    s.nodes[2]!.generation += 1
+    settleSelection()
+    check(host.selections.isEmpty, "a recycled editor posted its old selection")
+    host.textViewDidChangeSelection(area)
+    settleSelection()
+    check(host.selections.last?.0 == 2 && host.selections.last?.1 == 0x100000003
+      && host.selections.last?.2 == "B🌊c", "textarea selection must carry UTF-16 offsets and source")
+    area.text = s.texts[2]
+    area.selectedRange = NSRange(location: area.text.utf16.count, length: 0)
+    settleSelection()
+    host.selections.removeAll()
     area.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+    host.textViewDidChangeSelection(area)
+    settleSelection()
+    check(host.selections.isEmpty, "a composing editor reported an unsettled selection")
+    s.hints[2]!.selection_change = 0
     check(area.markedTextRange != nil, "UITextView must have active markedTextRange for IME guard check")
     // Drain the edit turn produced by `setMarkedText` (mirrors engine answering the composition edit).
     host.settleFields()
@@ -656,8 +687,10 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let field_src = format!("{without_events}\n{events}");
     let insets = fs::read_to_string(root.join("apple/swift/InsetTextField.swift")).unwrap();
     let growing = fs::read_to_string(root.join("apple/swift/GrowingTextArea.swift")).unwrap();
+    let selection = fs::read_to_string(root.join("apple/swift/FieldSelection.swift")).unwrap();
+    let observer = fs::read_to_string(root.join("apple/swift/TextAreaSelection.swift")).unwrap();
     let area_src = format!(
-        "{}\n{insets}\n{growing}",
+        "{}\n{insets}\n{growing}\n{selection}\n{observer}",
         fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
     );
 

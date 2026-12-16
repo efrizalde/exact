@@ -43,7 +43,7 @@ pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
                 Condition::select(&condition.js, condition.taken, &yes.js, &no.js),
                 true,
             );
-            result.choice = Some(Box::new((condition.clone(), yes, no)));
+            result.choice = Some(std::rc::Rc::new((condition.clone(), yes, no)));
             Some(result)
         } else {
             let left = left.value.as_ref()?.as_str()?;

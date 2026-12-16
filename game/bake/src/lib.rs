@@ -9,10 +9,13 @@ use exact_game_host::{
 use exact_game_hosted::HostedWorld;
 use exact_game_render_core::{Renderer, Row, Selection, ShaderKeys, TableBuilder};
 use exact_gpu_bake::{
-    bake_game, reflect_wgsl, shader_key, GameShaderLedger, GameTarget, ShaderRequest,
-    SpirvValidator,
+    bake_game, check_compute_entry, check_render_entries, reflect_wgsl, shader_key,
+    GameShaderLedger, GameTarget, ShaderRequest, SpirvValidator,
 };
-use exact_gpu_device::{Capabilities, Command, ShaderKey, Stages, VertexLayout};
+use exact_gpu_device::{
+    arena, Capabilities, Command, Handle, Kind, ShaderKey, ShaderModule, ShaderReflection, Stages,
+    VertexLayout,
+};
 use exact_gpu_manifest::{
     decode_metal_manifest, decode_vulkan_manifest, sha256, vertex_layouts_digest, MetalMathMode,
     MetalTarget, BUFFER_LIMIT, MANIFEST_VERSION, SAMPLER_LIMIT, TEXTURE_LIMIT,
@@ -152,6 +155,14 @@ pub struct CapturedModule {
     pub key: ShaderKey,
     pub wgsl: String,
     pub layouts: Vec<Vec<VertexLayout>>,
+}
+
+impl CapturedModule {
+    fn record_layout(&mut self, vertices: &[VertexLayout]) {
+        if !self.layouts.iter().any(|layout| layout == vertices) {
+            self.layouts.push(vertices.to_vec());
+        }
+    }
 }
 
 /// Complete captured selection table and module/layout closure for one world and target.
@@ -413,76 +424,99 @@ fn expected_table_inner(
     Ok(table)
 }
 
+/// Incremental shader capture for a renderer that records its selections.
+/// Each frame can be dropped as soon as [`Self::scan_frame`] returns.
 #[derive(Default)]
-struct CaptureAccumulator {
-    modules: Vec<CapturedModule>,
+pub struct ShaderCapture {
+    modules: Vec<(CapturedModule, ShaderReflection)>,
     by_text: BTreeMap<String, usize>,
-    handles: BTreeMap<u32, usize>,
+    handles: BTreeMap<Handle<ShaderModule>, usize>,
 }
 
-impl CaptureAccumulator {
-    fn scan_frame(&mut self, world: &str, frame: &Frame) -> Result<(), String> {
+impl ShaderCapture {
+    fn module(
+        &mut self,
+        wgsl: &str,
+        context: impl FnOnce(String) -> String,
+    ) -> Result<usize, String> {
+        if let Some(&index) = self.by_text.get(wgsl) {
+            return Ok(index);
+        }
+        let (key, reflection) = reflect_wgsl(wgsl).map_err(context)?;
+        let index = self.modules.len();
+        self.by_text.insert(wgsl.to_owned(), index);
+        self.modules.push((
+            CapturedModule {
+                key,
+                wgsl: wgsl.to_owned(),
+                layouts: Vec::new(),
+            },
+            reflection,
+        ));
+        Ok(index)
+    }
+
+    fn shader(
+        &self,
+        world: &str,
+        command: &str,
+        handle: Handle<ShaderModule>,
+    ) -> Result<usize, String> {
+        self.handles.get(&handle).copied().ok_or_else(|| {
+            format!(
+                "{world}: {command} referenced unknown shader handle {} in generation {}",
+                handle.index, handle.generation
+            )
+        })
+    }
+
+    /// Check each pipeline before merging identical layouts. Discard this capture on error.
+    pub fn scan_frame(&mut self, world: &str, frame: &Frame) -> Result<(), String> {
         for command in &frame.commands {
             match command {
                 Command::CreateShaderModule(handle, code, _) => {
-                    let start = code.offset as usize;
-                    let end = start
-                        .checked_add(code.length as usize)
-                        .ok_or_else(|| format!("{world}: shader source byte range overflow"))?;
-                    let slice = frame.bytes.get(start..end).ok_or_else(|| {
-                        format!(
-                            "{world}: shader source byte range {start}..{end} out of bounds ({})",
-                            frame.bytes.len()
-                        )
-                    })?;
-                    let text = String::from_utf8(slice.to_vec())
+                    let source =
+                        arena(frame, *code).map_err(|e| format!("{world}: shader source {e}"))?;
+                    let text = std::str::from_utf8(source)
                         .map_err(|e| format!("{world}: shader source is not valid UTF-8: {e}"))?;
-                    let idx = match self.by_text.get(&text).copied() {
-                        Some(existing) => existing,
-                        None => {
-                            let key = shader_key(&text).map_err(|e| {
-                                format!("{world}: captured WGSL failed reflection: {e}")
-                            })?;
-                            let idx = self.modules.len();
-                            self.by_text.insert(text.clone(), idx);
-                            self.modules.push(CapturedModule {
-                                key,
-                                wgsl: text,
-                                layouts: Vec::new(),
-                            });
-                            idx
-                        }
-                    };
-                    self.handles.insert(handle.index, idx);
+                    let idx = self.module(text, |e| {
+                        format!("{world}: captured WGSL failed reflection: {e}")
+                    })?;
+                    self.handles.insert(*handle, idx);
+                }
+                Command::Destroy(Kind::ShaderModule, handle) => {
+                    self.handles
+                        .remove(&Handle::new(handle.index, handle.generation));
                 }
                 Command::CreateRenderPipeline(_, desc) => {
-                    let &idx = self.handles.get(&desc.shader.index).ok_or_else(|| {
-                        format!(
-                            "{world}: CreateRenderPipeline referenced unknown shader handle {}",
-                            desc.shader.index
-                        )
-                    })?;
-                    let layouts = &mut self.modules[idx].layouts;
-                    if !layouts.contains(&desc.vertices) {
-                        layouts.push(desc.vertices.clone());
-                    }
+                    let idx = self.shader(world, "CreateRenderPipeline", desc.shader)?;
+                    let (module, reflection) = &mut self.modules[idx];
+                    check_render_entries(reflection, frame, desc)
+                        .map_err(|e| format!("{world}: {e}"))?;
+                    module.record_layout(&desc.vertices);
                 }
                 Command::CreateComputePipeline(_, desc) => {
-                    let &idx = self.handles.get(&desc.shader.index).ok_or_else(|| {
-                        format!(
-                            "{world}: CreateComputePipeline referenced unknown shader handle {}",
-                            desc.shader.index
-                        )
-                    })?;
-                    let layouts = &mut self.modules[idx].layouts;
-                    if !layouts.iter().any(Vec::is_empty) {
-                        layouts.push(Vec::new());
-                    }
+                    let idx = self.shader(world, "CreateComputePipeline", desc.shader)?;
+                    let (module, reflection) = &mut self.modules[idx];
+                    check_compute_entry(reflection, frame, desc)
+                        .map_err(|e| format!("{world}: {e}"))?;
+                    module.record_layout(&[]);
                 }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Bake the recorded pipelines against the same renderer's selection table.
+    pub fn bake(
+        self,
+        world: &str,
+        renderer: &Renderer,
+        target: TargetKind,
+    ) -> Result<BakeReport, String> {
+        let table = renderer.shader_table(exact_gpu_manifest::shader_text_key)?;
+        bake_for_target(world, self.finalize(world, table)?, target)
     }
 
     fn add_declared_compute(
@@ -491,29 +525,13 @@ impl CaptureAccumulator {
         decls: &[ComputeShaderDecl],
     ) -> Result<(), String> {
         for decl in decls {
-            let idx = match self.by_text.get(&decl.wgsl).copied() {
-                Some(existing) => existing,
-                None => {
-                    let key = shader_key(&decl.wgsl).map_err(|e| {
-                        format!(
-                            "{world}: declared compute WGSL `{}` failed reflection: {e}",
-                            decl.name
-                        )
-                    })?;
-                    let idx = self.modules.len();
-                    self.by_text.insert(decl.wgsl.clone(), idx);
-                    self.modules.push(CapturedModule {
-                        key,
-                        wgsl: decl.wgsl.clone(),
-                        layouts: Vec::new(),
-                    });
-                    idx
-                }
-            };
-            let layouts = &mut self.modules[idx].layouts;
-            if !layouts.iter().any(Vec::is_empty) {
-                layouts.push(Vec::new());
-            }
+            let idx = self.module(&decl.wgsl, |e| {
+                format!(
+                    "{world}: declared compute WGSL `{}` failed reflection: {e}",
+                    decl.name
+                )
+            })?;
+            self.modules[idx].0.record_layout(&[]);
         }
         Ok(())
     }
@@ -530,30 +548,14 @@ impl CaptureAccumulator {
                     decl.name
                 ));
             }
-            let idx = match self.by_text.get(&decl.wgsl).copied() {
-                Some(existing) => existing,
-                None => {
-                    let key = shader_key(&decl.wgsl).map_err(|e| {
-                        format!(
-                            "{world}: declared render WGSL `{}` failed reflection: {e}",
-                            decl.name
-                        )
-                    })?;
-                    let idx = self.modules.len();
-                    self.by_text.insert(decl.wgsl.clone(), idx);
-                    self.modules.push(CapturedModule {
-                        key,
-                        wgsl: decl.wgsl.clone(),
-                        layouts: Vec::new(),
-                    });
-                    idx
-                }
-            };
-            let layouts = &mut self.modules[idx].layouts;
+            let idx = self.module(&decl.wgsl, |e| {
+                format!(
+                    "{world}: declared render WGSL `{}` failed reflection: {e}",
+                    decl.name
+                )
+            })?;
             for layout in &decl.layouts {
-                if !layouts.iter().any(|existing| existing == layout) {
-                    layouts.push(layout.clone());
-                }
+                self.modules[idx].0.record_layout(layout);
             }
         }
         Ok(())
@@ -567,7 +569,7 @@ impl CaptureAccumulator {
         }
         let expected_keys: BTreeSet<ShaderKey> = table.0.values().map(|row| row.key).collect();
         let mut captured_with_layouts = BTreeSet::new();
-        for module in &self.modules {
+        for (module, _) in &self.modules {
             if !module.layouts.is_empty() {
                 captured_with_layouts.insert(module.key);
                 if !expected_keys.contains(&module.key) {
@@ -591,6 +593,7 @@ impl CaptureAccumulator {
         let modules = self
             .modules
             .into_iter()
+            .map(|(module, _)| module)
             .filter(|m| !m.layouts.is_empty())
             .collect();
         Ok(CapturedShaders { table, modules })
@@ -604,7 +607,7 @@ pub fn capture_from_frames(
     frames: &[Frame],
     table: ShaderKeys,
 ) -> Result<CapturedShaders, String> {
-    let mut acc = CaptureAccumulator::default();
+    let mut acc = ShaderCapture::default();
     for frame in frames {
         acc.scan_frame(world, frame)?;
     }
@@ -619,7 +622,7 @@ pub fn capture_render_decls(
 ) -> Result<CapturedShaders, String> {
     let mut table = ShaderKeys(BTreeMap::new());
     add_render_keys(&mut table, world, decls)?;
-    let mut acc = CaptureAccumulator::default();
+    let mut acc = ShaderCapture::default();
     acc.add_declared_render(world, decls)?;
     acc.finalize(world, table)
 }
@@ -700,7 +703,7 @@ fn capture_shaders_inner(
         .view(spec.view)
         .map_err(|e| format!("{}: attach bake view failed: {}", spec.name, e.0))?;
 
-    let mut acc = CaptureAccumulator::default();
+    let mut acc = ShaderCapture::default();
     for index in 0..spec.frames {
         let clock = FrameClock {
             began: HostTime(index * spec.period_ns),
@@ -782,33 +785,31 @@ pub fn bake_captured(
     })
 }
 
+fn bake_for_target(
+    world: &str,
+    captured: CapturedShaders,
+    target: TargetKind,
+) -> Result<BakeReport, String> {
+    let game_target = match target.metal_target() {
+        Some(metal) => GameTarget::Metal(metal, MetalMathMode::DefaultFast),
+        None => GameTarget::Vulkan(open_pinned_spirv_validator()?),
+    };
+    bake_captured(world, &captured, target, &game_target)
+}
+
 /// Bake one world's complete shader bundle for `target` using default backend settings
 /// (pinned `spirv-val` for Vulkan, `MetalMathMode::DefaultFast` for Metal).
 pub fn bake_spec(spec: &BakeSpec, target: TargetKind) -> Result<BakeReport, String> {
-    let captured = capture_shaders(spec, target)?;
-    let game_target = match target {
-        TargetKind::Vulkan => GameTarget::Vulkan(open_pinned_spirv_validator()?),
-        TargetKind::MetalMacOs => GameTarget::Metal(MetalTarget::MacOs, MetalMathMode::DefaultFast),
-        TargetKind::MetalIos => GameTarget::Metal(MetalTarget::Ios, MetalMathMode::DefaultFast),
-        TargetKind::MetalIosSimulator => {
-            GameTarget::Metal(MetalTarget::IosSimulator, MetalMathMode::DefaultFast)
-        }
-    };
-    bake_captured(spec.name, &captured, target, &game_target)
+    bake_for_target(spec.name, capture_shaders(spec, target)?, target)
 }
 
 /// Bake one asset-backed world's complete shader bundle for `target` (LLP 1232.001 D3).
 pub fn bake_asset_spec(spec: &AssetBakeSpec<'_>, target: TargetKind) -> Result<BakeReport, String> {
-    let captured = capture_shaders_with_assets(spec, target)?;
-    let game_target = match target {
-        TargetKind::Vulkan => GameTarget::Vulkan(open_pinned_spirv_validator()?),
-        TargetKind::MetalMacOs => GameTarget::Metal(MetalTarget::MacOs, MetalMathMode::DefaultFast),
-        TargetKind::MetalIos => GameTarget::Metal(MetalTarget::Ios, MetalMathMode::DefaultFast),
-        TargetKind::MetalIosSimulator => {
-            GameTarget::Metal(MetalTarget::IosSimulator, MetalMathMode::DefaultFast)
-        }
-    };
-    bake_captured(spec.name, &captured, target, &game_target)
+    bake_for_target(
+        spec.name,
+        capture_shaders_with_assets(spec, target)?,
+        target,
+    )
 }
 
 /// Bake one world's complete Vulkan shader bundle using an explicitly opened validator.
@@ -898,7 +899,7 @@ pub fn verify_bundle_with_validator(
     verify_bundle_with_captured(spec.name, bundle, &expected, target, validator)
 }
 
-/// Verify a baked bundle against a pre-captured `expected` selection table and layout closure.
+/// Verify a bundle against the captured table, layouts and reflection of each WGSL module.
 pub fn verify_bundle_with_captured(
     world: &str,
     bundle: &[u8],
@@ -913,15 +914,8 @@ pub fn verify_bundle_with_captured(
             "{world}: EXGSKEY1 shader key table disagrees with source-derived expected table; rebake the bundle"
         ));
     }
-    let expected_pairs = expected.expected_pairs();
-    let (shader_count, layout_count) = verify_manifest_for_keys(
-        world,
-        &keys,
-        manifest,
-        Some(&expected_pairs),
-        target,
-        validator,
-    )?;
+    let (shader_count, layout_count) =
+        verify_manifest_for_keys(world, &keys, manifest, Some(expected), target, validator)?;
     Ok(VerifyReport {
         world: world.to_string(),
         target,
@@ -963,11 +957,13 @@ fn verify_manifest_for_keys(
     world: &str,
     keys: &ShaderKeys,
     manifest: &[u8],
-    expected_pairs: Option<&BTreeSet<(ShaderKey, [u8; 32])>>,
+    expected: Option<&CapturedShaders>,
     target: TargetKind,
     validator: Option<&SpirvValidator>,
 ) -> Result<(usize, usize), String> {
-    match target {
+    let mut present = BTreeMap::new();
+    let mut actual_pairs = BTreeSet::new();
+    let backend = match target {
         TargetKind::Vulkan => {
             let validator = validator.ok_or_else(|| {
                 format!("{world}: Vulkan bundle verification requires the pinned spirv-val")
@@ -977,10 +973,7 @@ fn verify_manifest_for_keys(
             if shaders.is_empty() {
                 return Err(format!("{world}: Vulkan manifest contains zero shaders"));
             }
-            let mut present_keys = BTreeSet::new();
-            let mut actual_pairs = BTreeSet::new();
-            for (si, shader) in shaders.iter().enumerate() {
-                present_keys.insert(shader.reflection.key);
+            for (si, shader) in shaders.into_iter().enumerate() {
                 if shader.vertex_layouts.is_empty() {
                     actual_pairs.insert((shader.reflection.key, vertex_layouts_digest(&[])));
                 } else {
@@ -998,29 +991,9 @@ fn verify_manifest_for_keys(
                         format!("{world}: spirv-val rejected Vulkan shader #{si} module #{mi}: {e}")
                     })?;
                 }
+                present.insert(shader.reflection.key, shader.reflection);
             }
-            for (selection, row) in &keys.0 {
-                if !present_keys.contains(&row.key) {
-                    return Err(format!(
-                        "{world}: EXGSKEY1 selection `{}` {:?} (key {}) is absent from Vulkan manifest",
-                        selection.name,
-                        selection.words,
-                        hex_encode(&row.key.0)
-                    ));
-                }
-            }
-            if let Some(expected_pairs) = expected_pairs {
-                for pair in expected_pairs {
-                    if !actual_pairs.contains(pair) {
-                        return Err(format!(
-                            "{world}: Vulkan manifest is missing expected (shader {}, vertex_layouts {}) variant",
-                            hex_encode(&pair.0 .0),
-                            hex_encode(&pair.1)
-                        ));
-                    }
-                }
-            }
-            Ok((shaders.len(), actual_pairs.len()))
+            "Vulkan"
         }
         TargetKind::MetalMacOs | TargetKind::MetalIos | TargetKind::MetalIosSimulator => {
             let expected_metal = target.metal_target().expect("metal target");
@@ -1029,9 +1002,7 @@ fn verify_manifest_for_keys(
             if variants.is_empty() {
                 return Err(format!("{world}: Metal manifest contains zero variants"));
             }
-            let mut present_keys = BTreeSet::new();
-            let mut actual_pairs = BTreeSet::new();
-            for (vi, variant) in variants.iter().enumerate() {
+            for (vi, variant) in variants.into_iter().enumerate() {
                 if variant.abi.manifest_version != MANIFEST_VERSION {
                     return Err(format!(
                         "{world}: Metal variant #{vi} ABI version {} != expected {MANIFEST_VERSION}",
@@ -1046,33 +1017,43 @@ fn verify_manifest_for_keys(
                             expected_metal
                         )
                     })?;
-                present_keys.insert(variant.key);
+                present.insert(variant.key, variant.reflection);
                 actual_pairs.insert((variant.key, variant.vertex_layouts_hash));
             }
-            for (selection, row) in &keys.0 {
-                if !present_keys.contains(&row.key) {
-                    return Err(format!(
-                        "{world}: EXGSKEY1 selection `{}` {:?} (key {}) is absent from Metal manifest",
-                        selection.name,
-                        selection.words,
-                        hex_encode(&row.key.0)
-                    ));
-                }
-            }
-            if let Some(expected_pairs) = expected_pairs {
-                for pair in expected_pairs {
-                    if !actual_pairs.contains(pair) {
-                        return Err(format!(
-                            "{world}: Metal manifest is missing expected (shader {}, vertex_layouts {}) variant",
-                            hex_encode(&pair.0 .0),
-                            hex_encode(&pair.1)
-                        ));
-                    }
-                }
-            }
-            Ok((present_keys.len(), variants.len()))
+            "Metal"
+        }
+    };
+    for (selection, row) in &keys.0 {
+        if !present.contains_key(&row.key) {
+            return Err(format!(
+                "{world}: EXGSKEY1 selection `{}` {:?} (key {}) is absent from {backend} manifest",
+                selection.name,
+                selection.words,
+                hex_encode(&row.key.0)
+            ));
         }
     }
+    if let Some(captured) = expected {
+        for (key, layout) in captured.expected_pairs() {
+            if !actual_pairs.contains(&(key, layout)) {
+                return Err(format!(
+                    "{world}: {backend} manifest is missing expected (shader {}, vertex_layouts {}) variant",
+                    hex_encode(&key.0),
+                    hex_encode(&layout)
+                ));
+            }
+        }
+        for module in &captured.modules {
+            let (_, reflection) = reflect_wgsl(&module.wgsl)?;
+            if present.get(&module.key) != Some(&reflection) {
+                return Err(format!(
+                    "{world}: {backend} shader {} reflection disagrees with captured WGSL; fix: rebake the bundle",
+                    hex_encode(&module.key.0)
+                ));
+            }
+        }
+    }
+    Ok((present.len(), actual_pairs.len()))
 }
 
 #[cfg(test)]

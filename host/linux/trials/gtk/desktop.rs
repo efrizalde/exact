@@ -6,13 +6,12 @@ use futures_util::{
     StreamExt,
 };
 use gtk4::{
-    accessible::Property, cairo, glib, prelude::*, Button, DrawingArea, Entry, Fixed, Label,
-    Overlay, Widget, Window,
+    accessible::Property, cairo, gdk, glib, prelude::*, Button, DrawingArea, Entry,
+    EventControllerKey, Fixed, Label, Overlay, Widget, Window,
 };
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    path::PathBuf,
     rc::Rc,
     sync::mpsc::{self, Sender},
 };
@@ -43,8 +42,9 @@ impl Leaf {
                 });
                 field.upcast()
             }
-            Kind::Button => {
+            Kind::Button | Kind::Pressable => {
                 let button = Button::new();
+                button.set_has_frame(face.kind == Kind::Button);
                 button.connect_clicked(move |_| {
                     let _ = input.send(Input::Press(id));
                 });
@@ -85,6 +85,7 @@ impl Leaf {
 }
 
 struct Form {
+    back: Button,
     paper: DrawingArea,
     fixed: Fixed,
     leaves: HashMap<u32, Leaf>,
@@ -95,6 +96,7 @@ struct Form {
 
 impl Form {
     fn show(&mut self, page: Page) -> Result<(), String> {
+        self.back.set_visible(page.can_back);
         let (w, h) = page.size;
         let surface = cairo::ImageSurface::create_for_data(
             page.pixels,
@@ -138,12 +140,20 @@ impl Form {
     }
 }
 
-pub fn run(path: PathBuf) -> Result<(), String> {
+pub fn run<H: exact_linux::Http>(
+    title: &str,
+    load: impl FnOnce() -> Result<(exact_plan::Plan, H), String> + Send + 'static,
+) -> Result<(), String> {
     gtk4::init().map_err(|e| e.to_string())?;
+    let vertical = gtk4::Orientation::Vertical;
+    let row_height = Button::with_label("M")
+        .measure(vertical, -1)
+        .0
+        .max(Entry::new().measure(vertical, -1).0);
     let (input, events) = mpsc::channel();
     let (pages, mut frames) = unbounded();
     let worker = std::thread::spawn(move || {
-        if let Err(error) = session::drive(&path, events, &pages) {
+        if let Err(error) = session::drive(load, row_height, events, &pages) {
             let _ = pages.unbounded_send(Err(error));
         }
     });
@@ -153,11 +163,31 @@ pub fn run(path: PathBuf) -> Result<(), String> {
     overlay.set_child(Some(&paper));
     overlay.add_overlay(&fixed);
     let window = Window::builder()
-        .title("Exact")
+        .title(title)
         .default_width(540)
         .default_height(480)
         .child(&overlay)
         .build();
+    let header = gtk4::HeaderBar::new();
+    let back = Button::with_label("Back");
+    back.set_visible(false);
+    let post = input.clone();
+    back.connect_clicked(move |_| {
+        let _ = post.send(Input::Back);
+    });
+    header.pack_start(&back);
+    window.set_titlebar(Some(&header));
+    let keys = EventControllerKey::new();
+    let post = input.clone();
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let modifiers = state & gtk4::accelerator_get_default_mod_mask();
+        if key == gdk::Key::Left && modifiers == gdk::ModifierType::ALT_MASK {
+            let _ = post.send(Input::Back);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(keys);
     let post = input.clone();
     paper.connect_resize(move |_, w, h| {
         if w > 0 && h > 0 {
@@ -178,6 +208,7 @@ pub fn run(path: PathBuf) -> Result<(), String> {
         }
     });
     let mut form = Form {
+        back,
         paper,
         fixed,
         leaves: HashMap::new(),

@@ -312,8 +312,55 @@ where
         Verdict::Accepted
     }
 
-    /// Live node slot for native callback dispatch after target validation (or in legacy mode).
+    /// A selection is an observation of the editor's source, never a text write.
+    /// The high and low words of the native request carry UTF-16 start and end.
     #[cfg(exact_native)]
+    pub(super) fn dispatch_field_selection(
+        &mut self,
+        target: Target,
+        request: u64,
+        value: &str,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        let Some(id) = self.live_native_slot(target, true) else {
+            return Verdict::Dropped;
+        };
+        let kind = EventKind::Selectionchange;
+        if self
+            .session
+            .as_ref()
+            .and_then(|s| s.handler(id, kind))
+            .is_none()
+        {
+            return Verdict::Dropped;
+        }
+        let (start, end) = ((request >> 32) as u32, request as u32);
+        let mut offset = 0usize;
+        if start > end
+            || !value.chars().all(|ch| {
+                offset += ch.len_utf16();
+                ch.len_utf16() == 1 || (offset - 1 != start as usize && offset - 1 != end as usize)
+            })
+            || offset < end as usize
+        {
+            return Verdict::Dropped;
+        }
+        let record = Value::record(vec![
+            Value::str(value),
+            Value::Bool(false),
+            Value::Number(f64::from(start)),
+            Value::Number(f64::from(end)),
+            Value::str("none"),
+            Value::str(""),
+            Value::Option(None),
+            Value::Bool(false),
+            Value::Bool(false),
+        ]);
+        self.deliver_action(id, kind, Some(record), writes)
+    }
+
+    /// Live node slot for native callback dispatch after target validation (or in legacy mode).
+    #[cfg(any(exact_native, feature = "typed-drag", feature = "form-controls"))]
     pub(super) fn live_native_slot(
         &self,
         target: Target,
@@ -509,29 +556,8 @@ where
         }
         #[cfg(exact_native)]
         match &event {
-            Event::Submit { target: submit } => {
-                if !self.view.sites.submit {
-                    return Verdict::AppRefused;
-                }
-                if *submit != target || !accepts(self, target) {
-                    return Verdict::Dropped;
-                }
-                let Some(id) = self.live_native_slot(target, true) else {
-                    return Verdict::Dropped;
-                };
-                if self
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.handler(id, EventKind::Submit))
-                    .is_none()
-                {
-                    return Verdict::Dropped;
-                }
-                let mut writes = Vec::new();
-                let verdict = self.deliver_action(id, EventKind::Submit, None, &mut writes);
-                self.record(Cause::Event(Event::Submit { target }), verdict, writes);
-                return verdict;
-            }
+            Event::Submit { .. } if !self.view.sites.submit => return Verdict::AppRefused,
+            Event::Submit { target: submit } if *submit != target => return Verdict::Dropped,
             Event::Native {
                 target: native_target,
                 kind,
@@ -652,6 +678,9 @@ where
         }
         #[cfg(exact_native)]
         if !captured {
+            if matches!(event, Event::Submit { .. }) {
+                return Err(Verdict::AppRefused);
+            }
             if let Event::Native {
                 target,
                 kind: exact_scene::NativeEvent::Refresh,
@@ -677,7 +706,20 @@ where
         match *input {
             #[cfg(exact_native)]
             Event::Submit { target } if captured => {
-                Err(self.submit_field(revision, generation, target))
+                if !self.view.sites.submit {
+                    return Err(Verdict::AppRefused);
+                }
+                if revision != target.revision
+                    || generation != target.generation
+                    || self.receiver.refused.binary_search(&revision).is_ok()
+                {
+                    return Err(Verdict::Dropped);
+                }
+                self.displayed(target, |scene, t| {
+                    scene.accepts_target(t) && scene.field_accepts_submit(t.node)
+                })
+                .ok_or(Verdict::Dropped)?;
+                Ok(*input)
             }
             #[cfg(exact_native)]
             Event::Native { target, kind, .. } if captured => {
@@ -702,6 +744,7 @@ where
                         | exact_scene::NativeEvent::Activate
                         | exact_scene::NativeEvent::Close
                         | exact_scene::NativeEvent::RequestClose
+                        | exact_scene::NativeEvent::FieldSelection
                         | exact_scene::NativeEvent::Focus
                         | exact_scene::NativeEvent::Blur
                         | exact_scene::NativeEvent::Key
@@ -850,19 +893,8 @@ where
         )
     }
     #[cfg(exact_native)]
-    fn submit_field(&mut self, revision: u64, generation: u32, target: Target) -> Verdict {
-        if !self.view.sites.submit {
-            return Verdict::AppRefused;
-        }
-        if revision != target.revision
-            || generation != target.generation
-            || self.receiver.refused.binary_search(&revision).is_ok()
-        {
-            return Verdict::Dropped;
-        }
-        let Some(id) = self.displayed(target, |scene, t| {
-            scene.accepts_target(t) && scene.field_accepts_submit(t.node)
-        }) else {
+    pub(super) fn submit_field(&mut self, target: Target, writes: &mut Vec<Write>) -> Verdict {
+        let Some(id) = self.live_native_slot(target, true) else {
             return Verdict::Dropped;
         };
         if self
@@ -873,10 +905,7 @@ where
         {
             return Verdict::Dropped;
         }
-        let mut writes = Vec::new();
-        let verdict = self.deliver_action(id, EventKind::Submit, None, &mut writes);
-        self.record(Cause::Event(Event::Submit { target }), verdict, writes);
-        verdict
+        self.deliver_action(id, EventKind::Submit, None, writes)
     }
 }
 

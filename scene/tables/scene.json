@@ -673,7 +673,17 @@
     },
     {
       "name": "switch",
-      "uikit": "button",
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "button"
+        ],
+        "ios17_traits": [
+          "toggleButton"
+        ],
+        "source": "A UIButton or pressable toggle with role=\"switch\": UIAccessibilityTraits.button (and .toggleButton on iOS 17+), with .selected while aria-checked is true; a native input switch keeps UISwitch's own traits"
+      },
       "appkit": "button",
       "name_from": "content",
       "control": true
@@ -795,7 +805,7 @@
       "name": "checked",
       "prop": "accessibilityChecked",
       "uikit": "selected",
-      "source": "aria-checked on a radio: UIAccessibilityTraits.selected, as a chosen segment or a checkmarked row"
+      "source": "aria-checked on a radio or switch: UIAccessibilityTraits.selected, as a chosen segment, checkmarked row, or toggling button"
     },
     {
       "name": "pressed",
@@ -1694,6 +1704,14 @@
     {
       "name": "Site",
       "rows": "sites",
+      "native_fields": [
+        [
+          "grouped_edges",
+          "u32",
+          [0, 7],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author."
+        ]
+      ],
       "key": [
         "node"
       ],
@@ -2311,6 +2329,12 @@
           "LLP 1253.000 D5. Style the source of a Markdown text area."
         ],
         [
+          "selection_change",
+          "u32",
+          [0, 1],
+          "Report the multiline editor's UTF-16 selection with its source text."
+        ],
+        [
           "content_sizing",
           "u32",
           [0, 1],
@@ -2838,6 +2862,12 @@
         [
           "subtitle",
           "u32"
+        ],
+        [
+          "implicit_backgrounds",
+          "u32",
+          [0, 3],
+          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to the inspector column."
         ],
         [
           "title",
@@ -4160,28 +4190,6 @@
       }
     },
     {
-      "name": "ParagraphLinks",
-      "rows": "paragraph_links",
-      "feature": "native",
-      "presented": true,
-      "key": [
-        "node"
-      ],
-      "fields": [
-        [
-          "node",
-          "u32"
-        ],
-        [
-          "links",
-          "str"
-        ]
-      ],
-      "rules": {
-        "links": "One line per visible HTTP or HTTPS link, with its UTF-16 start, length and destination separated by colons. Only the first two colons delimit fields."
-      }
-    },
-    {
       "name": "KeyboardHints",
       "rows": "keyboard_hints",
       "feature": "native",
@@ -4275,6 +4283,28 @@
       ],
       "rules": {
         "styles": "Low to high bytes carry the top, right, bottom and left kernel border style tags. Zero for a solid or absent side. Omit the row when all four are zero."
+      }
+    },
+    {
+      "name": "ParagraphLinks",
+      "rows": "paragraph_links",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "links",
+          "str"
+        ]
+      ],
+      "rules": {
+        "links": "One line per visible HTTP or HTTPS link, with its UTF-16 start, length and destination separated by colons. Only the first two colons delimit fields."
       }
     },
     {
@@ -4850,6 +4880,14 @@
     },
     {
       "name": "MeasureParagraph",
+      "native_fields": [
+        [
+          "single_line_field",
+          "u32",
+          [0, 1],
+          "Measure a single-line editor. Text and text areas leave this clear."
+        ]
+      ],
       "fields": [
         [
           "strut",
@@ -4990,8 +5028,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 119,
-  "admission_version": 120,
+  "native_version": 125,
+  "admission_version": 126,
   "field_traits": {
     "content": [
       [
@@ -5444,6 +5482,10 @@
     [
       "intrinsic-size",
       39
+    ],
+    [
+      "field-selection",
+      40
     ]
   ],
   "native_field_events": [],
@@ -5617,8 +5659,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 210,
-  "admission_vector_version": 211,
+  "native_vector_version": 216,
+  "admission_vector_version": 217,
   "vector_kinds": [
     {
       "name": "Svg",

@@ -280,3 +280,19 @@ fn frame_pill_radius_vertical_divider_and_picture_bounds() {
     );
     assert_eq!(pic_frame.pixel(0, 0), Some(0xffff_ffff));
 }
+
+#[test]
+fn seeded_text_alignment_places_ink_in_the_requested_third() {
+    for (align, third) in [("left", 0), ("center", 1), ("right", 2)] {
+        let source = format!(
+            r##"component App:
+  view:
+    text("X", width=120, height=32, text-align="{align}", color="#000000")
+"##
+        );
+        let host = support::boot(&source, (120, 32));
+        let frame = &host.presented().unwrap().frame;
+        let ink = (0..120).find(|&x| (0..32).any(|y| frame.pixel(x, y) == Some(0xff00_0000)));
+        assert_eq!(ink.map(|x| x / 40), Some(third), "{align}");
+    }
+}

@@ -14,6 +14,14 @@ impl Collecting {
         &self.engine
     }
 
+    /// Take the displayed revision with its matching desktop metadata (LLP 1231.000 D10).
+    pub fn take_revision_with_terminal(
+        &mut self,
+        previous: Option<&exact_core_engine::TerminalCompanion>,
+    ) -> Result<Option<(Revision, exact_core_engine::TerminalCompanion)>, String> {
+        self.engine.take_revision_with_terminal(previous)
+    }
+
     /// Drain committed feedback from the collection's current engine.
     pub fn take_haptics(&mut self, emit: impl FnMut(u8)) {
         self.engine.take_haptics(emit);

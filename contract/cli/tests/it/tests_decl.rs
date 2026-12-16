@@ -1217,3 +1217,37 @@ fn failure_kind_refusals_list_the_words_of_the_requested_family() {
         contract::tests("test \"fault\"\n  fail call \"load\" as unavailable times 0\n").is_err()
     );
 }
+
+#[test]
+fn keyboard_height_keeps_zero_distinct_from_releasing_the_override() {
+    let tests = contract::tests(
+        r#"test "dock"
+  keyboard height 0
+  keyboard height 272.5
+  keyboard height clear
+"#,
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    assert_eq!(
+        json[0]["steps"],
+        serde_json::json!([
+            {"line":2, "op":"keyboard-height", "points":0},
+            {"line":3, "op":"keyboard-height", "points":272.5},
+            {"line":4, "op":"keyboard-height", "clear":true}
+        ])
+    );
+    for bad in [
+        "height",
+        "height -1",
+        "height NaN",
+        "height 1e100",
+        "width 300",
+        "height clear 1",
+    ] {
+        assert!(
+            contract::tests(&format!("test \"invalid\"\n  keyboard {bad}\n")).is_err(),
+            "{bad}"
+        );
+    }
+}

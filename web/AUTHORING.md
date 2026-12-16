@@ -81,6 +81,8 @@ Put the game’s built directory inside the app and declare the name used by the
 
 The directory must contain the game builder’s `bridge.json`, `embed.mjs` and the files listed in the manifest. The publisher copies those files together under a content address. Changing any listed file changes the import URL. A standalone live page runs the app-local bundle as supplied.
 
+If you serve the publication under `/games/vfx/`, set `"url_prefix": "/games/vfx"` beside `dir`. The canvas loads its module and readiness file from `/games/vfx/worlds/` even on nested routes. The output directory still contains `worlds/`. Omit the prefix for origin-root hosting. Use a leading slash and path segments made of ASCII letters, digits, `-`, `_`, `.` or `~`. A trailing slash is optional. Empty segments, `.` and `..` are invalid.
+
 To open an editor during a game build, add `"wait_for_bundle": true` beside `dir`. Put the game’s declared `bridge.json` in that directory before publishing the editor. When the game finishes, publish the app again to a fresh output directory and serve that publication at the same origin. An open editor picks up the completed game without a reload. Deploy the content-addressed files before their `worlds/ready/` entry. Changing the manifest’s input shapes or file list requires reloading the editor.
 
 A whole-game page may combine `devices: true` and `embed` in `page.mjs`. The game receives its device bindings while the Contract page retains its shortcuts and HUD. In a development build, listen for the bubbling `exactgameframe` event on the backing canvas to read a supported game’s frame report in `event.detail`.
@@ -172,9 +174,7 @@ A static page can ship without script in a release build. A tab list can add scr
 
 A region can display a value in text or a field and update it in response to a press. Exact puts the starting value in the HTML and updates the existing DOM after activation. The [counter example](../apps/web-fixture/counter) does this on `/counter` and leaves `/` static. The release counter page is 1,009 bytes before Brotli compression and 375 bytes after it. The script alone is 260 bytes before compression and 150 bytes after it.
 
-Routes with parameters, live URL bindings and actions that handle navigation use a browser session that tracks the route. Supported visit state, live resources and controls can also use that session. The app's bindings and actions determine which code Exact ships. Build errors point to the source when available.
-
-See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts, dialog dismissal and tooltips.
+Routes with parameters, live URL bindings and actions that handle navigation use a browser session that tracks the route. Supported visit state, live resources and controls can also use that session. The app's bindings and actions determine which code Exact ships. Build errors point to the source when available. See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts, dialog dismissal and [tooltips](INTERACTIONS.md#show-a-tooltip).
 
 ## Elements and styles
 

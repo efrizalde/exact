@@ -46,7 +46,7 @@ pub mod links;
 mod revision;
 #[cfg(all(
     target_vendor = "apple",
-    not(exact_core_product),
+    any(not(exact_core_product), exact_root_settings, exact_core_dynamic),
     not(exact_core_no_std)
 ))]
 mod settings;

@@ -186,7 +186,15 @@ impl Invocation {
         ));
         let _bound = engine.turn_host.as_ref().unwrap().bind(host.clone());
         let prelude = Rc::new(RefCell::new(CallHostState::new(engine.crypto.clone())));
-        let (initial, _) = engine.prepare_turn_vm(&carrier.bytecode, prelude)?;
+        // Each call's engine is opened alike, so what one kept of the module serves the next.
+        // The call borrows it only to prepare its realm, and returns it when preparing fails
+        // too. The realm, its capabilities and its promise stay the call's own.
+        engine.cached = carrier.local_cache.take();
+        let prepared = engine.prepare_turn_vm(&carrier.bytecode, prelude);
+        if let Some(kept) = engine.cached.take() {
+            carrier.local_cache.set(Some(kept));
+        }
+        let (initial, _) = prepared?;
         let vm = engine.pooled_vm.as_mut().unwrap();
         let exports = vm.push_root(initial);
         let params = decode_plan_bytes_args_to_vm(vm, args, Some(&spec.signature.args))?;
@@ -226,7 +234,10 @@ impl Invocation {
         let timed = vm.budget_exhausted();
         let oom = vm.memory_exhausted();
         if timed || oom {
-            return Err(exc_fault(&engine.config, String::new(), timed, oom));
+            return Err(exc_fault(
+                &engine.config,
+                crate::ExcFacts::contained(timed, oom),
+            ));
         }
         let value = match outcome {
             Ok(value) => value,
@@ -255,13 +266,260 @@ impl Invocation {
         )
         .map(Some)
         .map_err(|e| match e {
-            ReplyDecodeErr::Shape(detail) => RuntimeFault::RuntimeError { detail },
+            ReplyDecodeErr::Shape(detail) => RuntimeFault::runtime_error(detail),
             ReplyDecodeErr::Fault(fault) => fault,
         })
     }
 }
 
 fn thrown(vm: &mut Vm, e: JsValue, config: &crate::EngineConfig) -> RuntimeFault {
-    let (message, timed, oom) = exc_facts(vm, e);
-    exc_fault(config, message, timed, oom)
+    let facts = exc_facts(vm, e);
+    exc_fault(config, facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CachedModule;
+    use exact_js_api::EngineConfig;
+    use exact_js_ibex_compile::compile_module;
+    use exact_plan::{builder::PlanBuilder, TypeKind};
+
+    /// A carrier for `source`, whose `run(id)` is the app call and whose plan declares one
+    /// local operation, `local/probe#wait`.
+    fn open(source: &str) -> IbexAppCarrier {
+        open_with(source, EngineConfig::default())
+    }
+
+    fn open_with(source: &str, config: EngineConfig) -> IbexAppCarrier {
+        let mut b = PlanBuilder::new(0, 0);
+        let num = b.primitive(TypeKind::Number);
+        b.source("run", &[num], num);
+        let wait = b.source("wait", &[], num);
+        b.module(
+            wait,
+            ("probe", "local/probe"),
+            "wait",
+            true,
+            false,
+            "",
+            "",
+            "",
+        );
+        let ibc = compile_module("probe.ts", source).unwrap().bytes;
+        IbexAppCarrier::from_plan(b.finish().unwrap(), ibc, config).unwrap()
+    }
+
+    fn start(carrier: &IbexAppCarrier, id: f64) -> LocalCall {
+        carrier.start_local_call("run", &Value::list(vec![Value::Number(id)]).to_bytes())
+    }
+
+    /// Start `run(id)` and return it pending, with the id of its one request.
+    fn start_pending(carrier: &IbexAppCarrier, id: f64) -> (LocalCall, u64) {
+        let mut call = start(carrier, id);
+        assert_eq!(call.take_reply(), None);
+        let requests = call.take_requests();
+        let [request] = requests.as_slice() else {
+            panic!("expected one request, got {requests:?}")
+        };
+        assert_eq!(
+            (request.package.as_str(), request.operation.as_str()),
+            ("local/probe", "wait")
+        );
+        (call, request.id)
+    }
+
+    /// The engine of a pending call.
+    fn engine_of(call: &LocalCall) -> &IbexEngine {
+        &call.running.as_ref().expect("a pending call").engine
+    }
+
+    /// Answer a call's request with `value` and return the call's reply.
+    fn answer(call: &mut LocalCall, request: u64, value: f64) -> Option<Reply> {
+        call.complete(request, Ok(Value::Number(value).to_bytes()))
+            .unwrap();
+        call.take_reply()
+    }
+
+    fn number(n: f64) -> Option<Reply> {
+        Some(Reply::Called(Ok(Value::Number(n).to_bytes())))
+    }
+
+    /// The message of the failure a call ended with.
+    fn failure(call: &mut LocalCall) -> String {
+        match call.take_reply() {
+            Some(Reply::Called(Err(failure))) => failure.message,
+            other => panic!("expected a failed call, got {other:?}"),
+        }
+    }
+
+    /// What the carrier keeps of its module for the next local call.
+    fn kept(carrier: &IbexAppCarrier) -> Option<&'static str> {
+        let entry = carrier.local_cache.take();
+        let kind = entry.as_ref().map(|entry| match entry.module {
+            CachedModule::Template { .. } => "template",
+            CachedModule::FreshEval => "fresh evaluation",
+        });
+        carrier.local_cache.set(entry);
+        kind
+    }
+
+    /// Every call writes a global, a module `Map` and a class prototype and freezes a module
+    /// object, and refuses a realm that already shows any of it.
+    const DETERMINISTIC: &str = r#"
+        let total = 0;
+        for (let i = 0; i < 10000; i++) total += i;
+        const seen = new Map();
+        const token = {};
+        class Box {}
+        let finish;
+        export function run(id: number) {
+            const written = globalThis.tag || seen.size || Box.prototype.tag;
+            if (total !== 49995000 || written || Object.isFrozen(token)) throw Error("dirty realm");
+            globalThis.tag = id;
+            seen.set("id", id);
+            Box.prototype.tag = id;
+            Object.freeze(token);
+            if (id < 0) throw Error("refused");
+            __exact_turn_host("local/probe#wait", "{}");
+            return new Promise(resolve => { finish = resolve; });
+        }
+        export function __exactLocalPump() {
+            const text = __exact_turn_host("poll", "");
+            if (!text) return false;
+            if (text.slice(0, 3) !== "1:+" || !Object.isFrozen(token)) throw Error("wrong reply");
+            finish(globalThis.tag + seen.get("id") + Box.prototype.tag + Number(text.slice(3)));
+            return true;
+        }
+    "#;
+
+    /// A deterministic module is evaluated and captured by the carrier's first local call
+    /// only. Each later call resets a realm of its own from that template: calls pending
+    /// together, a call that throws and a call started after the others ended all find the
+    /// module as it was captured.
+    #[test]
+    fn local_calls_share_one_template_and_keep_their_realms_apart() {
+        let carrier = open(DETERMINISTIC);
+        assert_eq!(kept(&carrier), None);
+        let mut pending = Vec::new();
+        for id in [1., 2., 3.] {
+            let (call, request) = start_pending(&carrier, id);
+            let engine = engine_of(&call);
+            assert_eq!(
+                (
+                    engine.template_captures(),
+                    engine.template_resets(),
+                    engine.fresh_fallbacks(),
+                ),
+                (u64::from(id == 1.), 1, 0),
+                "call {id}"
+            );
+            assert_eq!(kept(&carrier), Some("template"));
+            pending.push((id, call, request));
+        }
+
+        // A call that throws after writing its realm leaves the template as it was.
+        let mut refused = start(&carrier, -1.);
+        let message = failure(&mut refused);
+        assert!(message.contains("refused"), "{message}");
+        assert!(refused.take_requests().is_empty());
+
+        for (id, mut call, request) in pending.into_iter().rev() {
+            assert_eq!(answer(&mut call, request, id * 10.), number(id * 13.));
+        }
+
+        let (mut last, request) = start_pending(&carrier, 4.);
+        assert_eq!(engine_of(&last).template_captures(), 0);
+        assert!(engine_of(&last).last_used_template());
+        // A pending call owns its realm: it outlives the carrier and the template it kept.
+        drop(carrier);
+        assert_eq!(answer(&mut last, request, 40.), number(52.));
+    }
+
+    /// A module that calls the host while it loads is never kept as a template. The carrier
+    /// keeps that decision, and each call evaluates the module against its own host:
+    /// the request made while loading reaches the call that loaded it.
+    #[test]
+    fn a_module_that_calls_the_host_while_loading_is_evaluated_for_each_call() {
+        let carrier = open(
+            r#"
+            const seen = new Map();
+            let finish;
+            const first = __exact_turn_host("local/probe#wait", "{}");
+            export function run(id: number) {
+                if (first !== "1" || globalThis.tag || seen.size) throw Error("dirty realm");
+                globalThis.tag = id;
+                seen.set("id", id);
+                return new Promise(resolve => { finish = resolve; });
+            }
+            export function __exactLocalPump() {
+                const text = __exact_turn_host("poll", "");
+                if (!text) return false;
+                if (text.slice(0, 3) !== "1:+") throw Error("wrong reply");
+                finish(globalThis.tag + seen.get("id") + Number(text.slice(3)));
+                return true;
+            }
+            "#,
+        );
+        let mut pending = Vec::new();
+        for id in [1., 2., 3.] {
+            let (call, request) = start_pending(&carrier, id);
+            let engine = engine_of(&call);
+            assert_eq!(
+                (
+                    engine.template_captures(),
+                    engine.template_resets(),
+                    engine.fresh_fallbacks(),
+                ),
+                (0, 0, 1),
+                "call {id}"
+            );
+            assert_eq!(kept(&carrier), Some("fresh evaluation"));
+            pending.push((id, call, request));
+        }
+        for (id, mut call, request) in pending.into_iter().rev() {
+            assert_eq!(answer(&mut call, request, id * 10.), number(id * 12.));
+        }
+    }
+
+    /// A call whose module fails to load returns what the carrier keeps of the module, so the
+    /// next call does not decide again how to evaluate it.
+    #[test]
+    fn a_call_whose_module_fails_to_load_returns_what_the_carrier_keeps() {
+        let carrier = open(
+            r#"
+            __exact_turn_host("local/probe#missing", "{}");
+            export function run(id: number) { return id; }
+            "#,
+        );
+        for _ in 0..2 {
+            let message = failure(&mut start(&carrier, 1.));
+            assert!(message.contains("undeclared operation"), "{message}");
+            assert_eq!(kept(&carrier), Some("fresh evaluation"));
+        }
+    }
+
+    /// Replacing the carrier's engine drops what local calls kept. A template captured with
+    /// unfrozen intrinsics does not serve a call made under a configuration that freezes
+    /// them: that call's module loads and runs in a frozen realm.
+    #[test]
+    fn replacing_the_engine_drops_what_local_calls_kept() {
+        let source = r#"
+            const loaded = Object.isFrozen(Object.prototype);
+            export function run(id: number) {
+                return id + (loaded ? 1 : 0) + (Object.isFrozen(Object.prototype) ? 2 : 0);
+            }
+        "#;
+        let unfrozen = EngineConfig {
+            freeze_intrinsics: false,
+            ..EngineConfig::default()
+        };
+        let mut carrier = open_with(source, unfrozen);
+        assert_eq!(start(&carrier, 0.).take_reply(), number(0.));
+        assert_eq!(kept(&carrier), Some("template"));
+
+        *carrier.engine_mut() = IbexEngine::new(EngineConfig::default()).unwrap();
+        assert_eq!(start(&carrier, 0.).take_reply(), number(3.));
+        assert_eq!(kept(&carrier), Some("template"));
+    }
 }

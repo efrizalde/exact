@@ -22,7 +22,7 @@ component App:
       svg width=48 height=48 viewBox="0 0 24 24" fill="vector-ink" aria-label="Next" testId="filled":
         path d="M13.3 5.3a1 1 0 0 1 1.4 0l6 6a1 1 0 0 1 0 1.4l-6 6a1 1 0 0 1-1.4-1.4l4.3-4.3H4a1 1 0 1 1 0-2h13.6l-4.3-4.3a1 1 0 0 1 0-1.4Z"
       for i in range(8) key=i:
-        row testId=`list-row-${i}`:
+        row flex-direction="row-reverse" testId=`list-row-${i}`:
           svg width=24 height=24 viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width=2 stroke-linecap="round" aria-label="Row icon" testId=`row-icon-${i}`:
             path d="m9 18 6-6-6-6"
           text `Row ${i}`

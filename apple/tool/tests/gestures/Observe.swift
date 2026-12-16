@@ -349,6 +349,24 @@ final class Observe: XCTestCase {
     }
   }
 
+  @MainActor
+  func testHoldConsumesButtonPress() {
+    let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.hold-press-core.release")
+    app.launch()
+    defer { app.terminate() }
+
+    for (count, label) in ["Direct", "Nested"].enumerated() {
+      let button = app.buttons[label]
+      XCTAssertTrue(button.waitForExistence(timeout: 5))
+      button.press(forDuration: 0.8)
+      button.tap()
+      app.buttons["Read totals"].tap()
+      let expected = count + 1
+      XCTAssertTrue(
+        app.staticTexts["Taps \(expected), holds \(expected)"].waitForExistence(timeout: 5))
+    }
+  }
+
   func testDevelopment() { driveGestures("development") }
   func testRelease() { driveGestures("release") }
 }

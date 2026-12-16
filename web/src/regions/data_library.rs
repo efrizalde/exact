@@ -74,22 +74,28 @@ impl Activation {
         &self.source[s.start..s.end]
     }
 
-    fn declaring(&self, name: &str) -> Option<&Statement> {
+    pub(super) fn declarations(&self) -> impl DoubleEndedIterator<Item = (&str, usize)> {
         self.statements
             .iter()
-            .find(|s| s.names.iter().any(|n| n == name))
+            .enumerate()
+            .flat_map(|(i, s)| s.names.iter().map(move |n| (n.as_str(), i)))
     }
 
-    /// The uses of activation bindings that fall inside `s`.
-    pub(super) fn uses_in<'a>(
-        &'a self,
-        s: &'a Statement,
-    ) -> impl Iterator<Item = (&'a str, &'a Use)> {
-        self.bound.iter().flat_map(move |(name, uses)| {
-            uses.iter()
-                .filter(move |u| (s.start..s.end).contains(&u.at))
-                .map(move |u| (name.as_str(), u))
-        })
+    fn within(&self, at: usize) -> Option<usize> {
+        let i = self.statements.partition_point(|s| s.end <= at);
+        (self.statements.get(i)?.start <= at).then_some(i)
+    }
+
+    pub(super) fn references(&self) -> Vec<Vec<(&str, &Use)>> {
+        let mut references = vec![Vec::new(); self.statements.len()];
+        for (name, uses) in &self.bound {
+            for u in uses {
+                if let Some(i) = self.within(u.at) {
+                    references[i].push((name.as_str(), u));
+                }
+            }
+        }
+        references
     }
 }
 
@@ -293,7 +299,7 @@ pub(super) fn share<'a>(
         if !module.starts_with(HEAD) {
             return Err(format!("The {route} module does not open as an activation"));
         }
-        let activation = read(module)?;
+        let mut activation = read(module)?;
         // An activation that binds or reads a name the library needs, at any depth, keeps all
         // its code: a rewritten read inside its scope would reach its binding.
         let names = [CONTEXT, LIBRARY, VALUE, SHARED];
@@ -302,81 +308,77 @@ pub(super) fn share<'a>(
         }) {
             return Ok(None);
         }
+        activation
+            .globals
+            .retain(|(g, _)| reserved.contains(&g.as_str()));
         read_all.push((*route, activation));
     }
-    let (_, first) = &read_all[0];
+    let indexed: Vec<_> = read_all
+        .iter()
+        .map(|(route, a)| {
+            let declarations = a.declarations().rev().collect::<BTreeMap<_, _>>();
+            (*route, a, declarations, a.references())
+        })
+        .collect();
+    let (_, first, _, refs) = &indexed[0];
     // A statement moves when every module declares its bindings with the same text, nothing
     // writes them, it destructures into no binding, and it reads the same activation bindings
     // in each.
-    let reads = |a: &Activation, s: &Statement| -> Option<BTreeSet<String>> {
-        let mut names = BTreeSet::new();
-        for (n, u) in a.uses_in(s) {
-            if u.destructures {
-                return None;
-            }
-            names.insert(n.to_owned());
-        }
-        let globals = a
-            .globals
+    fn reads<'a>(
+        a: &Activation,
+        s: &Statement,
+        uses: &[(&'a str, &Use)],
+    ) -> Option<BTreeSet<&'a str>> {
+        if a.globals
             .iter()
-            .filter(|(_, at)| (s.start..s.end).contains(at));
-        for (global, _) in globals {
-            if reserved.contains(&global.as_str())
-                || [CONTEXT, LIBRARY, SHARED].contains(&global.as_str())
-            {
-                return None;
-            }
+            .any(|(_, at)| (s.start..s.end).contains(at))
+        {
+            return None;
         }
-        Some(names)
-    };
+        uses.iter()
+            .map(|&(name, u)| (!u.destructures).then_some(name))
+            .collect()
+    }
     let mut shared: BTreeSet<String> = BTreeSet::new();
-    'candidates: for statement in &first.statements {
+    'candidates: for (statement, uses) in first.statements.iter().zip(refs) {
         let Some(name) = statement.names.first() else {
             continue;
         };
         let text = first.text(statement);
-        let Some(names) = reads(first, statement) else {
+        let Some(names) = reads(first, statement, uses) else {
             continue;
         };
-        for (_, other) in &read_all {
-            let Some(s) = other.declaring(name).filter(|s| other.text(s) == text) else {
+        for (_, other, declares, refs) in &indexed {
+            let Some(&i) = declares.get(name.as_str()) else {
                 continue 'candidates;
             };
+            let s = &other.statements[i];
+            if other.text(s) != text || s.names != statement.names {
+                continue 'candidates;
+            }
             // A route reaches a moved `let` through the library's handle: as a property it can
             // be read, written and assigned in order, but not destructured into.
-            let refused = |u: &Use| match s.live {
-                true => u.destructures,
-                false => u.write,
-            };
+            let refused = |u: &Use| if s.live { u.destructures } else { u.write };
             let refused = s.names.iter().any(|n| other.bound[n].iter().any(refused));
-            if s.names != statement.names || refused || reads(other, s) != Some(names.clone()) {
+            if refused || reads(other, s, &refs[i]).as_ref() != Some(&names) {
                 continue 'candidates;
             }
         }
         shared.extend(statement.names.iter().cloned());
     }
-    let moves = |shared: &BTreeSet<String>, s: &Statement| {
-        !s.names.is_empty() && s.names.iter().all(|n| shared.contains(n))
-    };
+    let moves = |s: &Statement| !s.names.is_empty() && s.names.iter().all(|n| shared.contains(n));
     if shared.is_empty() {
         return Ok(None);
     }
-    let live: BTreeSet<&String> = first
-        .statements
-        .iter()
-        .filter(|s| s.live && moves(&shared, s))
-        .flat_map(|s| &s.names)
-        .collect();
-    let moved = |a: &Activation, at: usize| {
-        a.statements
-            .get(a.statements.partition_point(|s| s.end <= at))
-            .is_some_and(|s| s.start <= at && moves(&shared, s))
-    };
+    let mut live = BTreeSet::new();
     // The library, in the first module's order, each read of a route binding through `$c`.
     let (mut library, mut context) = (format!("function {LIBRARY}({CONTEXT}){{"), BTreeMap::new());
-    for statement in first.statements.iter().filter(|s| moves(&shared, s)) {
+    for (statement, uses) in first.statements.iter().zip(refs).filter(|(s, _)| moves(s)) {
+        if statement.live {
+            live.extend(&statement.names);
+        }
         let mut points: Vec<(usize, String)> = vec![];
-        for (name, u) in first.uses_in(statement) {
+        for &(name, u) in uses {
             if shared.contains(name) {
                 continue;
             }
@@ -393,40 +395,15 @@ pub(super) fn share<'a>(
             library.push(';');
         }
     }
-    // What a route uses of the library outside it: the stable names it binds once, and each
-    // live name with whether it writes it.
-    let used = |a: &Activation| {
-        let (mut stable, mut written) = (BTreeSet::new(), BTreeMap::new());
-        for name in &shared {
-            for u in a.bound[name].iter().filter(|u| !moved(a, u.at)) {
-                match live.contains(name) {
-                    true => *written.entry(name.clone()).or_insert(false) |= u.write,
-                    false => drop(stable.insert(name.clone())),
-                }
-            }
-        }
-        (stable, written)
-    };
-    let (mut returned, mut accessors) = (BTreeSet::new(), BTreeMap::new());
-    for (_, a) in &read_all {
-        let (stable, written) = used(a);
-        returned.extend(stable);
-        for (name, w) in written {
-            *accessors.entry(name).or_insert(false) |= w;
-        }
-    }
-    let returned: Vec<String> = returned
-        .into_iter()
-        .chain(accessors.iter().map(accessor))
-        .collect();
-    library.push_str(&format!("return{{{}}}}}", returned.join(",")));
     // A hoisted function nothing reassigns is handed as its value; anything else is read when
     // the moved code runs, since it may not be initialized yet.
-    let handle = |a: &Activation| -> String {
+    let handle = |a: &Activation, declarations: &BTreeMap<&str, usize>| -> String {
         let fields: Vec<String> = context
             .iter()
             .map(|(name, written)| {
-                let fixed = a.declaring(name).is_some_and(|s| s.hoisted)
+                let fixed = declarations
+                    .get(name.as_str())
+                    .is_some_and(|&i| a.statements[i].hoisted)
                     && !a.bound[name].iter().any(|u| u.write);
                 match fixed {
                     true => name.clone(),
@@ -436,23 +413,42 @@ pub(super) fn share<'a>(
             .collect();
         format!("{LIBRARY}({{{}}})", fields.join(","))
     };
+    let (mut returned, mut accessors) = (BTreeSet::new(), BTreeMap::new());
     let mut split = BTreeMap::new();
-    for (route, activation) in &read_all {
-        let (stable, written) = used(activation);
+    for (route, activation, declarations, _) in &indexed {
+        let binding = handle(activation, declarations);
+        // What a route uses of the library outside it: the stable names it binds once, and each
+        // live name with whether it writes it.
+        let moved = |at| {
+            activation
+                .within(at)
+                .is_some_and(|i| moves(&activation.statements[i]))
+        };
+        let (mut stable, mut written) = (BTreeSet::new(), BTreeMap::new());
+        for name in &shared {
+            for u in activation.bound[name].iter().filter(|u| !moved(u.at)) {
+                if live.contains(name) {
+                    *written.entry(name.clone()).or_insert(false) |= u.write;
+                } else {
+                    stable.insert(name.clone());
+                }
+            }
+        }
+        returned.extend(stable.iter().cloned());
+        for (name, w) in &written {
+            *accessors.entry(name.clone()).or_insert(false) |= w;
+        }
         let names = stable.into_iter().collect::<Vec<_>>().join(",");
         let head = match (names.is_empty(), written.is_empty()) {
             (true, true) => String::new(),
-            (false, true) => format!("const{{{names}}}={};", handle(activation)),
-            (true, false) => format!("const {SHARED}={};", handle(activation)),
-            (false, false) => format!(
-                "const {SHARED}={},{{{names}}}={SHARED};",
-                handle(activation)
-            ),
+            (false, true) => format!("const{{{names}}}={binding};"),
+            (true, false) => format!("const {SHARED}={binding};"),
+            (false, false) => format!("const {SHARED}={binding},{{{names}}}={SHARED};"),
         };
         let cuts: Vec<_> = activation
             .statements
             .iter()
-            .filter(|s| moves(&shared, s))
+            .filter(|s| moves(s))
             .map(|s| s.start..s.end)
             .collect();
         let points: Vec<_> = written
@@ -460,7 +456,7 @@ pub(super) fn share<'a>(
             .flat_map(|name| {
                 activation.bound[name]
                     .iter()
-                    .filter(|u| !moved(activation, u.at))
+                    .filter(|u| !moved(u.at))
                     .flat_map(move |u| through(SHARED, name, u))
             })
             .collect();
@@ -479,6 +475,11 @@ pub(super) fn share<'a>(
         }
         split.insert(*route, module);
     }
+    let returned: Vec<String> = returned
+        .into_iter()
+        .chain(accessors.iter().map(accessor))
+        .collect();
+    library.push_str(&format!("return{{{}}}}}", returned.join(",")));
     read(&format!("export default function(){{{library}}}"))?;
     Ok(Some((library, split)))
 }

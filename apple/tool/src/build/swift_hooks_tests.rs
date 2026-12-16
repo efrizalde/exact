@@ -1128,6 +1128,15 @@ component App:
             selected
         );
         assert_eq!(hooks.owner.enabled && hooks.owner.owner_keyboard, selected);
+        for (chrome, appearance) in [(true, true), (true, false), (false, true)] {
+            let mut sources = Vec::new();
+            hooks.appearance = appearance;
+            hooks.select_chrome_badges(chrome, &mut sources);
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with("InspectorPaint.swift")),
+                selected && chrome && appearance
+            );
+        }
     }
 }
 
@@ -1456,4 +1465,35 @@ fn the_launch_hooks_open_a_session_only_through_the_part_the_reference_app_omits
     let reference = hooks.replace(super::OPEN_APP_SESSION, "");
     assert!(reference.contains("func prepareAppTransport"));
     assert!(!reference.contains("exact_session_"), "{reference}");
+}
+
+#[test]
+fn viewport_scroll_keeps_the_selected_gesture_base() {
+    for (scroll, viewport, touch) in [
+        (false, true, false),
+        (true, false, true),
+        (true, true, true),
+        (true, true, false),
+    ] {
+        let mut links = String::new();
+        SwiftHooks {
+            scroll,
+            viewport,
+            scroll_touch: touch,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        let base = if touch {
+            "SceneTapScroll"
+        } else {
+            "UIScrollView"
+        };
+        let active = scroll && viewport;
+        assert_eq!(links.contains("typealias ViewportScrollBase"), active);
+        if active {
+            assert!(links.contains(&format!("typealias ViewportScrollBase = {base}")));
+        }
+        let expected = if active { "ViewportScroll" } else { base };
+        assert!(links.contains(&format!("typealias PlatformScroll = {expected}")));
+    }
 }

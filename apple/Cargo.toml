@@ -58,12 +58,16 @@ exact-core-link = { path = "../engine/core-link" }
 [target.'cfg(all(exact_core_product, exact_core_dynamic))'.dependencies]
 exact-core-link = { path = "../engine/core-link" }
 
-[target.'cfg(all(target_vendor = "apple", not(exact_core_product), not(exact_core_no_std)))'.dependencies]
+[target.'cfg(all(target_vendor = "apple", any(not(exact_core_product), exact_root_settings, exact_core_dynamic), not(exact_core_no_std)))'.dependencies]
 core-foundation = "0.10.1"
 core-foundation-sys = "0.8.7"
 exact-plan-observe = { path = "../plan/observe" }
 
+[target.'cfg(exact_wall_clock)'.dependencies]
+libc = { version = "0.2", default-features = false }
+
 [dev-dependencies]
+libc = "0.2"
 # The tests read the wake holders, which only the development engine and a product that
 # binds `wakelock` compile (LLP 1172.008.001).
 exact-core-engine = { path = "../engine/core-engine", features = ["development"] }
@@ -73,4 +77,4 @@ exact-plan = { path = "../plan" }
 toml = "1"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_button_metrics)', 'cfg(exact_core_no_std)', 'cfg(exact_core_product)', 'cfg(exact_core_dynamic)', 'cfg(exact_canvas_images)', 'cfg(exact_vectors)', 'cfg(exact_canvas_draw)', 'cfg(exact_native)', 'cfg(exact_app_calls)', 'cfg(exact_scene_admission)', 'cfg(exact_apple_canvas)', 'cfg(exact_apple_world)', 'cfg(exact_canvas_field_events)', 'cfg(exact_canvas_measure)', 'cfg(exact_canvas_seek)', 'cfg(exact_tier2_text)', 'cfg(exact_no_scene_colours)', 'cfg(exact_host_appkit)', 'cfg(exact_mac_store)', 'cfg(exact_wakelock)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_wall_clock)', 'cfg(exact_button_metrics)', 'cfg(exact_core_no_std)', 'cfg(exact_core_product)', 'cfg(exact_core_dynamic)', 'cfg(exact_canvas_images)', 'cfg(exact_vectors)', 'cfg(exact_canvas_draw)', 'cfg(exact_native)', 'cfg(exact_app_calls)', 'cfg(exact_scene_admission)', 'cfg(exact_apple_canvas)', 'cfg(exact_apple_world)', 'cfg(exact_canvas_field_events)', 'cfg(exact_canvas_measure)', 'cfg(exact_canvas_seek)', 'cfg(exact_tier2_text)', 'cfg(exact_no_scene_colours)', 'cfg(exact_host_appkit)', 'cfg(exact_mac_store)', 'cfg(exact_wakelock)', 'cfg(exact_root_settings)'] }

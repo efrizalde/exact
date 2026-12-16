@@ -530,10 +530,10 @@ where
                     Err(e) => {
                         self.engine.deliver(
                             &call.capability,
-                            Reply::Called(Err(CallFailure {
-                                kind: CallFailureKind::BadArguments,
-                                message: format!("decode call args: {e:?}"),
-                            })),
+                            Reply::Called(Err(CallFailure::new(
+                                CallFailureKind::BadArguments,
+                                format!("decode call args: {e:?}"),
+                            ))),
                         );
                         delivered_any = true;
                         continue;
@@ -545,10 +545,9 @@ where
                         val.encode(&mut writer);
                         Reply::Called(Ok(writer.into_vec()))
                     }
-                    Err(err) => Reply::Called(Err(CallFailure {
-                        kind: CallFailureKind::Unavailable,
-                        message: err,
-                    })),
+                    Err(err) => {
+                        Reply::Called(Err(CallFailure::new(CallFailureKind::Unavailable, err)))
+                    }
                 };
                 self.engine.deliver(&call.capability, reply);
                 delivered_any = true;

@@ -485,7 +485,7 @@ fn seeded_baked_shader_registration_and_pipeline_reflection() {
                     kind: BindingKind::Uniform,
                     min_binding_size: 16,
                 }],
-                vertex_inputs: vec![0],
+                vertex_inputs: vec![VertexInput::new(0, ScalarKind::Float)],
             },
             ShaderEntryReflection {
                 name: "fs".into(),

@@ -15,6 +15,9 @@ const NON_APPLIER: &[&str] = &[
     "Reports.swift",
     "Wake.swift",
     "GestureBridge.swift",
+    // Input callbacks read the current scene. TextArea.swift applies the field revision.
+    "FieldSelection.swift",
+    "TextAreaSelection.swift",
     "LinkOffer.swift",
     "WindowHost.swift",
     "SplitHost.swift",

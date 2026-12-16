@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 mod apple;
 pub use apple::{apple_access, AppleAccess};
+mod linux;
+pub use linux::{linux_access, LinuxAccess};
 mod parse;
 mod release;
 #[cfg(test)]
@@ -52,6 +54,25 @@ pub fn slug(id: &str) -> Result<&str, String> {
     id.strip_prefix("local/")
         .filter(|s| s.split('-').all(is_slug))
         .ok_or_else(|| format!("invalid local module {id:?}, expected local/<lowercase-slug>"))
+}
+
+fn approved_capability<'a>(
+    manifest: &Value,
+    id: &str,
+    grant: &'a GrantSpec,
+) -> Result<&'a String, String> {
+    let GrantSpec::Capability { name } = grant else {
+        return Err(format!("{id} requires an unsupported scoped grant"));
+    };
+    if !manifest["grants"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|v| v == name))
+    {
+        return Err(format!(
+            "Add {name} to app.json grants before selecting {id}"
+        ));
+    }
+    Ok(name)
 }
 
 fn listed(manifest: &Value, id: &str) -> bool {
@@ -227,7 +248,14 @@ fn provider_files(
         let pick = match target {
             Target::Web => matches!(name.as_str(), "index.js" | "index.mjs" | "index.ts"),
             Target::Android => name.ends_with(".kt"),
-            Target::Linux | Target::Windows | Target::Tvos => false,
+            Target::Linux if name == "lib.rs" => true,
+            Target::Linux => {
+                return Err(format!(
+                    "{}: Linux providers take only lib.rs, found {name:?}",
+                    dir.display()
+                ));
+            }
+            Target::Windows | Target::Tvos => false,
             _ => name.ends_with(".swift"),
         };
         if (folder != "apple"

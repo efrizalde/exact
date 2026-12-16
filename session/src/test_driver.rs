@@ -1,11 +1,13 @@
 //! Run an authored hostless test against an isolated session.
-use crate::api::{Answer, Op};
+use crate::api::{Answer, Commit, Input, Op, Range};
 use crate::client::Client;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, Verdict};
+use exact_plan::{Plan, SlotsId, Value};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
 pub use crate::test_faults::{Failure, Hit};
@@ -133,6 +135,37 @@ pub fn run<T>(
     run_case(app, carrying, test, mode, None, read)
 }
 
+// One store per authored test. A fresh engine reads it before dependent initializers run.
+#[derive(Default)]
+pub(super) struct Settings(Mutex<std::collections::HashMap<String, String>>);
+
+impl exact_core_plan::RootSettings for Settings {
+    fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
+        let row = plan.slot(id);
+        let values = self.0.lock().unwrap();
+        exact_plan_observe::decode(plan, row.ty, values.get(plan.str(row.name))?.as_bytes())
+    }
+
+    fn save(&self, plan: &Plan, id: SlotsId, value: &Value) {
+        let mut text = String::new();
+        exact_plan_observe::encode(value, &mut text);
+        if text.len() <= exact_plan_observe::PERSIST_LIMIT {
+            let name = plan.str(plan.slot(id).name).to_owned();
+            self.0.lock().unwrap().insert(name, text);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Case {
+    pub(super) faults: Faults,
+    pub(super) settings: Option<Arc<Settings>>,
+}
+
+pub(super) fn reloads(test: &TestDecl) -> bool {
+    test.steps.iter().any(|s| matches!(s, Step::Reload { .. }))
+}
+
 pub(crate) fn run_case<T>(
     app: &Path,
     carrying: Carrying,
@@ -148,27 +181,55 @@ pub(crate) fn run_case<T>(
         ));
     }
     let dir = Dir::fresh()?;
-    let faults = Faults::default();
-    let started = crate::start_chosen(
-        &dir.0,
-        app,
-        (Hosts::default(), suite, Some(faults.clone()), None, mode),
-        carrying,
-        crate::app_calls,
-    )?;
-    let Started::New(handle) = started else {
-        return Err("a session already answered at a fresh test directory".into());
+    let case = Case {
+        faults: Faults::default(),
+        settings: reloads(test).then(Arc::default),
     };
-    let result = (|| {
-        let mut client = Client::connect(&dir.0).map_err(|error| error.to_string())?;
-        let result = drive(&mut client, test, faults, app);
-        read(&mut client, result)
-    })();
-    let closing = crate::close(&dir.0).map_err(|refusal| refusal.message);
-    if closing.is_ok() {
+    let mut warnings = Vec::new();
+    let mut close = |handle: crate::Handle| -> Result<(), String> {
+        let ended = crate::close(&dir.0).map_err(|refusal| refusal.message)?;
         handle.join();
-    }
-    crate::after_close(result, closing)
+        warnings.extend(crate::after_close(Ok(()), Ok(ended))?.1);
+        Ok(())
+    };
+    let mut handle = None;
+    let mut launch = || {
+        if let Some(previous) = handle.take() {
+            close(previous)?;
+        }
+        let started = crate::start_chosen(
+            &dir.0,
+            app,
+            (Hosts::default(), suite, Some(case.clone()), None, mode),
+            carrying.clone(),
+            crate::app_calls,
+        )?;
+        let Started::New(session) = started else {
+            return Err("a session already answered at a fresh test directory".into());
+        };
+        match Client::connect(&dir.0) {
+            Ok(client) => {
+                handle = Some(session);
+                Ok(client)
+            }
+            Err(error) => {
+                close(session)?;
+                Err(error.to_string())
+            }
+        }
+    };
+    let mut client = launch()?;
+    let faults = &case.faults;
+    let mut assertions = Vec::new();
+    let steps = run_lines(&mut client, test, faults, app, &mut assertions, launch);
+    let Some(handle) = handle else {
+        return Err(steps.expect_err("only a failed reload leaves no live session"));
+    };
+    let result = read(&mut client, report(faults, assertions, steps.err()));
+    let closed = close(handle);
+    let value = result?;
+    closed?;
+    Ok((value, warnings))
 }
 
 fn authored_test_ids(app: &Path) -> Vec<String> {
@@ -224,9 +285,7 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn drive(client: &mut Client, test: &TestDecl, faults: Faults, app: &Path) -> TestResult {
-    let mut assertions = Vec::new();
-    let refused = run_lines(client, test, &faults, app, &mut assertions).err();
+fn report(faults: &Faults, assertions: Vec<String>, refused: Option<String>) -> TestResult {
     let mut table = faults.lock();
     let mut failures = table.unmet();
     failures.append(&mut table.errors);
@@ -289,6 +348,7 @@ fn run_lines(
     faults: &Faults,
     app: &Path,
     assertions: &mut Vec<String>,
+    mut restart: impl FnMut() -> Result<Client, String>,
 ) -> Result<(), String> {
     let (launch, steps) = test.steps.split_at(
         test.steps
@@ -297,11 +357,12 @@ fn run_lines(
             .count(),
     );
     let mut location = "/";
+    let mut viewport = None;
     for step in launch {
         match step {
             Step::At { location: at, .. } => location = at,
             Step::BeforeData { .. } => {}
-            Step::Size { width, height, .. } => resize(client, *width, *height)?,
+            Step::Size { width, height, .. } => viewport = Some((*width, *height)),
             _ if faults.lock().arm(step) => {}
             _ => {
                 return Err(format!(
@@ -311,7 +372,13 @@ fn run_lines(
             }
         }
     }
-    open(client, location)?;
+    let open_at_size = |client: &Client, size| {
+        if let Some((width, height)) = size {
+            resize(client, width, height)?;
+        }
+        open(client, location)
+    };
+    open_at_size(client, viewport)?;
     let has_request_assertions = steps.iter().any(|step| {
         matches!(
             step,
@@ -319,14 +386,19 @@ fn run_lines(
         )
     });
     let mut observed_hits = 0;
-    let mut take_requests =
-        |client: &mut Client| take_work_requests(client, faults, &mut observed_hits);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
     for step in steps {
         if faults.lock().arm(step) {
             continue;
         }
+        let mut take_requests =
+            |client: &mut Client| take_work_requests(client, faults, &mut observed_hits);
         match step {
+            Step::Reload { .. } => {
+                *client = restart()?;
+                observed_hits = faults.lock().hits.len();
+                open_at_size(client, viewport)?;
+            }
             Step::ExpectTree {
                 target, present, ..
             } => {
@@ -334,6 +406,23 @@ fn run_lines(
                 if *present != node.is_some() {
                     let verb = if *present { "have" } else { "omit" };
                     assertions.push(format!("expected tree to {verb} {target:?}"));
+                }
+            }
+            Step::ExpectDisabled {
+                target, disabled, ..
+            } => {
+                let question = Question::Disabled {
+                    test_id: target.clone(),
+                };
+                let Answer::Answered(Answered::Disabled(actual)) =
+                    call(client, Op::Sync(question))?
+                else {
+                    return Err(format!("could not read the disabled state of {target:?}"));
+                };
+                let actual = actual.ok_or_else(|| format!("no node has test ID {target:?}"))?;
+                if actual != *disabled {
+                    let expected = if *disabled { "disabled" } else { "enabled" };
+                    assertions.push(format!("expected {expected} {target:?}"));
                 }
             }
             Step::ExpectState {
@@ -498,6 +587,9 @@ fn run_lines(
                         .unwrap_or_default();
                     return Err(format!("{err}{hint}"));
                 }
+                if let Step::Resize { width, height, .. } = step {
+                    viewport = Some((*width, *height));
+                }
             }
         }
     }
@@ -515,6 +607,22 @@ fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
     match call(client, Op::Sync(question))? {
         Answer::Answered(Answered::Node(node)) => Ok(node),
         _ => Err(format!("could not read the test witness {target:?}")),
+    }
+}
+
+/// The control a press names by its accessible name, where no node has that test ID: the
+/// one pressable control so named. With several, the press would have to choose among them.
+fn named(client: &Client, target: &str) -> Result<u32, String> {
+    let Answer::Named(read) = call(client, Op::Named(target.into()))? else {
+        return Err(format!("could not read the controls named {target:?}"));
+    };
+    match read?.as_slice() {
+        [] => Err(format!("the Contract test found no control {target:?}")),
+        [node] => Ok(*node),
+        several => Err(format!(
+            "the Contract test found {} controls named {target:?}; give the one to press a testId",
+            several.len()
+        )),
     }
 }
 
@@ -547,15 +655,30 @@ fn resize(client: &Client, width: f64, height: f64) -> Result<(), String> {
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
     let event = match step {
         Step::At { location, .. } => return open(client, location),
+        Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
+            points: points.map(|n| n as f32),
+        },
         Step::Resize { width, height, .. } => return resize(client, *width, *height),
+        Step::Tap {
+            form: TapForm::Contextmenu,
+            target,
+            modifiers,
+            ..
+        } if modifiers.is_empty() => {
+            let node = find(client, target)?
+                .ok_or_else(|| format!("the Contract test found no context target {target:?}"))?;
+            Event::ContextMenu { node }
+        }
         Step::Tap {
             form: TapForm::Press,
             target,
             modifiers,
             ..
         } if modifiers.is_empty() => {
-            let node = find(client, target)?
-                .ok_or_else(|| format!("the Contract test found no control {target:?}"))?;
+            let node = match find(client, target)? {
+                Some(node) => node,
+                None => named(client, target)?,
+            };
             Event::Press { node }
         }
         Step::Type {
@@ -580,23 +703,95 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         Step::Back { .. } => Event::Back,
         Step::Clock { arg, .. } if arg == "data" || arg == "settle" => return settle(client),
         Step::Clock { arg, .. } => {
-            let by_ms = arg
-                .strip_prefix('+')
-                .and_then(|ms| ms.parse::<f64>().ok())
-                .filter(|ms| ms.is_finite() && *ms >= 0.)
-                .ok_or("the test needs a finite nonnegative clock advance")?;
+            let (ms, real) =
+                interval(arg).ok_or("the test needs a finite nonnegative clock advance")?;
+            let by_ms = if real {
+                pass_real(client, step, ms)?
+            } else {
+                ms
+            };
             Event::Clock { by_ms: Some(by_ms) }
         }
         Step::BeforeData { .. } => return Ok(()),
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
-    if !matches!(
-        call(client, Op::Input(event))?,
-        Answer::Verdict(Verdict::Accepted)
-    ) {
-        return Err(format!("the Contract test's {} was refused", step.kind()));
-    }
+    post(client, step, event)?;
     settle(client)
+}
+
+fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
+    use exact_core_plan::TIMER_FIRE_LIMIT;
+
+    let before = matches!(event, Event::Clock { .. }).then(|| client.checkpoint());
+    let refused = || format!("the Contract test's {} was refused", step.kind());
+    let since = match (call(client, Op::Input(event))?, before) {
+        (Answer::Verdict(Verdict::Accepted), _) => return Ok(()),
+        (Answer::Verdict(Verdict::CommitRefused), Some(id)) => Range::Since(Some(id)),
+        _ => return Err(refused()),
+    };
+    let Answer::Record(turns) = call(client, Op::Record(since))? else {
+        return Err(refused());
+    };
+
+    // A failed action has a refused turn. The budget stops the advance between
+    // turns, after a full batch of accepted fires and before the next one.
+    let mut fires = 0;
+    for turn in turns {
+        match (turn.input, turn.commit) {
+            (Input::Clock { .. }, Commit::Accepted) => fires += 1,
+            (Input::Clock { .. }, Commit::Refused { cause }) => return Err(cause),
+            _ => {}
+        }
+    }
+    if fires == TIMER_FIRE_LIMIT {
+        return Err(format!(
+            "The clock step exceeded the limit of {TIMER_FIRE_LIMIT} timer fires. Split the advance into smaller `clock +N` steps."
+        ));
+    }
+    Err(refused())
+}
+
+/// The interval of a `clock +N` or `clock +N real` argument, spelled as the parser writes
+/// it, and whether real time passes with it.
+fn interval(arg: &str) -> Option<(f64, bool)> {
+    let number = arg.strip_prefix('+')?;
+    let (number, real) = (number.strip_suffix(" real")).map_or((number, false), |n| (n, true));
+    let ms = number.parse::<f64>().ok()?;
+    // The leading `+` is the only sign: `parse` alone would take a second.
+    (!number.starts_with(['+', '-']) && ms.is_finite() && ms >= 0.).then_some((ms, real))
+}
+
+/// How far the clock moves at a time while real time passes with it.
+const REAL_SLICE_MS: f64 = 50.;
+
+/// `clock +N real`: `ms` of real time pass with the clock moving beside it, so a timer fires
+/// about when a wall clock would fire it and work on real time, such as an app module's
+/// reply, lands during the rest of the wait. The clock moves by the same slices on every
+/// machine, which sum to `ms`, so the journal replays as `clock +N` steps; only the wait
+/// before each slice depends on the machine. Returns the last slice, due now, for the caller
+/// to post. A wait longer than a session's longest is refused before any of it passes.
+fn pass_real(client: &Client, step: &Step, ms: f64) -> Result<f64, String> {
+    let longest = crate::api::LONGEST_WAIT_MS;
+    if ms > longest as f64 {
+        return Err(format!(
+            "the test's real wait of {ms} ms is over {longest} ms"
+        ));
+    }
+    let started = std::time::Instant::now();
+    let mut passed = 0.;
+    loop {
+        let slice = REAL_SLICE_MS.min(ms - passed);
+        let due = (passed + slice) / 1000. - started.elapsed().as_secs_f64();
+        // A slice already due has no wait, and a negative interval is no duration.
+        if let Ok(wait) = std::time::Duration::try_from_secs_f64(due) {
+            std::thread::sleep(wait);
+        }
+        if passed + slice >= ms {
+            return Ok(slice);
+        }
+        post(client, step, Event::Clock { by_ms: Some(slice) })?;
+        passed += slice;
+    }
 }
 
 pub fn settle(client: &Client) -> Result<(), String> {

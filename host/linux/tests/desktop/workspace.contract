@@ -1,0 +1,26 @@
+routes nav:
+  home "/"
+
+component App:
+  state left = 216
+  state middle = 280
+  state title = "Untitled"
+  state body = ""
+  action fresh:
+    openWindow(path("home"), reuse=false)
+  view:
+    row(width="100%", height="100%"):
+      column(width=left, flex-shrink=0, height="100%", testId="folders"):
+        text `Folders ${left}`
+        button press=fresh aria-keyshortcuts="Meta+N" -exact-menu="file":
+          text "New Window"
+        input(type="range", min=184, max=420, bind=left, aria-label="Sidebar width", testId="first", height=1, width=1)
+        input(type="range", min=214, max=520, bind=middle, aria-label="List width", testId="second", height=1, width=1)
+      column(width=middle, flex-shrink=0, height="100%", testId="list"):
+        text `Notes ${middle}`
+        scroll(testId="notes", height=300):
+          text "Local note"
+      column(flex=1, height="100%", testId="editor"):
+        input(bind=title, aria-label="Title", testId="title")
+        textarea(bind=body, aria-label="Body", testId="body", height=220)
+        text `Characters ${body.length}`

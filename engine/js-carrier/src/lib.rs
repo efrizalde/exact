@@ -260,10 +260,7 @@ impl BuildFailure {
             ),
             Self::Invalid(why) => format!("{source}: {why}"),
         };
-        Reply::Called(Err(CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message,
-        }))
+        Reply::Called(Err(CallFailure::new(CallFailureKind::Unavailable, message)))
     }
 }
 
@@ -426,7 +423,7 @@ impl Execution {
 
     fn run(&mut self, asked: &Asked, options: &Options) -> Reply {
         let fail = |kind: CallFailureKind, message: String| {
-            Reply::Called(Err(CallFailure { kind, message }))
+            Reply::Called(Err(CallFailure::new(kind, message)))
         };
         let wire_req = WireMessage::StatelessCall(StatelessCall {
             correlation: asked.key,
@@ -472,6 +469,7 @@ impl Execution {
             });
         }
         let mut failure_kind = CallFailureKind::Unavailable;
+        let mut failure_code: Option<String> = None;
         let wire_reply = match res {
             Ok((value_bytes, _)) => WireMessage::StatelessReply(StatelessReply {
                 correlation: decoded_req.correlation,
@@ -482,6 +480,7 @@ impl Execution {
             Err(why) => {
                 let failure = why.to_call_failure(&decoded_req.export_name);
                 failure_kind = failure.kind;
+                failure_code = failure.source_code;
                 WireMessage::StatelessReply(StatelessReply {
                     correlation: decoded_req.correlation,
                     ok: false,
@@ -503,7 +502,9 @@ impl Execution {
             Ok(WireMessage::StatelessReply(reply)) if reply.ok => {
                 Reply::Called(Ok(reply.value_bytes))
             }
-            Ok(WireMessage::StatelessReply(reply)) => fail(failure_kind, reply.error_text),
+            Ok(WireMessage::StatelessReply(reply)) => Reply::Called(Err(
+                CallFailure::with_source_code(failure_kind, reply.error_text, failure_code),
+            )),
             Ok(_) => fail(
                 CallFailureKind::Unavailable,
                 format!(
