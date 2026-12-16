@@ -1729,6 +1729,14 @@
     {
       "name": "Paint",
       "rows": "paints",
+      "native_fields": [
+        [
+          "accent",
+          "u32",
+          [0, 31],
+          "The pairs a role drawn in the accent supplied: the background (bit 0), then the top, right, bottom and left borders (bits 1 through 4). UIKit dims them with the tint of the view."
+        ]
+      ],
       "presented": true,
       "key": [
         "node"

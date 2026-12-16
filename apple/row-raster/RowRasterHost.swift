@@ -914,6 +914,8 @@ final class RowRasterHost {
 
       var ownClipRadius: CGFloat = 0
       if (mask & Self.paintBit) != 0, let p: ExactScenePaint = snapshot.row(id, .paint) {
+        // A bitmap holds resolved colours. An accent paint follows the tint of its live view.
+        guard !paintsAccent(view, p) else { return nil }
         let uniformRadii =
           p.top_left_x == p.top_left_y && p.top_left_x == p.top_right_x
           && p.top_left_x == p.bottom_right_x && p.top_left_x == p.bottom_left_x
@@ -1351,6 +1353,8 @@ private func coordinateImageDecodedBudget<T: UIView>(_: T, limitBytes: Int) {}
 
 @inline(__always)
 private func trimImageDecodedCache<T: UIView>(_: T, to targetBytes: Int) {}
+
+@inline(__always) private func paintsAccent<T: UIView>(_: T, _: ExactScenePaint) -> Bool { false }
 
 @inline(__always)
 private func rowRasterTextStyle<T>(_: T, _: UInt32) -> RowRasterTextStyle? { RowRasterTextStyle() }

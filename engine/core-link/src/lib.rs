@@ -37,7 +37,7 @@ pub use fonts::{
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{
-    literal_gesture, plan_uses_accent_color, plan_uses_android_transforms,
+    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_transforms,
     plan_uses_border_patterns, plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs,
     plan_uses_element_scroll, plan_uses_field_commands, plan_uses_host_commands, plan_uses_hrefs,
     plan_uses_images, plan_uses_material, plan_uses_native_tab_bar, plan_uses_native_views,
@@ -994,6 +994,8 @@ fn style_entries(
                         }
                         (F::Background, V::Pair(c)) => format!("background({c:?})"),
                         (F::Border(i), V::Pair(c)) => format!("border({i}, {c:?})"),
+                        (F::Background, V::Accent(c)) => format!("accent_background({c:?})"),
+                        (F::Border(i), V::Accent(c)) => format!("accent_border({i}, {c:?})"),
                         (F::Border(i), V::Current) => format!("border_current({i})"),
                         (F::Fill, V::None) => {
                             "fill(exact_core_plan::paint::VectorColor::None)".into()

@@ -523,6 +523,8 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         || field_insets(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
+        // The accent bits are a native field of the Paint row.
+        || exact_core_link::plan_paints_accent(plan)
         || fields::content_insets(plan, exact_schema::NodeType::Text)
         || exact_core_link::plan_uses_foreground_blur(plan)
         || plan

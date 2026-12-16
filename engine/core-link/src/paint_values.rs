@@ -733,8 +733,12 @@ pub(super) fn parse(
                     return None;
                 }
                 let pair = super::resolve_role_pair(p, role)?;
+                // UIKit dims the tint behind a presentation. A literal hex never dims.
+                let accent = exact_kernel_style::style::roles::follows_accent(role, false);
                 return match field {
+                    PaintField::Background if accent => Some(PaintOp::accent_background(pair)),
                     PaintField::Background => Some(PaintOp::background(pair)),
+                    PaintField::Border(i) if accent => Some(PaintOp::accent_border(i, pair)),
                     PaintField::Border(i) => Some(PaintOp::border(i, pair)),
                     _ => None,
                 };

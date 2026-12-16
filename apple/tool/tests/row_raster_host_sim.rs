@@ -39,6 +39,8 @@ typedef struct {
     bool inert;
     bool has_href;
     bool has_gesture;
+    uint32_t paint_table;
+    ExactScenePaint paint;
 } FakeNode;
 
 typedef struct {
@@ -118,6 +120,17 @@ void test_scene_set_side_flags(uint32_t id, bool has_href, bool has_gesture) {
     if (id >= MAX_NODES) return;
     g_scene.nodes[id].has_href = has_href;
     g_scene.nodes[id].has_gesture = has_gesture;
+}
+
+// `table` is SceneTable.paint, which is nonzero.
+void test_scene_set_paint(uint32_t id, uint32_t table, uint32_t background, uint32_t accent) {
+    if (id >= MAX_NODES) return;
+    FakeNode *fn = &g_scene.nodes[id];
+    fn->paint_table = table;
+    fn->paint.node = id;
+    fn->paint.background_light = background;
+    fn->paint.background_dark = background;
+    fn->paint.accent = accent;
 }
 
 void test_scene_commit_revision(uint64_t revision, uint32_t whole, const uint32_t *touched, size_t touched_count) {
@@ -290,7 +303,20 @@ const void *exact_snapshot_row(const void *s, uint32_t table, uint64_t key) {
     // SceneTable.href == 23, SceneTable.gesture == 24 in scene/tables/scene.json.
     if (g_scene.nodes[key].has_href && (table == 17 || table == 23)) return &g_scene.dummy_side_row;
     if (g_scene.nodes[key].has_gesture && (table == 24 || table == 33)) return &g_scene.dummy_side_row;
+    if (table != 0 && table == g_scene.nodes[key].paint_table) return &g_scene.nodes[key].paint;
     return NULL;
+}
+// The fake scene places every node on whole points.
+const uint32_t *exact_snapshot_grid_update(
+    void *s, const void *r, double scale, const uint32_t *ids, size_t n, size_t *count
+) {
+    (void)s; (void)r; (void)scale; (void)ids; (void)n;
+    *count = 0;
+    return NULL;
+}
+ExactPixelRect exact_snapshot_pixel_rect(const void *s, int64_t parent, ExactPixelRect box) {
+    (void)s; (void)parent;
+    return box;
 }
 uint64_t exact_snapshot_node_table_mask(const void *s, uint32_t node) {
     (void)s;
@@ -298,6 +324,7 @@ uint64_t exact_snapshot_node_table_mask(const void *s, uint32_t node) {
     uint64_t mask = 0;
     if (g_scene.nodes[node].has_href) mask |= (1ULL << 23);
     if (g_scene.nodes[node].has_gesture) mask |= (1ULL << 24);
+    if (g_scene.nodes[node].paint_table) mask |= (1ULL << g_scene.nodes[node].paint_table);
     return mask;
 }
 bool exact_snapshot_accepts_target(const void *s, uint32_t node, uint32_t generation) {
@@ -343,6 +370,8 @@ func test_scene_set_node(
 )
 @_silgen_name("test_scene_set_side_flags")
 func test_scene_set_side_flags(_ id: UInt32, _ hasHref: Bool, _ hasGesture: Bool)
+@_silgen_name("test_scene_set_paint")
+func test_scene_set_paint(_ id: UInt32, _ table: UInt32, _ background: UInt32, _ accent: UInt32)
 @_silgen_name("test_scene_commit_revision")
 func test_scene_commit_revision(
   _ revision: UInt64, _ whole: UInt32, _ touched: UnsafePointer<UInt32>?, _ count: Int
@@ -351,6 +380,9 @@ func test_scene_commit_revision(
 func test_scene_ack_calls() -> UInt32
 @_silgen_name("test_scene_last_ack_revision")
 func test_scene_last_ack_revision() -> UInt64
+
+// The list links of this harness select no menus.
+func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
 
 func check(_ cond: Bool, _ msg: String) {
   if !cond {
@@ -419,6 +451,8 @@ struct RowRasterHostSimTests {
     //   Row 30: disqualified editable text (31, SceneFlag.editable)
     //   Row 40: disqualified by SceneTable.href on child (41)
     //   Row 50: disqualified by SceneTable.gesture on child (51)
+    //   Row 60: eligible box painted in a literal pair + text (61)
+    //   Row 62: disqualified by the same pair marked as the accent + text (63)
     setNode(1, kind: .box, frame: CGRect(x: 0, y: 0, width: 390, height: 844), parent: -1)
     setNode(
       2, kind: .box, flags: SceneFlag.scrolls | SceneFlag.scrollChanges | SceneFlag.scrollCompletion,
@@ -462,9 +496,23 @@ struct RowRasterHostSimTests {
     )
     test_scene_set_side_flags(51, false, true)
 
+    setNode(60, kind: .box, frame: CGRect(x: 0, y: 360, width: 390, height: 72), parent: 2)
+    setNode(
+      61, kind: .text, frame: CGRect(x: 16, y: 380, width: 358, height: 24),
+      parent: 60, role: .text, text: "Literal Fill"
+    )
+    test_scene_set_paint(60, SceneTable.paint.rawValue, 0x0088ffff, 0)
+
+    setNode(62, kind: .box, frame: CGRect(x: 0, y: 432, width: 390, height: 72), parent: 2)
+    setNode(
+      63, kind: .text, frame: CGRect(x: 16, y: 452, width: 358, height: 24),
+      parent: 62, role: .text, text: "Accent Fill"
+    )
+    test_scene_set_paint(62, SceneTable.paint.rawValue, 0x0088ffff, 1)
+
     setNode(3, kind: .box, flags: SceneFlag.scrolls | SceneFlag.scrollChanges, frame: .zero, parent: 1)
     setNode(4, kind: .box, flags: SceneFlag.scrolls, frame: .zero, parent: 1)
-    let allNodes: [UInt32] = [1, 2, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 3, 4]
+    let allNodes: [UInt32] = [1, 2, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 60, 61, 62, 63, 3, 4]
     allNodes.withUnsafeBufferPointer { ptr in
       test_scene_commit_revision(1, 1, ptr.baseAddress, ptr.count)
     }
@@ -485,9 +533,11 @@ struct RowRasterHostSimTests {
     RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     check(test_scene_ack_calls() == 1 && test_scene_last_ack_revision() == 1, "revision 1 must ack, got calls=\(test_scene_ack_calls()) rev=\(test_scene_last_ack_revision())")
 
-    // 1. Fail-closed eligibility: rows 10 & 20 rasterized; rows 30, 40, 50 stayed native!
+    // 1. Fail-closed eligibility: rows 10, 20 & 60 rasterized; rows 30, 40, 50, 62 stayed native!
     let tiles = collectRasterHostViews(in: view)
-    check(tiles.count == 2, "expected exactly 2 rasterized rows (10 & 20), got \(tiles.count)")
+    check(tiles.count == 3, "expected exactly 3 rasterized rows (10, 20 & 60), got \(tiles.count)")
+    check(view.views[60] == nil && view.views[61] == nil, "literal painted row 60 must rasterize")
+    check(view.views[63] is UILabel, "accent painted row 62 MUST stay native to follow UIKit's tint")
     check(view.views[10] == nil && view.views[11] == nil, "row 10 native views must be removed after tile install")
     check(view.views[20] == nil && view.views[21] == nil, "row 20 native views must be removed after tile install")
     check(view.views[31] is UILabel, "disqualified editable row 30 MUST stay native")
@@ -532,13 +582,13 @@ struct RowRasterHostSimTests {
     check(restoredLabel != nil, "mutated tiled row MUST synchronously restore native UILabel before acknowledgement")
     check(restoredLabel?.text == "Updated Row Title", "restored UILabel must show updated text, got \(String(describing: restoredLabel?.text))")
     let tilesImmediate = collectRasterHostViews(in: view)
-    check(tilesImmediate.count == 1, "stale row 10 tile must be retired synchronously while untouched row 20 stays tiled; got \(tilesImmediate.count)")
+    check(tilesImmediate.count == 2, "stale row 10 tile must be retired synchronously while untouched rows 20 & 60 stay tiled; got \(tilesImmediate.count)")
 
     // Drain frame-commit ack + off-main queue again -> rev 2 acks & row 10 re-rasterizes with updated text!
     RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     check(test_scene_ack_calls() == 2 && test_scene_last_ack_revision() == 2, "revision 2 must ack")
     let tilesAfterReRaster = collectRasterHostViews(in: view)
-    check(tilesAfterReRaster.count == 2, "updated row 10 must re-rasterize off-main")
+    check(tilesAfterReRaster.count == 3, "updated row 10 must re-rasterize off-main")
     let a11yUpdated = flattenAccessibilityLabels(view.accessibilityElements ?? [])
     check(a11yUpdated.contains { $0.label == "Updated Row Title" }, "re-rasterized row 10 must project updated accessibility label")
 
@@ -961,8 +1011,9 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
     let harness_swift = dir.join("Harness.swift");
     let bin = dir.join("row_raster_host_sim");
 
-    fs::write(&scene_swift, exact_scene::SWIFT).map_err(|e| e.to_string())?;
-    fs::write(dir.join("Scene.h"), exact_scene::C_HEADER).map_err(|e| e.to_string())?;
+    // The native catalogue carries the accent bits of a Paint row.
+    fs::write(&scene_swift, exact_scene::NATIVE_SWIFT).map_err(|e| e.to_string())?;
+    fs::write(dir.join("Scene.h"), exact_scene::NATIVE_C_HEADER).map_err(|e| e.to_string())?;
     fs::write(&links_swift, emit_row_raster_list_links(true)).map_err(|e| e.to_string())?;
     fs::write(&bridge_h, "#include \"Session.h\"\n#include \"Clock.h\"\n")
         .map_err(|e| e.to_string())?;
@@ -1025,6 +1076,7 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
         root().join("apple/row-raster/RowRasterPainter.swift"),
         root().join("apple/row-raster/RasterRowHostView.swift"),
         root().join("apple/row-raster/RowRasterHost.swift"),
+        root().join("apple/accent/AccentPaint.swift"),
         harness_swift,
     ];
 

@@ -6,7 +6,8 @@
 //! The simulator probe compiles the production `apple/swift/Style.swift` for `iphonesimulator` and verifies that a
 //! borderless `SceneBox` with uniform `border-radius` and no `ClipRect` retains its layer
 //! `cornerRadius` and clears it when paint is removed or replaced by a bordered painted layer,
-//! paired with a W1 negative-control seed.
+//! paired with a W1 negative-control seed. A third probe dims an accent paint with the tint
+//! of its view and refuses the style that never asks the accent reader.
 
 use exact_apple_tool::{
     root,
@@ -30,6 +31,11 @@ fn target(catalyst: bool) -> String {
 }
 
 fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
+    let scene = (exact_scene::C_HEADER, exact_scene::SWIFT);
+    compile_scene(files, out, catalyst, scene);
+}
+
+fn compile_scene(files: &[&Path], out: &Path, catalyst: bool, catalogue: (&str, &str)) {
     let platform = if catalyst {
         "macosx"
     } else {
@@ -46,8 +52,8 @@ fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
     let target = target(catalyst);
     let header = out.with_extension("h");
     let scene = out.with_extension("swift");
-    fs::write(&header, exact_scene::C_HEADER).unwrap();
-    fs::write(&scene, exact_scene::SWIFT).unwrap();
+    fs::write(&header, catalogue.0).unwrap();
+    fs::write(&scene, catalogue.1).unwrap();
     let mut cmd = Command::new("xcrun");
     cmd.args([
         "swiftc",
@@ -262,6 +268,172 @@ fn solid_direct_borderless_scene_box_preserves_corner_radius_with_w1_seed() {
     assert!(
         failure.contains("exit status: 2")
             && failure.contains("unclipped solidDirect SceneBox must preserve cornerRadius=16"),
+        "unexpected failure in the seeded style: {failure}"
+    );
+}
+
+const ACCENT_HARNESS: &str = r#"
+@main
+@MainActor
+struct AccentPaintMain {
+  static let bright = [0, 136, 255, 255]
+
+  static func check(_ cond: Bool, _ msg: String) {
+    if !cond {
+      fputs("FAIL: \(msg)\n", stderr)
+      exit(2)
+    }
+  }
+
+  static func bytes(_ colour: CGColor?) -> [Int] {
+    guard let colour else { return [] }
+    var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+    guard UIColor(cgColor: colour).getRed(&r, green: &g, blue: &b, alpha: &a) else { return [] }
+    return [r, g, b, a].map { Int(($0 * 255).rounded()) }
+  }
+
+  // UIKit's dimmed tint has lost the hue of the accent.
+  static func dimmed(_ colour: CGColor?) -> Bool {
+    let c = bytes(colour)
+    return c.count == 4 && c != bright && c[..<3].max()! - c[..<3].min()! <= 64
+  }
+
+  static func main() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+    let host = SessionView(frame: window.bounds)
+    // A presented sheet has its own hierarchy beside the page that presents it.
+    let sheet = UIView(frame: window.bounds)
+    window.addSubview(host)
+    window.addSubview(sheet)
+    let s = host.snapshot!
+
+    var fill = ExactScenePaint()
+    fill.background_light = 0x0088ffff
+    fill.background_dark = 0x0091ffff
+    fill.accent = 1
+    // The same pair as a literal: the scene marks no accent.
+    var literal = fill
+    literal.accent = 0
+    var bordered = fill
+    bordered.top = 2; bordered.right = 2; bordered.bottom = 2; bordered.left = 2
+    bordered.top_light = 0x0088ffff; bordered.top_dark = 0x0091ffff
+    bordered.right_light = 0x0088ffff; bordered.right_dark = 0x0091ffff
+    bordered.bottom_light = 0x0088ffff; bordered.bottom_dark = 0x0091ffff
+    bordered.left_light = 0x0088ffff; bordered.left_dark = 0x0091ffff
+    bordered.accent = 0b11111
+
+    var boxes: [UInt32: SceneBox] = [:]
+    let rows: [(UInt32, ExactScenePaint, UIView)] = [
+      (1, fill, host), (2, bordered, host), (3, literal, host), (4, fill, sheet), (5, fill, host),
+    ]
+    for (id, paint, parent) in rows {
+      let box = SceneBox(frame: CGRect(x: 0, y: CGFloat(id) * 50, width: 120, height: 40))
+      box.host = host
+      box.tag = Int(id)
+      boxes[id] = box
+      host.views[id] = box
+      parent.addSubview(box)
+      var node = ExactSceneNode()
+      node.node = id
+      node.y = Float(id) * 50
+      node.width = 120
+      node.height = 40
+      s.nodes[id] = node
+      s.paints[id] = paint
+      host.style(id)
+    }
+    let direct = { (id: UInt32) in boxes[id]!.layer.backgroundColor }
+    check(bytes(direct(1)) == bright, "accent fill must start in its pair; got \(bytes(direct(1)))")
+    check(host.layers[2] != nil, "a bordered box paints its sibling layer")
+    check(bytes(host.layers[2]?.backgroundColor) == bright, "bordered accent fill must start bright")
+
+    // UIKit sets this mode on the presenting hierarchy and tells each view before the setter
+    // returns. The scene and its Paint rows stay as they are, and nothing styles a node again.
+    host.tintAdjustmentMode = .dimmed
+    check(dimmed(direct(1)), "accent fill kept its bright pair behind a presentation")
+    let shown = bytes(direct(1))
+    check(dimmed(host.layers[2]?.backgroundColor), "bordered accent fill kept its bright pair")
+    check(dimmed(host.layers[2]?.borderColor), "accent border kept its bright pair")
+    check(bytes(direct(3)) == bright, "a literal with the accent's pair must stay bright")
+    check(bytes(direct(4)) == bright, "an accent fill inside the sheet must stay bright")
+
+    // A scene change behind the sheet keeps the dimmed tint.
+    host.style(1)
+    check(dimmed(direct(1)), "a restyle behind the presentation restored the bright pair")
+
+    host.tintAdjustmentMode = .automatic
+    check(bytes(direct(1)) == bright, "dismissal must restore the accent fill")
+    check(bytes(host.layers[2]?.backgroundColor) == bright, "dismissal must restore the layer fill")
+    check(bytes(host.layers[2]?.borderColor) == bright, "dismissal must restore the accent border")
+
+    // A node that stops painting the accent leaves no marker and no longer dims.
+    s.paints[1] = literal
+    host.style(1)
+    check(boxes[1]!.subviews.isEmpty, "a literal paint must drop the accent marker")
+    host.tintAdjustmentMode = .dimmed
+    check(bytes(direct(1)) == bright, "a paint that became literal must stay bright")
+    check(dimmed(host.layers[2]?.backgroundColor), "the second presentation must dim again")
+
+    // Glass moves a box's subviews into its effect view, where the marker hears the same tint.
+    // Retiring that view takes the marker along, and the next style of the box attaches it again.
+    host.tintAdjustmentMode = .automatic
+    let glass = UIView(frame: boxes[5]!.bounds)
+    boxes[5]!.subviews.forEach { glass.addSubview($0) }
+    boxes[5]!.addSubview(glass)
+    host.style(5)
+    check(glass.subviews.count == 1, "a marker inside the box's effect view must stay there")
+    glass.removeFromSuperview()
+    host.style(5)
+    check(boxes[5]!.subviews.count == 1, "a reused box must attach its accent marker again")
+    host.tintAdjustmentMode = .dimmed
+    check(dimmed(direct(5)), "a reattached marker missed the presentation")
+
+    print("ACCENT_PAINT_PASSED dimmed \(shown)")
+    exit(0)
+  }
+}
+"#;
+
+#[test]
+#[ignore = "runs the production and seeded styles on a dedicated iOS simulator"]
+fn accent_paint_follows_the_tint_of_its_view_and_refuses_the_seed() {
+    let style_src = fs::read_to_string(root().join("apple/swift/Style.swift")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let style_path = tmp.path().join("Style.swift");
+    let harness_path = tmp.path().join("Harness.swift");
+    let reader = root().join("apple/accent/AccentPaint.swift");
+    let native = (exact_scene::NATIVE_C_HEADER, exact_scene::NATIVE_SWIFT);
+    let bin = tmp.path().join("accent_paint");
+    fs::write(&style_path, &style_src).unwrap();
+    fs::write(&harness_path, [BOX_HOST, ACCENT_HARNESS].concat()).unwrap();
+    compile_scene(&[&style_path, &reader, &harness_path], &bin, false, native);
+
+    let seeded_style = style_src.replacen("    dimAccent(self, id, &p)\n", "", 1);
+    assert_ne!(seeded_style, style_src, "W1 accent anchor must exist");
+    let seeded_path = tmp.path().join("StyleSeed.swift");
+    let seeded_bin = tmp.path().join("accent_paint_seed");
+    fs::write(&seeded_path, &seeded_style).unwrap();
+    compile_scene(
+        &[&seeded_path, &reader, &harness_path],
+        &seeded_bin,
+        false,
+        native,
+    );
+
+    let sim = Simulator::fresh_named("accent-paint").expect("owned simulator");
+    let run = |path: &Path| simctl(&["spawn", &sim.id, path.to_str().unwrap()]);
+    let stdout = run(&bin).expect("an accent paint follows the tint of its view");
+    assert!(
+        stdout.contains("ACCENT_PAINT_PASSED"),
+        "missing pass marker in {stdout}"
+    );
+    eprintln!("{}", stdout.trim());
+    let failure = run(&seeded_bin)
+        .expect_err("a style that skips the reader must keep the bright pair")
+        .to_string();
+    assert!(
+        failure.contains("exit status: 2")
+            && failure.contains("accent fill kept its bright pair behind a presentation"),
         "unexpected failure in the seeded style: {failure}"
     );
 }

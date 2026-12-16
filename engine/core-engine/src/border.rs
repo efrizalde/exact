@@ -124,6 +124,11 @@ pub(super) fn paint<const BORDERS: bool>(
     }
     let mut colours = [[0; 2]; 4];
     let mut patterns = [0; 4];
+    // A pair that stands for the accent keeps that fact where the pair itself is painted.
+    #[cfg(exact_native)]
+    let selected = paint.map_or(0, |p| u32::from(p.accent));
+    #[cfg(exact_native)]
+    let mut accent = selected & 1;
     #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
     let mut inset = 0;
     for (i, out) in colours.iter_mut().enumerate() {
@@ -156,6 +161,10 @@ pub(super) fn paint<const BORDERS: bool>(
             [0; 2]
         } else {
             if let Some(pair) = color {
+                #[cfg(exact_native)]
+                {
+                    accent |= selected & (2 << i);
+                }
                 pair
             } else {
                 #[cfg(any(target_os = "ios", exact_no_scene_colours))]
@@ -199,10 +208,13 @@ pub(super) fn paint<const BORDERS: bool>(
     if styles != 0 {
         super::publication::side(sides, exact_scene::BorderPattern::new(node, styles));
     }
-    Ok(Some(exact_scene::Paint::new(
+    let row = exact_scene::Paint::new(
         node, light, dark, t, tl, td, r, rl, rd, b, bl, bd, l, ll, ld, tlx, tly, trx, try_, brx,
         bry, blx, bly,
-    )))
+    );
+    #[cfg(exact_native)]
+    let row = exact_scene::Paint { accent, ..row };
+    Ok(Some(row))
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -465,6 +477,10 @@ mod tests {
         assert!(none.unwrap().is_none());
     }
 }
+
+#[cfg(all(test, exact_native))]
+#[path = "border_tests.rs"]
+mod accent_tests;
 
 /// The path row transports a bounded, parsed record. Empty means no outline.
 #[cfg(all(exact_vectors, any(not(exact_core_product), exact_bound_path)))]

@@ -210,6 +210,27 @@ pub fn plan_uses_accent_color(p: &Plan) -> bool {
         .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == accent_color)
 }
 
+/// Whether a literal-colour link can paint a background or border in a role the platform
+/// draws in the accent (`PaintValue::Accent`), which UIKit follows with the tint of the
+/// view. A value read after the link counts.
+pub fn plan_paints_accent(p: &Plan) -> bool {
+    use exact_core_plan::paint::{field, PaintField, PaintValue};
+    use exact_core_plan::Declaration;
+    let plain = |b: &BindingsRow, v: &Value| {
+        !matches!(
+            crate::style::parse_with_roles(p, b, v, false),
+            Some(Declaration::Paint(op)) if matches!(op.value, PaintValue::Accent(_))
+        )
+    };
+    p.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Style
+            && exact_kernel_style::StyleId::from_bit(b.id.into())
+                .and_then(|id| field(id.name()))
+                .is_some_and(|f| matches!(f, PaintField::Background | PaintField::Border(_)))
+            && !all_closed(p, &b, &plain)
+    })
+}
+
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {
     use exact_kernel_style::style::metrics;
     if !b.written && value.as_str().and_then(metrics::named).is_some() {

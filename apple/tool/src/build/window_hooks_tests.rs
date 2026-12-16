@@ -176,6 +176,7 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
         "BoxShadowHost.swift",
         "TransformHost.swift",
         "TransitionTiming.swift",
+        "AccentPaint.swift",
     ];
     let readers = |plan: &exact_plan::Plan, canvas, resident, dynamic_core| {
         let mut sources = Vec::new();
@@ -216,7 +217,34 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
     );
     assert_eq!(readers(&grouped, false, false, false), files[1..3]);
     assert!(readers(&grouped, true, false, false).is_empty());
-    assert_eq!(readers(&painted, false, false, false), files[3..]);
+    assert_eq!(readers(&painted, false, false, false), files[3..9]);
+    // A role drawn in the accent links the reader. The same pair as a literal links nothing.
+    for (colour, expected) in [
+        (r##"background-color="AccentColor""##, true),
+        (r##"border="2px solid AccentColor""##, true),
+        (
+            r##"background-color=(on ? "AccentColor" : "#ffffff")"##,
+            true,
+        ),
+        (
+            r##"background-color="light-dark(#0088ff, #0091ff)""##,
+            false,
+        ),
+        (r##"border="2px solid #0088ff""##, false),
+        (r##"background-color="Canvas""##, false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = false\n  view:\n    view {colour}\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            readers(&plan, false, false, false).contains(&"AccentPaint.swift"),
+            expected,
+            "{colour}"
+        );
+        assert!(!readers(&plan, true, false, false).contains(&"AccentPaint.swift"));
+        assert_eq!(crate::selection::native_hints(&plan), expected, "{colour}");
+    }
     assert_eq!(readers(&plain, false, true, false), files);
     assert_eq!(readers(&plain, false, false, true), files);
     let inset = contract::compile(
