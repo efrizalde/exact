@@ -145,6 +145,19 @@ fn return_replaces_a_selection_through_an_inline_edge() {
 }
 
 #[test]
+fn return_keeps_a_partially_selected_delimiter_with_its_text() {
+    for (before, command, after) in [
+        ("[a|]|(url)", Command::Paragraph, "[a](url)\n\n|"),
+        ("*|*|a**", Command::Paragraph, "\n\n|**a**"),
+        ("- [🌱|](|url)", Command::Newline, "- [🌱](url)\n- |"),
+        ("> **a|*|*", Command::Newline, "> **a**\n> |"),
+        ("- [**a|**|](u)", Command::Newline, "- [**a**](u)\n- |"),
+    ] {
+        assert_eq!(run(before, command), after, "{before}");
+    }
+}
+
+#[test]
 fn return_preserves_an_autolinks_destination() {
     for (before, after, visible, href) in [
         (
@@ -190,6 +203,10 @@ pub(super) fn run(marked: &str, command: Command) -> String {
         start + marked[first + 1..first + 1 + r].encode_utf16().count() as u32
     });
     let edit = edit(&source, Range::new(start, end), command);
+    assert!(
+        edit.replacements.iter().all(|(r, _)| r.start <= r.end),
+        "{marked}"
+    );
     let after = edit.apply(&source);
     let units: Vec<u16> = after.encode_utf16().collect();
     let cut = |a: u32, b: u32| String::from_utf16(&units[a as usize..b as usize]).unwrap();

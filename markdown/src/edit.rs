@@ -730,23 +730,29 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
     let split = !coded && (block || spaced);
     if split {
         // At an inline edge, keep the whole construct on its side of the break.
-        for edge in [&mut sel.start, &mut sel.end] {
+        let outside = |mut edge| {
             while let Some(c) = analysis
                 .constructs
                 .iter()
-                .find(|c| c.inner.start == *edge || c.inner.end == *edge)
+                .find(|c| c.inner.start == edge || c.inner.end == edge)
             {
-                let at = if c.inner.start == *edge {
+                let at = if c.inner.start == edge {
                     c.outer.start
                 } else {
                     c.outer.end
                 };
-                if at == *edge {
+                if at == edge {
                     break;
                 }
-                *edge = at;
+                edge = at;
             }
-        }
+            edge
+        };
+        // When only part of a delimiter is selected, moving one edge can
+        // cross the other. Keep both on the same side of the construct.
+        let start = outside(sel.start);
+        let end = outside(sel.end.max(start));
+        sel = start.min(end)..end;
     }
     let plain = |text: String| {
         if split {

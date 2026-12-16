@@ -427,11 +427,12 @@ extension ExactMacAppDelegate {
     editor.setSelectedRange(NSRange(location: 5, length: 0))
     mode(true)
     editor.keyDown(with: enter)
-    precondition(editor.string == "Bring\n\n" + saved.dropFirst(5), "paragraph break")
+    let paragraph = "Bring\n\n" + saved.dropFirst(5)
+    precondition(editor.string == paragraph, "paragraph break")
     precondition(editor.selectedRange() == NSRange(location: 7, length: 0), "paragraph caret")
-    until { host.snapshot?.text(id) == editor.string }
-    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-    editor.undo(nil)
+    until { host.snapshot?.text(id) == paragraph }
+    precondition(editor.performKeyEquivalent(with: key("z", 6)), "paragraph undo")
+    precondition(editor.string == saved, "paragraph undo lost source")
     until { host.snapshot?.text(id) == saved }
     mode(false)
     let sample =

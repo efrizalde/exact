@@ -11,79 +11,41 @@ private func runMarkdown(_ source: String, _ range: NSRange, _ op: String) -> [S
   return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
 }
 
-@MainActor
-func markdownSelectionMenu(
-  _ editor: UITextView, range: NSRange, suggested: [UIMenuElement],
-  isCurrent: @escaping @MainActor () -> Bool
-) -> UIMenu? {
-  guard editor.isEditable, editor.markedTextRange == nil, range.length > 0,
-    editor.selectedRange == range, let source = editor.text, isCurrent(),
-    let status = runMarkdown(source, range, "selection"),
-    let styles = status["formats"] as? String, let blocked = status["unavailable"] as? String
-  else { return nil }
-
-  let active = Set(styles.split(separator: " ").map(String.init))
-  let unavailable = Set(blocked.split(separator: " ").map(String.init))
-  let formats = [
-    ("Bold", "bold"), ("Italic", "italic"), ("Strikethrough", "strike"),
-    ("Inline Code", "code"), ("Toggle Link", "link"), ("Bulleted List", "bullet"),
-    ("Numbered List", "ordered"), ("Checklist", "task"), ("Quote", "quote"),
-    ("Code Block", "codeblock"),
-  ]
-  let items = formats.compactMap { title, command -> UIAction? in
-    guard !unavailable.contains(command) else { return nil }
-    return UIAction(title: title, state: active.contains(command) ? .on : .off) { [weak editor] _ in
-      // The field may have been recycled or changed since the menu was presented.
-      guard let editor, editor.isFirstResponder, editor.isEditable, editor.markedTextRange == nil,
-        editor.selectedRange == range, editor.text.utf8.elementsEqual(source.utf8), isCurrent(),
-        let result = runMarkdown(source, range, command)
-      else { return }
-      applyMarkdownEdit(result, to: editor)
-    }
-  }
-  guard !items.isEmpty else { return nil }
-  return UIMenu(children: suggested + [UIMenu(title: "Format", children: items)])
-}
-
-// Build one replacement for UITextView so even list renumbering undoes in a single step.
-@MainActor
-private func applyMarkdownEdit(_ result: [String: Any], to editor: UITextView) {
-  guard let edits = result["replacements"] as? [[Any]], let first = edits.first,
-    let last = edits.last, let start = first[0] as? Int, let end = last[1] as? Int,
-    let caret = result["selection"] as? [Int], caret.count == 2
-  else { return }
-  let span = NSRange(location: start, length: end - start)
-  let changed = NSMutableString(string: (editor.text as NSString).substring(with: span))
-  for part in edits.reversed() {
-    guard let left = part[0] as? Int, let right = part[1] as? Int, let text = part[2] as? String
-    else { return }
-    changed.replaceCharacters(in: NSRange(location: left - start, length: right - left), with: text)
-  }
-  guard let from = editor.position(from: editor.beginningOfDocument, offset: start),
-    let to = editor.position(from: editor.beginningOfDocument, offset: end),
-    let range = editor.textRange(from: from, to: to)
-  else { return }
-  editor.replace(range, withText: changed as String)
-  editor.selectedRange = NSRange(location: caret[0], length: caret[1] - caret[0])
-}
-
 extension SessionView {
   func textView(
     _ textView: UITextView, editMenuForTextIn range: NSRange,
     suggestedActions: [UIMenuElement]
   ) -> UIMenu? {
-    guard let area = textView as? SceneTextArea else { return nil }
-    let id = UInt32(clamping: area.tag)
-    guard let generation = snapshot?.node(id)?.generation else { return nil }
-    return markdownSelectionMenu(area, range: range, suggested: suggestedActions) {
-      [weak self, weak area] in
-      guard let self, let area, self.views[id] === area,
-        self.snapshot?.node(id)?.generation == generation,
-        let hints: ExactSceneFieldHints = self.snapshot?.row(id, .fieldhints),
-        hints.markdown != 0
-      else { return false }
-      return self.textInputPermitsEdit(area)
+    let id = UInt32(clamping: textView.tag)
+    guard let area = textView as? MarkdownTextArea, area.markdownMode != 0,
+      let generation = snapshot?.node(id)?.generation, range.length > 0,
+      area.selectedRange == range, let source = area.text,
+      let status = runMarkdown(source, range, "selection"),
+      let active = (status["formats"] as? String)?.split(separator: " "),
+      let blocked = (status["unavailable"] as? String)?.split(separator: " ")
+    else { return nil }
+
+    let formats = [
+      ("Bold", "bold"), ("Italic", "italic"), ("Strikethrough", "strike"),
+      ("Inline Code", "code"), ("Toggle Link", "link"), ("Bulleted List", "bullet"),
+      ("Numbered List", "ordered"), ("Checklist", "task"), ("Quote", "quote"),
+      ("Code Block", "codeblock"),
+    ]
+    let items = formats.compactMap { title, command -> UIAction? in
+      guard !blocked.contains(Substring(command)) else { return nil }
+      let checked = active.contains(Substring(command))
+      return UIAction(title: title, state: checked ? .on : .off) { [weak self, weak area] _ in
+        // The field can be recycled or changed while the menu is visible.
+        guard let self, let area, area.textInputHost === self, area.activeMode != 0,
+          UInt32(exactly: area.tag) == id,
+          self.snapshot?.node(id)?.generation == generation, area.selectedRange == range,
+          area.text.utf8.elementsEqual(source.utf8)
+        else { return }
+        _ = area.applyMarkdown(command)
+      }
     }
+    guard !items.isEmpty else { return nil }
+    return UIMenu(children: suggestedActions + [UIMenu(title: "Format", children: items)])
   }
 
   @available(iOS 26.0, *)
@@ -97,18 +59,17 @@ extension SessionView {
   }
 }
 
-// Bind both growing and fixed text areas to the live field row. Keep
-// composition and plain text changes in UIKit.
 @MainActor
 final class MarkdownTextArea: MarkdownTextAreaBase {
-  private var activeMode: UInt32 {
-    let id = UInt32(clamping: tag)
-    guard isFirstResponder, isEditable, markedTextRange == nil, let host = textInputHost,
+  fileprivate var markdownMode: UInt32 {
+    guard isEditable, markedTextRange == nil, let host = textInputHost,
       host.textInputPermitsEdit(self),
-      let row: ExactSceneFieldHints = host.snapshot?.row(id, .fieldhints)
+      let row: ExactSceneFieldHints = host.snapshot?.row(UInt32(clamping: tag), .fieldhints)
     else { return 0 }
     return row.markdown
   }
+
+  fileprivate var activeMode: UInt32 { isFirstResponder ? markdownMode : 0 }
 
   override var keyCommands: [UIKeyCommand]? {
     guard activeMode == 2 else { return super.keyCommands }
@@ -120,23 +81,40 @@ final class MarkdownTextArea: MarkdownTextAreaBase {
 
   @objc private func insertMarkdownLine() {
     guard activeMode == 2 else { return }
-    if !continueMarkdown("newline") { super.insertText("\n") }
+    if !applyMarkdown("newline") { super.insertText("\n") }
   }
 
   override func insertText(_ text: String) {
     if text == "\n" {
       let mode = activeMode
-      if mode != 0 && continueMarkdown(mode == 2 ? "paragraph" : "newline") { return }
+      if mode != 0 && applyMarkdown(mode == 2 ? "paragraph" : "newline") { return }
     }
     super.insertText(text)
   }
 
-  private func continueMarkdown(_ operation: String) -> Bool {
-    guard let result = runMarkdown(text, selectedRange, operation),
-      let edits = result["replacements"] as? [[Any]], !edits.isEmpty
+  // One replacement gives list renumbering a single Undo step. UIKit owns plain newlines.
+  fileprivate func applyMarkdown(_ command: String) -> Bool {
+    guard let result = runMarkdown(text, selectedRange, command),
+      let edits = result["replacements"] as? [[Any]], let first = edits.first,
+      let last = edits.last, let start = first[0] as? Int, let end = last[1] as? Int,
+      let caret = result["selection"] as? [Int], caret.count == 2
     else { return false }
-    if edits.count == 1, edits[0][2] as? String == "\n" { return false }
-    applyMarkdownEdit(result, to: self)
+    let lineBreak = command == "paragraph" || command == "newline"
+    if lineBreak, edits.count == 1, first[2] as? String == "\n" { return false }
+    let span = NSRange(location: start, length: end - start)
+    let changed = NSMutableString(string: (text as NSString).substring(with: span))
+    for part in edits.reversed() {
+      guard let left = part[0] as? Int, let right = part[1] as? Int, let value = part[2] as? String
+      else { return false }
+      changed.replaceCharacters(
+        in: NSRange(location: left - start, length: right - left), with: value)
+    }
+    guard let from = position(from: beginningOfDocument, offset: start),
+      let to = position(from: beginningOfDocument, offset: end),
+      let range = textRange(from: from, to: to)
+    else { return false }
+    replace(range, withText: changed as String)
+    selectedRange = NSRange(location: caret[0], length: caret[1] - caret[0])
     return true
   }
 }
