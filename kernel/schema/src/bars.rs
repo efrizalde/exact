@@ -265,7 +265,7 @@ impl<N: Copy + PartialEq> Walk<N> {
                 self.unplaced |= self.segments.is_some();
                 self.segments.get_or_insert(child);
             } else if facts & (fact::PRESS | fact::OPENS) != 0
-                || (facts & fact::DISABLED != 0 && !holds_heading(tree, child))
+                || (facts & (fact::DISABLED | fact::LINK) != 0 && !holds_heading(tree, child))
             {
                 if self.tap.is_none() && facts & fact::PRESS != 0 && holds_heading(tree, child) {
                     self.tap = Some(child);
@@ -406,4 +406,191 @@ pub fn authored_row_box(written: crate::StyleMask, column: bool) -> bool {
 /// A nested subtitle column's minimum height also needs its own views.
 pub fn authored_subtitle_box(written: crate::StyleMask) -> bool {
     authored_row_box(written, true) || written.has(crate::StyleId::MinHeight)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NodeType;
+    use alloc::vec;
+
+    struct StaticTree {
+        facts: Vec<u32>,
+        children: Vec<Vec<usize>>,
+    }
+
+    impl StaticTree {
+        fn new() -> Self {
+            Self {
+                facts: Vec::new(),
+                children: Vec::new(),
+            }
+        }
+
+        fn add(&mut self, attrs: fact::BarAttrs<'_>, children: Vec<usize>) -> usize {
+            let id = self.facts.len();
+            self.facts.push(fact::from_attrs(attrs));
+            self.children.push(children);
+            id
+        }
+    }
+
+    impl Tree for StaticTree {
+        type Node = usize;
+        fn facts(&self, node: usize) -> u32 {
+            self.facts[node]
+        }
+        fn children(&self, node: usize) -> Vec<usize> {
+            self.children[node].clone()
+        }
+    }
+
+    fn heading(level: i64) -> fact::BarAttrs<'static> {
+        fact::BarAttrs {
+            node_type: Some(NodeType::Text),
+            role: Some("heading"),
+            heading_level: Some(level),
+            ..Default::default()
+        }
+    }
+
+    fn link() -> fact::BarAttrs<'static> {
+        fact::BarAttrs {
+            node_type: Some(NodeType::Pressable),
+            role: Some("link"),
+            has_href: true,
+            ..Default::default()
+        }
+    }
+
+    fn button() -> fact::BarAttrs<'static> {
+        fact::BarAttrs {
+            node_type: Some(NodeType::Pressable),
+            role: Some("button"),
+            press: true,
+            ..Default::default()
+        }
+    }
+
+    fn header_attrs() -> fact::BarAttrs<'static> {
+        fact::BarAttrs {
+            node_type: Some(NodeType::View),
+            semantic_tag: Some("header"),
+            ..Default::default()
+        }
+    }
+
+    fn view_attrs() -> fact::BarAttrs<'static> {
+        fact::BarAttrs {
+            node_type: Some(NodeType::View),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn header_places_leading_trailing_and_grouped_links_with_buttons() {
+        let mut t = StaticTree::new();
+        let lead = t.add(link(), vec![]);
+        let title = t.add(heading(2), vec![]);
+        let act = t.add(button(), vec![]);
+        let trail = t.add(link(), vec![]);
+        let hidden = t.add(
+            fact::BarAttrs {
+                display_none: true,
+                ..link()
+            },
+            vec![],
+        );
+        let group = t.add(view_attrs(), vec![act, trail, hidden]);
+        let hdr = t.add(header_attrs(), vec![lead, title, group]);
+        let route = t.add(view_attrs(), vec![hdr]);
+
+        let shape = header_bar(&t, route, false).expect("header bar");
+        assert_eq!(shape.heading, Some(title));
+        assert_eq!(shape.level, 2);
+        assert_eq!(shape.leading, vec![lead]);
+        assert_eq!(shape.trailing, vec![act, trail]);
+        assert_eq!(shape.items, vec![lead, act, trail]);
+        assert_eq!(shape.subtitle, None);
+    }
+
+    #[test]
+    fn header_link_does_not_leak_child_text_as_subtitle() {
+        let mut t = StaticTree::new();
+        let title = t.add(heading(2), vec![]);
+        let label = t.add(
+            fact::BarAttrs {
+                node_type: Some(NodeType::Text),
+                ..Default::default()
+            },
+            vec![],
+        );
+        let add = t.add(link(), vec![label]);
+        let hdr = t.add(header_attrs(), vec![title, add]);
+        let route = t.add(view_attrs(), vec![hdr]);
+
+        let shape = header_bar(&t, route, false).expect("header bar");
+        assert_eq!(shape.heading, Some(title));
+        assert_eq!(shape.trailing, vec![add]);
+        assert_eq!(shape.subtitle, None);
+    }
+
+    #[test]
+    fn header_link_wrapping_heading_preserves_heading_and_avoids_duplicate_item() {
+        let mut t = StaticTree::new();
+        let title = t.add(heading(1), vec![]);
+        let wrap = t.add(link(), vec![title]);
+        let trail = t.add(link(), vec![]);
+        let hdr = t.add(header_attrs(), vec![wrap, trail]);
+        let route = t.add(view_attrs(), vec![hdr]);
+
+        let shape = header_bar(&t, route, false).expect("header bar");
+        assert_eq!(shape.heading, Some(title));
+        assert_eq!(shape.level, 1);
+        assert!(shape.leading.is_empty());
+        assert_eq!(shape.trailing, vec![trail]);
+        assert_eq!(shape.items, vec![trail]);
+        assert_eq!(shape.tap, None);
+    }
+
+    #[test]
+    fn header_link_with_back_id_yields_to_platform_back_when_pushed() {
+        let mut t = StaticTree::new();
+        let back = t.add(
+            fact::BarAttrs {
+                id: Some("back"),
+                back: Some("back"),
+                ..link()
+            },
+            vec![],
+        );
+        let title = t.add(heading(2), vec![]);
+        let trail = t.add(link(), vec![]);
+        let hdr = t.add(header_attrs(), vec![back, title, trail]);
+        let route = t.add(view_attrs(), vec![hdr]);
+
+        let pushed = header_bar(&t, route, true).expect("pushed header bar");
+        assert!(pushed.leading.is_empty());
+        assert_eq!(pushed.trailing, vec![trail]);
+        assert_eq!(pushed.items, vec![back, trail]);
+
+        let root = header_bar(&t, route, false).expect("root header bar");
+        assert_eq!(root.leading, vec![back]);
+        assert_eq!(root.trailing, vec![trail]);
+    }
+
+    #[test]
+    fn untitled_header_with_only_a_link_projects_as_trailing_item() {
+        let mut t = StaticTree::new();
+        let add = t.add(link(), vec![]);
+        let hdr = t.add(header_attrs(), vec![add]);
+        let route = t.add(view_attrs(), vec![hdr]);
+
+        let shape = header_bar(&t, route, false).expect("untitled header bar");
+        assert_eq!(shape.heading, None);
+        assert_eq!(shape.level, 0);
+        assert!(shape.leading.is_empty());
+        assert_eq!(shape.trailing, vec![add]);
+        assert_eq!(shape.items, vec![add]);
+    }
 }

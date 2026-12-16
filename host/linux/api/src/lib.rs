@@ -678,6 +678,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let links = match &app.payload {
         #[cfg(feature = "account")]
         Some(Payload::Account(_)) => account::links(p),
+        #[cfg(feature = "providers")]
+        Some(Payload::Providers(_)) => providers::links(p),
         _ => desktop_links(),
     };
     let admission = links.admit(p)?;

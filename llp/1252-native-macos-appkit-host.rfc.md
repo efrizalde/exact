@@ -1627,14 +1627,18 @@ is empty. The image test checks bitmap identity through layout and
 border changes, compares pixels across tints and replaces the raster
 at a higher resolution for both bundled and remote cache hits.
 
-Publish the resolved font size for standalone symbols as well as
-button symbols. Ask AppKit for a standalone symbol's natural size at
-that point size. Use the system font size if the scene supplies none.
+Publish the resolved font size and weight for standalone symbols as well as
+button symbols. Ask AppKit for a standalone symbol's natural size with
+both values. Fall back to the system font size and regular weight for
+missing values. A weight change invalidates the glyph even if the frame
+and ink stay fixed. Only reuse a tinted mask at the same size and weight.
 The placed frame and display scale size the bitmap. Neither changes the
 intrinsic measurement. If a bitmap allocation fails, retry on layout at
 the requested point size, even when the frame stays the same.
 The image test places a hexagon at its measured
 size, resizes it, then changes its font size and checks the new report.
+At 24 points, changing regular to black must change the bitmap. Repeating
+black must reuse it without a new measurement.
 
 Fit the symbol within the bitmap before drawing it. Stretch for fill,
 preserve the aspect ratio for contain and cover, and center the natural

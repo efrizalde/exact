@@ -1,4 +1,4 @@
-//! An authored test presents button-invoked auto menus (LLP 1021).
+//! The active surface for authored field taps and auto menus (LLP 1021).
 //! The menu stays mounted while closed.
 use super::{CoreEngine, DataPath, EventKind, Kind, StringProperty, Verdict, Write};
 use exact_core::scene_delta::{columns::Value, Properties, ReaderProjection, Text, TextNode};
@@ -84,14 +84,16 @@ impl<'a> Surface<'a> {
     }
 
     // An authored test holds the menu closed until a tap it tracks opens it.
-    fn closed(&self, open: Option<(SlotId, u32)>) -> bool {
-        self.menu
-            .is_some_and(|menu| Some(menu) != open && !self.has_other_invoker(menu.0))
+    fn closed(&self, dev: &super::DevState) -> bool {
+        self.menu.is_some_and(|menu| {
+            Some(menu) != dev.open_menu
+                && (dev.open_menu.is_some() || !self.has_other_invoker(menu.0, dev.tracks_context))
+        })
     }
 
-    // Authored taps track popovertarget openings. Allow direct item presses
-    // when a context gesture or popover command can also open this menu.
-    fn has_other_invoker(&self, menu: SlotId) -> bool {
+    // Direct item tests can omit the gesture. Once a test uses it, dismissal
+    // must keep the item closed until the next opening.
+    fn has_other_invoker(&self, menu: SlotId, tracks_context: bool) -> bool {
         let Some(name) = self
             .reader
             .get(menu)
@@ -103,7 +105,8 @@ impl<'a> Surface<'a> {
             .filter_map(|i| self.reader.node_at(i))
             .any(|row| {
                 row.properties.carried().is_some_and(|set| {
-                    nonempty(set.get(PropId::ContextPopover as u16)) == Some(&name)
+                    (!tracks_context
+                        && nonempty(set.get(PropId::ContextPopover as u16)) == Some(&name))
                         || (nonempty(set.get(PropId::Commandfor as u16)) == Some(&name)
                             && nonempty(set.get(PropId::Command as u16)).is_some_and(|command| {
                                 command.with_str(|s| {
@@ -142,12 +145,64 @@ where
             .map(String::as_str);
         let from = Surface::at(reader, id, modal);
         let dev = self.inspect.dev.as_ref().filter(|dev| dev.authored);
-        from.active() && !dev.is_some_and(|dev| from.closed(dev.open_menu))
+        from.active() && !dev.is_some_and(|dev| from.closed(dev))
     }
 
-    pub(crate) fn authored_menu_press(
+    fn visible_mount(&self, id: SlotId) -> Option<u32> {
+        let session = self.session.as_ref()?;
+        let reader = session.reader();
+        let shown = crate::wake::Shown::new(session.open_modals().unwrap_or(&[]));
+        let row = self.judge_wake(&reader, &shown, id)?;
+        (row.eligible
+            && self.on_open_surface(&reader, id)
+            && !self.view.slot_inert(&reader, id)
+            && !self.view.slot_disabled(&reader, id)
+            && !self.covers(id, reader.get(id)?.number))
+        .then_some(row.mount)
+    }
+
+    fn focus_field(&mut self, id: SlotId, writes: &mut Vec<Write>) -> Verdict {
+        let Some(mount) = self.visible_mount(id) else {
+            return Verdict::Dropped;
+        };
+        let target = (id, mount);
+        let previous = self.inspect.dev.as_ref().unwrap().focused_field;
+        if previous == Some(target) {
+            return Verdict::Accepted;
+        }
+        let listens = |engine: &Self, slot, kind| {
+            engine
+                .session
+                .as_ref()
+                .is_some_and(|s| s.handler(slot, kind).is_some())
+        };
+        if let Some((old, generation)) = previous {
+            if self.visible_mount(old) == Some(generation) && listens(self, old, EventKind::Blur) {
+                let verdict = self.deliver_action(old, EventKind::Blur, None, writes);
+                if verdict != Verdict::Accepted {
+                    return verdict;
+                }
+            }
+            self.inspect.dev.as_mut().unwrap().focused_field = None;
+            // Blur can remove or cover the field that was tapped.
+            if self.visible_mount(id) != Some(mount) {
+                return Verdict::Accepted;
+            }
+        }
+        if listens(self, id, EventKind::Focus) {
+            let verdict = self.deliver_action(id, EventKind::Focus, None, writes);
+            if verdict != Verdict::Accepted {
+                return verdict;
+            }
+        }
+        self.inspect.dev.as_mut().unwrap().focused_field = Some(target);
+        Verdict::Accepted
+    }
+
+    pub(crate) fn authored_press(
         &mut self,
         id: SlotId,
+        context: bool,
         writes: &mut Vec<Write>,
     ) -> Option<Verdict> {
         if const { SELECT & exact_core_plan::CARRIED == 0 } {
@@ -158,6 +213,9 @@ where
             return None;
         }
         let session = self.session.as_ref()?;
+        if !context && self.authored_kind(id, EventKind::Press) == EventKind::Focus {
+            return Some(self.focus_field(id, writes));
+        }
         let reader = session.reader();
         let button = reader.get(id)?;
         let modal = session
@@ -165,10 +223,41 @@ where
             .and_then(|stack| stack.last())
             .map(String::as_str);
         let from = Surface::at(&reader, id, modal);
-        if from.closed(dev.open_menu) {
+        if from.closed(dev) {
             return Some(Verdict::Dropped);
         }
         let columns = button.properties.carried();
+        if context {
+            if self.visible_mount(id).is_none() {
+                return Some(Verdict::Dropped);
+            }
+            let target = columns
+                .as_ref()
+                .and_then(|set| nonempty(set.get(PropId::ContextPopover as u16)));
+            let menu = match target {
+                Some(name) => {
+                    let root = from.target(name)?;
+                    if self.view.slot_inert(&reader, root.id) {
+                        return Some(Verdict::Dropped);
+                    }
+                    Some((root.id, root.mount_generation))
+                }
+                None => None,
+            };
+            let kind = EventKind::Contextmenu;
+            if session.handler(id, kind).is_some() {
+                let verdict = self.deliver_action(id, kind, None, writes);
+                if verdict != Verdict::Accepted {
+                    return Some(verdict);
+                }
+            } else if menu.is_none() {
+                return Some(Verdict::CommitRefused);
+            }
+            let dev = self.inspect.dev.as_mut().expect("authored test");
+            dev.tracks_context = true;
+            dev.open_menu = menu;
+            return Some(Verdict::Accepted);
+        }
         let invocation = columns.as_ref().and_then(|set| {
             if nonempty(set.get(PropId::Commandfor as u16)).is_some() {
                 return None;

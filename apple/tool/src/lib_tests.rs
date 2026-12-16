@@ -170,23 +170,20 @@ fn failed_qualification_keeps_its_artifacts() {
 
 #[test]
 fn a_tool_that_will_not_start_is_the_environment() {
-    let failure = run("exact-no-such-tool", &[]).unwrap_err();
-    assert_eq!(failure.class(), exact_diag::Class::Environment);
-    let refused = sdk_tool("/usr/bin/false", &[]).unwrap_err();
-    assert_eq!(refused.class(), exact_diag::Class::Environment);
-    assert_eq!(
-        run("/usr/bin/false", &[]).unwrap_err().class(),
-        exact_diag::Class::Internal
-    );
+    use exact_diag::Class::{Environment, Internal};
+    let class = |result: Result<String>| result.unwrap_err().class();
+    assert_eq!(class(run("exact-no-such-tool", &[])), Environment);
+    assert_eq!(class(sdk_tool("/usr/bin/false", &[])), Environment);
+    assert_eq!(class(run("/usr/bin/false", &[])), Internal);
 }
 
 #[test]
 fn terminating_an_exited_process_is_done_and_a_refused_signal_is_not() {
-    // No process has this PID: the kernel's limit is far below it.
-    assert!(terminate(i32::MAX - 1).is_ok());
-    // The init process exists and refuses this user's signal.
-    let refused = terminate(1).unwrap_err().to_string();
-    assert!(refused.contains("Operation not permitted"), "{refused}");
+    let refused = |message: &str| termination_result(Err(Failure::Internal(message.into())));
+    assert!(termination_result(Ok(String::new())).is_ok());
+    assert!(refused("kill: (42): No such process").is_ok());
+    let error = refused("Operation not permitted").unwrap_err();
+    assert!(matches!(error, Failure::Internal(message) if message == "Operation not permitted"));
 }
 
 #[test]

@@ -299,7 +299,7 @@ record_variants! {
         AnswerFetch { prefix, method, status, headers, body, span }, FailFetch { prefix, kind, times, span }, FailCall { source, kind, times, span }, PassFetch { prefix, span }, Request { method, path, body, persona, status, span }, Type { target, text, append, span }, Key { target, key, phase, duration, span },
         Pick { target, paths, span }, Authorize { cancel, span }, Clipboard { target, edit, text, span },
         Clock { arg, span }, Reload { span }, Close { span }, Back { span }, Resize { width, height, span }, Screenshot { path, span }, ExpectRefusal { target, span }, ExpectTree { target, present, span }, ExpectDisabled { target, disabled, span }, ExpectFocused { target, span },
-        Fold { degrees, span }, Rotate { orientation, span }, AwaitKeyboard { overlap, span },
+        Fold { degrees, span }, Rotate { orientation, span }, KeyboardHeight { points, span }, AwaitKeyboard { overlap, span },
         ExpectLayout { target, dimension, comparison, value, tolerance, span },
         ExpectText { target, value, span }, ExpectState { name, comparison, value, span },
         ExpectSound { src, present, at, gain, ends, playback_rate, pan, by, span },
@@ -599,6 +599,7 @@ impl Step {
             | Step::Back { span }
             | Step::Rotate { span, .. }
             | Step::Fold { span, .. }
+            | Step::KeyboardHeight { span, .. }
             | Step::AwaitKeyboard { span, .. }
             | Step::ExpectLayout { span, .. }
             | Step::Resize { span, .. }

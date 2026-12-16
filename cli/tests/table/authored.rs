@@ -310,7 +310,7 @@ component App:
   view:
     button "Copy" press=copy
 "#;
-    for host in ["ios", "macos", "android"] {
+    for host in ["ios", "macos", "android", "linux"] {
         let manifest = br#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/clipboard"],"grants":["clipboard.write"]}"#;
         let (out, _) = run(
             &format!("exact check {host} app.contract"),
@@ -332,6 +332,31 @@ component App:
             "{host}: {:?}",
             denied.findings
         );
+    }
+}
+
+#[test]
+fn seeded_linux_clipboard_writer_needs_an_explicit_write_grant() {
+    let source = br#"component App:
+  action copy:
+    copyText("lime")
+  view:
+    button "Copy" press=copy
+"#;
+    for (grant, allowed) in [("clipboard.write", true), ("clipboard.read", false)] {
+        let json =
+            format!(r#"{{"app":{{"id":"org.example.clip","name":"Clip"}},"grants":["{grant}"]}}"#);
+        let (out, _) = run(
+            "exact check linux",
+            &[("app.contract", source), ("app.json", json.as_bytes())],
+        );
+        assert_eq!(out.exit_code == 0, allowed, "{out:?}");
+        if !allowed {
+            assert!(out
+                .findings
+                .iter()
+                .any(|f| f.message.contains("clipboard.write")));
+        }
     }
 }
 

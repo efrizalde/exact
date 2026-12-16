@@ -1,6 +1,6 @@
 //! The GTK thread owns mounted children. The worker sees only their events.
 use super::{Action, Sender, Target};
-use crate::providers::Services;
+use crate::providers::{Address, Mounts, Services, ViewCommand};
 pub use gtk4 as gtk;
 use gtk4::prelude::*;
 pub use qrcodegen;
@@ -24,6 +24,9 @@ pub struct Bindings {
 pub trait View {
     fn child(&self) -> gtk::Widget;
     fn apply(&mut self, props: &Props) -> Result<(), String>;
+    fn dispatch(&mut self, _name: &str, _fields: &crate::providers::Fields) -> Result<(), String> {
+        Err("view has no commands".into())
+    }
 }
 
 struct Lease {
@@ -173,6 +176,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Registry {
+    mounts: Mounts,
     factories: BTreeMap<String, Entry>,
     #[cfg(feature = "camera")]
     pub cameras: BTreeMap<String, super::camera::Device>,
@@ -189,6 +193,7 @@ impl Registry {
             return Err("Linux views require a native scene".into());
         }
         let mut registry = Self {
+            mounts: calls.mounts.clone(),
             session: gtk::glib::uuid_string_random().as_str().into(),
             ..Self::default()
         };
@@ -240,6 +245,8 @@ impl Registry {
             tag: tag.to_owned(),
             frame,
             previous: None,
+            address: None,
+            mounts: self.mounts.clone(),
             lease: events.route.lease.clone(),
             view: None,
         };
@@ -267,6 +274,8 @@ pub(super) struct Mount {
     pub frame: gtk::Box,
     lease: Arc<Lease>,
     previous: Option<String>,
+    address: Option<Arc<Address>>,
+    mounts: Mounts,
     view: Option<Box<dyn View>>,
 }
 
@@ -278,8 +287,12 @@ impl Mount {
         if !self.lease.active() {
             self.failed();
         } else if self.previous.as_deref() != Some(raw) {
-            let props =
+            let props: Props =
                 serde_json::from_str(raw).map_err(|e| format!("invalid GTK properties: {e}"))?;
+            let id = props.get("@exact:id");
+            if self.address.as_ref().map(|a| &a.id) != id {
+                self.address = id.map(|id| self.mounts.register(&self.tag, id));
+            }
             match catch_unwind(AssertUnwindSafe(|| view.apply(&props))) {
                 Ok(result) => result?,
                 Err(_) => self.failed(),
@@ -287,6 +300,23 @@ impl Mount {
             self.previous = Some(raw.into());
         }
         Ok(())
+    }
+
+    pub fn dispatch(&mut self, command: &ViewCommand) -> bool {
+        if !self.address.as_ref().is_some_and(|a| command.targets(a)) {
+            return false;
+        }
+        if self.lease.active() && self.frame.is_mapped() && self.frame.is_sensitive() {
+            if let Some(view) = &mut self.view {
+                let sent = catch_unwind(AssertUnwindSafe(|| {
+                    view.dispatch(&command.name, &command.fields)
+                }));
+                if !matches!(sent, Ok(Ok(()))) {
+                    self.failed();
+                }
+            }
+        }
+        true
     }
 
     fn failed(&mut self) {
@@ -297,6 +327,7 @@ impl Mount {
     }
 
     fn disconnect(&mut self) {
+        self.address = None;
         self.lease.revoke();
         if let Some(view) = self.view.take() {
             if catch_unwind(AssertUnwindSafe(|| drop(view))).is_err() {

@@ -145,6 +145,8 @@ pub(super) struct Modal {
 }
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(feature = "providers")]
+    pub view_commands: Vec<crate::providers::ViewCommand>,
     #[cfg(feature = "account")]
     pub screen: account::Screen,
     #[cfg(feature = "commands")]
@@ -795,6 +797,9 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     #[cfg(not(feature = "commands"))]
     let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
     let routed = plan.router.is_some();
+    #[cfg(feature = "clipboard")]
+    let links = api::providers::links(&plan);
+    #[cfg(not(feature = "clipboard"))]
     let links = api::desktop_links();
     let symbol_size = font.row;
     let mut host: Host<_, H> = Host::start_measured(
@@ -1025,6 +1030,8 @@ pub(super) fn drive<const MOTION: bool>(
                     receipt,
                     blur: host.blur(),
                     aim: host.aim(),
+                    #[cfg(feature = "providers")]
+                    view_commands: host.view_commands(),
                 };
                 if frames.unbounded_send(Ok(frame)).is_err() {
                     return Ok(());

@@ -66,6 +66,10 @@ pub(super) trait Backend {
     fn blur(&mut self) -> Option<crate::host::Editor> {
         None
     }
+    #[cfg(feature = "providers")]
+    fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
+        Vec::new()
+    }
     fn aim(&mut self) -> Vec<(u32, bool)> {
         Vec::new()
     }
@@ -214,6 +218,10 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn blur(&mut self) -> Option<crate::host::Editor> {
         self.take_native_blur()
+    }
+    #[cfg(feature = "providers")]
+    fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
+        std::mem::take(&mut self.view_commands)
     }
     fn aim(&mut self) -> Vec<(u32, bool)> {
         self.take_native_aim()
