@@ -85,7 +85,14 @@ pub(super) fn in_column(
         if b.written {
             return None;
         }
-        let val = metrics::value(row, column);
+        let val = match (column, row.name) {
+            (Column::Ios, "grouped-row-inset" | "grouped-row-padding-end") => {
+                metrics::MetricValue::Number(
+                    exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET as _,
+                )
+            }
+            _ => metrics::value(row, column),
+        };
         if column == Column::Mac && id == exact_kernel_style::StyleId::BackgroundColor {
             // The named Mac surface is a tint over the window or sheet. Its
             // opaque fallback is for hosts that cannot resolve the name.
@@ -674,7 +681,7 @@ pub(super) fn parse_in_column(
     column: Column,
 ) -> Option<Declaration> {
     match in_column(plan, b, value, column) {
-        Some(written) => parse_metric(plan, b, value, &written, DEFAULT_ALLOW_ROLES),
+        Some(written) => parse_metric(plan, b, value, &written, column, DEFAULT_ALLOW_ROLES),
         None => parse(plan, b, value),
     }
 }
@@ -684,30 +691,37 @@ fn parse_metric(
     b: &BindingsRow,
     value: &Value,
     written: &Value,
+    column: Column,
     allow_roles: bool,
 ) -> Option<Declaration> {
     let parsed = parse_with_roles(plan, b, written, allow_roles)?;
-    // The metric column supplies a fallback. A UIKit product can use the web column.
-    if let Declaration::Set(length @ (StyleValue::Length(_) | StyleValue::Points(_))) = &parsed {
-        use exact_core::style_ir::StylePropId as P;
-        let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
-        if matches!(
-            (value.as_str(), super::style_operand(id)),
-            (
-                Some("-exact-grouped-card-inset"),
-                Some(P::MARGIN_LEFT | P::MARGIN_RIGHT)
-            ) | (
-                Some("-exact-grouped-section-top-first"),
-                Some(P::MARGIN_TOP)
-            )
-        ) {
-            // Fractional sheet metrics can arrive as points. Keep their layout units.
-            return Some(Declaration::Set(StyleValue::ControllerMargin(
-                length.length(0).ok()??,
-            )));
+    use exact_core::style_ir::StylePropId as P;
+    use exact_kernel_style::style::metrics;
+    let Declaration::Set(length @ (StyleValue::Length(_) | StyleValue::Points(_))) = &parsed else {
+        return Some(parsed);
+    };
+    let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
+    let resolved = match (value.as_str()?, super::style_operand(id)) {
+        ("-exact-grouped-card-inset", Some(P::MARGIN_LEFT | P::MARGIN_RIGHT))
+        | ("-exact-grouped-section-top-first", Some(P::MARGIN_TOP)) => {
+            StyleValue::ControllerMargin(length.length(0).ok()??)
         }
-    }
-    Some(parsed)
+        ("-exact-grouped-label-inset", Some(P::PAD_LEFT | P::PAD_RIGHT))
+            if column == Column::Ios =>
+        {
+            let metrics::MetricValue::Number(card) =
+                metrics::named("-exact-grouped-card-inset")?.ios
+            else {
+                return None;
+            };
+            StyleValue::ControllerPadding(
+                exact_core::layout_seam::point_units(card as f32).ok()?,
+                exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET * 64,
+            )
+        }
+        _ => return Some(parsed),
+    };
+    Some(Declaration::Set(resolved))
 }
 
 pub(super) fn metric_with_roles(
@@ -736,7 +750,7 @@ pub(super) fn metric_with_roles(
             return Some(Declaration::Set(StyleValue::LengthRamp(index)));
         }
     }
-    match parse_metric(plan, b, value, &written, allow_roles)? {
+    match parse_metric(plan, b, value, &written, column, allow_roles)? {
         d @ Declaration::Clear => Some(d),
         d @ Declaration::Paint(_) if is_paint => Some(d),
         d @ Declaration::Set(StyleValue::Em(_)) if row_length => Some(d),
@@ -746,6 +760,7 @@ pub(super) fn metric_with_roles(
         Declaration::Set(
             v @ (StyleValue::Length(_)
             | StyleValue::ControllerMargin(_)
+            | StyleValue::ControllerPadding(..)
             | StyleValue::Points(_)
             | StyleValue::Calc(_)
             | StyleValue::Percent(_)

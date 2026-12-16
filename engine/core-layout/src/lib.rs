@@ -830,10 +830,7 @@ impl CoreLayoutDriver {
         let expansion = self.observe_expansion(id, style);
         if kind.is_top_layer()
             || expansion.is_some()
-            || style
-                .margin
-                .iter()
-                .any(|v| matches!(v, exact_core::style_ir::StyleValue::ControllerMargin(_)))
+            || style.reads_controller_margins()
             || (self.math.is_some() && math::has_math(style))
         {
             let mut solved = self.box_style(kind, style)?;

@@ -1596,8 +1596,8 @@
       "file": "ImageHost.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy\n    ) { [weak self, weak view] size in\n",
-      "replace": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, seed: imageSeed, initialSize: initialSize, lazy: lazy\n    ) { [weak self, weak view] size in\n"
+      "find": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy,\n      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil\n    ) { [weak self, weak view] size in\n",
+      "replace": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, seed: imageSeed, initialSize: initialSize, lazy: lazy,\n      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil\n    ) { [weak self, weak view] size in\n"
     },
     {
       "file": "ImageHost.swift",
@@ -1742,8 +1742,8 @@
       "file": "ImageView.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,\n    onNatural: ((CGSize?) -> Void)? = nil\n",
-      "replace": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, seed: String = \"\", initialSize: CGSize? = nil, lazy: Bool = false,\n    onNatural: ((CGSize?) -> Void)? = nil\n"
+      "find": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,\n    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil\n",
+      "replace": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, seed: String = \"\", initialSize: CGSize? = nil, lazy: Bool = false,\n    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil\n"
     },
     {
       "file": "ImageView.swift",
@@ -1767,8 +1767,8 @@
         "image-clear-unreported"
       ],
       "infrastructure": false,
-      "find": "      }\n      if source.isEmpty { onNatural?(nil) }\n      if kind == 2 {\n",
-      "replace": "      }\n      if source.isEmpty && !seeded(\"image-clear-unreported\") { onNatural?(nil) }\n      if kind == 2 {\n"
+      "find": "      }\n      if source.isEmpty { onNatural?(nil) }\n    }\n    if kind == 2 && (changed || self.symbolFont != symbolFont) {\n",
+      "replace": "      }\n      if source.isEmpty && !seeded(\"image-clear-unreported\") { onNatural?(nil) }\n    }\n    if kind == 2 && (changed || self.symbolFont != symbolFont) {\n"
     },
     {
       "file": "ImageView.swift",

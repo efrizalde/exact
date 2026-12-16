@@ -348,6 +348,7 @@ extension SessionView {
   }
   func style(_ id: UInt32) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
+    defer { paintGroupedLines(self, id) }
     defer { paintFitSheet(self, id) }
     defer { syncGradient(self, id, snapshot) }
     defer { boxShadowFaceHook(self, id) }
@@ -733,3 +734,5 @@ private func borderStrokeHook<T: UIView>(
 ) -> BorderStroke? { nil }
 @inline(__always)
 private func adjustInspectorPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
+
+@inline(__always) private func paintGroupedLines<T: UIView>(_: T, _: UInt32) {}

@@ -1,0 +1,27 @@
+prepare = "cargo test -p exact-store-file-host --test defect_store_durability_android -- host_runner::host_checks::"
+check = "cargo test -p exact-store-file-host --test defect_store_durability_android -- --ignored --exact host_runner::android_store_survives_sigkill_and_catches_omitted_flush_seed --nocapture"
+hourly_seconds = 60.0
+
+unavailable_exit = 77
+
+gate = false
+# defects-android runs this unit each hour.
+daily = true
+platform = "macos"
+
+package = "exact-store-file-host"
+builds = "Cross-compile exact-store-file-host test binaries for aarch64-linux-android and execute Format 2 NativeDirectory SIGKILL and omitted-flush crash-cut checks on an attached Android emulator."
+exclusive = ["build-directory"]
+
+paths = [
+    "store/file-host",
+    "store/api",
+    "store/files",
+    "store/reader",
+    "store/web",
+    "store/faults",
+]
+
+requires = ["command -v adb"]
+
+reason = "Cross-compile exact-store-file-host for aarch64-linux-android, execute Format 2 NativeDirectory SIGKILL crash-cut recovery and omitted-flush power-cut seeds directly on an attached Android emulator, and verify every acknowledged strict commit survives reopen."

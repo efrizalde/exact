@@ -101,7 +101,7 @@ pub struct FontSize {
     pub weight: u16,
     pub direction: Direction,
     pub alignment: u8,
-    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow (0=clip, 1=ellipsis).
+    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow, bit 5: single-line editor.
     flags: u8,
     /// A named style's leading times the size; `None` is normal.
     leading_bits: u32,

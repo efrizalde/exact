@@ -628,9 +628,41 @@ impl super::SwiftHooks {
         }
     }
 
+    pub(crate) fn select_list_paint(
+        &mut self,
+        plan: &exact_plan::Plan,
+        dynamic: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
+        self.pinned_headers =
+            self.appearance && (dynamic || crate::selection::pinned_headers(plan));
+        self.grouped_rows = self.appearance
+            && (dynamic
+                || plan
+                    .bindings
+                    .iter()
+                    .any(|b| exact_core_plan::presentation::grouped_row(&b)));
+        if self.pinned_headers {
+            sources.push(crate::root().join("apple/swift/SectionHeaders.swift"));
+        }
+        if self.grouped_rows {
+            sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
+        }
+    }
+
     pub(super) fn emit_scroll_base(&self, out: &mut String, scroll: &str) {
         if !self.appearance {
             return;
+        }
+        if self.grouped_rows {
+            let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
+            let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
+        } else {
+            out.push_str(r#"struct GroupedLines {
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>) {}
+  @inline(__always) func retire(_ id: UInt32, _ departing: Bool) {}
+}
+"#);
         }
         if self.pinned_headers {
             let _ = writeln!(out, "typealias SectionScrollBase = {scroll}");

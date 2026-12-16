@@ -178,7 +178,9 @@ impl Compiled {
 
 #[derive(Clone)]
 pub(super) struct DevState {
-    authored: bool,
+    pub(super) authored: bool,
+    pub(super) focused_field: Option<(exact_core::SlotId, u32)>,
+    pub(super) tracks_context: bool,
     pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
     locations: Rc<Locations>,
@@ -196,6 +198,8 @@ impl DevState {
     fn new(locations: Locations, viewport: Viewport) -> Self {
         Self {
             authored: false,
+            focused_field: None,
+            tracks_context: false,
             open_menu: None,
             directory: PathBuf::from("."),
             locations: locations.into(),
@@ -440,6 +444,33 @@ where
         })
     }
 
+    /// Authored tests can address the root link receiver and focus an editor.
+    /// Direct handlers keep their normal precedence.
+    pub(super) fn authored_kind(&self, id: exact_core::SlotId, kind: EventKind) -> EventKind {
+        use EventKind::{Focus, Input, Navigate, Press};
+        let Some(session) = &self.session else {
+            return kind;
+        };
+        if !self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
+            || session.handler(id, kind).is_some()
+        {
+            return kind;
+        }
+        let root = self.view.sites.roots.first() == Some(&id);
+        match kind {
+            Input if root && session.handler(id, Navigate).is_some() => Navigate,
+            Press
+                if matches!(
+                    self.view.sites.site(session.core(), id),
+                    Some((Kind::Field, _))
+                ) =>
+            {
+                Focus
+            }
+            _ => kind,
+        }
+    }
+
     pub(super) fn dev_aim_input(
         &self,
         event: &Event,
@@ -494,6 +525,21 @@ where
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
                 },
             ),
+            Event::KeyboardHeight { points }
+                if self
+                    .window
+                    .env
+                    .as_ref()
+                    .map_or(0., |e| e.announced_keyboard)
+                    != points.unwrap_or(0.) =>
+            {
+                let root = *self.view.sites.roots.first()?;
+                (
+                    session.reader().get(root)?.number,
+                    EventKind::Keyboardgeometrychange,
+                )
+            }
+            Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
             Event::Text { node, .. } => (*node, EventKind::Input),
             #[cfg(exact_native)]
@@ -507,30 +553,32 @@ where
                 let target = reader
                     .get(id)
                     .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
-                let handler = self
-                    .view
-                    .sites
-                    .site(session.core(), id)
-                    .and_then(|(_, site)| {
-                        let plan = &*self.plan;
-                        let row = plan.nodes.get(site.declaration as usize)?;
-                        let h = row
-                            .handlers
-                            .iter()
-                            .map(|h| plan.handler(h))
-                            .find(|h| h.event == kind)
-                            .or_else(|| {
-                                matches!(event, Event::Text { .. })
-                                    .then(|| {
-                                        row.handlers
-                                            .iter()
-                                            .map(|h| plan.handler(h))
-                                            .find(|h| h.event == EventKind::Change)
-                                    })
-                                    .flatten()
-                            })?;
-                        Some(plan.str(plan.action(h.action).name).to_string())
-                    });
+                let kind = match event {
+                    Event::Text { .. }
+                        if session.handler(id, kind).is_none()
+                            && session.handler(id, EventKind::Change).is_some() =>
+                    {
+                        EventKind::Change
+                    }
+                    #[cfg(not(exact_native))]
+                    Event::Press { .. }
+                        if session.handler(id, kind).is_none()
+                            && matches!(
+                                self.view.sites.site(session.core(), id),
+                                Some((Kind::Checkbox | Kind::Switch, _))
+                            ) =>
+                    {
+                        [EventKind::Input, EventKind::Change]
+                            .into_iter()
+                            .find(|&fallback| session.handler(id, fallback).is_some())
+                            .unwrap_or(kind)
+                    }
+                    Event::Text { .. } | Event::Press { .. } => self.authored_kind(id, kind),
+                    _ => kind,
+                };
+                let handler = session
+                    .handler(id, kind)
+                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
                 (target, handler)
             } else {
                 (None, None)

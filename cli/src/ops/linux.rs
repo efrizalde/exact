@@ -98,10 +98,11 @@ pub(super) fn ordinary(
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
     use exact_static_web::rust_snapshot;
     let package = rust_snapshot::package(root).map_err(|e| e.detail)?;
-    if plan
-        .modules
-        .iter()
-        .any(|m| plan.str(m.package).starts_with("local/"))
+    if exact_core_plan::clipboard_writer_required(plan)
+        || plan
+            .modules
+            .iter()
+            .any(|m| plan.str(m.package).starts_with("local/"))
         || plan
             .views
             .iter()
@@ -218,6 +219,7 @@ fn stamp(
                 | api::Provider::Script
                 | api::Provider::Documents
                 | api::Provider::Queries
+                | api::Provider::TimedQueries
         )
     {
         let result = Command::new(dir.path().join("app"))
@@ -523,6 +525,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
                 | api::Provider::Regions
                 | api::Provider::Script
                 | api::Provider::Queries
+                | api::Provider::TimedQueries
         ) {
             match launch(&next) {
                 Ok(opened) => Some(opened),

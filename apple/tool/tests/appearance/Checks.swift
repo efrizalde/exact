@@ -238,6 +238,35 @@ final class AppearanceChecks {
       finish()
     }
   }
+  func checkGroupedLines(_ host: SessionView, _ snapshot: Snapshot) {
+    let labels = host.views.values.compactMap { $0 as? UILabel }
+    guard let label = labels.first(where: { $0.text == "Atlas" }),
+      let card = UInt32(exactly: snapshot.parent(snapshot.parent(label.tag))),
+      let layer = host.layers[card] ?? host.views[card]?.layer,
+      let shape = layer.sublayers?.compactMap({ $0 as? CAShapeLayer }).first,
+      let path = shape.path
+    else {
+      check(false, "missing grouped row separators")
+      return
+    }
+    func line(_ title: String, _ x: CGFloat?) -> Bool {
+      guard let label = labels.first(where: { $0.text == title }),
+        let text = snapshot.node(label.tag), let row = snapshot.node(snapshot.parent(label.tag))
+      else { return false }
+      let y = row.frame.maxY
+      func inside(_ x: CGFloat, _ dy: CGFloat = -0.5) -> Bool {
+        path.contains(CGPoint(x: x, y: y + dy))
+      }
+      guard let x else { return !inside(100) }
+      let end = row.frame.maxX - 20
+      return abs(text.frame.minX - x) < 0.5 && inside(x + 0.5) && !inside(x - 0.5)
+        && inside(end - 0.5) && !inside(end + 0.5) && !inside(100, -1.5) && !inside(100, 0.5)
+    }
+    check(line("Atlas", 20), "plain row separator")
+    check(line("Starred", 60), "symbol row separator")
+    check(line("Offset", stage == 1 ? 31 : 24), "separator follows title")
+    check(line("Custom", nil) && line("Last", nil), "author and end edges")
+  }
   func checkHeaders(_ host: SessionView) {
     guard let snapshot = host.snapshot,
       let label = host.views.values.compactMap({ $0 as? UILabel }).first(where: {
@@ -257,6 +286,7 @@ final class AppearanceChecks {
       check(false, "header geometry missing")
       return
     }
+    checkGroupedLines(host, snapshot)
     let natural = section.frame.minY + header.frame.minY
     let bottom = section.frame.maxY - header.frame.height
     let content = scroll.contentSize

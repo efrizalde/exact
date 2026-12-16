@@ -1,7 +1,7 @@
 use std::fmt::Write;
 #[path = "control_hooks.rs"]
 mod control_hooks;
-pub(super) use control_hooks::{link_textareas, textarea_modes};
+pub(super) use control_hooks::{link_markdown, markdown_source};
 #[path = "row_raster.rs"]
 mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};
@@ -217,6 +217,7 @@ pub(super) struct SwiftHooks {
     pub scroll: bool,
     pub scroll_touch: bool,
     pub pinned_headers: bool,
+    pub grouped_rows: bool,
     pub chrome_badges: bool,
     pub viewport: bool,
     pub fold_env: bool,
@@ -369,6 +370,12 @@ impl SwiftHooks {
             "SceneTapScroll"
         } else {
             "UIScrollView"
+        };
+        let base = if self.scroll && self.viewport {
+            let _ = writeln!(out, "typealias ViewportScrollBase = {base}");
+            "ViewportScroll"
+        } else {
+            base
         };
         let _ = writeln!(out, "typealias ReportingScrollBase = {base}");
         let scroll = if self.row_recycle
@@ -636,20 +643,20 @@ impl SwiftHooks {
             } else {
                 out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String, _ capture: FieldCapture) {}\n");
             }
-            if self.textarea {
-                if self.field_keys {
-                    out.push_str(
+            if self.field_keys {
+                out.push_str(
                         "  func clearTextInputHeldKeys(_ id: UInt32) { heldKeys = heldKeys.filter { $0.value != id } }\n",
                     );
+            }
+            if self.development {
+                out.push_str("  func clearTextInputPrivateCapture(_ id: UInt32) { privateFieldCaptures.remove(id) }\n");
+                if self.resident {
+                    out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target); hostWitness.delivered() }\n");
+                } else {
+                    out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target) }\n");
                 }
-                if self.development {
-                    out.push_str("  func clearTextInputPrivateCapture(_ id: UInt32) { privateFieldCaptures.remove(id) }\n");
-                    if self.resident {
-                        out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target); hostWitness.delivered() }\n");
-                    } else {
-                        out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target) }\n");
-                    }
-                }
+            }
+            if self.textarea {
                 if self.native_hints {
                     out.push_str(
                         "  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {\n\

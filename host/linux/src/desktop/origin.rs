@@ -7,10 +7,7 @@ use exact_core_engine::TerminalCompanion;
 use exact_engine_api::{Acknowledgement, Engine, Event, ScrollMotion, Verdict};
 use exact_engine_origin::{Collecting, CollectionCapability, CollectionLinks, Origin};
 use exact_origin_start::{CloseProgress, Collection, ProductLinks, Progress, Started};
-use exact_origin_state::{
-    time::{extending_launch, WallTime},
-    Draws,
-};
+use exact_origin_state::{time::extending_launch, Draws};
 use exact_partition_writer::ProjectedOrigin;
 use exact_scene::Snapshot;
 use exact_store_file_host::{collection_partition, NativeDirectory};
@@ -61,18 +58,10 @@ pub(super) fn draw() -> [u8; 16] {
 }
 
 pub(super) fn timed<T>(start: Instant, boot: impl FnOnce() -> T) -> Result<T, String> {
-    let elapsed = move || start.elapsed().as_secs_f64() * 1000.;
     extending_launch(
         |launch| {
-            let before = elapsed();
-            let now = glib::DateTime::now_local().map_err(|e| e.to_string())?;
-            let after = elapsed();
-            let epoch_at_zero = now.to_unix() as f64 * 1000. + f64::from(now.microsecond()) / 1000.
-                - (before + after) / 2.;
-            launch.time = Some(WallTime {
-                epoch_at_zero,
-                utc_offset: now.utc_offset().as_microseconds() as f64 / 60_000_000.,
-            });
+            let (time, _, after) = wall_time(start)?;
+            launch.time = Some(time);
             launch.clock = Some(after);
             Ok(())
         },

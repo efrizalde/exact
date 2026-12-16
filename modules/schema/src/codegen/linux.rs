@@ -1,6 +1,7 @@
 //! Typed GTK child bindings for local Linux modules (LLP 1231.000 D29).
 use super::*;
 use crate::local::{linux_access, LinuxAccess};
+use crate::{ViewDecl, ViewReplayPolicy};
 
 pub(super) fn results(schema: &ModuleSchema, out: &mut String) -> Result<(), String> {
     let mut emitted = BTreeSet::new();
@@ -44,15 +45,74 @@ pub(super) fn results(schema: &ModuleSchema, out: &mut String) -> Result<(), Str
     Ok(())
 }
 
+#[derive(Default)]
+struct Commands {
+    variants: String,
+    handler: &'static str,
+    dispatch: String,
+}
+
+fn commands(view: &ViewDecl) -> Result<Commands, String> {
+    if view.commands.is_empty() {
+        return Ok(Commands::default());
+    }
+    let mut variants = String::new();
+    let mut cases = String::new();
+    for cmd in &view.commands {
+        if cmd.replay != ViewReplayPolicy::Once {
+            return Err(format!("Linux view command {} requires once", cmd.name));
+        }
+        let variant = pascal_ident(&cmd.name);
+        write!(variants, "{variant} {{").unwrap();
+        for field in &cmd.args {
+            if field.name == "target" {
+                return Err("view commands reserve target for the view id".into());
+            }
+            write!(
+                variants,
+                "{}: {},",
+                snake_ident(&field.name),
+                rust_type(&field.ty, false)
+            )
+            .unwrap();
+        }
+        variants.push_str("},\n");
+        writeln!(
+            cases,
+            "{:?} if fields.len() == {} => Command::{variant} {{",
+            cmd.name,
+            cmd.args.len()
+        )
+        .unwrap();
+        arguments_into(&mut cases, &cmd.name, &cmd.args)?;
+        cases.push_str("},\n");
+    }
+    Ok(Commands {
+        variants: format!("pub enum Command {{ {variants} }}"),
+        handler: "fn command(&mut self, command: Command);",
+        dispatch: format!(
+            r#"fn dispatch(&mut self, name: &str, fields: &super::Fields) -> Result<(), String> {{
+            self.command(match name {{
+                {cases}
+                _ => return Err("invalid Linux view command".into()),
+            }});
+            Ok(())
+        }}"#
+        ),
+    })
+}
+
 pub(super) fn emit(schema: &ModuleSchema, out: &mut String) -> Result<(), String> {
     let mut registry = String::new();
     for view in &schema.views {
-        if !view.grants.is_empty() || !view.commands.is_empty() {
-            return Err(format!(
-                "Linux view {} cannot use grants or commands",
-                view.name
-            ));
+        if !view.grants.is_empty() {
+            return Err(format!("Linux view {} cannot use grants", view.name));
         }
+        let Commands {
+            variants,
+            handler,
+            dispatch,
+        } = commands(view)?;
         let tag = crate::local::view_tag(&schema.package_id, &view.name);
         let module = snake_slug(&view.name);
         let class = pascal_slug(&view.name);
@@ -117,12 +177,15 @@ pub(super) fn emit(schema: &ModuleSchema, out: &mut String) -> Result<(), String
         pub fn session(&self) -> &str {{ self.0.session() }}
         {methods}
     }}
+    {variants}
     pub trait Implementation {{
         fn new(events: Events) -> Self;
         fn widget(&self) -> gtk::Widget;
         fn update(&mut self, props: Props);
+        {handler}
     }}
     impl views::View for {class} {{
+        {dispatch}
         fn child(&self) -> gtk::Widget {{ self.widget() }}
         fn apply(&mut self, props: &views::Props) -> Result<(), String> {{
             self.update(Props {{ {values} }});
@@ -241,7 +304,11 @@ fn arguments(out: &mut String, op: &OperationDecl) -> Result<(), String> {
         pascal_ident(&op.name)
     )
     .unwrap();
-    for field in &op.args {
+    arguments_into(out, &op.name, &op.args)
+}
+
+fn arguments_into(out: &mut String, operation: &str, args: &[FieldDecl]) -> Result<(), String> {
+    for field in args {
         let read = match field.ty {
             TypeRef::Bool => "as_bool()",
             TypeRef::Float { .. } => "as_f64()",
@@ -249,14 +316,14 @@ fn arguments(out: &mut String, op: &OperationDecl) -> Result<(), String> {
             _ => {
                 return Err(format!(
                     "unsupported Linux argument {}.{}",
-                    op.name, field.name
+                    operation, field.name
                 ))
             }
         };
         if field.optional {
             return Err(format!(
                 "optional Linux argument {}.{} is unsupported",
-                op.name, field.name
+                operation, field.name
             ));
         }
         writeln!(

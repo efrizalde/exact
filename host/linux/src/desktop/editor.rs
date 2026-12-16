@@ -2,6 +2,8 @@
 use super::views::Bindings;
 use crate::providers::{Fields, Json, Notice, Presentation, Services};
 use exact_module_schema::local::LinuxAccess;
+#[cfg(feature = "clipboard")]
+use exact_pkg_clipboard::writer::{ClipboardWriter, Target};
 use futures_channel::mpsc::{unbounded, UnboundedReceiver};
 use futures_util::{
     future::{select, Either},
@@ -12,10 +14,7 @@ use std::{
     collections::BTreeMap,
     panic::{catch_unwind, AssertUnwindSafe},
     rc::Rc,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::{atomic::Ordering, Arc},
 };
 
 pub type Factory = fn(&str, &str, &Fields) -> Result<Action, String>;
@@ -61,7 +60,9 @@ pub(super) struct Inbox {
     session: Rc<str>,
     factories: BTreeMap<&'static str, Factory>,
     requests: UnboundedReceiver<Notice>,
-    foreground: Arc<AtomicBool>,
+    foreground: Arc<crate::providers::Foreground>,
+    #[cfg(feature = "clipboard")]
+    writer: ClipboardWriter,
 }
 
 impl Inbox {
@@ -69,23 +70,41 @@ impl Inbox {
         calls: &mut Services,
         bindings: &[Bindings],
         registry: &super::views::Registry,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, String> {
         let factories: BTreeMap<_, _> = bindings
             .iter()
             .filter_map(|b| Some((b.package, b.present?)))
             .collect();
-        if factories.is_empty() {
-            return None;
+        if factories.is_empty() && !cfg!(feature = "clipboard") {
+            return Ok(None);
         }
         let (tx, requests) = unbounded();
         calls.connect(Box::new(move |notice| tx.unbounded_send(notice).is_ok()));
-        Some(Self {
+        Ok(Some(Self {
             session: registry.session.clone(),
             #[cfg(feature = "camera")]
             cameras: registry.cameras.clone(),
             factories,
             requests,
             foreground: calls.foreground.clone(),
+            #[cfg(feature = "clipboard")]
+            writer: ClipboardWriter::open(1, 1, Target::Linux, true)
+                .ok_or("Linux clipboard writer could not start")?,
+        }))
+    }
+
+    // An unrelated text write cannot displace a pending presentation.
+    fn interruption(
+        requests: &mut UnboundedReceiver<Notice>,
+    ) -> impl std::future::Future<Output = Option<Notice>> + Unpin + '_ {
+        Box::pin(async {
+            loop {
+                match requests.next().await {
+                    #[cfg(feature = "clipboard")]
+                    Some(Notice::Write(..)) => continue,
+                    other => return other,
+                }
+            }
         })
     }
 
@@ -117,17 +136,13 @@ impl Inbox {
                 // A system prompt can temporarily take keyboard focus from the parent.
                 let live = || request.live() && parent.is_mapped() && !card.is_visible();
                 let access = Box::pin(device.authorize(eligible, live));
-                return match select(access, self.requests.next()).await {
+                return match select(access, Self::interruption(&mut self.requests)).await {
                     Either::Left((granted, _)) if live() => guarded(request, || reply(granted)),
                     _ => Err("camera request retired".into()),
                 };
             }
             (LinuxAccess::ClipboardWrite, Action::WriteText(text)) => {
-                if text.contains('\0') {
-                    return Err("clipboard text contains a null character".into());
-                }
-                let data = gtk4::gdk::ContentProvider::for_value(&text.to_value());
-                return Ok(parent.clipboard().set_content(Some(&data)).is_ok().into());
+                return write_text(parent, &text).map(Json::Bool);
             }
             (LinuxAccess::Plain, Action::Editor(editor)) if editor.content.parent().is_none() => {
                 editor
@@ -136,7 +151,7 @@ impl Inbox {
         };
         let dialog = Dialog::new(parent, &editor);
         let choice = dialog.choose();
-        let answer = match select(Box::pin(choice), self.requests.next()).await {
+        let answer = match select(Box::pin(choice), Self::interruption(&mut self.requests)).await {
             Either::Left((accepted, _)) => Some(accepted),
             Either::Right((notice, _)) => {
                 debug_assert!(
@@ -154,6 +169,14 @@ impl Inbox {
     }
 }
 
+fn write_text(parent: &Window, text: &str) -> Result<bool, String> {
+    if text.contains('\0') {
+        return Err("clipboard text contains a null character".into());
+    }
+    let data = gtk4::gdk::ContentProvider::for_value(&text.to_value());
+    Ok(parent.clipboard().set_content(Some(&data)).is_ok())
+}
+
 fn guarded<T>(request: &Presentation, run: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(run)).map_err(|_| {
         request.retired.store(true, Ordering::Release);
@@ -167,14 +190,30 @@ pub(super) async fn serve(inbox: Option<Inbox>, parent: &Window, card: gtk4::Fra
     };
     let foreground = inbox.foreground.clone();
     let update = move |window: &Window| {
-        foreground.store(window.is_active() && window.is_mapped(), Ordering::Release);
+        foreground.set(window.is_active() && window.is_mapped());
     };
     update(parent);
-    parent.connect_is_active_notify(update);
+    parent.connect_is_active_notify(update.clone());
+    parent.connect_map(update.clone());
+    parent.connect_unmap(update);
     while let Some(notice) = inbox.requests.next().await {
-        if let Notice::Open(request) = notice {
-            let result = inbox.show(parent, &card, &request).await;
-            request.finish(result);
+        match notice {
+            #[cfg(feature = "clipboard")]
+            Notice::Write(owner, text) => {
+                let active = owner.upgrade().is_some()
+                    && parent.is_mapped()
+                    && parent.is_active()
+                    && !card.is_visible();
+                if let Some(request) = inbox.writer.begin(&text, active) {
+                    let written = write_text(parent, &text).unwrap_or(false);
+                    inbox.writer.finish(request, written);
+                }
+            }
+            Notice::Open(request) => {
+                let result = inbox.show(parent, &card, &request).await;
+                request.finish(result);
+            }
+            Notice::Cancel(_) => {}
         }
     }
     std::future::pending().await

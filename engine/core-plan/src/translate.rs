@@ -218,13 +218,20 @@ fn binding_in<const SELECT: u32>(
             }
             let original =
                 resolve_theme_literal(plan, links.theme, crate::literal_value(plan, binding)?);
-            // UIKit products share box metrics with the web. Compiler-supplied
-            // font sizes belong to the same platform as the text measurer.
-            let column = if id == StylePropId::FONT_SIZE
-                && !binding.written
+            // The controller supplies outer margins separately. Inside a card
+            // the cell and its separator share the platform's text inset.
+            let column = if !binding.written
                 && links.style_column == Some(crate::StyleColumn::Web)
                 && links.admission_host() == crate::AdmissionHost::UIKit
-            {
+                && (id == StylePropId::FONT_SIZE
+                    || matches!(
+                        original.as_str(),
+                        Some(
+                            "-exact-grouped-row-inset"
+                                | "-exact-grouped-row-padding-end"
+                                | "-exact-grouped-label-inset"
+                        )
+                    )) {
                 Some(crate::StyleColumn::Ios)
             } else {
                 links.style_column

@@ -225,7 +225,6 @@ func exact_mac_markdown(
 func exact_mac_markdown_free(_ result: UnsafeMutablePointer<CChar>) { free(result) }
 
 struct ExactSceneFieldHints {
-  var markdown: UInt32 = 0
   var content_sizing: UInt32 = 0
   var capitalization: UInt32 = 1
   var keyboard: UInt32 = 0
@@ -237,6 +236,7 @@ struct ExactSceneFieldHints {
   var coloured: UInt32 = 0
   var light: UInt32 = 0
   var dark: UInt32 = 0
+  var markdown: UInt32 = 0
 }
 final class ShownAuthority {
   let raw = OpaquePointer(bitPattern: 0x100)!
@@ -640,6 +640,62 @@ struct TextAreaProbeMain {
     area.textInputApplyEnabled(false, editable: true, readonly: false)
     check(area.isEditable == false && area.isUserInteractionEnabled == false, "disabled textarea must disable editing and interaction")
 
+    // Only the current, writable source editor adds formatting to the system menu.
+    let note = MarkdownTextArea(frame: area.frame)
+    note.tag = 4
+    host.views[4] = note
+    host.addSubview(note)
+    host.installTextArea(note)
+    s.nodes[4] = ExactSceneNode(
+      node: 4, generation: 1,
+      flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
+        | SceneFlag.fieldComputed | SceneFlag.fieldInput
+    )
+    note.text = "🎵 note"
+    let word = NSRange(location: 3, length: 4)
+    note.selectedRange = word
+    let system = UIAction(title: "Copy") { _ in }
+    func menu() -> UIMenu? {
+      host.textView(note, editMenuForTextIn: word, suggestedActions: [system])
+    }
+    check(menu() == nil, "plain textarea gained a format menu")
+    s.hints[4] = ExactSceneFieldHints(markdown: 1)
+    let actions = menu()?.children
+    check(actions?.first?.title == "Copy", "system actions must survive")
+    let formats = (actions?.last as? UIMenu)?.children.compactMap { $0 as? UIAction } ?? []
+    check(formats.first { $0.title == "Bold" }?.state == .on, "active format was lost")
+    check(!formats.contains { $0.title == "Inline Code" }, "unavailable command was offered")
+    s.inertIds.insert(4)
+    check(menu() == nil, "inert source editor permitted a command")
+    s.inertIds.remove(4)
+    note.isEditable = false
+    check(menu() == nil, "read-only source editor permitted a command")
+    note.isEditable = true
+    check(note.becomeFirstResponder(), "Markdown editor did not focus")
+    for mode: UInt32 in [1, 2, 0] {
+      note.text = "🎵 note"
+      note.selectedRange = NSRange(location: 7, length: 0)
+      s.hints[4] = ExactSceneFieldHints(markdown: mode)
+      let before = g_posted_texts.count
+      note.insertText("\n")
+      let expected = mode == 2 ? "🎵 note\n\n" : "🎵 note\n"
+      check(note.text == expected, "the live field mode must decide Return")
+      check(note.selectedRange.location == expected.utf16.count, "lost caret after Return")
+      check(g_posted_texts.count == before + 1, "Return must be one native edit")
+      host.settleFields()
+    }
+
+    s.hints[4] = ExactSceneFieldHints(markdown: 1)
+    note.text = "A **🌊** B"
+    note.selectedRange = NSRange(location: 4, length: 2)
+    let posted = g_posted_texts.count
+    note.insertText("\n")
+    check(note.text == "A \n B", "Return left literal delimiters")
+    check(note.selectedRange == NSRange(location: 3, length: 0), "Return lost its caret")
+    check(g_posted_texts.count == posted + 1, "Return must be one native edit")
+    host.settleFields()
+    check(note.resignFirstResponder(), "Markdown editor did not blur")
+
     // 6. Change-only textarea (id=3): edits stage draft without immediate post, then flush on blur.
     let changeArea = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
     changeArea.tag = 3
@@ -700,61 +756,6 @@ struct TextAreaProbeMain {
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
     check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
 
-    // 8. Only the current, writable source editor adds formatting to the system menu.
-    let note = MarkdownTextArea(frame: area.frame)
-    note.tag = 4
-    host.views[4] = note
-    host.addSubview(note)
-    host.installTextArea(note)
-    s.nodes[4] = ExactSceneNode(
-      node: 4, generation: 1,
-      flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
-        | SceneFlag.fieldComputed | SceneFlag.fieldInput
-    )
-    note.text = "🎵 note"
-    let word = NSRange(location: 3, length: 4)
-    note.selectedRange = word
-    let system = UIAction(title: "Copy") { _ in }
-    func menu() -> UIMenu? {
-      host.textView(note, editMenuForTextIn: word, suggestedActions: [system])
-    }
-    check(menu() == nil, "plain textarea gained a format menu")
-    s.hints[4] = ExactSceneFieldHints(markdown: 1)
-    let actions = menu()?.children
-    check(actions?.first?.title == "Copy", "system actions must survive")
-    let formats = (actions?.last as? UIMenu)?.children.compactMap { $0 as? UIAction } ?? []
-    check(formats.first { $0.title == "Bold" }?.state == .on, "active format was lost")
-    check(!formats.contains { $0.title == "Inline Code" }, "unavailable command was offered")
-    s.inertIds.insert(4)
-    check(menu() == nil, "inert source editor permitted a command")
-    s.inertIds.remove(4)
-    note.isEditable = false
-    check(menu() == nil, "read-only source editor permitted a command")
-    note.isEditable = true
-    check(note.becomeFirstResponder(), "Markdown editor did not focus")
-    for mode: UInt32 in [1, 2, 0] {
-      note.text = "🎵 note"
-      note.selectedRange = NSRange(location: 7, length: 0)
-      s.hints[4] = ExactSceneFieldHints(markdown: mode)
-      let before = g_posted_texts.count
-      note.insertText("\n")
-      let expected = mode == 2 ? "🎵 note\n\n" : "🎵 note\n"
-      check(note.text == expected, "the live field mode must decide Return")
-      check(note.selectedRange.location == expected.utf16.count, "lost caret after Return")
-      check(g_posted_texts.count == before + 1, "Return must be one native edit")
-      host.settleFields()
-    }
-
-    s.hints[4] = ExactSceneFieldHints(markdown: 1)
-    note.text = "A **🌊** B"
-    note.selectedRange = NSRange(location: 4, length: 2)
-    let posted = g_posted_texts.count
-    note.insertText("\n")
-    check(note.text == "A \n B", "Return left literal delimiters")
-    check(note.selectedRange == NSRange(location: 3, length: 0), "Return lost its caret")
-    check(g_posted_texts.count == posted + 1, "Return must be one native edit")
-    host.settleFields()
-
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
@@ -771,11 +772,12 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let field_src = format!("{without_events}\n{events}");
     let insets = fs::read_to_string(root.join("apple/swift/InsetTextField.swift")).unwrap();
     let growing = fs::read_to_string(root.join("apple/swift/GrowingTextArea.swift")).unwrap();
-    let menu = fs::read_to_string(root.join("apple/swift/MarkdownMenu.swift")).unwrap();
     let area_src = format!(
-        "{}\n{insets}\n{growing}\ntypealias MarkdownTextAreaBase = GrowingTextArea\n{menu}",
+        "{}\n{insets}\n{growing}",
         fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
     );
+    let menu = fs::read_to_string(root.join("apple/swift/MarkdownMenu.swift")).unwrap();
+    let area_src = format!("{area_src}\ntypealias MarkdownTextAreaBase = GrowingTextArea\n{menu}");
 
     let tmp = tempfile::tempdir().unwrap();
     let field_path = tmp.path().join("Field.swift");

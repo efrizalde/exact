@@ -3,6 +3,8 @@ use exact_engine_api::{
     ContentOwnerId, EnvViewport, InsetViewport, OwnerSample, SafeAreaInsets, ViewportSample,
 };
 
+mod keyboard;
+
 fn inset_points(edges: [i32; 4]) -> SafeAreaInsets {
     let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.);
     SafeAreaInsets {
@@ -664,6 +666,14 @@ where
 
     /// Commit the host measurement and the clearance already supplied by placement together.
     pub fn resize_placed(&mut self, sample_in: ViewportSample, gap: f32) -> Verdict {
+        self.resize_placed_at::<true>(sample_in, gap)
+    }
+
+    fn resize_placed_at<const DRAIN: bool>(
+        &mut self,
+        sample_in: ViewportSample,
+        gap: f32,
+    ) -> Verdict {
         self.log.resize_refused = None;
         if !gap.is_finite() || gap < 0. || sample_in.validate().is_err() {
             return Verdict::AppRefused;
@@ -699,7 +709,9 @@ where
         if !viewport_changed && !env_changed && !split_changed {
             return Verdict::Idle;
         }
-        self.drain();
+        if DRAIN {
+            self.drain();
+        }
         let linked_env = self
             .links
             .styles
@@ -810,41 +822,6 @@ where
         } else {
             Verdict::Idle
         }
-    }
-
-    /// LLP 1263.002 D2. Movement changes layout. Only a matching host completion
-    /// may report the committed overlap, including the part cleared by placement.
-    pub fn keyboard_settled(&mut self, height: f32) -> Verdict {
-        if !height.is_finite() || height < 0. {
-            return Verdict::AppRefused;
-        }
-        let Some(env) = self.window.env.as_ref() else {
-            return Verdict::Idle;
-        };
-        if env.env.keyboard_height != height || env.announced_keyboard == height {
-            return Verdict::Idle;
-        }
-        let kind = exact_plan::EventKind::Keyboardgeometrychange;
-        let Some(&root) = self.view.sites.roots.first() else {
-            return Verdict::Idle;
-        };
-        if self
-            .session
-            .as_ref()
-            .and_then(|s| s.handler(root, kind))
-            .is_none()
-        {
-            return Verdict::Idle;
-        }
-        use exact_plan::Value;
-        let payload = Value::record(vec![Value::Number(f64::from(height))]);
-        let result = self.deliver_action(root, kind, Some(payload), &mut Vec::new());
-        if result == Verdict::Accepted {
-            if let Some(env) = self.window.env.as_mut() {
-                env.announced_keyboard = height;
-            }
-        }
-        result
     }
 
     /// Return the current committed [`ViewportSample`] held by this engine (`LLP 1245.000` S1).
@@ -1104,7 +1081,9 @@ pub(super) fn measure_points(
             exclusions: &[],
             atoms: Default::default(),
         };
-        let m = if r.field {
+        let m = if r.single_line_field {
+            platform.measure_single_line_field(&request)
+        } else if r.field {
             platform.measure_field(&request)
         } else {
             platform.measure(&request)
@@ -1341,6 +1320,7 @@ mod tests {
             direction: exact_core_plan::Direction::Ltr,
             alignment: 0,
             field: false,
+            single_line_field: false,
             white_space: 0,
             text_overflow: 0,
             face: TextFace::default(),

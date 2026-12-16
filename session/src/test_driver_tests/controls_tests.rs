@@ -176,3 +176,285 @@ test "missing control":
         outcome.findings
     );
 }
+
+#[test]
+fn authored_field_taps_follow_focus_without_typing_or_repeating() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"), r#"component App:
+  state query = ""
+  state history = ""
+  state shown = true
+  action record(part: string):
+    history = history + part
+  action edit(v: string):
+    query = v
+  action toggle:
+    shown = !shown
+  view:
+    main:
+      header:
+        if shown:
+          input type="search" aria-label="Search" value=query input=edit focus=record("S") blur=record("s") testId="search"
+      input aria-label="Title" value=query input=edit focus=record("T") blur=record("t") testId="title"
+      button "Toggle" press=toggle testId="toggle"
+"#).unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "field transfer"
+  tap "search"
+  tap "search"
+  expect state query == ""
+  expect state history == "S"
+  type "search" "Asia"
+  tap "title"
+  expect state history == "SsT"
+  expect state query == "Asia"
+  tap "search"
+  expect state history == "SsTtS"
+  tap "toggle"
+  tap "toggle"
+  tap "search"
+  expect state history == "SsTtSS"
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(outcome.text, "1 tests, 0 failed", "{:?}", outcome.findings);
+}
+
+#[test]
+fn authored_field_focus_survives_replay_and_rechecks_the_target_after_blur() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state log = ""
+  state live = true
+  action enter:
+    log = log + "A"
+  action leave:
+    log = log + "B"
+    live = false
+  action wrong:
+    log = "wrong"
+  view:
+    main:
+      input aria-label="First" focus=enter blur=leave testId="first"
+      input aria-label="Disabled" disabled=true focus=wrong testId="disabled"
+      column display="none":
+        input aria-label="Hidden" focus=wrong testId="hidden"
+      if live:
+        input aria-label="Next" focus=wrong testId="next"
+"#,
+    )
+    .unwrap();
+    let mode = CompileMode::Authored;
+    let test = parse(&dir.0, "test \"focus\"\n  tap \"first\"\n", mode).unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test[0],
+        mode,
+        |client, result| {
+            assert!(result.failures.is_empty(), "{result:?}");
+            let tap = |target: &str, want| {
+                let node = find(client, target).unwrap().unwrap();
+                let answer = call(client, Op::Input(Event::Press { node })).unwrap();
+                assert!(
+                    matches!(answer, Answer::Verdict(v) if v == want),
+                    "{target}: {answer:?}"
+                );
+            };
+            let first = client.checkpoint();
+            for _ in 0..2 {
+                tap("hidden", Verdict::Dropped);
+                tap("disabled", Verdict::Dropped);
+                tap("first", Verdict::Accepted);
+                tap("next", Verdict::Accepted);
+                assert!(matches!(call(client, Op::TestValue("log".into()))?,
+                Answer::TestValue(Ok(crate::api::TestValue::Text(ref s))) if s == "AB"));
+                assert!(find(client, "next")?.is_none());
+                assert!(matches!(
+                    call(client, Op::Reopen(first.clone()))?,
+                    Answer::Url(_)
+                ));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn authored_field_text_and_incoming_locations_have_distinct_targets() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"routes nav:
+  home "/"
+  detail "/detail/:id"
+component App:
+  state link = ""
+  state value = ""
+  action follow(path: string):
+    link = path
+  action edit(v: string):
+    value = v
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow testId="window":
+      input aria-label="Title" value=value input=edit testId="title"
+      text "No handler" testId="label"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "incoming location"
+  type "title" "/detail/1"
+  expect state link == ""
+  type "window" "/detail/2"
+  expect state value == "/detail/1"
+  expect state link == "/detail/2"
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(outcome.text, "1 tests, 0 failed", "{:?}", outcome.findings);
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "no implicit link"
+  type "label" "/detail/2"
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert!(outcome
+        .findings
+        .iter()
+        .any(|f| f.message.contains("Type was refused")));
+}
+
+#[test]
+fn authored_keyboard_settles_the_committed_overlap_once_and_replays() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"type Viewport = { keyboardHeight: number, width: number }
+component App:
+  resource viewport = exactViewport() as shape Viewport
+  state events = ""
+  state editing = false
+  action start:
+    editing = true
+  action report(e: KeyboardGeometryEvent):
+    if editing:
+      events = `${events}${e.height}/${viewport.keyboardHeight}/${viewport.width};`
+  view:
+    main keyboardgeometrychange=report interactive-widget="overlays-content":
+      input type="search" aria-label="Search" focus=start testId="search"
+      text events testId="events"
+"#,
+    )
+    .unwrap();
+    let mode = CompileMode::Authored;
+    let test = parse(
+        &dir.0,
+        r#"test "resting edge"
+  size 390x844
+  tap "search"
+  keyboard height 0
+  expect state events == ""
+  keyboard height 291.5
+  keyboard height 291.5
+  expect state events == "291.5/291.5/390;"
+  keyboard height 300
+  keyboard height clear
+  keyboard height clear
+  expect state events == "291.5/291.5/390;300/300/390;0/0/390;"
+"#,
+        mode,
+    )
+    .unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test[0],
+        mode,
+        |client, result| {
+            assert!(
+                result.failures.is_empty() && result.assertions.is_empty(),
+                "{result:?}"
+            );
+            let Answer::Record(turns) = call(client, Op::Record(Range::Since(None)))? else {
+                panic!("missing keyboard journal")
+            };
+            let reports: Vec<_> = turns
+                .iter()
+                .filter(|t| t.handler.to_string().contains("report"))
+                .map(|t| t.input.to_string())
+                .collect();
+            assert_eq!(
+                reports,
+                [
+                    "keyboard height 291.5",
+                    "keyboard height 300",
+                    "keyboard height clear"
+                ]
+            );
+            assert!(turns
+                .iter()
+                .any(|t| t.input.to_string() == "keyboard height 0"));
+            let after = client.checkpoint();
+            assert!(matches!(
+                call(client, Op::Reopen(after.clone()))?,
+                Answer::Url(_)
+            ));
+            assert_eq!(after, client.checkpoint());
+            let Answer::TestValue(Ok(crate::api::TestValue::Text(log))) =
+                call(client, Op::TestValue("events".into()))?
+            else {
+                panic!("missing keyboard events after replay")
+            };
+            assert_eq!(log, "291.5/291.5/390;300/300/390;0/0/390;");
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn authored_keyboard_preserves_the_viewport_and_order_and_cannot_drive_a_live_session() {
+    use exact_engine_api::Engine;
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        "component App:\n  view:\n    text \"Ready\"\n",
+    )
+    .unwrap();
+    let keyboard = |height| Event::KeyboardHeight {
+        points: Some(height),
+    };
+    let mut live = CompileMode::Development.engine(&dir.0).unwrap();
+    live.open("/").unwrap();
+    let original = live.viewport_sample();
+    assert_eq!(live.post(keyboard(240.)), Verdict::Queued);
+    assert_eq!(live.run(), Verdict::AppRefused);
+    assert_eq!(live.viewport_sample(), original);
+
+    let mut engine = CompileMode::Authored.engine(&dir.0).unwrap();
+    engine.open("/").unwrap();
+    let mut sample = engine.viewport_sample();
+    sample.safe_area.top = 47.;
+    sample.safe_area.bottom = 34.;
+    assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+    for height in [220., 245., -1.] {
+        assert_eq!(engine.post(keyboard(height)), Verdict::Queued);
+    }
+    for height in [220., 245.] {
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sample.keyboard_height = height;
+        assert_eq!(engine.viewport_sample(), sample);
+    }
+    assert_eq!(engine.run(), Verdict::AppRefused);
+    assert_eq!(engine.viewport_sample(), sample);
+}

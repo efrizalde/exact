@@ -537,6 +537,8 @@ component App:
         section:
           row:
             text "Mount Fuji"
+          footer:
+            text "Peaks"
 "#
         );
         let emitted = exact_core_link::emit(&contract::compile(&source).unwrap()).unwrap();
@@ -548,6 +550,16 @@ component App:
         ] {
             let arm = format!(
                 r#"{column}) if !b.written && v.as_str() == Some("-exact-grouped-card-inset") => Some(Set({answer}))"#
+            );
+            assert_eq!(emitted.matches(&arm).count(), 2, "{arm}");
+        }
+        for (column, answer) in [
+            ("Ios", "ControllerPadding(1024, 1280)"),
+            ("Mac", "Length(1920)"),
+            ("Web", "Length(2048)"),
+        ] {
+            let arm = format!(
+                r#"{column}) if !b.written && v.as_str() == Some("-exact-grouped-label-inset") => Some(Set({answer}))"#
             );
             assert_eq!(emitted.matches(&arm).count(), 2, "{arm}");
         }

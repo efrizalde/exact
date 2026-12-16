@@ -1,4 +1,3 @@
-import ImageIO
 import UIKit
 
 final class LoadedImage {
@@ -148,7 +147,7 @@ final class ImageLoader {
     self.backoffEnabled = backoffEnabled
     self.diskCache = ImageDiskCache(partition: partition)
     self.scheduler = ImageDecodeScheduler(maxConcurrent: maxConcurrentDecodes)
-    let del = ImageSessionDelegate(maxBytes: 16 * 1024 * 1024)
+    let del = ImageSessionDelegate(maxBytes: ImageDiskCache.encodedLimit)
     self.delegate = del
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
@@ -375,29 +374,27 @@ final class ImageLoader {
   ) -> (NSString, UUID)? {
     dispatchPrecondition(condition: .onQueue(.main))
     let (cacheKey, maxBucket) = assetKey(name, pixels)
-    if let cached = lookupDecoded(cacheKey) {
-      done(.success(cached))
-      return nil
+    let appFile = name.utf8.starts(with: "app:/".utf8)
+    if !appFile {
+      if let cached = lookupDecoded(cacheKey) {
+        done(.success(cached))
+        return nil
+      }
     }
     let ticket = UUID()
-    if var existing = assetFlights[cacheKey] {
+    // A replacement may arrive even while an earlier read of the same path is in flight.
+    let flightKey = appFile ? ticket.uuidString as NSString : cacheKey
+    if var existing = assetFlights[flightKey] {
       existing.waiters[ticket] = done
-      assetFlights[cacheKey] = existing
+      assetFlights[flightKey] = existing
       scheduler.updatePriority(existing.jobId, to: priority)
-      return (cacheKey, ticket)
+      return (flightKey, ticket)
     }
     let traits = UITraitCollection.current
     let jobId = scheduler.enqueue(priority: priority) { [weak self] in
       let result: Result<LoadedImage, Error> = Result {
-        if let url = Bundle.main.url(forResource: name, withExtension: nil),
-          let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-          let (cg, natural) = try? ImageDiskCache.decodeImage(
-            source,
-            limit: {
-              min(CGFloat(maxBucket), max($0.width, $0.height))
-            })
-        {
-          return LoadedImage(cg, natural: natural, mode: .automatic)
+        if let loaded = try ImageDiskCache.decodeAsset(name, appFile: appFile, bucket: maxBucket) {
+          return loaded
         }
         guard let image = UIImage(named: name, in: .main, compatibleWith: traits) else {
           throw NSError(domain: "bundled image \(name) is missing", code: 1)
@@ -415,17 +412,17 @@ final class ImageLoader {
       }
       DispatchQueue.main.async {
         guard let self else { return }
-        if case .success(let loaded) = result {
+        if !appFile, case .success(let loaded) = result {
           // Always cache completed bundled-asset decodes even if scrolling outpaced the waiter,
           // so subsequent rows referencing the same bundled JPEG hit cache immediately.
           self.remember(loaded, cacheKey)
         }
-        guard let entry = self.assetFlights.removeValue(forKey: cacheKey) else { return }
+        guard let entry = self.assetFlights.removeValue(forKey: flightKey) else { return }
         for waiter in entry.waiters.values { waiter(result) }
       }
     }
-    assetFlights[cacheKey] = (jobId, [ticket: done])
-    return (cacheKey, ticket)
+    assetFlights[flightKey] = (jobId, [ticket: done])
+    return (flightKey, ticket)
   }
   func cancelAsset(_ key: NSString, _ ticket: UUID) {
     dispatchPrecondition(condition: .onQueue(.main))

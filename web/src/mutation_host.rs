@@ -240,6 +240,7 @@ pub(super) fn reply_recovery(
 
 pub(super) fn checkpoint(
     template: &str,
+    local: bool,
     late: bool,
     instances: Option<&crate::routes::InstanceSlots<'_>>,
 ) -> Checked<String> {
@@ -258,6 +259,12 @@ pub(super) fn checkpoint(
             "routeLocals=saved.instances;",
         ),
         None => ("", ""),
+    };
+    // Without the request fields the preceding slot or control already ends in a comma.
+    let locals = if local {
+        locals.trim_start_matches(',')
+    } else {
+        locals
     };
     crate::control_emission::parts(
         template,
@@ -340,7 +347,7 @@ pub(super) fn transaction_with_requests(
 ) -> Checked<String> {
     if DELIVERY_MARKERS
         .iter()
-        .any(|marker| source.matches(marker).count() != 30)
+        .any(|marker| source.matches(marker).count() != 32)
     {
         return Err("Restore the delivery alternatives in the transaction template".into());
     }

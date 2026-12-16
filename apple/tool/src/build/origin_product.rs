@@ -35,11 +35,7 @@ pub fn build_probe(name: &str, source: &Path) -> Result<Product> {
         );
     }
     link_notebook(
-        Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
+        Options::release(true),
         BuildAction::LinkOriginProbe(Probe { name, source }),
     )
 }

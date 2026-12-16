@@ -192,6 +192,14 @@ pub enum Event {
     Submit {
         target: exact_scene::Target,
     },
+    /// An authored context gesture on the current test surface.
+    ContextMenu {
+        node: Node,
+    },
+    /// A resting keyboard measurement in an authored test, or release the override.
+    KeyboardHeight {
+        points: Option<f32>,
+    },
 }
 /// Milliseconds on the session clock at input admission.
 #[derive(Clone, Copy, Serialize, Deserialize)]

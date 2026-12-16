@@ -596,7 +596,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected-step",
                     format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
                     describe(&other)
                 ),
                 )
@@ -1008,6 +1008,20 @@ impl Parser<'_> {
                 }
                 Step::Fold { degrees, span }
             }
+            "keyboard" => {
+                self.expect_word("height")?;
+                let points = if self.at_ident("clear") {
+                    self.next();
+                    None
+                } else {
+                    let height = self.step_number("a keyboard height in points or `clear`")?;
+                    if !(0.0..=f64::from(f32::MAX)).contains(&height) {
+                        return self.err("syntax-expected-step", "expected a finite, nonnegative keyboard height");
+                    }
+                    Some(height)
+                };
+                Step::KeyboardHeight { points, span }
+            }
             "await" => self.await_step(span)?,
             // `resize 800x600`: the window, mid-test (reader: repagination;
             // the driver's `resize`, a desktop window's or the browser's).
@@ -1320,7 +1334,7 @@ impl Parser<'_> {
                 return Err(SyntaxError {
                     id: "syntax-expected-step",
                     message: format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
                 ),
                     span,
                 })

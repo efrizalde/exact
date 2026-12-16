@@ -1,6 +1,6 @@
 # Frame
 
-Frame is a camera and color picker for iOS and Android. Take a picture, tap a color and copy its hex value. Retake discards the picture. The app keeps the visible crop in memory and never writes to the photo library or sends the image over the network.
+Frame is a camera and color picker for iOS, Android and Linux. Take a picture, tap a color and copy its hex value. Retake discards the picture. The app keeps the visible crop in memory and never writes to the photo library or sends the image over the network.
 
 ## Try it on iOS
 
@@ -43,6 +43,29 @@ Choose **Try sample** to keep the camera off. Take a shot, tap the sun and copy 
 
 Choose **Retake**, then **Return to camera**. Denying access should offer **Open Settings** and keep the sample available. Granting access should start a live rear preview. Press Home during a countdown and reopen Frame to check that the camera restarts without taking a shot.
 
+## Try it on Linux
+
+From this directory, use an x86-64 Linux toolchain with the GTK 4.14
+and GStreamer development files and the Exact native module SDK.
+The SDK needs the combined clipboard and camera lockfile.
+
+```sh
+exact check linux
+exact build linux --release --version 0.1.0
+```
+
+Run the resulting executable beside its `app.exact` file.
+Choose **Try sample** to leave the camera off. Turn on **Grid** and
+**3 sec**, press the shutter and click the sun. Copy the color and
+paste it into a text field. Expect `#FF4F27`.
+
+Choose **Retake**, **Return to camera** and **Enable camera** to
+request a live preview through the desktop portal. The preview uses
+PipeWire and the camera's own focus settings. The shutter captures
+the visible crop and releases the camera. Switch windows during
+the countdown to cancel the shot. Return to Frame and choose
+**Enable camera** to request another preview.
+
 ## How it fits together
 
 - `app.contract` owns the controls, selection and clipboard action.
@@ -50,3 +73,4 @@ Choose **Retake**, then **Return to camera**. Denying access should offer **Open
 - `modules/camera/module.contract` declares a permission request, the preview view, its events and its commands.
 - `modules/camera/ios` implements the provider with AVFoundation. The mounted view owns the capture session. It ignores a late result after an interruption or unmount.
 - `modules/camera/android` uses Camera2. The shutter freezes the visible preview without the grid or focus marker. The provider releases the camera on capture, pause and unmount.
+- `modules/camera/linux` draws the sample, grid and timer in GTK. It hides the picture on focus loss and discards the shot on retake or unmount.

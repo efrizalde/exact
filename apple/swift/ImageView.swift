@@ -65,6 +65,7 @@ final class SceneImageView: UIImageView {
   private var identity = UUID()
   private var source = "", label: String?, kind: UInt32 = 0, fit: UInt32 = 0
   var loadedKind: UInt32 { kind }
+  private var symbolFont: UIFont?
   private var pixels = CGSize.zero, natural = CGSize.zero
   private var loadPriority: ImagePriority = .visible
   var renewed = false
@@ -148,6 +149,7 @@ final class SceneImageView: UIImageView {
   func cancelImage() {
     cancelImageRequest()
     (deferredLazyLoad, deferredLazySize) = (false, nil)
+    symbolFont = nil
     (source, displayedImage, pixels, natural) = ("", nil, .zero, .zero)
   }
   func retireImage(keepingDisplay: Bool) {
@@ -181,7 +183,7 @@ final class SceneImageView: UIImageView {
   func configure(
     source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
     loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,
-    onNatural: ((CGSize?) -> Void)? = nil
+    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil
   ) {
     self.lazyLoading = lazy
     let refit = self.fit != fit
@@ -214,19 +216,25 @@ final class SceneImageView: UIImageView {
         natural = previousSize
       }
       if source.isEmpty { onNatural?(nil) }
-      if kind == 2 {
-        #if VECTORS
-          displayedImage = template(initialSize ?? bounds.size) ?? UIImage(systemName: source)
-        #else
-          displayedImage = UIImage(systemName: source)
-        #endif
-        if displayedImage == nil {
-          NSLog(
-            "Exact refused image: unknown system symbol %@; choose an installed system symbol",
-            source)
-        }
-        natural = displayedImage?.size ?? .zero
-        if !source.isEmpty { onNatural?(displayedImage == nil ? nil : natural) }
+    }
+    if kind == 2 && (changed || self.symbolFont != symbolFont) {
+      self.symbolFont = symbolFont
+      let configuration = symbolFont.map { UIImage.SymbolConfiguration(font: $0) }
+      func symbol() -> UIImage? { UIImage(systemName: source, withConfiguration: configuration) }
+      #if VECTORS
+        displayedImage = template(initialSize ?? bounds.size) ?? symbol()
+      #else
+        displayedImage = symbol()
+      #endif
+      if displayedImage == nil {
+        NSLog(
+          "Exact refused image: unknown system symbol %@; choose an installed system symbol",
+          source)
+      }
+      let size = displayedImage?.size ?? .zero
+      if !source.isEmpty && (changed || size != natural) {
+        natural = size
+        onNatural?(displayedImage == nil ? nil : natural)
       }
     }
     #if COLOUR_SCOPES
