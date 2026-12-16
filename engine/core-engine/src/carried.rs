@@ -288,8 +288,8 @@ pub(super) fn material_row(
         // other non-flex/non-grid displays select 0.
         match style.display {
             Display::Flex => match style.flex_direction {
-                FlexDirection::Row => gap_px(style.gap[1]),
-                FlexDirection::Column => gap_px(style.gap[0]),
+                FlexDirection::Row | FlexDirection::RowReverse => gap_px(style.gap[1]),
+                FlexDirection::Column | FlexDirection::ColumnReverse => gap_px(style.gap[0]),
             },
             Display::Grid => gap_px(style.gap[0]).min(gap_px(style.gap[1])),
             Display::Block | Display::None => 0.0,
@@ -420,7 +420,7 @@ pub(super) fn box_shadow_row(
 }
 
 /// Sanitize a range value using the HTML `input type="range"` algorithm (`kernel/style/src/control.rs`).
-#[cfg(exact_native)]
+#[cfg(any(exact_native, feature = "form-controls"))]
 pub(super) fn range_bounds_from_props(
     properties: &exact_core::scene_delta::Properties,
 ) -> (f64, f64, Option<f64>) {
@@ -452,7 +452,7 @@ pub(super) fn range_bounds_from_props(
     (min, max, step)
 }
 
-#[cfg(exact_native)]
+#[cfg(any(exact_native, feature = "form-controls"))]
 pub(super) fn sanitize_range_value(min: f64, max: f64, step: Option<f64>, value: f64) -> f64 {
     let clamped = value.clamp(min, max);
     let Some(step) = step else {
@@ -483,21 +483,15 @@ pub(super) fn form_control_row(
     properties: &exact_core::scene_delta::Properties,
     authored_state: &mut (u32, u32),
 ) -> Option<exact_scene::FormControl> {
-    use exact_core::scene_delta::{columns::Value, StringProperty};
-    use exact_core_plan::vocab::PropId;
     match kind {
         exact_scene::Kind::Checkbox | exact_scene::Kind::Switch => {
-            let set = properties.carried();
-            let checked = set
-                .as_ref()
-                .is_some_and(|c| matches!(c.get(PropId::Checked as u16), Some(Value::Bool(true))));
-            let indeterminate = kind == exact_scene::Kind::Checkbox
-                && set.as_ref().is_some_and(|c| {
-                    matches!(
-                        c.get(PropId::AccessibilityChecked as u16),
-                        Some(Value::Str(text)) if *text == "mixed"
-                    )
-                });
+            let crate::forms::FormState::Toggle {
+                checked,
+                mixed: indeterminate,
+            } = crate::forms::FormState::read(kind, properties)?
+            else {
+                return None;
+            };
             if checked {
                 authored_state.0 |= exact_scene::state::CHECKED;
             }
@@ -508,7 +502,7 @@ pub(super) fn form_control_row(
         }
         #[cfg(any(not(exact_core_product), exact_file_input))]
         exact_scene::Kind::File => {
-            let multiple = properties.flag(PropId::Multiple as u16) == Some(true);
+            let multiple = properties.flag(exact_schema::PropId::Multiple as u16) == Some(true);
             Some(exact_scene::FormControl::new(
                 node,
                 u32::from(multiple) << 5,
@@ -520,6 +514,8 @@ pub(super) fn form_control_row(
         }
         #[cfg(any(not(exact_core_product), exact_date_input))]
         exact_scene::Kind::Date | exact_scene::Kind::Time => {
+            use exact_core::scene_delta::columns::Value;
+            use exact_core_plan::vocab::PropId;
             let set = properties.carried()?;
             let bound = |id: PropId| {
                 let Value::Str(text) = set.get(id as u16)? else {
@@ -545,15 +541,15 @@ pub(super) fn form_control_row(
             })
         }
         exact_scene::Kind::Range => {
-            let (min, max, step) = range_bounds_from_props(properties);
-            let raw_val = properties
-                .owned(StringProperty::Value)
-                .ok()
-                .flatten()
-                .and_then(|t| t.trim().parse::<f64>().ok())
-                .filter(|n| n.is_finite())
-                .unwrap_or(min + (max - min) / 2.0);
-            let shown = sanitize_range_value(min, max, step, raw_val);
+            let crate::forms::FormState::Range {
+                value: shown,
+                min,
+                max,
+                step,
+            } = crate::forms::FormState::read(kind, properties)?
+            else {
+                return None;
+            };
             let span = (max - min).max(0.0);
             if span > 0.0 {
                 let frac = ((shown - min) / span).clamp(0.0, 1.0);
@@ -1273,145 +1269,7 @@ pub(super) fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
 }
 
 #[cfg(all(test, exact_native))]
-mod material_tests {
-    use super::*;
-    use exact_engine_api::{Answered, Engine, Question, Viewport};
-
-    fn boot_engine(src: &str) -> (CoreEngine, exact_scene::Snapshot) {
-        let plan = alloc::rc::Rc::new(
-            contract::compile(src).unwrap_or_else(|e| panic!("compile failed: {e}\n{src}")),
-        );
-        let mut engine = CoreEngine::new(
-            &plan,
-            1,
-            crate::failure_tests::test_host(Viewport {
-                width: 390.0,
-                height: 844.0,
-                font: 16.0,
-            }),
-        )
-        .expect("core engine");
-        assert_eq!(engine.open("/").expect("open"), "/");
-        let rev = engine
-            .take_revision()
-            .expect("take_revision")
-            .expect("initial revision");
-        let mut snap = exact_scene::Snapshot::default();
-        snap.apply(&rev).expect("apply revision");
-        (engine, snap)
-    }
-
-    fn material_for_test_id(
-        engine: &mut CoreEngine,
-        snap: &exact_scene::Snapshot,
-        test_id: &str,
-    ) -> exact_scene::Material {
-        let Answered::Node(Some(id)) = engine
-            .sync(Question::Find {
-                test_id: test_id.into(),
-            })
-            .expect("find testId")
-        else {
-            panic!("node with testId `{test_id}` not found");
-        };
-        snap.row::<exact_scene::Material>(id)
-            .map(|(row, _)| *row)
-            .unwrap_or_else(|| panic!("missing Material row for testId `{test_id}`"))
-    }
-
-    #[test]
-    fn auto_glass_spacing_selects_gap_by_display_for_grid_block_and_flex() {
-        let src = r#"component App
-  view
-    column
-      box testId="grid-rc" display="grid" row-gap=4 column-gap=12 glassGroup="auto"
-        box width=40 height=20
-        box width=40 height=20
-      box testId="grid-cr" display="grid" row-gap=12 column-gap=4 glassGroup="auto"
-        box width=40 height=20
-        box width=40 height=20
-      box testId="blk" display="block" gap=14 glassGroup="auto"
-        box width=40 height=20
-      row testId="flex-row" row-gap=4 column-gap=12 glassGroup="auto"
-        box width=40 height=20
-      column testId="flex-col" row-gap=4 column-gap=12 glassGroup="auto"
-        box width=40 height=20
-"#;
-        let (mut engine, snap) = boot_engine(src);
-
-        let grid_rc = material_for_test_id(&mut engine, &snap, "grid-rc");
-        assert_eq!(grid_rc.group, 1);
-        assert_eq!(
-            grid_rc.group_spacing, 4.0,
-            "grid(row-gap=4, column-gap=12) must publish min=4"
-        );
-
-        let grid_cr = material_for_test_id(&mut engine, &snap, "grid-cr");
-        assert_eq!(grid_cr.group, 1);
-        assert_eq!(
-            grid_cr.group_spacing, 4.0,
-            "grid(row-gap=12, column-gap=4) must publish min=4"
-        );
-
-        let blk = material_for_test_id(&mut engine, &snap, "blk");
-        assert_eq!(blk.group, 1);
-        assert_eq!(
-            blk.group_spacing, 0.0,
-            "block with gap=14 must publish automatic spacing 0"
-        );
-
-        let flex_row = material_for_test_id(&mut engine, &snap, "flex-row");
-        assert_eq!(flex_row.group, 1);
-        assert_eq!(
-            flex_row.group_spacing, 12.0,
-            "flex row must publish column-gap (12)"
-        );
-
-        let flex_col = material_for_test_id(&mut engine, &snap, "flex-col");
-        assert_eq!(flex_col.group, 1);
-        assert_eq!(
-            flex_col.group_spacing, 4.0,
-            "flex column must publish row-gap (4)"
-        );
-    }
-
-    #[test]
-    fn bound_negative_glass_spacing_treats_only_minus_one_as_auto() {
-        let src = r#"component App
-  state sNegTwo = -2
-  state sMinusOne = -1
-  state sZero = 0
-  state sPos = 8
-  view
-    column
-      row testId="g-neg2" gap=14 glassGroup=sNegTwo
-        box width=20 height=20
-      row testId="g-auto" gap=14 glassGroup=sMinusOne
-        box width=20 height=20
-      row testId="g-zero" gap=14 glassGroup=sZero
-        box width=20 height=20
-      row testId="g-pos" gap=14 glassGroup=sPos
-        box width=20 height=20
-"#;
-        let (mut engine, snap) = boot_engine(src);
-
-        let neg2 = material_for_test_id(&mut engine, &snap, "g-neg2");
-        assert_eq!(neg2.group, 2, "bound -2 must be explicit, not auto");
-        assert_eq!(neg2.group_spacing, 0.0, "bound -2 must clamp to 0");
-
-        let auto = material_for_test_id(&mut engine, &snap, "g-auto");
-        assert_eq!(auto.group, 1, "reserved -1 must select auto spacing");
-        assert_eq!(auto.group_spacing, 14.0, "reserved -1 must resolve gap=14");
-
-        let zero = material_for_test_id(&mut engine, &snap, "g-zero");
-        assert_eq!(zero.group, 2, "bound 0 must be explicit");
-        assert_eq!(zero.group_spacing, 0.0);
-
-        let pos = material_for_test_id(&mut engine, &snap, "g-pos");
-        assert_eq!(pos.group, 2, "bound 8 must be explicit");
-        assert_eq!(pos.group_spacing, 8.0);
-    }
-}
+mod material_tests;
 
 pub(super) fn display_fields(
     row: &exact_core::scene_delta::TextNode,

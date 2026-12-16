@@ -545,11 +545,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Surface {
                 });
             }
             wl_keyboard::Event::Enter { keys, .. } => {
-                let code =
-                    |bytes: &[u8]| u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                state
-                    .input
-                    .push(Input::Held(keys.chunks_exact(4).map(code).collect()));
+                let (codes, _) = keys.as_chunks::<4>();
+                let held = codes.iter().copied().map(u32::from_ne_bytes).collect();
+                state.input.push(Input::Held(held));
             }
             wl_keyboard::Event::Leave { .. } => {
                 state.held = None;

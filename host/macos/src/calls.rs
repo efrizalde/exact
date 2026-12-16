@@ -1,20 +1,9 @@
 //! Ordinary app calls are owned by one per-session worker (LLP 1252).
 use crate::MacosAppConfig;
-use exact_js_ts_build::{build_with_hoisted_packages, compile_to_ibc, BuildMode, BuildRequest};
+use exact_js_ts_build::calls;
+pub use exact_js_ts_build::calls::watch_inputs;
 use exact_plan::Plan;
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::{Path, PathBuf},
-};
-
-/// Track the same package choices and transitive resolution probes as the Mac build.
-pub fn watch_inputs(dir: &Path) -> BTreeSet<PathBuf> {
-    if !dir.join("app.ts").is_file() {
-        return BTreeSet::new();
-    }
-    exact_js_ts_build::watch_hoisted_inputs(dir, "app.ts")
-}
+use std::{fs, path::Path};
 
 fn module_name(dir: &Path) -> Result<Option<String>, String> {
     let path = dir.join("app.json");
@@ -73,17 +62,8 @@ pub fn compile(
                 Ok(None)
             };
         }
-        for name in &config.store_sources {
-            let Some(index) = sources.iter().position(|s| s == name) else {
-                return Err(format!(
-                    "host.macos.storeSources contains an unknown or repeated source: {name}"
-                ));
-            };
-            sources.remove(index);
-        }
-        if sources.is_empty() {
-            return Err("host.macos.storeSources must leave at least one source for app.ts. Omit the list for a store-only app.".into());
-        }
+        sources = calls::partition(sources, &config.store_sources)
+            .map_err(|e| format!("host.macos.storeSources {e}"))?;
     }
     if !has_ts {
         if sources.is_empty() {
@@ -98,26 +78,7 @@ pub fn compile(
         ));
     }
     let declarations = contract::typescript_exporting(plan, None, &config.store_sources)?;
-    let mode = if release {
-        BuildMode::Release
-    } else {
-        BuildMode::Development {
-            skip_typecheck: false,
-        }
-    };
-    let app = dir.canonicalize().map_err(|e| e.to_string())?;
-    let request = BuildRequest {
-        app_dir: &app,
-        entry_file: "app.ts",
-        contract_dts: &declarations,
-        expected_sources: &sources,
-        dep_root: None,
-        grants: Default::default(),
-        mode,
-    };
-    let bytes = build_with_hoisted_packages(&request)
-        .and_then(|built| compile_to_ibc(&built))
-        .map_err(|e| format!("app.ts [{}]: {e}", e.code()))?;
+    let bytes = calls::compile(dir, &declarations, &sources, release)?;
     Ok((!sources.is_empty()).then_some(bytes))
 }
 

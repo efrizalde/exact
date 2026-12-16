@@ -9,6 +9,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   var entry: ExactSceneEntry?
   private var generation: UInt32 = 0
   lazy var panel = UINavigationController()
+  private var sheetBackground: (content: UIView, color: UIColor?, opaque: Bool)?
 
   init(_ host: SessionView, _ detail: UINavigationController) {
     self.host = host
@@ -80,13 +81,22 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   }
 
   override func willMove(toParent parent: UIViewController?) {
-    if parent == nil { releaseSidebar() }
+    if parent == nil {
+      clear()
+      releaseSidebar()
+    }
     super.willMove(toParent: parent)
   }
 
   func clear() {
     guard entry != nil else { return }
     entry = nil
+    if let host { refreshInspectorPaint(host, panel, nil) }
+    if let saved = sheetBackground {
+      saved.content.backgroundColor = saved.color
+      saved.content.isOpaque = saved.opaque
+    }
+    sheetBackground = nil
     panel.setViewControllers([], animated: false)
     setViewController(nil, for: .inspector)
   }
@@ -113,12 +123,29 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
     }
     entry = next
     generation = stamp
-    panel.setViewControllers([host.modalEntryController(next)], animated: false)
+    // UIKit supplies the column material. Keep the route's own paint above it.
+    let controller = host.modalEntryController(next)
+    // A replacement split can request the same visit before the old split leaves.
+    // Release its navigation item and restore its sheet backing before taking either.
+    if let previous = controller.navigationController?.splitViewController as? DetailSplit,
+      previous !== self, previous.panel === controller.navigationController
+    {
+      previous.clear()
+    }
+    let content = controller.view!
+    sheetBackground = (content, content.backgroundColor, content.isOpaque)
+    content.backgroundColor = .clear
+    content.isOpaque = false
+    panel.setViewControllers([controller], animated: false)
     setViewController(panel, for: .inspector)
     show(.inspector)
     view.layoutIfNeeded()
     let attached = isShowing(.inspector)
-    if !attached { clear() }
+    if attached {
+      refreshInspectorPaint(host, panel, next)
+    } else {
+      clear()
+    }
     if attached || next.column == 3 { settle(next, stamp, attached: attached) }
     return attached
   }
@@ -304,3 +331,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   }
   return mounted
 }
+
+@inline(__always)
+private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
+{}

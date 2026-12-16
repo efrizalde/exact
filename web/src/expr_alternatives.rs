@@ -40,7 +40,7 @@ pub(super) fn choice(
         };
     }
     if !printed.credential.exceeded() {
-        printed.choice = Some(Box::new(choice));
+        printed.choice = Some(Rc::new(choice));
     }
     printed
 }

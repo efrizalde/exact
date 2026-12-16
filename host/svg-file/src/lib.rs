@@ -231,7 +231,15 @@ pub fn natural(prefix: &[u8]) -> Option<Natural> {
 /// Parse a document into its ops. With no user languages supplied to this
 /// loader, elements supporting `systemLanguage` fail its condition when present.
 pub fn parse(text: &str) -> Result<Document, Error> {
-    lower::lower(xml::tokenize(text)?.events)
+    parse_with_styles(text, |_, _, _| {})
+}
+
+/// Observe cascaded style literals for hosts compiling static vector records.
+pub fn parse_with_styles(
+    text: &str,
+    mut observe: impl FnMut(u32, exact_kernel_style::StyleId, &exact_kernel_style::StyleValue<'_>),
+) -> Result<Document, Error> {
+    lower::lower(xml::tokenize(text)?.events, &mut observe)
 }
 
 impl Document {

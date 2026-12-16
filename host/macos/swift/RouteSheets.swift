@@ -176,6 +176,10 @@ final class MacRouteSheet: NSWindow {
       guard let node = snapshot.node(entry.node) else { return nil }
       return ExactContentOwnerId(node: entry.node, generation: node.generation)
     }
+    if let top = pages.last, next.last?.node != top.node || next.last?.generation != top.generation
+    {
+      host.routeOwners.stopMeasuring(top)
+    }
     let retained = Dictionary(uniqueKeysWithValues: next.map { ($0.node, $0.generation) })
     for id in pages where retained[id.node] != id.generation {
       releasePage(host, id)
@@ -201,18 +205,16 @@ final class MacRouteSheet: NSWindow {
       guard let self else { return }
       self.measuring = false
       guard let host = self.host, !host.retired, let id = self.pages.last,
-        host.routeOwners.pane(id.node, id.generation) === self.pane,
-        self.sheetParent != nil
+        host.routeOwners.pane(id.node, id.generation) === self.pane
       else { return }
-      let cover = host.window?.styleMask.contains(.fullSizeContentView) == true
-      self.report(host, id, content: self.pane, cover: cover)
+      self.report(host, id, content: self.pane)
     }
   }
 
   private func report(
-    _ host: SessionView, _ id: ExactContentOwnerId, content: NSView?, cover: Bool
+    _ host: SessionView, _ id: ExactContentOwnerId, content: AppRoutePane?
   ) {
-    guard let status = host.routeOwners.update(host, id, content: content, cover: cover),
+    guard let status = host.routeOwners.update(host, id, content: content),
       !macCoreOffMain
     else { return }
     if status > 0 {
@@ -224,7 +226,7 @@ final class MacRouteSheet: NSWindow {
 
   private func releasePage(_ host: SessionView, _ id: ExactContentOwnerId) {
     if host.detachRoute(id, from: pane) {
-      report(host, id, content: nil, cover: false)
+      report(host, id, content: nil)
     }
   }
 

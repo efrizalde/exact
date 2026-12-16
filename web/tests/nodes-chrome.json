@@ -155,7 +155,7 @@
   },
   {
    "property": "keyboardDismissMode",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the browser controls software keyboard dismissal during scroll"
   },
   {
    "property": "navigationKey",

@@ -8,7 +8,7 @@ use exact_gpu_device::{ShaderEntryReflection, ShaderReflection, Stages};
 /// The first vertex and first instance a draw adds to `vertex_index` and `instance_index` are
 /// three root constants at `b0` in [`SPECIAL_CONSTANTS_SPACE`]. The translator's per-group
 /// sampler index buffers are rewritten to direct sampler registers before compiling.
-pub const DXIL_SHADER_ABI: &str = "d3d12/shader-model-6.0/one-entry-point-containers/naga-30.0.2/hlsl-2018/dxc-1.8.2502.11/signed/space-group-register-binding/direct-samplers/special-constants-b0-space255/restrict-indexing";
+pub const DXIL_SHADER_ABI: &str = "d3d12/shader-model-6.0/one-entry-point-containers/naga-30.0.2/hlsl-2018/dxc-1.8.2502.11/signed/space-group-register-binding/direct-samplers/special-constants-b0-space255/restrict-indexing/typed-vertex-inputs";
 
 /// The register space of the root constants that carry a draw's first vertex and instance.
 pub const SPECIAL_CONSTANTS_SPACE: u32 = 255;
@@ -183,50 +183,14 @@ pub fn check_container(bytes: &[u8], entry: &ShaderEntryReflection) -> Result<()
 
 impl BakedDxilShader {
     pub fn digest(&self) -> [u8; 32] {
-        let mut record = b"exact-dxil-shader-v1\0".to_vec();
-        let put_count =
-            |record: &mut Vec<u8>, n: usize| record.extend_from_slice(&(n as u64).to_le_bytes());
-        record.extend_from_slice(DXIL_SHADER_ABI.as_bytes());
-        record.push(0);
-        record.extend_from_slice(&self.reflection.key.0);
-        put_count(&mut record, self.containers.len());
-        for container in &self.containers {
-            record.extend_from_slice(&sha256(container));
-        }
-        put_count(&mut record, self.vertex_layouts.len());
-        for layout in &self.vertex_layouts {
-            record.extend_from_slice(layout);
-        }
-        put_count(&mut record, self.reflection.entries.len());
-        for entry in &self.reflection.entries {
-            put_count(&mut record, entry.name.len());
-            record.extend_from_slice(entry.name.as_bytes());
-            record.push(entry.stage as u8);
-            put_count(&mut record, entry.vertex_inputs.len());
-            for input in &entry.vertex_inputs {
-                record.extend_from_slice(&input.to_le_bytes());
-            }
-            put_count(&mut record, entry.bindings.len());
-            for binding in &entry.bindings {
-                record.extend_from_slice(&binding.group.to_le_bytes());
-                record.extend_from_slice(&binding.binding.to_le_bytes());
-                record.push(binding.visibility as u8);
-                record.push(binding.kind as u8);
-                record.extend_from_slice(&binding.min_binding_size.to_le_bytes());
-            }
-        }
-        put_count(&mut record, self.interfaces.len());
-        for interface in &self.interfaces {
-            for list in [&interface.inputs, &interface.outputs] {
-                put_count(&mut record, list.len());
-                for v in list {
-                    record.extend_from_slice(&v.location.to_le_bytes());
-                    record.push(v.kind as u8);
-                    record.extend_from_slice(&v.components.to_le_bytes());
-                }
-            }
-        }
-        sha256(&record)
+        crate::file::shader_digest(
+            b"exact-dxil-shader-v2\0",
+            DXIL_SHADER_ABI,
+            &self.reflection,
+            self.containers.iter().map(|container| sha256(container)),
+            &self.vertex_layouts,
+            &self.interfaces,
+        )
     }
 
     pub fn verify(&self) -> Result<(), String> {
@@ -280,15 +244,13 @@ mod tests {
         );
     }
 
-    /// A seeded corruption: a container whose digest no longer covers its bytes, and one with
-    /// no digest, are each refused by name.
-    #[test]
-    fn seeded_unsigned_or_altered_container_is_refused() {
+    fn unsigned_vertex() -> (ShaderEntryReflection, Vec<u8>) {
+        use exact_gpu_device::{ScalarKind, VertexInput};
         let entry = ShaderEntryReflection {
             name: "v".into(),
             stage: Stages::Vertex,
             bindings: vec![],
-            vertex_inputs: vec![],
+            vertex_inputs: vec![VertexInput::new(0, ScalarKind::Float)],
         };
         // A minimal container: header, one DXIL part holding a vertex 6.0 program version.
         let mut c = b"DXBC".to_vec();
@@ -302,6 +264,38 @@ mod tests {
         c.extend_from_slice(&((1u32 << 16) | 0x60).to_le_bytes());
         let len = c.len() as u32;
         c[24..28].copy_from_slice(&len.to_le_bytes());
+        (entry, c)
+    }
+
+    #[test]
+    fn seeded_vertex_kind_change_breaks_the_dxil_seal() {
+        use crate::{decode_dxil_manifest, encode_dxil_manifest};
+        use exact_gpu_device::{ScalarKind, ShaderKey};
+        let (entry, mut container) = unsigned_vertex();
+        let digest = container_checksum(&container);
+        container[4..20].copy_from_slice(&digest);
+        let mut shader = BakedDxilShader {
+            reflection: ShaderReflection {
+                key: ShaderKey([1; 32]),
+                entries: vec![entry],
+            },
+            vertex_layouts: vec![[2; 32]],
+            manifest_sha256: [0; 32],
+            containers: vec![container],
+            interfaces: vec![StageInterface::default()],
+        };
+        shader.manifest_sha256 = shader.digest();
+        let bytes = encode_dxil_manifest(std::slice::from_ref(&shader)).unwrap();
+        let mut decoded = decode_dxil_manifest(&bytes).unwrap();
+        assert_eq!(decoded, [shader]);
+        decoded[0].reflection.entries[0].vertex_inputs[0].kind = ScalarKind::Uint;
+        let err = decoded[0].verify().unwrap_err();
+        assert!(err.contains("DXIL manifest SHA-256 mismatch"), "{err}");
+    }
+
+    #[test]
+    fn seeded_unsigned_or_altered_container_is_refused() {
+        let (entry, mut c) = unsigned_vertex();
         let error = check_container(&c, &entry).unwrap_err();
         assert!(error.contains("unsigned"), "{error}");
         let digest = container_checksum(&c);

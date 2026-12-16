@@ -244,17 +244,14 @@ private fun rowOffset(index: Int, stride: Int, field: Int): Int =
 
 "#;
 
-// FNV-1a over length-prefixed names and little-endian 64-bit integers. The
+// FNV-1a over length-prefixed strings and little-endian 64-bit integers. The
 // catalogue order and offsets are fixed before hashing, including sparse IDs.
-fn fingerprint(table: &Value, layouts: &[Layout<'_>]) -> u64 {
+fn fingerprint(table: &Value, layouts: &[Layout<'_>], codes: &str) -> u64 {
     let mut state = 0xcbf2_9ce4_8422_2325_u64;
     let mut hash = |num: usize, name: &str| {
-        for byte in (num as u64)
-            .to_le_bytes()
-            .into_iter()
-            .chain((name.len() as u64).to_le_bytes())
-            .chain(name.bytes())
-        {
+        let number = (num as u64).to_le_bytes();
+        let length = (name.len() as u64).to_le_bytes();
+        for byte in number.into_iter().chain(length).chain(name.bytes()) {
             state = (state ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
         }
     };
@@ -273,6 +270,7 @@ fn fingerprint(table: &Value, layouts: &[Layout<'_>]) -> u64 {
             hash(field.width, field.ty);
         }
     }
+    hash(0, codes);
     state
 }
 
@@ -284,12 +282,7 @@ pub(super) fn generate(table: &Value, kernel: &Value) -> (String, String) {
     for layout in layouts.iter().rev().take(focus.len()) {
         super::focus_wire(layout);
     }
-    let fingerprint = fingerprint(table, &layouts);
-    let rust = format!("/// Identity of the selected Android scene catalogue.\npub const ANDROID_CATALOGUE_FINGERPRINT: u64 = 0x{fingerprint:016x};\n");
-    let mut out = format!(
-        "// Generated from the scene and kernel tables.\npackage dev.exact.core\n\nimport java.nio.ByteBuffer\nimport java.nio.ByteOrder\n\nconst val SCENE_SCHEMA_VERSION: Int = {}\nconst val SCENE_CATALOGUE_FINGERPRINT: ULong = 0x{fingerprint:016x}uL\n\n{READER}",
-        table["version"],
-    );
+    let mut codes = String::new();
     for (name, key) in [
         ("Tier", "tiers"),
         ("Host", "hosts"),
@@ -300,17 +293,17 @@ pub(super) fn generate(table: &Value, kernel: &Value) -> (String, String) {
         ("Phase", "phases"),
         ("Observed", "observations"),
     ] {
-        constants(&mut out, &format!("Scene{name}"), numbered(list(&table[key])));
+        constants(&mut codes, &format!("Scene{name}"), numbered(list(&table[key])));
     }
     constants(
-        &mut out,
+        &mut codes,
         "SceneArray",
         revision_arrays(table).into_iter().map(|a| (a.field.into(), a.id as i32)),
     );
     for (name, key) in [("Flag", "flags"), ("State", "states")] {
         let bits = numbered(list(&table[key]))
             .map(|(name, bit)| (name, 1_i32.checked_shl(bit as u32).unwrap()));
-        constants(&mut out, &format!("Scene{name}"), bits);
+        constants(&mut codes, &format!("Scene{name}"), bits);
     }
     let colours = std::iter::once(("none".into(), 0)).chain(
         list(&kernel["colors"])
@@ -318,16 +311,22 @@ pub(super) fn generate(table: &Value, kernel: &Value) -> (String, String) {
             .enumerate()
             .map(|(i, row)| (s(&row[0]).into(), (i + 1) as i32)),
     );
-    constants(&mut out, "SceneColourRole", colours);
+    constants(&mut codes, "SceneColourRole", colours);
     for name in
         ["TextAlign", "FontStyle", "Direction", "WhiteSpace", "TextOverflow", "FontVariantNumeric"]
     {
         constants(
-            &mut out,
+            &mut codes,
             &format!("SceneKernel{name}"),
             numbered(list(&kernel["enums"][name]["values"])),
         );
     }
+    let fingerprint = fingerprint(table, &layouts, &codes);
+    let rust = format!("/// Identity of the selected Android scene catalogue.\npub const ANDROID_CATALOGUE_FINGERPRINT: u64 = 0x{fingerprint:016x};\n");
+    let mut out = format!(
+        "// Generated from the scene and kernel tables.\npackage dev.exact.core\n\nimport java.nio.ByteBuffer\nimport java.nio.ByteOrder\n\nconst val SCENE_SCHEMA_VERSION: Int = {}\nconst val SCENE_CATALOGUE_FINGERPRINT: ULong = 0x{fingerprint:016x}uL\n\n{READER}{codes}",
+        table["version"],
+    );
     android_tiers(&mut out, table);
 
     for layout in &layouts {

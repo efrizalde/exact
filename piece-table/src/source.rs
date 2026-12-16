@@ -38,33 +38,28 @@ enum StringLiteral {
 
 impl RustLines {
     fn has_code(&mut self, mut line: &[u8]) -> bool {
+        // Only slashes and double quotes can change state across lines.
+        if !line.contains(&b'/') && !line.contains(&b'"') {
+            return self.comment_depth == 0 && !line.trim_ascii_start().is_empty();
+        }
         let mut code = false;
         while let Some(&byte) = line.first() {
-            let consumed = if self.comment_depth > 0 {
-                match line {
-                    [b'/', b'*', ..] => {
-                        self.comment_depth += 1;
-                        2
-                    }
-                    [b'*', b'/', ..] => {
-                        self.comment_depth -= 1;
-                        2
-                    }
-                    _ => 1,
+            let consumed = match (self.string, line) {
+                (None, [b'/', b'*', ..]) => {
+                    self.comment_depth += 1;
+                    2
                 }
-            } else if let Some(string) = self.string {
-                code |= !byte.is_ascii_whitespace();
-                self.string_byte(string, line)
-            } else {
-                match line {
-                    [b'/', b'/', ..] => break,
-                    [b'/', b'*', ..] => {
-                        self.comment_depth = 1;
-                        2
-                    }
-                    _ => {
-                        code |= !byte.is_ascii_whitespace();
-                        self.code_byte(line)
+                (None, [b'*', b'/', ..]) if self.comment_depth > 0 => {
+                    self.comment_depth -= 1;
+                    2
+                }
+                _ if self.comment_depth > 0 => 1,
+                (None, [b'/', b'/', ..]) => break,
+                (string, _) => {
+                    code |= !byte.is_ascii_whitespace();
+                    match string {
+                        Some(s) => self.string_byte(s, line),
+                        None => self.code_byte(line),
                     }
                 }
             };

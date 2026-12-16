@@ -1040,7 +1040,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 let update = crate::native::Navigation::extract(
                     &host,
                     site,
-                    site.control(&self.plan).unwrap_or("text"),
+                    &self.plan,
                     Some(host.children.clone()),
                 )?;
                 built.nav_updates.push((node, update));
@@ -1083,12 +1083,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         if self.navigation {
             let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-            let update = crate::native::Navigation::extract(
-                &host,
-                site,
-                site.control(&self.plan).unwrap_or("text"),
-                children.clone(),
-            )?;
+            let update =
+                crate::native::Navigation::extract(&host, site, &self.plan, children.clone())?;
             built.nav_updates.push((node, update));
         }
         #[cfg(exact_native)]

@@ -12,6 +12,10 @@
 #[cfg(feature = "desktop")]
 pub mod desktop;
 mod file;
+#[cfg(all(target_os = "linux", feature = "linux-service"))]
+mod linux;
+#[cfg(all(target_os = "linux", feature = "linux-service"))]
+pub use linux::LinuxStore;
 #[cfg(windows)]
 pub mod windows;
 

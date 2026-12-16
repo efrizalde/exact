@@ -231,3 +231,27 @@ component NoteSection:
         "typed path(...) query argument emits encodeURIComponent"
     );
 }
+
+#[test]
+fn a_link_only_outlet_publishes_its_parameterized_route() {
+    let (dir, home) = build_contract_source(
+        "link-only outlet",
+        r#"routes nav:
+  home "/" Home:
+    item "/items/:id" Item
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Home:
+  view:
+    link "Open" href="/items/1"
+component Item:
+  view:
+    text "Details"
+"#,
+    );
+    assert!(home.contains("/items/1"));
+    let routes = std::fs::read_to_string(dir.path().join("dist/routes.json")).unwrap();
+    assert!(routes.contains("/items/:id"));
+}

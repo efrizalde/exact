@@ -481,6 +481,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
+            Op::Named(name) => Answer::Named(self.engine.named(&name)),
             Op::Show(target) => return Ok(Answer::Shown(self.show(target))),
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
             Op::Input(event) => {

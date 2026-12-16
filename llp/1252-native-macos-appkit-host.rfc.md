@@ -361,9 +361,11 @@ pop. Exclude space already occupied by native rows from the measured
 view. Leave automatic scroll adjustment with the scroll view.
 
 Keep the last admitted report per mount. When the worker queue fills,
-retain just the latest pending value, including a clear. Returning to
-the admitted value cancels a pending change. Retry on a worker drain,
-even without a scene. Drop retired generations. The engine checks
+retain a weak reference to the reporting pane or an explicit clear.
+On a worker drain, even without a scene, read the current geometry of
+the same mounted pane. Returning to the admitted value cancels the
+pending change. A push cancels the covered page’s measurement and
+preserves an outstanding clear. Drop retired generations. The engine checks
 generation again on delivery (LLP 1250.001 D2).
 
 While a page is attached, place its root at the sheet content origin.
@@ -573,7 +575,9 @@ The document and its route sheets share one primary pointer capture. Only the fo
 
 Link mouse delivery when a press action can accept an argument after
 its bound values. Follow action properties through component uses and
-count the arguments bound at each use. On release, send the viewport
+count the arguments bound at each use. Only the selected mouse binding
+names the native activation event. A plain button can therefore compile
+without the native event type. On release, send the viewport
 position in points and the Shift, Control, Option and Command bits on
 the shown activation. Ordinary buttons, dialog controls and presses
 after pointer capture use the same release sample. A cancelled drag
@@ -897,6 +901,10 @@ A burst of scripted reveals inside the quiet range reports the final offset once
    - **Slice 1b:** Measure 100-row vs 10,000-row virtualized list key latency (`F13` post-commit, `j`/`k`, `Tab` swap, field typing: median, p95, missed 8.33 ms frames) and 120 Hz wheel scrolling (live `NSTrackingArea` count = 1, key-loop rebuilds on non-Tab keys = 0, quiet-interval suppressed wake count, warmed `created == 0` recycled row views/layers).
 
 ### D6. App calls in a Mac window
+
+Use the shared desktop source partition, import tracking and TypeScript
+build from LLP 1231.000 D25. The Mac host owns its store declaration,
+workspace settings and archive selection.
 
 For an ordinary plan, `exact check macos`, `exact dev macos` and
 `exact build macos` use the shared TypeScript build in LLP 1207. The entry

@@ -139,12 +139,8 @@ impl EvalState {
         frames: &[Rc<DevFrame>],
     ) -> Result<Value, String> {
         let same_plan = std::ptr::eq(plan, self.index.plan.as_ref());
-        if same_plan {
-            if let Some(pk) = self.index.pk_finds.get(&(code.offset, code.len)) {
-                if let Some(val) = self.eval_pk_find(plan, pk, frames) {
-                    return Ok(val);
-                }
-            }
+        if let Some(value) = self.eval_lookup(plan, code, frames) {
+            return Ok(value);
         }
         let steps: Rc<[Step]> = if same_plan {
             self.index.steps(code)?
@@ -162,12 +158,11 @@ impl EvalState {
         run(&steps, plan, &mut scope).map_err(|e| format!("{e:?}"))
     }
 
-    fn eval_pk_find(
-        &self,
-        plan: &Plan,
-        pk: &index::PkFind,
-        frames: &[Rc<DevFrame>],
-    ) -> Option<Value> {
+    fn eval_lookup(&self, plan: &Plan, code: Code, frames: &[Rc<DevFrame>]) -> Option<Value> {
+        if !std::ptr::eq(plan, self.index.plan.as_ref()) {
+            return None;
+        }
+        let query = self.index.lookups.get(&(code.offset, code.len))?;
         let mut extra_derives = HashMap::new();
         let mut scope = DevScope {
             plan,
@@ -176,11 +171,13 @@ impl EvalState {
             extra_derives: &mut extra_derives,
             tracked_reads: None,
         };
-        let key_val = run(&pk.key_steps, plan, &mut scope).ok()?;
+        if scope.component_arg_val(query.list_derive_id).is_some() {
+            return None;
+        }
+        let key_val = run(&query.key_steps, plan, &mut scope).ok()?;
         let key = key_val.as_str()?;
-        let list_val = scope.derive(pk.list_derive_id, 0).ok()?;
-        self.index
-            .try_pk_lookup(pk.list_derive_id, pk.field_idx, &list_val, key)
+        let list_val = scope.derive(query.list_derive_id, 0).ok()?;
+        self.index.lookup(query, &list_val, key)
     }
 
     fn eval_tracking_in(
@@ -313,30 +310,12 @@ impl Scope for DevScope<'_> {
                 return Ok(v.clone());
             }
         }
-        if same_plan {
-            if let Some(pk) = self
-                .state
-                .index
-                .pk_finds
-                .get(&(d_row.body.offset, d_row.body.len))
-            {
-                if let Some(val) = self.state.eval_pk_find(self.plan, pk, self.frames) {
-                    if cacheable_const {
-                        if let Some(slot) = self.state.index.const_derives.borrow_mut().get_mut(idx)
-                        {
-                            *slot = Some(val.clone());
-                        }
-                    } else if cacheable_root {
-                        if let Some(slot) = self.state.cached_derives.borrow_mut().get_mut(idx) {
-                            *slot = Some(val.clone());
-                        }
-                    }
-                    return Ok(val);
-                }
-            }
-        }
-        let steps = if same_plan {
-            if let Some(Some(s)) = self.state.index.derives.get(idx) {
+        let value = if let Some(found) = self.state.eval_lookup(self.plan, d_row.body, self.frames)
+        {
+            found
+        } else {
+            let indexed = self.state.index.derives.get(idx).filter(|_| same_plan);
+            let steps = if let Some(Some(s)) = indexed {
                 s.clone()
             } else if let Some(s) = self.extra_derives.get(&index) {
                 s.clone()
@@ -346,26 +325,18 @@ impl Scope for DevScope<'_> {
                     .into();
                 self.extra_derives.insert(index, lowered.clone());
                 lowered
-            }
-        } else if let Some(s) = self.extra_derives.get(&index) {
-            s.clone()
-        } else {
-            let lowered: Rc<[Step]> = exact_core_eval::lower(self.plan.code(d_row.body))
-                .map_err(|_| Trap::Malformed { pc })?
-                .into();
-            self.extra_derives.insert(index, lowered.clone());
-            lowered
+            };
+            // Evaluate derive without polluting outer tracked_reads with internal derive loads,
+            // matching `vm::Demand` where `LoadDerive` records only the top-level derive index.
+            let mut inner = DevScope {
+                plan: self.plan,
+                state: self.state,
+                frames: self.frames,
+                extra_derives: self.extra_derives,
+                tracked_reads: None,
+            };
+            run(&steps, self.plan, &mut inner)?
         };
-        // Evaluate derive without polluting outer tracked_reads with internal derive loads,
-        // matching `vm::Demand` where `LoadDerive` records only the top-level derive index.
-        let mut inner = DevScope {
-            plan: self.plan,
-            state: self.state,
-            frames: self.frames,
-            extra_derives: self.extra_derives,
-            tracked_reads: None,
-        };
-        let value = run(&steps, self.plan, &mut inner)?;
         if cacheable_const {
             if let Some(slot) = self.state.index.const_derives.borrow_mut().get_mut(idx) {
                 *slot = Some(value.clone());
@@ -656,6 +627,32 @@ impl DevStyleSnapshot {
     /// Active document `<head>` fields (skipping inactive navigation routes).
     pub fn head(&self) -> exact_plan_kernel_helpers::head::Head {
         exact_plan_kernel_helpers::head::head_of(self.tree.roots(), |id| self.head_node(id))
+    }
+
+    /// Visible views in reverse sibling order. A retained subtree bypasses route selection.
+    pub fn visible_views(
+        &self,
+        retain: impl Fn(ViewId, &exact_kernel_style::PropList) -> bool,
+    ) -> Vec<ViewId> {
+        let mut pending: Vec<_> = self.roots().into_iter().map(|id| (id, false)).collect();
+        let mut hidden = std::collections::HashSet::new();
+        let mut views = Vec::new();
+        while let Some((id, retained)) = pending.pop() {
+            let node = self.head_node(id).expect("mounted view");
+            let retained = retained || retain(id, node.1);
+            if !retained {
+                if hidden.contains(&id) {
+                    continue;
+                }
+                hidden.extend(exact_plan_kernel_helpers::head::unselected(
+                    &|id| self.head_node(id),
+                    &node,
+                ));
+            }
+            pending.extend(node.2.iter().map(|id| (id, retained)));
+            views.push(id);
+        }
+        views
     }
 
     /// Whether `view` lies under a route unselected by its navigation root.
@@ -1232,7 +1229,7 @@ pub fn project_static_snapshot_at(
 }
 
 /// Project a static [`Plan`] at `url` reusing a shared [`PlanIndex`] across route boots
-/// (zero repeated plan clones, zero O(N^2) child scans, shared step/pk-find cache) (`LLP 1243.001` D3).
+/// (zero repeated plan clones, zero O(N^2) child scans, shared step/lookup cache) (`LLP 1243.001` D3).
 pub fn project_static_snapshot_indexed(
     index: &Rc<PlanIndex>,
     url: &str,

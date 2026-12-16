@@ -7,7 +7,8 @@ import {fixtureReady,webPublisher} from './support/browser.mjs';
 const root=resolve(import.meta.dir,'../..');
 
 async function command(args){const p=Bun.spawn(args,{cwd:root,stdout:'pipe',stderr:'inherit'}),out=await new Response(p.stdout).text();expect(await p.exited,out).toBe(0);return out;}
-const injected=`let now=0,serial=0;const queue=new Map(),stale=[];globalThis.exactClock={now:()=>now,set:(f,delay)=>{const id=++serial;queue.set(id,{f,at:now+delay});return id;},clear:id=>{if(queue.has(id))stale.push(queue.get(id));queue.delete(id);}};globalThis.advance=at=>{for(;;){const next=[...queue].filter(([,x])=>x.at<=at).sort((a,b)=>a[1].at-b[1].at||a[0]-b[0])[0];if(!next)break;now=next[1].at;queue.delete(next[0]);next[1].f();}now=at;};globalThis.staleFire=()=>{for(const x of stale.splice(0))x.f();};const nativeFetch=fetch;globalThis.barrier=()=>nativeFetch('/barrier');globalThis.fetch=(url,options)=>nativeFetch('/record/'+new URL(url).pathname.split('/').at(-1),options);`;
+const injected=`addEventListener('error', e => { self.clockError ??= e.error; });
+let now=0,serial=0;const queue=new Map(),stale=[];globalThis.exactClock={now:()=>now,set:(f,delay)=>{const id=++serial;queue.set(id,{f,at:now+delay});return id;},clear:id=>{if(queue.has(id))stale.push(queue.get(id));queue.delete(id);}};globalThis.advance=at=>{for(;;){const next=[...queue].filter(([,x])=>x.at<=at).sort((a,b)=>a[1].at-b[1].at||a[0]-b[0])[0];if(!next)break;now=next[1].at;queue.delete(next[0]);next[1].f();}now=at;};globalThis.staleFire=()=>{for(const x of stale.splice(0))x.f();};const nativeFetch=fetch;globalThis.barrier=()=>nativeFetch('/barrier');globalThis.fetch=(url,options)=>nativeFetch('/record/'+new URL(url).pathname.split('/').at(-1),options);`;
 
 for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} browser deadlines match the runner and refuse behavioral seeds`,async()=>{
   const dir=mkdtempSync(resolve(tmpdir(),'exact-clock-'));let browser,server;
@@ -19,7 +20,7 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
     server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){const path=new URL(req.url).pathname;if(path.startsWith('/record/')){requests.push({at:null,text:decodeURIComponent(path.slice(8))});return Response.json(tabs?{title:''}:[]);}return new Response(html,{headers:{'content-type':'text/html'}});}});
     browser=await cdpBrowser();
     async function compare(mutate=s=>s,retirement='route'){html=mutate(original);requests=[];const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId);
-      const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+      const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression:'if(self.clockError) throw self.clockError; '+expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
       const snapshots=[];const capture=async()=>{await evaluate("barrier()");snapshots.push(requests.map(r=>r.text));};
       try{await call('Page.enable');await call('Page.addScriptToEvaluateOnNewDocument',{source:injected});await call('Page.navigate',{url:server.url.href});
         if(tabs){await fixtureReady({evaluate}, 'clock tabs entry', "!!document.querySelector('[data-testid=enter]')?.onclick");expect(await evaluate('queue.size')).toBe(0);await evaluate("document.querySelector('[data-testid=enter]').click()");}
@@ -44,13 +45,16 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
       ['fires every keystroke',s=>s.replace('n+t.d','n')],
       ['fires after retirement',s=>s.replace('if(k!==t.k)', 'if(k!==null&&k!==t.k)')],
       ['never cancels on rearm',s=>s.replace('c.clear(h);','')],
-      ['admits without helper',s=>s.replace(/const T=[\s\S]*?const session=/,'const session=')],
+      ['admits without helper',s=>s.replace(/const T=[\s\S]*?const session=/,'const session='), 'route', /ReferenceError/],
+      ['detached owner',s=>s.replace('if(s!==z||hidden||!r.isConnected)', 'if(s!==z||hidden)'), 'mount'],
     ];
-    for(const [name,mutate]of seeds){expect(mutate(original),name+' must mutate emitted code').not.toBe(original);await expect(compare(mutate),name).rejects.toThrow();console.info('clock seed refused: '+name);}
-    const detached=s=>s.replace('if(s!==z||hidden||!r.isConnected)', 'if(s!==z||hidden)');
-    expect(detached(original),'detached owner must mutate emitted code').not.toBe(original);
-    await expect(compare(detached,'mount'),'detached owner').rejects.toThrow();
-    console.info('clock seed refused: detached owner');
+    for(const [name,mutate,retirement,error] of seeds){
+      expect(mutate(original),name+' must mutate emitted code').not.toBe(original);
+      const failure=expect(compare(mutate,retirement),name).rejects;
+      if(error) await failure.toThrow(error);
+      else await failure.toThrow();
+      console.info('clock seed refused: '+name);
+    }
     console.info(`clock ${tabs?'tabs visit':'single root'} web/runner: `+JSON.stringify(actual));
   }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
 },120000);

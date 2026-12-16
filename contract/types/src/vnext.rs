@@ -126,8 +126,10 @@ pub(crate) fn check_root(
     expanded: &contract_syntax::Expanded,
     sink: &mut Sink,
 ) -> usize {
+    let index = uses::component_index(file);
     for (c, ct) in file.components.iter().zip(&types.components).skip(1) {
-        uses::check_uses(&c.view, &types.component_scope(c, ct), types, file, sink);
+        let scope = types.component_scope(c, ct);
+        uses::walk_uses(&c.view, &scope, types, file, &index, true, sink);
     }
     let independent = sink.errors.len();
     let expansion = component::Expansion::checked(expanded, file, types);
@@ -150,7 +152,7 @@ pub(crate) fn check_root(
         routes::check_route_guards(file, &scope, types, sink)
     });
     let root = &file.components[0];
-    uses::check_uses(&root.view, &scope, types, file, sink);
+    uses::walk_uses(&root.view, &scope, types, file, &index, true, sink);
     for b in &root.provides {
         sink.keep(infer(&b.expr, &scope, &types.shapes));
     }

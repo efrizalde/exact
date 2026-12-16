@@ -366,6 +366,7 @@ fn pkce_manifest_matches_the_browser_corpus() {
     for (field, valid, value) in cases {
         let keys: &[_] = match field {
             "endpoint" => &["issuer", "authorizationEndpoint", "tokenEndpoint"],
+            "callback-query" => &["callback"],
             _ => &[field],
         };
         for &key in keys {

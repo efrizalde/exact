@@ -6,3 +6,7 @@ readings_ms = [1274, 1257, 1280, 1247, 1239]
 gate = true
 
 package = "exact-auth-oauth"
+
+paths = ["contract/tests/fixtures/account/pkce-cases.json"]
+
+reason = "The link's tests read the corpus of callbacks `app.json` admits, so a change to what the manifest admits selects them."

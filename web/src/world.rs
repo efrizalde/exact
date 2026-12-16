@@ -22,6 +22,7 @@ pub(crate) const CANVAS_STYLE: &str =
 #[derive(Clone, Default)]
 pub(crate) struct Worlds {
     names: BTreeSet<String>,
+    input_outcomes: BTreeSet<String>,
     bundles: BTreeMap<String, bundle::Delivery>,
     options: BTreeMap<usize, String>,
     scales: BTreeMap<String, exact_plan::Code>,
@@ -80,9 +81,22 @@ impl Worlds {
                         "Declare an app-local game delivery with its bridge.json and embed.mjs",
                     )
                 })?;
-                let Some(bundle) = selection else {
+                let Some(mut bundle) = selection else {
                     continue;
                 };
+                if row["input_outcomes"] == true {
+                    plan.facts.worlds.input_outcomes.insert(name.clone());
+                }
+                if let Some(path) = row["url_prefix"].as_str() {
+                    let prefix = bundle::url_prefix(path).map_err(|why| {
+                        crate::diagnostic::refusal(
+                            crate::diagnostic::INPUT,
+                            format!("World {name}: {why}"),
+                            format!("Set web_worlds.{name}.url_prefix to / or a path such as /games/vfx/"),
+                        )
+                    })?;
+                    bundle.delivery.url.insert_str(0, prefix);
+                }
                 if !bundle.options.is_empty() {
                     plan.facts
                         .worlds

@@ -197,7 +197,7 @@ impl CoreLeaf {
             k if k.is_form_control() => {
                 let [w, h] = form_control_size(k).unwrap_or([0, 0]);
                 #[cfg(exact_select_control)]
-                let w = self.select_width(w, font)?;
+                let [w, h] = self.select_size([w, h], font)?;
                 let mut m = LeafMetrics::fixed([u(w), u(h)]);
                 m.size = [known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))];
                 m.baseline = Some(u(h).min(m.size[1]));

@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 pub const WORKER: &str = "\
 void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
+bool exact_mac_calls_transfer(void *, void *);\n\
 bool exact_mac_calls_pump(void *, void *);\n\
 void exact_mac_calls_close(void *);\n";
 

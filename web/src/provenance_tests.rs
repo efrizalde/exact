@@ -221,3 +221,30 @@ fn mapped_style_choices_stay_with_their_node_in_both_profiles() {
         assert!(choices.rows[&1].contains_key("opacity"));
     }
 }
+
+#[test]
+fn consulted_inputs_skip_absent_watches_and_refuse_outside_app() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let app = root.join("apps/demo");
+    let outside = root.join("outside.txt");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("app.contract"), "component App\n").unwrap();
+    std::fs::write(&outside, "secret").unwrap();
+
+    let app_file = app.join("app.contract");
+    assert_eq!(
+        consulted_input(&app, &app_file).unwrap(),
+        Some(Path::new("app.contract"))
+    );
+    let absent_manifest = app.join("node_modules/tiny/package.json");
+    assert_eq!(consulted_input(&app, &absent_manifest).unwrap(), None);
+    let absent_design = app.join("node_modules/ui/ui.forma");
+    assert_eq!(consulted_input(&app, &absent_design).unwrap(), None);
+
+    let err = consulted_input(&app, &outside).unwrap_err();
+    assert!(err.message.contains("outside the app directory"), "{err:?}");
+    let absent_outside = root.join("node_modules/tiny/package.json");
+    let err = consulted_input(&app, &absent_outside).unwrap_err();
+    assert!(err.message.contains("outside the app directory"), "{err:?}");
+}

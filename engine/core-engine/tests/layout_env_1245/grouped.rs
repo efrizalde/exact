@@ -909,6 +909,11 @@ component App:
         inputs.platform = Box::new(label.clone());
         // The device uses shared layout metrics and UIKit typography.
         let links = exact_core_plan::Links {
+            #[cfg(exact_native)]
+            native: Some(
+                &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
+            ),
+            #[cfg(not(exact_native))]
             native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
             ..exact_core_link::DYNAMIC.in_column(Column::Web)
         };
@@ -925,5 +930,277 @@ component App:
             height
         };
         assert_eq!(label.0.take(), Some((33., larger)), "{outer} / {local}");
+    }
+}
+
+#[test]
+fn grouped_headers_inherit_the_host_label_colour() {
+    // UIKit products can share the web metrics. Exercise AppKit's header
+    // role on a plain section without requesting a platform card material.
+    for (column, list, reference) in [
+        (Column::Web, "inset-grouped", "-exact-secondary-label"),
+        (Column::Ios, "inset-grouped", "-exact-secondary-label"),
+        (Column::Mac, "plain", "-exact-label"),
+    ] {
+        let plan = compile(&format!(
+            r#"
+component App:
+  view:
+    column flex=1:
+      list listStyle="{list}" height=420:
+        section:
+          header:
+            text "Heading" testId="heading"
+          row:
+            text "Row"
+        section:
+          header position="sticky" top=0:
+            text "Pinned" testId="pinned"
+          row:
+            text "Row"
+        section:
+          header:
+            text "Override" color="red" testId="override"
+          row:
+            text "Row"
+      text "Reference" color="{reference}" testId="reference"
+      text "Red" color="red" testId="red"
+"#
+        ));
+        let mut inputs = host(Viewport {
+            width: 390.,
+            height: 780.,
+            font: 17.,
+        });
+        inputs.column = if column == Column::Web {
+            Column::Ios
+        } else {
+            column
+        };
+        let mut engine =
+            CoreEngine::product(&plan, 1, inputs, exact_core_link::DYNAMIC.in_column(column))
+                .unwrap_or_else(|err| panic!("{column:?} {err}"));
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let mut ink = |name| {
+            let node = node_id(&mut engine, name);
+            (
+                scene
+                    .row::<exact_scene::TextColour>(node)
+                    .map(|(c, _)| (c.light, c.dark)),
+                scene
+                    .row::<exact_scene::ColourRoles>(node)
+                    .map(|(c, _)| c.text),
+            )
+        };
+        let expected = ink("reference");
+        let red = ink("red");
+        assert!(expected.0.is_some(), "{column:?}");
+        assert_ne!(expected, red);
+        assert_eq!(ink("override"), red);
+        assert_eq!(ink("heading"), expected, "{column:?}");
+        assert_eq!(ink("pinned"), expected, "{column:?}");
+    }
+}
+
+#[test]
+fn grouped_row_padding_preserves_vertical_margins_for_nested_rows() {
+    for (column, list_style, pad, min_height, sub_gap) in [
+        (Column::Ios, "inset-grouped", 15., 52., 0.),
+        (Column::Web, "inset-grouped", 15., 52., 0.),
+        (Column::Mac, "plain", 10., 36., 3.),
+    ] {
+        let plan = compile(&format!(
+            r##"
+component App:
+  view:
+    column flex=1:
+      list listStyle="{list_style}" height=1200:
+        section:
+          row gap=12 testId="nested":
+            row flex=1 gap=10 align-items="center" testId="left":
+              image "symbol:star" width=24 height=24
+              column:
+                text "Steps"
+                text "42"
+            row flex=1 gap=10 align-items="center" testId="right":
+              image "symbol:heart" width=24 height=24
+              column:
+                text "Score"
+                text "99"
+          row testId="plain":
+            text "Title" testId="plain-title"
+          row testId="sub-row":
+            column testId="sub-col":
+              text "Title" testId="sub-title"
+              text "Detail" testId="sub-detail"
+          row height=68 testId="fixed":
+            view width=40 height=52 testId="fixed-child"
+          row testId="boxed-sub-row":
+            column testId="boxed-sub" background-color="#eeeeee" height=56:
+              text "Title"
+              text "Detail"
+          row padding-block=4 testId="pad-block":
+            row flex=1 testId="pad-block-child":
+              view width=24 height=50
+          row padding=8 testId="pad-all":
+            row flex=1 testId="pad-all-child":
+              view width=24 height=50
+          row background-color="#eeeeee" border-radius=8 testId="tinted":
+            view width=40 height=40 testId="tinted-child"
+          row background-color="#eeeeee" testId="tinted-sub-row":
+            column testId="tinted-sub-col":
+              text "Title" testId="tinted-sub-title"
+              text "Detail" testId="tinted-sub-detail"
+          row gap=12 testId="avatar-row":
+            view width=40 height=40 testId="avatar"
+            column:
+              text "Name"
+              text "Status"
+"##
+        ));
+        let at = |font| Viewport {
+            width: 390.,
+            height: 1200.,
+            font,
+        };
+        let mut inputs = host(at(17.));
+        inputs.column = column;
+        let mut engine =
+            CoreEngine::selected(&plan, 1, inputs, exact_core_link::dynamic_images(column))
+                .unwrap_or_else(|err| panic!("{column:?}: {err}"));
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        for font in [17., 33.] {
+            if font != 17. {
+                assert_eq!(engine.resize(at(font)), Verdict::Accepted);
+            }
+            sync_snapshot(&mut engine, &mut scene);
+
+            let nested = node_frame(&mut engine, &scene, "nested");
+            let left = node_frame(&mut engine, &scene, "left");
+            let right = node_frame(&mut engine, &scene, "right");
+            assert_eq!(left.1, pad, "{column:?} font={font} nested left top");
+            assert_eq!(right.1, pad, "{column:?} font={font} nested right top");
+            assert_eq!(
+                nested.3,
+                left.3 + 2. * pad,
+                "{column:?} font={font} nested height"
+            );
+            assert_eq!(
+                nested.3 - (left.1 + left.3),
+                pad,
+                "{column:?} font={font} nested bottom"
+            );
+            if font == 33. {
+                assert!(left.3 >= 66., "{column:?} AX nested content should scale");
+            }
+
+            let plain = node_frame(&mut engine, &scene, "plain");
+            let plain_title = node_frame(&mut engine, &scene, "plain-title");
+            assert_eq!(
+                plain.3,
+                (plain_title.3 + 2. * pad).max(min_height),
+                "{column:?} font={font} plain height"
+            );
+            assert_eq!(
+                plain_title.1,
+                (plain.3 - plain_title.3) / 2.,
+                "{column:?} font={font} plain centered"
+            );
+            assert!(plain_title.1 >= pad, "{column:?} font={font} plain top");
+            assert!(
+                plain.3 - (plain_title.1 + plain_title.3) >= pad,
+                "{column:?} font={font} plain bottom"
+            );
+
+            let sub_row = node_frame(&mut engine, &scene, "sub-row");
+            let sub_col = node_frame(&mut engine, &scene, "sub-col");
+            let sub_title = node_frame(&mut engine, &scene, "sub-title");
+            let sub_detail = node_frame(&mut engine, &scene, "sub-detail");
+            assert_eq!(
+                sub_col.3,
+                sub_title.3 + sub_detail.3 + sub_gap,
+                "{column:?} font={font} subtitle column avoids double padding"
+            );
+            assert_eq!(sub_col.1, pad, "{column:?} font={font} subtitle top");
+            assert_eq!(
+                sub_row.3,
+                sub_col.3 + 2. * pad,
+                "{column:?} font={font} subtitle row height"
+            );
+
+            let fixed = node_frame(&mut engine, &scene, "fixed");
+            let fixed_child = node_frame(&mut engine, &scene, "fixed-child");
+            assert_eq!(fixed.3, 68., "{column:?} font={font} fixed height");
+            assert_eq!(fixed_child.1, 8., "{column:?} font={font} fixed child y");
+
+            let boxed_sub_row = node_frame(&mut engine, &scene, "boxed-sub-row");
+            let boxed_sub = node_frame(&mut engine, &scene, "boxed-sub");
+            assert_eq!(boxed_sub_row.3, 56., "{column:?} font={font} boxed sub row");
+            assert_eq!(boxed_sub.1, 0., "{column:?} font={font} boxed sub y");
+
+            let pad_block = node_frame(&mut engine, &scene, "pad-block");
+            let pad_block_child = node_frame(&mut engine, &scene, "pad-block-child");
+            assert_eq!(pad_block_child.1, 4., "{column:?} font={font} pad-block y");
+            assert_eq!(pad_block.3, 58., "{column:?} font={font} pad-block height");
+
+            let pad_all = node_frame(&mut engine, &scene, "pad-all");
+            let pad_all_child = node_frame(&mut engine, &scene, "pad-all-child");
+            assert_eq!(pad_all_child.0, 8., "{column:?} font={font} pad-all x");
+            assert_eq!(pad_all_child.1, 8., "{column:?} font={font} pad-all y");
+            assert_eq!(pad_all.3, 66., "{column:?} font={font} pad-all height");
+
+            let tinted = node_frame(&mut engine, &scene, "tinted");
+            let tinted_child = node_frame(&mut engine, &scene, "tinted-child");
+            assert_eq!(
+                tinted.3,
+                40_f32.max(min_height),
+                "{column:?} font={font} tinted row omits block padding"
+            );
+            assert_eq!(
+                tinted_child.1,
+                (tinted.3 - 40.) / 2.,
+                "{column:?} font={font} tinted child y"
+            );
+
+            let tinted_sub_row = node_frame(&mut engine, &scene, "tinted-sub-row");
+            let tinted_sub_col = node_frame(&mut engine, &scene, "tinted-sub-col");
+            let tinted_sub_title = node_frame(&mut engine, &scene, "tinted-sub-title");
+            let tinted_sub_detail = node_frame(&mut engine, &scene, "tinted-sub-detail");
+            assert_eq!(
+                tinted_sub_col.3,
+                tinted_sub_title.3 + tinted_sub_detail.3 + sub_gap,
+                "{column:?} font={font} tinted subtitle col height"
+            );
+            assert_eq!(
+                tinted_sub_row.3,
+                tinted_sub_col.3.max(min_height),
+                "{column:?} font={font} tinted subtitle row omits block padding"
+            );
+            assert_eq!(
+                tinted_sub_col.1,
+                (tinted_sub_row.3 - tinted_sub_col.3) / 2.,
+                "{column:?} font={font} tinted subtitle col y"
+            );
+
+            let avatar_row = node_frame(&mut engine, &scene, "avatar-row");
+            let avatar = node_frame(&mut engine, &scene, "avatar");
+            if font == 17. {
+                assert_eq!(
+                    avatar_row.3,
+                    40. + 2. * pad,
+                    "{column:?} font={font} taller part pays row block padding"
+                );
+                assert_eq!(avatar.1, pad, "{column:?} font={font} avatar top");
+            } else {
+                assert!(
+                    avatar_row.3 > 40. + 2. * pad,
+                    "{column:?} font={font} AX avatar row grows with text"
+                );
+                assert!(avatar.1 >= pad, "{column:?} font={font} AX avatar top");
+            }
+        }
     }
 }

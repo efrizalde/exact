@@ -309,8 +309,8 @@ impl Drop for AccountJsCarrier {
 }
 
 fn unavailable(why: String) -> Reply {
-    Reply::Called(Err(CallFailure {
-        kind: CallFailureKind::Unavailable,
-        message: format!("app.ts: {why}"),
-    }))
+    Reply::Called(Err(CallFailure::new(
+        CallFailureKind::Unavailable,
+        format!("app.ts: {why}"),
+    )))
 }

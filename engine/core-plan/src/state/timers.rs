@@ -4,8 +4,6 @@ use super::*;
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 
-/// Maximum scheduled timer fires permitted in one clock advance (matches `exact_runner`).
-pub(super) const FIRE_LIMIT: usize = 4096;
 const FRAME_MS: f64 = 1000.0 / 60.0;
 
 /// Frame timer rows store `interval_ms == 0` and beat at the 60 Hz virtual frame.

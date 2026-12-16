@@ -426,3 +426,36 @@ component App:
         Some("Limited 202")
     );
 }
+
+#[test]
+fn type_only_imports_reach_the_checker_without_becoming_browser_modules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    std::fs::write(root.join("types.ts"), "export type {Name} from './name'").unwrap();
+    std::fs::write(root.join("name.ts"), "export type Name = string").unwrap();
+    for import in [
+        "import type {Name} from './types'",
+        "import {type Name} from './types'",
+        "type Name = import('./types').Name",
+        "import type {} from './types'; type Name = string",
+    ] {
+        let source = format!("{import};\nexport function greet(n: Name) {{ return n }}");
+        let (inputs, module) = esm::prepare(
+            &root,
+            &root.join("app.ts"),
+            source.into_bytes(),
+            &["greet".into()],
+            &plan,
+            &mut |p| p.canonicalize(),
+        )
+        .unwrap();
+        assert_eq!(
+            inputs.keys().collect::<Vec<_>>(),
+            ["app.ts", "name.ts", "types.ts"]
+        );
+        let mut assets = std::collections::BTreeMap::new();
+        module.attach(&mut Plan::new(&plan), &mut assets);
+        assert_eq!(assets.len(), 1);
+    }
+}

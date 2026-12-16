@@ -86,6 +86,27 @@ pub(super) fn in_column(
             return None;
         }
         let val = metrics::value(row, column);
+        if column == Column::Mac && id == exact_kernel_style::StyleId::BackgroundColor {
+            // The named Mac surface is a tint over the window or sheet. Its
+            // opaque fallback is for hosts that cannot resolve the name.
+            let surface = match row.name {
+                "grouped-card-fill" => Some((
+                    "-exact-secondary-grouped-background",
+                    "light-dark(#00000008, #ffffff08)",
+                )),
+                "grouped-ground" | "grouped-page-ground" => {
+                    Some(("-exact-grouped-background", "transparent"))
+                }
+                _ => None,
+            };
+            if let Some((role, default)) = surface {
+                let themed = plan
+                    .theme
+                    .iter()
+                    .any(|r| plan.str(r.role).eq_ignore_ascii_case(role));
+                return Some(Value::str(if themed { role } else { default }));
+            }
+        }
         if matches!(val, metrics::MetricValue::Text("unset")) {
             return Some(Value::Option(None));
         }
@@ -341,6 +362,15 @@ fn set(
             .map(Declaration::Paint);
     }
     let box_property = super::style_operand(id).filter(|&p| box_values::supports(p));
+    // Read a computed percentage from its original text before the row setter
+    // narrows it to f32. Authored dimensions still go through box_values.
+    if box_property.is_some()
+        && id.codec() == exact_kernel_style::StyleCodec::Dimension
+        && value.as_str().is_some_and(|s| s.trim_end().ends_with('%'))
+        && super::binding_closed_values(plan, binding, |_| Some(())).is_none()
+    {
+        return super::parse_scalar_open(plan, binding, value);
+    }
     if box_property.is_none()
         && !matches!(
             id,
@@ -596,6 +626,36 @@ fn set(
 /// representable answers for its own literals, one for each column that has one.
 pub fn metric(plan: &Plan, b: &BindingsRow, value: &Value, column: Column) -> Option<Declaration> {
     metric_with_roles(plan, b, value, column, DEFAULT_ALLOW_ROLES)
+}
+
+pub(super) fn appkit_metric(
+    plan: &Plan,
+    b: &BindingsRow,
+    value: &Value,
+    column: Column,
+) -> Option<Declaration> {
+    // A grouped card uses the Mac surface and the gap between rows.
+    // Its list still shares the other Apple layout metrics.
+    let column = match (column, b.written, value.as_str()) {
+        (
+            Column::Web,
+            false,
+            Some(
+                "-exact-grouped-card-fill"
+                | "-exact-grouped-card-radius"
+                | "-exact-grouped-separator-gap"
+                | "-exact-grouped-card-inset"
+                | "-exact-grouped-row-inset"
+                | "-exact-grouped-row-padding-end"
+                | "-exact-grouped-row-padding-block"
+                | "-exact-grouped-row-min-height"
+                | "-exact-grouped-page-ground"
+                | "-exact-grouped-ground",
+            ),
+        ) => Column::Mac,
+        _ => column,
+    };
+    metric_literal_colours(plan, b, value, column)
 }
 
 pub(super) fn metric_literal_colours(
@@ -936,6 +996,36 @@ pub(super) fn guards(
         }
     };
     Some(std::iter::once((false, guard)).chain(alias))
+}
+
+// Only rule out a percentage when the final value is known. A branch
+// could skip the last instruction and return a different unit.
+pub(super) fn may_return_percent(plan: &Plan, binding: &BindingsRow) -> bool {
+    use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
+    let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
+    let mut possible = true;
+    let mut fixed_suffix = false;
+    while !reader.is_empty() {
+        let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
+            return true;
+        };
+        let arg = args[0] as u32;
+        possible = match op {
+            Return => return possible,
+            Jump | JumpIfFalse | JumpIfNone | Map | Filter => return true,
+            Number | Add | Sub | Mul | Div | Rem | Neg | LoadIndex => false,
+            LoadSlot => plan.type_(plan.slot(SlotsId(arg)).ty).kind != TypeKind::Number,
+            LoadDerive => plan.type_(plan.derives[arg as usize].ty).kind != TypeKind::Number,
+            Concat => !fixed_suffix,
+            DropLocal => possible,
+            _ => true,
+        };
+        fixed_suffix = op == Str && {
+            let suffix = plan.str(StrId(arg)).trim_end();
+            !suffix.is_empty() && !suffix.ends_with('%')
+        };
+    }
+    true
 }
 
 /// A product needs the host reading even if a conditional overlay is absent

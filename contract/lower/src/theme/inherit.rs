@@ -461,15 +461,15 @@ component App
         text \"Hi\"
       list listStyle=\"inset-grouped\"
         section
-          row border-radius=\"control.radius\"
+          row testId=\"row-inline\" border-radius=\"control.radius\"
             column testId=\"cell-inline\" background-color=\"control.accent\"
               text \"Title\"
               text \"Sub\"
-          row class=InheritedCard
+          row testId=\"row-class\" class=InheritedCard
             column testId=\"cell-class\" class=InheritedCard
               text \"Title\"
               text \"Sub\"
-          row
+          row testId=\"row-solid\"
             column testId=\"cell-solid\" background-color=\"#ffffff\"
               text \"Title\"
               text \"Sub\"
@@ -524,8 +524,8 @@ component App
             exact_kernel_style::PropId::DefaultSurface
         ));
 
-        // 4. Grouped subtitle cells keep lines-padding-block when box rows are inherited dials.
-        for id in ["cell-inline", "cell-class"] {
+        // 4. Grouped rows and subtitle cells keep block padding when box rows are inherited dials.
+        for id in ["row-inline", "row-class", "cell-inline", "cell-class"] {
             let idx = node_by_test_id(&plan, id);
             assert!(
                 has_style(&plan, idx, exact_kernel_style::StyleId::PaddingTop),
@@ -536,16 +536,16 @@ component App
                 "{id}"
             );
         }
-        let solid = node_by_test_id(&plan, "cell-solid");
-        assert!(!has_style(
-            &plan,
-            solid,
-            exact_kernel_style::StyleId::PaddingTop
-        ));
-        assert!(!has_style(
-            &plan,
-            solid,
-            exact_kernel_style::StyleId::PaddingBottom
-        ));
+        for id in ["row-solid", "cell-solid"] {
+            let solid = node_by_test_id(&plan, id);
+            assert!(
+                !has_style(&plan, solid, exact_kernel_style::StyleId::PaddingTop),
+                "{id}"
+            );
+            assert!(
+                !has_style(&plan, solid, exact_kernel_style::StyleId::PaddingBottom),
+                "{id}"
+            );
+        }
     }
 }

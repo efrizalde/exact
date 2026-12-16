@@ -69,8 +69,22 @@ fn reflection_tracks_reachable_globals_and_struct_inputs() {
             (1, 2, BindingKind::TextureArray)
         ]
     );
-    let (_,r)=reflect_wgsl("struct Inputs {@location(7) uv:vec2f,@location(1) x:f32} @vertex fn vs(i:Inputs,@location(3) y:f32)->@builtin(position) vec4f{return vec4f(i.uv,i.x,y);}").unwrap();
-    assert_eq!(r.entries[0].vertex_inputs, [1, 3, 7]);
+    let (_, r) = reflect_wgsl(
+        "
+struct Inputs { @location(7) uv: vec2f, @location(1) x: u32 }
+@vertex fn vs(i: Inputs, @location(3) y: i32) -> @builtin(position) vec4f {
+    return vec4f(i.uv, f32(i.x), f32(y));
+}",
+    )
+    .unwrap();
+    assert_eq!(
+        r.entries[0].vertex_inputs,
+        [
+            VertexInput::new(1, ScalarKind::Uint),
+            VertexInput::new(3, ScalarKind::Sint),
+            VertexInput::new(7, ScalarKind::Float),
+        ]
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -495,8 +509,65 @@ fn held(wgsl: &str, layouts: &[VertexLayout]) -> Result<Vec<String>, String> {
     translate_metal(wgsl, layouts).map(|t| t.stages.into_iter().map(|s| s.entry_wgsl).collect())
 }
 
-/// The translation holds the entries `serves` names for the layouts, and refuses layouts
-/// whose formats disagree with an input's numeric kind, as the Vulkan bake does.
+#[test]
+fn another_vertex_entry_cannot_veto_a_compatible_layout() {
+    let packed = "
+@vertex fn packed(@location(0) bits:u32, @location(1) x:f32) -> @builtin(position) vec4f {
+    return vec4f(f32(bits) + x);
+}";
+    let plain =
+        "@vertex fn plain(@location(0) pos:vec4f) -> @builtin(position) vec4f { return pos; }";
+    let wgsl = &format!("{plain}{packed}");
+    let mut layout = at();
+    layout.stride = 16;
+    layout.attributes[0].format = VertexFormat::Float32x4;
+    assert_eq!(
+        held(wgsl, std::slice::from_ref(&layout)).unwrap(),
+        ["plain"]
+    );
+    let refusal = held(wgsl, &[layout.clone(), at()]).unwrap_err();
+    assert!(refusal.contains("duplicate vertex location 0"), "{refusal}");
+    let refusal = held(packed, std::slice::from_ref(&layout)).unwrap_err();
+    assert!(refusal.contains("disagrees with entry packed"), "{refusal}");
+    let mut second_only = normals();
+    second_only.attributes[0].format = VertexFormat::Uint32;
+    assert!(
+        held(packed, &[second_only])
+            .unwrap_err()
+            .contains("disagrees")
+    );
+    layout.attributes[0].format = VertexFormat::Uint32;
+    layout.attributes.push(VertexAttribute {
+        format: VertexFormat::Float32,
+        offset: 4,
+        location: 1,
+    });
+    assert_eq!(
+        held(wgsl, std::slice::from_ref(&layout)).unwrap(),
+        ["packed"]
+    );
+    layout.attributes[1].format = VertexFormat::Uint32;
+    let refusal = held(wgsl, &[layout]).unwrap_err();
+    assert!(refusal.contains("disagrees"), "{refusal}");
+}
+
+const MIXED_KINDS: &str = "
+@vertex fn real(@location(0) x: f32) -> @builtin(position) vec4f { return vec4f(x); }
+@vertex fn whole(@location(0) x: u32) -> @builtin(position) vec4f { return vec4f(f32(x)); }
+@fragment fn f() -> @location(0) vec4f { return vec4f(1.); }";
+
+fn single_input(format: VertexFormat) -> [VertexLayout; 1] {
+    [VertexLayout {
+        stride: 4,
+        step: VertexStep::Vertex,
+        attributes: vec![VertexAttribute {
+            format,
+            offset: 0,
+            location: 0,
+        }],
+    }]
+}
+
 #[test]
 fn translation_holds_the_entries_the_layouts_serve() {
     assert_eq!(held(ENTRIES, &[at()]).unwrap(), ["near", "far", "paint"]);
@@ -505,23 +576,54 @@ fn translation_holds_the_entries_the_layouts_serve() {
         ["near", "far", "lit", "paint"]
     );
     assert_eq!(held(ENTRIES, &[]).unwrap(), ["paint"]);
-    let kinds = "
-@vertex fn real(@location(0) x: f32) -> @builtin(position) vec4f { return vec4f(x); }
-@vertex fn whole(@location(0) x: u32) -> @builtin(position) vec4f { return vec4f(f32(x)); }
-@fragment fn f() -> @location(0) vec4f { return vec4f(1.); }";
-    for format in [VertexFormat::Float32, VertexFormat::Uint32] {
-        let layout = VertexLayout {
-            stride: 4,
-            step: VertexStep::Vertex,
-            attributes: vec![VertexAttribute {
-                format,
-                offset: 0,
-                location: 0,
-            }],
-        };
-        let refusal = held(kinds, &[layout]).unwrap_err();
-        assert!(refusal.contains("disagrees"), "{refusal}");
+    for (format, name) in [
+        (VertexFormat::Float32, "real"),
+        (VertexFormat::Unorm8x4, "real"),
+        (VertexFormat::Uint32, "whole"),
+    ] {
+        assert_eq!(
+            held(MIXED_KINDS, &single_input(format)).unwrap(),
+            [name, "f"]
+        );
     }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires the pinned SPIR-V validator"]
+fn vulkan_preflight_checks_the_named_entry_even_for_an_admitted_layout() {
+    let validator = SpirvValidator::open(
+        std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
+    )
+    .unwrap();
+    let floats = single_input(VertexFormat::Float32);
+    let ints = single_input(VertexFormat::Uint32);
+    let shader = bake_vulkan(MIXED_KINDS, &[&floats, &ints], &validator).unwrap();
+    assert_eq!(shader.vertex_layouts.len(), 2);
+    shader.render_entry(Stages::Fragment, b"f", &[]).unwrap();
+    assert!(shader.render_entry(Stages::Vertex, b"f", &floats).is_err());
+    for (layouts, valid, invalid) in [(&floats, "real", "whole"), (&ints, "whole", "real")] {
+        shader
+            .render_entry(Stages::Vertex, valid.as_bytes(), layouts)
+            .unwrap();
+        let err = shader
+            .render_entry(Stages::Vertex, invalid.as_bytes(), layouts)
+            .unwrap_err();
+        assert!(
+            err.contains(&format!(
+                "Vulkan vertex entry `{invalid}` has incompatible attributes"
+            )),
+            "{err}"
+        );
+    }
+    let err = shader
+        .render_entry(
+            Stages::Vertex,
+            b"real",
+            &single_input(VertexFormat::Unorm8x4),
+        )
+        .unwrap_err();
+    assert!(err.contains("missing Vulkan vertex layout"), "{err}");
 }
 
 #[cfg(target_os = "macos")]
@@ -560,6 +662,8 @@ fn every_entry_a_layout_serves_compiles_alone() {
 #[test]
 fn rewrite_registers_unused_modules_and_refuses_unserved_pipelines() {
     let wgsl = b"@fragment fn f() -> @location(0) vec4f { return vec4f(1.); }
+@vertex fn a(@location(0) x: f32) -> @builtin(position) vec4f { return vec4f(x); }
+@vertex fn u(@location(0) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i)); }
 @vertex fn v(@location(3) p: vec4f) -> @builtin(position) vec4f { return p; }";
     let h = Handle::new(0, 1);
     let module = Command::CreateShaderModule(
@@ -601,20 +705,34 @@ fn rewrite_registers_unused_modules_and_refuses_unserved_pipelines() {
         length: 1,
     };
     pipeline.vertices = vec![at()];
-    let mut bytes = wgsl.to_vec();
-    bytes.push(b'v');
-    let unserved = Frame {
+    let mut unserved = Frame {
         commands: vec![
             module,
             Command::CreateRenderPipeline(Handle::new(0, 1), pipeline),
         ],
-        bytes,
+        bytes: wgsl.to_vec(),
     };
-    let refusal = rewrite_frames(&[unserved], MetalTarget::MacOs, MetalMathMode::DefaultFast)
+    for entry in ['v', 'u', 'a'] {
+        if entry == 'a' {
+            // Only v reads location 3. The refusal must still name the requested a.
+            let Command::CreateRenderPipeline(_, desc) = &mut unserved.commands[1] else {
+                unreachable!()
+            };
+            desc.vertices[0].attributes[0].location = 3;
+            desc.vertices[0].attributes[0].format = VertexFormat::Uint32;
+        }
+        unserved.bytes.push(entry as u8);
+        let refusal = rewrite_frames(
+            std::slice::from_ref(&unserved),
+            MetalTarget::MacOs,
+            MetalMathMode::DefaultFast,
+        )
         .err()
         .unwrap();
-    assert!(
-        refusal.starts_with("a recorded pipeline names Vertex entry `v`"),
-        "{refusal}"
-    );
+        assert!(
+            refusal.starts_with(&format!("a recorded pipeline names Vertex entry `{entry}`")),
+            "{refusal}"
+        );
+        unserved.bytes.pop();
+    }
 }

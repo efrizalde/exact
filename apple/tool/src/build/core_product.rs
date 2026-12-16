@@ -64,7 +64,9 @@ pub(super) struct Selected {
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
     select_control: bool,
+    wall_clock: bool,
     pub(super) button_metrics: bool,
+    root_settings: bool,
     links: Option<String>,
 }
 
@@ -130,6 +132,24 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
     product_for(options, app, source, Own::Core, false)
 }
 
+/// Link a standalone Simulator app under the identity declared in its manifest.
+pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
+    let options = Options {
+        simulator: true,
+        development: false,
+        reference: false,
+    };
+    app_product_at(
+        options,
+        (app, source),
+        true,
+        false,
+        None,
+        BuildAction::LinkSimulatorApp,
+        None,
+    )
+}
+
 /// The paired build of any app on the current engine using the core product's own recipe.
 #[doc(hidden)]
 pub fn build_app_core_seed(options: Options, app: &str) -> Result<Product> {
@@ -178,6 +198,7 @@ impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
             BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
+            BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
             _ => (None, false),
@@ -201,7 +222,9 @@ impl Selected {
             bound_path: false,
             date_picker: false,
             select_control: false,
+            wall_clock: false,
             button_metrics: false,
+            root_settings: false,
             links: None,
         }
     }
@@ -398,6 +421,8 @@ impl Selected {
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
             self.images = images;
             self.select_control = exact_core_link::plan_uses_select(plan);
+            self.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
+            self.root_settings = plan.root_settings_required();
             let mut gaps = Vec::new();
             let development = self.development && self.packages.can_reuse_host();
             self.links = Some(
@@ -529,7 +554,9 @@ impl Selected {
             bound_path: self.bound_path,
             date_picker: self.date_picker,
             select_control: self.select_control,
+            wall_clock: self.wall_clock,
             button_metrics: self.button_metrics,
+            root_settings: self.root_settings,
             mac_store: None,
             mac_store_package: None,
             mac_store_sources: Vec::new(),
@@ -787,29 +814,21 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     }
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
-        if plan.button_metrics {
-            flags.extend(["--cfg", "exact_button_metrics"]);
-        }
-        if plan.select_control {
-            flags.extend(["--cfg", "exact_select_control"]);
-        }
-        if plan.bar_menus {
-            flags.extend(["--cfg", "exact_bar_menus"]);
-        }
-        if plan.file_picker {
-            flags.extend(["--cfg", "exact_file_input"]);
-        }
-        if plan.bound_path {
-            flags.extend(["--cfg", "exact_bound_path"]);
-        }
-        if plan.date_picker {
-            flags.extend(["--cfg", "exact_date_input"]);
-        }
-        if plan.wakelock {
-            flags.extend(["--cfg", "exact_wakelock"]);
-        }
-        if plan.uses_no_std() {
-            flags.extend(["--cfg", NO_STD]);
+        for (enabled, flag) in [
+            (plan.root_settings, "exact_root_settings"),
+            (plan.button_metrics, "exact_button_metrics"),
+            (plan.wall_clock, "exact_wall_clock"),
+            (plan.select_control, "exact_select_control"),
+            (plan.bar_menus, "exact_bar_menus"),
+            (plan.file_picker, "exact_file_input"),
+            (plan.bound_path, "exact_bound_path"),
+            (plan.date_picker, "exact_date_input"),
+            (plan.wakelock, "exact_wakelock"),
+            (plan.uses_no_std(), NO_STD),
+        ] {
+            if enabled {
+                flags.extend(["--cfg", flag]);
+            }
         }
         args.push("--config".into());
         args.push("profile.release.panic=\"abort\"".into());
@@ -849,7 +868,7 @@ fn dynamic_recipe(
             flags.extend(["--cfg", "exact_bound_path"]);
         }
         flags.extend(["--cfg", "exact_file_input"]);
-        flags.extend(["--cfg", "exact_select_control"]);
+        flags.extend(["--cfg", "exact_select_control", "--cfg", "exact_wall_clock"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
     for &cfg in extra_cfgs {
@@ -952,7 +971,9 @@ pub struct CoreArchivePlan {
     pub bound_path: bool,
     pub date_picker: bool,
     pub select_control: bool,
+    pub wall_clock: bool,
     pub button_metrics: bool,
+    pub root_settings: bool,
     pub mac_store: Option<PathBuf>,
     pub mac_store_package: Option<mac_store::Package>,
     /// Names of app calls routed to the native store.
@@ -965,6 +986,7 @@ impl CoreArchivePlan {
     pub fn uses_no_std(&self) -> bool {
         !self.development
             && !self.host_requires_std
+            && !self.root_settings
             && !self.button_metrics
             && !self.images
             && !self.worlds

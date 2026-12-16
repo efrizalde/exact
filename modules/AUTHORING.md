@@ -116,6 +116,7 @@ replaced separately.
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. The publisher bundles lazy imports into the same content-addressed module. A second output such as an extracted CSS file requires separate packaging. |
 | iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. Keep the shared lock at `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. |
+| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number` or `string` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` and needs a view). Streams, published values and view commands are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 
 For a dynamic Apple framework, select the platform directory
 `iphoneos`, `iphonesimulator` or `macosx` inside `Frameworks/`. Supply the
@@ -188,7 +189,7 @@ a result to whichever screen happens to be current.
 ### Build a widget
 
 Use [the input declaration](../apps/shop/modules/item-entry/module.contract)
-and its four providers to see the same prop, `prompt`, and event, `entered`,
+and its five providers to see the same prop, `prompt`, and event, `entered`,
 on each host. The binding names below follow the package `local/item-entry`
 and exported view `item-entry`.
 
@@ -206,6 +207,10 @@ and exported view `item-entry`.
   Override `views` with a map from the tag to an `ExactNativeFactory`.
   The factory receives the module, props and events. Return an
   `ExactNativeInstance` whose `view` is the Android control.
+- On Linux, implement `super::api::item_entry::Implementation` on
+  `pub struct ItemEntry`. Build the GTK control in `new(events: Events)`,
+  return it from `widget`, update it in `update(&mut self, props: Props)` and
+  call `events.emit_entered(value)` from its signal handler.
 
 For a command, implement `command(name, args)` on web,
 `override fun command(name: String, arguments: Map<String, Any?>)` on
@@ -247,8 +252,9 @@ answer, `exact verify` reports `verify.incomplete`. Test that call on its target
 
 For widgets, follow [the web roster](../apps/shop/modules/item-entry/web/index.mjs),
 [the UIKit provider](../apps/shop/modules/item-entry/ios/ItemEntry.swift),
-[the Kotlin factory](../apps/shop/modules/item-entry/android/ItemEntry.kt)
-or [the AppKit provider](../apps/shop/modules/item-entry/macos/ItemEntry.swift).
+[the Kotlin factory](../apps/shop/modules/item-entry/android/ItemEntry.kt),
+[the AppKit provider](../apps/shop/modules/item-entry/macos/ItemEntry.swift)
+or [the GTK provider](../apps/shop/modules/item-entry/linux/lib.rs).
 Explicit width and height work across hosts. On Android, a widget can
 call `events.intrinsicSize(width, height)` with positive dimensions in dp
 when its preferred size changes. The host ignores stale mount updates.
@@ -292,6 +298,13 @@ A web `present` operation receives the calling document and an abort signal
 in its second argument. Use the document's window for UI. Each live root
 owns its pending presentation. A second presentation while the first is
 outstanding returns a busy error.
+
+On Linux, a `present` operation in `Presentations` returns `Editor` for a
+modal GTK dialog, `WriteText` for `clipboard.write` or `RequestCamera` for
+`media.camera` (re-exported from `super::api`). After camera access is
+granted, the module's view calls `events.camera(mode, receive)` to stream
+frames or scan barcodes. A second presentation while one is pending returns
+a busy error.
 
 ## Open a link in the app
 

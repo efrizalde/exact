@@ -2,6 +2,32 @@ use super::*;
 use crate::api::Range;
 use exact_engine_api::{FailureKind, Reply};
 
+#[path = "test_driver_tests/clock_budget_tests.rs"]
+mod clock_budget_tests;
+#[path = "test_driver_tests/clock_real_tests.rs"]
+mod clock_real_tests;
+#[path = "test_driver_tests/controls_tests.rs"]
+mod controls_tests;
+#[path = "test_driver_tests/menu_tests.rs"]
+mod menu_tests;
+#[path = "test_driver_tests/source_error_code_tests.rs"]
+mod source_error_code_tests;
+#[path = "test_driver_tests/tap_name_tests.rs"]
+mod tap_name_tests;
+
+#[path = "test_driver_tests/back_guard_tests.rs"]
+mod back_guard_tests;
+#[path = "test_driver_tests/reload_tests.rs"]
+mod reload_tests;
+
+#[path = "test_driver_tests/scrollend_tests.rs"]
+mod scrollend_tests;
+
+#[path = "test_driver_tests/authored_scroll_tests.rs"]
+mod authored_scroll_tests;
+#[path = "test_driver_tests/select_text_tests.rs"]
+mod select_text_tests;
+
 const APP: &str = r#"type Item = {
   title: string,
 }
@@ -740,173 +766,6 @@ fn hostless_test_runs_type_and_request_assertions_on_notes() {
 }
 
 #[test]
-fn hostless_test_drives_select_range_dialog_modal_route_svg_role_and_app_ts() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.json"),
-        r#"{"app":{"id":"dev.exact.wave9","name":"Wave 9"}}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.ts"),
-        r#"export function doubleVal(n: number): { doubled: number; label: string } {
-  return { doubled: n * 2, label: "x2=" + (n * 2) };
-}
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
-        r#"routes nav:
-  home "/" render=build
-  detail "/detail" render=build
-
-type Calc = {
-  doubled: number,
-  label: string,
-}
-
-component App:
-  state city = "sf"
-  state level = 2
-  state cleared = false
-  resource calc = doubleVal(level) as shape Calc else empty(doubled=0, label="empty")
-
-  action setCity(v: string):
-    city = v
-  action setLevel(v: number):
-    level = v
-  action showConfirm:
-    showModal("confirm")
-  action doClear:
-    cleared = true
-  action openDetail:
-    nav = push(nav, "detail")
-
-  view:
-    main:
-      for e in stack(nav) key=e.id:
-        if e.name == "home":
-          column navigationKey=`${e.id}`:
-            svg viewBox="0 0 24 24" width=24 height=24 role="img" aria-label="Icon":
-              circle cx=12 cy=12 r=8
-            select value=city change=setCity aria-label="City" testId="city":
-              option value="sf" "San Francisco"
-              option value="ny" "New York"
-            text city testId="city-out"
-            input type="range" value=level min=0 max=10 input=setLevel aria-label="Level" testId="level"
-            text calc.label testId="calc-out"
-            button press=showConfirm testId="open-action-modal":
-              text "Show"
-            button commandfor="confirm" command="show-modal" testId="open-cmd-modal":
-              text "Cmd Show"
-            button press=openDetail testId="go-detail":
-              text "Detail"
-            text (cleared ? "cleared" : "active") testId="cleared-out"
-            dialog id="confirm" role="alertdialog" aria-label="Confirm":
-              text "Confirm reset?"
-              button commandfor="confirm" command="close" testId="cancel-clear":
-                text "Cancel"
-              button commandfor="confirm" command="close" press=doClear testId="confirm-clear":
-                text "Confirm"
-        else:
-          column navigationKey=`${e.id}` navigationPresentation="modal":
-            text "Detail sheet" testId="detail-out"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.test.contract"),
-        r#"test "drives select, range, app.ts, dialog, svg role=img, and modal route":
-  at "/"
-  expect text "city-out" == "sf"
-  expect text "calc-out" == "x2=4"
-  type "city" "ny"
-  expect text "city-out" == "ny"
-  type "level" "7"
-  expect text "calc-out" == "x2=14"
-  tap "open-action-modal"
-  tap "open-cmd-modal"
-  tap "confirm-clear"
-  expect text "cleared-out" == "cleared"
-  tap "go-detail"
-  expect text "detail-out" == "Detail sheet"
-"#,
-    )
-    .unwrap();
-    let outcome = exact_test(&dir.0, "app.test.contract");
-    assert!(
-        outcome.findings.is_empty(),
-        "select/range/dialog/svg/modal/app.ts test must pass under exact test: {:?}",
-        outcome.findings
-    );
-    assert_eq!(outcome.text, "1 tests, 0 failed");
-}
-
-#[test]
-fn hostless_test_suggests_near_match_testid_and_explains_missing_request_body() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.json"),
-        r#"{"app":{"id":"dev.exact.r8-hints","name":"Hints"}}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
-        r#"type Item = {
-  id: string,
-}
-
-source save(id: string) -> Item:
-  url "http://127.0.0.1:43210/items/{id}"
-  method "PATCH"
-  body json
-
-component App:
-  mutation saved as shape Item
-  action go:
-    send saved = save("1")
-  view:
-    main:
-      text "Hello" testId="Detail-name"
-      button press=go testId="save-btn":
-        text "Save"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.test.contract"),
-        r#"test "case typo suggests real testId":
-  at "/"
-  expect text "detail-name" == "Hello"
-
-test "missing request body explains JSON body":
-  at "/"
-  tap "save-btn"
-  expect request PATCH "http://127.0.0.1:43210/items/1"
-"#,
-    )
-    .unwrap();
-    let outcome = exact_test(&dir.0, "app.test.contract");
-    assert_eq!(outcome.text, "2 tests, 2 failed");
-    assert!(
-        outcome
-            .findings
-            .iter()
-            .any(|f| f.message.contains(r#"(did you mean "Detail-name"?)"#)),
-        "expected near-match testId hint: {:?}",
-        outcome.findings
-    );
-    assert!(
-        outcome.findings.iter().any(|f| f
-            .message
-            .contains("request carried a JSON body; include the expected body after the URL")),
-        "expected request body hint: {:?}",
-        outcome.findings
-    );
-}
-
-#[test]
 fn committed_state_assertions_read_the_live_plan() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(
@@ -1011,6 +870,76 @@ component App:
         )
         .unwrap();
     }
+}
+
+#[test]
+fn committed_state_assertions_count_a_list_by_its_length() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"type Row = { title: string, tags: string[] }
+type Shelf = { items: Row[], length: number }
+
+component App:
+  state rows = [Row(title="Hill", tags=["steep", "windy"]), Row(title="Bay", tags=["calm"])]
+  state blank: string[] = []
+  state shelf = Shelf(items=[Row(title="Cove", tags=["near"])], length=7)
+  derive cols = some(rows)
+  action push:
+    rows = rows.concat([Row(title="Peak", tags=["far"])])
+  action pop:
+    rows = rows.filter(r => r.title != "Hill")
+  view:
+    column:
+      button "Push" press=push testId="push"
+      button "Pop" press=pop testId="pop"
+"#,
+    )
+    .unwrap();
+    // The last five lines are false or unreadable; every line before them holds.
+    let script = r#"test "count committed lists"
+  expect state rows.length == 2
+  expect state rows.length in 2 3
+  expect state cols.length >= 2
+  expect state blank.length == 0
+  expect state rows.0.tags.length == 2
+  expect state shelf.items.length == 1
+  expect state shelf.length == 7
+  tap "push"
+  expect state rows.length == 3
+  expect state rows.2.tags.length == 1
+  tap "pop"
+  expect state rows.length <= 2
+  expect state rows.0.title == "Bay"
+  expect state rows.length == 3
+  expect state rows.length == "2"
+  expect state blank.length == []
+  expect state rows.length.extra == 2
+  expect state rows.foo == 2
+"#;
+    let mode = CompileMode::Authored;
+    let test = parse(&dir.0, script, mode).unwrap().remove(0);
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test,
+        mode,
+        |_, observed| {
+            assert!(observed.failures.is_empty(), "{observed:?}");
+            assert_eq!(
+                observed.assertions,
+                [
+                    "state rows.length: expected == 3, got 2",
+                    r#"state rows.length: expected == "2", got 2"#,
+                    "state blank.length: expected == [], got 0",
+                    r#"state rows.length.extra: cannot read "extra" through a list's length"#,
+                    r#"state rows.foo: invalid list index "foo": use a position or `length`"#,
+                ]
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1174,11 +1103,9 @@ component App:
     );
     let entry = "export { load } from './items';";
     write("app.ts", entry);
-    write(
-        "items.ts",
-        r#"let reads = 0;
-export function load() { return {title: "Hill " + (++reads)}; }"#,
-    );
+    let items = r#"let reads = 0;
+export function load() { return {title: "Hill " + (++reads)}; }"#;
+    write("items.ts", items);
     let source = r#"test "first"
   clock settle
   expect text "status" == "Hill 1"
@@ -1192,6 +1119,7 @@ test "second"
         assert_eq!(sources, ["load"]);
         let source =
             std::fs::read_to_string(app.join("items.ts")).map_err(|_| "missing items.ts")?;
+        std::fs::remove_file(app.join("items.ts")).unwrap();
         Ok(exact_js_ibex_compile::compile_module("items.ts", &source)
             .unwrap()
             .bytes)
@@ -1219,14 +1147,192 @@ test "second"
         .unwrap();
         if index == 0 {
             std::fs::remove_file(dir.0.join("app.ts")).unwrap();
-            std::fs::remove_file(dir.0.join("items.ts")).unwrap();
         }
     }
 
     write("app.ts", entry);
+    reload_tests::single_test_reload(&dir.0, items, build);
     let refused = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), build);
     assert!(
         refused.findings[0].message.contains("missing items.ts"),
         "{refused:?}"
     );
+}
+
+#[test]
+fn hostless_test_reads_and_types_date_and_time_inputs() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.json"),
+        r#"{"app":{"id":"com.example.sample","name":"Sample"},"host":{"ios":{}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state day = "2026-12-06"
+  state liveDay = "2026-12-06"
+  state log = ""
+  state meal = "12:30"
+  action pick(value: string):
+    day = value
+  action edit(value: string):
+    liveDay = value
+    log = "input " + value
+  action commit(value: string):
+    log = log + " change " + value
+  action pickMeal(value: string):
+    meal = value
+  view:
+    column:
+      input type="date" value=day min="2026-01-01" max="2026-12-31" change=pick aria-label="Day" testId="day"
+      input type="date" value=liveDay input=edit change=commit aria-label="Live day" testId="live-day"
+      input type="date" value=day disabled=true change=pick aria-label="Disabled day" testId="disabled-day"
+      input type="date" value=day readonly=true change=pick aria-label="Readonly day" testId="readonly-day"
+      input type="time" value=meal change=pickMeal aria-label="Meal" testId="meal"
+      text log testId="log"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "Read the date":
+  expect state day == "2026-12-06"
+  expect text "day" == "2026-12-06"
+  expect text "meal" == "12:30"
+
+test "Change the date":
+  type "day" "2026-12-07"
+  expect state day == "2026-12-07"
+  expect text "day" == "2026-12-07"
+  type "day" ""
+  expect state day == ""
+  expect text "day" == ""
+  type "live-day" "2026-12-08"
+  expect state liveDay == "2026-12-08"
+  expect text "live-day" == "2026-12-08"
+  expect text "log" == "input 2026-12-08 change 2026-12-08"
+  type "meal" "08:45"
+  expect state meal == "08:45"
+  expect text "meal" == "08:45"
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert!(
+        outcome.findings.is_empty(),
+        "date and time hostless tests must pass: {:?}",
+        outcome.findings
+    );
+    assert_eq!(outcome.text, "2 tests, 0 failed");
+
+    // Invalid dates, out-of-range dates, disabled, and readonly date controls are refused.
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "invalid leap day":
+  type "day" "2026-02-29"
+
+test "past max":
+  type "day" "2027-01-01"
+
+test "disabled date":
+  type "disabled-day" "2026-12-07"
+
+test "readonly date":
+  type "readonly-day" "2026-12-07"
+"#,
+    )
+    .unwrap();
+    let refused = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(refused.text, "4 tests, 4 failed", "{:?}", refused.findings);
+    assert_eq!(refused.findings.len(), 4, "{:?}", refused.findings);
+    for finding in &refused.findings {
+        assert!(
+            finding
+                .message
+                .contains("the Contract test's Type was refused"),
+            "unexpected finding: {finding:?}"
+        );
+    }
+}
+
+#[test]
+fn date_input_commit_survives_checkpoint_reopen_when_change_refuses() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state day = "2026-12-06"
+  state n = 1
+  state log = ""
+  action edit(v: string):
+    day = v
+    n = 0.5
+  action commit(parts: string, v: string):
+    log = parts + v
+  view:
+    input type="date" value=day input=edit change=commit(range(n).join(",")) aria-label="Day" testId="day"
+"#,
+    )
+    .unwrap();
+    let test = parse(
+        &dir.0,
+        "test \"boot\":\n  expect state day == \"2026-12-06\"\n",
+        CompileMode::Authored,
+    )
+    .unwrap()
+    .remove(0);
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test,
+        CompileMode::Authored,
+        |client, result| {
+            assert!(
+                result.assertions.is_empty() && result.failures.is_empty(),
+                "{result:?}"
+            );
+            let before = client.checkpoint();
+            let node = find(client, "day")?.expect("date node");
+            assert!(matches!(
+                call(
+                    client,
+                    Op::Input(Event::Text {
+                        node,
+                        text: "2026-12-07".into()
+                    })
+                )?,
+                Answer::Verdict(Verdict::Accepted)
+            ));
+            let after = client.checkpoint();
+            assert_ne!(after, before, "committed input must advance the checkpoint");
+            assert!(matches!(
+                call(client, Op::Reopen(after.clone()))?,
+                Answer::Url(_)
+            ));
+            assert_eq!(client.checkpoint(), after);
+            assert!(matches!(
+                call(client, Op::TestValue("day".into()))?,
+                Answer::TestValue(Ok(crate::api::TestValue::Text(ref s))) if s == "2026-12-07"
+            ));
+            assert!(matches!(
+                call(client, Op::TestValue("n".into()))?,
+                Answer::TestValue(Ok(crate::api::TestValue::Number(v))) if (v - 0.5).abs() < 1e-9
+            ));
+            assert!(matches!(
+                call(client, Op::TestValue("log".into()))?,
+                Answer::TestValue(Ok(crate::api::TestValue::Text(ref s))) if s.is_empty()
+            ));
+            assert!(matches!(
+                call(client, Op::Reopen(before.clone()))?,
+                Answer::Url(_)
+            ));
+            assert!(matches!(
+                call(client, Op::TestValue("day".into()))?,
+                Answer::TestValue(Ok(crate::api::TestValue::Text(ref s))) if s == "2026-12-06"
+            ));
+            Ok(())
+        },
+    )
+    .unwrap();
 }

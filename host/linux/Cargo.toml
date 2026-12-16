@@ -8,19 +8,57 @@ license.workspace = true
 description = "Linux host: the scene painted in whole pixels into a Wayland surface, or headless into a frame"
 publish = false
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
+
 [lib]
 bench = false
 
 [dependencies]
+url = { version = "2", optional = true }
+exact-auth-door = { path = "../../auth/door", optional = true }
+exact-auth-oauth = { path = "../../auth/oauth", optional = true }
+exact-secrets = { path = "../../secrets", optional = true }
+exact-motion = { path = "../../motion" }
 exact-core-engine = { path = "../../engine/core-engine" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-core-plan = { path = "../../engine/core-plan" }
+exact-engine-carrier = { path = "../../engine/carrier", optional = true }
 exact-engine-api = { path = "../../engine/api" }
 exact-plan = { path = "../../plan" }
+exact-vector = { path = "../../vector", optional = true }
 exact-scene = { path = "../../scene" }
+exact-schema = { path = "../../kernel/schema" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gstreamer = { version = "0.24", optional = true }
+gstreamer-app = { version = "0.24", optional = true }
+qrcodegen = { version = "=1.8.0", optional = true }
+exact-module-door = { path = "../../modules/door", optional = true }
+exact-module-schema = { path = "../../modules/schema", optional = true }
+exact-engine-origin = { path = "../../engine/origin", optional = true }
+sha2 = {version = "0.10", optional=true}
+exact-sdui-host = { path = "../../sdui/host", optional = true }
+exact-sdui-server = { path = "../../sdui/server", optional = true }
+exact-sdui-wire = { path = "../../sdui/wire", optional = true }
+exact-core = { path = "../../engine/core", optional = true }
+exact-origin-start = { path = "../../engine/origin-start", optional = true }
+exact-origin-state = { path = "../../engine/origin-state", optional = true }
+exact-partition-writer = { path = "../../engine/partition-writer", optional = true }
+exact-store-file-host = { path = "../../store/file-host", optional = true }
+exact-collection-door = { path = "../../engine/api/collections", optional = true }
+getrandom = { version = "0.4", optional = true }
+exact-linux-api = { path = "api", optional = true }
+exact-image-api = { path = "../../engine/api/images", optional = true }
+exact-store-api = { path = "../../store/api", optional = true }
+exact-store-sqlite = { path = "../../store/sqlite", optional = true }
+serde_json = { version = "1", optional = true }
+webkit6 = { version = "=0.5.0", optional = true }
+tempfile = { version = "3", optional = true }
+exact-markdown = { path = "../../markdown", optional = true }
 gtk4 = { version = "0.10", optional = true }
+pangocairo = { version = "0.21", optional = true }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
 futures-channel = { version = "0.3", optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
 rustix = { version = "1.1", features = ["event", "fs", "time"] }
@@ -29,14 +67,147 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
 [dev-dependencies]
+exact-module-door = { path = "../../modules/door" }
+exact-module-schema = { path = "../../modules/schema" }
+exact-js-ibex-compile = { path = "../../js/ibex-compile" }
+exact-auth-test-idp = { path = "../../auth/test-idp" }
+libloading = "0.8"
+exact-data-actor-api = { path = "../../data/actor-api" }
+exact-vector = { path = "../../vector" }
+sha2 = "0.10"
+tempfile = "3"
+exact-linux-api = { path = "api", features = ["account","script"] }
 contract = { path = "../../contract/cli" }
 png = "0.18"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"]}
+serde_json = "1"
 
-# A post-beta experiment (LLP 1231). Only the trial links GTK.
+# Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
+providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]
+queries = ["dep:exact-engine-carrier"]
+commands = ["desktop", "dep:exact-markdown", "exact-core-engine/form-controls"]
+showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
+region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
+drag-trial = ["desktop", "exact-core-engine/typed-drag"]
+reader-trial = ["desktop", "exact-core-engine/document-reader", "dep:tempfile", "dep:webkit6"]
+world-trial = ["desktop"]
+world-provider = ["world-trial"]
+swarm-trial = ["world-trial"]
+plant-trial = ["world-trial"]
+script = ["commands", "exact-linux-api/script"]
+documents = ["script", "dep:sha2"]
+account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
+origin = ["desktop", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]
+desktop = ["dep:exact-image-api", "dep:exact-vector", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
+reads = ["desktop", "dep:ureq"]
+sends = ["reads", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]
+local = ["desktop", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]
 gtk4 = ["dep:gtk4", "dep:futures-channel", "dep:futures-util"]
+
+[[bin]]
+name = "exact-linux-documents"
+path = "src/documents_main.rs"
+required-features = ["documents"]
+test = false
+
+[[bin]]
+name = "exact-linux-script"
+path = "src/script_main.rs"
+required-features = ["script"]
+test = false
+
+[[bin]]
+name = "exact-linux-account"
+path = "src/account_main.rs"
+required-features = ["account"]
+test = false
+
+[[example]]
+name = "gtk-transfer"
+path = "trials/gtk/transfer.rs"
+required-features = ["drag-trial"]
+
+[[example]]
+name = "gtk-reader"
+path = "trials/gtk/reader.rs"
+required-features = ["reader-trial"]
+
+[[example]]
+name = "gtk-showcase"
+path = "trials/gtk/showcase.rs"
+required-features = ["showcase"]
+
+[[example]]
+name = "gtk-world"
+path = "trials/gtk/world.rs"
+required-features = ["world-trial"]
 
 [[example]]
 name = "gtk-desktop"
 path = "trials/gtk/main.rs"
 required-features = ["gtk4"]
+
+[[example]]
+name = "gtk-inventory"
+path = "trials/gtk/inventory.rs"
+required-features = ["local", "reads"]
+
+[[example]]
+name = "gtk-notes"
+path = "trials/gtk/notes.rs"
+required-features = ["gtk4"]
+
+[[bin]]
+name = "exact-linux-regions"
+path = "src/regions_main.rs"
+required-features = ["region-provider"]
+
+[[bin]]
+name = "exact-linux-origin"
+path = "src/origin_main.rs"
+required-features = ["origin"]
+test = false
+
+[[bin]]
+name = "exact-linux-queries"
+path = "src/live_main.rs"
+required-features = ["desktop", "queries"]
+test = false
+
+[[bin]]
+name = "exact-linux-motion"
+path = "src/motion_main.rs"
+required-features = ["desktop"]
+test = false
+
+[[bin]]
+name = "exact-linux-commands"
+path = "src/commands_main.rs"
+required-features = ["commands"]
+test = false
+
+[[bin]]
+name = "exact-linux-desktop"
+path = "src/desktop_main.rs"
+required-features = ["desktop"]
+test = false
+
+[[bin]]
+name = "exact-linux-local"
+path = "src/local_main.rs"
+required-features = ["local"]
+test = false
+
+[[bin]]
+name = "exact-linux-sends"
+path = "src/sends_main.rs"
+required-features = ["sends"]
+test = false
+
+[[bin]]
+name = "exact-linux-reads"
+path = "src/reads_main.rs"
+required-features = ["reads"]
+test = false

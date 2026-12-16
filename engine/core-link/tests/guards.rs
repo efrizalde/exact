@@ -54,6 +54,34 @@ fn refused(plan: &Plan) -> Vec<String> {
 const COMPUTED: [&str; 2] = ["regions.style-binding.computed", "style-binding.computed"];
 
 #[test]
+fn uikit_links_the_press_cue_behind_each_supported_guard_call() {
+    for guard in [
+        "query.isEmpty()",
+        r#"query.includes("a")"#,
+        r#"query.startsWith("a")"#,
+        r#"query.endsWith("a")"#,
+        r#"query.indexOf("a") == 0"#,
+        r#"query.trim() == """#,
+        "query.length > 0",
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state query = ""
+  view:
+    button "Choose" -exact-press-haptic=({guard} ? "selection" : "none")
+"#
+        ))
+        .unwrap();
+        assert_eq!(
+            exact_core_plan::guard_calls(&plan),
+            exact_core_plan::GUARD_CALLS
+        );
+        let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        assert!(links.contains("PaintOp::press_haptic(1)"), "{guard}");
+    }
+}
+
+#[test]
 fn a_panel_requires_a_supported_guard_and_closed_display_values() {
     let nested =
         "display=(e.id == top(nav).id ? \"flex\" : (e.name == \"cart\" ? \"none\" : \"flex\"))";

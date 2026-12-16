@@ -325,24 +325,53 @@ pub(crate) fn passive_lists(plan: &Plan) -> bool {
                 {
                     return false;
                 }
-                let arm = r.arms.iter().next();
-                let mut rows = plan.nodes_at(None, arm);
-                let Some((index, row)) = rows.next() else {
-                    return false;
-                };
-                let child = Some(exact_plan::NodesId(index as u32));
-                rows.next().is_none()
-                    && plan.regions_at(None, arm).next().is_none()
-                    && plan.nodes_at(child, arm).next().is_none()
-                    && plan.regions_at(child, arm).next().is_none()
-                    && row.node_type == NodeType::Text as u8
-                    && row.handlers.len == 0
-                    && row.bindings.iter().all(|b| {
-                        let code = plan.binding(b).expr;
-                        delivered::own(plan.code(code)) && is_proven_o1_scalar_leaf(plan, code)
-                    })
+                scalar_text_arm(plan, r.arms.iter().next())
             })
     })
+}
+
+fn scalar_text_arm(plan: &Plan, arm: Option<exact_plan::ArmsId>) -> bool {
+    use exact_core_regions::template::delivered;
+    let ([index], []) = plan.children(None, arm) else {
+        return false;
+    };
+    let child = exact_plan::NodesId(*index as u32);
+    let row = plan.node(child);
+    row.node_type == exact_kernel_style::NodeType::Text as u8
+        && row.handlers.len == 0
+        && matches!(plan.children(Some(child), arm), ([], []))
+        && row.bindings.iter().all(|b| {
+            let code = plan.binding(b).expr;
+            delivered::own(plan.code(code)) && is_proven_o1_scalar_leaf(plan, code)
+        })
+}
+
+// The outer item already owns the entire expansion. Keep the qualified DOM
+// key on every child, but no separate cache for text computed from that child.
+fn nested_text(plan: &Plan, site: exact_plan::NodesId) -> bool {
+    use exact_core_regions::template::delivered;
+    use exact_plan::RegionKind;
+    let row = plan.node(site);
+    let Some(arm) = row.arm else { return false };
+    let list = plan.region(plan.arm(arm).region);
+    let (Some(outer), Some(parent)) = (list.arm, list.parent) else {
+        return false;
+    };
+    list.kind == RegionKind::Each
+        && plan.region(plan.arm(outer).region).kind == RegionKind::Each
+        && row.parent.is_none()
+        && plan.node(parent).arm == Some(outer)
+        && plan.node(parent).node_type == exact_kernel_style::NodeType::View as u8
+        && matches!(plan.children(Some(parent), Some(outer)), ([], [_]))
+        && !plan.facts.tx_split
+        && plan.component_uses.is_empty()
+        && plan.slots.iter().all(|s| s.owner.is_none())
+        && plan.derives.iter().all(|d| d.owner.is_none())
+        && !crate::mode::retained(plan)
+        && !crate::list_window::enabled(plan)
+        && delivered::own(plan.code(list.subject))
+        && delivered::own(plan.code(list.key))
+        && scalar_text_arm(plan, Some(arm))
 }
 
 pub(crate) fn enter_row(
@@ -361,6 +390,11 @@ pub(crate) fn enter_row(
                 .any(|(_, r)| r.kind == exact_plan::RegionKind::Each))
     {
         return Ok((None, None));
+    }
+    if !development && nested_text(plan, exact_plan::NodesId(id as u32)) {
+        let mut inner = scope.clone();
+        inner.direct_rows = true;
+        return Ok((None, Some(inner)));
     }
     let rp = crate::bindings::row_plan(plan, id, scope, development)?;
     let node_scope = rp.key.as_ref().map(|key| {

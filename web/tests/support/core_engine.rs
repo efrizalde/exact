@@ -401,10 +401,7 @@ impl<D: DataSource> TestRunner<D> {
                         };
                         let _ = self.engine.deliver(
                             &call.capability,
-                            Reply::Called(Err(CallFailure {
-                                kind,
-                                message: format!("{e:?}"),
-                            })),
+                            Reply::Called(Err(CallFailure::new(kind, format!("{e:?}")))),
                         );
                     }
                 }

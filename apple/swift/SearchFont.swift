@@ -30,8 +30,10 @@ func preserveSearchFont(_ field: UITextField, _ scene: Snapshot, _ id: UInt32) -
     return false
   }
   if let previous {
-    editor.adjustsFontForContentSizeCategory = previous.scales
+    // Re-enable scaling after restoring the font so UIKit applies the current category.
+    editor.adjustsFontForContentSizeCategory = false
     editor.font = previous.font
+    editor.adjustsFontForContentSizeCategory = previous.scales
     objc_setAssociatedObject(editor, SearchFont.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
   return true

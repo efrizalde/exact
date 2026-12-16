@@ -7,6 +7,17 @@ use crate::vocab::{NodeType, PropId};
 use exact_core::layout_seam::LayoutKind;
 use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
 
+pub(super) fn literal_clip_rule(
+    p: &Plan,
+    n: &exact_plan::NodesRow,
+    b: &exact_plan::BindingsRow,
+) -> bool {
+    NodeType::from_wire(n.node_type)
+        .is_some_and(|ty| matches!(ty, NodeType::Svg | NodeType::SvgGroup) || ty.is_svg_shape())
+        && crate::literal_value(p, b)
+            .is_some_and(|v| matches!(v.as_str(), Some("nonzero" | "evenodd")))
+}
+
 /// Whole minutes since midnight for a canonical HH:mm control value.
 pub fn clock_minutes(value: &str) -> Option<u16> {
     let [a @ b'0'..=b'2', b @ b'0'..=b'9', b':', c @ b'0'..=b'5', d @ b'0'..=b'9'] =
@@ -279,6 +290,26 @@ impl Site {
         }
     }
 
+    /// Only a compiler default can yield to a native inspector's material.
+    #[cfg(exact_native)]
+    pub fn implicit_background(&self, p: &Plan) -> bool {
+        if p.route_inspectors.is_empty() || self.declaration == crate::lists::VIEW {
+            return false;
+        }
+        let mut found = false;
+        for id in p.node(NodesId(self.declaration)).bindings.iter() {
+            let b = p.binding(id);
+            if b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::BackgroundColor as u16
+            {
+                if b.written {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
     /// The literal control type, read from the plan the site was made from.
     pub fn control<'p>(&self, p: &'p Plan) -> Option<&'p str> {
         self.control.map(|id| p.str(id))
@@ -314,7 +345,10 @@ fn button_size_word(p: &Plan, raw: &str) -> Option<u32> {
 }
 
 pub fn measured_button_style(word: &str) -> Option<u32> {
-    if !matches!(word, "plain" | "bordered" | "bordered-prominent" | "glass") {
+    if !matches!(
+        word,
+        "plain" | "bordered" | "bordered-prominent" | "glass" | "prominent-glass" | "clear-glass"
+    ) {
         return None;
     }
     exact_schema::BUTTON_STYLES
@@ -444,6 +478,13 @@ pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutK
         Some("radio") => LayoutKind::Checkbox,
         _ if role == Some("switch") => LayoutKind::Switch,
         _ => LayoutKind::Checkbox,
+    })
+}
+
+/// File inputs need a document picker on the target host.
+pub fn file_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    p.nodes.iter().enumerate().filter_map(|(i, n)| {
+        (form_control(p, &n) == Some(LayoutKind::File)).then_some(NodesId(i as u32))
     })
 }
 
@@ -713,6 +754,23 @@ pub(super) fn horizontal_ports<const LISTS: bool>(p: &Plan, children: &[usize]) 
         }
     }
     heights.into_iter().map(|h| h.is_some()).collect()
+}
+
+// Hosts apply nonnegative offsets from the physical origin. Open values
+// are checked when the driver converts the resolved style.
+pub(super) fn reverses_scroll(p: &Plan, binding: &exact_plan::BindingsRow) -> bool {
+    use exact_core::style_ir::FlexDirection;
+    let mut reversed = false;
+    // An omitted declaration in a conditional class clears the property.
+    // Keep visiting the other arms after that non-string value.
+    crate::code::binding_closed_values(p, binding, |v| {
+        reversed |= v
+            .as_str()
+            .and_then(FlexDirection::from_word)
+            .is_some_and(FlexDirection::reversed);
+        Some(())
+    });
+    reversed
 }
 
 // Scroll input takes the horizontal extent of a flex row. A literal hidden Y

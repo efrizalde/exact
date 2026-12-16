@@ -7,6 +7,9 @@ mod source;
 pub use revision::{revision_transition, revision_transition_retiring};
 pub use source::{is_counted, source_lines};
 
+/// Point both the queue and the source census at the same review before a raise.
+pub const SOURCE_REVIEW: &str = "llp/1177.010.000-reviewing-source-growth.principle.md";
+
 type Growth = (i64, String);
 type Rows = BTreeMap<String, Row>;
 

@@ -86,6 +86,7 @@ members = [
     "grants",
     "host/svg-file",
     "host/linux",
+    "host/linux/api",
     "host/macos",
     "host/terminal",
     "host/tui-stub",

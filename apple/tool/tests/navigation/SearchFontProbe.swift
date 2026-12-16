@@ -55,6 +55,25 @@ enum SearchFontProbe {
     else { return "restore replacement" }
     field.font = other
     guard preserveSearchFont(field, plain, 1), field.font == other else { return "live change" }
+    for scalesDuringOverride in [false, true] {
+      let bar = UISearchBar()
+      let editor = bar.searchTextField
+      editor.traitOverrides.preferredContentSizeCategory = .large
+      editor.updateTraitsIfNeeded()
+      editor.font = .preferredFont(forTextStyle: .body, compatibleWith: editor.traitCollection)
+      editor.adjustsFontForContentSizeCategory = true
+      let styled = scalesDuringOverride ? Snapshot(style: .init(weight: 600)) : Snapshot(size: 19)
+      guard !preserveSearchFont(editor, styled, 1) else { return "override" }
+      editor.adjustsFontForContentSizeCategory = scalesDuringOverride
+      editor.font = face
+      editor.traitOverrides.preferredContentSizeCategory = .extraExtraLarge
+      editor.updateTraitsIfNeeded()
+      let current = UIFont.preferredFont(
+        forTextStyle: .body, compatibleWith: editor.traitCollection)
+      guard preserveSearchFont(editor, plain, 1), editor.font == current else {
+        return "restore current size"
+      }
+    }
     return nil
   }
 

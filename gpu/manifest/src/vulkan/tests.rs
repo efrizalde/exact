@@ -40,11 +40,16 @@ fn sealed(mut a: BakedVulkanShader) -> Result<(), String> {
 #[test]
 fn seeded_vulkan_artifact_and_layout_substitutions_are_refused() {
     let mut artifact = base();
+    artifact.reflection.entries[0].vertex_inputs =
+        vec![exact_gpu_device::VertexInput::new(0, ScalarKind::Uint)];
     artifact.manifest_sha256 = artifact.digest();
     artifact.verify().unwrap();
     for edit in [
         |a: &mut BakedVulkanShader| a.modules[0][3] = 3,
         |a: &mut BakedVulkanShader| a.vertex_layouts[0][0] = 1,
+        |a: &mut BakedVulkanShader| {
+            a.reflection.entries[0].vertex_inputs[0].kind = ScalarKind::Float
+        },
     ] {
         let mut changed = artifact.clone();
         edit(&mut changed);

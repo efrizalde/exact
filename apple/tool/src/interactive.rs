@@ -423,7 +423,7 @@ pub fn launch_interactive(
 /// Spawn a PID-scoped simulator log stream forwarding lines to stderr.
 pub fn spawn_log_stream(udid: &str, pid: Option<u32>) -> Result<Child> {
     let predicate = log_predicate(pid);
-    Command::new("xcrun")
+    crate::tool_command("xcrun")
         .args([
             "simctl",
             "spawn",

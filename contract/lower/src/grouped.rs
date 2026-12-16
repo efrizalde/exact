@@ -1019,20 +1019,13 @@ fn styled(node: &Node, separated: bool, swiped: bool, class: ClassRows<'_>) -> N
         };
     }
     let stack = text_stack(class.cx, children);
-    // A stack of lines in the row (an author's `column` that is not the
-    // subtitle cell) keeps the cell's margins, as a hand-built cell pins its
-    // content to its content view's: the subtitle cell's space above and
-    // below (15 on iOS), as a `column` row has it. On the stack, not the row,
-    // so a taller part beside it (an avatar with its own margins) sets the
-    // height as before; a row whose author wrote its vertical padding has
-    // said the space. Without them its first line touched the card and its
-    // last the separator. Where the row itself is padded (the Mac's), the
-    // stack's share is nothing.
+    // Where the row itself is padded (`row-padding-block`), a stack's own
+    // `lines-padding-block` is zero; skip it when the author wrote row padding.
     let lines = !stack
         && !attrs.iter().any(|a| {
             matches!(
                 a.name.as_str(),
-                "padding" | "padding-top" | "padding-bottom"
+                "padding" | "padding-block" | "padding-top" | "padding-bottom"
             )
         });
     let row_height = mv("row-min-height", span);
@@ -1050,15 +1043,16 @@ fn styled(node: &Node, separated: bool, swiped: bool, class: ClassRows<'_>) -> N
         } else {
             attr("min-height", row_height, span)
         },
-        m("padding-top", "row-padding-block", span),
-        m("padding-bottom", "row-padding-block", span),
+    ];
+    sheet.extend(cell::row_padding(class.cx, attrs, children, class, span));
+    sheet.extend([
         s("font-size", BODY, span),
         attr("color", tint(ink), span),
         s("text-align", "start", span),
         // A word longer than its line breaks rather than running over the
         // value beside it, as a UILabel's does.
         s("overflow-wrap", "break-word", span),
-    ];
+    ]);
     // The standard cell's labels hyphenate (UIListContentConfiguration's text has a
     // hyphenationFactor of 1, iOS 27: "Guest Ander-son"). An author's own content is a custom
     // cell's, whose UILabel's factor is 0: CSS's `manual`.

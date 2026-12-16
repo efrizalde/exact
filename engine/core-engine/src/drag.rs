@@ -1,0 +1,288 @@
+//! In-process local text transfers (LLP 1263.003 and LLP 1231.000 D21).
+use super::{transfer, CoreEngine};
+use exact_core::SlotId;
+use exact_plan::EventKind;
+use exact_scene::Target;
+
+// The desktop session number is window-local. Its first value can
+// repeat in another window or after reloading the project.
+#[derive(Default, Clone)]
+pub(super) struct Owner(std::sync::Arc<()>);
+
+impl PartialEq for Owner {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Owner {}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Mount {
+    session: Owner,
+    node: u32,
+    generation: u32,
+    slot: SlotId,
+}
+
+/// A frozen link offer. Only the text has a public representation.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DragSource {
+    mount: Mount,
+    offer: transfer::Offer,
+}
+
+impl DragSource {
+    pub fn text(&self) -> &str {
+        &self.offer.payload[..self.offer.plain_end as usize]
+    }
+
+    fn item(&self) -> (&str, &str) {
+        let o = &self.offer;
+        (
+            &o.payload[o.html_end as usize..o.type_end as usize],
+            &o.payload[o.type_end as usize..o.data_end as usize],
+        )
+    }
+}
+
+/// Eligibility in the displayed frame is advisory until release.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DropReceiver {
+    mount: Mount,
+    policy: Option<(String, String)>,
+    observes: bool,
+    enabled: bool,
+}
+impl DropReceiver {
+    pub fn declared(&self) -> bool {
+        self.policy.is_some()
+    }
+
+    pub fn observes(&self) -> bool {
+        self.observes
+    }
+
+    pub fn accepts(&self, source: &DragSource) -> bool {
+        let (kind, data) = source.item();
+        self.enabled
+            && self.mount.session == source.mount.session
+            && self.policy.as_ref().is_some_and(|(accepted, rejected)| {
+                transfer::accepts(accepted, rejected, kind, data)
+            })
+    }
+}
+
+/// A drag can deliver at most once. Ending it consumes the worker's handle.
+pub struct LocalDrag {
+    source: DragSource,
+    released: bool,
+    previews: Vec<(Mount, [f64; 4])>,
+}
+
+impl CoreEngine {
+    fn drag_mount(&self, node: u32) -> Option<Mount> {
+        let scene = self.view.scene.snapshot();
+        let generation = scene.item(node)?.node.generation;
+        let slot =
+            self.live_native_slot(Target::new(scene.header.revision, node, generation), true)?;
+        Some(Mount {
+            session: self.drag_owner.clone()?,
+            node,
+            generation,
+            slot,
+        })
+    }
+
+    pub fn drag_source(&self, node: u32) -> Option<DragSource> {
+        let mount = self.drag_mount(node)?;
+        let reader = self.session.as_ref()?.reader();
+        let offer = transfer::offer(&reader.get(mount.slot)?.properties).ok()??;
+        if offer.files || offer.pictures || offer.html_end != offer.plain_end {
+            return None;
+        }
+        let source = DragSource { mount, offer };
+        let (kind, _) = source.item();
+        if !kind.starts_with("x-exact/") || kind.len() == 8 || source.text().contains('\0') {
+            return None;
+        }
+        Some(source)
+    }
+
+    pub fn drop_receiver(&self, node: u32) -> Option<DropReceiver> {
+        let generation = self.view.scene.snapshot().item(node)?.node.generation;
+        let session = self.session.as_ref()?;
+        let slot = session.shown_target(&self.view.numbers, node, generation)?;
+        let observes = [
+            EventKind::Dragenter,
+            EventKind::Dragover,
+            EventKind::Dragleave,
+        ]
+        .into_iter()
+        .any(|event| session.handler(slot, event).is_some());
+        let reader = session.reader();
+        let policy = transfer::drop_policy(&reader.get(slot)?.properties);
+        if !observes && policy.is_none() {
+            return None;
+        }
+        // A disabled receiver still shields the destination behind it.
+        Some(DropReceiver {
+            mount: Mount {
+                session: self.drag_owner.clone()?,
+                node,
+                generation,
+                slot,
+            },
+            policy,
+            observes,
+            enabled: self.drag_mount(node).is_some(),
+        })
+    }
+
+    pub fn begin_drag(&mut self, source: &DragSource) -> Result<Option<LocalDrag>, String> {
+        let node = source.mount.node;
+        if self.drag_source(node).as_ref() != Some(source) {
+            return Ok(None);
+        }
+        self.companion_event(node, EventKind::Dragstart, None)?;
+        Ok(Some(LocalDrag {
+            source: source.clone(),
+            released: false,
+            previews: Vec::new(),
+        }))
+    }
+
+    /// The point contains viewport x and y followed by receiver x and y.
+    pub fn drop_item(
+        &mut self,
+        drag: &mut LocalDrag,
+        receiver: &DropReceiver,
+        point: [f64; 4],
+    ) -> Result<bool, String> {
+        if std::mem::replace(&mut drag.released, true) || !receiver.accepts(&drag.source) {
+            return Ok(false);
+        }
+        let source = &drag.source.mount;
+        let mount = &receiver.mount;
+        if self.drag_mount(source.node).as_ref() != Some(source)
+            || self.drag_mount(mount.node).as_ref() != Some(mount)
+        {
+            return Ok(false);
+        }
+        let Some(session) = self.session.as_ref() else {
+            return Ok(false);
+        };
+        let reader = session.reader();
+        let Some(row) = reader.get(mount.slot) else {
+            return Ok(false);
+        };
+        let (kind, data) = drag.source.item();
+        let Some(payload) = transfer::payload(&row.properties, kind, data, point, EventKind::Drop)
+        else {
+            return Ok(false);
+        };
+        if session.handler(mount.slot, EventKind::Drop).is_none() {
+            return Ok(false);
+        }
+        self.companion_event(mount.node, EventKind::Drop, Some(payload))?;
+        drag.previews.retain(|(m, _)| m != mount);
+        Ok(true)
+    }
+
+    fn still_shown(&self, mount: &Mount) -> bool {
+        self.drag_owner.as_ref() == Some(&mount.session)
+            && self
+                .session
+                .as_ref()
+                .and_then(|s| s.shown_target(&self.view.numbers, mount.node, mount.generation))
+                == Some(mount.slot)
+    }
+
+    fn notify_drag(
+        &mut self,
+        source: &DragSource,
+        mount: &Mount,
+        point: [f64; 4],
+        event: EventKind,
+    ) -> Result<(), String> {
+        let present = if event == EventKind::Dragleave {
+            self.still_shown(mount)
+        } else {
+            self.drag_mount(mount.node).as_ref() == Some(mount)
+        };
+        if !present {
+            return Ok(());
+        }
+        let session = self.session.as_ref().unwrap();
+        if session.handler(mount.slot, event).is_none() {
+            return Ok(());
+        }
+        let reader = session.reader();
+        let Some(row) = reader.get(mount.slot) else {
+            return Ok(());
+        };
+        let (kind, data) = source.item();
+        if let Some(value) = transfer::payload(&row.properties, kind, data, point, event) {
+            self.companion_event(mount.node, event, Some(value))?;
+        }
+        Ok(())
+    }
+
+    /// The native hit supplies listeners from the innermost view outwards.
+    /// A fresh enter precedes the first over even when the point is unchanged.
+    pub fn preview_drag(
+        &mut self,
+        drag: &mut LocalDrag,
+        path: &[(DropReceiver, [f64; 4])],
+    ) -> Result<(), String> {
+        let source = &drag.source;
+        let eligible = !drag.released
+            && self.drag_mount(source.mount.node).as_ref() == Some(&source.mount)
+            && path
+                .iter()
+                .find(|(r, _)| r.declared())
+                .is_some_and(|(r, _)| {
+                    r.accepts(source)
+                        && self
+                            .drop_receiver(r.mount.node)
+                            .is_some_and(|live| live.mount == r.mount && live.accepts(source))
+                });
+        let mut next = Vec::new();
+        if eligible {
+            for (site, point) in path {
+                if site.observes
+                    && site.mount.session == source.mount.session
+                    && point.iter().all(|n| n.is_finite())
+                    && self.drag_mount(site.mount.node).as_ref() == Some(&site.mount)
+                    && (!site.declared() || site.accepts(source))
+                {
+                    next.push((site.mount.clone(), *point));
+                }
+            }
+        }
+        for (mount, point) in &drag.previews {
+            if !next.iter().any(|(m, _)| m == mount) {
+                self.notify_drag(source, mount, *point, EventKind::Dragleave)?;
+            }
+        }
+        for (mount, point) in next.iter().rev() {
+            let before = drag.previews.iter().find(|(m, _)| m == mount);
+            if before.is_none() {
+                self.notify_drag(source, mount, *point, EventKind::Dragenter)?;
+            }
+            if before.is_none_or(|(_, p)| p != point) {
+                self.notify_drag(source, mount, *point, EventKind::Dragover)?;
+            }
+        }
+        drag.previews = next;
+        Ok(())
+    }
+
+    pub fn end_drag(&mut self, mut drag: LocalDrag) -> Result<(), String> {
+        self.preview_drag(&mut drag, &[])?;
+        let source = drag.source.mount;
+        if self.still_shown(&source) {
+            self.companion_event(source.node, EventKind::Dragend, None)?;
+        }
+        Ok(())
+    }
+}

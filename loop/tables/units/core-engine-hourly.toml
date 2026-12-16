@@ -25,6 +25,8 @@ paths = [
     "engine/cost/src/rows.contract",
     "forma",
     "grants",
+    "host/linux/trials/gtk/controls.contract",
+    "host/macos/tests/select/app.contract",
     "host/svg-file",
     "js/value",
     "kernel",

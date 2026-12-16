@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use crate::block::BlockKind;
+use crate::block::{Block, BlockKind};
 use crate::inline::{angle_destination, decode_destination, titled_destination};
 use crate::style::Replacement;
 
@@ -293,6 +293,19 @@ pub fn embed(url: &str) -> Option<Embed> {
     }
 }
 
+// Skip the alignment row. The remaining cells borrow their original source.
+pub(crate) fn table_rows<'a, 'b>(
+    source: &'a str,
+    block: &'b Block,
+) -> impl Iterator<Item = Vec<&'a str>> + use<'a, 'b> {
+    block
+        .content
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| *n != 1)
+        .map(move |(_, r)| cells(&source[r.clone()]))
+}
+
 fn cells(line: &str) -> Vec<&str> {
     let t = line.trim();
     let t = t.strip_prefix('|').unwrap_or(t);
@@ -394,13 +407,7 @@ fn segments_inner<'a>(source: &'a str, limit: usize, split_fences: bool) -> Vec<
                 figure(line).map(|(caption, src, _)| Segment::Image { caption, src })
             }
             (BlockKind::Table, _) => Some(Segment::Table {
-                rows: block
-                    .content
-                    .iter()
-                    .enumerate()
-                    .filter(|(n, _)| *n != 1)
-                    .map(|(_, r)| cells(&source[r.clone()]))
-                    .collect(),
+                rows: table_rows(source, block).collect(),
             }),
             _ => None,
         };

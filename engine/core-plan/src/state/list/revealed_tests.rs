@@ -1251,3 +1251,28 @@ fn growing_a_local_list_keeps_rows_that_only_read_the_item() {
         }
     }
 }
+
+#[test]
+fn scrolling_a_time_into_view_formats_it_and_retires_the_old_deadline() {
+    let mut s = boot(
+        r#"component App
+  view
+    column
+      list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="window"
+        for i in range(100) key=i
+          row height=24
+            time datetime=(i < 30 ? -119000 : -300000) format="relative" testId=`age-${i}`
+"#,
+    );
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    assert!(s.target("age-50").is_none());
+    assert_eq!(s.due().unwrap().0, 1000.);
+    settle(&mut s, id, 1200.);
+    let age = s.target("age-50").unwrap();
+    assert_eq!(s.reader().get(age).unwrap().text, "5 min. ago");
+    assert_eq!(s.due().unwrap().0, 60000.);
+    s.advance(60000.).unwrap();
+    s.run_due().unwrap();
+    assert_eq!(s.reader().get(age).unwrap().text, "6 min. ago");
+}

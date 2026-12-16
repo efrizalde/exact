@@ -1,0 +1,37 @@
+routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  state members: string[] = []
+  state trail = ""
+  state item = "Empty"
+  state trace = ""
+  state preview = "None"
+  action mark(phase: string):
+    trace = trace + phase
+  action aim(e: DragEvent):
+    preview = `Items ${e.items.length}`
+  action begin:
+    trail = trail + "S"
+  action finish:
+    trail = trail + "E"
+  action take(e: DragEvent):
+    members = members.concat(e.items.map((it) => it.data))
+    item = e.items.map((it) => it.data).join("")
+    trail = trail + "D"
+    trace = trace + "D"
+  action clear:
+    members = []
+    item = "Empty"
+  view:
+    column width="100%" gap=12:
+      link href="/detail" draggable=true dataTransfer=DataTransfer(text="Peak", type="x-exact/card", data="item-41") dragstart=begin dragend=finish width=220 height=70:
+        text "Peak"
+      view width=280 height=90 dragenter=mark("P") dragleave=mark("p"):
+        view width=280 height=90 background-color="#dfeefe" dropAccept="x-exact/card" dropReject=members drop=take dragenter=mark("C") dragover=aim dragleave=mark("c"):
+          text "Drop here"
+          text item
+      button "Clear" press=clear
+      text `Events ${trail}`
+      text `Trace ${trace}`
+      text preview

@@ -160,14 +160,23 @@ pub(crate) fn prepare(
     let mut modules = Vec::new();
     let mut local = false;
     let mut required = vec![(0, required_exports.to_vec())];
-    while modules.len() < files.len() {
-        let file = files[modules.len()].clone();
+    // Finish the runtime graph first. A file reached both ways still gets one ESM index.
+    let mut types = BTreeSet::new();
+    while let Some(file) = files
+        .get(modules.len())
+        .cloned()
+        .or_else(|| types.pop_first())
+    {
         let name = file
             .strip_prefix(root)
             .map_err(|_| "module is outside the app")?
             .to_str()
             .ok_or("TypeScript module paths must be UTF-8")?
             .replace('\\', "/");
+        let type_only = modules.len() == files.len();
+        if type_only && inputs.contains_key(&name) {
+            continue;
+        }
         let bytes = match entry_bytes.take() {
             Some(bytes) => bytes,
             None => read_module(&file, &name)?,
@@ -175,7 +184,19 @@ pub(crate) fn prepare(
         let source =
             std::str::from_utf8(&bytes).map_err(|_| format!("{name} must be valid UTF-8"))?;
         let parent = file.parent().expect("canonical app file");
-        let module = transpile_and_admit(source, |specifier, names| {
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&allocator, source, SourceType::ts()).parse();
+        if let Some(error) = parsed.diagnostics.first() {
+            return Err(format!("{name} failed to parse: {error}"));
+        }
+        let semantic = oxc_semantic::SemanticBuilder::new()
+            .with_build_nodes(true)
+            .build(&parsed.program)
+            .semantic;
+        // Linking consumes runtime imports. Only the checker needs the rest.
+        let mut imports = parsed.module_record.requested_modules;
+        let link = |specifier: &str, names: Vec<String>| {
+            imports.remove(specifier);
             if specifier.starts_with("local/") {
                 for name in names {
                     if !plan.modules.iter().any(|m| {
@@ -194,16 +215,31 @@ pub(crate) fn prepare(
             });
             required.push((index, names));
             Ok(format!("./m{index}.mjs"))
-        })
-        .map_err(|reason| {
-            if modules.is_empty() {
-                reason
-            } else {
-                format!("{name}: {reason}")
+        };
+        if !type_only {
+            let module = transpile_and_admit(&semantic, link).map_err(|reason| {
+                if modules.is_empty() {
+                    reason
+                } else {
+                    format!("{name}: {reason}")
+                }
+            })?;
+            modules.push(module);
+        }
+        // Inline import("./file").Type has no static module request.
+        let inline = semantic
+            .nodes()
+            .iter()
+            .filter_map(|node| match node.kind() {
+                AstKind::TSImportType(t) => t.source.value.as_str(),
+                _ => None,
+            });
+        for specifier in imports.keys().map(|s| s.as_str()).chain(inline) {
+            if specifier.starts_with("./") || specifier.starts_with("../") {
+                types.insert(relative_module(root, parent, specifier, resolve)?);
             }
-        })?;
+        }
         inputs.insert(name, bytes);
-        modules.push(module);
     }
     let grouped = !local && required.len() > 1;
     for (index, names) in required {
@@ -445,20 +481,15 @@ fn check_object_pattern_purity(
 }
 
 fn transpile_and_admit(
-    source: &str,
+    semantic: &oxc_semantic::Semantic<'_>,
     mut resolve_import: impl FnMut(&str, Vec<String>) -> Result<String, String>,
 ) -> Result<(String, BTreeSet<String>), String> {
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, source, SourceType::ts()).parse();
-    if let Some(error) = parsed.diagnostics.first() {
-        return Err(format!("app.ts failed to parse: {error}"));
-    }
-
+    let source = semantic.source_text();
     let mut exports = BTreeSet::new();
     let mut remove: Vec<(usize, usize)> = Vec::new();
     let mut replace: Vec<(usize, usize, String)> = Vec::new();
 
-    for stmt in &parsed.program.body {
+    for stmt in &semantic.nodes().program().body {
         match stmt {
             ast::Statement::ImportDeclaration(import) => {
                 if import.import_kind.is_type() {
@@ -568,10 +599,6 @@ fn transpile_and_admit(
         }
     }
 
-    let built = oxc_semantic::SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(&parsed.program);
-    let semantic = &built.semantic;
     let scoping = semantic.scoping();
 
     // Reject unresolved references to forbidden/impure host globals.
@@ -1113,6 +1140,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     // Rollback replaces the pending row. Mark its spent answer before the recovery snapshot.
     format!(
         "{stream}function $appMessage(e){{try{{return String(e?.message??e)}}catch{{return 'module failure'}}}}\
+         function $appCode(e){{try{{for(let o=e,n=0;o&&(typeof o==='object'||typeof o==='function')&&n<32;n++,o=Object.getPrototypeOf(o)){{const d=Object.getOwnPropertyDescriptor(o,'code');if(d)return 'value' in d&&typeof d.value==='string'&&/^[\\x21-\\x7e]{{1,64}}$/.test(d.value)?d.value:'error';}}}}catch{{}}return 'error';}}\
          let $appMod=null,$appModP=null,$appSeq=0,$appPending=[];\
          {dispatch}{loader}\
          function appEsmSync(clear=true{selection}){{\
@@ -1134,7 +1162,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
                  const out={call};\
                  if(out&&typeof out.then==='function'){{row.pending=true;row.failed=false;row.failure=null;$appPending.push([i,seq,fnName,null,out]);}}\
                  else{{try{{row.value=row.decode(out);{immediate}row.pending=false;row.failed=false;row.failure=null;}}catch(de){{row.pending=false;row.failed=true;row.failure=['shape',fnName+': '+$appMessage(de),''];}}}}\
-               }}catch(e){{row.pending=false;row.failed=true;row.failure=['error',fnName+': '+$appMessage(e),''];}}\
+               }}catch(e){{row.pending=false;row.failed=true;row.failure=[$appCode(e),fnName+': '+$appMessage(e),''];}}\
              }}else{{\
                row.pending=true;row.failed=false;row.failure=null;\
                $appPending.push([i,seq,fnName,args,null]);\
@@ -1153,7 +1181,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
                  if(ok){{\
                    try{{cur.value=cur.decode(val);{landed}cur.failed=false;cur.failure=null;}}\
                    catch(e){{cur.failed=true;cur.failure=['shape',fnName+': '+$appMessage(e),''];}}\
-                 }}else{{cur.failed=true;cur.failure=['error',fnName+': '+$appMessage(val),''];}}\
+                 }}else{{cur.failed=true;cur.failure=[$appCode(val),fnName+': '+$appMessage(val),''];}}\
                }});\
                const row=resources[i];\
                if(verdict==='CommitRefused'&&!hidden&&row?.seq===seq){{\

@@ -622,6 +622,9 @@ impl super::SwiftHooks {
         self.chrome_badges = chrome && self.appearance;
         if self.chrome_badges {
             sources.push(crate::root().join("apple/swift/ChromeBadge.swift"));
+            if self.owner.inspector && self.window_host {
+                sources.push(crate::root().join("apple/swift/InspectorPaint.swift"));
+            }
         }
     }
 

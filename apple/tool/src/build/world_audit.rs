@@ -2,7 +2,7 @@
 //!
 //! Hostlessly testable on Linux and macOS:
 //! - Mechanical export extraction from `apple/world/include/exact_world.h` (`P15`).
-//! - Pre-`ld -r` demangled & mangled symbol audit refusing `naga` and development hooks
+//! - Pre-isolation demangled & mangled symbol audit refusing `naga` and development hooks
 //!   while permitting only the five `LLP 1183.012 V12` delivery refusal guards.
 //! - Object byte scanning for raw WGSL and development command markers outside verified
 //!   embedded `.shaders` slices.
@@ -10,18 +10,13 @@
 //!   `CARGO_ENCODED_RUSTFLAGS` / `RUSTFLAGS` merging (`'\u{1f}'`).
 
 use crate::Result;
-#[cfg(any(target_os = "macos", test))]
 use std::collections::BTreeSet;
 use std::fs;
-#[cfg(any(target_os = "macos", test))]
 use std::ops::Range;
-use std::path::Path;
-#[cfg(any(target_os = "macos", test))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Delivery-mode refusal guards in `exact_game_core::development` (LLP 1183.012 V12)
 /// intentionally retained in release worlds to reject `exact.dev/` commands.
-#[cfg(any(target_os = "macos", test))]
 const V12_DELIVERY_GUARDS_DEMANGLED: [&str; 5] = [
     "exact_game_core::development::topic_reserved",
     "exact_game_core::development::reserved",
@@ -30,7 +25,6 @@ const V12_DELIVERY_GUARDS_DEMANGLED: [&str; 5] = [
     "exact_game_core::development::recording",
 ];
 
-#[cfg(any(target_os = "macos", test))]
 const V12_DELIVERY_GUARDS_MANGLED: [&str; 5] = [
     "15exact_game_core11development14topic_reserved",
     "15exact_game_core11development8reserved",
@@ -39,7 +33,6 @@ const V12_DELIVERY_GUARDS_MANGLED: [&str; 5] = [
     "15exact_game_core11development9recording",
 ];
 
-#[cfg(any(target_os = "macos", test))]
 const FORBIDDEN_SYMBOL_PATTERNS: [&str; 9] = [
     "naga::",
     "4naga",
@@ -52,7 +45,6 @@ const FORBIDDEN_SYMBOL_PATTERNS: [&str; 9] = [
     "exact_session::test_driver",
 ];
 
-#[cfg(any(target_os = "macos", test))]
 const FORBIDDEN_WGSL_MARKERS: [&[u8]; 16] = [
     b"@vertex",
     b"@fragment",
@@ -253,7 +245,6 @@ pub(super) fn resolve_renderer_policy(
 
 /// Strips C `/* ... */` and `// ...` comments so mechanical header parsing reads
 /// only live C declarations.
-#[cfg(any(target_os = "macos", test))]
 fn strip_c_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
@@ -283,7 +274,6 @@ fn strip_c_comments(source: &str) -> String {
 
 /// Mechanically derives the exact required Mach-O `_exact_world_*` export set
 /// from `apple/world/include/exact_world.h` (LLP 1225.002 D3, P15).
-#[cfg(any(target_os = "macos", test))]
 pub(super) fn expected_world_exports(header_source: &str) -> Result<BTreeSet<String>> {
     let clean = strip_c_comments(header_source);
     let mut exports = BTreeSet::new();
@@ -316,28 +306,18 @@ pub(super) fn expected_world_exports(header_source: &str) -> Result<BTreeSet<Str
     Ok(exports)
 }
 
-/// Verifies post-`ld -r` `nm -gU` output against the exact header-derived
-/// export set, refusing empty output, missing required exports, and unexpected
-/// leaked global symbols (LLP 1225.002 D3).
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn verify_isolated_exports(nm_output: &str, expected: &BTreeSet<String>) -> Result<()> {
-    let mut found = BTreeSet::new();
-    for line in nm_output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.ends_with(':') {
-            continue;
-        }
-        if let Some(sym) = trimmed.split_whitespace().last() {
-            found.insert(sym.to_string());
-        }
-    }
+/// Both isolation methods must expose exactly the selected headers (LLP 1225.002 D3).
+pub(super) fn verify_isolated_exports(
+    found: &BTreeSet<String>,
+    expected: &BTreeSet<String>,
+) -> Result<()> {
     if found.is_empty() {
         return Err(
-            "isolated world object exported zero global symbols; refusing empty nm -gU output"
+            "isolated world object exported zero global symbols; refusing empty symbol table"
                 .into(),
         );
     }
-    let missing: Vec<&str> = expected.difference(&found).map(String::as_str).collect();
+    let missing: Vec<&str> = expected.difference(found).map(String::as_str).collect();
     if !missing.is_empty() {
         return Err(format!(
             "isolated world object is missing required exact_world.h exports: {}",
@@ -348,7 +328,7 @@ pub(super) fn verify_isolated_exports(nm_output: &str, expected: &BTreeSet<Strin
     let leaked: Vec<&str> = found.difference(expected).map(String::as_str).collect();
     if !leaked.is_empty() {
         return Err(format!(
-            "isolated world object exported unexpected global symbols: {}; fix: keep `-exported_symbol _exact_world_*` in `ld -r` and sync exact_world.h",
+            "isolated world object exported unexpected global symbols: {}. Check world isolation and the selected headers.",
             leaked.join(", ")
         )
         .into());
@@ -356,7 +336,6 @@ pub(super) fn verify_isolated_exports(nm_output: &str, expected: &BTreeSet<Strin
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn is_v12_delivery_guard(symbol: &str) -> bool {
     V12_DELIVERY_GUARDS_DEMANGLED
         .iter()
@@ -366,22 +345,18 @@ fn is_v12_delivery_guard(symbol: &str) -> bool {
             .any(|guard| symbol.contains(guard))
 }
 
-/// Audits pre-`ld -r` archive symbol output (`llvm-nm --defined-only --demangle`
+/// Audits pre-isolation archive symbol output (`llvm-nm --defined-only --demangle`
 /// or `nm -U`) requiring at least one defined symbol and refusing `naga` and
 /// development hooks while permitting only the five `LLP 1183.012 V12` refusal
 /// guards (LLP 1225.002 D2).
-#[cfg(any(target_os = "macos", test))]
 pub(super) fn audit_archive_symbols(nm_output: &str) -> Result<usize> {
     let mut parsed_count = 0usize;
     let mut forbidden = Vec::new();
     for line in nm_output.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.ends_with(':') {
-            continue;
-        }
-        // `nm` / `llvm-nm` rows have either `<addr> <type> <symbol...>` or `<symbol>`.
+        // Only an archive heading ends in a colon without an address and type.
         let symbol = extract_nm_symbol(trimmed);
-        if symbol.is_empty() {
+        if symbol.is_empty() || (symbol == trimmed && trimmed.ends_with(':')) {
             continue;
         }
         parsed_count += 1;
@@ -412,7 +387,6 @@ pub(super) fn audit_archive_symbols(nm_output: &str) -> Result<usize> {
     Ok(parsed_count)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn extract_nm_symbol(line: &str) -> &str {
     // Handle `0000000000001234 t exact_game_core::development::event` (preserving spaces inside demangled Rust symbols).
     let mut parts = line.splitn(2, char::is_whitespace);
@@ -435,7 +409,6 @@ fn extract_nm_symbol(line: &str) -> &str {
 /// Finds all exact byte ranges of verified embedded `.shaders` blobs inside an
 /// object/archive buffer so pre-embed/post-embed WGSL scans never false-positive
 /// on verified shader manifest bytes while still checking all other code and rodata.
-#[cfg(any(target_os = "macos", test))]
 pub(super) fn find_embedded_ranges(haystack: &[u8], blobs: &[Vec<u8>]) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     for blob in blobs {
@@ -459,7 +432,6 @@ pub(super) fn find_embedded_ranges(haystack: &[u8], blobs: &[Vec<u8>]) -> Vec<Ra
     ranges
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn overlaps_any(range: Range<usize>, excluded: &[Range<usize>]) -> bool {
     excluded
         .iter()
@@ -469,7 +441,6 @@ fn overlaps_any(range: Range<usize>, excluded: &[Range<usize>]) -> bool {
 /// Scans compiled object/archive bytes (excluding verified embedded `.shaders`
 /// byte ranges) for raw WGSL markers and `LLP 1183.012` development command
 /// markers (LLP 1225.002 D2).
-#[cfg(any(target_os = "macos", test))]
 pub(super) fn audit_object_bytes(
     bytes: &[u8],
     excluded_ranges: &[Range<usize>],
@@ -528,7 +499,6 @@ pub(super) fn audit_object_bytes(
 /// Extracts source-derived `exact.dev/` development command markers from a
 /// world package's `src/` tree (if any) so inlined dev command literals are
 /// caught alongside symbols (LLP 1225.002 D2).
-#[cfg(any(target_os = "macos", test))]
 pub(super) fn derive_world_dev_markers(world_dirs: &[PathBuf]) -> Vec<String> {
     let mut markers = BTreeSet::new();
     for dir in world_dirs {
@@ -538,7 +508,6 @@ pub(super) fn derive_world_dev_markers(world_dirs: &[PathBuf]) -> Vec<String> {
     markers.into_iter().collect()
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn collect_dev_markers_in_dir(dir: &Path, out: &mut BTreeSet<String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;

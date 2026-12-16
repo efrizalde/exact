@@ -1,4 +1,4 @@
-//! Native `ReorderDrop` validation and dispatch in `CoreEngine` (`LLP 1215.004` D3, P13).
+//! Shared `ReorderDrop` validation and dispatch in `CoreEngine` (`LLP 1215.004` D3, P13).
 
 use super::*;
 #[cfg(exact_core_no_std)]
@@ -37,93 +37,12 @@ where
         {
             return Verdict::Dropped;
         }
-        let Some(session) = self.session.as_ref() else {
-            return Verdict::Dropped;
-        };
-        let Some(target_id) =
-            session.shown_target(&self.view.numbers, target.node, target.generation)
+        let Some((target_id, item_val, before_val, record_val)) =
+            self.prepare_drop(target.node, target.generation, p)
         else {
             return Verdict::Dropped;
         };
-        if session
-            .handler(target_id, exact_plan::EventKind::Reorderdrop)
-            .is_none()
-        {
-            return Verdict::Dropped;
-        }
-        let reader = session.reader();
-        if !slot_live(&reader, target_id) {
-            return Verdict::Dropped;
-        }
-        let Some(target_row) = reader.get(target_id) else {
-            return Verdict::Dropped;
-        };
-        if !self
-            .view
-            .sites
-            .site(session.core(), target_id)
-            .is_some_and(|(_, site)| site.node_type == NodeType::List as u8)
-        {
-            return Verdict::Dropped;
-        }
-        let target_authored_id = target_row
-            .properties
-            .owned(StringProperty::Id)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        if target_authored_id != p.to_list_id {
-            return Verdict::Dropped;
-        }
-        let target_group = carried_str(&target_row.properties, PropId::ReorderGroup);
-
-        let source_id = if p.from_list_id == p.to_list_id {
-            target_id
-        } else {
-            let Some(group) = target_group.as_deref().filter(|g| !g.is_empty()) else {
-                return Verdict::Dropped;
-            };
-            let Some(src) = self.find_unique_group_list(session, &reader, group, &p.from_list_id)
-            else {
-                return Verdict::Dropped;
-            };
-            src
-        };
-
-        let item_ident = format!("s:{}", p.item_key);
-        let before_ident = p.before_key.as_deref().map(|b| format!("s:{b}"));
-
-        // Validate against full SizeIndex (works even when source scrolled off-screen).
-        let Some(current_next) = session.list_reorder_next_key(source_id, &item_ident) else {
-            return Verdict::Dropped;
-        };
-        if let Some(ref b_ident) = before_ident {
-            if !session.list_reorder_has_key(target_id, b_ident) {
-                return Verdict::Dropped;
-            }
-        }
-        if source_id == target_id {
-            if current_next == before_ident {
-                return Verdict::Dropped;
-            }
-        } else if session.list_reorder_has_key(target_id, &item_ident) {
-            return Verdict::Dropped;
-        }
-
-        // Record PendingDrop anchor exclusion before running the action.
         let session = self.session.as_mut().expect("mounted session");
-        session.list_remember_reorder_drop(target_id, item_ident.clone(), before_ident);
-        if source_id != target_id {
-            session.list_remember_reorder_drop(source_id, item_ident, None);
-        }
-
-        let item_val = Value::str(&p.item_key);
-        let before_val = p
-            .before_key
-            .as_deref()
-            .map_or(Value::NONE, |b| Value::some(Value::str(b)));
-        let record_val =
-            Value::record(vec![Value::str(&p.from_list_id), Value::str(&p.to_list_id)]);
         let sample = {
             #[cfg(not(exact_core_no_std))]
             let cached = self.timing.arm.turn_sample;
@@ -174,7 +93,81 @@ where
         Verdict::Accepted
     }
 
-    #[cfg(exact_native)]
+    pub(super) fn prepare_drop(
+        &mut self,
+        node: u32,
+        generation: u32,
+        p: exact_scene::ReorderDropPayload,
+    ) -> Option<(exact_core::SlotId, Value, Value, Value)> {
+        let session = self.session.as_ref()?;
+        let target_id = session.shown_target(&self.view.numbers, node, generation)?;
+        session.handler(target_id, exact_plan::EventKind::Reorderdrop)?;
+        let reader = session.reader();
+        if !slot_live(&reader, target_id) {
+            return None;
+        }
+        let target_row = reader.get(target_id)?;
+        if !self
+            .view
+            .sites
+            .site(session.core(), target_id)
+            .is_some_and(|(_, site)| site.node_type == NodeType::List as u8)
+        {
+            return None;
+        }
+        let target_authored_id = target_row
+            .properties
+            .owned(StringProperty::Id)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if target_authored_id != p.to_list_id {
+            return None;
+        }
+        let target_group = carried_str(&target_row.properties, PropId::ReorderGroup);
+
+        let source_id = if p.from_list_id == p.to_list_id {
+            target_id
+        } else {
+            let group = target_group.as_deref().filter(|g| !g.is_empty())?;
+            self.find_unique_group_list(session, &reader, group, &p.from_list_id)?
+        };
+
+        let item_ident = format!("s:{}", p.item_key);
+        let before_ident = p.before_key.as_deref().map(|b| format!("s:{b}"));
+
+        // The full index retains the source even after it scrolls out of view.
+        let current_next = session.list_reorder_next_key(source_id, &item_ident)?;
+        if let Some(ref b_ident) = before_ident {
+            if !session.list_reorder_has_key(target_id, b_ident) {
+                return None;
+            }
+        }
+        if source_id == target_id {
+            if current_next == before_ident {
+                return None;
+            }
+        } else if session.list_reorder_has_key(target_id, &item_ident) {
+            return None;
+        }
+
+        // Record PendingDrop anchor exclusion before running the action.
+        let session = self.session.as_mut().expect("mounted session");
+        session.list_remember_reorder_drop(target_id, item_ident.clone(), before_ident);
+        if source_id != target_id {
+            session.list_remember_reorder_drop(source_id, item_ident, None);
+        }
+
+        let item_val = Value::str(&p.item_key);
+        let before_val = p
+            .before_key
+            .as_deref()
+            .map_or(Value::NONE, |b| Value::some(Value::str(b)));
+        let record_val =
+            Value::record(vec![Value::str(&p.from_list_id), Value::str(&p.to_list_id)]);
+        Some((target_id, item_val, before_val, record_val))
+    }
+
     fn find_unique_group_list(
         &self,
         session: &exact_core_plan::Session<DATA, SELECT>,
@@ -214,7 +207,6 @@ where
     }
 }
 
-#[cfg(exact_native)]
 fn slot_live(reader: &ReaderProjection, id: exact_core::SlotId) -> bool {
     reader.get(id).is_some()
         && reader
@@ -236,7 +228,6 @@ fn slot_live(reader: &ReaderProjection, id: exact_core::SlotId) -> bool {
             .is_none()
 }
 
-#[cfg(exact_native)]
 fn carried_str(props: &exact_core::scene_delta::Properties, prop: PropId) -> Option<String> {
     match props.carried()?.get(prop as u16) {
         Some(ColValue::Str(s)) => s.try_string().ok(),
@@ -244,7 +235,6 @@ fn carried_str(props: &exact_core::scene_delta::Properties, prop: PropId) -> Opt
     }
 }
 
-#[cfg(exact_native)]
 fn carried_num(props: &exact_core::scene_delta::Properties, prop: PropId) -> Option<f64> {
     match props.carried()?.get(prop as u16) {
         Some(ColValue::Int(n)) => Some(*n as f64),
@@ -253,7 +243,6 @@ fn carried_num(props: &exact_core::scene_delta::Properties, prop: PropId) -> Opt
     }
 }
 
-#[cfg(exact_native)]
 fn carried_bool(props: &exact_core::scene_delta::Properties, prop: PropId) -> Option<bool> {
     match props.carried()?.get(prop as u16) {
         Some(ColValue::Bool(b)) => Some(*b),
@@ -270,6 +259,77 @@ pub(super) fn publish_reorder(
     sides: &mut exact_scene::Sides,
 ) {
     use exact_scene::Reorder;
+    collect_reorder(
+        core,
+        reader,
+        numbers,
+        |id| site_of(id).is_some_and(|(_, s)| s.node_type == NodeType::List as u8),
+        |part| {
+            let (record, text) = match part {
+                ReorderPart::List {
+                    node,
+                    count,
+                    first_y,
+                    mut id,
+                    group,
+                } => {
+                    let len = u32::try_from(id.len()).unwrap_or(u32::MAX);
+                    id.push_str(&group);
+                    (Reorder::new(node, 0, 0, 0, 0, count, len, first_y), id)
+                }
+                ReorderPart::Row {
+                    node,
+                    list,
+                    index,
+                    key,
+                } => (Reorder::new(node, 1, list, node, 0, index, 0, 0.), key),
+                ReorderPart::Handle {
+                    node,
+                    list,
+                    row,
+                    disabled,
+                    id,
+                } => (
+                    Reorder::new(node, 2, list, row, u32::from(disabled), 0, 0, 0.),
+                    id,
+                ),
+            };
+            crate::publication::insert(sides, record, text);
+        },
+    );
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReorderPart {
+    List {
+        node: u32,
+        count: u32,
+        first_y: f32,
+        id: String,
+        group: String,
+    },
+    Row {
+        node: u32,
+        list: u32,
+        index: u32,
+        key: String,
+    },
+    Handle {
+        node: u32,
+        list: u32,
+        row: u32,
+        disabled: bool,
+        id: String,
+    },
+}
+
+pub(super) fn collect_reorder(
+    core: &exact_core_plan::paint::Reader<'_>,
+    reader: &ReaderProjection,
+    numbers: &exact_core::scene_names::NodeNumbers,
+    is_list: impl Fn(exact_core::SlotId) -> bool,
+    mut emit: impl FnMut(ReorderPart),
+) {
     let mut lists_with_handles: alloc::collections::BTreeSet<exact_core::SlotId> =
         alloc::collections::BTreeSet::new();
     let mut handle_rows: Vec<(u32, u32, u32, bool, String)> = Vec::new();
@@ -305,7 +365,7 @@ pub(super) fn publish_reorder(
                 row_node = numbers.held(slot).unwrap_or(0);
             }
             if slot != row.id
-                && site_of(slot).is_some_and(|(_, s)| s.node_type == NodeType::List as u8)
+                && is_list(slot)
                 && cur_row
                     .properties
                     .owned(StringProperty::Id)
@@ -335,7 +395,7 @@ pub(super) fn publish_reorder(
         let Some(row) = reader.node_at(i) else {
             continue;
         };
-        if !site_of(row.id).is_some_and(|(_, s)| s.node_type == NodeType::List as u8) {
+        if !is_list(row.id) {
             continue;
         }
         let Ok(Some(id)) = row.properties.owned(StringProperty::Id) else {
@@ -359,15 +419,13 @@ pub(super) fn publish_reorder(
         } else {
             0.
         };
-        let id_len = u32::try_from(id.len()).unwrap_or(u32::MAX);
-        let mut text = String::with_capacity(id.len() + group.len());
-        text.push_str(&id);
-        text.push_str(&group);
-        crate::publication::insert(
-            sides,
-            Reorder::new(list_node, 0, 0, 0, 0, total_count, id_len, first_y),
-            text,
-        );
+        emit(ReorderPart::List {
+            node: list_node,
+            count: total_count,
+            first_y,
+            id,
+            group,
+        });
         active_lists.insert(row.id, list_node);
     }
 
@@ -392,28 +450,21 @@ pub(super) fn publish_reorder(
         let logical_index = carried_num(&row.properties, PropId::AccessibilityPosInSet)
             .map(|v| (v as i64).saturating_sub(1).max(0) as u32)
             .unwrap_or(0);
-        crate::publication::insert(
-            sides,
-            Reorder::new(row_node, 1, list_node, row_node, 0, logical_index, 0, 0.),
-            raw_key,
-        );
+        emit(ReorderPart::Row {
+            node: row_node,
+            list: list_node,
+            index: logical_index,
+            key: raw_key,
+        });
     }
-
-    for (handle_node, list_node, row_node, disabled, target_id) in handle_rows {
-        crate::publication::insert(
-            sides,
-            Reorder::new(
-                handle_node,
-                2,
-                list_node,
-                row_node,
-                u32::from(disabled),
-                0,
-                0,
-                0.,
-            ),
-            target_id,
-        );
+    for (node, list, row, disabled, id) in handle_rows {
+        emit(ReorderPart::Handle {
+            node,
+            list,
+            row,
+            disabled,
+            id,
+        });
     }
 }
 

@@ -478,14 +478,6 @@ impl<const SELECT: u32> Session<true, SELECT> {
             .map_or_else(Vec::new, |data| data.take_cancelled())
     }
 
-    /// Whether root resource `index` currently holds a live-confirmed answer (`current(r)`).
-    pub fn is_resource_current(&self, index: usize) -> bool {
-        self.state
-            .as_ref()
-            .and_then(|s| s.data.as_ref())
-            .is_some_and(|d| d.is_current(index))
-    }
-
     pub fn work_events(&mut self) -> Events {
         self.state
             .as_mut()
@@ -664,6 +656,14 @@ impl<const SELECT: u32> Session<true, SELECT> {
 }
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
+    /// Whether root resource `index` currently holds a live-confirmed answer (`current(r)`).
+    pub fn is_resource_current(&self, index: usize) -> bool {
+        self.state
+            .as_ref()
+            .and_then(|s| s.data.as_ref())
+            .is_some_and(|d| d.is_current(index))
+    }
+
     pub fn resource_value(&self, index: usize) -> Option<&Value> {
         if !DATA {
             return None;
@@ -748,7 +748,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 fires = 0;
                 last_at = Some(at.to_bits());
             }
-            if fires >= timers::FIRE_LIMIT {
+            if fires >= crate::TIMER_FIRE_LIMIT {
                 exhausted = true;
                 break;
             }

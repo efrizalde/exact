@@ -4,7 +4,6 @@
 //! library that registers it (`libexact_surface.so`) supplies the two native
 //! calls it needs; this crate holds no unsafe code.
 
-use crate::audio::MobileAudioController;
 use crate::host::{AndroidFrameHost, PlatformClocks};
 use crate::hosted::{chosen, Registered};
 use crate::keys::android_keycode_to_physical;
@@ -13,6 +12,7 @@ use crate::pump::{Lease, Pump};
 use crate::readings::DevelopmentReadings;
 use crate::save::AtomicSaveWriter;
 use crate::vulkan::{select_capabilities, Owner, VulkanSurface, CAPABILITIES};
+use crate::MobileAudioController;
 use exact_android_shell::android::{Boot, NativeWindow, Product};
 use exact_android_shell::{FrameHandle, OsTextCallbacks};
 use exact_game_host::{AudioPull, MobileAudioStream, OsTextBridge, Refusal};
@@ -45,6 +45,10 @@ pub trait Library {
 struct ShellOsTextBridge(OsTextCallbacks);
 
 impl OsTextBridge for ShellOsTextBridge {
+    fn backend_name(&self) -> &'static str {
+        "AndroidCanvas"
+    }
+
     fn shape_line(&self, text: &str, size_px: f32, bold: bool) -> Option<Vec<u8>> {
         (self.0.shape_line)(text, size_px, bold)
     }

@@ -543,10 +543,9 @@ awaited = "Add a verifier seed on this platform that makes a deficient receipt l
 id = "verifier-fail-open-and-dishonest-receipts-android"
 class = "verifier-fail-open-and-dishonest-receipts"
 platform = "android"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a verifier seed on this platform that makes a deficient receipt look successful on android."
+unit = "android-verifier-fail-open-defect"
+seed = "android-verifier-fail-open"
+expect = "SHA-256 digest of contents did not verify"
 
 [[defect]]
 id = "capability-door-and-transactional-refusal-web-chrome"

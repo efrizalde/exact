@@ -1048,15 +1048,13 @@ pub(super) fn measure_points(
                         letter_spacing: run.letter_spacing,
                         ..base
                     };
-                    TextRun::new(
-                        hyphens.shown(alloc::borrow::Cow::Borrowed(run.text)),
-                        run_style,
-                    )
+                    let shown = hyphens.shown(alloc::borrow::Cow::Borrowed(run.text));
+                    TextRun::new(shown, run_style)
                 })
                 .collect::<alloc::vec::Vec<_>>();
             &multi_runs
         };
-        let m = platform.measure(&TextMeasureRequest {
+        let request = TextMeasureRequest {
             runs,
             paragraph: Paragraph {
                 strut: style,
@@ -1105,7 +1103,12 @@ pub(super) fn measure_points(
             height: AxisOffer::MaxContent,
             exclusions: &[],
             atoms: Default::default(),
-        });
+        };
+        let m = if r.field {
+            platform.measure_field(&request)
+        } else {
+            platform.measure(&request)
+        };
         [m.width, m.height, m.baseline]
     })
 }

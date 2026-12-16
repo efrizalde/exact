@@ -6,7 +6,7 @@ use exact_core_route::Routes;
 use exact_plan::{HandlersId, HandlersRow, TimersRow};
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Deref,
     rc::Rc,
     sync::Arc,
@@ -146,6 +146,7 @@ pub(crate) struct Facts {
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,
     pub(crate) visit_resource_inputs: Cell<bool>,
+    pub(crate) binding_instances: OnceCell<bool>,
     pub(crate) leaf_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) binding_graph: Cell<bool>,
     pub(crate) passive_lists: OnceCell<bool>,
@@ -180,11 +181,13 @@ pub(crate) struct Facts {
     pub(crate) changing_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) length_stops: OnceCell<crate::bindings::stops::Stops>,
     pub(crate) fixed_values: RefCell<BTreeMap<(u32, u32), Option<exact_plan::Value>>>,
+    pub(crate) bodies: Cell<crate::active::Bodies>,
     pub(crate) slot_reads: RefCell<BTreeMap<(u32, u32), BTreeSet<u32>>>,
     pub(crate) derive_checks: OnceCell<Vec<crate::derive::BodyChecks>>,
     pub(crate) validation_writes: OnceCell<BTreeSet<u32>>,
     /// Whether any reachable code does arithmetic (`resource::guarded`).
     pub(crate) guarded: OnceCell<bool>,
+    pub(crate) effects: Rc<RefCell<HashMap<exact_plan::Code, crate::derive::Effects>>>,
     pub(crate) app_id: Option<String>,
     pub(crate) commands: OnceCell<crate::commands::Selection>,
     pub(crate) controlled: OnceCell<bool>,
@@ -213,6 +216,7 @@ pub(crate) struct Facts {
     pub(crate) joined: OnceCell<bool>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: Rc<OnceCell<bool>>,
+    pub(crate) url_input: Rc<[OnceCell<Option<crate::url_inputs::Input>>; 2]>,
     viewport_reads: Rc<OnceCell<exact_plan_analysis::viewport_reads::Reads>>,
     pub(crate) route_options: crate::routes::codec::Options,
     pub(crate) url_prelude: OnceCell<String>,
@@ -321,7 +325,9 @@ impl<'p> Plan<'p> {
     /// Index reads depend on the underlying bytecode, even in an isolated ID proof.
     pub(crate) fn unselected(&self) -> Plan<'p> {
         let mut plan = Plan::new(self.plan);
+        plan.facts.effects.clone_from(&self.facts.effects);
         plan.facts.indexed.clone_from(&self.facts.indexed);
+        plan.facts.url_input.clone_from(&self.facts.url_input);
         plan.facts
             .viewport_reads
             .clone_from(&self.facts.viewport_reads);
@@ -407,7 +413,7 @@ impl<'p> Plan<'p> {
                     work.metadata.fetch_add(1, Relaxed);
                     work.table_checks.fetch_add(1, Relaxed);
                 }
-                Routes::new(self.plan).map(|r| Some(Rc::new(r)))
+                Routes::with_index(self.plan, true).map(|r| Some(Rc::new(r)))
             })
             .clone()
     }
@@ -468,20 +474,9 @@ impl<'p> Plan<'p> {
     }
 
     pub(crate) fn route_table(&self) -> &exact_route::Table {
-        self.facts.route_table.get_or_init(|| exact_route::Table {
-            routes: self
-                .routes
-                .iter()
-                .map(|r| exact_route::Route {
-                    name: self.str(r.name).into(),
-                    pattern: self.str(r.pattern).into(),
-                    parent: r.parent.map(|p| p.0 as usize),
-                    tab: r.tab,
-                    notfound: r.notfound,
-                    allowed_values: self.route_static_pages(r),
-                })
-                .collect(),
-        })
+        self.facts
+            .route_table
+            .get_or_init(|| exact_core_route::route_table(self.plan))
     }
 
     fn count_route_node(&self) {

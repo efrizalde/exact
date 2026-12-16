@@ -21,6 +21,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let mut producer = exact_scene::Producer::new(1, 1)?;
         producer.walked(tables)?;
         let scene = producer.snapshot();
+        let scrolled = self.engine.scroll_offsets();
         nodes
             .into_iter()
             .zip(measures)
@@ -31,7 +32,15 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 if scene.navigation_covered(node) {
                     return Err(format!("{target:?} is covered by another route"));
                 }
-                let [x, y, w, h] = [x, y, w, h].map(f64::from);
+                let [mut x, mut y, w, h] = [x, y, w, h].map(f64::from);
+                // A scroller's content travels with its offset; its own box stays in place.
+                let mut at = node;
+                while let Some(parent) = scene.parent(at) {
+                    if let Some((_, [across, down])) = scrolled.iter().find(|s| s.0 == parent) {
+                        (x, y) = (x - across, y - down);
+                    }
+                    at = parent;
+                }
                 Ok(match dimension.as_str() {
                     "width" => w,
                     "height" => h,

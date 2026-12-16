@@ -21,17 +21,7 @@ pub fn apple_access(
     let bytes = fs::read(child(app, "app.json")?).map_err(|e| e.to_string())?;
     let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     for grant in required {
-        let GrantSpec::Capability { name } = grant else {
-            return Err(format!("{id} requires an unsupported scoped Apple grant"));
-        };
-        if !manifest["grants"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|v| v == name))
-        {
-            return Err(format!(
-                "Add {name} to app.json grants before selecting {id}"
-            ));
-        }
+        let name = approved_capability(&manifest, id, grant)?;
         result.names.push(name.clone());
         let key = match name.as_str() {
             "auth.redirect" => {

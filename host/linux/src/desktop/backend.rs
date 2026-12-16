@@ -1,0 +1,227 @@
+//! A frame can inspect the engine. Only its backend can drive a turn.
+use super::*;
+use crate::{navigation::Navigation, paint::View, Host, Key, Painted};
+use exact_core_engine::CoreEngine;
+use exact_image_api::ImageSize;
+
+pub(super) struct Surface<'a> {
+    pub view: View<'a>,
+    pub media: Option<&'a crate::host::Media>,
+    pub nav: &'a Navigation,
+    pub engine: &'a CoreEngine,
+    pub presented: Option<&'a Painted>,
+}
+
+impl Surface<'_> {
+    pub fn inert(&self, node: u32) -> bool {
+        let scene = self.view.snapshot;
+        self.nav.covered(scene, node)
+            || scene.authored_inert(node)
+            || self
+                .view
+                .menus
+                .is_some_and(|m| m.hidden(scene, self.view.companion, node))
+    }
+
+    pub fn title(&self) -> Option<String> {
+        self.view
+            .companion
+            .nodes
+            .values()
+            .find_map(|m| m.head_title.clone())
+    }
+}
+
+pub(super) trait Backend {
+    #[cfg(feature = "commands")]
+    fn report(&mut self, _: &mut windows::Port) {}
+    #[cfg(feature = "account")]
+    fn screen(&self) -> account::Screen {
+        account::Screen::Fixed
+    }
+
+    fn advance_height(&mut self, _ms: f64) -> Result<(), String> {
+        Ok(())
+    }
+    fn picture(&mut self, _now: f64) -> Result<Option<crate::Frame>, String> {
+        Ok(None)
+    }
+    fn durable(&self) -> bool {
+        false
+    }
+    fn surface(&self) -> Surface<'_>;
+    fn provider(&self) -> &impl Http;
+    fn stale(&self) -> bool;
+    fn hold(&mut self);
+    fn present(&mut self, painted: Painted, sizes: &[ImageSize]) -> Result<(), String>;
+    fn image_results(&mut self, _: Vec<raster::Outcome>) -> Result<(), String> {
+        Err("Collection plans cannot declare image handlers".into())
+    }
+    fn settle(&mut self) -> Result<(), String>;
+    fn input(&mut self, action: Action) -> Result<(), String>;
+    #[cfg(feature = "drag-trial")]
+    fn transfer(&mut self, _: &mut drag::Session, _: drag::Event) -> Result<(), String> {
+        Ok(())
+    }
+    fn blur(&mut self) -> Option<crate::host::Editor> {
+        None
+    }
+    fn aim(&mut self) -> Vec<(u32, bool)> {
+        Vec::new()
+    }
+    fn deadline(&mut self) -> Option<f64> {
+        None
+    }
+    fn wake(&mut self, _now: f64) -> Result<(), String> {
+        Ok(())
+    }
+    fn close(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn finish(self, _events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String>
+    where
+        Self: Sized,
+    {
+        Ok(())
+    }
+}
+
+impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
+    fn durable(&self) -> bool {
+        C::durable()
+    }
+
+    fn finish(mut self, events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String> {
+        // Deliver outstanding saves and any checkpoints their replies release.
+        while C::durable() && self.unanswered() != 0 {
+            self.settle()?;
+            if self.unanswered() != 0 {
+                events
+                    .recv()
+                    .map_err(|_| "Document worker disconnected during close")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "commands")]
+    fn report(&mut self, port: &mut windows::Port) {
+        port.report(self.url(), self.engine.take_window_intents());
+    }
+    fn surface(&self) -> Surface<'_> {
+        Surface {
+            view: self.view(),
+            media: self.media.as_deref(),
+            nav: &self.navigation,
+            engine: self.engine(),
+            presented: self.presented(),
+        }
+    }
+    fn provider(&self) -> &impl Http {
+        self.provider()
+    }
+    fn stale(&self) -> bool {
+        self.stale()
+    }
+    fn hold(&mut self) {
+        self.hold_presentation()
+    }
+    fn present(&mut self, painted: Painted, sizes: &[ImageSize]) -> Result<(), String> {
+        self.present(painted)?;
+        self.size_images(sizes)
+    }
+    fn image_results(&mut self, results: Vec<raster::Outcome>) -> Result<(), String> {
+        for event in results {
+            self.engine
+                .terminal_image_result(&event.row, event.generation, event.loaded)?;
+        }
+        self.settle()
+    }
+    fn settle(&mut self) -> Result<(), String> {
+        self.settle()
+    }
+    #[cfg(feature = "drag-trial")]
+    fn transfer(&mut self, session: &mut drag::Session, event: drag::Event) -> Result<(), String> {
+        session.apply(&mut self.engine, event)?;
+        self.settle()
+    }
+    fn advance_height(&mut self, ms: f64) -> Result<(), String> {
+        self.advance_height(ms)
+    }
+    fn input(&mut self, action: Action) -> Result<(), String> {
+        match action {
+            #[cfg(feature = "reader-trial")]
+            Action::Measured(value) => self.size_document(*value),
+            #[cfg(feature = "commands")]
+            Action::Active(focused) => {
+                if self.engine.set_window_focus(focused) != exact_engine_api::Verdict::Accepted {
+                    return Err("Unable to update the window focus".into());
+                }
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
+            Action::Open(url) => {
+                use exact_engine_api::Engine;
+                self.engine.open(&url).map_err(|e| format!("{e:?}"))?;
+                self.settle()
+            }
+            #[cfg(all(feature = "providers", exact_native))]
+            Action::Child(t, mut message) => {
+                use exact_engine_api::{Engine, Event};
+                let target =
+                    exact_scene::Target::new(self.snapshot().header.revision, t.node, t.generation);
+                self.engine.post(Event::Native {
+                    target,
+                    kind: exact_scene::NativeEvent::Message,
+                    request: 0,
+                    value: std::mem::take(&mut message.value),
+                });
+                self.settle()
+            }
+            Action::Size(w, h) => self.resize(worker::dimensions(w, h)?),
+            Action::Scroll(t, position) => self.report_scroll(t.node, position),
+            Action::Height(_, e) => self.height_input(&e.binding, e.sequence, e.input),
+            Action::Gesture(t, _, kind) => self.gesture(t.node, t.generation, kind),
+            Action::Hover(t, entered) => self.hover(t.node, entered),
+            Action::Back(_) => self.key(Key::Back).map(|_| ()),
+            Action::Dismiss(_, _, depth) => {
+                self.dismiss_menu(depth);
+                Ok(())
+            }
+            Action::Press(t) | Action::Menu(t, _) => self.press(t.node),
+            #[cfg(feature = "commands")]
+            Action::Control(t, edit) => {
+                self.engine.edit_control(t.node, edit)?;
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
+            Action::Choose(t, _, choice) => {
+                self.engine.choose(t.node, &choice)?;
+                self.settle()
+            }
+            Action::Submit(t) => self.submit(t.node),
+            Action::Editor(t, serial, entered) => self.editor_focus(
+                crate::host::Editor {
+                    node: t.node,
+                    generation: t.generation,
+                    serial,
+                },
+                entered,
+            ),
+            Action::Edit(t, _, text) => self.enter(t.node, text),
+            _ => unreachable!(),
+        }
+    }
+    fn blur(&mut self) -> Option<crate::host::Editor> {
+        self.take_native_blur()
+    }
+    fn aim(&mut self) -> Vec<(u32, bool)> {
+        self.take_native_aim()
+    }
+    fn deadline(&mut self) -> Option<f64> {
+        self.deadline()
+    }
+    fn wake(&mut self, now: f64) -> Result<(), String> {
+        self.wake(now)
+    }
+}

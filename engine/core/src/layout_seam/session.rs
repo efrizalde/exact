@@ -576,6 +576,28 @@ impl CoreSession {
     }
 }
 impl Turn<'_> {
+    /// Lay out a transient height without changing the cascade. The driver
+    /// journals the box like any other style update. Clearing the sample
+    /// uses the current application style, including edits during a drag.
+    pub fn present_height(&mut self, id: SlotId, height: Option<f32>) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            let mut style = s.layout.style(id).ok_or(CoreFault::StaleSlot)?.try_copy()?;
+            if let Some(h) = height {
+                if !h.is_finite() || h < 0. || !style.border_box {
+                    return Err(CoreFault::InvalidPlan);
+                }
+                style.height = StyleValue::Points(h.to_bits());
+            }
+            s.layout_links
+                .driver
+                .as_mut()
+                .ok_or(CoreFault::InvalidPlan)?
+                .set_style(id, &style)?;
+            s.layout.needs_flush = true;
+            Ok(())
+        })
+    }
+
     /// A missing text binding contributes no run. An authored empty run still has metrics.
     pub fn text_present(&mut self, id: SlotId, present: bool) -> Result<(), CoreFault> {
         self.change_kind(id, LayoutKind::AbsentText, LayoutKind::Text, present)

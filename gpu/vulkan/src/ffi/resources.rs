@@ -1,9 +1,6 @@
 //! Owned Vulkan handle wrappers, memory suballocation, and resource/descriptor creation.
 use super::*;
-use gpu_allocator::{
-    MemoryLocation,
-    vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator},
-};
+use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
 
 pub(super) struct MemoryPools {
     pub(super) device: Allocator,
@@ -150,7 +147,10 @@ impl Context {
         scheme: AllocationScheme,
     ) -> std::result::Result<Memory, Error> {
         self.inject(Point::Allocate)?;
-        let staging = matches!(location, MemoryLocation::CpuToGpu);
+        let staging = matches!(
+            location,
+            MemoryLocation::CpuToGpu | MemoryLocation::GpuToCpu
+        );
         let allocation = self
             .memory
             .borrow_mut()
@@ -179,7 +179,7 @@ impl Context {
         self: &Rc<Self>,
         size: u64,
         usage: vk::BufferUsageFlags,
-        host: bool,
+        location: MemoryLocation,
     ) -> std::result::Result<Buffer, Error> {
         let info = vk::BufferCreateInfo::default()
             .size(size)
@@ -201,11 +201,6 @@ impl Context {
                 dedicated.requires_dedicated_allocation != 0,
             )
         };
-        let location = if host {
-            MemoryLocation::CpuToGpu
-        } else {
-            MemoryLocation::GpuOnly
-        };
         let scheme = if dedicated {
             AllocationScheme::DedicatedBuffer(handle.raw)
         } else {
@@ -213,7 +208,7 @@ impl Context {
         };
         let memory = self.allocate(needs, location, true, scheme)?;
         let allocation = memory.allocation.as_ref().unwrap();
-        if host
+        if memory.staging
             && !allocation
                 .memory_properties()
                 .contains(vk::MemoryPropertyFlags::HOST_COHERENT)

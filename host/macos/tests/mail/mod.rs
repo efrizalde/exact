@@ -714,12 +714,12 @@ fn exercise_mail(ibex: bool) {
     let probe = run_with_probe_and_script(
         &out.join("MailBench.app/Contents/MacOS/MailBench"),
         &home.path().join("script.json"),
-        Some("key:Tab:48;key:j:38;key:s:1;range:batch:25"),
+        Some("key:Tab:48;key:j:38;key:s:1;range:batch:50"),
     );
     assert_eq!(probe["script"]["missed"], serde_json::json!([]));
     assert_eq!(probe["script"]["steps"], 4);
     let texts = probe["texts"].as_array().unwrap();
-    for text in ["Updates", "Thread 50001", "later unread 25"] {
+    for text in ["Updates", "Thread 50001", "later unread 50"] {
         assert!(texts.iter().any(|value| value == text), "missing {text}");
     }
     let bytes = fs::read(home.path().join("report.json")).unwrap();
@@ -1117,6 +1117,63 @@ fn exercise_list_share(worker: bool) {
         "Share",
         include_str!("share.contract"),
         include_str!("ShareWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "holds the first local store answer across native window keystrokes"]
+fn opening_keys_wait_for_local_rows() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.json"),
+        r#"{
+        "app":{"name":"Opening","id":"org.example.opening"},
+        "host":{"macos":{"store":true,"workerEngine":true}}
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        r#"component App:
+  state log = ""
+  resource row = firstRow() as shape string else empty()
+  action record(k: string):
+    log = log + row + k
+  view:
+    column keydown=record:
+      text row testId="row"
+      text log testId="log"
+      list virtualized=true width=320 height=180:
+        for i in range(80) key=`r${i}`:
+          row height=40:
+            text `${row} ${i}`
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("store.rs"),
+        r#"pub struct Store;
+impl Store {
+    pub fn open(_: std::path::PathBuf) -> Result<Self, String> { Ok(Self) }
+    pub fn call(&mut self, _: &str, _: &[u8]) -> exact_engine_api::Reply {
+        let start = std::time::Instant::now();
+        while !std::path::Path::new("release-row").is_file() {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let row = exact_plan::Value::str("row");
+        exact_engine_api::Reply::Called(Ok(row.to_bytes()))
+    }
+}"#,
+    )
+    .unwrap();
+    exercise_window(
+        dir,
+        &workspace_root().join("target/macos-opening"),
+        "Opening",
+        include_str!("OpeningWindow.swift"),
+        false,
     );
 }
 

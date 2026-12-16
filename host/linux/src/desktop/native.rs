@@ -1,0 +1,750 @@
+//! Project the scene into GTK widgets. Signal closures are bound to one shown target.
+use super::*;
+use exact_scene::{state, Role};
+use gtk4::{
+    accessible::State, AccessibleRole as Ar, AccessibleTristate as Tri, InputHints, InputPurpose,
+    ProgressBar, ScrolledWindow, Spinner, TextView,
+};
+
+#[derive(Default)]
+pub(super) struct Background(Option<(gtk4::CssProvider, String)>);
+
+impl Background {
+    // Keep the provider local to the widget and its session.
+    #[allow(deprecated)]
+    pub fn apply(&mut self, w: &impl IsA<Widget>, properties: String) {
+        if properties.is_empty() && self.0.is_none() {
+            return;
+        }
+        let (css, old) = self.0.get_or_insert_with(|| {
+            let css = gtk4::CssProvider::new();
+            w.style_context()
+                .add_provider(&css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            (css, String::new())
+        });
+        if properties != *old {
+            css.load_from_string(&format!("* {{{properties}}}"));
+            *old = properties;
+        }
+    }
+}
+
+pub(super) struct Native {
+    #[cfg(feature = "providers")]
+    pub child: Option<views::Mount>,
+    pub widget: Widget,
+    #[cfg(feature = "commands")]
+    pub select: Option<forms::Select>,
+    #[cfg(feature = "commands")]
+    markdown: Option<markdown::Editor>,
+    #[cfg(feature = "reader-trial")]
+    reader: Option<reader::Mount>,
+    #[cfg(feature = "showcase")]
+    pub(super) region: Option<Box<regions::Mount>>,
+    pub parent: Option<Target>,
+    content: Option<Fixed>,
+    pub scroll: Option<scroll::Scroll>,
+    background: Background,
+    pub pose: Option<Rc<Cell<photo::Pose>>>,
+    pub menu: Option<Box<layers::Command>>,
+    handle: Option<Box<height::Mount>>,
+    dataset: Option<String>,
+    kind: Kind,
+    role: Role,
+    applying: Rc<Cell<bool>>,
+    pending: Rc<Cell<u64>>,
+    tint: Option<gtk4::CssProvider>,
+    advance: Rc<Cell<bool>>,
+}
+
+fn label() -> Label {
+    Label::builder()
+        .ellipsize(pango::EllipsizeMode::End)
+        .build()
+}
+
+fn captioned_symbol(button: &Button, c: &Control) {
+    let row = button
+        .child()
+        .and_downcast::<gtk4::Box>()
+        .filter(|row| {
+            row.first_child()
+                .is_some_and(|w| w.is::<gtk4::Image>() == c.symbol.is_some())
+        })
+        .unwrap_or_else(|| {
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+            let icon: Widget = if c.symbol.is_some() {
+                gtk4::Image::new().upcast()
+            } else {
+                DrawingArea::new().upcast()
+            };
+            icon.set_accessible_role(gtk4::AccessibleRole::Presentation);
+            icon.set_halign(gtk4::Align::Center);
+            icon.set_valign(gtk4::Align::Center);
+            row.append(&icon);
+            let text = label();
+            text.set_halign(gtk4::Align::Center);
+            row.append(&text);
+            row.set_can_target(false);
+            row.set_halign(gtk4::Align::Center);
+            button.set_child(Some(&row));
+            row
+        });
+    let tab = c.role == Role::Tab;
+    row.set_orientation(if tab {
+        gtk4::Orientation::Vertical
+    } else {
+        gtk4::Orientation::Horizontal
+    });
+    row.set_spacing(if tab { 0 } else { 4 });
+    let icon = row.first_child().unwrap();
+    if let Some(name) = c.symbol {
+        icon.downcast_ref::<gtk4::Image>()
+            .unwrap()
+            .set_icon_name(Some(name));
+    } else if let Some(graphic) = &c.graphic {
+        graphic.apply(&icon);
+    }
+    icon.set_size_request(16, 16);
+    let text = row.last_child().and_downcast::<Label>().unwrap();
+    text.set_text(&c.title);
+    text::apply(&text, c);
+}
+
+fn role(c: &Control) -> Option<Ar> {
+    if (c.graphic.is_some() || c.photo.is_some())
+        && !matches!(c.kind, Kind::Pressable | Kind::Button)
+    {
+        return Some(Ar::Img);
+    }
+    Some(match c.role {
+        Role::Tab => Ar::Tab,
+        Role::Tablist => Ar::TabList,
+        Role::Tabpanel => Ar::TabPanel,
+        Role::Menu => Ar::Menu,
+        Role::Menuitem => Ar::MenuItem,
+        Role::Menuitemradio => Ar::MenuItemRadio,
+        Role::Radio => Ar::Radio,
+        Role::Radiogroup => Ar::RadioGroup,
+        Role::Group => Ar::Group,
+        Role::Link => Ar::Link,
+        Role::Alertdialog => Ar::AlertDialog,
+        Role::Heading => Ar::Heading,
+        _ => return None,
+    })
+}
+
+fn selection_keys(button: &Button) {
+    let keys = gtk4::EventControllerKey::new();
+    keys.connect_key_pressed(|keys, key, _, mods| {
+        let forward = match key {
+            gdk::Key::Left | gdk::Key::Up => false,
+            gdk::Key::Right | gdk::Key::Down => true,
+            _ => return glib::Propagation::Proceed,
+        };
+        if mods.intersects(gtk4::accelerator_get_default_mod_mask()) {
+            return glib::Propagation::Proceed;
+        }
+        let current = keys.widget().unwrap();
+        let parent = current.parent().unwrap();
+        let mut next = current.clone();
+        loop {
+            let sibling = if forward {
+                next.next_sibling().or_else(|| parent.first_child())
+            } else {
+                next.prev_sibling().or_else(|| parent.last_child())
+            };
+            let Some(widget) = sibling else { break };
+            if widget == current {
+                break;
+            }
+            if widget.accessible_role() == current.accessible_role() && widget.is_sensitive() {
+                if let Some(button) = widget.downcast_ref::<Button>() {
+                    button.grab_focus();
+                    button.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+            }
+            next = widget;
+        }
+        glib::Propagation::Proceed
+    });
+    button.add_controller(keys);
+}
+
+fn field_state(field: &impl IsA<gtk4::Accessible>, c: &Control) -> bool {
+    use gtk4::AccessibleInvalidState as Invalid;
+    let prefs = c.meta.preferences.as_deref();
+    let read_only = prefs.is_some_and(|p| p.read_only);
+    let invalid = match prefs.and_then(|p| p.invalid.as_deref()) {
+        None | Some("false" | "") => Invalid::False,
+        Some("grammar") => Invalid::Grammar,
+        Some("spelling") => Invalid::Spelling,
+        Some(_) => Invalid::True,
+    };
+    field.update_state(&[State::Invalid(invalid)]);
+    field.update_property(&[Property::ReadOnly(read_only)]);
+    !read_only
+}
+
+#[test]
+fn seeded_secret_and_literal_fields_override_word_completion() {
+    let mut meta = exact_core_engine::TerminalNodeMeta {
+        preferences: Some(Box::new(exact_core_engine::FieldPreferences {
+            autocorrect: Some("on".into()),
+            spellcheck: Some(true),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    assert_eq!(
+        field_hints(&meta).1,
+        InputHints::SPELLCHECK | InputHints::WORD_COMPLETION
+    );
+    meta.preferences.as_mut().unwrap().text_replacement = Some(false);
+    assert_eq!(field_hints(&meta).1, InputHints::SPELLCHECK);
+    meta.preferences.as_mut().unwrap().text_replacement = None;
+    meta.secure = true;
+    assert_eq!(
+        field_hints(&meta),
+        (
+            InputPurpose::Password,
+            InputHints::PRIVATE | InputHints::NO_SPELLCHECK
+        )
+    );
+}
+
+fn field_hints(meta: &exact_core_engine::TerminalNodeMeta) -> (InputPurpose, InputHints) {
+    let p = meta.preferences.as_deref();
+    let mode = p.and_then(|p| p.input_mode.as_deref());
+    let purpose = if meta.secure {
+        InputPurpose::Password
+    } else {
+        match mode {
+            Some("email") => InputPurpose::Email,
+            Some("url") => InputPurpose::Url,
+            Some("numeric") => InputPurpose::Digits,
+            Some("decimal") => InputPurpose::Number,
+            Some("tel") => InputPurpose::Phone,
+            _ => InputPurpose::FreeForm,
+        }
+    };
+    let mut hints = match p.and_then(|p| p.capitalization.as_deref()) {
+        Some("characters") => InputHints::UPPERCASE_CHARS,
+        Some("words") => InputHints::UPPERCASE_WORDS,
+        Some("sentences" | "on") => InputHints::UPPERCASE_SENTENCES,
+        _ => InputHints::empty(),
+    };
+    if meta.secure || p.and_then(|p| p.completion.as_deref()) == Some("off") {
+        hints = InputHints::PRIVATE | InputHints::NO_SPELLCHECK;
+    } else if let Some(p) = p {
+        let correct = p.autocorrect.as_deref();
+        if p.text_replacement != Some(false)
+            && correct != Some("off")
+            && (p.completion.is_some() || correct == Some("on"))
+        {
+            hints |= InputHints::WORD_COMPLETION;
+        }
+        match p.spellcheck {
+            Some(true) => hints |= InputHints::SPELLCHECK,
+            Some(false) => hints |= InputHints::NO_SPELLCHECK,
+            None => {}
+        }
+    }
+    (purpose, hints)
+}
+
+pub(super) fn editor(w: &Widget) -> Option<TextView> {
+    w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
+}
+
+// A compositor can replace its keyboard without changing the focused
+// editor. Only changes to the window's logical focus end an edit.
+#[derive(Default)]
+pub(super) struct Editors {
+    pub fields: RefCell<HashMap<Widget, Target>>,
+    active: Cell<Option<(Target, u64)>>,
+    serial: Cell<u64>,
+}
+
+impl Editors {
+    pub fn watch(window: &Window, input: Sender<Action>) -> Rc<Self> {
+        let editors = Rc::new(Self::default());
+        let weak = Rc::downgrade(&editors);
+        window.connect_focus_widget_notify(move |window| {
+            let Some(editors) = weak.upgrade() else {
+                return;
+            };
+            let mut focus = gtk4::prelude::GtkWindowExt::focus(window);
+            let next = loop {
+                let Some(widget) = focus else { break None };
+                if let Some(t) = editors.fields.borrow().get(&widget) {
+                    break Some(*t);
+                }
+                focus = widget.parent();
+            };
+            if editors.active.get().map(|(t, _)| t) == next {
+                return;
+            }
+            if let Some((target, n)) = editors.active.take() {
+                let _ = input.send(Action::Editor(target, n, false));
+            }
+            if let Some(target) = next {
+                let n = editors.serial.get() + 1;
+                editors.serial.set(n);
+                editors.active.set(Some((target, n)));
+                let _ = input.send(Action::Editor(target, n, true));
+            }
+        });
+        editors
+    }
+
+    pub fn owns(&self, field: crate::host::Editor) -> bool {
+        self.active.get().is_some_and(|(t, n)| {
+            t.node == field.node && t.generation == field.generation && n == field.serial
+        })
+    }
+}
+
+impl Native {
+    pub fn container(&self) -> &Fixed {
+        if let Some(scroll) = &self.scroll {
+            &scroll.content
+        } else if let Some(child) = &self.content {
+            child
+        } else {
+            self.widget.downcast_ref().unwrap()
+        }
+    }
+
+    pub fn reusable(&self, c: &Control) -> bool {
+        #[cfg(feature = "providers")]
+        if let Some(child) = &self.child {
+            return self.parent == c.parent
+                && c.child_data().is_ok_and(|(tag, _)| child.tag == tag);
+        }
+        #[cfg(feature = "showcase")]
+        if !self.same_region(c) {
+            return false;
+        }
+        self.menu == c.menu
+            && self.handle.as_ref().map(|m| &m.binding) == c.handle.as_ref().map(|h| &h.binding)
+            && self.dataset.as_ref() == c.meta.dataset.as_ref().filter(|_| c.meta.has_gesture)
+            && self.content.is_some() == (c.group && c.kind == Kind::Pressable)
+            && self.kind == c.kind
+            && self.role == c.role
+            && ((c.photo.is_some() || c.graphic.is_some())
+                && !matches!(c.kind, Kind::Pressable | Kind::Button))
+                == self.widget.is::<DrawingArea>()
+            && self.parent == c.parent
+            && (c.multiline || c.port.is_some()) == self.widget.is::<ScrolledWindow>()
+            && (c.kind != Kind::Progress
+                || self.widget.is::<ProgressBar>() == (c.state & state::VALUED != 0))
+    }
+
+    pub fn create(
+        c: &Control,
+        tx: Sender<Action>,
+        serial: Rc<Cell<u64>>,
+        #[cfg(feature = "providers")] views: &views::Registry,
+    ) -> Result<Self, String> {
+        let applying = Rc::new(Cell::new(false));
+        let pending = Rc::new(Cell::new(0));
+        let target = c.target;
+        let motion = tx.clone();
+        let advance = Rc::new(Cell::new(false));
+        let guard = applying.clone();
+        let edit = pending.clone();
+        let input = tx.clone();
+        let drag = (tx.clone(), serial.clone());
+        let changed = move |text| {
+            if !guard.get() {
+                let n = serial.get() + 1;
+                serial.set(n);
+                edit.set(n);
+                let _ = input.send(Action::Edit(target, n, text));
+            }
+        };
+        let scroll = c
+            .port
+            .as_ref()
+            .map(|_| scroll::Scroll::new(target, tx.clone()));
+        let mut content = None;
+        #[cfg(feature = "reader-trial")]
+        let reader = (c.kind == Kind::WebView).then(|| reader::Mount::new(tx.clone()));
+        #[cfg(feature = "commands")]
+        let select = (c.kind == Kind::Select).then(|| forms::Select::new(target, tx.clone()));
+        #[cfg(feature = "providers")]
+        let mut child = None;
+        let widget: Widget = match c.kind {
+            #[cfg(feature = "providers")]
+            Kind::NativeView => {
+                let mount = views.mount(c.child_data()?.0, target, tx.clone())?;
+                let widget = mount.frame.clone().upcast();
+                child = Some(mount);
+                widget
+            }
+            #[cfg(feature = "commands")]
+            Kind::Select => select.as_ref().unwrap().widget.clone().upcast(),
+            #[cfg(feature = "commands")]
+            Kind::Checkbox | Kind::Switch | Kind::Range => {
+                forms::input(c.kind, target, tx.clone(), applying.clone())
+            }
+            #[cfg(feature = "reader-trial")]
+            Kind::WebView => reader.as_ref().unwrap().widget(),
+            _ if (c.photo.is_some() || c.graphic.is_some())
+                && !matches!(c.kind, Kind::Pressable | Kind::Button) =>
+            {
+                DrawingArea::new().upcast()
+            }
+            Kind::Scroll => scroll.as_ref().unwrap().window.clone().upcast(),
+            Kind::Field if c.multiline => {
+                let field = TextView::builder()
+                    .wrap_mode(gtk4::WrapMode::WordChar)
+                    .accepts_tab(false)
+                    .top_margin(6)
+                    .left_margin(8)
+                    .right_margin(8)
+                    .build();
+                field.buffer().connect_changed(move |b| {
+                    let (start, end) = b.bounds();
+                    changed(b.text(&start, &end, true).into());
+                });
+                ScrolledWindow::builder()
+                    .child(&field)
+                    .has_frame(true)
+                    .build()
+                    .upcast()
+            }
+            Kind::Field => {
+                let field = Entry::new();
+                field.set_width_chars(1);
+                field.connect_changed(move |v| changed(v.text().into()));
+                let submit = tx.clone();
+                let should_advance = advance.clone();
+                field.connect_activate(move |entry| {
+                    let _ = submit.send(Action::Submit(target));
+                    if should_advance.get() {
+                        if let Some(root) = entry.root().and_then(|r| r.downcast::<Window>().ok()) {
+                            root.child_focus(gtk4::DirectionType::TabForward);
+                        }
+                    }
+                });
+
+                field.upcast()
+            }
+            Kind::Text => {
+                let text = label();
+                text.set_xalign(0.);
+                text.upcast()
+            }
+            Kind::Progress if c.state & state::VALUED != 0 => ProgressBar::new().upcast(),
+            Kind::Progress => {
+                let spinner = Spinner::new();
+                spinner.start();
+                spinner.upcast()
+            }
+            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
+                Fixed::new().upcast()
+            }
+            _ if c.symbol.is_some() && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
+                gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
+            }
+            _ => {
+                let button = Button::builder().has_frame(c.kind == Kind::Button).build();
+                if c.group {
+                    let child = Fixed::new();
+                    child.set_can_target(false);
+                    button.set_child(Some(&child));
+                    content = Some(child);
+                }
+                if c.parent.is_some() && matches!(c.role, Role::Radio | Role::Tab) {
+                    selection_keys(&button);
+                }
+                let menu = c.menu.clone();
+                button.connect_clicked(move |_| {
+                    let action = match &menu {
+                        Some(cmd) => Action::Menu(target, cmd.clone()),
+                        None => Action::Press(target),
+                    };
+                    let _ = tx.send(action);
+                });
+                button.upcast()
+            }
+        };
+        if c.meta.has_hover {
+            let controller = gtk4::EventControllerMotion::new();
+            let enter = motion.clone();
+            controller.connect_enter(move |_, _, _| {
+                let _ = enter.send(Action::Hover(target, true));
+            });
+            controller.connect_leave(move |_| {
+                let _ = motion.send(Action::Hover(target, false));
+            });
+            widget.add_controller(controller);
+        }
+        if let Some(role) = role(c) {
+            widget.set_accessible_role(role);
+        }
+        Ok(Self {
+            #[cfg(feature = "providers")]
+            child,
+            #[cfg(feature = "reader-trial")]
+            reader,
+            #[cfg(feature = "commands")]
+            select,
+            #[cfg(feature = "commands")]
+            markdown: None,
+            handle: c
+                .handle
+                .as_ref()
+                .map(|h| height::attach(&widget, h, target, drag)),
+            widget,
+            content,
+            scroll,
+            #[cfg(feature = "showcase")]
+            region: None,
+            background: Background::default(),
+            parent: c.parent,
+            pose: None,
+            dataset: c
+                .meta
+                .dataset
+                .as_ref()
+                .filter(|_| c.meta.has_gesture)
+                .cloned(),
+            kind: c.kind,
+            menu: c.menu.clone(),
+            role: c.role,
+            applying,
+            pending,
+            tint: None,
+            advance,
+        })
+    }
+
+    #[allow(deprecated)]
+    pub fn apply(&mut self, c: &Control, ack: u64) {
+        let w = &self.widget;
+        if let (Some(mount), Some(handle)) = (&self.handle, &c.handle) {
+            mount.displayed.set(handle.height);
+        }
+        if c.meta.height_owner {
+            w.set_overflow(gtk4::Overflow::Hidden);
+        }
+        if let (Some(scroll), Some(port)) = (&self.scroll, &c.port) {
+            scroll.apply(port);
+        }
+        let mut properties = String::new();
+        if w.is::<Button>() {
+            w.set_focus_on_click(!c.meta.retain_focus);
+            // The allocated box includes the authored padding.
+            properties.push_str("padding: 0; min-width: 0; min-height: 0; border-width: 0;");
+        }
+        if let Some(icon) = w.downcast_ref::<gtk4::Image>() {
+            icon.set_pixel_size(c.rect.w.min(c.rect.h));
+        }
+        if self.content.is_some() {
+            properties.push_str("padding: 0; border: 0;");
+        }
+        if c.symbol.is_some() {
+            if let Some(light) = c.meta.tint.map(|pair| pair[0]).or(c.ink) {
+                properties.push_str(&format!("color: #{light:08x};"));
+            }
+        }
+        if c.menu.as_ref().is_some_and(|m| m.opens()) {
+            w.update_property(&[Property::HasPopup(true)]);
+            w.update_state(&[State::Expanded(Some(false))]);
+        }
+        if c.role == Role::Menu {
+            properties.push_str(
+                "background-color: @theme_bg_color; box-shadow: 0 4px 12px #0003, 0 0 0 1px #0002;",
+            );
+        }
+        if let Some(colour) = c.material {
+            properties.push_str(&format!(
+                "background: #{colour:08x}; box-shadow: inset 0 0 0 1px #18224020, inset 0 1px #ffffffaa;"
+            ));
+        }
+        if let Some(p) = c.background {
+            use std::fmt::Write;
+            if p.background_light & 255 != 0 {
+                write!(properties, "background: #{:08x};", p.background_light).unwrap();
+            }
+            if c.material.is_some()
+                || p.background_light & 255 != 0
+                || p.top + p.right + p.bottom + p.left > 0.
+            {
+                write!(
+                    properties,
+                    "border-radius: {}px {}px {}px {}px;",
+                    p.top_left_x, p.top_right_x, p.bottom_right_x, p.bottom_left_x
+                )
+                .unwrap();
+            }
+            // Insets keep GTK from adding border widths to the engine's allocation.
+            let mut shadows = Vec::new();
+            for (x, y, colour) in [
+                (0., p.top, p.top_light),
+                (-p.right, 0., p.right_light),
+                (0., -p.bottom, p.bottom_light),
+                (p.left, 0., p.left_light),
+            ] {
+                if (x != 0. || y != 0.) && colour & 255 != 0 {
+                    shadows.push(format!("inset {x}px {y}px 0 #{colour:08x}"));
+                }
+            }
+            if !shadows.is_empty() {
+                write!(properties, "box-shadow: {};", shadows.join(", ")).unwrap();
+            }
+        }
+        self.background.apply(w, properties);
+        w.set_sensitive(c.enabled);
+        // A group can have a descendant that restores pointer-events:auto.
+        w.set_can_target(c.group || !c.meta.pointer_ignored);
+        if c.sticky.is_some() {
+            w.add_css_class("background");
+        } else {
+            w.remove_css_class("background");
+        }
+        w.set_size_request(c.rect.w, c.rect.h);
+        #[cfg(feature = "reader-trial")]
+        if let Some(reader) = &mut self.reader {
+            reader.present(c.document.as_deref());
+        }
+        w.set_opacity(f64::from(c.meta.opacity.clamp(0., 1.)));
+        let name = if c.name.is_empty() && c.kind != Kind::Field {
+            &c.title
+        } else {
+            &c.name
+        };
+        w.update_state(&[
+            State::Hidden(c.hidden),
+            State::Busy(c.state & state::BUSY != 0),
+        ]);
+        let selected = c.state & (state::SELECTED | state::CHECKED | state::PRESSED) != 0;
+        let tri = if selected { Tri::True } else { Tri::False };
+        match c.role {
+            Role::Tab => w.update_state(&[State::Selected(Some(selected))]),
+            Role::Radio | Role::Menuitemradio => w.update_state(&[State::Checked(tri)]),
+            _ if c.meta.toggle || c.state & state::PRESSED != 0 => {
+                w.update_state(&[State::Pressed(tri)])
+            }
+            _ => {}
+        }
+        for (class, on) in [
+            ("suggested-action", selected),
+            ("destructive-action", c.meta.destructive),
+        ] {
+            if on {
+                w.add_css_class(class)
+            } else {
+                w.remove_css_class(class)
+            }
+        }
+        #[cfg(feature = "commands")]
+        if let Some(form) = c.form.as_deref() {
+            self.applying.set(true);
+            forms::apply(w, form);
+            self.applying.set(false);
+        }
+        if c.kind == Kind::Button
+            && !c.title.is_empty()
+            && (c.symbol.is_some() || c.graphic.is_some())
+        {
+            captioned_symbol(w.downcast_ref::<Button>().unwrap(), c);
+        } else if let Some(photo) = &c.photo {
+            photo.apply(w);
+        } else if let Some(graphic) = &c.graphic {
+            graphic.apply(w);
+        } else if let Some(field) = w.downcast_ref::<Entry>() {
+            field.set_editable(field_state(field, c));
+            field.set_placeholder_text(c.meta.placeholder.as_deref());
+            field.set_visibility(!c.meta.secure);
+            let (purpose, hints) = field_hints(&c.meta);
+            field.set_input_purpose(purpose);
+            field.set_input_hints(hints);
+            self.advance.set(
+                c.meta
+                    .preferences
+                    .as_ref()
+                    .and_then(|p| p.enter_key.as_deref())
+                    == Some("next"),
+            );
+            if self.pending.get() <= ack && field.text().as_str() != c.title {
+                self.applying.set(true);
+                field.set_text(&c.title);
+                self.applying.set(false);
+            }
+            if let Some(text) = field
+                .first_child()
+                .and_then(|w| w.first_child())
+                .filter(|w| w.css_name() == "placeholder")
+            {
+                if let Some(old) = self.tint.take() {
+                    text.style_context().remove_provider(&old);
+                }
+                if let Some([colour, _]) = c
+                    .meta
+                    .preferences
+                    .as_ref()
+                    .and_then(|p| p.placeholder_colour)
+                {
+                    let css = gtk4::CssProvider::new();
+                    css.load_from_string(&format!("* {{color: #{colour:08x};}}"));
+                    text.style_context()
+                        .add_provider(&css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+                    self.tint = Some(css);
+                }
+            }
+        } else if let Some(field) = editor(w) {
+            field.set_editable(field_state(&field, c));
+            let (purpose, hints) = field_hints(&c.meta);
+            field.set_input_purpose(purpose);
+            field.set_input_hints(hints);
+            field.update_property(&[Property::Label(name), Property::MultiLine(true)]);
+            if self.pending.get() <= ack {
+                self.applying.set(true);
+                #[cfg(feature = "commands")]
+                if c.meta.markup_markdown || self.markdown.is_some() {
+                    self.markdown
+                        .get_or_insert_with(|| markdown::Editor::new(&field))
+                        .show(&field, c.meta.markup_markdown, &c.title);
+                    self.applying.set(false);
+                    return;
+                }
+                let buffer = field.buffer();
+                if buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                    .as_str()
+                    != c.title
+                {
+                    buffer.set_text(&c.title);
+                }
+                self.applying.set(false);
+            }
+        } else if let Some(bar) = w.downcast_ref::<ProgressBar>() {
+            bar.set_fraction(f64::from(c.value.min(1_000_000)) / 1_000_000.);
+        } else if let Some(button) = w.downcast_ref::<Button>().filter(|_| !c.group) {
+            if let Some(icon) = c.symbol {
+                button.set_icon_name(icon);
+            } else {
+                let text = button
+                    .child()
+                    .and_then(|child| child.downcast::<Label>().ok())
+                    .unwrap_or_else(|| {
+                        let text = label();
+                        button.set_child(Some(&text));
+                        text
+                    });
+                text.set_text(&c.title);
+                text::apply(&text, c);
+            }
+        } else if let Some(text) = w.downcast_ref::<Label>() {
+            text.set_text(&c.title);
+            text::apply(text, c);
+        }
+        // Setting a label's text can replace its accessible name.
+        w.update_property(&[Property::Label(name)]);
+    }
+}

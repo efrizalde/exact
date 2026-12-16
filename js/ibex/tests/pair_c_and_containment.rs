@@ -192,13 +192,17 @@ fn seam_ordinary_get_invokes_getters_proxies_and_refuses_non_finite() {
     let err = engine
         .call_stateless(&module, "throwingGetter", &[], Some(&rec_sig))
         .unwrap_err();
-    assert!(matches!(err, RuntimeFault::RuntimeError { detail } if detail.contains("boom-getter")));
+    assert!(
+        matches!(err, RuntimeFault::RuntimeError { detail, .. } if detail.contains("boom-getter"))
+    );
     assert!(!engine.is_retired());
 
     let err = engine
         .call_stateless(&module, "nanNumber", &[], Some(&num_sig))
         .unwrap_err();
-    assert!(matches!(err, RuntimeFault::RuntimeError { detail } if detail.contains("non-finite")));
+    assert!(
+        matches!(err, RuntimeFault::RuntimeError { detail, .. } if detail.contains("non-finite"))
+    );
 }
 
 #[test]
@@ -1106,7 +1110,7 @@ fn max_stack_bytes_caps_recursion_and_the_default_keeps_4096_frames() {
         .call_stateless(&module, "deep", &[], None)
         .unwrap_err();
     assert!(
-        matches!(err, RuntimeFault::RuntimeError { ref detail } if detail.contains("Maximum call stack")),
+        matches!(err, RuntimeFault::RuntimeError { ref detail, .. } if detail.contains("Maximum call stack")),
         "expected stack overflow error, got {err:?}"
     );
 

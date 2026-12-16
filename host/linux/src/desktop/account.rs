@@ -1,0 +1,338 @@
+//! One GTK session over the shared account door (LLP 1231.000 D23).
+use super::*;
+#[path = "account_browser.rs"]
+mod browser;
+use crate::{host::viewport, reads, Painted};
+use backend::{Backend, Surface};
+use browser::Browser;
+#[path = "account_product.rs"]
+mod product;
+use exact_auth_door::{
+    AccountDoor, DoorCapability, DoorConfig, Exchanged, RefreshTicket, Refreshing, SharedStore,
+    SignInStep, SignInTicket,
+};
+use exact_auth_oauth::{AuthError, LoopbackHttpTransport};
+use exact_engine_api::{Engine, Reply};
+use exact_engine_origin::{Collecting, Origin};
+use exact_origin_state::Draws;
+use exact_secrets::LeasedBackend;
+pub use product::run as run_product;
+use std::sync::{mpsc::Receiver, Arc, Weak};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Default)]
+pub(super) enum Screen {
+    #[default]
+    Fixed,
+    Waiting,
+    Active(Weak<()>),
+}
+
+impl Screen {
+    pub(super) fn expired(&self) -> bool {
+        matches!(self, Self::Active(screen) if screen.upgrade().is_none())
+    }
+}
+
+pub(super) fn wait(events: &Receiver<Action>, deadline: Option<f64>, now: f64) -> Action {
+    let Some(at) = deadline else {
+        return events.recv().unwrap_or(Action::End);
+    };
+    match events.recv_timeout(Duration::from_secs_f64(((at - now) / 1000.).max(0.))) {
+        Ok(event) => event,
+        Err(mpsc::RecvTimeoutError::Timeout) => Action::Wake,
+        Err(_) => Action::End,
+    }
+}
+
+enum Answer {
+    Callback(SignInTicket, Result<String, AuthError>),
+    Exchange(SignInTicket, Exchanged),
+    Refresh(RefreshTicket, Refreshing),
+    Profile(DoorCapability, Reply),
+}
+
+type Authorize = Arc<dyn Fn(&str) -> Result<String, AuthError> + Send + Sync>;
+
+struct Session<'a, B: LeasedBackend + 'static> {
+    door: AccountDoor<'a, B>,
+    born: Option<(u64, Arc<()>)>,
+    view: origin::Display,
+    size: (u32, u32),
+    zero: Instant,
+    answers: Receiver<Answer>,
+    send: Sender<Answer>,
+    input: Sender<Action>,
+    authorize: Authorize,
+    endpoint: String,
+    agent: ureq::Agent,
+}
+
+impl<B: LeasedBackend + 'static> Session<'_, B> {
+    fn task(&self, run: impl FnOnce() -> Answer + Send + 'static) {
+        let (send, input) = (self.send.clone(), self.input.clone());
+        std::thread::spawn(move || {
+            if send.send(run()).is_ok() {
+                let _ = input.send(Action::Wake);
+            }
+        });
+    }
+
+    fn pump(&mut self) -> Result<(), String> {
+        if let Some(engine) = self.door.engine() {
+            while engine.run() != exact_engine_api::Verdict::Idle {}
+        }
+        for answer in self.answers.try_iter() {
+            match answer {
+                Answer::Callback(ticket, callback) => self.door.authorized(&ticket, callback),
+                Answer::Exchange(ticket, reply) => self.door.exchanged(&ticket, reply),
+                Answer::Refresh(ticket, reply) => self.door.refreshed(&ticket, reply),
+                Answer::Profile(cap, reply) => self.door.deliver(&cap, reply),
+            };
+        }
+        self.door.pump();
+        for step in self.door.take_sign_in() {
+            let authorize = self.authorize.clone();
+            self.task(move || {
+                let ticket = step.ticket().clone();
+                match step.step() {
+                    SignInStep::Authorize { url } => Answer::Callback(ticket, authorize(url)),
+                    SignInStep::Exchange { .. } => Answer::Exchange(
+                        ticket,
+                        step.exchange_with(&LoopbackHttpTransport).unwrap(),
+                    ),
+                }
+            });
+        }
+        for work in self.door.take_refresh() {
+            self.task(move || {
+                Answer::Refresh(
+                    work.ticket().clone(),
+                    work.refresh_with(&LoopbackHttpTransport),
+                )
+            });
+        }
+        for work in self.door.take_work() {
+            if work.method() != "GET" || work.url() != self.endpoint || !work.body().is_empty() {
+                return Err("Unsupported account request".into());
+            }
+            let agent = self.agent.clone();
+            let sent = self.door.dispatch(&work, |out| {
+                let mut request = agent.get(out.url);
+                for (k, v) in out.headers {
+                    request = request.header(k, v);
+                }
+                request
+            });
+            if let Ok(request) = sent {
+                self.task(move || {
+                    let result = request
+                        .call()
+                        .and_then(reads::response)
+                        .unwrap_or_else(reads::failure);
+                    Answer::Profile(work.capability().clone(), result)
+                });
+            }
+        }
+        if !self.door.take_calls().is_empty() {
+            return Err("Unsupported account source".into());
+        }
+        if self.door.failure().is_some() {
+            return Err("Cannot open the account view".into());
+        }
+        let generation = self.door.generation();
+        if self.born.as_ref().is_some_and(|(g, _)| *g != generation)
+            || self.door.engine_ref().is_none()
+        {
+            self.born = None;
+            self.view = origin::Display::default();
+        }
+        if let Some(engine) = self.door.engine() {
+            if self.born.is_none() {
+                self.born = Some((generation, Arc::new(())));
+                origin::clock(engine, self.zero)?;
+                engine.resize(viewport(self.size));
+            }
+            self.view.update(engine)?;
+        }
+        Ok(())
+    }
+}
+
+impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
+    fn screen(&self) -> Screen {
+        match &self.born {
+            Some((_, live)) => Screen::Active(Arc::downgrade(live)),
+            None => Screen::Waiting,
+        }
+    }
+
+    fn durable(&self) -> bool {
+        true
+    }
+
+    fn surface(&self) -> Surface<'_> {
+        self.view.surface(
+            self.door.engine_ref().expect("active account view"),
+            self.size,
+        )
+    }
+
+    fn provider(&self) -> &impl Http {
+        &()
+    }
+
+    fn stale(&self) -> bool {
+        self.view.dirty
+    }
+
+    fn hold(&mut self) {
+        self.view.held = true;
+        self.view.dirty = false;
+    }
+
+    fn present(
+        &mut self,
+        painted: Painted,
+        _: &[exact_image_api::ImageSize],
+    ) -> Result<(), String> {
+        if let Some(engine) = self.door.engine() {
+            self.view.present(engine, painted);
+        }
+        self.settle()
+    }
+
+    fn settle(&mut self) -> Result<(), String> {
+        origin::timed(self.zero, || self.pump())?
+    }
+
+    fn input(&mut self, action: Action) -> Result<(), String> {
+        if let Some(engine) = self.door.engine() {
+            self.view.input(engine, &mut self.size, action)?;
+        } else if let Action::Size(w, h) = action {
+            self.size = worker::dimensions(w, h)?;
+        }
+        self.settle()
+    }
+
+    fn deadline(&mut self) -> Option<f64> {
+        self.door
+            .deadline()
+            .map(|at| at.saturating_duration_since(self.zero).as_secs_f64() * 1000.)
+    }
+
+    fn wake(&mut self, _: f64) -> Result<(), String> {
+        self.settle()
+    }
+
+    fn finish(self, events: &Receiver<Action>) -> Result<(), String> {
+        if let Some(closing) = self.door.begin_close() {
+            origin::drain(closing, events)?;
+        }
+        Ok(())
+    }
+}
+
+fn present(
+    config: DoorConfig,
+    store: SharedStore<exact_secrets::LinuxStore>,
+    browser: Browser,
+    name: String,
+    dev: bool,
+) -> Result<(), String> {
+    let Browser {
+        route,
+        window: target,
+    } = browser;
+    let (send, notices) = unbounded();
+    let dialogs = browser::listen(target.clone(), notices);
+    let authorize: Authorize = Arc::new(move |url| route.authorize(url, &send));
+    let result = window(
+        name,
+        Options {
+            dev,
+            drain_on_close: true,
+            account_window: Some(target),
+            ..Default::default()
+        },
+        move |font, channels| {
+            let input = channels.input.clone();
+            let _changes = store
+                .backend()
+                .watch(move || {
+                    let _ = input.send(Action::Wake);
+                })
+                .map_err(|e| e.to_string())?;
+            run(config, &store, authorize, font, channels)
+        },
+    );
+    dialogs.abort();
+    result
+}
+
+fn run<B: LeasedBackend + 'static>(
+    config: DoorConfig,
+    store: &SharedStore<B>,
+    authorize: Authorize,
+    font: text::Font,
+    channels: worker::Channels,
+) -> Result<(), String> {
+    let endpoint = format!("{}/api/me", config.auth.issuer);
+    let Ok(Action::Size(w, h)) = channels.events.recv() else {
+        return Ok(());
+    };
+    let size = worker::dimensions(w, h)?;
+    let zero = Instant::now();
+    let row = font.row;
+    let opener: exact_auth_door::Opener = Rc::new(move |selection, launch| {
+        let links = api::account::links(selection.plan().plan());
+        Collecting::from_styled_selection(
+            selection,
+            1,
+            Box::new(font.measurer()),
+            viewport(size),
+            links,
+            Origin {
+                app_id: launch.app_id,
+                epoch: launch.epoch,
+                draws: Draws::Live(Box::new(origin::draw)),
+            },
+        )
+    });
+    let tx = channels.input.clone();
+    let wake = Arc::new(move || {
+        let _ = tx.send(Action::Wake);
+    });
+    let door = origin::timed(zero, || AccountDoor::open(config, store, opener, wake))??;
+    let (send, answers) = mpsc::channel();
+    let mut session = Session {
+        door,
+        born: None,
+        view: Default::default(),
+        size,
+        zero,
+        answers,
+        send,
+        input: channels.input.clone(),
+        authorize,
+        endpoint,
+        agent: reads::agent(),
+    };
+    session.settle()?;
+    worker::drive::<false>(
+        session,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        row,
+        zero,
+        channels,
+    )
+}
+
+#[cfg(test)]
+#[path = "../../trials/gtk/account_fixture.rs"]
+mod fixture;
+#[cfg(test)]
+#[path = "account_tests.rs"]
+mod tests;

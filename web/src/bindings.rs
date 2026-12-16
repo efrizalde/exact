@@ -201,22 +201,24 @@ pub(crate) fn selection_by(plan: &Plan, controls: fn(&Plan) -> bool) -> (bool, b
                         || crate::derive::string_checks(plan, d.body))
             })
         || crate::derive::needs_transaction(plan);
-    let retained = plan.regions.iter().any(|r| {
+    (derive, derive || retained_each(plan) || controls(plan))
+}
+
+fn retained_each(plan: &Plan) -> bool {
+    plan.regions.iter().any(|r| {
         r.kind == exact_plan::RegionKind::Each && crate::regions::included(plan, r.parent, r.arm)
-    });
-    (derive, derive || retained || controls(plan))
+    })
 }
 pub(crate) fn scoped(plan: &Plan) -> bool {
     plan.facts.cold_region.is_none()
         && !crate::binding_elide::passive_lists(plan)
         && plan.facts.binding_graph.get()
-        && (plan.slots.iter().any(|s| s.owner.is_some())
-            || plan.regions.iter().any(|r| {
-                r.kind == exact_plan::RegionKind::Each
-                    && crate::regions::included(plan, r.parent, r.arm)
-            })
-            || crate::leaf_updates::flat_controls(plan)
-                && !crate::leaf_updates::slots(plan).is_empty())
+        && *plan.facts.binding_instances.get_or_init(|| {
+            plan.slots.iter().any(|s| s.owner.is_some())
+                || retained_each(plan)
+                || crate::leaf_updates::flat_controls(plan)
+                    && !crate::leaf_updates::slots(plan).is_empty()
+        })
 }
 pub(crate) const EQUALITY: &str = include_str!("cache-equal.js");
 pub(crate) const RUNTIME: &str = include_str!("bindings.js");
@@ -313,7 +315,7 @@ fn seeded_data_resource_writer_requires_one_hook() {
     assert!(data_resource_patch(&plan, &template.repeat(2)).is_err());
 }
 
-fn uses_resource(op: Opcode) -> bool {
+pub(crate) fn uses_resource(op: Opcode) -> bool {
     op.operands()
         .contains(&exact_plan::Operand::Idx("resources"))
 }
@@ -446,15 +448,12 @@ fn version_inputs(
                     continue;
                 }
                 let body = plan.derives[id as usize].body;
+                let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
-                    pending.push(body);
-                } else if kind != Version::Resource
-                    || *crate::derive::checks(plan, id).resource.get_or_init(|| {
-                        crate::active::walk(plan, vec![body])
-                            .iter()
-                            .any(|i| uses_resource(i.op))
-                    })
-                {
+                    if effects.nonliteral {
+                        pending.push(body);
+                    }
+                } else if kind != Version::Resource || effects.resource {
                     values.insert(crate::derive::call(plan, id, scope)?);
                 }
                 continue;

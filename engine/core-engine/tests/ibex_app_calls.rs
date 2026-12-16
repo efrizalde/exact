@@ -154,3 +154,135 @@ fn core_engine_drives_precompiled_ibex_app_calls_end_to_end() {
         "expected updated word count in {texts2:?}"
     );
 }
+
+#[test]
+fn core_engine_preserves_ibex_source_error_codes_for_resources_and_mutations() {
+    let contract_src = r#"
+fn failureCode(f: Failure?) -> string = match f {
+  case some(x) => x.code,
+  case none => ""
+}
+
+component App:
+  resource syncItem = getSync() as shape string else empty()
+  resource asyncItem = getAsync() as shape string else empty()
+  resource plainItem = getPlain() as shape string else empty()
+  resource invalidItem = getInvalid() as shape string else empty()
+  resource overlongItem = getOverlong() as shape string else empty()
+  mutation saved as shape string
+  mutation savedAsync as shape string
+  action runSaves:
+    send saved = saveSync()
+    send savedAsync = saveAsync()
+  view:
+    column:
+      text `sync:${failureCode(failure(syncItem))}`
+      text `async:${failureCode(failure(asyncItem))}`
+      text `plain:${failureCode(failure(plainItem))}`
+      text `invalid:${failureCode(failure(invalidItem))}`
+      text `overlong:${failureCode(failure(overlongItem))}`
+      text `mutSync:${failureCode(failure(saved))}`
+      text `mutAsync:${failureCode(failure(savedAsync))}`
+      button press=runSaves testId="save":
+        text "Save"
+"#;
+    let ts_src = r#"
+function withCode(msg: string, code: unknown): Error {
+  const err = new Error(msg) as Error & { code?: unknown; reason?: unknown };
+  err.code = code;
+  err.reason = code;
+  return err;
+}
+export function getSync(): string { throw withCode("sync boom", "XX000"); }
+export async function getAsync(): Promise<string> {
+  await null;
+  throw withCode("async boom", "23505");
+}
+export function getPlain(): string { throw new Error("plain boom"); }
+export function getInvalid(): string { throw withCode("bad code", "bad code\n"); }
+export function getOverlong(): string { throw withCode("too long", "X".repeat(65)); }
+export function saveSync(): string { throw withCode("write failed", "SQLITE_CONSTRAINT"); }
+export async function saveAsync(): Promise<string> {
+  await null;
+  throw withCode("async write failed", "E_CONFLICT");
+}
+"#;
+    let plan = contract::compile(contract_src).expect("compile failure code contract");
+    let ibc = compile_module("app.ts", ts_src).expect("compile app.ts to .ibc");
+    let mut engine = CoreEngine::new(
+        plan,
+        1,
+        HostInputs {
+            viewport: Viewport {
+                width: 390.0,
+                height: 844.0,
+                font: 17.0,
+            },
+            platform: Box::new(FixedMeasure),
+            column: exact_kernel_style::style::metrics::column(),
+        },
+    )
+    .expect("boot core engine");
+    let mut carrier = engine
+        .open_ibex_carrier(ibc.bytes, EngineConfig::default())
+        .expect("open ibex carrier");
+
+    engine.open("/").expect("open root route");
+    let verdicts = drive_ibex_calls(&mut engine, &mut carrier);
+    assert_eq!(verdicts.len(), 5);
+    assert!(verdicts.iter().all(|v| *v == Verdict::Accepted));
+
+    let mut snapshot = Snapshot::default();
+    let rev1 = engine
+        .take_revision()
+        .expect("take initial revision")
+        .expect("initial revision present");
+    snapshot.apply(&rev1).expect("apply initial revision");
+    assert_eq!(
+        engine.acknowledge(Acknowledgement {
+            session: rev1.header.session,
+            revision: rev1.header.revision,
+            generation: rev1.header.generation,
+        }),
+        Verdict::Accepted
+    );
+    let texts1 = scene_texts(&snapshot);
+    for expected in [
+        "sync:XX000",
+        "async:23505",
+        "plain:error",
+        "invalid:error",
+        "overlong:error",
+    ] {
+        assert!(
+            texts1.iter().any(|t| t == expected),
+            "expected {expected:?} in {texts1:?}"
+        );
+    }
+
+    let target = button_target(&snapshot);
+    assert_eq!(
+        engine.post(Event::Shown {
+            revision: target.revision,
+            generation: target.generation,
+            input: Box::new(Event::Press { node: target.node }),
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let verdicts2 = drive_ibex_calls(&mut engine, &mut carrier);
+    assert_eq!(verdicts2, vec![Verdict::Accepted, Verdict::Accepted]);
+
+    let rev2 = engine
+        .take_revision()
+        .expect("take mutation revision")
+        .expect("mutation revision present");
+    snapshot.apply(&rev2).expect("apply mutation revision");
+    let texts2 = scene_texts(&snapshot);
+    for expected in ["mutSync:SQLITE_CONSTRAINT", "mutAsync:E_CONFLICT"] {
+        assert!(
+            texts2.iter().any(|t| t == expected),
+            "expected {expected:?} in {texts2:?}"
+        );
+    }
+}

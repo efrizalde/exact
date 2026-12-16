@@ -162,27 +162,24 @@ struct ShapeKey {
     fast: bool,
 }
 
-// Literal projection cannot register a helper in the page being inspected.
-fn literal(plan: &Plan, code: exact_plan::Code) -> Option<Value> {
-    if !exact_plan::bytecode::is_literal(plan, plan.code(code)) {
-        return None;
-    }
-    serde_json::from_str(&crate::expr::expr(&Plan::new(plan), code).ok()?).ok()
-}
-
-fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
+fn column(plan: &Plan, proof: &Plan, census: &Census, id: usize) -> Option<Column> {
+    let literal = |code| {
+        if !exact_plan::bytecode::is_literal(proof, proof.code(code)) {
+            return None;
+        }
+        serde_json::from_str::<Value>(&crate::expr::expr(proof, code).ok()?).ok()
+    };
     let root = plan.node(NodesId(id as u32));
     let children = |id: usize| plan.children(Some(NodesId(id as u32)), root.arm);
-    let ([button], []) = children(id) else {
+    let (&[button], []) = children(id) else {
         return None;
     };
-    let ([text], []) = children(*button) else {
+    let (&[text], []) = children(button) else {
         return None;
     };
-    let ([], []) = children(*text) else {
+    let ([], []) = children(text) else {
         return None;
     };
-    let (button, text) = (*button, *text);
     let nodes = [id, button, text];
     let mut properties = Vec::new();
     let mut test_id = Value::Null;
@@ -213,7 +210,7 @@ fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
                 text_binding = Some(index);
                 continue;
             }
-            let value = literal(plan, b.expr)?;
+            let value = literal(b.expr)?;
             if level == 1 && b.kind == BindingKind::Prop && b.id == PropId::TestId as u16 {
                 value.as_str()?;
                 test_id = value;
@@ -293,7 +290,7 @@ fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
         json!(slot),
     ];
     for arg in handler.args.iter() {
-        record.push(literal(plan, plan.arg(arg).expr)?);
+        record.push(literal(plan.arg(arg).expr)?);
     }
     let fast = !crate::leaf_updates::indices(plan, &[expr]).is_empty();
     Some(Column {
@@ -314,11 +311,13 @@ impl Shapes {
         if !plan.facts.binding_graph.get() || crate::regions::eligible(plan) {
             return out;
         }
+        // Literal projection cannot register a helper in the page being inspected.
+        let proof = Plan::new(plan);
         let mut siblings: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (id, n) in plan.nodes.iter().enumerate().filter(|(_, n)| {
             n.node_type == NodeType::View as u8 && crate::regions::included(plan, n.parent, n.arm)
         }) {
-            if let Some(row) = column(plan, census, id) {
+            if let Some(row) = column(plan, &proof, census, id) {
                 if in_list(plan, n.parent, n.arm) {
                     continue;
                 }

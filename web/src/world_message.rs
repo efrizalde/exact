@@ -27,6 +27,7 @@ pub(crate) fn send(plan: &Plan, args: &[String]) -> Result<String, String> {
         .map_err(|why| format!("game message {name}.{topic_name}: {why}"))?;
     let request = match rest {
         [] => String::new(),
+        [id] if plan.facts.worlds.input_outcomes.contains(&name) => format!(",{id},true"),
         [id] => format!(",{id}"),
         _ => return Err("sendGameMessage accepts at most one request ID".into()),
     };

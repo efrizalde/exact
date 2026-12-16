@@ -64,6 +64,7 @@ function receiver(options, seed = false) {
   const codec = new Function((awaitCodec).replaceAll('export ', '') + '\nreturn { encode, decode };')();
   const onmessage = new Function('options', 'pending', 'posted', 'decode', 'schema', `
     const BRIDGE = true, EMBED = !!options.onPacket, sends = new Map(), { publications, messagesOut, bridgeWire } = schema;
+    const FRAME_RATE = false, mountClose = ${variable(host, ht, 'mountClose')};
     let failed = false;
     const request = type => { posted.push(type); return Promise.resolve(); }, record = (_, data) => data;
     const report = ${variable(host, ht, 'report')}; const failure = ${failure}; return ${body};
