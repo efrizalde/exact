@@ -201,28 +201,30 @@ fn code_span(content: &str, ticks: usize, padded: bool) -> (String, String) {
 
 fn inline(source: &str, sel: B, kind: u8, marker: &str) -> Draft {
     let analysis = analyze_selection(source, &sel);
-    // Match `selection()` for a collapsed caret so a caret on or after a nested
-    // construct's closing delimiter resolves to the enclosing construct rather
-    // than the finished inner one. Non-empty selections still match outer bounds
-    // so selecting a construct with its delimiters unwraps it.
-    let inside = analysis
-        .constructs
-        .iter()
+    let formats = analysis.constructs.iter().filter(|c| c.kind == kind);
+    // A caret toggles the innermost format. A range can include its delimiters.
+    let inside = formats
+        .clone()
         .filter(|c| {
-            c.kind == kind
-                && if sel.is_empty() {
-                    c.inner.start <= sel.start && sel.end <= c.inner.end
-                } else {
-                    c.outer.start <= sel.start && sel.end <= c.outer.end
-                }
+            let r = if sel.is_empty() { &c.inner } else { &c.outer };
+            r.start <= sel.start && sel.end <= r.end
         })
         .min_by_key(|c| c.outer.len());
-    if let Some(c) = inside {
+    let mut remove: Vec<_> = inside.into_iter().collect();
+    if remove.is_empty() && !sel.is_empty() && formats.clone().next().is_some() {
+        let samples = crate::selection::samples(source, &sel, &analysis);
+        if samples.iter().all(|s| s.0 & kind != 0) {
+            remove.extend(formats.filter(|c| c.inner.start < sel.end && sel.start < c.inner.end));
+        }
+    }
+    if !remove.is_empty() {
+        let mut reps = Vec::new();
+        for c in remove {
+            reps.push((c.outer.start..c.inner.start, String::new()));
+            reps.push((c.inner.end..c.outer.end, String::new()));
+        }
         return Draft {
-            reps: vec![
-                (c.outer.start..c.inner.start, String::new()),
-                (c.inner.end..c.outer.end, String::new()),
-            ],
+            reps,
             selection: None,
         };
     }
@@ -598,17 +600,8 @@ fn code_half(source: &str, c: &Construct, content: &str) -> (String, String) {
     code_span(content, ticks, open.len() > ticks)
 }
 
-/// Close and reopen the constructs a block break would otherwise cut apart.
-fn split_inline(source: &str, sel: &B, text: String, constructs: &[Construct]) -> Draft {
-    let mut active: Vec<_> = constructs
-        .iter()
-        .filter(|c| matches!(c.kind, BOLD | ITALIC | STRIKE | CODE | LINK))
-        .filter(|c| {
-            (c.inner.start < sel.start && sel.start < c.inner.end)
-                || (c.inner.start < sel.end && sel.end < c.inner.end)
-        })
-        .collect();
-    active.sort_by_key(|c| c.outer.start);
+/// Close and reopen the constructs that the break would cut apart.
+fn split_inline(source: &str, sel: &B, text: String, active: &[&Construct]) -> Draft {
     let autolink = |c: &Construct| {
         (c.kind == LINK && &source[c.outer.start..c.inner.start] == "<")
             .then(|| format!("]({})", destination(c.href.as_deref().unwrap_or_default())))
@@ -727,36 +720,43 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
         }
     };
     let spaced = paragraph && !coded && !block && prose(sel.start) && prose(sel.end);
-    let split = !coded && (block || spaced);
-    if split {
-        // At an inline edge, keep the whole construct on its side of the break.
-        let outside = |mut edge| {
-            while let Some(c) = analysis
-                .constructs
-                .iter()
-                .find(|c| c.inner.start == edge || c.inner.end == edge)
-            {
-                let at = if c.inner.start == edge {
-                    c.outer.start
-                } else {
-                    c.outer.end
-                };
-                if at == edge {
-                    break;
-                }
-                edge = at;
+    let mut active = Vec::new();
+    if !coded {
+        let split = block || spaced;
+        // The parser visits nested delimiters from the inside out.
+        for c in &analysis.constructs {
+            let emphasis = matches!(c.kind, BOLD | ITALIC | STRIKE);
+            if !split && !emphasis {
+                continue;
             }
-            edge
-        };
-        // When only part of a delimiter is selected, moving one edge can
-        // cross the other. Keep both on the same side of the construct.
-        let start = outside(sel.start);
-        let end = outside(sel.end.max(start));
-        sel = start.min(end)..end;
+            let opening = c.outer.start..c.inner.start;
+            let closing = c.inner.end..c.outer.end;
+            let outside = |at| {
+                if at == c.inner.start || (emphasis && opening.contains(&at)) {
+                    c.outer.start
+                } else if at == c.inner.end || (emphasis && closing.contains(&at)) {
+                    c.outer.end
+                } else {
+                    at
+                }
+            };
+            // Moving a partial delimiter can take one endpoint past the other.
+            let start = outside(sel.start);
+            let end = outside(sel.end.max(start));
+            sel = start.min(end)..end;
+
+            // A soft break within the same emphasis needs no new delimiters.
+            let inside = |at| c.inner.start < at && at < c.inner.end;
+            let (left, right) = (inside(sel.start), inside(sel.end));
+            if (emphasis || matches!(c.kind, CODE | LINK)) && (left != right || (split && left)) {
+                active.push(c);
+            }
+        }
+        active.sort_by_key(|c| c.outer.start);
     }
     let plain = |text: String| {
-        if split {
-            return split_inline(source, &sel, text, &analysis.constructs);
+        if !active.is_empty() {
+            return split_inline(source, &sel, text, &active);
         }
         let caret = sel.start + text.len();
         Draft {

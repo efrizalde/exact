@@ -130,10 +130,19 @@ pub fn main() {
         for entry in &shader.reflection.entries {
             writeln!(
                 generated,
-                "ShaderEntryReflection {{ name: {:?}.into(), stage: Stages::{:?}, vertex_inputs: vec!{:?}, bindings: vec![",
-                entry.name, entry.stage, entry.vertex_inputs
+                "ShaderEntryReflection {{ name: {:?}.into(), stage: Stages::{:?}, vertex_inputs: vec![",
+                entry.name, entry.stage
             )
             .unwrap();
+            for input in &entry.vertex_inputs {
+                writeln!(
+                    generated,
+                    "VertexInput::new({}, ScalarKind::{:?}),",
+                    input.location, input.kind
+                )
+                .unwrap();
+            }
+            generated.push_str("], bindings: vec![");
             for b in &entry.bindings {
                 writeln!(
                     generated,

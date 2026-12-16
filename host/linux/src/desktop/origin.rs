@@ -1,0 +1,393 @@
+//! The writer owns the directory. Only the worker drives the collection engine.
+use super::*;
+use crate::{host::viewport, navigation::Navigation, paint::View, Painted};
+use backend::{Backend, Surface};
+use exact_collection_door::{CollectionReply, CollectionWork, Collections};
+use exact_core_engine::TerminalCompanion;
+use exact_engine_api::{Acknowledgement, Engine, Event, ScrollMotion, Verdict};
+use exact_engine_origin::{Collecting, CollectionCapability, CollectionLinks, Origin};
+use exact_origin_start::{CloseProgress, Collection, ProductLinks, Progress, Started};
+use exact_origin_state::{
+    time::{extending_launch, WallTime},
+    Draws,
+};
+use exact_partition_writer::ProjectedOrigin;
+use exact_scene::Snapshot;
+use exact_store_file_host::{collection_partition, NativeDirectory};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(10);
+struct Local(Collecting);
+impl Collection for Local {
+    type Capability = CollectionCapability;
+    fn opening(&mut self) -> Option<CollectionWork<CollectionCapability>> {
+        self.0.opening()
+    }
+    fn take_collection_work(&mut self) -> Vec<CollectionWork<CollectionCapability>> {
+        self.0.take_collection_work()
+    }
+    fn deliver_collection(
+        &mut self,
+        capability: &CollectionCapability,
+        reply: CollectionReply,
+    ) -> Verdict {
+        self.0.deliver_collection(capability, reply)
+    }
+    fn close_served(&mut self) {
+        self.0.close_served()
+    }
+    fn unsaved(&self) -> usize {
+        self.0.unsaved()
+    }
+    fn unconfirmed(&self) -> usize {
+        self.0.unconfirmed()
+    }
+    fn rollbacks_owed(&self) -> usize {
+        self.0.rollbacks_owed()
+    }
+    fn unstored_replies(&self) -> usize {
+        self.0.unstored_replies()
+    }
+    fn unshown_refusals(&self) -> usize {
+        self.0.unshown_refusals()
+    }
+}
+
+pub(super) fn draw() -> [u8; 16] {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).expect("system randomness for a new collection key");
+    bytes
+}
+
+pub(super) fn timed<T>(start: Instant, boot: impl FnOnce() -> T) -> Result<T, String> {
+    let elapsed = move || start.elapsed().as_secs_f64() * 1000.;
+    extending_launch(
+        |launch| {
+            let before = elapsed();
+            let now = glib::DateTime::now_local().map_err(|e| e.to_string())?;
+            let after = elapsed();
+            let epoch_at_zero = now.to_unix() as f64 * 1000. + f64::from(now.microsecond()) / 1000.
+                - (before + after) / 2.;
+            launch.time = Some(WallTime {
+                epoch_at_zero,
+                utc_offset: now.utc_offset().as_microseconds() as f64 / 60_000_000.,
+            });
+            launch.clock = Some(after);
+            Ok(())
+        },
+        boot,
+    )
+}
+
+fn open(engine: &mut Collecting, start: Instant) -> Result<(), String> {
+    timed(start, || {
+        engine
+            .open("/")
+            .map_err(|e| format!("could not open the collection: {e:?}"))
+    })??;
+    clock(engine, start)
+}
+
+pub(super) fn clock(engine: &mut Collecting, start: Instant) -> Result<(), String> {
+    let elapsed = move || start.elapsed().as_secs_f64() * 1000.;
+    if engine.live_clock(Box::new(elapsed)) != Verdict::Accepted {
+        return Err("collection clock refused".into());
+    }
+    Ok(())
+}
+
+pub(super) fn run(
+    app: api::App,
+    envelope: exact_plan::collection::CollectionPlan,
+    catalogue: vector::Catalogue,
+    font: text::Font,
+    channels: worker::Channels,
+) -> Result<(), String> {
+    let Ok(Action::Size(w, h)) = channels.events.recv() else {
+        return Ok(());
+    };
+    let mut size = worker::dimensions(w, h)?;
+    let symbol = font.row;
+    let path = data_dir(&app)?.join("Origin");
+    let partition = collection_partition(&app.id, &envelope.declaration().name);
+    let collection = CollectionLinks::for_admitted_plan(&envelope);
+    let writer = if collection.has_projected_order() {
+        ProjectedOrigin::LINKS
+    } else {
+        None
+    };
+    let tell = channels.input.clone();
+    let mut start = exact_origin_start::start_admitted(
+        envelope,
+        ProductLinks { collection, writer },
+        path,
+        move || NativeDirectory::new(partition, Default::default()),
+        exact_engine_origin::descriptor,
+        LIMIT,
+        move || {
+            let _ = tell.send(Action::Wake);
+        },
+        move |launch, selection| {
+            Collecting::from_styled_selection(
+                selection,
+                1,
+                Box::new(font.measurer()),
+                viewport(size),
+                api::desktop_links(),
+                Origin {
+                    app_id: launch.app_id,
+                    epoch: launch.epoch,
+                    draws: Draws::Live(Box::new(draw)),
+                },
+            )
+            .map(Local)
+        },
+    )
+    .map_err(|why| why.message())?;
+    let mut session = loop {
+        let wait = start.deadline().saturating_duration_since(Instant::now());
+        match channels.events.recv_timeout(wait) {
+            Ok(Action::End) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Action::Size(w, h)) => size = worker::dimensions(w, h)?,
+            _ => {}
+        }
+        start = match start.pump() {
+            Progress::Waiting(next) => next,
+            Progress::Ready(session) => break session,
+            Progress::Refused(why) => return Err(why.message()),
+        };
+    };
+    let zero = Instant::now();
+    open(&mut session.engine.0, zero)?;
+    session.engine.0.resize(viewport(size));
+    let mut host = Device {
+        session,
+        input: channels.input.clone(),
+        size,
+        view: Display {
+            media: (!catalogue.is_empty() || !app.images.empty()).then(Box::default),
+            ..Default::default()
+        },
+    };
+    host.settle()?;
+    worker::drive::<false>(
+        host,
+        Default::default(),
+        catalogue,
+        app.images,
+        symbol,
+        zero,
+        channels,
+    )
+}
+
+#[derive(Default)]
+pub(super) struct Display {
+    scene: Snapshot,
+    media: Option<Box<crate::host::Media>>,
+    companion: TerminalCompanion,
+    nav: Navigation,
+    presented: Option<Painted>,
+    typed: HashMap<u32, String>,
+    scroll: HashMap<u32, f32>,
+    pictures: HashMap<String, crate::Picture>,
+    revision: Option<u64>,
+    pub(super) dirty: bool,
+    pub(super) held: bool,
+}
+
+struct Device {
+    session: Started<Local>,
+    input: Sender<Action>,
+    size: (u32, u32),
+    view: Display,
+}
+
+impl Backend for Device {
+    fn durable(&self) -> bool {
+        true
+    }
+    fn surface(&self) -> Surface<'_> {
+        self.view.surface(&self.session.engine.0, self.size)
+    }
+
+    fn provider(&self) -> &impl Http {
+        &()
+    }
+    fn stale(&self) -> bool {
+        self.view.dirty
+    }
+    fn hold(&mut self) {
+        self.view.held = true;
+        self.view.dirty = false
+    }
+    fn present(
+        &mut self,
+        painted: Painted,
+        _sizes: &[exact_image_api::ImageSize],
+    ) -> Result<(), String> {
+        self.view.present(&mut self.session.engine.0, painted);
+        self.settle()
+    }
+    fn settle(&mut self) -> Result<(), String> {
+        self.session.pump();
+        while self.session.engine.0.run() != Verdict::Idle {}
+        self.session.post_released();
+        self.view.update(&mut self.session.engine.0)
+    }
+
+    fn input(&mut self, action: Action) -> Result<(), String> {
+        self.view
+            .input(&mut self.session.engine.0, &mut self.size, action)?;
+        self.settle()
+    }
+
+    fn deadline(&mut self) -> Option<f64> {
+        self.session.engine.0.timer_deadline().map(|(at, _)| at)
+    }
+    fn wake(&mut self, now: f64) -> Result<(), String> {
+        self.session.engine.0.clock_to(now);
+        self.settle()
+    }
+    fn finish(self, events: &Receiver<Action>) -> Result<(), String> {
+        let notify = self.input;
+        let closing = self.session.begin_close(move || {
+            let _ = notify.send(Action::Wake);
+        });
+        drain(closing, events)
+    }
+}
+
+pub(super) fn drain<
+    E: Collection,
+    D: exact_origin_start::Door<E::Capability> + exact_origin_start::AsyncClose,
+>(
+    mut closing: exact_origin_start::Closing<E, D>,
+    events: &Receiver<Action>,
+) -> Result<(), String> {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        closing = match closing.pump() {
+            CloseProgress::Closing(next) => next,
+            CloseProgress::Closed(outcome) => {
+                if outcome.unsaved > 0 || outcome.unconfirmed > 0 {
+                    return Err(format!("Some edits may be missing ({} unsaved, {} unconfirmed). Reopen the app and check your changes.",outcome.unsaved,outcome.unconfirmed));
+                }
+                return if outcome.store_close.is_some() {
+                    Err("Could not close the collection. Reopen the app to recover it.".into())
+                } else {
+                    Ok(())
+                };
+            }
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || events.recv_timeout(remaining).is_err() {
+            return Err("Closing timed out. Reopen the app and check your changes.".into());
+        }
+    }
+}
+
+impl Display {
+    pub(super) fn surface<'a>(&'a self, engine: &'a Collecting, size: (u32, u32)) -> Surface<'a> {
+        Surface {
+            view: View {
+                snapshot: &self.scene,
+                companion: &self.companion,
+                menus: None,
+                scroll: &self.scroll,
+                typed: &self.typed,
+                pictures: &self.pictures,
+                focus: None,
+                caret: None,
+                size,
+            },
+            nav: &self.nav,
+            media: self.media.as_deref(),
+            engine: engine.engine(),
+            presented: self.presented.as_ref(),
+        }
+    }
+
+    pub(super) fn present(&mut self, engine: &mut Collecting, painted: Painted) {
+        self.presented = Some(painted);
+        self.held = false;
+        if let Some(revision) = self.revision.take() {
+            engine.acknowledge(Acknowledgement {
+                session: self.scene.header.session,
+                generation: self.scene.header.generation,
+                revision,
+            });
+        }
+    }
+    pub(super) fn update(&mut self, engine: &mut Collecting) -> Result<(), String> {
+        if !self.held && self.revision.is_none() {
+            if let Some((delta, companion)) =
+                engine.take_revision_with_terminal(Some(&self.companion))?
+            {
+                self.scene.apply(&delta)?;
+                if let Some(media) = self.media.as_deref_mut() {
+                    *media = engine.engine().image_and_vector_rows()?;
+                }
+                self.nav = Navigation::read(&self.scene, &companion, None);
+                self.companion = companion;
+                self.typed.retain(|node, _| {
+                    self.companion
+                        .nodes
+                        .get(node)
+                        .is_some_and(|m| m.value.is_none())
+                });
+                self.revision = Some(delta.header.revision);
+                self.dirty = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn input(
+        &mut self,
+        engine: &mut Collecting,
+        size: &mut (u32, u32),
+        action: Action,
+    ) -> Result<(), String> {
+        let event = match action {
+            Action::Size(w, h) => {
+                *size = worker::dimensions(w, h)?;
+                engine.resize(viewport(*size));
+                self.dirty = true;
+                return Ok(());
+            }
+            Action::Press(t) => Event::Press { node: t.node },
+            Action::Edit(t, _, text) => {
+                if self
+                    .companion
+                    .nodes
+                    .get(&t.node)
+                    .and_then(|m| m.preferences.as_deref())
+                    .is_some_and(|p| p.read_only)
+                {
+                    return Ok(());
+                }
+                self.typed.insert(t.node, text.clone());
+                self.dirty = true;
+                Event::Text { node: t.node, text }
+            }
+            Action::Scroll(t, position)
+                if self
+                    .presented
+                    .iter()
+                    .flat_map(|p| &p.scrollers)
+                    .any(|p| p.node == t.node) =>
+            {
+                Event::Scroll {
+                    node: t.node,
+                    motion: ScrollMotion::Offset(position.offset),
+                    position: Some(position),
+                }
+            }
+            _ => return Ok(()),
+        };
+        engine.post(event);
+        Ok(())
+    }
+}

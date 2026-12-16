@@ -287,7 +287,7 @@ component Fieldbook:
           activeFolder = next.done ? "done" : activeFolder == next.folder || (activeFolder == "pinned" && next.pinned) ? activeFolder : "all"
           query = ""
           pageIndex = 0
-          statusNote = "Saved on this Mac"
+          statusNote = "Saved to library"
           refresh library
       none:
         statusNote = "Save failed"
@@ -372,7 +372,7 @@ component Fieldbook:
         row(align-items="center", justify-content="space-between", padding="2px 6px"):
           column(gap=1):
             text("Fieldbook", font-size=16, font-weight=700, color="light-dark(#181715, #F4F3EF)")
-            text("On My Mac", font-size=11, color="light-dark(#76726A, #8C9099)")
+            text("Local library", font-size=11, color="light-dark(#76726A, #8C9099)")
           button(
             press=openNewSheet, disabled=locked, appearance="none",
             width=28, height=28, border-radius=7,
@@ -619,7 +619,7 @@ component Fieldbook:
           column(flex=1, align-items="center", justify-content="center", gap=12, padding=36, testId="empty-editor"):
             text(query == "" ? "Start writing in Fieldbook" : "No note selected", font-size=18, font-weight=700, color="light-dark(#181715, #F4F5F7)")
             text(
-              "Press ⌘N to start a note. Edits save automatically on this Mac.",
+              "Choose New Note to start. Edits save automatically.",
               text-align="center", font-size=13, color="light-dark(#7A756D, #8A8E99)"
             )
             button(

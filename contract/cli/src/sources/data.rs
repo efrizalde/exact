@@ -135,25 +135,44 @@ impl Loader<'_, '_> {
             return Ok(());
         }
         let app = self.app_root;
-        let mut selected = BTreeMap::new();
         let bounded = self.declaration_files.boundary.is_some();
-        let views = crate::package_views::declared_with(app, |name| {
-            let resolved = resolve_view_in(
-                self.cx.policy.as_mut(),
-                name,
-                app,
-                &mut self.sources.consulted,
-                bounded,
-            )
-            .ok()?;
-            let Origin::Package { root, .. } = &resolved.origin else {
+        let deps = crate::package_views::own_dependencies(app, self.cx.policy.as_mut(), bounded);
+        if deps.is_empty() {
+            return Ok(());
+        }
+        let mut selected = BTreeMap::new();
+        let views = crate::package_views::declared_with(deps, |name| {
+            let mut consulted = Vec::new();
+            let resolved =
+                resolve_view_in(self.cx.policy.as_mut(), name, app, &mut consulted, bounded);
+            // Keep watch sentinels inside the app so installing a declared
+            // dependency invalidates, while dropping manifests of unadmitted
+            // non-Exact packages hoisted outside the app directory.
+            let keep_in_app = |consulted: Vec<PathBuf>, out: &mut Vec<PathBuf>| {
+                out.extend(consulted.into_iter().filter(|p| p.starts_with(app)));
+            };
+            let Ok(resolved) = resolved else {
+                keep_in_app(consulted, &mut self.sources.consulted);
                 return None;
             };
-            if resolved.key.file_name()? != "exact.json" {
+            let Origin::Package { root, .. } = &resolved.origin else {
+                keep_in_app(consulted, &mut self.sources.consulted);
+                return None;
+            };
+            if resolved.key.file_name() != Some(std::ffi::OsStr::new("exact.json")) {
+                keep_in_app(consulted, &mut self.sources.consulted);
                 return None;
             }
-            let text = self.declaration_files.read(&resolved, app).ok()?;
-            let declaration = (root.clone(), serde_json::from_str(&text).ok()?);
+            let Ok(text) = self.declaration_files.read(&resolved, app) else {
+                keep_in_app(consulted, &mut self.sources.consulted);
+                return None;
+            };
+            let Ok(json) = serde_json::from_str(&text) else {
+                keep_in_app(consulted, &mut self.sources.consulted);
+                return None;
+            };
+            let declaration = (root.clone(), json);
+            self.sources.consulted.extend(consulted);
             selected.insert(name.to_owned(), resolved);
             Some(declaration)
         });
@@ -179,10 +198,12 @@ impl Loader<'_, '_> {
             .filter(|view| tags.contains(&view.tag))
             .map(|view| view.package.clone())
             .collect();
+        let mut selected_any = false;
         for name in packages {
             let Some(resolved) = selected.remove(&name) else {
                 continue;
             };
+            selected_any = true;
             let depth = self.active.len();
             let linked = if self
                 .sources
@@ -200,6 +221,12 @@ impl Loader<'_, '_> {
                 self.load_package(resolved, &name, None, step)
             };
             self.kept(depth, linked)?;
+        }
+        if selected_any {
+            let manifest = app.join("package.json");
+            if !self.sources.consulted.contains(&manifest) {
+                self.sources.consulted.push(manifest);
+            }
         }
         Ok(())
     }

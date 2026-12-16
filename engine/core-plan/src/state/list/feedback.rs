@@ -714,6 +714,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let handles_start = report && handles_start;
         let handles_end = report && handles_end;
         let mut diagnostic = None;
+        let mut times = None;
         let result = self.core.turn(|turn| {
             turn.with_baked_styles(baked, |turn| {
                 let staged = || {
@@ -770,6 +771,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     if let Some(columns) = state.columns::<SELECT>() {
                         (columns.store.lines)(turn, &mut journal);
                     }
+                    // A scroll mounts rows outside ordinary settlement. Commit their labels
+                    // and next deadlines only if the same turn accepts the window.
+                    if let Some(live) = state.live_times.as_deref().filter(|_| !confirmed) {
+                        let mut names = self.mounted.names.clone();
+                        let (next, _) =
+                            live.stage(turn, &mut names, state.now_ms, &live.context)?;
+                        times = Some((Box::new(next), names));
+                    }
                     let journal = once(journal);
                     self.journal
                         .try_reserve(journal.len())
@@ -800,6 +809,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 let (list, live) = self.window_mut(id).expect("committed window");
                 patch.install(list, live);
             }
+        }
+        if let Some((next, names)) = times {
+            self.state.as_mut().unwrap().live_times = Some(next);
+            self.mounted.names = names;
         }
         self.journal.extend(journal);
         Ok(feedback)

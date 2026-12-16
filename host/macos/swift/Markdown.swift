@@ -276,9 +276,9 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       let start = first[0] as? Int, let end = last[1] as? Int,
       let selection = result["selection"] as? [Int], selection.count == 2
     else { return false }
-    let lineBreak = command == "paragraph" || command == "newline"
-    if lineBreak, edits.count == 1, first[2] as? String == "\n" { return false }
     let range = NSRange(location: start, length: end - start)
+    let plain = edits.count == 1 && range == area.selectedRange() && first[2] as? String == "\n"
+    if plain, command == "paragraph" || command == "newline" { return false }
     guard let storage = area.textStorage else { return false }
     let replacement = NSMutableAttributedString(
       attributedString: storage.attributedSubstring(from: range))

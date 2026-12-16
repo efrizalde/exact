@@ -53,6 +53,7 @@ pub(super) fn launchable(now_ms: f64, links: crate::Links) -> Result<(), String>
 /// plan, the links and the selection, so a product that admitted its plan when it was
 /// built boots without inspecting it again, and no count is paired with another plan.
 /// The plan is shared by reference count with each session it boots.
+#[derive(Clone)]
 pub struct Admitted<const DATA: bool, const SELECT: u32> {
     pub(super) plan: crate::PlanRef,
     pub(super) links: crate::Links,
@@ -75,6 +76,11 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
             settings: None,
         })
     }
+    /// The shared plan and the links that admitted it.
+    pub fn selection(&self) -> (crate::PlanRef, crate::Links) {
+        (self.plan.clone(), self.links)
+    }
+
     pub fn plan(&self) -> &Plan {
         &self.plan
     }

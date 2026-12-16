@@ -22,7 +22,11 @@ pub fn variant(
                     kind: BindingKind::Uniform,
                     min_binding_size: 16,
                 }],
-                vertex_inputs: vec![0, 1, 2],
+                vertex_inputs: vec![
+                    VertexInput::new(0, ScalarKind::Float),
+                    VertexInput::new(1, ScalarKind::Uint),
+                    VertexInput::new(2, ScalarKind::Float),
+                ],
             },
             ShaderEntryReflection {
                 name: "fs_main".into(),

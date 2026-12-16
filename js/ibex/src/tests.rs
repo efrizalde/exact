@@ -112,9 +112,9 @@ fn fuel_exhausted_inside_dispatch_event_is_not_catchable() {
         ..EngineConfig::default()
     })
     .unwrap();
-    let (msg, timed, oom) = exc_facts(&mut vm, exc);
+    let facts = exc_facts(&mut vm, exc);
     assert_eq!(
-        engine.classify_exc(msg, timed, oom),
+        engine.classify_exc(facts),
         RuntimeFault::TurnTimeout { timeout_ms: 0 }
     );
 
@@ -214,7 +214,7 @@ fn user_error_raised_after_the_last_fuel_unit_is_not_a_timeout() {
                         "{export}: budget {budget} timed out after a smaller one did not"
                     );
                 }
-                Err(RuntimeFault::RuntimeError { detail }) => {
+                Err(RuntimeFault::RuntimeError { detail, .. }) => {
                     assert!(detail.contains("user"), "{export} {budget}: {detail}");
                     assert!(engine.last_used_template());
                     let remaining = engine.pooled_vm.as_ref().unwrap().fuel_remaining();
@@ -460,9 +460,9 @@ fn seeded_a_thrown_value_is_formatted_only_where_it_is_reported() {
     );
     assert_eq!(
         engine.call_stateless(&module, "uncaught", &[], None),
-        Err(RuntimeFault::RuntimeError {
-            detail: "calls 1\n    at uncaught (formatted_once.js:9:13)".into()
-        })
+        Err(RuntimeFault::runtime_error(
+            "calls 1\n    at uncaught (formatted_once.js:9:13)"
+        ))
     );
 }
 
@@ -573,7 +573,7 @@ fn seeded_formatting_bounds_cyclic_shared_and_wide_values() {
     .unwrap();
     let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
     let mut detail = |export: &str| match engine.call_stateless(&module, export, &[], None) {
-        Err(RuntimeFault::RuntimeError { detail }) => thrown_text(detail, export),
+        Err(RuntimeFault::RuntimeError { detail, .. }) => thrown_text(detail, export),
         other => panic!("{export}: {other:?}"),
     };
     let cyclic = detail("cyclic");
@@ -744,7 +744,7 @@ fn seeded_formatting_charges_each_appended_byte_once() {
     })
     .unwrap();
     let mut detail = |export: &str| match engine.call_stateless(&module, export, &[], None) {
-        Err(RuntimeFault::RuntimeError { detail }) => thrown_text(detail, export),
+        Err(RuntimeFault::RuntimeError { detail, .. }) => thrown_text(detail, export),
         other => panic!("{export}: {other:?}"),
     };
     let name = (1 << 20) + 2;
@@ -811,7 +811,7 @@ fn seeded_primitive_coercion_is_exact_and_only_reports_are_bounded() {
         Value::Bool(true)
     );
     match engine.call_stateless(&module, "thrown", &[], None) {
-        Err(RuntimeFault::RuntimeError { detail }) => assert!(detail.len() <= 4 << 20),
+        Err(RuntimeFault::RuntimeError { detail, .. }) => assert!(detail.len() <= 4 << 20),
         other => panic!("thrown: {:?}", other.map(|o| o.value_bytes.len())),
     }
 }
@@ -1233,4 +1233,109 @@ fn init_deadline_faults_fail_without_a_fresh_rerun() {
         );
         assert_eq!((engine.fresh_fallbacks(), engine.template_resets()), (0, 0));
     }
+}
+
+#[test]
+fn application_thrown_error_code_is_preserved_and_bounded() {
+    let module = compile_module(
+        "source_codes.ts",
+        r#"
+        function tagged(msg: string, code: unknown): Error {
+            const err = new Error(msg) as Error & { code?: unknown; reason?: unknown };
+            err.code = code;
+            err.reason = code;
+            return err;
+        }
+        export function syncCoded(): string { throw tagged("db failed", "XX000"); }
+        export async function asyncCoded(): Promise<string> {
+            await null;
+            throw tagged("async db failed", "23505");
+        }
+        export function rejectedCoded(): Promise<string> {
+            return Promise.reject(tagged("rejected", "game.invalid-input"));
+        }
+        export function plain(): string { throw new Error("plain failure"); }
+        export function emptyCode(): string { throw tagged("empty", ""); }
+        export function spaceCode(): string { throw tagged("space", "XX 000"); }
+        export function ctrlCode(): string { throw tagged("ctrl", "XX\n000"); }
+        export function numCode(): string { throw tagged("num", 42); }
+        export function overlong65(): string { throw tagged("long", "A".repeat(65)); }
+        export function overlong500(): string { throw tagged("huge", "B".repeat(500)); }
+        export function max64(): string { throw tagged("max", "C".repeat(64)); }
+        export function getterCode(): string {
+            const err = new Error("getter");
+            Object.defineProperty(err, "code", { get() { throw new Error("getter ran"); } });
+            throw err;
+        }
+        export function ownReturnGetterCode(): string {
+            const err = new Error("own getter");
+            Object.defineProperty(err, "code", { get() { return "POWN1"; } });
+            throw err;
+        }
+        class ProtoGetterError extends Error {
+            get code(): string { return "PGET1"; }
+        }
+        export function protoGetterCode(): string { throw new ProtoGetterError("proto getter"); }
+        class ProtoDataError extends Error {}
+        (ProtoDataError.prototype as unknown as { code: string }).code = "PDATA1";
+        export function protoDataCode(): string { throw new ProtoDataError("proto data"); }
+        export function unsettled(): Promise<string> { return new Promise(() => {}); }
+        "#,
+    )
+    .unwrap();
+    let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
+    let max64 = "C".repeat(64);
+    for (export, expected_code) in [
+        ("syncCoded", Some("XX000")),
+        ("asyncCoded", Some("23505")),
+        ("rejectedCoded", Some("game.invalid-input")),
+        ("max64", Some(max64.as_str())),
+        ("plain", None),
+        ("emptyCode", None),
+        ("spaceCode", None),
+        ("ctrlCode", None),
+        ("numCode", None),
+        ("overlong65", None),
+        ("overlong500", None),
+        ("getterCode", None),
+        ("ownReturnGetterCode", None),
+        ("protoGetterCode", None),
+        ("protoDataCode", Some("PDATA1")),
+    ] {
+        let fault = engine
+            .call_stateless(&module, export, &[], None)
+            .expect_err(export);
+        match &fault {
+            RuntimeFault::RuntimeError { source_code, .. } => {
+                assert_eq!(source_code.as_deref(), expected_code, "{export}: {fault:?}");
+            }
+            other => panic!("{export}: expected RuntimeError, got {other:?}"),
+        }
+        let call_failure = fault.to_call_failure(export);
+        assert_eq!(
+            call_failure.source_code.as_deref(),
+            expected_code,
+            "{export}: {call_failure:?}"
+        );
+        assert_eq!(
+            call_failure.failure_code(),
+            expected_code.unwrap_or("error"),
+            "{export}"
+        );
+    }
+
+    // Internal/containment faults never carry an application source code.
+    let unsettled = engine
+        .call_stateless(&module, "unsettled", &[], None)
+        .unwrap_err()
+        .to_call_failure("unsettled");
+    assert_eq!(unsettled.source_code, None);
+    assert_eq!(unsettled.failure_code(), "error");
+
+    let missing = engine
+        .call_stateless(&module, "doesNotExist", &[], None)
+        .unwrap_err()
+        .to_call_failure("doesNotExist");
+    assert_eq!(missing.source_code, None);
+    assert_eq!(missing.failure_code(), "error");
 }

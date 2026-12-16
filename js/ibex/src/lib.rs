@@ -181,7 +181,7 @@ fn reply_fault(detail: String) -> RuntimeFault {
             escaped.push(ch);
         }
     }
-    RuntimeFault::RuntimeError { detail: escaped }
+    RuntimeFault::runtime_error(escaped)
 }
 
 /// Native `ibex3` stateless carrier implementing [`JsEngine`].
@@ -440,12 +440,15 @@ impl IbexEngine {
                 if let Some(vm) = vm {
                     push_frames(
                         &mut detail,
-                        &throw_site_lines(vm, vm.roots.pending_exception),
+                        &resolved_frame_lines(
+                            vm,
+                            vm.inspect_thrown(vm.roots.pending_exception).vm_frames,
+                        ),
                     );
                 }
-                RuntimeFault::RuntimeError { detail }
+                RuntimeFault::runtime_error(detail)
             }
-            VmError::Internal(detail) => RuntimeFault::RuntimeError { detail },
+            VmError::Internal(detail) => RuntimeFault::runtime_error(detail),
         }
     }
 
@@ -732,8 +735,8 @@ impl IbexEngine {
         Ok((exports, false))
     }
 
-    fn classify_exc(&mut self, msg: String, timed_out: bool, oom: bool) -> RuntimeFault {
-        let fault = exc_fault(&self.config, msg, timed_out, oom);
+    fn classify_exc(&mut self, facts: ExcFacts) -> RuntimeFault {
+        let fault = exc_fault(&self.config, facts);
         self.finalize_fault(fault)
     }
 
@@ -774,7 +777,7 @@ impl IbexEngine {
         match result {
             Ok(()) => Ok(()),
             Err(Ok(fault)) => Err(self.finalize_fault(fault)),
-            Err(Err((msg, timed, oom))) => Err(self.classify_exc(msg, timed, oom)),
+            Err(Err(facts)) => Err(self.classify_exc(facts)),
         }
     }
 
@@ -905,12 +908,12 @@ impl IbexEngine {
             let callee = match get_prop_result(vm, exports_live, atom, None) {
                 Ok(v) => v,
                 Err(exc) => {
-                    let (msg, timed, oom) = exc_facts(vm, exc);
+                    let facts = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
                     if !used_template {
                         self.pooled_vm = None;
                     }
-                    return Err(self.classify_exc(msg, timed, oom));
+                    return Err(self.classify_exc(facts));
                 }
             };
             if !is_callable(vm, callee) {
@@ -950,11 +953,11 @@ impl IbexEngine {
         let ret_val = match call_outcome {
             Ok(v) => v,
             Err(PumpStop::Thrown(exc)) => {
-                let (msg, timed, oom) = exc_facts(self.pooled_vm.as_mut().unwrap(), exc);
+                let facts = exc_facts(self.pooled_vm.as_mut().unwrap(), exc);
                 if !used_template {
                     self.pooled_vm = None;
                 }
-                return Err(self.classify_exc(msg, timed, oom));
+                return Err(self.classify_exc(facts));
             }
             Err(PumpStop::Vm(err)) => {
                 let fault = self.map_vm_error(err, self.pooled_vm.as_ref());
@@ -975,12 +978,12 @@ impl IbexEngine {
             vm.pop_roots(r_ret);
             // A drain that returns normally may still have spent the turn's budget or memory.
             match drain_res {
-                _ if timed || oom => Err(exc_fault(&self.config, String::new(), timed, oom)),
+                _ if timed || oom => Err(exc_fault(&self.config, ExcFacts::contained(timed, oom))),
                 Ok(()) => unwrap_promise(vm, ret_live, export, &self.config),
                 Err(VmError::Thrown(_)) => {
                     let exc = vm.roots.pending_exception;
-                    let (msg, timed, oom) = exc_facts(vm, exc);
-                    Err(exc_fault(&self.config, msg, timed, oom))
+                    let facts = exc_facts(vm, exc);
+                    Err(exc_fault(&self.config, facts))
                 }
                 Err(err) => Err(self.map_vm_error(err, None)),
             }
@@ -1070,7 +1073,7 @@ impl IbexEngine {
         // Allocate borrowed ArrayBuffer inside DetachedBufferScope so it detaches on scope exit.
         enum FirstErr {
             Fault(RuntimeFault),
-            Exc((String, bool, bool)),
+            Exc(ExcFacts),
         }
         let limit_bytes = self.config.memory_limit_bytes;
         let first_res: Result<JsValue, FirstErr> = {
@@ -1116,12 +1119,12 @@ impl IbexEngine {
                 }
                 return Err(self.finalize_fault(fault));
             }
-            Err(FirstErr::Exc((msg, timed, oom))) => {
+            Err(FirstErr::Exc(facts)) => {
                 self.pooled_vm.as_mut().unwrap().pop_roots(r_exp);
                 if !used_template {
                     self.pooled_vm = None;
                 }
-                return Err(self.classify_exc(msg, timed, oom));
+                return Err(self.classify_exc(facts));
             }
         };
 
@@ -1132,12 +1135,12 @@ impl IbexEngine {
             let callee = match get_prop_result(vm, exp_live, atom, None) {
                 Ok(v) => v,
                 Err(exc) => {
-                    let (msg, timed, oom) = exc_facts(vm, exc);
+                    let facts = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
                     if !used_template {
                         self.pooled_vm = None;
                     }
-                    return Err(self.classify_exc(msg, timed, oom));
+                    return Err(self.classify_exc(facts));
                 }
             };
             if !is_callable(vm, callee) {
@@ -1152,12 +1155,12 @@ impl IbexEngine {
             match vm.call_value(callee, JsValue::UNDEFINED, &[]) {
                 Ok(v) => v,
                 Err(exc) => {
-                    let (msg, timed, oom) = exc_facts(vm, exc);
+                    let facts = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
                     if !used_template {
                         self.pooled_vm = None;
                     }
-                    return Err(self.classify_exc(msg, timed, oom));
+                    return Err(self.classify_exc(facts));
                 }
             }
         } else {
@@ -1194,8 +1197,8 @@ impl IbexEngine {
                 return Err(self.finalize_fault(f));
             }
         };
-        PlanValue::from_bytes(&bytes).map_err(|e| RuntimeFault::RuntimeError {
-            detail: format!("decode detached buffer reply: {e:?}"),
+        PlanValue::from_bytes(&bytes).map_err(|e| {
+            RuntimeFault::runtime_error(format!("decode detached buffer reply: {e:?}"))
         })
     }
 
@@ -1248,9 +1251,27 @@ pub(crate) fn is_callable(vm: &Vm, val: JsValue) -> bool {
     )
 }
 
-/// The facts that classify a guest exception: its text, whether fuel or the deadline stopped
-/// the turn, and whether memory did (`Vm::memory_exhausted`, read before and after the text).
-/// Fuel left over is never one of them.
+pub(crate) struct ExcFacts {
+    pub(crate) msg: String,
+    pub(crate) source_code: Option<String>,
+    pub(crate) timed_out: bool,
+    pub(crate) oom: bool,
+}
+
+impl ExcFacts {
+    pub(crate) fn contained(timed_out: bool, oom: bool) -> Self {
+        Self {
+            msg: String::new(),
+            source_code: None,
+            timed_out,
+            oom,
+        }
+    }
+}
+
+/// The facts that classify a guest exception: its text, optional validated application `.code`,
+/// whether fuel or the deadline stopped the turn, and whether memory did (`Vm::memory_exhausted`,
+/// read before and after the text). Fuel left over is never one of them.
 ///
 /// The budget is read before the text: once it is exhausted the value is formatted without
 /// guest code. Otherwise `format_thrown` runs a custom `toString` only while fuel remains, so a
@@ -1258,14 +1279,16 @@ pub(crate) fn is_callable(vm: &Vm, val: JsValue) -> bool {
 /// it, so a `toString` that exhausts the budget ends the turn as a timeout.
 ///
 /// A guest error's text is put on one line (`one_line`) and followed by its throw-site frames
-/// (`throw_site_lines`).
-fn exc_facts(vm: &mut Vm, exc: JsValue) -> (String, bool, bool) {
+/// (`resolved_frame_lines`).
+fn exc_facts(vm: &mut Vm, exc: JsValue) -> ExcFacts {
     let contained = vm.budget_exhausted() || vm.memory_exhausted();
     // Read before formatting: a guest `toString` that throws records frames of its own.
-    let frames = if contained {
-        Vec::new()
+    let (frames, mut source_code) = if contained {
+        (Vec::new(), None)
     } else {
-        throw_site_lines(vm, exc)
+        let report = vm.inspect_thrown(exc);
+        let code = thrown_source_code(&report);
+        (resolved_frame_lines(vm, report.vm_frames), code)
     };
     let text = if contained {
         vm.format_value_inert(exc)
@@ -1274,24 +1297,45 @@ fn exc_facts(vm: &mut Vm, exc: JsValue) -> (String, bool, bool) {
     };
     let (timed_out, oom) = (vm.budget_exhausted(), vm.memory_exhausted());
     let mut msg = one_line(&text);
-    if !timed_out && !oom {
+    if timed_out || oom {
+        source_code = None;
+    } else {
         push_frames(&mut msg, &frames);
     }
-    (msg, timed_out, oom)
+    ExcFacts {
+        msg,
+        source_code,
+        timed_out,
+        oom,
+    }
 }
 
-/// The frames the VM recorded where `exc` was thrown, one `name (file:line:col)` line each,
-/// innermost first, at most `FAULT_FRAMES` of at most `FAULT_FRAME_CHARS` characters with
-/// control characters removed, at the authored locations the module's line table holds
-/// (mapped through its source map when it was compiled with one). A value thrown before a
-/// later throw has none.
+/// Extract a bounded explicit `.code` string from an application-thrown error report.
+/// Capability-denial branded objects keep `None` so host denials stay generic failures.
+fn thrown_source_code(report: &ibex_vm::diagnostics::ThrownReport) -> Option<String> {
+    if report.cap_denied_branded {
+        return None;
+    }
+    report
+        .code
+        .as_deref()
+        .and_then(exact_engine_api::valid_call_failure_code)
+        .map(str::to_owned)
+}
+
+/// Format the frames the VM recorded where an exception was thrown, one `name (file:line:col)`
+/// line each, innermost first, at most `FAULT_FRAMES` of at most `FAULT_FRAME_CHARS` characters
+/// with control characters removed, at the authored locations the module's line table holds
+/// (mapped through its source map when it was compiled with one).
 ///
 /// `Vm::inspect_thrown` is the pinned VM's one public reader of these frames. It also reads
 /// the value's `stack` as an inert data property (no getter runs, no guest code runs) into
 /// `guest_stack`, which is dropped here: a fault carries only the VM's frames.
-fn throw_site_lines(vm: &Vm, exc: JsValue) -> Vec<String> {
-    vm.inspect_thrown(exc)
-        .vm_frames
+fn resolved_frame_lines(
+    vm: &Vm,
+    vm_frames: Vec<ibex_vm::inspect_hooks::ResolvedFrame>,
+) -> Vec<String> {
+    vm_frames
         .into_iter()
         .rev()
         .take(FAULT_FRAMES)
@@ -1341,17 +1385,20 @@ const FAULT_FRAME_CHARS: usize = 256;
 
 /// The fault a guest exception's facts (`exc_facts`) classify as: a timeout when the budget is
 /// exhausted, else a memory fault when the heap overflowed, else the guest's error.
-fn exc_fault(config: &EngineConfig, msg: String, timed_out: bool, oom: bool) -> RuntimeFault {
-    if timed_out {
+fn exc_fault(config: &EngineConfig, facts: ExcFacts) -> RuntimeFault {
+    if facts.timed_out {
         RuntimeFault::TurnTimeout {
             timeout_ms: config.runaway_timeout_ms,
         }
-    } else if oom {
+    } else if facts.oom {
         RuntimeFault::MemoryLimitExceeded {
             limit_bytes: config.memory_limit_bytes,
         }
     } else {
-        RuntimeFault::RuntimeError { detail: msg }
+        RuntimeFault::RuntimeError {
+            detail: facts.msg,
+            source_code: facts.source_code,
+        }
     }
 }
 
@@ -1374,8 +1421,8 @@ fn unwrap_promise(
             return match state {
                 PROMISE_FULFILLED => Ok(inner),
                 PROMISE_REJECTED => {
-                    let (msg, timed, oom) = exc_facts(vm, inner);
-                    Err(exc_fault(config, msg, timed, oom))
+                    let facts = exc_facts(vm, inner);
+                    Err(exc_fault(config, facts))
                 }
                 PROMISE_PENDING | _ => Err(RuntimeFault::UnsettledMicrotask {
                     detail: format!("export `{export}` returned an unsettled Promise"),

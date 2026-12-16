@@ -407,15 +407,10 @@ fn math_box_to_json(box_node: &MathBox) -> Value {
     }
 }
 
-/// Build the server-lowered `<math>` (TeX -> MathBox AST + binary wire + native VectorScene rules)
-/// and `<diagram>` (auto-laid-out SDUI architecture flowchart) payload for Web and native clients.
-pub fn build_math_diagram_payload() -> Value {
-    let tex = r"M = P \frac{r (1 + r)^n}{(1 + r)^n - 1}";
-    let ast = parse_tex_to_math_ast(tex).expect("demo TeX parses");
-    let math_wire = compile_tex_to_wire(tex).expect("demo TeX encodes");
-    let math_layout = layout_math(&ast, 18.0, false, &DemoMeasurer);
-    let math_rules_wire = lower_math_rules_to_vector(&math_layout).expect("math rules vector");
+pub const MORTGAGE_TEX: &str = r"M = P \frac{r (1 + r)^n}{(1 + r)^n - 1}";
 
+/// Shared flowchart geometry and positioned labels for native and web hosts.
+pub fn demo_diagram() -> crate::DiagramLowering {
     let spec = DiagramSpec {
         kind: DiagramKind::Flowchart,
         nodes: vec![
@@ -463,7 +458,19 @@ pub fn build_math_diagram_payload() -> Value {
             },
         ],
     };
-    let lowered = layout_diagram(&spec).expect("demo diagram lays out");
+    layout_diagram(&spec).expect("demo diagram lays out")
+}
+
+/// Build the server-lowered `<math>` (TeX -> MathBox AST + binary wire + native VectorScene rules)
+/// and `<diagram>` (auto-laid-out SDUI architecture flowchart) payload for Web and native clients.
+pub fn build_math_diagram_payload() -> Value {
+    let tex = MORTGAGE_TEX;
+    let ast = parse_tex_to_math_ast(tex).expect("demo TeX parses");
+    let math_wire = compile_tex_to_wire(tex).expect("demo TeX encodes");
+    let math_layout = layout_math(&ast, 18.0, false, &DemoMeasurer);
+    let math_rules_wire = lower_math_rules_to_vector(&math_layout).expect("math rules vector");
+
+    let lowered = demo_diagram();
 
     // Deterministic node/edge coordinates matching the flowchart tiers for `mountDiagram`.
     let web_nodes = json!([

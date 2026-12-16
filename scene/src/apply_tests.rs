@@ -146,7 +146,7 @@ pub(super) fn populate_all_sides_for_node(
     sides
         .slops
         .insert(key, (Slop { node, top: 4.0, right: 4.0, bottom: 4.0, left: 4.0 }, String::new()));
-    sides.sites.insert(key, (Site { node, site: node }, String::new()));
+    sides.sites.insert(key, (Site::new(node, node), String::new()));
     sides.paints.insert(
         key,
         (

@@ -89,8 +89,10 @@
   }/*}else{*//*}follow*/
   function arm(event, keyboard) {
     const anchor = event.target.closest?.('[aria-controls],[aria-describedby]');
+    /*background{*/if (!keyboard && !anchor && current?.keyboard && event.target.getClientRects().length) return dismiss();/*}else{*//*}background*/
     if (!anchor || keyboard && !anchor.matches(':focus-visible')) return;
     if (current?.anchor === anchor && current.keyboard === keyboard) return;
+    if (!keyboard && !current && event.relatedTarget?.closest?.('[aria-controls],[aria-describedby]') === anchor) return;
     dismiss();
     const tip = tooltipFor(anchor);
     if (!tip || typeof tip.showPopover !== 'function') return;
@@ -118,7 +120,21 @@
     if (current?.keyboard === keyboard && current.anchor.contains(event.target) &&
         !current.anchor.contains(event.relatedTarget instanceof Node ? event.relatedTarget : null)) dismiss();
   }
-  root.addEventListener('pointerover', event => { if (event.pointerType !== 'touch') arm(event, false); });
+  let pointerX, pointerY;
+  function hover(event) {
+    if (event.pointerType === 'touch') return;
+    const moved = event.clientX !== pointerX || event.clientY !== pointerY;
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+    // Layout can fire pointerover under a still pointer. After dismissal, wait for a new entry.
+    /*drag{*/if (event.buttons) return;/*}else{*//*}drag*/
+    if (current?.keyboard ? moved && !event.buttons : event.type === 'pointerover') arm(event, false);
+  }
+  /*background{*/// Below a short body, the browser targets the document element.
+  const pointerRoot = root === document.body ? document.documentElement : root;
+  pointerRoot.addEventListener('pointerover', hover);
+  pointerRoot.addEventListener('pointermove', hover);/*}else{*/root.addEventListener('pointerover', hover);
+  root.addEventListener('pointermove', hover);/*}background*/
   root.addEventListener('pointerout', event => leave(event, false));
   root.addEventListener('focusin', event => arm(event, true));
   root.addEventListener('focusout', event => leave(event, true));

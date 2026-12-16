@@ -74,9 +74,7 @@ impl IbexModule {
                 let mut reader = exact_plan::bytes::Reader::new(&outcome.value_bytes);
                 Value::decode(&mut reader).map_err(|e| {
                     self.faults += 1;
-                    RuntimeFault::RuntimeError {
-                        detail: format!("malformed reply: {e:?}"),
-                    }
+                    RuntimeFault::runtime_error(format!("malformed reply: {e:?}"))
                 })
             }
             Err(fault) => {

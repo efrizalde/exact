@@ -501,11 +501,23 @@ fn access(table: &Value, rust: &mut String) -> String {
     let access = lines(mapped, |r| {
         let u = &r["uikit"];
         let flag = |k: &str| u[k].as_bool().unwrap_or(false);
+        let base_traits = traits(&u["traits"]);
+        let (prep, traits_expr) = match u["ios17_traits"].as_array().filter(|t| !t.is_empty()) {
+            Some(_) => {
+                let extra = traits(&u["ios17_traits"]);
+                (
+                    format!(
+                        "\n            var t: UIAccessibilityTraits = {base_traits}\n            if #available(iOS 17.0, *) {{ t.formUnion({extra}) }}\n           "
+                    ),
+                    "t".to_owned(),
+                )
+            }
+            None => (String::new(), base_traits),
+        };
         let mapping = format!(
-            "        case .{}: return SceneAccess(element: {}, traits: {}, container: .{}, named: {}, modal: {}, percent: {})",
+            "        case .{}:{prep} return SceneAccess(element: {}, traits: {traits_expr}, container: .{}, named: {}, modal: {}, percent: {})",
             swift_case(s(r)),
             flag("element"),
-            traits(&u["traits"]),
             u["container"].as_str().unwrap_or("none"),
             flag("named"),
             flag("modal"),

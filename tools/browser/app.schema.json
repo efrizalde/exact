@@ -371,6 +371,8 @@
         "focus_delay_ms": {"type":"integer","minimum":0,"maximum":65535},
         "hover_delay_ms": {"type":"integer","minimum":0,"maximum":65535},
         "pointer_center_max_width": {"type":"integer","minimum":0,"maximum":65535},
+        "ignore_drags": {"type":"boolean"},
+        "dismiss_on_background_move": {"type":"boolean"},
         "follow_on_resize": {"type":"boolean"}
       },
       "x-ios-impact": "metadata-only"
@@ -473,6 +475,8 @@
         "additionalProperties": false,
         "properties": {
           "dir": { "type": "string", "minLength": 1 },
+          "input_outcomes": { "type": "boolean", "description": "Report acceptance and pre-ready refusal for tagged game sends through the canvas message handler." },
+          "url_prefix": { "type": "string", "description": "Same-origin deployment path for world files, such as /games/vfx/. Defaults to /." },
           "wait_for_bundle": { "type": "boolean", "description": "Publish the UI from the declared bridge manifest while its listed runtime files are being built." }
         }
       },
@@ -522,6 +526,66 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 4096,
+      "x-ios-impact": "metadata-only"
+    },
+    "regions": {
+      "type": "object",
+      "description": "Linked region requests and their transport and artifact limits (LLP 1231.000 D19).",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "profile",
+        "transport",
+        "artifacts",
+        "sites"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "assistant",
+            "showcase"
+          ]
+        },
+        "transport": {
+          "type": "string",
+          "const": "private-sample"
+        },
+        "artifacts": {
+          "type": "string",
+          "enum": [
+            "none",
+            "native-preview"
+          ]
+        },
+        "sites": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "anchor",
+              "provider"
+            ],
+            "properties": {
+              "anchor": {
+                "type": "string",
+                "minLength": 1
+              },
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
       "x-ios-impact": "metadata-only"
     },
     "worlds": {
@@ -2026,8 +2090,8 @@
             },
             "callback": {
               "type": "string",
-              "pattern": "^[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+:/[^/#\\\\\\s\\x00-\\x1f\\x7f-\\x9f][^#\\\\\\s\\x00-\\x1f\\x7f-\\x9f]*(?![\\s\\S])",
-              "x-hint": "use a private-use reverse-DNS scheme and a nonempty path, such as com.example.app:/oauth"
+              "pattern": "^[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+:/(?:[^/#\\\\\\s\\ufeff\\x00-\\x1f\\x7f-\\x9f][^#\\\\\\s\\ufeff\\x00-\\x1f\\x7f-\\x9f]*|/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?:[/?][^#\\\\\\s\\ufeff\\x00-\\x1f\\x7f-\\x9f]*)?)(?![\\s\\S])",
+              "x-hint": "use a private-use reverse-DNS scheme and a nonempty path or a DNS host, such as com.example.app:/oauth or com.example.app://oauth"
             },
             "secret": {
               "type": "string",

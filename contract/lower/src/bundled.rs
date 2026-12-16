@@ -8,6 +8,7 @@
 
 use crate::LowerError;
 use contract_syntax::{Expr, File, Node, Span};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// The folders the build bundles into the app.
@@ -21,16 +22,38 @@ pub(crate) fn check(
     native: bool,
 ) -> (Vec<LowerError>, Vec<LowerError>) {
     let (mut out, mut warnings) = (Vec::new(), Vec::new());
-    let mut images = Vec::new();
+    let mut images = HashMap::new();
+    let mut seen = HashSet::new();
     sources(view, |what, source, span| {
-        if what == "image source" && !images.contains(&(source.clone(), span)) {
-            images.push((source.clone(), span));
-            image_svg(root, native, &source, span, &mut out, &mut warnings);
+        // Inlined components can repeat a literal at the same source location.
+        if !seen.insert((what, source.clone(), span)) {
+            return;
         }
-        if let Some(e) = refusal(what, &source, span) {
-            // A component used twice is inlined twice: one refusal for its source.
-            if !out.contains(&e) {
-                out.push(e);
+        out.extend(refusal(what, &source, span));
+        if what != "image source" {
+            return;
+        }
+        let Some(path) = svg_path(&source) else {
+            return;
+        };
+        let result = images
+            .entry(path.to_owned())
+            .or_insert_with(|| image_svg(root, path));
+        let diagnostic = |reason: &str, fix: &str| LowerError {
+            id: "lower-image-svg",
+            message: format!("image source `{source}` on native hosts: {reason}. To fix it, {fix}"),
+            span,
+        };
+        match result {
+            Ok(reasons) => warnings.extend(reasons.iter().map(|reason| diagnostic(
+                reason, "rewrite the named construct as static SVG shapes or use a raster image; use inline SVG for animation",
+            ))),
+            Err(reason) => {
+                let target = if native { &mut out } else { &mut warnings };
+                target.push(diagnostic(
+                    &format!("the SVG parser refuses this file: {reason}"),
+                    "correct the SVG or use a raster image",
+                ));
             }
         }
     });
@@ -41,11 +64,12 @@ pub(crate) fn check(
 /// present. Watchers use the same path and expression rules as lowering.
 pub fn image_svg_paths(file: &File) -> Vec<String> {
     let mut paths = Vec::new();
+    let mut seen = HashSet::new();
     let view = contract_syntax::inline(file).unwrap_or_default();
     sources(&view, |what, source, _| {
         if what == "image source" {
             if let Some(path) = svg_path(&source) {
-                if !paths.iter().any(|p| p == path) {
+                if seen.insert(path.to_owned()) {
                     paths.push(path.to_string());
                 }
             }
@@ -54,7 +78,7 @@ pub fn image_svg_paths(file: &File) -> Vec<String> {
     paths
 }
 
-fn sources(view: &[Node], mut visit: impl FnMut(&str, String, Span)) {
+fn sources(view: &[Node], mut visit: impl FnMut(&'static str, String, Span)) {
     let mut stack: Vec<&Node> = view.iter().rev().collect();
     while let Some(node) = stack.pop() {
         let children: Vec<&Node> = match node {
@@ -114,53 +138,18 @@ fn svg_path(source: &str) -> Option<&str> {
 
 /// A literal SVG under a bundled folder; remote, mutable and computed
 /// sources and files unavailable at build are the host's to check at run time.
-fn image_svg(
-    root: &Path,
-    native: bool,
-    source: &str,
-    span: Span,
-    errors: &mut Vec<LowerError>,
-    warnings: &mut Vec<LowerError>,
-) {
-    let Some(path) = svg_path(source) else {
-        return;
-    };
+fn image_svg(root: &Path, path: &str) -> Result<Vec<String>, String> {
     let Ok(bytes) = std::fs::read(root.join(path)) else {
-        return;
+        return Ok(Vec::new());
     };
     // Native loaders identify raster formats by bytes, regardless of the suffix.
     if raster(&bytes) {
-        return;
+        return Ok(Vec::new());
     }
-    let parsed = String::from_utf8(bytes)
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    exact_svg_file::parse(&text)
+        .map(|document| document.warnings)
         .map_err(|e| e.to_string())
-        .and_then(|text| exact_svg_file::parse(&text).map_err(|e| e.to_string()));
-    let diagnostic = |reason: &str, fix: &str| LowerError {
-        id: "lower-image-svg",
-        message: format!("image source `{source}` on native hosts: {reason}. To fix it, {fix}"),
-        span,
-    };
-    match parsed {
-        Ok(document) => {
-            for reason in document.warnings {
-                warnings.push(diagnostic(
-                    &reason,
-                    "rewrite the named construct as static SVG shapes or use a raster image; use inline SVG for animation",
-                ));
-            }
-        }
-        Err(reason) => {
-            let error = diagnostic(
-                &format!("the SVG parser refuses this file: {reason}"),
-                "correct the SVG or use a raster image",
-            );
-            if native {
-                errors.push(error);
-            } else {
-                warnings.push(error);
-            }
-        }
-    }
 }
 
 fn raster(bytes: &[u8]) -> bool {

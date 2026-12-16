@@ -189,10 +189,10 @@ fn completion_failed_replies_use_the_same_admission_policy() {
         message: format!("transport {n}"),
     };
     let failed_call = |n| {
-        Reply::Called(Err(CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message: format!("call {n}"),
-        }))
+        Reply::Called(Err(CallFailure::new(
+            CallFailureKind::Unavailable,
+            format!("call {n}"),
+        )))
     };
     for case in [
         Case::Session,

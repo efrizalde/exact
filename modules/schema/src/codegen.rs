@@ -715,6 +715,10 @@ fn kotlin_type(ty: &TypeRef, optional: bool) -> String {
 /// Declares the enums and shapes `slice` reaches ([`reachable_types`]) and no other, and
 /// refuses two sources of one top-level name.
 pub fn generate_rust(schema: &ModuleSchema, slice: &str) -> Result<GeneratedFile, String> {
+    rust_bindings(schema, slice, false)
+}
+
+fn rust_bindings(schema: &ModuleSchema, slice: &str, linux: bool) -> Result<GeneratedFile, String> {
     declared_slices(schema, &[slice])?;
     let types = reachable_types(schema, &[slice]);
     let mod_name = format!("{}_{}", snake_slug(&schema.package_id), snake_slug(slice));
@@ -793,6 +797,12 @@ pub fn generate_rust(schema: &ModuleSchema, slice: &str) -> Result<GeneratedFile
         writeln!(out, "}}\n").unwrap();
     }
 
+    if linux {
+        return Ok(GeneratedFile {
+            relative_path: "api.rs".into(),
+            content: out,
+        });
+    }
     writeln!(out, "pub trait {trait_name}: Send + Sync {{").unwrap();
     for op in &ops {
         let arg_ty = format!("{}Args", pascal_ident(&op.name));
@@ -811,6 +821,28 @@ pub fn generate_rust(schema: &ModuleSchema, slice: &str) -> Result<GeneratedFile
         relative_path: format!("generated/rust/{mod_name}.rs"),
         content: out,
     })
+}
+
+mod linux;
+
+/// Emit the worker and GTK bindings of a Linux package (LLP 1231.000 D29).
+pub fn generate_linux(schema: &ModuleSchema) -> Result<String, String> {
+    if !schema.streams.is_empty()
+        || !schema.published_values.is_empty()
+        || (schema.operations.is_empty() && schema.views.is_empty())
+    {
+        return Err(format!(
+            "{} requires an unsupported Linux module surface",
+            schema.package_id
+        ));
+    }
+    let mut out = rust_bindings(schema, "core", true)?.content;
+    out.push_str("pub use exact_linux::providers::Context;\n");
+    out.push_str("use exact_linux::providers::{Fields, Json, Service};\n");
+    linux::results(schema, &mut out)?;
+    linux::emit(schema, &mut out)?;
+    linux::operations(schema, &mut out)?;
+    Ok(out)
 }
 
 fn emit_rust_validation(out: &mut String, f: &FieldDecl) {

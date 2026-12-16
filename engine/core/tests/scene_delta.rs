@@ -765,3 +765,130 @@ fn a_revision_in_flight_keeps_its_border_for_a_typed_reader() {
         .map(|e| e.border.widths[3]);
     assert_eq!(frozen, Some(1f32.to_bits()));
 }
+
+#[test]
+fn shown_texts_treats_field_controls_as_leaves_and_skips_child_options() {
+    use exact_core::{
+        layout_seam::{Constraints, LayoutKind},
+        scene_delta::{StringProperty, TextQuery},
+    };
+    let mut session = exact_core::CoreSession::new(1);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let (root, heading, select, empty_select, unset_select, footer) = session
+        .turn(|turn| {
+            let root = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                Default::default(),
+            )?;
+            let heading = turn.layout_node(
+                "Country",
+                Some(root),
+                LayoutKind::Text,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            let select = turn.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Select,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            turn.set_string_property(select, StringProperty::Value, "CA")?;
+            for label in ["Canada", "France"] {
+                turn.layout_node(
+                    label,
+                    Some(select),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+            }
+            let nested_group = turn.layout_node(
+                "",
+                Some(select),
+                LayoutKind::Container,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            turn.layout_node(
+                "Nested Option",
+                Some(nested_group),
+                LayoutKind::Text,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            let empty_select = turn.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Select,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            turn.set_string_property(empty_select, StringProperty::Value, "")?;
+            turn.layout_node(
+                "Unselected",
+                Some(empty_select),
+                LayoutKind::Text,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            let unset_select = turn.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Select,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            turn.layout_node(
+                "Hidden option",
+                Some(unset_select),
+                LayoutKind::Text,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            let footer = turn.layout_node(
+                "Done",
+                Some(root),
+                LayoutKind::Text,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            Ok((root, heading, select, empty_select, unset_select, footer))
+        })
+        .unwrap();
+    let reader = session.reader();
+    let role = |id| {
+        if id == select || id == empty_select || id == unset_select {
+            Some(TextQuery::Field { mask: None })
+        } else if id == root {
+            None
+        } else {
+            Some(TextQuery::Text)
+        }
+    };
+    assert_eq!(reader.shown_texts(Some(select), role).unwrap(), vec!["CA"]);
+    assert_eq!(
+        reader.shown_texts(Some(empty_select), role).unwrap(),
+        vec![""]
+    );
+    assert_eq!(
+        reader.shown_texts(Some(unset_select), role).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        reader.shown_texts(Some(root), role).unwrap(),
+        vec!["Country", "CA", "", "Done"]
+    );
+    assert_eq!(
+        reader.shown_texts(Some(heading), role).unwrap(),
+        vec!["Country"]
+    );
+    assert_eq!(
+        reader.shown_texts(Some(footer), role).unwrap(),
+        vec!["Done"]
+    );
+}

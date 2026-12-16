@@ -424,7 +424,12 @@ extension SessionView {
       #endif
       #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
         self.fieldCompletionDidRun(session, reported: accepted && publish)
-        if publish || ibexDelivered {
+        var needsTake = publish || ibexDelivered
+        #if FIELD
+          // A layout report can drain an edit without taking its revision.
+          if !self.dirtyFields.isEmpty { needsTake = true }
+        #endif
+        if needsTake {
           self.take()
         } else {
           drainHapticCommands(self)
@@ -441,7 +446,6 @@ extension SessionView {
       #if FIELD
         self.postedRuns -= 1
         #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-          if !publish { self.settleFields() }
           self.fieldCompletionInputsDrained(self.postedRuns)
         #endif
       #endif

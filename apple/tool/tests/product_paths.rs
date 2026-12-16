@@ -628,6 +628,36 @@ fn linked(product: Product) -> Result<(Product, exact_apple_tool::ledger::Forbid
     Ok((product, read))
 }
 
+#[test]
+#[ignore = "compares a stripped device build with the parent revision's Hello executable"]
+fn stripped_hello_adds_zero_wall_clock_bytes() -> Result<()> {
+    let baseline: u64 = std::env::var("EXACT_WALL_CLOCK_HELLO_BASELINE")
+        .expect("supply the parent's device core Hello executable_bytes")
+        .parse()
+        .unwrap();
+    let hello = build::build_core(Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    })?;
+    assert_eq!(hello.executable_bytes, baseline, "stripped Hello changed");
+    let map = exact_apple_tool::ledger::product_link_map(&hello)?;
+    for symbol in exact_apple_tool::ledger::live_symbols(&map)? {
+        let name = String::from_utf8_lossy(symbol);
+        for forbidden in [
+            "wall_clock",
+            "localtime_r",
+            "CFTimeZoneCopyDefault",
+            "CFTimeZoneGetName",
+            "CFLocaleCopyCurrent",
+            "CFLocaleGetIdentifier",
+        ] {
+            assert!(!name.contains(forbidden), "{name}");
+        }
+    }
+    Ok(())
+}
+
 /// The two clauses of LLP 1190 C8 on one pair of builds, each product built once: stripped
 /// Hello on the core is at most 2,000,000 B, and its release link holds no forbidden
 /// object, contribution or reachable sentinel entry point. The seed is the same build on

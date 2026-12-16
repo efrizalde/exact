@@ -1153,6 +1153,7 @@ impl<'a> Lowerer<'a> {
 
     fn lower_bodies(&mut self) -> Result<(), LowerError> {
         let unit = self.b.constant(&Value::Unit);
+        let mut child_templates = None;
         for def in self.components.defs.values().cloned().collect::<Vec<_>>() {
             let (c, ct) = (def.component, &self.types.components[def.ci]);
             let scope = self.types.component_scope(c, ct);
@@ -1222,31 +1223,28 @@ impl<'a> Lowerer<'a> {
                 inner.push(params);
                 self.action_body(def.local_actions[ai], &a.body, &inner)?;
             }
-            // Lower view body (handling `a11y-merge` inside framed components too).
-            let mut body_view = if def.context.a11y_merged {
-                let mut merged_view = c.view.clone();
-                crate::a11y_merge::mark_merged_view(&mut merged_view, c.span)?;
-                Some(merged_view)
-            } else if crate::a11y_merge::needs_pass(&c.view) {
-                let mut view = c.view.clone();
-                // Precompute templates for pure-display children referenced inside this body.
-                let mut child_tmpls: BTreeMap<String, Option<Expr>> = BTreeMap::new();
-                for ((cname, _), cdef) in &self.components.defs {
-                    if !cdef.framed && !child_tmpls.contains_key(cname) {
-                        if let Ok(tmpl) = crate::a11y_merge::component_template(cdef.component) {
-                            child_tmpls.insert(cname.clone(), tmpl);
+            let mut view = std::borrow::Cow::Borrowed(c.view.as_slice());
+            if def.context.a11y_merged {
+                crate::a11y_merge::mark_merged_view(view.to_mut(), c.span)?;
+            } else if crate::a11y_merge::needs_pass(&view) {
+                let templates = child_templates.get_or_insert_with(|| {
+                    let mut templates = BTreeMap::new();
+                    for ((name, _), child) in &self.components.defs {
+                        if !child.framed && !templates.contains_key(name) {
+                            if let Ok(template) =
+                                crate::a11y_merge::component_template(child.component)
+                            {
+                                templates.insert(name.clone(), template);
+                            }
                         }
                     }
-                }
-                crate::a11y_merge::lower_a11y_merge_with_templates(&mut view, Some(&child_tmpls))
+                    templates
+                });
+                crate::a11y_merge::lower_a11y_merge_with_templates(view.to_mut(), Some(templates))
                     .map_err(|mut errs| errs.remove(0))?;
-                Some(view)
-            } else {
-                None
-            };
-            let view_ref = body_view.as_deref_mut().map_or(c.view.as_slice(), |v| v);
+            }
             let outer_arm_owners = std::mem::take(&mut self.sharing.svg_arm_owners);
-            self.nodes(view_ref, None, Some(def.arm), &scope, 0, None)?;
+            self.nodes(&view, None, Some(def.arm), &scope, 0, None)?;
             self.sharing.svg_arm_owners = outer_arm_owners;
             self.swap_mappings(&mut tables);
             self.components.mappings.insert(def.id.0, tables);

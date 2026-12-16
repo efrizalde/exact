@@ -20,10 +20,10 @@ impl Failure {
                 };
                 Reply::Failed { kind, message }
             }
-            Self::Call(kind) => Reply::Called(Err(CallFailure {
+            Self::Call(kind) => Reply::Called(Err(CallFailure::new(
                 kind,
-                message: format!("{name}: the verification world returned {kind:?}"),
-            })),
+                format!("{name}: the verification world returned {kind:?}"),
+            ))),
         }
     }
 

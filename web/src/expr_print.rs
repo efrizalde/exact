@@ -107,16 +107,12 @@ pub(super) fn merge_entries(
     if no.len() != yes.len() {
         return Err("resource conditional arms need equal stack and local shapes".into());
     }
+    fn source(value: &Entry) -> &str {
+        value.binding.as_ref().map_or(&value.js, |(js, _)| js)
+    }
     for (index, (no, yes)) in no.iter_mut().zip(yes).enumerate() {
-        let source = |value: &Entry| {
-            value
-                .binding
-                .as_ref()
-                .map(|(js, _)| js.clone())
-                .unwrap_or_else(|| value.js.clone())
-        };
-        let (yes_js, no_js) = (source(&yes), source(no));
         no.needs_resource_projection |= yes.needs_resource_projection;
+        let (yes_js, no_js) = (source(&yes), source(no));
         if yes_js != no_js {
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
                 let name = format!("{prefix}{index}");
@@ -124,7 +120,7 @@ pub(super) fn merge_entries(
                 no.push_str(&format!("var {name}={no_js};"));
                 name
             } else {
-                conditional(&test.js, &yes_js, &no_js)
+                conditional(&test.js, yes_js, no_js)
             };
             *no = Entry {
                 option: yes.option || no.option,

@@ -10,7 +10,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, RwLock,
+        Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -52,12 +52,17 @@ pub struct RouteRow {
     pub redirect: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct ActiveState {
     revision: String,
     dir: Option<PathBuf>,
     routes: Arc<[RouteRow]>,
     error_html: Option<Arc<str>>,
+}
+
+struct Publication {
+    active: Mutex<ActiveState>,
+    changed: Condvar,
 }
 
 pub struct BuildOutcome {
@@ -76,7 +81,7 @@ pub struct DevServer {
     generation: u64,
     retained: Vec<PathBuf>,
     session: exact_static_web::DevSession,
-    state: Arc<RwLock<ActiveState>>,
+    state: Arc<Publication>,
     worker: Option<(Wake, JoinHandle<()>)>,
 }
 
@@ -106,12 +111,13 @@ impl DevServer {
         let run_root = web_root.join(format!("run-{run_id}"));
         fs::create_dir_all(&run_root).map_err(|e| format!("create {}: {e}", run_root.display()))?;
 
-        let state = Arc::new(RwLock::new(ActiveState {
-            revision: format!("{run_id}-0"),
-            dir: None,
-            routes: Arc::default(),
-            error_html: None,
-        }));
+        let state = Arc::new(Publication {
+            changed: Condvar::new(),
+            active: Mutex::new(ActiveState {
+                revision: format!("{run_id}-0"),
+                ..ActiveState::default()
+            }),
+        });
         let worker_state = Arc::clone(&state);
         let worker = thread::spawn(move || serve_loop(listener, port, worker_state, stop));
 
@@ -152,53 +158,36 @@ impl DevServer {
             development: true,
             fragment: None,
         });
-        if envelope.verdict == Verdict::Pass {
-            let routes = read_routes(&out);
-            let warnings = envelope
-                .findings
-                .iter()
-                .map(exact_diag::render)
-                .collect::<Vec<_>>();
-            if let Ok(mut guard) = self.state.write() {
-                *guard = ActiveState {
-                    revision: revision.clone(),
-                    dir: Some(out.clone()),
-                    routes: routes.into(),
-                    error_html: None,
-                };
-            }
+        let passed = envelope.verdict == Verdict::Pass;
+        let mut warnings: Vec<_> = envelope.findings.iter().map(exact_diag::render).collect();
+        let mut summary = envelope.text;
+        let mut next = ActiveState {
+            revision: revision.clone(),
+            ..ActiveState::default()
+        };
+        if passed {
+            next.routes = read_routes(&out).into();
+            next.dir = Some(out.clone());
             self.retained.push(out);
-            while self.retained.len() > 2 {
-                let old = self.retained.remove(0);
-                let _ = fs::remove_dir_all(old);
-            }
-            BuildOutcome {
-                source_paths,
-                passed: true,
-                revision,
-                summary: envelope.text,
-                warnings,
-            }
         } else {
             let _ = fs::remove_dir_all(&out);
-            let details: Vec<String> = envelope.findings.iter().map(exact_diag::render).collect();
-            let text = if details.is_empty() {
-                envelope.text.clone()
-            } else {
-                details.join("\n\n")
-            };
-            let error_html = render_error_page(&text);
-            if let Ok(mut guard) = self.state.write() {
-                guard.revision = revision.clone();
-                guard.error_html = Some(error_html.into());
+            if !warnings.is_empty() {
+                summary = warnings.join("\n\n");
+                warnings.clear();
             }
-            BuildOutcome {
-                source_paths,
-                passed: false,
-                revision,
-                summary: text,
-                warnings: Vec::new(),
-            }
+            next.error_html = Some(render_error_page(&summary).into());
+        }
+        *self.state.active.lock().unwrap() = next;
+        self.state.changed.notify_all();
+        while self.retained.len() > 2 {
+            let _ = fs::remove_dir_all(self.retained.remove(0));
+        }
+        BuildOutcome {
+            source_paths,
+            passed,
+            revision,
+            summary,
+            warnings,
         }
     }
 
@@ -317,7 +306,7 @@ fn try_acquire_slot(active: &Arc<AtomicUsize>) -> Option<ConnectionGuard> {
     Some(ConnectionGuard(Arc::clone(active)))
 }
 
-fn serve_loop(listener: TcpListener, port: u16, state: Arc<RwLock<ActiveState>>, stop: Stop) {
+fn serve_loop(listener: TcpListener, port: u16, state: Arc<Publication>, stop: Stop) {
     let active = Arc::new(AtomicUsize::new(0));
     let mut fds = [
         PollFd::new(&listener, PollFlags::IN),
@@ -532,7 +521,7 @@ fn parse_request(
     Ok((method.to_string(), target.to_string()))
 }
 
-fn handle_connection(mut stream: TcpStream, port: u16, state: &RwLock<ActiveState>) {
+fn handle_connection(mut stream: TcpStream, port: u16, state: &Publication) {
     let deadline = Instant::now() + IO_TIMEOUT;
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -563,11 +552,21 @@ fn handle_connection(mut stream: TcpStream, port: u16, state: &RwLock<ActiveStat
         );
         return;
     }
-    let Ok(state) = state.read().map(|s| s.clone()) else {
-        return;
+    let (path, previous) = raw_target.split_once('?').unwrap_or((&raw_target, ""));
+    let version = path == "/__exact_dev/version";
+    let state = {
+        let mut active = state.active.lock().unwrap();
+        if version && method == "GET" {
+            (active, _) = state
+                .changed
+                .wait_timeout_while(active, Duration::from_millis(400), |s| {
+                    s.revision == previous
+                })
+                .unwrap();
+        }
+        active.clone()
     };
-    let path = raw_target.split('?').next().unwrap_or("/");
-    if path == "/__exact_dev/version" {
+    if version {
         write_response(
             &mut stream,
             200,
@@ -806,10 +805,12 @@ fn inject_reload(html_bytes: &[u8], revision: &str) -> Vec<u8> {
     let (before, after) = text.split_at(text.rfind("</body>").unwrap_or(text.len()));
     // A rebuild can finish between serving the page and its first poll.
     format!(
-        "{before}<script>setInterval(async()=>{{try{{\
-         const r=await fetch('/__exact_dev/version',{{cache:'no-store'}});\
-         if(r.ok && await r.text() !== '{revision}') location.reload()\
-         }}catch{{}}}},400)</script>{after}"
+        "{before}<script>(async function watch(){{try{{\
+         const hidden=document.hidden;\
+         const r=await fetch(hidden?'/__exact_dev/version':'/__exact_dev/version?{revision}',{{cache:'no-store'}});\
+         if(r.ok && await r.text() !== '{revision}') return location.reload();\
+         if(r.ok && !hidden) return void watch()\
+         }}catch{{}}setTimeout(watch,400)}})()</script>{after}"
     )
     .into_bytes()
 }

@@ -417,6 +417,23 @@ fn emit_scroll_and_recycle_links(selected: &SelectedPlan, swift: &mut String) {
             "@inline(__always) func appRowImage(_ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace, _ draw: () -> CGImage?) -> CGImage? { draw() }\n",
         );
     }
+    if selected.grouped_rows {
+        let metric = exact_schema::metrics::named("-exact-grouped-separator-end").unwrap();
+        let exact_schema::MetricValue::Number(end) = metric.macos else {
+            panic!("the Mac separator inset must resolve to points")
+        };
+        swift.push_str(&format!("let macGroupedLineInset: CGFloat = {end}\n"));
+        swift.push_str(include_str!("../swift/GroupedLines.swift"));
+    } else {
+        swift.push_str(
+            r#"struct MacGroupedLines {
+  @inline(__always) func clear() {}
+  @inline(__always) func paint(_ layer: CALayer, _ fill: CALayer?, _ dark: Bool) {}
+}
+@inline(__always) func applyMacGroupedLines(_ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32], _ grid: PixelGrid) {}
+"#,
+        );
+    }
     if selected.pinned_headers {
         swift.push_str(include_str!("../swift/SectionHeaders.swift"));
     } else {
@@ -611,7 +628,7 @@ struct AppRouteOwners {
   @inline(__always) var hasMounts: Bool { false }
   @inline(__always) func pane(_ id: UInt32, _ generation: UInt32) -> NSView? { nil }
   @inline(__always) func retainMounted(_ snapshot: Snapshot) {}
-  @inline(__always) func retry(_ session: UnsafeMutableRawPointer) {}
+  @inline(__always) func retry(_ host: SessionView) {}
 }
 "#,
         );

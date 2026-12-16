@@ -1,5 +1,14 @@
 use super::*;
 
+impl FlexDirection {
+    pub(super) const BY_TAG: [Self; 4] = [
+        Self::Row,
+        Self::Column,
+        Self::RowReverse,
+        Self::ColumnReverse,
+    ];
+}
+
 impl StyleValue {
     /// The scene identity of a closed border width or style, preserved at equal geometry.
     pub fn edge_scalar(self) -> Option<u32> {
@@ -43,7 +52,7 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
                 .ok_or(MalformedStyle)?,
         ),
         6 => V::FlexDirection(
-            *[FlexDirection::Row, FlexDirection::Column]
+            *FlexDirection::BY_TAG
                 .get(byte(input)? as usize)
                 .ok_or(MalformedStyle)?,
         ),

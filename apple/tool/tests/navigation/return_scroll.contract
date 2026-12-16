@@ -1,0 +1,33 @@
+routes nav:
+  home "/" Home:
+    edit "/edit" Edit
+    detail "/detail" Detail
+component App:
+  state saved = false
+  provide:
+    saved = saved
+    save = save
+  action save:
+    saved = true
+    nav = go(nav, path("home"))
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      outlet
+component Home:
+  inject:
+    saved: bool
+  view:
+    column position="absolute" inset=0 padding=30:
+      scroll flex=1:
+        column:
+          if saved:
+            link "Detail" href="/detail" testId="detail"
+      link "Edit" href="/edit" testId="edit"
+component Edit:
+  inject:
+    save: action
+  view:
+    button "Save" press=save testId="save"
+component Detail:
+  view:
+    text "Details"

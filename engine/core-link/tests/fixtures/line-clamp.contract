@@ -1,0 +1,23 @@
+component App:
+  state count = 0
+  state open = false
+  state lines = 2
+  action mount:
+    count = 1
+  action toggle:
+    open = !open
+    lines = 2 - lines
+  action invalid:
+    lines = 1.5
+  view:
+    column:
+      button "Mount" press=mount testId="mount"
+      button "Toggle" press=toggle testId="toggle"
+      button "Invalid" press=invalid testId="invalid"
+      text "Note" line-clamp=lines testId="existing"
+      for i in range(count) key=i:
+        column:
+          text "Note" line-clamp=2 testId=`literal-${i}`
+          text "Note" line-clamp=(open ? 0 : 2) testId=`choice-${i}`
+          text "Note" line-clamp=lines testId=`bound-${i}`
+          text "Note" line-clamp=(lines / 2) testId=`half-${i}`

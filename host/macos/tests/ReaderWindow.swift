@@ -1,5 +1,15 @@
 import WebKit
 
+@MainActor private final class HeldReaderNavigation: NSObject, WKNavigationDelegate {
+  var decision: CheckedContinuation<WKNavigationActionPolicy, Never>?
+
+  func webView(
+    _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
+  ) async -> WKNavigationActionPolicy {
+    await withCheckedContinuation { decision = $0 }
+  }
+}
+
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -195,6 +205,14 @@ extension ExactMacAppDelegate {
     precondition(preparation.take(scripts: false, rules: rules) == nil)
     precondition(preparation.take(scripts: true, rules: rules + " ") == nil)
     let firstBlank = preparation.ready!
+    precondition(firstBlank.url?.absoluteString == "about:blank")
+    var isBlank: Bool?
+    firstBlank.evaluateJavaScript(
+      "document.doctype === null && document.body.childNodes.length === 0",
+      in: nil, in: .defaultClient
+    ) { result in isBlank = (try? result.get() as? Bool) == true }
+    waitFor("inspect the prepared page") { isBlank != nil }
+    precondition(isBlank == true, "expected the built-in blank page")
     precondition(preparation.take(scripts: true, rules: rules) === firstBlank)
     guard let burst = preparation.take(scripts: true, rules: rules) else {
       fatalError("a second request before refill needs a fresh reader")
@@ -210,6 +228,16 @@ extension ExactMacAppDelegate {
         && !fresh.preferences.javaScriptCanOpenWindowsAutomatically)
     precondition(fresh.userContentController.userScripts.isEmpty)
     precondition(fresh.defaultWebpagePreferences.allowsContentJavaScript)
+    // A second request can still be loading when the first one's refill comes due.
+    let held = HeldReaderNavigation()
+    burst.navigationDelegate = held
+    burst.loadHTMLString("<p>Reading</p>", baseURL: nil)
+    waitFor("hold the second navigation") { held.decision != nil }
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+    precondition(burst.isLoading)
+    precondition(preparation.ready == nil, "prepared a spare during the active navigation")
+    held.decision?.resume(returning: .allow)
+    waitFor("finish the held navigation") { !burst.isLoading }
     waitFor("replenish after consecutive requests") { preparation.ready != nil }
     let blank = preparation.ready!
     precondition(blank !== firstBlank && blank !== burst)
@@ -262,7 +290,19 @@ extension ExactMacAppDelegate {
       "Checked document sources, reader sizing, replacement, remount and height retries. Worker \(macCoreOffMain)"
     )
     waitFor("one reserve at teardown") { preparation.ready != nil }
-    host.teardownForTermination()
+    if macCoreOffMain {
+      let closing = preparation.take(scripts: true, rules: rules)!
+      let last = HeldReaderNavigation()
+      closing.navigationDelegate = last
+      closing.loadHTMLString("<p>Closing</p>", baseURL: nil)
+      waitFor("hold the last navigation") { last.decision != nil }
+      RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+      host.teardownForTermination()
+      last.decision?.resume(returning: .allow)
+      waitFor("release navigation after teardown") { !closing.isLoading }
+    } else {
+      host.teardownForTermination()
+    }
     precondition(preparation.ready == nil)
     precondition(preparation.take(scripts: true, rules: rules) == nil)
     precondition(reader.subviews.isEmpty && replacement.subviews.isEmpty && inline.subviews.isEmpty)

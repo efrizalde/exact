@@ -12,17 +12,20 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
+exact-linux-api = { path = "../host/linux/api", features = ["account","script","providers"] }
 tempfile = "3"
 exact-module-schema = { path = "../modules/schema" }
 contract = { path = "../contract/cli", default-features = false }
 contract-lower = { path = "../contract/lower" }
 contract-syntax = { path = "../contract/syntax" }
 exact-delivery = { path = "../delivery" }
+exact-engine-carrier = { path = "../engine/carrier" }
+toml = "1"
+syn = { version = "2", features = ["full", "extra-traits"] }
 exact-static-web = { path = "../web", features = ["packed-toolchain"] }
 exact-toolchain = { path = "../toolchain" }
 exact-toolchain-api = { path = "../toolchain/api" }
 exact-diag = { path = "../diag" }
-exact-js-ts-build = { path = "../js/ts-build" }
 exact-location = { path = "../location" }
 exact-governs = { path = "governs" }
 exact-op = { path = "op" }
@@ -32,6 +35,7 @@ exact-apple-tool = { path = "../apple/tool" }
 exact-core-eval = { path = "../engine/core-eval" }
 exact-core-link = { path = "../engine/core-link" }
 exact-core-plan = { path = "../engine/core-plan" }
+exact-js-ts-build = { path = "../js/ts-build" }
 exact-macos = { path = "../host/macos" }
 exact-plan = { path = "../plan" }
 exact-schema = { path = "../kernel/schema" }

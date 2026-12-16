@@ -404,8 +404,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                         .any(|e| e.stage == stage && e.name == name);
                     match (stage, reflected) {
                         (Stages::Vertex, true) => format!(
-                            "Metal variant holds no vertex entry `{name}`: its vertex layouts do \
-                             not supply every location it reads; fix: supply each input location"
+                            "Metal variant holds no vertex entry `{name}`; fix: supply each input location with its reflected numeric kind"
                         ),
                         (Stages::Vertex, _) => {
                             "baked shader vertex entry; fix: choose a reflected vertex entry".into()

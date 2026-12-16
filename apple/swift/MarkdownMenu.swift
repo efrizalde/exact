@@ -99,9 +99,9 @@ final class MarkdownTextArea: MarkdownTextAreaBase {
       let last = edits.last, let start = first[0] as? Int, let end = last[1] as? Int,
       let caret = result["selection"] as? [Int], caret.count == 2
     else { return false }
-    let lineBreak = command == "paragraph" || command == "newline"
-    if lineBreak, edits.count == 1, first[2] as? String == "\n" { return false }
     let span = NSRange(location: start, length: end - start)
+    let plain = edits.count == 1 && span == selectedRange && first[2] as? String == "\n"
+    if plain, command == "paragraph" || command == "newline" { return false }
     let changed = NSMutableString(string: (text as NSString).substring(with: span))
     for part in edits.reversed() {
       guard let left = part[0] as? Int, let right = part[1] as? Int, let value = part[2] as? String

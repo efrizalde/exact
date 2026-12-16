@@ -9,7 +9,7 @@ mod pieces {
     use std::process::Command;
 
     use exact_governs::{checks::Workspace, copied};
-    use exact_piece_table::{is_counted, source_lines};
+    use exact_piece_table::{is_counted, source_lines, SOURCE_REVIEW};
     use serde::Deserialize;
 
     #[test]
@@ -141,7 +141,9 @@ mod pieces {
         let tree = invented("ceiling");
         tree.table(&fresh(1));
         tree.write("p/src/lib.rs", "#[test]\nfn acceptance() {}\n");
-        refused(tree.read().ceilings(), "p: 2 source lines exceed ceiling 1");
+        let failures = tree.read().ceilings();
+        assert!(failures.iter().any(|reason| reason.contains(SOURCE_REVIEW)));
+        refused(failures, "p: 2 source lines exceed ceiling 1");
         tree.table(&fresh(2));
         refuses_none(tree.read().ceilings());
         tree.table(&fresh(50));
@@ -492,7 +494,7 @@ mod pieces {
                 println!("{}: {lines} / {ceiling} source lines", row.path);
                 if lines > ceiling {
                     failures.push(format!(
-                        "{}: {lines} source lines exceed ceiling {ceiling}; delete {} lines",
+                        "{}: {lines} source lines exceed ceiling {ceiling}. Remove the excess ({}) or consult {SOURCE_REVIEW} before requesting a raise.",
                         row.path,
                         lines - ceiling
                     ));

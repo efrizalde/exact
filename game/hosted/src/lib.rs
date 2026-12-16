@@ -97,6 +97,11 @@ pub trait FrameOverlay {
         frame: &mut Frame,
     ) -> Result<(), Refusal>;
 
+    /// After completion, append another submission for the same picture, if needed.
+    fn continue_frame(&mut self, _generation: u32, _out: &mut Frame) -> Result<bool, Refusal> {
+        Ok(false)
+    }
+
     /// Forward host replies for this live mount so the overlay can retire in-flight
     /// flight slots or track readbacks.
     fn on_replies(&mut self, _replies: &[Reply]) {}
@@ -329,6 +334,17 @@ impl HostedWorld {
         self.sound_sink = Some(Box::new(sink));
     }
 
+    /// A readback host finishes a split overlay before it samples the picture.
+    /// Feed the previous submission's completion to `replies` first. The clock,
+    /// simulation and public record advance only in `frame`.
+    pub fn continue_overlay(&mut self, out: &mut Frame) -> Result<bool, Refusal> {
+        self.healthy()?;
+        match self.frame_overlay.as_mut() {
+            Some(overlay) => overlay.continue_frame(self.lifecycle.generation(), out),
+            None => Ok(false),
+        }
+    }
+
     /// Installs an opt-in frame-thread GPU overlay (`FrameOverlay`) invoked after
     /// `session.frame` renders into the mounted picture texture (`LLP 1239`, `P9`: 0 B
     /// when unused).
@@ -443,7 +459,7 @@ impl HostedWorld {
         W: World<E> + 'static,
     {
         if let Some(bytes) = kept {
-            if let Err(why) = self.load(bytes, now) {
+            if let Err(why) = self.load_on_mount(bytes, now) {
                 self.session.healthy().map_err(session_refusal)?;
                 return Ok(Made::SetAside {
                     occupancy: self.queue.occupancy(),

@@ -1,16 +1,11 @@
 //! Local documents (LLP 1253.002). The resource key is the same
 //! one-based declaration number returned by Core for a live frame.
-use exact_apple_tool::selection::literal_string;
 use exact_pkg_webview::artifact_jail::{ARTIFACT_SANDBOX_CSP, IOS_WK_BLOCK_ALL_RULE_LIST_JSON};
-use exact_plan::{BindingKind, EventKind, Plan};
-use exact_schema::{NodeType, PropId};
+use exact_plan::{EventKind, Plan};
 use std::{fs, path::Path};
 
-pub(crate) fn selected(plan: &Plan) -> bool {
-    plan.nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::WebView as u8)
-}
+pub(crate) use exact_core_link::reader::selected;
+use exact_schema::NodeType;
 
 /// One-based declaration numbers, shared by all instances of a frame.
 pub(crate) fn listeners(plan: &Plan, event: EventKind) -> Vec<usize> {
@@ -33,112 +28,7 @@ pub(crate) fn documents(
     app: &Path,
     origin: bool,
 ) -> Result<Vec<(usize, String)>, String> {
-    let mut docs = Vec::new();
-    if !selected(plan) {
-        return Ok(docs);
-    }
-    let root = app
-        .canonicalize()
-        .map_err(|e| format!("macOS iframe app directory: {e}"))?;
-    let refuse = |reason: &str| {
-        format!(
-        "macOS iframe {reason}. Use a bundled HTML file or a data:text/html source in a native Core app."
-    )
-    };
-    if origin {
-        return Err(refuse("requires native Core"));
-    }
-    if root.join("delivery.json").is_file() {
-        return Err("macOS iframe documents must ship with their plan. Remove delivery.json and distribute a new app bundle when the document changes.".into());
-    }
-    for (index, node) in plan.nodes.iter().enumerate() {
-        if node.node_type != NodeType::WebView as u8 {
-            continue;
-        }
-        let mut messages = false;
-        let mut closes = false;
-        for id in node.handlers.iter() {
-            match plan.handler(id).event {
-                EventKind::Load => {}
-                EventKind::Message => messages = true,
-                EventKind::Close => closes = true,
-                _ => return Err(refuse("has an unsupported event handler")),
-            }
-        }
-        let mut src = None;
-        let mut sandbox = None;
-        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
-            if binding.kind != BindingKind::Prop {
-                continue;
-            }
-            match PropId::from_wire(binding.id) {
-                Some(PropId::Src) => src = Some(literal_string(plan, binding.expr)),
-                Some(PropId::Sandbox) => sandbox = literal_string(plan, binding.expr),
-                Some(prop)
-                    if [
-                        "partition",
-                        "zoom",
-                        "name",
-                        "appleAllowsBackForwardNavigationGestures",
-                        "appleAllowsMagnification",
-                        "appleInactiveSchedulingPolicy",
-                    ]
-                    .iter()
-                    .any(|key| PropId::from_name(key) == Some(prop)) =>
-                {
-                    return Err(refuse("cannot use browser or partition settings"));
-                }
-                _ => {}
-            }
-        }
-        match sandbox {
-            Some("") if !messages && !closes => {}
-            Some("allow-scripts") if messages => {}
-            _ => return Err(r#"macOS iframe needs sandbox="" for a passive document, or sandbox="allow-scripts" with a message handler for a local interactive document."#.into()),
-        }
-        let Some(src) = src.ok_or_else(|| refuse("requires a source"))? else {
-            // Computed sources can only supply HTML data. They never name bundle files.
-            continue;
-        };
-        if let Some((header, _)) = src.split_once(',') {
-            if matches!(
-                header.to_ascii_lowercase().as_str(),
-                "data:text/html"
-                    | "data:text/html;charset=utf-8"
-                    | "data:text/html;base64"
-                    | "data:text/html;charset=utf-8;base64"
-            ) {
-                continue;
-            }
-        }
-        let path = src
-            .strip_prefix("app:/")
-            .or_else(|| src.strip_prefix('/'))
-            .unwrap_or(src);
-        let path = path.strip_prefix("./").unwrap_or(path);
-        if path.contains([':', '?', '#', '\\'])
-            || path.split('/').any(|s| matches!(s, "" | "." | ".."))
-            || !matches!(
-                Path::new(path).extension().and_then(|e| e.to_str()),
-                Some("html" | "htm")
-            )
-        {
-            return Err(refuse(
-                "requires a local HTML file inside the app directory",
-            ));
-        }
-        let file = root
-            .join(path)
-            .canonicalize()
-            .map_err(|e| refuse(&format!("cannot read {src:?} ({e})")))?;
-        if !file.starts_with(&root) || !file.is_file() {
-            return Err(refuse("must resolve to a file inside the app directory"));
-        }
-        let body = fs::read_to_string(file)
-            .map_err(|e| refuse(&format!("requires UTF-8 HTML at {src:?} ({e})")))?;
-        docs.push((index + 1, body));
-    }
-    Ok(docs)
+    exact_core_link::reader::documents(plan, app, origin, "macOS", true)
 }
 
 pub(crate) fn bundle(docs: &[(usize, String)], resources: &Path) -> Result<(), String> {

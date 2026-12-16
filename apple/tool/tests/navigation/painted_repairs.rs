@@ -1,5 +1,6 @@
 use super::{
-    build, fs, json, prepare_native, root, walk, Options, PathBuf, Result, Simulator, Value,
+    build, fs, json, prepare_native, root, walk, walk_capturing, Options, PathBuf, Result,
+    Simulator, Value,
 };
 #[path = "painted_back_transition.rs"]
 mod painted_back_transition;
@@ -80,5 +81,42 @@ fn painted_root_keeps_the_outlet_in_its_scroll_view() -> Result<()> {
             eprintln!("root-paint-lifts-scroll: refused for native scroll parent");
         }
     }
+    device.delete()
+}
+
+#[test]
+#[ignore = "hit-tests a newly inserted link after go returns to a retained scroll view on UIKit"]
+fn a_new_scroll_link_opens_on_the_first_press_after_go() -> Result<()> {
+    let source = fixture("return-scroll", include_str!("return_scroll.contract"));
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "return-scroll",
+        &source,
+    )?;
+    let mut device = Simulator::create()?;
+    let steps = [
+        json!({"press": "Edit", "wait-for-label": "Save"}),
+        json!({"press": "Save", "wait-for-label": "Detail"}),
+        json!({"press": "Detail", "wait-for-label": "Details"}),
+    ];
+    let record = walk_capturing(&mut device, &product, "/", &steps, "", |_| false)?;
+    let states = &record["walk"];
+    assert!(states[0]["hits"].get("Detail").is_none(), "{record}");
+    assert_eq!(states[1]["url"], "/edit", "{record}");
+    assert_eq!(states[2]["url"], "/", "{record}");
+    assert_eq!(states[2]["hits"]["Detail"], "Detail", "{record}");
+    assert_eq!(states[3]["url"], "/detail", "{record}");
+    assert!(
+        states[3]["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|label| label["text"] == "Details" && label["shown"] == true),
+        "{record}"
+    );
     device.delete()
 }

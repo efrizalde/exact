@@ -503,3 +503,157 @@ fn seeded_dense_offsets_borrow_only_unbroken_runs() {
         assert_eq!(map.capacity() == 0, dense);
     }
 }
+
+#[test]
+fn seeded_static_scroll_reuses_only_clipped_rows_and_keeps_every_target() {
+    let source = r##"component App
+  state picked = -1
+  action choose(n: number)
+    picked = n
+  view
+    list listStyle="none" width=61 height=53
+      for n in range(250) key=n
+        button height=20 width=61 appearance="none" display="flex" flex-shrink=0 press=choose(n) background-color=(picked == n ? "#bb5511" : "#123456")
+          text `A ${n}`
+"##;
+    let mut host = boot(source);
+    let mut batch = Vec::new();
+    let mut picked = false;
+    for input in [
+        Input::Expose,
+        Input::Wheel(10, 10, 3127.),
+        Input::Wheel(10, 10, -73.),
+        Input::Down(12, 8),
+        Input::Up(12, 8),
+        Input::Wheel(10, 10, 15.),
+        Input::Wheel(10, 10, -5000.),
+    ] {
+        let wheel = matches!(input, Input::Wheel(..));
+        exact_windows::dispatch_composed(
+            &mut host,
+            input,
+            &mut Vec::new(),
+            &mut batch,
+            None,
+            |base, commands| Ok((base, commands)),
+        )
+        .unwrap();
+        let shown = host.presented().unwrap();
+        let reference = host.stage();
+        assert_eq!(shown.controls, reference.controls);
+        assert_eq!(shown.scrollers, reference.scrollers);
+        assert_eq!(shown.controls.len(), 250);
+        assert_eq!(replay(shown.frame.clone(), &batch), reference.frame);
+        picked |= reference.frame.pixels.contains(&0xffbb5511);
+        if wheel {
+            assert!(shown.visited < 80, "visited {} nodes", shown.visited);
+        }
+    }
+    assert!(picked);
+}
+
+#[test]
+fn seeded_static_scroll_preserves_overflow_and_falls_back_with_nested_boxes() {
+    let source = r##"component App
+  state seen = false
+  action choose
+    seen = true
+  view
+    list listStyle="none" width=63 height=52
+      for n in range(90) key=n
+        button height=20 width=60 appearance="none" display="flex" flex-shrink=0 press=choose
+          text "a b c d e f g h" width=20 height=10 color="#778899"
+"##;
+    let nested = source.replace(
+        "text \"a b c d e f g h\"",
+        "box width=32\n            text \"nested\"",
+    );
+    for (app, eligible) in [(source, true), (&nested, false)] {
+        let mut host = boot(app);
+        let mut batch = Vec::new();
+        for input in [
+            Input::Expose,
+            Input::Wheel(8, 8, 444.),
+            Input::Wheel(8, 8, -25.),
+            Input::Size(60, 53),
+        ] {
+            exact_windows::dispatch_composed(
+                &mut host,
+                input,
+                &mut Vec::new(),
+                &mut batch,
+                None,
+                |base, commands| Ok((base, commands)),
+            )
+            .unwrap();
+            let shown = host.presented().unwrap();
+            let reference = host.stage();
+            assert_eq!(shown.controls, reference.controls);
+            assert_eq!(shown.scrollers, reference.scrollers);
+            assert_eq!(replay(shown.frame.clone(), &batch), reference.frame);
+            if shown.scrollers[0].offset > 0. && shown.frame.width == 64 {
+                assert_eq!(shown.visited < reference.visited, eligible);
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_clipped_rows_only_reuse_a_successful_static_presentation() {
+    let mut host = boot(
+        r##"component App
+  state picked = -1
+  action choose(n: number)
+    picked = n
+  view
+    list listStyle="none" width=58 height=53
+      for n in range(120) key=n
+        button height=21 width=55 appearance="none" display="flex" flex-shrink=0 press=choose(n) background-color="#123456"
+          text `row ${n}`
+"##,
+    );
+    let mut batch = Vec::new();
+    let mut spare = Vec::new();
+    exact_windows::dispatch_composed(
+        &mut host,
+        Input::Expose,
+        &mut spare,
+        &mut batch,
+        None,
+        |f, q| Ok((f, q)),
+    )
+    .unwrap();
+    let initial = host.presented().unwrap().controls.clone();
+    let failure = exact_windows::dispatch_composed(
+        &mut host,
+        Input::Wheel(10, 10, 800.),
+        &mut spare,
+        &mut batch,
+        None,
+        |_, _| Err("presentation refused".into()),
+    );
+    assert_eq!(failure.unwrap_err(), "presentation refused");
+    assert_eq!(host.presented().unwrap().controls, initial);
+    exact_windows::dispatch_composed(
+        &mut host,
+        Input::Expose,
+        &mut spare,
+        &mut batch,
+        None,
+        |f, q| Ok((f, q)),
+    )
+    .unwrap();
+    let reference = host.stage();
+    assert_eq!(host.presented().unwrap().controls, reference.controls);
+    let first = initial[0].node;
+    let moved = host.stage_layers::<true>(Vec::new(), &mut Vec::new(), |id| {
+        let mut e = exact_windows::Effect::default();
+        if id == first {
+            e.dy = 800;
+        }
+        e
+    });
+    assert_eq!(moved.visited, reference.visited);
+    assert_eq!(moved.controls[0].rect, initial[0].rect);
+    assert_ne!(moved.controls[0].rect, reference.controls[0].rect);
+}

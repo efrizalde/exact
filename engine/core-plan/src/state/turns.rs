@@ -46,6 +46,59 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn remeasure_text(&mut self) -> Result<(), exact_core::CoreVerdict> {
         self.core.remeasure_text()
     }
+    /// The mounted ancestor a height handle can resize, checked again
+    /// when a queued gesture arrives.
+    pub fn height_owner(&self, handle: SlotId) -> Option<SlotId> {
+        use exact_core::scene_delta::columns::Value;
+        let reader = self.reader();
+        let row = reader.get(handle)?;
+        let columns = row.properties.carried()?;
+        let Value::Str(name) = columns.get(exact_schema::PropId::HeightDragFor as u16)? else {
+            return None;
+        };
+        use exact_core::scene_delta::StringProperty;
+        use exact_core::style_ir::{Display, StyleValue};
+
+        if name.with_str(str::is_empty) {
+            return None;
+        }
+        let mut row = row;
+        let mut owner = None;
+        loop {
+            let layout = row.layout?;
+            if layout.display == Display::None
+                || row.properties.flag(exact_schema::PropId::Disabled as u16) == Some(true)
+            {
+                return None;
+            }
+            if row.id != handle && row.properties.string(StringProperty::Id).as_ref() == Some(name)
+            {
+                if owner.is_some() {
+                    return None;
+                }
+                owner = Some(row.id);
+            }
+            let Some(parent) = layout.parent else { break };
+            row = reader.get(parent)?;
+        }
+        let owner = owner?;
+        let style = self.core.computed_style(owner)?;
+        let points = match style.height {
+            StyleValue::Length(units) => units as f32 / 64.,
+            StyleValue::Points(bits) => f32::from_bits(bits),
+            _ => return None,
+        };
+        (style.border_box && points.is_finite() && points >= 0.).then_some(owner)
+    }
+
+    pub fn present_height(
+        &mut self,
+        id: SlotId,
+        height: Option<f32>,
+    ) -> Result<(), exact_core::CoreVerdict> {
+        self.core.turn(|turn| turn.present_height(id, height))
+    }
+
     /// Constrain every root to a new viewport in one layout turn.
     pub fn resize_roots(
         &mut self,

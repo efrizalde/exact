@@ -20,6 +20,8 @@ pub(crate) struct Policy {
     hover_delay_ms: Option<u16>,
     pointer_center_max_width: u16,
     follow_on_resize: bool,
+    ignore_drags: bool,
+    dismiss_on_background_move: bool,
 }
 
 impl Policy {
@@ -45,6 +47,8 @@ impl Policy {
             rules.insert("[role=tooltip][data-tooltip-shortcut]::after{content:attr(data-tooltip-shortcut);margin-inline-start:.5em;white-space:nowrap}".into());
         }
         let source = select_template(include_str!("tooltip.js"), "chord", self.show_shortcuts);
+        let source = select_template(&source, "drag", self.ignore_drags);
+        let source = select_template(&source, "background", self.dismiss_on_background_move);
         let source = select_template(&source, "keydown", self.dismiss_on_keydown);
         let source = select_template(&source, "below", matches!(self.placement, Placement::Below));
         let source = select_template(&source, "follow", self.follow_on_resize);

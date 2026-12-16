@@ -1,7 +1,7 @@
 use super::*;
 use exact_gpu_device::{
-    ByteRange, ComputePipelineDesc, Handle, ShaderEntryReflection, ShaderReflection, Stages,
-    VertexAttribute, VertexFormat, VertexStep,
+    ByteRange, ComputePipelineDesc, Handle, ScalarKind, Stages, VertexAttribute, VertexFormat,
+    VertexStep,
 };
 use exact_gpu_manifest::{
     encode_metal_manifest, encode_vulkan_manifest, BakedMetalVariant, MetalAbi, MetalStageSlots,
@@ -205,6 +205,34 @@ fn seeded_resealed_invalid_spirv_module_is_refused_by_spirv_val() {
     }
 }
 
+#[test]
+fn seeded_resealed_vulkan_vertex_kind_must_match_the_source() {
+    let spec = drift_spec();
+    let report = bake_spec(&spec, TargetKind::Vulkan).expect("bake drift");
+    let (keys, manifest) = ShaderKeys::decode(&report.bundle).unwrap();
+    let mut shaders = decode_vulkan_manifest(manifest).unwrap();
+    for shader in &mut shaders {
+        let mut inputs = shader
+            .reflection
+            .entries
+            .iter_mut()
+            .flat_map(|e| &mut e.vertex_inputs);
+        if let Some(input) = inputs.find(|input| input.kind == ScalarKind::Float) {
+            input.kind = ScalarKind::Uint;
+            shader.manifest_sha256 = shader.digest();
+            break;
+        }
+    }
+    let mut bundle = keys.encode();
+    bundle.extend(encode_vulkan_manifest(&shaders).unwrap());
+    let err = verify_bundle(&spec, &bundle, TargetKind::Vulkan)
+        .expect_err("the shader key and SPIR-V still match, but the vertex kind changed");
+    assert!(
+        err.contains("reflection disagrees with captured WGSL"),
+        "{err}"
+    );
+}
+
 /// W1 seed 2(d): Missing or wrong-version spirv-val must fail closed.
 #[test]
 fn seeded_missing_or_wrong_version_spirv_val_fails_closed() {
@@ -234,9 +262,11 @@ fn seeded_missing_or_wrong_version_spirv_val_fails_closed() {
 
 /// W1 seed 2(e): Metal bundle compiled for IosSimulator where Ios is requested must be refused.
 #[test]
-fn seeded_metal_target_mismatch_ios_sim_where_ios_requested_is_refused() {
-    let wgsl = "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }";
-    let key = shader_key(wgsl).expect("key");
+fn seeded_metal_target_and_resealed_vertex_kind_mismatches_are_refused() {
+    let wgsl = "
+@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0); }
+@vertex fn vi(@location(0) bits: u32) -> @builtin(position) vec4f { return vec4f(f32(bits)); }";
+    let (key, mut reflection) = reflect_wgsl(wgsl).unwrap();
     let mut table = ShaderKeys::default();
     table.0.insert(
         exact_game_render_core::Selection {
@@ -251,15 +281,6 @@ fn seeded_metal_target_mismatch_ios_sim_where_ios_requested_is_refused() {
             key,
             wgsl: wgsl.to_string(),
             layouts: vec![Vec::new()],
-        }],
-    };
-    let reflection = ShaderReflection {
-        key,
-        entries: vec![ShaderEntryReflection {
-            name: "vs".into(),
-            stage: Stages::Vertex,
-            vertex_inputs: vec![],
-            bindings: vec![],
         }],
     };
     let stages = vec![MetalStageSlots {
@@ -288,16 +309,19 @@ fn seeded_metal_target_mismatch_ios_sim_where_ios_requested_is_refused() {
         translator_version: exact_gpu_manifest::SHADER_TRANSLATOR.into(),
         compiler_version: "Apple metal version 32023.155".into(),
     };
-    let variant = BakedMetalVariant::new(
-        Vec::new(),
-        abi,
-        reflection,
-        stages,
-        vec![mtlb_listing(&[("vs_", 0)])],
-    );
-    let manifest = encode_metal_manifest(&[variant]).expect("encode metal manifest");
-    let mut bundle = table.encode();
-    bundle.extend_from_slice(&manifest);
+    let sealed = |reflection| {
+        let variant = BakedMetalVariant::new(
+            Vec::new(),
+            abi.clone(),
+            reflection,
+            stages.clone(),
+            vec![mtlb_listing(&[("vs_", 0)])],
+        );
+        let mut bytes = table.encode();
+        bytes.extend(encode_metal_manifest(&[variant]).unwrap());
+        bytes
+    };
+    let bundle = sealed(reflection.clone());
 
     // Control: matching target (IosSimulator) succeeds.
     verify_bundle_with_captured(
@@ -314,12 +338,27 @@ fn seeded_metal_target_mismatch_ios_sim_where_ios_requested_is_refused() {
         verify_bundle_with_captured("synthetic", &bundle, &captured, TargetKind::MetalIos, None)
             .expect_err("IosSimulator bundle must be refused when Ios is requested");
     assert!(err.contains("Metal library target mismatch"), "{err}");
+
+    // Neither integer kind is served by the empty layout, so the stage list still fits.
+    reflection.entries[1].vertex_inputs[0].kind = ScalarKind::Sint;
+    let err = verify_bundle_with_captured(
+        "synthetic",
+        &sealed(reflection),
+        &captured,
+        TargetKind::MetalIosSimulator,
+        None,
+    )
+    .expect_err("the unserved entry still belongs to the same WGSL module");
+    assert!(
+        err.contains("reflection disagrees with captured WGSL"),
+        "{err}"
+    );
 }
 
 /// W1 seed: CreateComputePipeline referencing an unknown shader handle fails closed.
 #[test]
 fn seeded_create_compute_pipeline_unknown_shader_fails_closed() {
-    let mut acc = CaptureAccumulator::default();
+    let mut acc = ShaderCapture::default();
     let frame = Frame {
         commands: vec![Command::CreateComputePipeline(
             Handle::new(1, 1),
@@ -354,6 +393,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(0) var<storage, read_write> counts: array<u32>;
 @vertex fn vs(@location(0) pos: vec2f) -> @builtin(position) vec4f {
     return vec4f(pos, 0.0, 1.0);
+}
+@vertex fn vi(@location(0) bits: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(bits));
 }
 @fragment fn fs() -> @location(0) vec4f {
     return vec4f(1.0, 0.0, 0.0, 1.0);
@@ -547,9 +589,66 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
         }],
     )
     .unwrap();
-    let mixed_captured = capture_from_frames("mixed", &[mixed_frame], mixed_table).unwrap();
+    // A second frame can reuse the module and name a different vertex entry.
+    let Command::CreateRenderPipeline(_, mut desc) = mixed_frame.commands[1].clone() else {
+        unreachable!()
+    };
+    desc.vertex_entry = ByteRange {
+        offset: 0,
+        length: 2,
+    };
+    desc.fragment_entry = Some(ByteRange {
+        offset: 2,
+        length: 2,
+    });
+    let next_frame = |pipeline| Frame {
+        commands: vec![Command::CreateRenderPipeline(Handle::new(3, 1), pipeline)],
+        bytes: b"vifs".to_vec(),
+    };
+    let mut bad_first = mixed_frame.clone();
+    bad_first.bytes[vs_off as usize..][..2].copy_from_slice(b"xx");
+    let refusal = capture_from_frames("mixed", &[bad_first], mixed_table.clone()).unwrap_err();
+    assert!(refusal.contains("Vertex entry `xx`"), "{refusal}");
+    for (offset, stage) in [(fs_off, "Fragment"), (cs_off, "Compute")] {
+        let mut wrong_stage = mixed_frame.clone();
+        wrong_stage.bytes[offset as usize..][..2].copy_from_slice(b"vs");
+        let error = capture_from_frames("mixed", &[wrong_stage], mixed_table.clone()).unwrap_err();
+        assert!(error.contains(&format!("{stage} entry `vs`")), "{error}");
+    }
+    let mut duplicate = mixed_frame.clone();
+    if let Command::CreateRenderPipeline(_, pipeline) = &mut duplicate.commands[1] {
+        pipeline.vertices.push(vlayout);
+    }
+    let err = capture_from_frames("mixed", &[duplicate], mixed_table.clone()).unwrap_err();
+    assert!(err.contains("Vertex entry `vs`"), "{err}");
+    let refusal = capture_from_frames(
+        "mixed",
+        &[mixed_frame.clone(), next_frame(desc.clone())],
+        mixed_table.clone(),
+    )
+    .expect_err("vi needs an unsigned integer even if another entry serves this layout");
+    assert!(refusal.contains("Vertex entry `vi`"), "{refusal}");
+    desc.vertices[0].attributes[0].format = VertexFormat::Uint32;
+    let mut stale = desc.clone();
+    stale.shader = Handle::new(0, 2);
+    let mut retired = next_frame(desc.clone());
+    retired.commands.insert(
+        0,
+        Command::Destroy(exact_gpu_device::Kind::ShaderModule, Handle::new(0, 1)),
+    );
+    for invalid in [next_frame(stale), retired] {
+        let err = capture_from_frames(
+            "mixed",
+            &[mixed_frame.clone(), invalid],
+            mixed_table.clone(),
+        )
+        .expect_err("a pipeline must refer to a live shader in the same generation");
+        assert!(err.contains("unknown shader handle"), "{err}");
+    }
+    let mixed_captured =
+        capture_from_frames("mixed", &[mixed_frame, next_frame(desc)], mixed_table).unwrap();
     assert_eq!(mixed_captured.modules.len(), 1);
-    assert_eq!(mixed_captured.modules[0].layouts.len(), 2);
+    assert_eq!(mixed_captured.modules[0].layouts.len(), 3);
 
     if let Ok(validator) = open_pinned_spirv_validator() {
         let report = bake_captured(

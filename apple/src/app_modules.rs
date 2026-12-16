@@ -80,7 +80,7 @@ fn wire(
 }
 
 fn rejected(kind: CallFailureKind, message: String) -> Reply {
-    Reply::Called(Err(CallFailure { kind, message }))
+    Reply::Called(Err(CallFailure::new(kind, message)))
 }
 
 type Ticket = <CoreEngine as Engine>::Capability;

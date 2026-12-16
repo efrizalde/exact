@@ -1,6 +1,5 @@
 //! A scalar region has no structural dependency on a write it can make.
 use super::*;
-use exact_core_engine::SsrViewId;
 use exact_kernel_style::PropId;
 use exact_plan::{BindingKind, EventKind, NodesId, SlotsId};
 
@@ -11,19 +10,6 @@ fn reads_frame(op: &exact_plan::bytecode::Instruction) -> bool {
     )
 }
 
-fn visible(runner: &DevStyleSnapshot) -> Vec<SsrViewId> {
-    let mut pending = runner.roots();
-    let mut nodes = vec![];
-    while let Some(id) = pending.pop() {
-        if runner.inactive(id) {
-            continue;
-        }
-        let n = runner.view_node(id).unwrap();
-        pending.extend(n.child_nodes().map(|c| c.id));
-        nodes.push(id);
-    }
-    nodes
-}
 pub(super) fn script(
     plan: &Plan,
     runner: &DevStyleSnapshot,
@@ -37,7 +23,7 @@ pub(super) fn script(
     }
     let mut handlers = vec![];
     let mut written = BTreeSet::new();
-    let visible = visible(runner);
+    let visible = runner.visible_views(|_, _| false);
     let unique = |site| emitted.is_none_or(|sites| sites.get(&site) == Some(&true));
     for &view in &visible {
         let site = runner.view_site(view).ok_or("region site")?;

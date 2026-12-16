@@ -759,7 +759,7 @@ fn e7_hostless_digests_codegen_conformance_and_declared_only_honesty_for_webview
     let kt_part_stub = generate_kotlin(&s, "partitioned").unwrap();
     let web_dts = generate_typescript_dts(&s);
 
-    let swift_embed_src = include_str!("../swift/ExactWebView.swift");
+    let swift_embed_src = include_str!("../swift/ExactWebViewEmbed.swift");
     let swift_part_src = include_str!("../swift/ExactWebViewPartitioned.swift");
     let kt_embed_src = include_str!("../android/ExactWebView.kt");
     let kt_part_src = include_str!("../android/ExactWebViewPartitioned.kt");

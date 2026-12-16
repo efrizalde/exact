@@ -65,6 +65,7 @@ pub enum ReleasePlatform {
     Android,
     Macos,
     Windows,
+    Linux,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +148,10 @@ pub fn plan_host_target(
                 "setup.macos-requires-xcode",
                 "macOS builds require an Apple Silicon macOS host with Xcode",
             )),
+        },
+        ReleasePlatform::Linux=>match host{
+            Target::LinuxX64=>Ok(HostBuildMode::LocalStampPrebuiltHost),
+            _=>Err(Refusal::new("setup.linux-requires-x64","Linux alpha builds require a Linux x86-64 machine with GTK 4")),
         },
         ReleasePlatform::Windows => match host {
             Target::WindowsX64 => Ok(HostBuildMode::LocalNoPlatformSdk),

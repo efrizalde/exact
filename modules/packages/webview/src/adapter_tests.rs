@@ -15,6 +15,10 @@ pub(crate) const KOTLIN_SHARED: (&str, &str) = (
     include_str!("../android/ExactWebViewProfileHelpers.kt"),
 );
 const SWIFT_EMBED_ADAPTER: (&str, &str) = (
+    "swift/ExactWebViewEmbed.swift",
+    include_str!("../swift/ExactWebViewEmbed.swift"),
+);
+const SWIFT_READER: (&str, &str) = (
     "swift/ExactWebView.swift",
     include_str!("../swift/ExactWebView.swift"),
 );
@@ -47,6 +51,7 @@ pub(crate) fn declared(slice: &str, target: Target) -> Vec<(&'static str, String
                 SWIFT_SHARED.0,
                 KOTLIN_SHARED.0,
                 SWIFT_EMBED_ADAPTER.0,
+                SWIFT_READER.0,
                 SWIFT_PARTITIONED_ADAPTER.0,
                 KOTLIN_EMBED_ADAPTER.0,
                 KOTLIN_PARTITIONED_ADAPTER.0,
@@ -205,7 +210,11 @@ fn native_slices_compile_from_their_declared_inputs() {
         ),
     ] {
         let inputs = declared(slice, target);
-        assert_eq!(paths(&inputs), [adapter.0, shared.0]);
+        if slice == "embed" && target == Target::Ios {
+            assert_eq!(paths(&inputs), [SWIFT_READER.0, adapter.0, shared.0]);
+        } else {
+            assert_eq!(paths(&inputs), [adapter.0, shared.0]);
+        }
         let declared = borrowed(&inputs);
         let label = format!("{} {slice}", target.as_str());
         assert_eq!(
@@ -232,12 +241,12 @@ fn native_slices_compile_from_their_declared_inputs() {
         (
             "embed",
             crate::ANDROID_EMBED_SOURCES,
-            crate::IOS_EMBED_SOURCES,
+            crate::IOS_EMBED_SOURCES.as_slice(),
         ),
         (
             "partitioned",
             crate::ANDROID_PARTITIONED_SOURCES,
-            crate::IOS_PARTITIONED_SOURCES,
+            crate::IOS_PARTITIONED_SOURCES.as_slice(),
         ),
     ] {
         let row = &declaration["slices"][slice]["adapterSources"];
@@ -262,8 +271,14 @@ fn native_slices_compile_from_their_declared_inputs() {
         &kotlin,
     );
     assert!(seeded.is_err_and(|e| e.contains("ExactWebViewProfileHelpers.kt")));
-    let seeded = slice_inputs_are_closed("ios embed", &[SWIFT_EMBED_ADAPTER], &swift);
+    let seeded = slice_inputs_are_closed("ios embed", &[SWIFT_READER, SWIFT_EMBED_ADAPTER], &swift);
     assert!(seeded.is_err_and(|e| e.contains("ExactWebViewProfileHelpers.swift")));
+    let seeded = slice_inputs_are_closed("ios embed", &[SWIFT_EMBED_ADAPTER, SWIFT_SHARED], &swift);
+    assert!(seeded.is_err_and(|e| e.contains("ExactWebView.swift")));
+    assert_eq!(
+        slice_inputs_are_closed("AppKit reader", &[SWIFT_READER], &swift),
+        Ok(())
+    );
 }
 
 /// Refuses an Android ephemeral profile name that is not freshly random. Session and view

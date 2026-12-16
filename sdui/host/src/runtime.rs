@@ -193,6 +193,23 @@ impl WidgetHost {
         Self::with_poison_ledger(session_id, Box::new(FilePoisonLedger::new(path)))
     }
 
+    /// Apply a finite screen stream using the same revision sequence as the widgets.
+    pub fn feed_screen(
+        &mut self,
+        screen: &mut crate::RemoteRegion,
+        stream_id: u64,
+        bytes: &[u8],
+    ) -> Result<Vec<String>, WireError> {
+        let counter = &mut self.next_revision;
+        screen.feed_stream_bytes_with_rev(
+            &mut self.session,
+            &mut self.arenas,
+            stream_id,
+            bytes,
+            || bump_revision(counter),
+        )
+    }
+
     /// Issue the next strictly monotonic nonzero projection revision (`1..=u32::MAX`, skipping `0`).
     pub fn next_revision(&mut self) -> u32 {
         bump_revision(&mut self.next_revision)

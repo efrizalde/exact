@@ -6,17 +6,30 @@
 //! Linked only by Linux binaries and tests: no other host carries a byte of it (P9).
 
 pub mod answer;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub mod desktop;
 pub mod font;
 pub mod frame;
 pub mod host;
 pub mod keymap;
 pub mod keys;
+#[cfg(all(target_os = "linux", feature = "queries"))]
+pub mod live;
+#[cfg(all(target_os = "linux", feature = "local"))]
+pub mod local;
+mod navigation;
 pub mod paint;
+#[cfg(all(target_os = "linux", any(test, feature = "providers")))]
+pub mod providers;
+#[cfg(all(target_os = "linux", feature = "reads"))]
+pub mod reads;
 pub mod remote;
+#[cfg(all(target_os = "linux", feature = "sends"))]
+mod sends;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
-pub use answer::{Answer, Typed};
+pub use answer::{Answer, HttpAnswer, Typed};
 pub use frame::{Frame, Picture, Rect};
 pub use host::{After, Calls, Host, Http, Keyboard, Leave, Pictures, Search, TOUCH_SLOP};
 pub use keys::{Held, Key, Keys};

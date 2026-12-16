@@ -1,10 +1,12 @@
 use super::literal_string;
+use exact_plan::BindingKind;
+use exact_schema::{NodeType, PropId};
 
 pub(crate) fn field_insets(plan: &exact_plan::Plan) -> bool {
-    content_insets(plan, exact_schema::NodeType::TextInput)
+    content_insets(plan, NodeType::TextInput)
 }
 
-pub(super) fn content_insets(plan: &exact_plan::Plan, kind: exact_schema::NodeType) -> bool {
+pub(super) fn content_insets(plan: &exact_plan::Plan, kind: NodeType) -> bool {
     use exact_schema::StyleId::*;
     let edges = [
         PaddingTop,
@@ -24,9 +26,24 @@ pub(super) fn content_insets(plan: &exact_plan::Plan, kind: exact_schema::NodeTy
                 .iter()
                 .map(|id| plan.binding(id))
                 .any(|binding| {
-                    binding.kind == exact_plan::BindingKind::Style
+                    binding.kind == BindingKind::Style
                         && edges.iter().any(|edge| *edge as u16 == binding.id)
                 })
+        })
+}
+
+fn field_values(
+    plan: &exact_plan::Plan,
+    prop: PropId,
+) -> impl Iterator<Item = exact_plan::Code> + '_ {
+    plan.nodes
+        .iter()
+        .filter(|node| node.node_type == NodeType::TextInput as u8)
+        .flat_map(|node| node.bindings.iter())
+        .filter_map(move |id| {
+            let binding = plan.binding(id);
+            (binding.kind == BindingKind::Prop && PropId::from_wire(binding.id) == Some(prop))
+                .then_some(binding.expr)
         })
 }
 
@@ -35,38 +52,18 @@ pub(super) fn content_insets(plan: &exact_plan::Plan, kind: exact_schema::NodeTy
 /// Selects `apple/swift/TextArea.swift` via `Links.swift` (`LLP 1245.000` S2, `P9`: 0 B in
 /// `apps/hello`, `apps/shop`, `apps/caltrain`, and single-line-only apps).
 pub fn textarea(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::BindingKind;
-    use exact_schema::{NodeType, PropId};
-    plan.nodes
-        .iter()
-        .filter(|node| node.node_type == NodeType::TextInput as u8)
-        .any(|node| {
-            node.bindings.iter().any(|id| {
-                let binding = plan.binding(id);
-                binding.kind == BindingKind::Prop
-                    && PropId::from_wire(binding.id) == Some(PropId::SemanticTag)
-                    && literal_string(plan, binding.expr)
-                        .is_none_or(|value| value.eq_ignore_ascii_case("textarea"))
-            })
-        })
+    field_values(plan, PropId::SemanticTag).any(|expr| {
+        literal_string(plan, expr).is_none_or(|value| value.eq_ignore_ascii_case("textarea"))
+    })
 }
 
 pub fn markdown_editor(plan: &exact_plan::Plan) -> bool {
-    use exact_schema::{NodeType, PropId};
-    plan.nodes.iter().any(|node| {
-        node.node_type == NodeType::TextInput as u8
-            && node.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                b.kind == exact_plan::BindingKind::Prop
-                    && PropId::from_wire(b.id) == Some(PropId::Markup)
-                    && literal_string(plan, b.expr) != Some("none")
-            })
-    })
+    field_values(plan, PropId::Markup).any(|expr| literal_string(plan, expr) != Some("none"))
 }
 
 pub fn growing_textarea(plan: &exact_plan::Plan) -> bool {
     plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
+        b.kind == BindingKind::Style
             && b.id == exact_schema::StyleId::FieldSizing as u16
             && literal_string(plan, b.expr) == Some("content")
     })
@@ -74,8 +71,7 @@ pub fn growing_textarea(plan: &exact_plan::Plan) -> bool {
 
 /// A field with a value and only an input handler already uses the ordinary editor.
 pub(crate) fn field_policy(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::{BindingKind, EventKind};
-    use exact_schema::{NodeType, PropId};
+    use exact_plan::EventKind;
     plan.nodes
         .iter()
         .filter(|node| node.node_type == NodeType::TextInput as u8)
@@ -106,25 +102,13 @@ fn field_type_may_be_secure(plan: &exact_plan::Plan, expr: exact_plan::Code) -> 
 }
 
 pub(crate) fn secure_field_text(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::BindingKind;
-    use exact_schema::{NodeType, PropId};
-    plan.nodes
-        .iter()
-        .filter(|node| node.node_type == NodeType::TextInput as u8)
-        .any(|node| {
-            node.bindings.iter().any(|id| {
-                let binding = plan.binding(id);
-                binding.kind == BindingKind::Prop
-                    && PropId::from_wire(binding.id) == Some(PropId::Type)
-                    && field_type_may_be_secure(plan, binding.expr)
-            })
-        })
+    field_values(plan, PropId::Type).any(|expr| field_type_may_be_secure(plan, expr))
 }
 
 /// Apple installs readers only for the compiled handlers they can receive.
 pub(crate) fn field_handles(plan: &exact_plan::Plan, event: exact_plan::EventKind) -> bool {
     plan.nodes.iter().any(|node| {
-        node.node_type == exact_schema::NodeType::TextInput as u8
+        node.node_type == NodeType::TextInput as u8
             && node
                 .handlers
                 .iter()
@@ -139,7 +123,7 @@ pub(crate) fn field_submit(plan: &exact_plan::Plan) -> bool {
 pub(crate) fn field_completion(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Change, Input};
     plan.nodes.iter().any(|node| {
-        node.node_type == exact_schema::NodeType::TextInput as u8
+        node.node_type == NodeType::TextInput as u8
             && [Input, Change].into_iter().all(|event| {
                 node.handlers
                     .iter()

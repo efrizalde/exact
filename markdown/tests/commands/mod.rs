@@ -4,6 +4,7 @@ use exact_markdown::*;
 
 #[test]
 fn inline_formats_leave_block_prefixes_outside_the_markers() {
+    assert!(selection("**one**\ntwo", Range::new(2, 11)).mixed);
     for (command, marker) in [
         (Command::Bold, "**"),
         (Command::Italic, "*"),
@@ -30,6 +31,14 @@ fn inline_formats_leave_block_prefixes_outside_the_markers() {
             run("😀 |é\n- 字|", command.clone()),
             format!("😀 {marker}|é{marker}\n- {marker}字|{marker}")
         );
+        let lines = "one\ntwo\n\nthree";
+        let change = edit(lines, Range::new(0, lines.len() as u32), command.clone());
+        let text = change.apply(lines);
+        let selected = selection(&text, change.selection);
+        assert!(!selected.mixed);
+        assert_eq!(wire::command(&selected.formats, ""), Some(command.clone()));
+        let undo = edit(&text, change.selection, command.clone());
+        assert_eq!(undo.apply(&text), lines);
         let source = "- one\n- ";
         let edit = edit(source, Range::new(0, 8), command);
         assert_eq!(edit.apply(source), format!("- {marker}one{marker}\n- "));
@@ -61,10 +70,26 @@ fn return_preserves_inline_constructs_across_block_breaks() {
         ("- **one| two**", "- **one**\n- | **two**"),
         ("- **a|bc|d**", "- **a**\n- **|d**"),
         ("1. **a|b**\n2. next", "1. **a**\n2. **|b**\n3. next"),
+        ("a **🌊|** b", "a **🌊**\n| b"),
+        ("a *|é* b", "a \n|*é* b"),
+        ("~~a|~~", "~~a~~\n|"),
+        ("[**🌊|**](u)", "[**🌊**\n|](u)"),
+        ("`a|`", "`a\n|`"),
+        ("a **X|🌊|** b", "a **X**\n| b"),
+        ("a **|🌊| X** b", "a \n| **X** b"),
+        ("[***|🌊|X***](u)", "[\n***|X***](u)"),
+        ("a **X|🌊**\n**Δ|** b", "a **X**\n| b"),
+        ("a **|🌊|** b", "a \n| b"),
+        ("***|é|***", "\n|"),
+        ("~~|x|~~", "\n|"),
+        ("**bo|l|d**", "**bo\n|d**"),
+        ("`*|x|*`", "`*\n|*`"),
         ("**bo|ld**", "**bo\n|ld**"),
     ] {
         assert_eq!(run(before, Command::Newline), after, "{before}");
     }
+    let bold = run("a |🌊\nΔ| b", Command::Bold);
+    assert_eq!(run(&bold, Command::Newline), "a \n| b");
 }
 
 #[test]
@@ -151,6 +176,10 @@ fn return_keeps_a_partially_selected_delimiter_with_its_text() {
         ("*|*|a**", Command::Paragraph, "\n\n|**a**"),
         ("- [🌱|](|url)", Command::Newline, "- [🌱](url)\n- |"),
         ("> **a|*|*", Command::Newline, "> **a**\n> |"),
+        ("**a|*|*", Command::Newline, "**a**\n|"),
+        ("*|*|a**", Command::Newline, "\n|**a**"),
+        ("*|*a|b**", Command::Newline, "\n**|b**"),
+        ("**a|b*|*", Command::Newline, "**a**\n|"),
         ("- [**a|**|](u)", Command::Newline, "- [**a**](u)\n- |"),
     ] {
         assert_eq!(run(before, command), after, "{before}");

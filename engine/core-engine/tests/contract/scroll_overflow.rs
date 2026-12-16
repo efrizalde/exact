@@ -228,3 +228,83 @@ fn bound_scroll_overflow_refuses_a_second_scroll_axis_and_cell_insets() {
         );
     }
 }
+
+#[test]
+fn reverse_flex_needs_a_forward_scroll_container() {
+    for direction in [r#""column-reverse""#, r#"(back ? "row-reverse" : "row")"#] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state back = false
+  view:
+    scroll display="flex" flex-direction={direction} width=80 height=80:
+      view width=160 height=160 flex-shrink=0
+"#
+        ))
+        .unwrap();
+        let error = open_row(&plan, false).err();
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|e| e.contains("layout.reverse-scroll")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_reversed_scroll_update_refuses_the_turn_by_name() {
+    let plan = contract::compile(
+        r#"component App:
+  state axis = "column"
+  action toggle:
+    axis = `${axis}-reverse`
+  view:
+    column:
+      scroll display="flex" flex-direction=axis width=80 height=80:
+        row flex-direction="row-reverse" height=160 flex-shrink=0:
+          view width=10 height=10
+      button "Toggle" press=toggle
+"#,
+    )
+    .unwrap();
+    let mut engine = open_row(&plan, false).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let ack = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let node = scene.item(scene.tables().roots[0]).unwrap().children[1];
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::CommitRefused);
+    let turn = engine.next_turn_index() - 1;
+    assert_eq!(engine.refusal(turn), Some("layout.reverse-scroll"));
+}
+
+#[test]
+fn either_class_can_reverse_the_scroll_port() {
+    for port in ["scroll", r#"list listStyle="none""#] {
+        for choice in ["back ? A : B", "back ? B : A"] {
+            let plan = contract::compile(&format!(
+                r#"component App:
+  state back = false
+  view:
+    {port} display="flex" width=80 height=80 class=({choice}):
+      view width=160 height=160 flex-shrink=0
+
+style A:
+  gap=2
+
+style B:
+  flex-direction="row-reverse"
+"#
+            ))
+            .unwrap();
+            let error = open_row(&plan, false).err();
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("layout.reverse-scroll")),
+                "{port} {choice} {error:?}"
+            );
+        }
+    }
+}

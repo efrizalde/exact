@@ -67,9 +67,9 @@ fn call(engine: &mut IbexEngine, bytes: Vec<u8>) -> Result<f64, RuntimeFault> {
     let out = engine.call_stateless(&module(bytes), "run", &[PlanValue::Number(3.0)], None)?;
     match PlanValue::from_bytes(&out.value_bytes) {
         Ok(PlanValue::Number(n)) => Ok(n),
-        other => Err(RuntimeFault::RuntimeError {
-            detail: format!("answer {other:?} is not a number"),
-        }),
+        other => Err(RuntimeFault::runtime_error(format!(
+            "answer {other:?} is not a number"
+        ))),
     }
 }
 

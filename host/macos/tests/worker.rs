@@ -409,6 +409,34 @@ fn only_authored_mac_focus_rings_select_the_override() {
 }
 
 #[test]
+fn only_marked_grouped_rows_link_appkit_lines() {
+    let config = MacosAppConfig::defaults_for("Lines");
+    for (src, expected) in [
+        (
+            "component App:\n  view:\n    column:\n      text \"Body\"\n",
+            &[][..],
+        ),
+        (
+            include_str!("mail/headers.contract"),
+            &[1, 1, 7, 1, 1, 1, 1, 1][..],
+        ),
+    ] {
+        let plan = contract::compile(src).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(swift.contains("site.grouped_edges"), !expected.is_empty());
+        let policies = exact_core_plan::presentation::resolve(&plan);
+        let edges: Vec<_> = policies
+            .iter()
+            .map(|(_, row)| row.grouped_edges)
+            .filter(|bits| *bits != 0)
+            .collect();
+        assert_eq!(edges, expected);
+        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
+    }
+}
+
+#[test]
 fn only_grouped_header_candidates_link_appkit_pinning() {
     for (position, selected) in [
         ("", false),
@@ -545,6 +573,7 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     assert!(selected.context_menus && selected.dialogs);
     let (_, swift) = emit_links(&selected);
     assert!(swift.contains("let macOpensStore = true"));
+    assert!(swift.contains("private var storeDeadline:"));
     for kind in [
         "SceneSelectView",
         "SceneCheckboxView",
@@ -581,6 +610,7 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     ] {
         let (_, swift) = emit_links(&other);
         assert!(!swift.contains("exact_worker_"));
+        assert!(!swift.contains("private var storeDeadline:"));
         assert!(swift.contains("let macOpensStore = true"));
         assert!(swift.contains("image_sizes"));
         assert!(swift.contains("acknowledge_host_commands"));
@@ -593,6 +623,7 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     let (header, links) = emit_links(&scripted);
     assert!(links.contains("macDeliveryIbc"));
     assert!(links.contains("let macOpensStore = false"));
+    assert!(!links.contains("private var storeDeadline:"));
     assert!(links.contains("exact_worker_image_sizes"));
     assert!(!header.contains("exact_clock_shown_image_sizes"));
     assert!(links.contains("exact_worker_mac_calls_pump"));
@@ -1268,7 +1299,8 @@ component Choice(id: string, choose: action):
             let plan = contract::compile_at_tier(&src, tier).unwrap();
             let selected = select_for_plan(&plan, &config, true);
             let (_, swift) = emit_links(&selected);
-            assert_eq!(swift.contains("let macPressMouse = true"), wants);
+            assert_eq!(swift.contains("macMouseActivation: UInt32? = nil"), !wants);
+            assert_eq!(swift.contains("SceneNativeEvent.activate.rawValue"), wants);
             if wants {
                 assert!(selected.native_hints && selected.captured.is_some_and(|c| c.shown));
             }

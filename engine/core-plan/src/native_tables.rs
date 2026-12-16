@@ -124,7 +124,7 @@ pub(crate) fn binding(b: &exact_plan::BindingsRow) -> u8 {
 
 fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u8 {
     #[cfg(not(exact_core_no_std))]
-    if crate::presentation::resolves_policy(b) {
+    if crate::presentation::resolves_policy(b) || crate::presentation::grouped_row(b) {
         return PRESENTATION;
     }
     use exact_schema::StyleId;
@@ -171,6 +171,13 @@ pub struct NativeTables {
 }
 
 impl NativeTables {
+    /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
+    pub const GTK: Self = Self {
+        #[cfg(not(exact_native))]
+        host: crate::AdmissionHost::Gtk,
+        ..Self::select::<{ u8::MAX }>()
+    };
+
     /// The test runner can admit a native scene without installing a presenter.
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {
@@ -337,7 +344,11 @@ impl CommandTargets {
 #[cfg(exact_native)]
 mod rows {
     use exact_core::scene_delta::{columns::Value, Properties};
-    use exact_scene::{FieldHints, Side, Sides};
+    use exact_core_eval::native_props::string_property;
+    use exact_scene::{
+        field_capitalization as capitalization, field_keyboard as keyboard,
+        field_returnkey as return_key, FieldHints, Side, Sides,
+    };
     use exact_schema::{NodeType, PropId};
 
     pub(super) fn check<const MASK: u8>(
@@ -406,27 +417,18 @@ mod rows {
                     {
                         continue;
                     }
-                    Some(PropId::InputMode) => {
-                        |s| exact_scene::field_keyboard(&s.to_ascii_lowercase()).is_ok()
-                    }
-                    Some(PropId::EnterKeyHint) => {
-                        |s| exact_scene::field_returnkey(&s.to_ascii_lowercase()).is_ok()
-                    }
+                    Some(PropId::InputMode) => |s| keyboard(&s.to_ascii_lowercase()).is_ok(),
+                    Some(PropId::EnterKeyHint) => |s| return_key(&s.to_ascii_lowercase()).is_ok(),
                     Some(PropId::Autocapitalize)
                         if crate::sites::literal_prop(plan, &node, PropId::Type).is_some_and(
-                            |id| {
-                                matches!(
-                                    plan.str(id).to_ascii_lowercase().as_str(),
-                                    "email" | "url" | "password"
-                                )
-                            },
+                            |id| ignores_capitalization(&plan.str(id).to_ascii_lowercase()),
                         ) =>
                     {
                         // Special fields ignore the spelling, but numbers are not keywords.
                         |_| true
                     }
                     Some(PropId::Autocapitalize) => {
-                        |s| exact_scene::field_capitalization(&s.to_ascii_lowercase()).is_ok()
+                        |s| capitalization(&s.to_ascii_lowercase()).is_ok()
                     }
                     Some(PropId::Autocomplete) => |s| autocomplete(s).is_ok(),
                     _ => continue,
@@ -546,40 +548,37 @@ mod rows {
         }
     }
 
+    fn ignores_capitalization(ty: &str) -> bool {
+        matches!(ty, "email" | "url" | "password")
+    }
+
     pub(super) fn field(props: &Properties, ty: &str, row: &mut FieldHints) -> Result<(), String> {
-        row.markdown = if word(props, PropId::Markup)?.as_deref() == Some("markdown") {
-            let paragraphs = word(props, PropId::Dataset)?.and_then(|data| {
-                exact_core_eval::native_props::string_property(&data, "markdown-paragraphs")
-            });
+        let read = |id| word(props, id);
+        row.markdown = if read(PropId::Markup)?.as_deref() == Some("markdown") {
+            let data = read(PropId::Dataset)?.unwrap_or_default();
+            let paragraphs = string_property(&data, "markdown-paragraphs");
             1 + u32::from(paragraphs.as_deref() == Some("true"))
         } else {
             0
         };
         row.multiple =
             u32::from(ty == "email" && props.flag(PropId::Multiple as u16) == Some(true));
-        let special = matches!(ty, "email" | "url" | "password");
-        if !special {
-            if let Some(cap) = word(props, PropId::Autocapitalize)? {
-                row.capitalization = exact_scene::field_capitalization(&cap.to_ascii_lowercase())?;
-            }
+        let hint = |id, current, parse: fn(&str) -> Result<u32, String>| {
+            read(id)?.map_or(Ok(current), |s| parse(&s.to_ascii_lowercase()))
+        };
+        if !ignores_capitalization(ty) {
+            row.capitalization = hint(PropId::Autocapitalize, row.capitalization, capitalization)?;
         }
-        if let Some(mode) = word(props, PropId::InputMode)? {
-            row.keyboard = exact_scene::field_keyboard(&mode.to_ascii_lowercase())?;
-        }
-        if let Some(hint) = word(props, PropId::EnterKeyHint)? {
-            row.returnkey = exact_scene::field_returnkey(&hint.to_ascii_lowercase())?;
-        }
-        if let Some(value) = word(props, PropId::Autocomplete)? {
+        row.keyboard = hint(PropId::InputMode, row.keyboard, keyboard)?;
+        row.returnkey = hint(PropId::EnterKeyHint, row.returnkey, return_key)?;
+        if let Some(value) = read(PropId::Autocomplete)? {
             let (content, off) = autocomplete(&value)?;
-            if let Some(content) = content {
-                row.content = content;
-            }
+            row.content = content.unwrap_or(row.content);
             row.spelling_off = off.into();
             row.correction_off |= u32::from(off);
         }
-        row.correction_off |=
-            u32::from(word(props, PropId::Autocorrect)?.as_deref() == Some("off"));
-        row.spelling_off |= u32::from(word(props, PropId::Spellcheck)?.as_deref() == Some("false"));
+        row.correction_off |= u32::from(read(PropId::Autocorrect)?.as_deref() == Some("off"));
+        row.spelling_off |= u32::from(read(PropId::Spellcheck)?.as_deref() == Some("false"));
         let off = |prop: PropId| u32::from(props.flag(prop as u16) == Some(false));
         row.substitutions_off = off(PropId::SmartQuotes)
             | off(PropId::SmartDashes) << 1

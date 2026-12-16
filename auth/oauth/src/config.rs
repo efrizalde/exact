@@ -31,7 +31,8 @@ const CALLBACK_FIELDS: &[&str] = &[
     "error_uri",
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     pub issuer: String,
     pub authorization_endpoint: String,

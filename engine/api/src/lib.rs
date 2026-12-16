@@ -324,6 +324,9 @@ pub enum Question {
     },
     /// The session's committed wake result (LLP 1172.008.001 D1).
     Wakelock,
+    Disabled {
+        test_id: String,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answered {
@@ -331,6 +334,7 @@ pub enum Answered {
     Texts(Vec<String>),
     Site(Site),
     Wakelock(Wakelock),
+    Disabled(Option<bool>),
 }
 /// Whether a session wants the display kept awake: true while at least one element
 /// displayed on a visible route says `wakelock="screen"` (LLP 1172.008.001 D2).
@@ -450,10 +454,63 @@ pub enum CallFailureKind {
     BadArguments,
     Unavailable,
 }
+/// Maximum byte length of an explicit application error code on [`CallFailure`].
+pub const MAX_CALL_FAILURE_CODE_BYTES: usize = 64;
+
+/// Returns `Some(code)` when `code` is a bounded, non-empty, printable non-whitespace ASCII
+/// application error code, or `None` otherwise.
+pub fn valid_call_failure_code(code: &str) -> Option<&str> {
+    if code.is_empty()
+        || code.len() > MAX_CALL_FAILURE_CODE_BYTES
+        || !code.bytes().all(|b| b.is_ascii_graphic())
+    {
+        None
+    } else {
+        Some(code)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallFailure {
     pub kind: CallFailureKind,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_code: Option<String>,
+}
+
+impl CallFailure {
+    /// Construct a failure carrying no explicit application error code.
+    pub fn new(kind: CallFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            source_code: None,
+        }
+    }
+
+    /// Construct a failure carrying an optional explicit application error code, dropping any
+    /// code that fails [`valid_call_failure_code`].
+    pub fn with_source_code(
+        kind: CallFailureKind,
+        message: impl Into<String>,
+        source_code: Option<String>,
+    ) -> Self {
+        let source_code = source_code.filter(|code| valid_call_failure_code(code).is_some());
+        Self {
+            kind,
+            message: message.into(),
+            source_code,
+        }
+    }
+
+    /// Returns the Contract `Failure.code` exposed for this call failure: the validated explicit
+    /// application error code when present, otherwise `"error"`.
+    pub fn failure_code(&self) -> &str {
+        self.source_code
+            .as_deref()
+            .and_then(valid_call_failure_code)
+            .unwrap_or("error")
+    }
 }
 /// A durable capability's logical work item (LLP 1177 §5, LLP 1172.008 E9).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -947,3 +1004,6 @@ pub trait KeptAnswers: Engine {
     /// take changed a kept answer; `None` otherwise. Never per frame.
     fn take_kept(&mut self) -> Option<Vec<u8>>;
 }
+
+#[cfg(all(test, not(exact_core_no_std)))]
+mod call_failure_tests;

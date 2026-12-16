@@ -22,8 +22,8 @@ impl Rect {
         Self {
             x: left,
             y: top,
-            w: (right - left).max(0),
-            h: (bottom - top).max(0),
+            w: right.saturating_sub(left).max(0),
+            h: bottom.saturating_sub(top).max(0),
         }
     }
 
@@ -188,6 +188,21 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u32>,
+}
+
+/// Centre the fitted picture in its box, before snapping to display pixels.
+pub(crate) fn image_box(fit: u32, w: i32, h: i32, iw: f64, ih: f64) -> [f64; 4] {
+    let (w, h) = (f64::from(w), f64::from(h));
+    let (x, y) = (w / iw, h / ih);
+    let scale = match fit {
+        2 => x.min(y),
+        3 => x.max(y),
+        4 => 1.,
+        5 => 1f64.min(x).min(y),
+        _ => return [0., 0., w, h],
+    };
+    let (width, height) = (iw * scale, ih * scale);
+    [(w - width) / 2., (h - height) / 2., width, height]
 }
 
 /// The pixels of one presented frame, row by row from the top left.
@@ -405,19 +420,12 @@ impl Frame {
     /// pixel nearest it: a picture the size of its box is drawn pixel for pixel.
     pub fn picture(&mut self, picture: &Picture, rect: Rect, clip: Clip) {
         self.materialize();
-        let Some(expected) = (picture.width as usize).checked_mul(picture.height as usize) else {
-            return;
-        };
+        let (pw, ph) = (picture.width as usize, picture.height as usize);
         let seen = rect.intersect(clip.rect).intersect(self.bounds());
-        if expected == 0
-            || picture.pixels.len() != expected
-            || rect.w <= 0
-            || rect.h <= 0
-            || seen.is_empty()
+        if seen.is_empty() || pw == 0 || ph == 0 || pw.checked_mul(ph) != Some(picture.pixels.len())
         {
             return;
         }
-        let (pw, ph) = (picture.width as usize, picture.height as usize);
         let (rw, rh) = (rect.w as usize, rect.h as usize);
         for y in seen.y..seen.y + seen.h {
             let from = (y - rect.y) as usize * ph / rh;

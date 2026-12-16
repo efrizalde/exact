@@ -90,6 +90,24 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
 }
 
 #[test]
+fn build_ios_plan_identifies_an_invalid_toolchain_root() {
+    let app = TempDir::new().unwrap();
+    make_app(app.path());
+    let output = Command::new(exact_bin())
+        .current_dir(app.path())
+        .env("EXACT_TOOLCHAIN_ROOT", app.path())
+        .args(["build", "ios", "--plan", "--json"])
+        .output()
+        .unwrap();
+    let env: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{env}");
+    let finding = &env["findings"][0];
+    assert_eq!(finding["id"], "build.host-unavailable");
+    let message = finding["message"].as_str().unwrap();
+    assert!(message.contains("manifest.json") && message.contains("unset EXACT_TOOLCHAIN_ROOT"));
+}
+
+#[test]
 fn build_ios_unsigned_emits_pure_stdout_envelope_and_stderr_ndjson_events() {
     let app = TempDir::new().unwrap();
     let pack = TempDir::new().unwrap();
@@ -282,6 +300,21 @@ fn mobile(app: &Path, args: &str, sdk: bool) -> serde_json::Value {
     assert!(!app.join(".exact").exists());
     assert!(!app.join("output").exists());
     env
+}
+
+#[test]
+fn app_drop_release_points_native_previews_to_the_payload_guide() {
+    let app = TempDir::new().unwrap();
+    make_app(app.path());
+    fs::write(app.path().join("delivery.json"), "{}").unwrap();
+    let preview = mobile(app.path(), "build ios --profile app-drop --plan", false);
+    assert_eq!(preview["result"]["stampable"], false);
+    let release = mobile(app.path(), "build ios --profile app-drop --release", false);
+    let finding = &release["findings"][0];
+    assert_eq!(finding["id"], "build.release-requires-catalogue-link");
+    let message = finding["message"].as_str().unwrap();
+    assert!(message.contains("toolchain/guides/store.md"), "{message}");
+    assert!(message.contains("ios-payload"), "{message}");
 }
 
 #[test]

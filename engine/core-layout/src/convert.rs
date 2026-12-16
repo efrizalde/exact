@@ -134,6 +134,11 @@ impl CoreLayoutDriver {
                 .ok_or(CoreFault::IntegerOverflow)?;
             Ok(LayoutUnit::from_raw(sum))
         };
+        if kind == LayoutKind::Scroll && style.flex_direction.reversed() {
+            return Err(CoreFault::LayoutRefused(
+                exact_core::layout_seam::LayoutRefusalKey::ReverseScroll,
+            ));
+        }
         let mut ov = style.overflow;
         if kind == LayoutKind::Scroll && !style.written(StylePropId::OVERFLOW_Y) {
             ov[1] = 3;
@@ -271,6 +276,8 @@ impl CoreLayoutDriver {
             flex_direction: match style.flex_direction {
                 CoreFlexDir::Row => FlexDirection::Row,
                 CoreFlexDir::Column => FlexDirection::Column,
+                CoreFlexDir::RowReverse => FlexDirection::RowReverse,
+                CoreFlexDir::ColumnReverse => FlexDirection::ColumnReverse,
             },
             flex_wrap: match style.wrap {
                 0 => FlexWrap::Nowrap,

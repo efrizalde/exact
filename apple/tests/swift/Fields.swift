@@ -53,10 +53,23 @@ func fieldAcceptance(_ host: SessionView, _ id: UInt32, _ complete: @escaping ([
     host.take()
   }
   check(field.becomeFirstResponder(), "platform refused first responder")
-  let shown = host.snapshot!.header.revision
-  let generation = host.snapshot!.node(id)!.generation
-  field.text = "Accepted"
+  field.text = "Accepte"
   settled {
+    // Let the focus and first edit finish before racing the last keystroke.
+    DispatchQueue.main.async {
+      let shown = host.snapshot!.header.revision
+      let generation = host.snapshot!.node(id)!.generation
+      field.text = "Accepted"
+      settled { checkAccepted(shown, generation) }
+      field.sendActions(for: .editingChanged)
+      // Drain the edit as a layout report can, before the posted callback takes it.
+      var recorded = false
+      check(exact_session_run_shown(host.session!, &recorded) && recorded, "edit did not drain")
+    }
+  }
+  field.sendActions(for: .editingChanged)
+
+  func checkAccepted(_ shown: UInt64, _ generation: UInt32) {
     check(
       host.snapshot!.text(id) == "Accepted" && field.text == "Accepted",
       "accepted Text does not show the engine publication")
@@ -134,5 +147,4 @@ func fieldAcceptance(_ host: SessionView, _ id: UInt32, _ complete: @escaping ([
     check(host.postedRuns == pending + 1, "rejection did not reach the engine")
     host.seedOverride = priorSeed
   }
-  field.sendActions(for: .editingChanged)
 }

@@ -46,7 +46,7 @@ function gameStatus(name,pending,error){
     if(address!==null){
       if(typeof address!=='string'||!/^[a-f0-9]{64}$/.test(address))throw Error('Invalid game content address');
       signal.throwIfAborted();
-      return import('/worlds/'+address+'/embed.mjs');
+      return import(new URL('../'+address+'/embed.mjs',location.origin+url).href);
     }
     await new Promise((resolve,reject)=>{
       signal.throwIfAborted();

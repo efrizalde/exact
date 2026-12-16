@@ -28,7 +28,7 @@ fn candidates() -> Vec<StyleValue> {
         V::Integer(2),
     ];
     out.extend([Display::Block, Display::Flex, Display::None, Display::Grid].map(V::Display));
-    out.extend([FlexDirection::Row, FlexDirection::Column].map(V::FlexDirection));
+    out.extend(FlexDirection::BY_TAG.map(V::FlexDirection));
     out.extend([Direction::Ltr, Direction::Rtl].map(V::Direction));
     out.extend(
         [

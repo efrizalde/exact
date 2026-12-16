@@ -1002,3 +1002,20 @@ fn uikit_pitch_tracks_the_body_and_respects_authored_leading() {
         assert_eq!(height(natural), None);
     }
 }
+
+#[test]
+fn flex_direction_preserves_existing_tags_and_rejects_unknown_directions() {
+    use FlexDirection::*;
+    for (tag, direction) in [(0, Row), (1, Column), (2, RowReverse), (3, ColumnReverse)] {
+        let declaration = property(
+            StylePropId::FLEX_DIRECTION,
+            StyleValue::FlexDirection(direction),
+        );
+        let style = StyleIr::compile(&[declaration]).unwrap();
+        let mut bytes = style.encode().unwrap();
+        assert!(bytes.ends_with(&[6, tag]));
+        assert_eq!(StyleIr::decode(&bytes).unwrap(), style);
+        *bytes.last_mut().unwrap() = 4;
+        assert_eq!(StyleIr::decode(&bytes), Err(CoreFault::MalformedStyle));
+    }
+}

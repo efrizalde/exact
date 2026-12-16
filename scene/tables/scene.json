@@ -673,7 +673,17 @@
     },
     {
       "name": "switch",
-      "uikit": "button",
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "button"
+        ],
+        "ios17_traits": [
+          "toggleButton"
+        ],
+        "source": "A UIButton or pressable toggle with role=\"switch\": UIAccessibilityTraits.button (and .toggleButton on iOS 17+), with .selected while aria-checked is true; a native input switch keeps UISwitch's own traits"
+      },
       "appkit": "button",
       "name_from": "content",
       "control": true
@@ -795,7 +805,7 @@
       "name": "checked",
       "prop": "accessibilityChecked",
       "uikit": "selected",
-      "source": "aria-checked on a radio: UIAccessibilityTraits.selected, as a chosen segment or a checkmarked row"
+      "source": "aria-checked on a radio or switch: UIAccessibilityTraits.selected, as a chosen segment, checkmarked row, or toggling button"
     },
     {
       "name": "pressed",
@@ -1694,6 +1704,14 @@
     {
       "name": "Site",
       "rows": "sites",
+      "native_fields": [
+        [
+          "grouped_edges",
+          "u32",
+          [0, 7],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author."
+        ]
+      ],
       "key": [
         "node"
       ],
@@ -2838,6 +2856,12 @@
         [
           "subtitle",
           "u32"
+        ],
+        [
+          "implicit_backgrounds",
+          "u32",
+          [0, 3],
+          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to the inspector column."
         ],
         [
           "title",
@@ -4968,8 +4992,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 117,
-  "admission_version": 118,
+  "native_version": 119,
+  "admission_version": 120,
   "field_traits": {
     "content": [
       [
@@ -5595,8 +5619,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 208,
-  "admission_vector_version": 209,
+  "native_vector_version": 210,
+  "admission_vector_version": 211,
   "vector_kinds": [
     {
       "name": "Svg",

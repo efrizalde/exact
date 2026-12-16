@@ -1,0 +1,25 @@
+routes nav:
+  home "/"
+  note "/note"
+
+type Page = { hasFocus: bool }
+
+component App:
+  resource page = exactPage() as shape Page
+  state edits = 0
+  action fresh:
+    openWindow(path("note"), reuse=false)
+  action reuse:
+    openWindow(path("note"), reuse=true)
+  action edit:
+    edits = edits + 1
+  view:
+    main:
+      text (top(nav).name == "home" ? "Home" : "Note")
+      text (page.hasFocus ? "Active" : "Inactive") testId="focus"
+      button press=fresh testId="new" aria-keyshortcuts="Meta+N" -exact-menu="file":
+        text "New window"
+      button press=edit testId="edit" aria-keyshortcuts="Meta+E" -exact-menu="file":
+        text `Edits ${edits}` testId="count"
+      button press=reuse testId="reuse" aria-keyshortcuts="Meta+R" -exact-menu="file":
+        text "Reuse"

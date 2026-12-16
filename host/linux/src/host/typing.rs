@@ -3,12 +3,13 @@
 //! exact2's keyboard does (`host/painted/src/presenter/shortcuts.rs` and
 //! `keyboard_tests.rs`), which is what the web does.
 
-use super::{After, Calls, Host, Http};
+use super::{After, Calls, Editing, Editor, Host, Http};
 use crate::font;
 use crate::keymap;
 use crate::keys::{Held, Keys};
 use crate::paint::field_value;
 use exact_core_engine::{CoreEngine, DataPath};
+use exact_scene::Kind;
 
 impl<
         C: Calls,
@@ -21,6 +22,62 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// Focus events share the input queue with text changes. A blur
+    /// belongs to the edit that started it, even if the field survives.
+    pub fn editor_focus(&mut self, field: Editor, entered: bool) -> Result<(), String> {
+        let node = field.node;
+        if self.inert(node)
+            || !self.snapshot.item(node).is_some_and(|i| {
+                i.node.generation == field.generation && Kind::of(i.node.kind) == Some(Kind::Field)
+            })
+        {
+            return Ok(());
+        }
+        if entered {
+            if !self.enabled(node)
+                || self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.field.serial >= field.serial)
+            {
+                return Ok(());
+            }
+            let initial = self
+                .engine
+                .terminal_needs_commit(node)
+                .then(|| self.field_text(node).to_owned());
+            self.editor = Some(Editing {
+                field,
+                initial,
+                changed: None,
+            });
+        } else {
+            let Some(edit) = self.editor.as_mut().filter(|e| e.field == field) else {
+                return Ok(());
+            };
+            if let Some(text) = edit
+                .changed
+                .take()
+                .filter(|v| Some(v) != edit.initial.as_ref())
+            {
+                self.engine.terminal_change(node, &text)?;
+                self.settle()?;
+                if self.editor.is_none() {
+                    return Ok(());
+                }
+            }
+            self.editor = None;
+        }
+        self.engine.terminal_focus(node, entered)?;
+        self.settle()
+    }
+
+    pub fn take_native_blur(&mut self) -> Option<Editor> {
+        self.blur
+            .take()
+            .filter(|field| self.editor.as_ref().is_some_and(|e| e.field == *field))
+    }
+
     /// Say which keys the display's keyboard is. A session boots with a keyboard to type on.
     pub fn keys_are(&mut self, keys: Keys) {
         self.keys = keys;

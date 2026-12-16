@@ -1,9 +1,8 @@
 //! One sealed shader per module key; layouts and stage words are part of its seal.
 use super::*;
-use crate::vulkan::{BakedVulkanShader, ScalarKind, StageInterface, VULKAN_SHADER_ABI, Varying};
+use crate::vulkan::{BakedVulkanShader, StageInterface, VULKAN_SHADER_ABI, Varying};
 
 const VK_MAGIC: [u8; 8] = *b"EXVKMNF1";
-tags!(ScalarKind, 0 => ScalarKind::Float, 1 => ScalarKind::Sint, 2 => ScalarKind::Uint);
 fields!(Varying {
     location,
     kind,
@@ -58,7 +57,7 @@ pub fn decode_vulkan_manifest(bytes: &[u8]) -> Result<Vec<BakedVulkanShader>, St
             return Err("invalid Vulkan manifest magic");
         }
         if r.blob()? != VULKAN_SHADER_ABI.as_bytes() {
-            return Err("unsupported Vulkan shader ABI");
+            return Err("unsupported Vulkan shader ABI; fix: rebake the shader bundle");
         }
         let entries = r.list()?;
         if !r.0.is_empty() {

@@ -219,3 +219,59 @@ fn every_admitted_computed_value_commits_the_runners_whole_note() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn native_controls_and_captions_drop_inherited_ink() {
+    use exact_core::layout_seam::Constraints;
+    use exact_core::style_ir::ComputedStyle;
+
+    for color in ["light-dark(#123456, #abcdef)", "-exact-label", "#123456"] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column color="{color}":
+      text "Heading"
+      button:
+        text "Native"
+      button color="{color}":
+        text "Written"
+      input aria-label="Search"
+"#
+        ))
+        .unwrap();
+        let session = boot(
+            &plan,
+            1,
+            Constraints::new(320 * 64, 640 * 64),
+            exact_core_plan::StyleColumn::Web,
+        )
+        .unwrap();
+        let reader = session.reader();
+        let by_text = |label: &str| {
+            (0..reader.len())
+                .filter_map(|i| reader.node_at(i))
+                .find(|n| n.text == label)
+                .unwrap()
+                .layout
+                .unwrap()
+        };
+        let caption = by_text("Native");
+        let button = reader.get(caption.parent.unwrap()).unwrap().layout.unwrap();
+        let field = reader.node_at(reader.len() - 1).unwrap().layout.unwrap();
+        let initial = ComputedStyle::default();
+        for row in [button, caption, field] {
+            assert!(!row.text.colour() && !row.text.role_ink() && !row.text.paired_ink());
+            assert_eq!(
+                (row.color, row.dark),
+                (initial.color, initial.dark),
+                "{color}"
+            );
+        }
+        let heading = by_text("Heading");
+        let written = by_text("Written");
+        assert!(written.text.colour());
+        assert_eq!(written.text.role_ink(), heading.text.role_ink());
+        assert_eq!(written.text.paired_ink(), heading.text.paired_ink());
+        assert_eq!((written.color, written.dark), (heading.color, heading.dark));
+    }
+}

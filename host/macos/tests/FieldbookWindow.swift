@@ -411,9 +411,6 @@ extension ExactMacAppDelegate {
         && NSFontManager.shared.traits(of: font(at: 2)).contains(.boldFontMask)
     }
     precondition(editor.textLayoutManager != nil, "left TextKit 2")
-    precondition(editor.performKeyEquivalent(with: key("z", 6)), "format undo")
-    precondition(editor.string == saved, "format undo lost source")
-    until { host.snapshot?.text(id) == saved }
     let enter = NSEvent.keyEvent(
       with: .keyDown, location: .zero, modifierFlags: [],
       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -424,6 +421,19 @@ extension ExactMacAppDelegate {
       MacMarkdownEditor.configure(
         editor, font(at: 0), .labelColor, enabled: true, paragraphs: paragraphs)
     }
+    mode(false)
+    editor.setSelectedRange(NSRange(location: 2, length: 5))
+    editor.keyDown(with: enter)
+    let replaced = "\n" + saved.dropFirst(5)
+    precondition(editor.string == replaced, "Return left bold markers")
+    precondition(editor.selectedRange() == NSRange(location: 1, length: 0), "replacement caret")
+    until { host.snapshot?.text(id) == replaced }
+    precondition(editor.performKeyEquivalent(with: key("z", 6)), "replacement undo")
+    precondition(editor.string == bold, "replacement undo lost formatting")
+    until { host.snapshot?.text(id) == bold }
+    precondition(editor.performKeyEquivalent(with: key("z", 6)), "format undo")
+    precondition(editor.string == saved, "format undo lost source")
+    until { host.snapshot?.text(id) == saved }
     editor.setSelectedRange(NSRange(location: 5, length: 0))
     mode(true)
     editor.keyDown(with: enter)

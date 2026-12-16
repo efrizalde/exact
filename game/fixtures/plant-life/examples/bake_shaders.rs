@@ -378,6 +378,7 @@ fn main() {
         verify_contract(target_name, std::path::Path::new(path), assets.as_deref());
         return;
     }
+    use exact_game_bake::{write_bundle, ShaderCapture, TargetKind};
     use exact_game_core::{
         data, Inbound, InputEvent, InputKind, Player, Settings, Sim, Size, View, ViewId,
     };
@@ -385,18 +386,17 @@ fn main() {
     use exact_game_plant_life::window::{self, Windowed};
     use exact_game_plant_life::{Args, Command, COMMAND, IDENTITY, SEED};
     use exact_game_render_core::Renderer;
-    use exact_gpu_bake::{bake_game, shader_key, GameShaderLedger, GameTarget, ShaderRequest};
-    use exact_gpu_device::{
-        Capabilities, Command as GpuCmd, Handle, PresentTarget, SurfaceId, VertexLayout,
-    };
-    use exact_gpu_manifest::sha256;
+    use exact_gpu_device::{Handle, PresentTarget, SurfaceId};
+
     #[cfg(target_os = "macos")]
-    use exact_gpu_manifest::{MetalMathMode, MetalTarget};
-    use std::collections::BTreeMap;
+    let bake_target = TargetKind::MetalMacOs;
+    #[cfg(target_os = "linux")]
+    let bake_target = TargetKind::Vulkan;
+    let mut capture = ShaderCapture::default();
 
     let art = exact_game_plant_life::art::baked(&window::baked())
         .expect("bake Plant Life art first (`sh game/fixtures/plant-life/scripts/art`)");
-    let mut renderer = Renderer::for_post(Capabilities::BASE_INSTANCE, 1, 1);
+    let mut renderer = Renderer::for_post(bake_target.capabilities(), 1, 1);
     renderer
         .record_selections()
         .expect("shader selection recording");
@@ -426,8 +426,6 @@ fn main() {
         height: 640.0,
     };
     let mut view = View::new(ViewId(0), size, 1.0).lit();
-    let mut modules: Vec<(String, Vec<Vec<VertexLayout>>)> = Vec::new();
-    let mut handles: BTreeMap<u32, usize> = BTreeMap::new();
     let mut record_frame = |renderer: &mut Renderer, sim: &mut Sim, view: &mut View| {
         let target = PresentTarget::Surface {
             surface: SurfaceId(0),
@@ -435,25 +433,9 @@ fn main() {
         };
         renderer.advance(sim, &mut [view], 1, &Settings::default());
         let frame = renderer.frame(sim, view, 1.0, target);
-        for cmd in &frame.commands {
-            match cmd {
-                GpuCmd::CreateShaderModule(handle, code, _) => {
-                    let bytes = &frame.bytes[code.offset as usize..][..code.length as usize];
-                    let text = String::from_utf8(bytes.to_vec()).expect("utf8 wgsl");
-                    handles.insert(handle.index, modules.len());
-                    modules.push((text, Vec::new()));
-                }
-                GpuCmd::CreateRenderPipeline(_, desc) => {
-                    if let Some(&idx) = handles.get(&desc.shader.index) {
-                        let layouts = &mut modules[idx].1;
-                        if !layouts.contains(&desc.vertices) {
-                            layouts.push(desc.vertices.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        capture
+            .scan_frame("plant-life", &frame)
+            .expect("capture plant-life");
     };
 
     let send_cmd = |sim: &mut Sim, cmd: Command| {
@@ -524,44 +506,17 @@ fn main() {
     );
     record_frame(&mut renderer, &mut sim, &mut view);
 
-    let table = renderer
-        .shader_table(|text| shader_key(text).expect("shader key"))
-        .expect("shader table");
-    let mut ledger = Vec::new();
-    for (text, layouts) in &modules {
-        for vertices in layouts {
-            ledger.push(ShaderRequest {
-                source_sha256: sha256(text.as_bytes()),
-                wgsl: text,
-                vertices,
-            });
-        }
-    }
-    let game_ledger: GameShaderLedger<'_> = [("plant-life", ledger)].into();
-
-    #[cfg(target_os = "macos")]
-    let bake_target = GameTarget::Metal(MetalTarget::MacOs, MetalMathMode::DefaultFast);
-    #[cfg(target_os = "linux")]
-    let bake_target = GameTarget::Vulkan(
-        exact_gpu_bake::SpirvValidator::open(
-            std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
-        )
-        .expect("spirv-val"),
-    );
-
-    let manifest = bake_game(&game_ledger, "plant-life", &bake_target).expect("bake_game");
-    let mut bundle = table.encode();
-    bundle.extend_from_slice(&manifest);
-
+    let report = capture
+        .bake("plant-life", &renderer, bake_target)
+        .expect("bake plant-life");
     let out =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/art/plant-life.shaders");
-    std::fs::create_dir_all(out.parent().unwrap()).expect("create target/art");
-    std::fs::write(&out, &bundle).expect("write plant-life.shaders");
+    write_bundle(&out, &report).expect("write plant-life.shaders");
     eprintln!(
         "baked {} shader modules ({} pipeline layouts) -> {} ({} bytes)",
-        modules.len(),
-        modules.iter().map(|(_, l)| l.len()).sum::<usize>(),
+        report.shader_count,
+        report.layout_count,
         out.display(),
-        bundle.len()
+        report.bundle.len()
     );
 }

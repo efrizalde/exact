@@ -382,8 +382,8 @@ extension ExactMacAppDelegate {
           && editor.bounds.size == size
       }
     }
-    func report(_ content: NSView?) {
-      host.routeOwners.update(host, owner, content: content, cover: true)
+    func report(_ content: AppRoutePane?) {
+      host.routeOwners.update(host, owner, content: content)
       host.take()
     }
     for (local, parent) in [(CGFloat(22), CGFloat(0)), (22, 84), (0, 84), (35, 0)] {
@@ -397,7 +397,7 @@ extension ExactMacAppDelegate {
       checkEdges(local, allocation.size)
       precondition(editor.superview === pane && editor.window === paneWindow)
       let revision = host.snapshot!.header.revision
-      precondition(host.routeOwners.update(host, owner, content: pane, cover: true) == nil)
+      precondition(host.routeOwners.update(host, owner, content: pane) == nil)
       host.take()
       precondition(host.snapshot!.header.revision == revision)
     }
@@ -409,7 +409,7 @@ extension ExactMacAppDelegate {
     stale.generation &+= 1
     precondition(!host.detachRoute(stale, from: pane))
     precondition(!host.attachRoute(stale, to: pane))
-    precondition(host.routeOwners.update(host, stale, content: nil, cover: true) == nil)
+    precondition(host.routeOwners.update(host, stale, content: nil) == nil)
     host.take()
     checkEdges(pane.safeAreaInsets.top, allocation.size)
     precondition(editor.superview === pane)
@@ -829,7 +829,7 @@ extension ExactMacAppDelegate {
     else { fatalError("same visit failed to transfer the address page") }
     precondition(
       host.routeOwners.pane(recentID, host.snapshot!.node(recentID)!.generation) === pane)
-    precondition(host.routeOwners.update(host, addressKey, content: nil, cover: true) == nil)
+    precondition(host.routeOwners.update(host, addressKey, content: nil) == nil)
     _ = NSApp.sendAction(retiredAccept.action!, to: retiredAccept.target, from: retiredAccept)
     paneWindow.setContentSize(resized)
     pane.additionalSafeAreaInsets = NSEdgeInsets(top: 17, left: 0, bottom: 0, right: 0)

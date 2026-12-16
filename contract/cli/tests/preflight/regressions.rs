@@ -1069,3 +1069,170 @@ component App:
     assert_eq!(issues[0]["code"], "manifest-package-unused");
     assert_eq!(issues[0]["name"], "@exact/clipboard");
 }
+
+#[test]
+fn local_view_ignores_unrelated_dependencies_in_parent_and_app_package_json() {
+    let parent = App::new();
+    let probe = parent.0.join("probe");
+    std::fs::create_dir_all(probe.join("modules/meter/web")).unwrap();
+    parent.write(
+        "package.json",
+        r#"{"name":"parent","dependencies":{"tiny":"1.0.0"}}"#,
+    );
+    parent.write(
+        "probe/app.json",
+        r#"{"name":"Probe","app":{"id":"org.exact.probe","name":"Probe"},"packages":["local/meter"]}"#,
+    );
+    parent.write(
+        "probe/app.contract",
+        "use meter-view from \"local/meter\"\ncomponent App:\n  view:\n    meter-view label=\"One\" width=100 height=80\n",
+    );
+    parent.write(
+        "probe/modules/meter/module.contract",
+        "module:\n  view meter-view:\n    prop label: string\n",
+    );
+    parent.write(
+        "probe/modules/meter/web/index.mjs",
+        "export const roster={\"meter-view\":{view:class{constructor({element,props}){element.textContent=props.label}}}};\n",
+    );
+    let entry = probe.join("app.contract");
+
+    // Standalone child app with no package.json must not consult parent's dependencies.
+    let compiled =
+        contract::compile_path_for_build(&entry, contract_lower::Profile::Web, Some("web"))
+            .unwrap();
+    let (plan, map) = compiled.compiled.0.unwrap();
+    assert_eq!(plan.views.len(), 1);
+    assert_eq!(plan.str(plan.views[0].tag), "local-s5-meter-meter-view");
+    let pub_graph = map.unwrap().publication_graph();
+    assert!(
+        !pub_graph
+            .consulted
+            .iter()
+            .any(|p| p.to_string_lossy().contains("tiny")),
+        "unrelated parent dependency leaked into publication_graph.consulted: {:?}",
+        pub_graph.consulted
+    );
+    let graph = contract::source_graph(&entry);
+    assert!(graph.errors.is_empty(), "{:?}", graph.errors);
+    assert!(
+        !graph
+            .consulted
+            .iter()
+            .any(|p| p.to_string_lossy().contains("tiny")),
+        "unrelated parent dependency leaked into source_graph.consulted: {:?}",
+        graph.consulted
+    );
+
+    // An uninstalled dependency in the app's own package.json keeps its watch sentinel inside the app.
+    parent.write(
+        "probe/package.json",
+        r#"{"name":"probe","dependencies":{"tiny":"1.0.0"}}"#,
+    );
+    let compiled =
+        contract::compile_path_for_build(&entry, contract_lower::Profile::Web, Some("web"))
+            .unwrap();
+    let (_, map) = compiled.compiled.0.unwrap();
+    let pub_graph = map.unwrap().publication_graph();
+    assert!(
+        pub_graph
+            .consulted
+            .contains(&probe.join("node_modules/tiny/package.json")),
+        "missing watch sentinel for app's own uninstalled dependency: {:?}",
+        pub_graph.consulted
+    );
+
+    // An unadmitted non-Exact dependency hoisted in a parent workspace does not leak outside-app paths.
+    std::fs::create_dir_all(parent.0.join("node_modules/tiny")).unwrap();
+    parent.write(
+        "package.json",
+        r#"{"name":"parent","workspaces":["probe"],"dependencies":{"tiny":"1.0.0"}}"#,
+    );
+    parent.write(
+        "node_modules/tiny/package.json",
+        r#"{"name":"tiny","version":"1.0.0","main":"index.js"}"#,
+    );
+    let compiled =
+        contract::compile_path_for_build(&entry, contract_lower::Profile::Web, Some("web"))
+            .unwrap();
+    let (_, map) = compiled.compiled.0.unwrap();
+    let pub_graph = map.unwrap().publication_graph();
+    assert!(
+        pub_graph
+            .consulted
+            .contains(&probe.join("node_modules/tiny/package.json")),
+        "missing in-app watch sentinel for hoisted JS dependency: {:?}",
+        pub_graph.consulted
+    );
+    assert!(
+        !pub_graph
+            .consulted
+            .contains(&parent.0.join("node_modules/tiny/package.json")),
+        "unadmitted hoisted JS manifest leaked into consulted: {:?}",
+        pub_graph.consulted
+    );
+
+    // A hoisted workspace view package is discovered only when declared in the app's own manifest.
+    std::fs::create_dir_all(parent.0.join("node_modules/camera/web")).unwrap();
+    parent.write(
+        "package.json",
+        r#"{"name":"parent","workspaces":["probe"],"dependencies":{"camera":"1.0.0","tiny":"1.0.0"}}"#,
+    );
+    parent.write(
+        "node_modules/camera/package.json",
+        r#"{"name":"camera","version":"1.0.0","exports":{".":"./exact.json","./web":"./web/exact.json"}}"#,
+    );
+    parent.write(
+        "node_modules/camera/exact.json",
+        r#"{"kind":"interface","name":"camera","version":"1.0.0","views":{"camera-preview":{}},"names":[]}"#,
+    );
+    parent.write(
+        "node_modules/camera/web/exact.json",
+        r#"{"kind":"implementation","implements":"camera@^1.0","platform":"web","targets":["web"],"sources":{"javascript":["index.js"]}}"#,
+    );
+    parent.write(
+        "node_modules/camera/web/index.js",
+        "export const roster={\"camera-preview\":{view:class{constructor({element}){element.textContent=\"cam\"}}}};\n",
+    );
+    parent.write(
+        "probe/app.json",
+        r#"{"name":"Probe","app":{"id":"org.exact.probe","name":"Probe"},"packages":["camera"]}"#,
+    );
+    parent.write(
+        "probe/app.contract",
+        "component App:\n  view:\n    camera-preview width=100 height=80\n",
+    );
+    let denied =
+        match contract::compile_path_for_build(&entry, contract_lower::Profile::Web, Some("web")) {
+            Err(_) => true,
+            Ok(advised) => advised.compiled.0.is_err(),
+        };
+    assert!(
+        denied,
+        "child app must not discover a view package declared only in its parent manifest"
+    );
+
+    parent.write(
+        "probe/package.json",
+        r#"{"name":"probe","dependencies":{"camera":"1.0.0"}}"#,
+    );
+    let compiled =
+        contract::compile_path_for_build(&entry, contract_lower::Profile::Web, Some("web"))
+            .unwrap();
+    let (plan, map) = compiled.compiled.0.unwrap();
+    assert_eq!(plan.views.len(), 1);
+    assert_eq!(plan.str(plan.views[0].tag), "camera-preview");
+    let pub_graph = map.unwrap().publication_graph();
+    assert!(
+        pub_graph
+            .consulted
+            .contains(&parent.0.join("node_modules/camera/package.json")),
+        "{:?}",
+        pub_graph.consulted
+    );
+    assert!(
+        pub_graph.consulted.contains(&probe.join("package.json")),
+        "{:?}",
+        pub_graph.consulted
+    );
+}

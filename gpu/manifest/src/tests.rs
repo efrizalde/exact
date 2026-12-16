@@ -1,5 +1,7 @@
 use super::*;
-use exact_gpu_device::{VertexAttribute, VertexFormat, VertexLayout, VertexStep};
+use exact_gpu_device::{
+    ScalarKind, VertexAttribute, VertexFormat, VertexInput, VertexLayout, VertexStep,
+};
 
 #[test]
 fn fips_180_4_vectors() {
@@ -23,6 +25,27 @@ fn fips_180_4_vectors() {
     ] {
         let actual = sha256(input).map(|b| format!("{b:02x}")).concat();
         assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn duplicate_locations_never_serve_a_vertex_entry() {
+    let mut entry = variant().reflection.entries.remove(0);
+    for slot in [0, 65] {
+        let mut layouts = [location(slot), location(slot)];
+        layouts[1].attributes[0].format = VertexFormat::Uint32;
+        entry.vertex_inputs.clear();
+        assert!(!serves(&entry, &layouts));
+        entry
+            .vertex_inputs
+            .push(VertexInput::new(slot, ScalarKind::Float));
+        assert!(serves(&entry, &layouts[..1]));
+        assert!(!serves(&entry, &layouts));
+        let err = check_vertex_layout(std::slice::from_ref(&entry), &layouts).unwrap_err();
+        assert!(
+            err.contains(&format!("duplicate vertex location {slot}")),
+            "{err}"
+        );
     }
 }
 
@@ -216,7 +239,7 @@ fn three_entries() -> BakedMetalVariant {
     let mut v = variant();
     let mut other = v.reflection.entries[0].clone();
     other.name = "other".into();
-    other.vertex_inputs = vec![3];
+    other.vertex_inputs = vec![VertexInput::new(3, ScalarKind::Float)];
     let mut fragment = other.clone();
     fragment.name = "fragment".into();
     fragment.stage = Stages::Fragment;

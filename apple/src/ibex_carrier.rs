@@ -61,10 +61,10 @@ impl AppleIbexCarrier {
     pub fn call(&mut self, source: &str, args_bytes: &[u8]) -> Reply {
         match self.carrier.as_mut() {
             Some(carrier) => carrier.call_reply(source, args_bytes),
-            None => Reply::Called(Err(exact_engine_api::CallFailure {
-                kind: exact_engine_api::CallFailureKind::Unavailable,
-                message: self.error.clone(),
-            })),
+            None => Reply::Called(Err(exact_engine_api::CallFailure::new(
+                exact_engine_api::CallFailureKind::Unavailable,
+                self.error.clone(),
+            ))),
         }
     }
 

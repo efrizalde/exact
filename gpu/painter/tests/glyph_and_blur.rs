@@ -21,6 +21,13 @@ use {
 mod readback;
 use readback::run;
 
+fn empty() -> Frame {
+    Frame {
+        commands: vec![],
+        bytes: vec![],
+    }
+}
+
 fn canvas_fmt(i: u32, w: u32, h: u32, format: Format) -> Frame {
     let h_tex = Handle::new(i, 1);
     let desc = TextureDesc {
@@ -337,28 +344,22 @@ fn overlay_replay_matches_the_full_frame_and_refuses_unsupported_commands() {
         alpha: 1.0,
         op: CompositeOp::SourceOver,
     });
+    let painter = || {
+        Painter::new(ShaderKey([1; 32]), 32, SubmissionId(100))
+            .with_glyph_shader(ShaderKey([2; 32]))
+            .with_blur_shader(ShaderKey([3; 32]))
+    };
+    let canvas = Handle::new(1, 1);
+    let view = Handle::new(1, 1);
     let encode = |list: &PaintList, overlay: bool| {
         let prepare = if overlay {
             Replay::new_overlay
         } else {
             Replay::new_with_rasterizer
         };
-        let mut replay = prepare(
-            Handle::new(1, 1),
-            Handle::new(1, 1),
-            180,
-            96,
-            list,
-            &mut SyntheticRasterizer,
-        );
-        let mut painter = Painter::new(ShaderKey([1; 32]), 32, SubmissionId(100))
-            .with_glyph_shader(ShaderKey([2; 32]))
-            .with_blur_shader(ShaderKey([3; 32]));
-        let mut frame = Frame {
-            commands: vec![],
-            bytes: vec![],
-        };
-        let result = painter.encode_step(1, &mut replay, &mut frame);
+        let mut replay = prepare(canvas, view, 180, 96, list, &mut SyntheticRasterizer);
+        let mut frame = empty();
+        let result = painter().encode_step(1, &mut replay, &mut frame);
         (result, frame)
     };
     let expected = encode(&list, false);
@@ -367,10 +368,52 @@ fn overlay_replay_matches_the_full_frame_and_refuses_unsupported_commands() {
         Ok((Progress::Submitted, Some(SubmissionId(100))))
     );
     assert_eq!(encode(&list, true), expected);
+    let begin = |r: &mut OverlayReadback, list: &PaintList| {
+        r.begin(canvas, view, [180, 96], list, &mut SyntheticRasterizer)
+    };
+    let mut readback = OverlayReadback::default();
+    let mut cached = |list: &PaintList| {
+        begin(&mut readback, list).unwrap();
+        let mut painter = painter();
+        let mut frame = empty();
+        assert!(readback.step(&mut painter, 1, &mut frame).unwrap());
+        assert!(begin(&mut readback, list).is_err());
+        let mut next = empty();
+        assert!(readback.step(&mut painter, 1, &mut next).is_err());
+        painter
+            .observe_embedded_replies(&[Reply {
+                submission: SubmissionId(100),
+                generation: 1,
+                body: ReplyBody::Readback {
+                    id: 100,
+                    width: 1,
+                    height: 1,
+                    format: Format::Rgba8Unorm,
+                    bytes: vec![0; 4],
+                },
+            }])
+            .unwrap();
+        assert!(!readback.step(&mut painter, 1, &mut next).unwrap());
+        assert_eq!(next, empty());
+        frame
+    };
+    assert_eq!(cached(&list), expected.1);
+    let mut recolored = list.clone();
+    if let Some(PainterCommand::Stroke { color, .. }) = recolored.0.last_mut() {
+        *color = rgba(255, 110, 190, 200);
+    }
+    let changed = encode(&recolored, false);
+    assert_ne!(expected, changed);
+    assert_eq!(cached(&recolored), changed.1);
 
     let refuses = |list: &PaintList| {
         let (result, frame) = encode(list, true);
         assert!(result.unwrap_err().contains("new_with_rasterizer"));
+        let mut readback = OverlayReadback::default();
+        begin(&mut readback, list).unwrap();
+        let mut out = empty();
+        assert!(readback.step(&mut painter(), 1, &mut out).is_err());
+        assert_eq!(out, empty());
         assert!(frame.commands.is_empty() && frame.bytes.is_empty());
     };
     for i in [0, list.0.len() - 1] {
@@ -553,7 +596,8 @@ fn lru_shelf_eviction_stress_with_two_in_flight_slots_preserves_every_pixel() {
             list_b,
             &mut rast,
         );
-        let (mut done_a, mut done_b, mut spins) = (false, false, 0u32);
+        let (mut done_a, mut done_b) = (false, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !done_a || !done_b {
             if !done_a {
                 done_a = painter.step(d, &mut ra).unwrap() == Progress::Complete;
@@ -561,8 +605,10 @@ fn lru_shelf_eviction_stress_with_two_in_flight_slots_preserves_every_pixel() {
             if !done_b {
                 done_b = painter.step(d, &mut rb).unwrap() == Progress::Complete;
             }
-            spins += 1;
-            assert!(spins < 10_000, "eviction stress failed to complete");
+            assert!(
+                done_a && done_b || std::time::Instant::now() < deadline,
+                "eviction stress failed to complete"
+            );
             std::thread::yield_now();
         }
         let px_a = run(d, SubmissionId(3), &read_canvas(1));
@@ -620,7 +666,8 @@ fn lru_shelf_eviction_stress_with_two_in_flight_slots_preserves_every_pixel() {
         );
         #[cfg(debug_assertions)]
         d.hold_completion_at(None);
-        let (mut done_a, mut done_b, mut spins) = (false, false, 0u32);
+        let (mut done_a, mut done_b) = (false, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !done_a || !done_b {
             if !done_a {
                 done_a = painter.step(&mut d, &mut ra).unwrap() == Progress::Complete;
@@ -628,8 +675,10 @@ fn lru_shelf_eviction_stress_with_two_in_flight_slots_preserves_every_pixel() {
             if !done_b {
                 done_b = painter.step(&mut d, &mut rb).unwrap() == Progress::Complete;
             }
-            spins += 1;
-            assert!(spins < 10_000, "Metal eviction stress failed to complete");
+            assert!(
+                done_a && done_b || std::time::Instant::now() < deadline,
+                "Metal eviction stress failed to complete"
+            );
             std::thread::yield_now();
         }
         let got_a_m = run(&mut d, SubmissionId(3), &read_canvas(1));
@@ -909,10 +958,7 @@ fn drive_external_frame_api(d: &mut impl Device, format: Format) -> Vec<u8> {
     );
     loop {
         painter.observe_replies(d.poll()).unwrap();
-        let mut out = Frame {
-            commands: vec![],
-            bytes: vec![],
-        };
+        let mut out = empty();
         match painter
             .encode_step(d.generation(), &mut replay, &mut out)
             .unwrap()
@@ -932,10 +978,7 @@ fn drive_external_frame_api(d: &mut impl Device, format: Format) -> Vec<u8> {
     let pixels = run(d, SubmissionId(2), &read_canvas(1));
     loop {
         painter.observe_replies(d.poll()).unwrap();
-        let mut out = Frame {
-            commands: vec![],
-            bytes: vec![],
-        };
+        let mut out = empty();
         match painter.encode_trim_step(&mut out).unwrap() {
             (Progress::Submitted, Some(id)) => d.submit(id, &out),
             (Progress::Pending, None) => std::thread::yield_now(),

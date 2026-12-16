@@ -104,7 +104,7 @@ pub(super) fn app_calls(plain: &CoreEngine, _: &Path) -> bool {
 pub(super) fn start_chosen(
     dir: &Path,
     app: &Path,
-    (hosts, suite, faults, data, mode): Chosen<'_>,
+    (hosts, suite, case, data, mode): Chosen<'_>,
     carrying: Carrying,
     calls: fn(&CoreEngine, &Path) -> bool,
 ) -> Result<Started, String> {
@@ -124,7 +124,7 @@ pub(super) fn start_chosen(
         let module = suite.map(|s| s.module.clone()).unwrap_or_default();
         Ok(move |begun, ready| {
             start_process(
-                begun, ready, None, faults, mode, carriers, plan, module, calls,
+                begun, ready, None, case, mode, carriers, plan, module, calls,
             )
         })
     })
@@ -135,7 +135,7 @@ fn start_process(
     mut begun: Begun,
     ready: Ready,
     verifier: Option<Verifier>,
-    faults: Option<test_faults::Faults>,
+    case: Option<test_driver::Case>,
     mode: CompileMode,
     carriers: AppCarriers,
     plan: AppPlan,
@@ -145,7 +145,7 @@ fn start_process(
     let app = begun.app.clone().expect("app session");
     drop(carriers.module);
     begun.verifier = verifier;
-    begun.test_faults = faults;
+    begun.test_faults = case.as_ref().map(|test| test.faults.clone());
     begun.compile_mode = mode;
     let (plan, map) = match plan {
         AppPlan::Ordinary(plan, map) => (plan, map),
@@ -163,10 +163,13 @@ fn start_process(
         Err(e) => return ready.send(Err(e)).unwrap_or(()),
     };
     let session = identity(&app);
-    let engine = match mode.start(&compiled, session) {
+    let mut engine = match mode.start(&compiled, session) {
         Ok(engine) => engine,
         Err(e) => return ready.send(Err(e)).unwrap_or(()),
     };
+    if let Some(store) = case.and_then(|test| test.settings) {
+        engine.set_root_settings(store);
+    }
     if let Err(why) = begun.prepare_dir() {
         return drop(ready.send(Err(why)));
     }
@@ -223,7 +226,7 @@ impl SuiteModule {
 type Chosen<'a> = (
     Hosts,
     Option<&'a SuitePlan>,
-    Option<test_faults::Faults>,
+    Option<test_driver::Case>,
     Option<PathBuf>,
     CompileMode,
 );

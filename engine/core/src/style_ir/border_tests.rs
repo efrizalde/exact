@@ -93,3 +93,66 @@ fn physical_hairline_numeric_grid_matches_the_kernel() {
         }
     }
 }
+
+#[test]
+fn current_color_uses_local_ink_at_native_controls() {
+    use crate::layout_seam::LayoutKind as K;
+    use StylePropId as P;
+    use StyleValue as V;
+
+    let compute = |kind, parent: Option<&ComputedStyle>, rules: &[StyleRule]| {
+        StyleSite::new(StyleIr::compile(rules).unwrap())
+            .compute(
+                &SelectorState::default(),
+                &InlineStyle::default(),
+                parent,
+                named::FontColumn::default(),
+                kind,
+                BodyFont::default(),
+                &TokenWork::default(),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let ink = |style: &ComputedStyle| {
+        (
+            style.text.colour(),
+            style.text.role_ink(),
+            style.text.paired_ink(),
+            style.color,
+            style.dark,
+        )
+    };
+    let initial = ComputedStyle::default();
+    let solid = rule(P::BORDER_STYLE_TOP, V::Keyword(2));
+    let plain = rule(P::APPEARANCE, V::Keyword(2));
+    let pair = V::ColorPair([0x123456ff, 0xabcdefff]);
+    let label = exact_kernel_style::style::roles::role("-exact-label").unwrap();
+    for value in [pair, V::ColorRole(label + 1), V::Color(0x123456ff)] {
+        let color = rule(P::COLOR, value);
+        let parent = compute(K::Container, None, &[solid, color]);
+        for kind in [K::Button, K::Field, K::TextArea] {
+            let native = compute(kind, Some(&parent), &[solid]);
+            assert_eq!(ink(&native), ink(&initial), "{kind:?} under {value:?}");
+            assert_eq!(native.border_paint().roles, 1);
+
+            // Writing the parent's exact colour still counts as a declaration.
+            let own = compute(kind, Some(&parent), &[solid, color]);
+            assert!(own.text.colour());
+            assert_eq!(own.border_paint(), parent.border_paint());
+            assert_eq!(ink(&own), ink(&parent));
+        }
+        for kind in [K::ButtonBox, K::Field, K::TextArea] {
+            let custom = compute(kind, Some(&parent), &[solid, plain]);
+            assert_eq!(ink(&custom), ink(&parent));
+            assert_eq!(custom.border_paint(), parent.border_paint());
+        }
+    }
+
+    let mut separator = rule(P::COLOR, pair);
+    separator.operand = StyleOperand::Implied(pair);
+    let implied = compute(K::Container, None, &[solid, separator]);
+    assert!(implied.text.colour());
+    assert_eq!(implied.border_paint().colours[0], (0x123456ff, 0xabcdefff));
+}

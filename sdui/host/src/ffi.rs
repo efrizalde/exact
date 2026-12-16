@@ -666,16 +666,7 @@ pub unsafe extern "C" fn exact_sdui_deliver_x3rs_stream(
         } = h;
         let remote = remotes.get_mut(&arena_id).unwrap();
         let prev_rev = remote.revision;
-        let rev_counter = &mut whost.next_revision;
-        let mut rev_gen = || bump_revision(rev_counter);
-        let res = remote.feed_stream_bytes_with_rev(
-            &mut whost.session,
-            &mut whost.arenas,
-            stream_id,
-            stream,
-            &mut rev_gen,
-        );
-        match res {
+        match whost.feed_screen(remote, stream_id, stream) {
             Ok(texts) => {
                 let scene = remote.projected.clone();
                 let changed = scene.revision != prev_rev;

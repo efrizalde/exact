@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod admit;
+pub mod calls;
 mod check;
 mod collected;
 mod define;
@@ -58,20 +59,51 @@ impl Tools {
         Self::resolve_in(&dir)
     }
 
+    /// The native checker the build runs and digests.
+    pub fn checker(&self) -> &Path {
+        &self.checker
+    }
+
     pub fn resolve_in(dir: &Path) -> Result<Self, BuildError> {
-        let executable = |name| -> Option<PathBuf> {
+        let executable = |name: &Path| -> Option<PathBuf> {
             let path = dir.join(name).with_extension(env::consts::EXE_EXTENSION);
             path.canonicalize().ok().filter(|path| path.is_file())
         };
         let missing =
             |name: &str| missing_tools(&format!("missing {name} under {}", dir.display()));
+        // An installed `typescript` package links `bin/tsc` to a Node launcher
+        // for its platform package's binary. Run and digest that binary itself:
+        // the check admits only the standard library files beside the checker.
+        let platform = platform_checker();
         Ok(Self {
-            bundler: executable("bin/esbuild").ok_or_else(|| missing("bin/esbuild"))?,
-            checker: executable("lib/tsc")
-                .or_else(|| executable("bin/tsc"))
-                .ok_or_else(|| missing("lib/tsc or bin/tsc"))?,
+            bundler: executable(Path::new("bin/esbuild")).ok_or_else(|| missing("bin/esbuild"))?,
+            checker: executable(Path::new("lib/tsc"))
+                .or_else(|| executable(&platform))
+                .or_else(|| executable(Path::new("bin/tsc")))
+                .ok_or_else(|| missing(&format!("lib/tsc, {} or bin/tsc", platform.display())))?,
         })
     }
+}
+
+/// The checker in TypeScript's package for this host, named by Node's
+/// `process.platform` and `process.arch`.
+fn platform_checker() -> PathBuf {
+    let os = match env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
+    };
+    let arch = match env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        "loongarch64" => "loong64",
+        "powerpc64" => "ppc64",
+        arch => arch,
+    };
+    Path::new("node_modules/@typescript")
+        .join(format!("typescript-{os}-{arch}"))
+        .join("lib/tsc")
 }
 
 fn missing_tools(reason: &str) -> BuildError {

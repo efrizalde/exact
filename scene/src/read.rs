@@ -699,7 +699,7 @@ mod authored_inert_tests {
             scene
                 .sides
                 .chrome
-                .insert(1, (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0), String::new()));
+                .insert(1, (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0), String::new()));
             if bar != Bar::Header {
                 assert_eq!(scene.document_title(unique), Some("Fallback"));
             }

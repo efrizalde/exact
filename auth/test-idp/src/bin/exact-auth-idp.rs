@@ -16,6 +16,9 @@ fn main() -> io::Result<()> {
                     .parse()
                     .map_err(|_| io::Error::other("invalid --port"))?;
             }
+            "--callback-scheme" => config
+                .allowed_callback_schemes
+                .push(args.next().ok_or_else(missing)?),
             "--account" => config.default_account = Some(args.next().ok_or_else(missing)?),
             "--wrong-state" => config.faults.wrong_state = true,
             "--wrong-iss" => config.faults.wrong_iss = true,
