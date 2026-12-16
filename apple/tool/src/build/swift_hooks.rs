@@ -369,6 +369,12 @@ impl SwiftHooks {
         } else {
             "UIScrollView"
         };
+        let base = if self.scroll && self.viewport {
+            let _ = writeln!(out, "typealias ViewportScrollBase = {base}");
+            "ViewportScroll"
+        } else {
+            base
+        };
         let _ = writeln!(out, "typealias ReportingScrollBase = {base}");
         let scroll = if self.row_recycle
             && (self.owner.scroll_completion || self.development || self.resident)
@@ -635,20 +641,20 @@ impl SwiftHooks {
             } else {
                 out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String, _ capture: FieldCapture) {}\n");
             }
-            if self.textarea {
-                if self.field_keys {
-                    out.push_str(
+            if self.field_keys {
+                out.push_str(
                         "  func clearTextInputHeldKeys(_ id: UInt32) { heldKeys = heldKeys.filter { $0.value != id } }\n",
                     );
+            }
+            if self.development {
+                out.push_str("  func clearTextInputPrivateCapture(_ id: UInt32) { privateFieldCaptures.remove(id) }\n");
+                if self.resident {
+                    out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target); hostWitness.delivered() }\n");
+                } else {
+                    out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target) }\n");
                 }
-                if self.development {
-                    out.push_str("  func clearTextInputPrivateCapture(_ id: UInt32) { privateFieldCaptures.remove(id) }\n");
-                    if self.resident {
-                        out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target); hostWitness.delivered() }\n");
-                    } else {
-                        out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target) }\n");
-                    }
-                }
+            }
+            if self.textarea {
                 if self.native_hints {
                     out.push_str(
                         "  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {\n\
@@ -831,6 +837,17 @@ impl SwiftHooks {
 
     fn emit_host_hooks(&self, out: &mut String) {
         gesture_hooks::emit_shadow(out, self);
+        if self.colour_scopes {
+            let content = if self.window_host {
+                "host.controllers[visit]?.viewIfLoaded"
+            } else {
+                "nil"
+            };
+            let _ = writeln!(
+                out,
+                "@MainActor @inline(__always) func routeScopeRoot(_ host: SessionView, _ visit: UInt64) -> UIView? {{ {content} }}"
+            );
+        }
         if self.appearance && !self.colour_scopes {
             out.push_str("extension SceneBox { @inline(__always) func refreshScopedPaint(after _: UITraitCollection?) {} }\n");
         }
@@ -1035,6 +1052,9 @@ impl SwiftHooks {
             out.push_str(
                 "@MainActor @inline(__always) func notifyScrollRebalanceImages(_ view: SessionView) { view.scheduleImagePriorityRebalance() }\n",
             );
+        }
+        if self.images && !self.grouped_rows {
+            out.push_str("@inline(__always) func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }\n");
         }
         if self.images && self.symbol_paint {
             out.push_str(exact_scene_images::SYMBOL_INK_SWIFT);

@@ -347,7 +347,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut stacking_inputs = crate::stacking::Retained::new(&self.stacking_written);
         tables.sides.entries.clone_from(&entries.rows);
         #[cfg(exact_native)]
-        let mut navigation = self.navigation.then(crate::native::Navigation::default);
+        let mut navigation = self
+            .navigation
+            .then(|| crate::native::Navigation::new(&self.plan));
         #[cfg(exact_native)]
         let mut dialogs = crate::native::Dialogs::default();
         #[cfg(exact_native)]
@@ -922,7 +924,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                 extended.map_or_else(Default::default, |e| e.border),
                 style,
                 paint.as_ref(),
-                matches!(kind, Kind::Text | Kind::Field),
+                matches!(kind, Kind::Text | Kind::Field)
+                    || (cfg!(exact_native) && kind == Kind::Button),
                 symbol,
             )? {
                 side(sides, paint);

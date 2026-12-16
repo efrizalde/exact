@@ -47,6 +47,7 @@ pub(super) struct NavUpdate {
 
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
+    split_routes: Box<[u32]>,
     nodes: BTreeMap<u32, NavNode>,
     routes: BTreeMap<u32, NavRoute>,
     names: BTreeMap<String, BTreeSet<u32>>,
@@ -70,6 +71,13 @@ impl Tree for RouteTree<'_> {
 }
 
 impl Navigation {
+    pub fn new(plan: &exact_plan::Plan) -> Self {
+        Self {
+            split_routes: plan.route_splits.iter().map(|s| s.route.0 + 1).collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn extract(
         host: &HostRow,
         site: Site,
@@ -400,7 +408,8 @@ impl Navigation {
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
                         entry.node == r.node
-                            && entry.presentation == exact_scene::Presentation::Inspector as u32
+                            && (entry.presentation == exact_scene::Presentation::Inspector as u32
+                                || self.split_routes.contains(&entry.route))
                     })
                 {
                     let implicit =
@@ -1174,6 +1183,13 @@ pub(super) fn present<const SELECT: u32>(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     presentation: exact_core_plan::presentation::Presentation,
 ) -> Result<(), String> {
+    // A symbol-only button has no text run to carry its own foreground.
+    if kind == Kind::Button {
+        if let Some(l) = row.layout.filter(|l| l.text.colour()) {
+            let [light, dark] = l.text.ink(l.color, l.dark);
+            side(sides, exact_scene::TextColour::new(node, light, dark));
+        }
+    }
     if let Some(enabled) = presentation.selection {
         side(sides, exact_scene::TextSelection::new(node, enabled.into()));
     }

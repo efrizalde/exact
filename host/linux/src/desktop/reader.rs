@@ -4,14 +4,29 @@ use exact_core_engine::CoreEngine;
 use futures_channel::oneshot;
 use gtk4::{glib, prelude::*, Label, Overlay, Widget};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    sync::{mpsc::Sender, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+        Arc,
+    },
 };
 use webkit6::{self as web, prelude::*};
+#[cfg(feature = "guest-trial")]
+mod bundle;
+#[cfg(feature = "guest-trial")]
+pub(super) use bundle::Message;
+
+#[derive(Clone)]
+enum Page {
+    Passive(Arc<str>),
+    #[cfg(feature = "guest-trial")]
+    Bundle(Arc<bundle::Bundle>),
+}
 
 /// Only admission can add bundled documents. A computed source has no file key.
-pub struct Documents(Vec<(usize, Arc<str>)>);
+pub struct Documents(Vec<(usize, Page)>);
 
 impl crate::Http for Documents {
     fn documents(&self) -> Option<&Documents> {
@@ -22,6 +37,15 @@ impl crate::Http for Documents {
 impl Documents {
     pub fn read(plan: &exact_plan::Plan, root: &std::path::Path) -> Result<Self, String> {
         let files = exact_core_link::reader::documents(plan, root, false, "Linux", false)?;
+        Self::checked(
+            files
+                .into_iter()
+                .map(|(key, body)| (key, Page::Passive(body.into())))
+                .collect(),
+        )
+    }
+
+    fn checked(files: Vec<(usize, Page)>) -> Result<Self, String> {
         // WebKit aborts during process creation when the OS denies
         // bubblewrap a user namespace. Check before opening the window.
         if std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_some()
@@ -47,12 +71,7 @@ impl Documents {
                 "The Linux reader requires a working WebKit process sandbox on this system.".into(),
             );
         }
-        Ok(Self(
-            files
-                .into_iter()
-                .map(|(key, body)| (key, body.into()))
-                .collect(),
-        ))
+        Ok(Self(files))
     }
 
     pub(super) fn packet(
@@ -73,8 +92,12 @@ impl Documents {
             .iter()
             .find(|(key, _)| *key == resource as usize)
             .map(|(_, body)| body.clone())
-            .or_else(|| inline(&source).map(Arc::from))
-            .filter(|body| !body.contains('\0'));
+            .or_else(|| inline(&source).map(|text| Page::Passive(text.into())))
+            .filter(|page| match page {
+                Page::Passive(body) => !body.contains('\0'),
+                #[cfg(feature = "guest-trial")]
+                Page::Bundle(bundle) => bundle.entry == *source,
+            });
         let grant = Grant {
             visit,
             session: scene.header.session,
@@ -117,7 +140,7 @@ fn inline(url: &str) -> Option<String> {
 
 pub(super) struct Packet {
     grant: Grant,
-    body: Option<Arc<str>>,
+    body: Option<Page>,
     size: Size,
 }
 
@@ -162,20 +185,28 @@ impl Grant {
 
 pub(crate) struct Measurement {
     pub(super) grant: Grant,
+    delivered: std::sync::Weak<AtomicBool>,
     width: f32,
     height: f32,
 }
 impl Measurement {
-    pub(crate) fn apply(self, engine: &mut CoreEngine) -> bool {
+    pub(crate) fn apply(self, engine: &mut CoreEngine) -> Result<bool, String> {
+        let Some(delivered) = self.delivered.upgrade() else {
+            return Ok(false);
+        };
         let g = self.grant;
-        engine.webview_size_for_source(
+        let accepted = engine.webview_size_for_source(
             g.session,
             g.target,
             g.resource,
             &g.source,
             self.width,
             self.height,
-        )
+        );
+        if accepted && !delivered.swap(true, Ordering::Relaxed) {
+            engine.webview_loaded(g.session, g.target, g.resource, &g.source)?;
+        }
+        Ok(accepted)
     }
 }
 
@@ -283,6 +314,7 @@ impl Mount {
             size: Cell::new(packet.size),
             serial: Cell::new(0),
             ready: Cell::new(false),
+            delivered: RefCell::default(),
             failed: Cell::new(false),
         });
         if let Some(body) = packet.body.clone() {
@@ -308,6 +340,9 @@ struct Load {
     size: Cell<Size>,
     serial: Cell<u64>,
     ready: Cell<bool>,
+    // Only the mount owns this receipt. A queued report cannot outlive the
+    // document, even if its replacement has the same source and generation.
+    delivered: RefCell<Arc<AtomicBool>>,
     failed: Cell<bool>,
 }
 impl Load {
@@ -329,6 +364,7 @@ impl Load {
     fn report(&self, height: i32) {
         let _ = self.tx.send(Action::Measured(Box::new(Measurement {
             grant: self.grant.clone(),
+            delivered: Arc::downgrade(&self.delivered.borrow()),
             width: self.size.get().width,
             height: height.max(1) as f32,
         })));
@@ -338,6 +374,8 @@ impl Load {
         if self.failed.replace(true) {
             return;
         }
+        // Cancel pending body measurements. A refusal label only reports size.
+        self.delivered.replace(Arc::new(AtomicBool::new(true)));
         if let Some(child) = self.root.first_child() {
             self.root.remove_overlay(&child);
         }
@@ -369,13 +407,35 @@ fn refuse(owner: &Weak<Load>) {
 const RULE: &[u8] = br#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#;
 const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; connect-src 'none'";
 
-async fn start(owner: &Weak<Load>, body: Arc<str>) -> Option<()> {
+async fn start(owner: &Weak<Load>, page: Page) -> Option<()> {
+    match page {
+        Page::Passive(body) => {
+            let view = prepare(owner, glib::Bytes::from_static(RULE), POLICY, None).await?;
+            navigation(&view, owner.clone(), "about:blank".into());
+            // The read-only document is one tab stop. WebKit's hidden text input
+            // otherwise traps Tab even on a page with no interactive elements.
+            view.set_can_focus(false);
+            // Standards mode keeps body metrics independent of the old viewport.
+            let html = format!(
+                r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="{POLICY}">{body}"#
+            );
+            view.load_html(&html, None);
+            Some(())
+        }
+        #[cfg(feature = "guest-trial")]
+        Page::Bundle(bundle) => bundle.open(owner).await,
+    }
+}
+
+async fn prepare(
+    owner: &Weak<Load>,
+    rules: glib::Bytes,
+    policy: &str,
+    context: Option<&web::WebContext>,
+) -> Option<web::WebView> {
     let dir = tempfile::tempdir().ok()?;
     let store = web::UserContentFilterStore::new(dir.path().to_str()?);
-    let rule = store
-        .save_future("offline", &glib::Bytes::from_static(RULE))
-        .await
-        .ok()?;
+    let rule = store.save_future("offline", &rules).await.ok()?;
     let load = owner.upgrade()?;
     let manager = web::UserContentManager::new();
     manager.add_filter(&rule);
@@ -384,7 +444,9 @@ async fn start(owner: &Weak<Load>, body: Arc<str>) -> Option<()> {
         return None;
     }
     let settings = web::Settings::builder()
-        .enable_javascript_markup(false)
+        .enable_javascript_markup(context.is_some())
+        .enable_webrtc(false)
+        .enable_media_stream(false)
         .allow_file_access_from_file_urls(false)
         .allow_universal_access_from_file_urls(false)
         .allow_modal_dialogs(false)
@@ -394,10 +456,15 @@ async fn start(owner: &Weak<Load>, body: Arc<str>) -> Option<()> {
         .enable_webgl(false)
         .javascript_can_open_windows_automatically(false)
         .build();
-    let view = web::WebView::builder()
+    session.connect_download_started(|_, download| download.cancel());
+    let mut builder = web::WebView::builder();
+    if let Some(context) = context {
+        builder = builder.web_context(context);
+    }
+    let view = builder
         .network_session(&session)
         .user_content_manager(&manager)
-        .default_content_security_policy(POLICY)
+        .default_content_security_policy(policy)
         .settings(&settings)
         .build();
     view.connect_permission_request(|_, r| {
@@ -420,7 +487,8 @@ async fn start(owner: &Weak<Load>, body: Arc<str>) -> Option<()> {
         refuse(&failed);
         true
     });
-    navigation(&view, owner.clone());
+    view.connect_script_dialog(|_, _| true);
+    view.connect_enter_fullscreen(|_| true);
     let ready = owner.clone();
     view.connect_load_changed(move |view, event| {
         if event == web::LoadEvent::Finished {
@@ -432,21 +500,29 @@ async fn start(owner: &Weak<Load>, body: Arc<str>) -> Option<()> {
             }
         }
     });
-    // The read-only document is one tab stop. WebKit's hidden text input
-    // otherwise traps Tab even on a page with no interactive elements.
-    view.set_can_focus(false);
     load.root.add_overlay(&view);
-    // Standards mode keeps body metrics independent of the old viewport.
-    let html = format!(
-        r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="{POLICY}">{body}"#
-    );
-    view.load_html(&html, None);
-    Some(())
+    Some(view)
 }
 
-fn navigation(view: &web::WebView, owner: Weak<Load>) {
+fn navigation(view: &web::WebView, owner: Weak<Load>, expected: String) {
     let first = Cell::new(true);
     view.connect_decide_policy(move |_, decision, kind| {
+        #[cfg(feature = "guest-trial")]
+        if kind == web::PolicyDecisionType::Response && expected != "about:blank" {
+            let allowed = decision
+                .downcast_ref::<web::ResponsePolicyDecision>()
+                .is_some_and(|d| {
+                    d.is_main_frame_main_resource()
+                        && d.is_mime_type_supported()
+                        && d.request().and_then(|r| r.uri()).as_deref() == Some(expected.as_str())
+                });
+            if allowed {
+                decision.use_();
+            } else {
+                decision.ignore();
+            }
+            return true;
+        }
         let nav = decision
             .downcast_ref::<web::NavigationPolicyDecision>()
             .and_then(|d| d.navigation_action())
@@ -457,7 +533,7 @@ fn navigation(view: &web::WebView, owner: Weak<Load>) {
             .and_then(|mut a| a.request())
             .and_then(|r| r.uri());
         if kind != web::PolicyDecisionType::NavigationAction
-            || nav.as_deref() != Some("about:blank")
+            || nav.as_deref() != Some(expected.as_str())
             || !first.replace(false)
         {
             decision.ignore();
@@ -568,4 +644,59 @@ fn seeded_reader_sources_accept_only_inline_html() {
     ] {
         assert!(inline(url).is_none(), "{url}");
     }
+}
+
+#[test]
+fn seeded_reader_reports_load_once_after_the_first_accepted_measurement() {
+    let plan = contract::compile(
+        r#"component App:
+  state loads = 0
+  state page = "data:text/html,One"
+  action loaded:
+    loads = loads + 1
+  action replace:
+    page = "data:text/html,Two"
+  view:
+    column:
+      button "Replace" press=replace testId="replace"
+      iframe src=page sandbox="" load=loaded width=240 testId="page"
+      text `Loads ${loads}` testId="count"
+"#,
+    )
+    .unwrap();
+    let mut host: crate::Host = crate::Host::boot(plan, "/", (), (), (300, 400)).unwrap();
+    host.frame().unwrap();
+    let page = host.find("page").unwrap();
+    let count = host.find("count").unwrap();
+    let (target, resource, source) = host.engine().webview_grant(page).unwrap();
+    let grant = Grant {
+        visit: 1,
+        session: host.snapshot().header.session,
+        target,
+        resource,
+        source,
+    };
+    let mount = Arc::new(AtomicBool::new(false));
+    let measure = |receipt: &Arc<AtomicBool>, width| Measurement {
+        delivered: Arc::downgrade(receipt),
+        grant: grant.clone(),
+        width,
+        height: 120.,
+    };
+    let check = |host: &crate::Host, expected: &str| {
+        let (_, value) = host.snapshot().row::<exact_scene::Text>(count).unwrap();
+        assert_eq!(value, expected);
+    };
+    let detached = measure(&Arc::default(), 240.);
+    host.size_document(detached).unwrap();
+    host.size_document(measure(&mount, 180.)).unwrap();
+    check(&host, "Loads 0");
+    host.size_document(measure(&mount, 240.)).unwrap();
+    check(&host, "Loads 1");
+    host.size_document(measure(&mount, 240.)).unwrap();
+    check(&host, "Loads 1");
+    let pending = Arc::default();
+    host.press(host.find("replace").unwrap()).unwrap();
+    host.size_document(measure(&pending, 240.)).unwrap();
+    check(&host, "Loads 1");
 }

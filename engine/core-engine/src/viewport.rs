@@ -1081,7 +1081,9 @@ pub(super) fn measure_points(
             exclusions: &[],
             atoms: Default::default(),
         };
-        let m = if r.field {
+        let m = if r.single_line_field {
+            platform.measure_single_line_field(&request)
+        } else if r.field {
             platform.measure_field(&request)
         } else {
             platform.measure(&request)
@@ -1318,6 +1320,7 @@ mod tests {
             direction: exact_core_plan::Direction::Ltr,
             alignment: 0,
             field: false,
+            single_line_field: false,
             white_space: 0,
             text_overflow: 0,
             face: TextFace::default(),

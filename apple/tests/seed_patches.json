@@ -295,8 +295,8 @@
         "tab-without-selected"
       ],
       "infrastructure": false,
-      "find": "      var traits = role.access?.traits ?? role.traits\n      traits.formUnion(stateTraits(state))\n      if n.flags & SceneFlag.disabled != 0 {\n        traits.insert(.notEnabled)\n",
-      "replace": "      var traits = role.access?.traits ?? role.traits\n      if !seeded(\"tab-without-selected\") { traits.formUnion(stateTraits(state)) }\n      if n.flags & SceneFlag.disabled != 0 && !seeded(\"drops-disabled-trait\") {\n        traits.insert(.notEnabled)\n"
+      "find": "      var traits = role.access?.traits ?? role.traits(for: n.kind)\n      traits.formUnion(stateTraits(state))\n      if n.flags & SceneFlag.disabled != 0 {\n        traits.insert(.notEnabled)\n",
+      "replace": "      var traits = role.access?.traits ?? role.traits(for: n.kind)\n      if !seeded(\"tab-without-selected\") { traits.formUnion(stateTraits(state)) }\n      if n.flags & SceneFlag.disabled != 0 && !seeded(\"drops-disabled-trait\") {\n        traits.insert(.notEnabled)\n"
     },
     {
       "file": "Accessibility.swift",
@@ -1596,8 +1596,8 @@
       "file": "ImageHost.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy\n    ) { [weak self, weak view] size in\n",
-      "replace": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, seed: imageSeed, initialSize: initialSize, lazy: lazy\n    ) { [weak self, weak view] size in\n"
+      "find": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy,\n      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil\n    ) { [weak self, weak view] size in\n",
+      "replace": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, seed: imageSeed, initialSize: initialSize, lazy: lazy,\n      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil\n    ) { [weak self, weak view] size in\n"
     },
     {
       "file": "ImageHost.swift",
@@ -1742,8 +1742,8 @@
       "file": "ImageView.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,\n    onNatural: ((CGSize?) -> Void)? = nil\n",
-      "replace": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, seed: String = \"\", initialSize: CGSize? = nil, lazy: Bool = false,\n    onNatural: ((CGSize?) -> Void)? = nil\n"
+      "find": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,\n    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil\n",
+      "replace": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, seed: String = \"\", initialSize: CGSize? = nil, lazy: Bool = false,\n    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil\n"
     },
     {
       "file": "ImageView.swift",
@@ -1767,8 +1767,8 @@
         "image-clear-unreported"
       ],
       "infrastructure": false,
-      "find": "      }\n      if source.isEmpty { onNatural?(nil) }\n      if kind == 2 {\n",
-      "replace": "      }\n      if source.isEmpty && !seeded(\"image-clear-unreported\") { onNatural?(nil) }\n      if kind == 2 {\n"
+      "find": "      }\n      if source.isEmpty { onNatural?(nil) }\n    }\n    if kind == 2 && (changed || self.symbolFont != symbolFont) {\n",
+      "replace": "      }\n      if source.isEmpty && !seeded(\"image-clear-unreported\") { onNatural?(nil) }\n    }\n    if kind == 2 && (changed || self.symbolFont != symbolFont) {\n"
     },
     {
       "file": "ImageView.swift",
@@ -1776,8 +1776,8 @@
         "image-fit-swapped"
       ],
       "infrastructure": false,
-      "find": "  private func updateMode() {\n    let mode: UIView.ContentMode\n    switch fit {\n    case 2: mode = .scaleAspectFit\n",
-      "replace": "  private func updateMode() {\n    let chosen = seeded(\"image-fit-swapped\") ? (fit == 2 ? 3 : fit == 3 ? 2 : fit) : fit\n    let mode: UIView.ContentMode\n    switch chosen {\n    case 2: mode = .scaleAspectFit\n"
+      "find": "  private func updateMode() {\n    let mode: UIView.ContentMode\n    switch fit {\n",
+      "replace": "  private func updateMode() {\n    let chosen = seeded(\"image-fit-swapped\") ? (fit == 2 ? 3 : fit == 3 ? 2 : fit) : fit\n    let mode: UIView.ContentMode\n    switch chosen {\n"
     },
     {
       "file": "ImageView.swift",
@@ -2200,8 +2200,8 @@
         "moves-scroll-clip"
       ],
       "infrastructure": false,
-      "find": "        scroll.clipsToBounds && r.x == 0 && r.y == 0 && CGFloat(r.width) == view.bounds.width\n          && CGFloat(r.height) == view.bounds.height\n      {\n",
-      "replace": "        scroll.clipsToBounds && r.x == 0 && r.y == 0 && CGFloat(r.width) == view.bounds.width\n          && CGFloat(r.height) == view.bounds.height && !seeded(\"moves-scroll-clip\")\n          && !seeded(\"always-masks-paint\")\n      {\n"
+      "find": "        scroll.clipsToBounds && r.x == 0 && r.y == 0\n          && CGFloat(r.width) == stripClipWidth(view, view.bounds.width)\n          && CGFloat(r.height) == view.bounds.height\n      {\n",
+      "replace": "        scroll.clipsToBounds && r.x == 0 && r.y == 0\n          && CGFloat(r.width) == stripClipWidth(view, view.bounds.width)\n          && CGFloat(r.height) == view.bounds.height && !seeded(\"moves-scroll-clip\")\n          && !seeded(\"always-masks-paint\")\n      {\n"
     },
     {
       "file": "Style.swift",

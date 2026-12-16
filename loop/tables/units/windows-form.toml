@@ -1,0 +1,9 @@
+check = "cargo test -p exact-windows-form"
+measured_ms = 247
+budget_ms = 500
+readings_ms = [245, 244, 247, 239, 247]
+
+gate = true
+package = "exact-windows-form"
+paths = ["host/windows", "host/linux/src"]
+reason = "Exercise the built-in Windows form with both field policies. Reject stale, foreign and repeated edits and check that the background painter never receives password ink."

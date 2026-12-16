@@ -3,7 +3,7 @@
 //! pointer or a finger. What one device's system gives its apps (a keypad's table, an
 //! on-screen keyboard, the background) the app gives the host.
 //!
-//! Linked only by Linux binaries and tests: no other host carries a byte of it (P9).
+//! The Windows CPU trial uses the same display without the Wayland surface (LLP 1197).
 
 pub mod answer;
 #[cfg(all(target_os = "linux", feature = "desktop"))]

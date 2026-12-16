@@ -1,24 +1,18 @@
 # LLP 1197: The Windows host in exact3: direct Win32 carrier, TSF live editing, DirectWrite text, DirectComposition islands, and native MSVC verification
 
 **Type:** RFC
-**Status:** Accepted for implementation, 2026-11-25
-**Systems:** M3 Windows host, `painted/`, `scene/`, `textflow/`, Windows delivery and verification lanes
+**Status:** Accepted for staged implementation, 2026-12-14
+**Systems:** `host/windows/`, `painted/`, `scene/`, `text/`, Windows delivery and verification lanes
 **Governs:** `host/windows/`
-**Related:** LLP 1197.000 (empirical evidence), LLP 1115, LLP 1115.004, LLP 1172, LLP 1172.001, LLP 1172.004, LLP 1172.006, LLP 1172.014, LLP 1172.015, LLP 1172.023, LLP 1172.023.000, LLP 1172.023.005, LLP 1172.023.006, LLP 1172.025, LLP 1177, LLP 1177.002, LLP 1177.008, LLP 1177.010, LLP 1183, LLP 1185.003, LLP 1185.004
+**Related:** LLP 1197.000 (empirical evidence), LLP 1115, LLP 1115.004, LLP 1172, LLP 1172.001, LLP 1172.004, LLP 1172.006, LLP 1172.014, LLP 1172.015, LLP 1172.023, LLP 1172.023.000, LLP 1172.023.005, LLP 1172.023.006, LLP 1172.025, LLP 1177, LLP 1177.002, LLP 1177.008, LLP 1177.010, LLP 1183, LLP 1185.003, LLP 1185.004, LLP 1186, LLP 1172.017, LLP 1207, LLP 1209.010, LLP 1212.000
 
 ## Summary
 
-`LLP 1197.000` audited 92 Windows issue reports, `exact2`'s Windows host at `9c0431fd5`, and the M1/M2 Ink measurements. The audit confirms the core rendering direction—painting UI with `exact-ink` on Direct3D 11 + DirectComposition over `exact3`'s retained scene rather than presenting controls through WinUI 3 / XAML (~54 MB Windows App Runtime) or Win32 `HWND`s (legacy styling and airspace constraints)—and identifies seven architectural decisions (**D1–D7**) that govern `exact3`'s Windows host on **Windows 10 1903+ and Windows 11 (x64 and ARM64)**:
+The [Windows preview](../host/windows/README.md) defaults to the CPU comparison arm. The owner waiver in `rules/DEFERRED.md` (LLP 1207 D8) permits staged host work and checks. The beta platforms stay fixed. Windows joins the release matrix only after the trials and delivery checks in LLP 1209.010 D3 pass.
 
-1. **Direct Win32 carrier (D1):** Drop `winit` and `accesskit_winit` from the Windows UI host; own `CreateWindowExW`, `WndProc`, COM STA initialization, borrow-free outbound dispatch and FFI panic boundaries, shutdown/Restart Manager messages, `WM_POINTER*` history, Snap Layouts hit-testing, utility overlays, and `WM_GETOBJECT` directly.
-2. **One Windows text-editing architecture (D2):** Use one incremental text editor backed by a **window-thread-owned live editing store**, Windows **Text Services Framework (`ITextStoreACP`)**, a dedicated secure entry mode (disabling TSF association and masking UIA), and local `exact-textflow` echo over cached DirectWrite runs on the UI thread, paired with explicit OS services for spell check, word segmentation, touch keyboard, and Magnifier caret. Do not carry windowless RichEdit or build a second editing path.
-3. **DirectWrite end-to-end from M3 day one, gated by required `LLP 1172.004` step 16 (D3):** Use DirectWrite for bundled and system font fallback (`IDWriteFontFallbackBuilder` + `IDWriteInMemoryFontFileLoader`), shaping (`IDWriteTextAnalyzer` with explicit per-size variation coordinates and `canBreakShapingAfter`), and grayscale + runtime-detected COLRv1 (`IDWriteFactory8` + `IDWriteFontFace7::CreatePaintReader`) rasterization at M3 day one (ClearType as a measured opt-in row), removing Parley, swash, and static fallback tables once the required Windows step-16 trial passes—with an explicit fail branch if step 16 fails.
-4. **D3D11 `exact-ink` default, lazy GPU + pre-registered warm-hidden bounds, measured software-adapter arm, and split Spike W1 (D4):** Keep `exact-ink` D3D11 with zero `wgpu`/`naga` in Ink or in Windows apps whose generated reachability set (`LLP 1172.006` E8, `LLP 1172.014` E7) reaches no GPU canvas or game (preserving `LLP 1183` D0–D1's optional `gpu/` runtime). Hold `LLP 1172.023` E2's 60 Hz fling CPU ceiling, pre-register numeric cold/warm-hidden memory and reveal rejection bounds in W1b, measure Ink-on-WARP with damage-scissored present against a CPU painter, and split Spike W1 into fixed DirectComposition island qualification (**W1a**) and a measured composition/software-adapter fork (**W1b**).
-5. **Per-control table under `LLP 1177` D6, OS-first Tier 1 tells, P9 optional linking, and scene-fed UI Automation (D5):** Keep `LLP 1177` D6's per-control table—with Forma-spec painted controls as the candidate where no lightweight windowless system control exists, while system dialogs, tooltips, and owned top-level popups stay open rows. Prioritize OS-owned tells in Tier 1 ahead of pixel-cloning WinUI pickers. Link tray, global shortcuts, WebView2, and heavy editor services only when in the generated reachability set. Feed UI Automation from scene change receipts plus live editing state.
-6. **Delivery, per-user packaging, unified CRT policy, Windows 10 floor, and durable-storage gate (D6):** Ship signed per-user `%LOCALAPPDATA%` installation (with AppUserModelID + Start shortcut registration and optional sparse MSIX identity), scope the opt-in P9 side-by-side self-updater strictly to the `direct` distribution profile (`LLP 1172.014` E7, rollback bound to E4), qualify durable storage (`LLP 1115.004` D15) before enabling the opt-in Windows update store, validate unsupported `deploy.store.windows` values at bake time, derive one CRT policy from the complete native artifact closure, and verify the Windows 10 1903+ capability-degrade table alongside Windows 11.
-7. **Native Windows MSVC CI by capability class and M3 platform order (D7):** Add native Windows MSVC build and runtime verification units (`windows-msvc-build` at M2 exit ahead of W1/W2, plus `windows-interactive-desktop` and `windows-hardware-gpu`) inside `1177/hourly-3600s`, and order M3 as `macOS → Android → Windows → Linux` with Linux's bounded one-week post-M2 M6 GTK 4 probe.
+One `ExactApp` owns shared data. Each window has a session and URL. Use direct Win32, a retained scene and one TSF editor. Prove admission, input, accessibility, text and application behavior on the CPU path. LLP 1197.000 supplies the failure cases. A preview qualifies only the combinations exercised.
 
-Nothing painted on a GPU is built in `exact3` before M3 is authorized (`LLP 1172.023.006` D7).
+The optional D3D11 and DirectComposition tally measures presentation. W1 still requires M3 authorization under LLP 1172.023.006 D7. The workspace lacks the proposed Ink implementation. Direct3D 12 remains deferred.
 
 ## 1. Decisions (D1–D7)
 
@@ -26,12 +20,27 @@ Nothing painted on a GPU is built in `exact3` before M3 is authorized (`LLP 1172
 
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
+- **Admission.** Derive capabilities from the selected links. Inspect the entire validated plan, including inactive routes, conditional bodies, application calls and the declared update envelope. Check at bake and again before creating a window or replacing a revision. Name the unsupported feature. The loose-plan preview checks at load and has no update channel.
+- **One application owner.** Use LLP 1172.017 E11 and LLP 1212.000 D1. The app owns shared facts and durable writes. Each session owns its router, viewport, focus, capture, scroll offsets, presentation and live edit. Navigation causes zero writes or wakes in another window. Both windows see an app-scoped write within one commit. Close A during a reply and verify that B continues without duplicate work. Keep the preview single-window until these checks pass.
+- **Input at acquisition.** Publish the displayed window, revision, target
+  identities, clips and physical transform as one immutable result. Capture
+  that identity at message receipt. Never retarget queued input to a new
+  occupant of the same pixel. Cancel on ambiguous or retired identity.
+  Publish the physical transform, offsets, focus, glyph runs and damage
+  together with the same scene revision. Window-thread readers never wait
+  on the presenter. Until that interface exists, the Windows trial stamps
+  messages with a per-window counter and cancels ambiguous input on change.
+  A failed present publishes nothing. Each tally presenter keeps one frame
+  in flight and queues up to 256 messages. Overflow ends the trial explicitly
+  so losing a release cannot leave a button armed. Verify under
+  separate 200 ms engine and presenter stalls, including a scroll, DPI change,
+  capture loss, resize and focus transfer.
 - **Apartments and thread ownership:**
   - The Win32 UI thread initializes **COM STA (`OleInitialize`)**—required by OLE `RegisterDragDrop`, TSF, and `ICoreWebView2CompositionController`—and owns HWNDs, message dispatch, input, TSF, UIA, and modal loops.
   - The engine runs off the UI thread (`LLP 1172.023` E14), publishing atomic scene revisions (`LLP 1172.023` E13).
   - Presentation runs on a dedicated render/present thread with a bounded handoff (`LLP 1172.023` E14) so Win32 modal loops (`WM_ENTERMENULOOP`, `WM_ENTERSIZEMOVE`, `DoDragDrop`, system dialogs) and synchronous TSF/UIA callbacks never stall frames. Spike W1a resolves Open Question 2 (dedicated present thread vs. UI-thread DirectComposition commit, including live-resize synchronization on `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` and DirectManipulation thread affinity); if W1a demonstrates that D3D11/DirectComposition commit must stay on the UI thread, the carrier runs a modal-loop timer pump (as `exact2`'s `host/windows/src/modal.rs` does) and explicitly amends `LLP 1172.023` E14.
   - The optional WARP tally waits for input or an armed engine deadline. On the first timed wait it requests an auto-reset event and a high-resolution one-shot timer for that window. A post enters the queue before it signals the event. The engine checks the queue after publishing the event and after each signal, since signals can coalesce. A failed timer request falls back to a channel wait for the time left. The engine checks the clock again before delivering a deadline. An idle window has no periodic wake.
-  - For the Win32 tally, sample up to 64 queued wheel turns against the displayed frame (LLP 1231 D11). Never wait for another turn. Keep the first change of point, direction or input kind for the next dispatch. An animation, an armed engine deadline or an unshown frame keeps individual dispatch. The bound lets the engine check its clock and present even with a continuous sender. Check the final pixels and the following press against individual dispatch with `cargo test -p exact-windows --test wheel`.
+  - For the Win32 tally, sample up to 64 queued wheel turns against the displayed frame (LLP 1231 D11). Never wait for another turn. Keep the first change of point, direction or input kind with its original target identity. A wheel reversal can cross a sampled scroll only if the sole scrollport keeps its node, rectangle, content extent and physical transform. A press from before the scroll cannot activate the new row. An animation, an armed engine deadline or an unshown frame keeps individual dispatch. The bound lets the engine check its clock and present even with a continuous sender. Check the final pixels and the following press against individual dispatch with `cargo test -p exact-windows --test wheel`.
 - **Reentrancy, synchronous queries, and FFI panic boundary:**
   - **No borrow across outbound dispatching calls:** Carrier code never holds a mutable borrow of window or session state across any outbound Win32, COM, UIA, TSF, or OLE call that can synchronously dispatch inbound messages or callbacks (`SetWindowPos`, `ShowWindow`, `SetFocus`, `DefWindowProcW`, TSF sink notifications, UIA event raises, `DoDragDrop`).
   - **Synchronous inbound queries vs. deferrable notifications:** Inbound calls that require an immediate return value or synchronous state (`WM_NCCALCSIZE`, `WM_NCHITTEST`, `WM_GETOBJECT` and UIA getters, `ITextStoreACP` getters and `SetText` under lock, `IDropTarget::DragOver`) read published immutable scene state or the window-thread live editing store without waiting on the engine. Deferrable notifications (focus/display changes, timers, post-lock sink updates) enqueue for deterministic drain after the active turn returns.
@@ -43,41 +52,1150 @@ Nothing painted on a GPU is built in `exact3` before M3 is authorized (`LLP 1172
   4. `WM_POINTERDOWN`/`UPDATE`/`UP`/`CAPTURECHANGED` with `GetPointerInfoHistory` native timestamps, plus DirectManipulation (`IDirectManipulationManager`) for precision touchpad and touch inertia (wheel input stays handled separately on `WM_MOUSEWHEEL`/`WM_MOUSEHWHEEL`). Because `IDirectManipulationViewport::SetContact` transfers a contact away from the `WM_POINTER` stream, W1a reconciles pointer-history flick velocity measurement with DirectManipulation contact handoff.
   5. `WM_GETOBJECT` wired directly into the UI Automation provider (`D5`) with zero window subclassing.
   6. `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, `WM_WTSSESSION_CHANGE` (RDP connect/disconnect and GPU recovery), `WM_SETTINGCHANGE`, `WM_SYSCOLORCHANGE`, `WM_THEMECHANGED`, `WM_INPUTLANGCHANGE`, `WM_TIMECHANGE`, `WM_POWERBROADCAST`, `WM_MOUSEACTIVATE`, plus reachability-generated optional rows (P9) for `WM_HOTKEY`, `TaskbarCreated` (re-registering the tray icon after Explorer restarts), and OLE `IDropTarget` / `DoDragDrop` in one dispatch table, with explicit resource-destruction order on `WM_NCDESTROY`.
+- **Client geometry in the Windows trial.** Start with a 640 × 480 client area in
+  96-DPI units. Add the nonclient frame at the window's DPI. On
+  [`WM_DPICHANGED`](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged)
+  use the suggested rectangle and read the resulting client size even when no
+  `WM_SIZE` arrives. Round the layout extent to the nearest whole unit, at
+  least one per nonempty axis. Stretch the frame over the entire client.
+  Mouse and wheel targeting invert the stretch of the last successful presentation.
+  A change of physical size alone replays the last bitmap or command batch. A duplicate size and DPI
+  produce zero presents. Check these cases at 96, 120, 144 and 192 DPI with
+  `cargo test -p exact-windows`.
 - **Ceilings (`LLP 1177.010`):** Under **1,200 lines** for the core HWND/WndProc/dispatch/lifecycle carrier. Each companion adapter (input/TSF, UIA, DirectComposition, tray/shell, file-drop) gets its own explicit line ceiling fixed at Windows trial W1/W2 entry so complexity cannot migrate silently out of the core carrier, and assembled host size is tracked beside `LLP 1177.008`'s M3 census.
 
 ### D2. One Windows text-editing architecture: window-thread live editing store + Windows TSF (`ITextStoreACP`)
+
+The first W2 check connects [a Contract note](../host/windows/tests/edit.contract)
+to the [window-thread store](../host/windows/editor/src/lib.rs) through a
+dedicated desktop test. The runner team owns this stage under the Windows
+waiver of 2026-12-14. The general runner still refuses fields.
+Use the separate line ceilings in [pieces.toml](../pieces.toml) for
+the carrier, editor, password adapter and form. Charge the store, TSF
+binding, input scopes, history, navigation and DirectWrite viewport
+to `host/windows/editor`.
+
+The store uses a line-indexed rope. Locate UTF-16 positions by tree descent.
+Copy only the requested units on reads. A replacement publishes at most one
+splice containing exactly the replaced range and inserted text. An identical
+replacement publishes none. Verify one-unit changes on 2,048 and 16,384
+lines of 64 bytes each. A whole authored value can require a full comparison.
+The test consumer reconstructs values for the existing Contract input event.
+Each event can contain the entire field. The shared display keeps only
+the newest engine turn between edits, even while a frame waits for
+presentation ([LLP 1231 D2](1231-linux-host-on-the-flipper-one-panel.rfc.md)).
+The editor owns Undo independently of the engine journal.
+
+For arrows and deletion, [walk back from the caret](../host/windows/editor/src/lib.rs)
+to a grapheme boundary independent of earlier text (LLP 1186 §5.2).
+Stop at the hard line start if necessary. Replay the shared forward rules
+from that boundary. Compare both directions with a walk from the start
+at every scalar boundary in a mixed-script sample. Time both neighbors
+near the end of 2,048, 65,536 and 1,048,576 UTF-16 units in
+[the store](../host/windows/editor/tests/document.rs). Separately time
+100 [arrow moves](../host/windows/tests/multiline/bidi.rs) through
+`GdiFlush` on the laid-out paragraphs below. Require the expected caret
+and no new layouts on every move.
+
+In a host edit, insertion or deletion can join characters on opposite
+sides of the splice. Keep the reported change limited to the splice.
+If the caret now falls inside a grapheme, move it to the end of that
+grapheme before [recording history](../host/windows/editor/tests/history.rs)
+or [drawing the private field](../host/windows/password/tests/password.rs).
+Leave selection to the text service during a write lock or composition.
+
+A text service can replace just the base of an accented letter and
+leave the caret between the base and the accent. Keep that position
+until the next host edit. With no active composition, insert after
+the whole grapheme. Backspace and Delete both remove that grapheme.
+Word deletion starts at the edge that includes it. Honor an explicit
+selection as given. [Check both directions](../host/windows/editor/tests/document.rs)
+inside joined emoji, accents, flags, conjuncts and CRLF. A refused
+edit preserves the caret. [Undo](../host/windows/editor/tests/tsf.rs)
+restores the service's text and position.
+
+Export the [store](../host/windows/editor/src/tsf.rs) for Rust callers.
+Keep the generated COM callback type private. Its raw pointer arguments
+depend on the buffer and lifetime guarantees of the text service.
+Check that an external Rust caller cannot import the implementation.
+Use the [TSF document lock protocol](https://learn.microsoft.com/en-us/windows/win32/tsf/document-locks).
+A TSF write returns its change directly. Only a host change calls
+[OnTextChange](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacpsink-ontextchange).
+
+For adjacent appends at the end of a multiline field, report one UTF-16
+range and one selection change to TSF per redraw. This reduces the work
+Windows does after a long burst. Keep the individual app edits, live
+ranges, undo grouping and automation events. Require a collapsed caret
+and no composition. Report before drawing or handling a reentrant field
+message, including focus loss. End the group on navigation, deletion,
+history replay or a selection request.
+
+Follow [RequestLock](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-requestlock)
+while a change awaits delivery. Refuse synchronous access and remember
+the strongest asynchronous request. Report the change outside the lock
+request. Grant the outstanding access once, unless the sink disconnects
+or a synchronous grant succeeds during notification.
+[Check](../host/windows/editor/tests/tsf.rs) the callback order, a failed
+synchronous read, a deferred write, a disconnected sink, a refused
+character and an interrupted group.
+
+Use the same [DirectWrite layouts](../host/windows/editor/src/tsf/viewport.rs)
+for pixels, pointer hits, caret movement and text service queries. Keep one
+unwrapped layout for a single-line field. Preserve horizontal scroll as
+long as the caret fits. When the line shrinks, remove excess space at
+the right, including trailing spaces. Get the rightmost cluster with
+[`HitTestPoint`](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittestpoint)
+past the visual edge. At the base level, use the end caret to set the
+limit. Adding the last cluster's width to its left edge can round
+differently and move a text service rectangle by one pixel on resize.
+At an embedded level, use the cluster's right edge. The last logical
+character can be elsewhere in a bidi line.
+On Windows x64 build 26300, the width from `GetMetrics` fell 234 pixels
+short of the last caret on a 65,524-unit English line at 144 DPI.
+
+Far along an unwrapped line, a point can fall outside the rectangle
+that DirectWrite returns for it. For a hit inside the layout on a
+single UTF-16 unit, [check the neighbor](../host/windows/editor/src/tsf/viewport/runs.rs)
+on the side of the discrepancy. Require a single unit on the same row
+at the same bidi level. Its [position rectangle](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)
+must contain the point strictly between its horizontal edges.
+Otherwise keep the original answer. At the end of a 65,536-unit
+English prefix, check a text service hit and both arrow directions
+across the last 16 letters typed before an emoji.
+
+[Check the caret and a visible TSF glyph](../host/windows/tests/multiline/reflow.rs)
+while moving left from the right edge, then narrow and widen the field.
+Include a final Hebrew run at 144 DPI. Repeat with a 65,525-unit English
+line ending in spaces at 96, 120, 144 and 192 DPI. Test Home, End and a
+short replacement.
+
+A width change moves the edges of a single-line field. Its leading
+alignment and [unwrapped text](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ne-dwrite-dwrite_word_wrapping)
+let the same glyphs scroll under the new clip. Keep the horizontal
+offset while the caret fits and the line still fills the field.
+Recompute the caret, scroll limits, selection ink and text service
+bounds. A DPI change still requires a new layout.
+
+At 96 and 144 DPI [resize a line](../host/windows/tests/multiline/reflow.rs)
+of 65,542 UTF-16 units before consuming the worker reply. Require that
+reply on the next paint. Alternate widths of 406 and 220 pixels 24
+times with no new layouts. Check the system caret and text service
+hit each time. Compare the selected tail with a fresh layout at 220
+pixels. For timing, discard four changes and report observations 10
+and 19 of the remaining 20 through `GdiFlush`.
+
+For the multiline comparison,
+start at the active selection end or the top visible paragraph when
+scrolling. Shape each visible paragraph in full. Keep one row of
+neighboring text on either side when available. Match
+unchanged paragraphs by position from either end of the file, checking
+text and decorations before reuse. Recompute UTF-16 offsets after each
+splice. Retain the visual side of a soft wrap for the caret and preserve
+the preferred column through short lines. Clip text extents to the field.
+
+For a wrapped range of at least 1,024 UTF-16 units in one paragraph,
+[limit the rectangle query](../host/windows/editor/src/tsf/viewport/runs.rs)
+on the full layout. Probe two line heights above and below the field
+where the paragraph extends that far. A hit at the left edge can fall
+inside a bidirectional row. Keep the cluster at each hit so a partial
+row at either edge of the field keeps all its runs. Query the original
+range on probe failure. Report clipping to TSF even when the entire
+range is outside the field. Use the same runs for selection paint,
+composition marks and UI Automation.
+
+[Compare visible runs](../host/windows/editor/tests/shaping/reference.rs)
+with the full query at four scales, including partial rows, mixed
+directions, isolates, emoji and line separators. [Select](../host/windows/tests/multiline/reflow/jumps.rs)
+65,536 units at the top, middle and end of a note. Match the pixels,
+visible text and rectangles of a shorter selection covering the same
+rows. In the middle, time 21 requests for visible spans, document
+rectangles and selection bounds. Report observations 11 and 20 in
+ascending order.
+
+In a multiline form, subtract the two 10 DIP insets from the field's
+logical width. Add the [line fit allowance](../layout/unit/src/lib.rs)
+before scaling the result for DirectWrite. Use that width for both the
+immediate layout and the worker. A width change retires the old geometry
+even if both clips round to the same rectangle. Use the physical bounds
+for clipping. Rounding the width before layout can move a word and
+change the insertion made after Home.
+
+[Compare Home](../host/windows/tests/multiline/reflow.rs) at 96, 120,
+144 and 192 DPI before typing X. Include a background layout, a change
+of logical width under a fixed clip and the side of a bidi boundary.
+In a [mounted form](../host/windows/form/tests/desktop/services.rs)
+check the UTF-16 insertion offset for 149 and 153 DIPs of content.
+
+In Notes, support the [Windows text selection shortcuts](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows).
+Ctrl+Up moves to the start of the current paragraph or, from there, to
+the previous start. Ctrl+Down moves to the next start or document end.
+Use the [rope line index](../host/windows/editor/tests/words.rs) even
+during layout. Include empty paragraphs and treat CRLF as one break.
+
+Page Up and Page Down move by the number of complete visual rows less
+one, with a minimum step of one row. Keep the preferred column and the
+caret's position on screen when space permits. Clamp at the document
+edges. When the destination lies beyond the cached rows, request another
+screen of geometry in that direction before retrying. This can require
+synchronous layout. [Compare wrapped movement](../host/windows/tests/multiline.rs)
+with repeated arrows at 96 and 144 DPI. Hold Shift to extend a selection
+and [verify deletion and undo](../host/windows/form/tests/mixed.rs)
+through the app.
+
+For [WM_KEYDOWN](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keydown),
+read the press count from the low word of `lParam`. Treat zero as one.
+Left or Right alone collapses a selection on the first press.
+[Apply the remaining steps](../host/windows/form/src/desktop/field.rs)
+from that edge. Keep the active end and side of a soft wrap. Stop when
+neither changes. Use the word stops and paragraph index for Ctrl+arrow.
+For page keys, reveal each destination before computing the next page.
+
+If a movement runs out of measured rows, queue only the unused presses.
+In the [mounted form](../host/windows/form/tests/desktop/services.rs),
+compare a held Up key crossing into a hidden paragraph with individual
+presses. Type immediately and check the insertion offset and caret.
+For Enter, insert the line breaks that fit in one edit. One Undo must
+restore the previous text.
+
+The [horizontal arrow check](../host/windows/tests/multiline/bidi.rs)
+reads the system caret after every key. At a bidi boundary, the same
+coordinate can name two logical positions. Use the [DirectWrite hit
+on the requested side](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittestpoint)
+to identify the run, then step by a shared grapheme boundary in its
+direction. Keep the logical edge of that grapheme for the next paint.
+Test Latin surrounding Hebrew and Arabic, a combining mark, selection
+collapse, deletion, undo and two right-to-left lines separated by CRLF.
+
+Reuse the field bitmap only while the same positioned paragraph layouts,
+DPI, client size, selection ink and marked range still apply. On a move,
+retire screen coordinates immediately. Keep the scroll position and
+reuse line layouts at the same width and scale. Publish the new TSF
+bounds after painting. The system caret moves independently. A change
+of height can require more paragraphs.
+
+In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
+Draw the existing layouts once more in those colors for a visible
+selection. Copy only the selected rectangles. Bound the temporary
+bitmap by the viewport. Include both colors in the bitmap reuse check
+and repaint on [system color changes](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-syscolorchange).
+Check that [selecting a color emoji](../host/windows/tests/multiline.rs)
+preserves its ink, line breaks and surrounding text.
+
+A font or system setting change retires every cached layout. Advance
+the font generation to reject outstanding worker replies.
+
+A plain field keeps one extra layout in [history](../host/windows/editor/src/tsf/history.rs).
+Save the start of an undo group. On undo or redo save the view being left.
+Keep only views with a long paragraph, at most 64 paragraphs and at most
+131,072 UTF-16 units in total. Count DirectWrite storage separately.
+Match renderer, scale, wrap width, complete paragraph text and decorations.
+Recompute placement, selection and screen hits from the live document.
+[Check](../host/windows/tests/multiline/reflow.rs) two separately painted
+keystrokes in one undo group, repeated undo and redo, an oversized edit,
+moving a scrolled window and changing width, scale and fonts.
+
+If history needs no layout for undo or redo, save the start of a resize
+in that slot under the same limits. Keep it through intermediate widths
+and scales. Swap views on return and reuse only matching paragraphs.
+Editing gives undo priority again.
+
+At a fixed width and scale, use the same slot for a long paragraph
+that leaves the view. Keep it through moves within the current
+paragraph and through short rows. Swap on a jump between distant
+paragraphs. A resize can replace this saved location. During a drag
+keep the original size. A saved undo or redo view takes precedence
+over both. If the rows before an edit were too short to save, keep
+a distant view from that revision. Locate the unchanged prefix or
+suffix again and check all its text before reuse. Only the current
+view supplies screen coordinates.
+
+[Jump between paragraphs](../host/windows/tests/multiline/reflow/jumps.rs)
+at 96 DPI in a 406 × 110 field. Separate two 65,527-unit paragraphs
+by twenty short lines. After visiting both, alternate Ctrl+Home and
+Ctrl+End twelve times. Move one character before each jump. Require
+zero new layouts and match the system caret, text service hits,
+offscreen clipping and field pixels with the first visits. Repeat
+the jumps at 306 pixels and check the original width on return.
+Type at the end, jump to the start and undo. Require the original
+layout without a worker request. Separately insert 🦊 and CRLF
+before a distant paragraph. Check its shifted text service offset
+and unchanged screen location.
+
+[Restore a wrapped field](../host/windows/tests/multiline/reflow.rs) with
+65,536 UTF-16 units of Latin, Hebrew and Arabic text. Go from 406 to 328
+pixels at 96 DPI, then to 234 pixels at 144 DPI. Alternate the first and
+last settings twelve times. Require zero new layouts and match the initial
+caret, text service hit and 96-pixel strip at each size. Insert a letter,
+resize and return. Undo must recover the layout without a worker request.
+At 120 DPI in a hidden window, hold the clip at 191 pixels and change
+153 logical pixels to 152 and back. Check Home and the side of the bidi
+boundary at both widths. A font change retires both layouts.
+
+On Windows 11 x64 build 26300, alternate build order over four pairs.
+For 48 returns per build through GdiFlush, measurement took 114.0 ms at
+the median and 132.5 ms at p95. Restoration took 7.8 and 8.7 ms, excluding
+window management and composition. Measure each new width.
+
+Compare incremental and fresh paint in mixed-direction paragraphs of
+2,048, 16,384 and 65,536 UTF-16 units. Time initial layout, five unchanged
+redraws and one edit separately. Keep full context until D3 proves safe cuts.
+
+While measuring a plain interactive paragraph, preserve the full source,
+offsets and [variable axis requests](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_3/nn-dwrite_3-idwritefontfallback1).
+Apply two [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until GetMetrics returns.
+
+- From 512 UTF-16 units, reuse up to 1,024 whole sources of 1–16 units
+  at offset zero. Match text, locale, direction, number substitution,
+  collection, family, weight, style and stretch. Try reuse with at least
+  floor(length / 8) transitions into or out of kana or Khmer blocks.
+  Also try it for [recurring labels](../host/windows/editor/tests/shaping/reference.rs)
+  interleaved with Latin text. Distinct names can change scripts just
+  as often while providing few repeated font requests.
+  A label is a maximal run of U+3400–4DBF, U+4E00–9FFF or U+AC00–D7A3.
+  Consider a run of at most 16 units when the text since the previous
+  run or paragraph start contains an ASCII letter. On a miss, remember
+  the label and evict the oldest of 16 entries if full. Require at
+  least floor(length / 32) hits. Discard this sample before measurement.
+  Only a matching whole request can supply a font.
+- For dense text avoid repeated scans to the end. Try ending a contiguous
+  [MapCharacters](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_2/nf-dwrite_2-idwritefontfallback-mapcharacters) request between Han characters or before a new [pictograph](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules).
+  Try 32–64, 128–160 and 512–544 units in order while the run approaches
+  the cut. If a window has no such boundary, look immediately after a
+  picture, flag or variation selector. The next unit must be Han,
+  U+3041–3096, U+30A1–30FA, U+AC00–D7A3, U+3001, U+3002 or U+FF0C.
+  Keep the entire source available to DirectWrite. Require a font and
+  a nonempty run ending at least eight units before the cut. Otherwise
+  ask for the full range. Never cache a shortened request.
+
+[Compare](../host/windows/editor/tests/shaping/reference.rs) face, length, scale and carets
+with full requests. Check pixels at four scales and after font changes.
+
+For plain paragraphs taller than twice the field or scrolled sideways
+by more than its width, [draw runs](../host/windows/editor/src/tsf/line/visible.rs)
+from the full layout with [color](https://learn.microsoft.com/en-us/windows/win32/api/d2d1_3/nf-d2d1_3-id2d1devicecontext7-drawglyphrunwithcolorsupport) on both layers.
+Expand the [font box](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_1/ns-dwrite_1-dwrite_font_metrics1) by glyph offsets and two pixels.
+Sum leftward and rightward advances separately using the [run direction](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_glyph_run).
+Skip runs wholly outside the clip. On error clear and retry with `DrawTextLayout`.
+
+After editing a wrapped color paragraph, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
+Match font, size, origin, direction, measuring mode, glyphs, advances and offsets.
+For a whole-pixel upward scroll, translate old baselines after snapping, compare
+the overlap and [move the bitmap](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrolldc). [Redraw](../host/windows/editor/src/tsf/line/bounds.rs) the exposed strip and both changed tails,
+including earlier ink that overlaps them. Sample at most 256 runs and 2,048 glyphs
+per layout. Drop samples immediately. Repaint on error, incomplete samples,
+selection, composition, new fonts, other movement, resize or scale change.
+[Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
+marks, joined emoji and selections. Time local flush and presentation separately.
+
+Defer ordinary paragraphs from 8,192 UTF-16 units and dense ones from 1,024.
+Count a paragraph as dense if at least two thirds of its units are in
+U+3400–4DBF, U+4E00–9FFF, U+1F000–1FBFF, U+FE0F or single-unit extended
+pictographs. For each picture unit, including U+FE0F, also count up to
+one kana letter, Hangul syllable or punctuation mark from the set above.
+This keeps mixed text on the worker when typing adds a few Latin letters.
+Keep private input on the window thread.
+
+From 1,024 units, also [use the worker](../host/windows/editor/src/tsf/viewport.rs)
+for frequent switches from ASCII letters or digits to Han or Hangul.
+Ignore other units while counting. Require at least one such switch
+per 32 units. A number between labels can make Windows ask for a
+different font at every character. Schedule distinct and repeating
+labels alike. Keep font reuse and shorter searches independent of
+scheduling. A digit alone cannot enable either.
+
+On Windows 11 x64 build 26300, repeat `第1区 第2区 第3区 第4区 `
+420 times in a 406 × 110 field. Type W and X at the end and ask
+for paint after each. Compare four optimized pairs at 96, 120, 144
+and 192 DPI. Reverse build order in the middle two pairs. Across
+16 pairs, the median time to handle both keys fell from 62.81 to
+0.12 ms. Time through `GdiFlush` fell from 62.82 to 31.12 ms.
+With 420 copies of `1호선 2호선 3호선 4호선 ` the corresponding
+flush times were 29.36 and 14.28 ms. The worker measured only
+the final text. This excludes desktop composition.
+
+[Compare](../host/windows/tests/multiline/reflow/dense.rs) two insertions,
+undo, redo, caret, TSF hit, selection bounds and all 406 × 110 field
+pixels with fresh layout. Exercise Korean labels with pictures and Han
+with flag pairs at 96, 120, 144 and 192 DPI. Check [unwrapped fields](../host/windows/tests/multiline/reflow.rs)
+separately. Include a [station list and Korean terms](../host/windows/tests/multiline/reflow/dense.rs)
+mixed with Latin words. With 420 copies of `A 東京駅 B 新宿駅 C 品川駅 `,
+time both rules in one process at 572, 328 and 406 DIPs,
+then reverse both orders. On Windows 11 x64 build 26300 the median
+time from layout creation through measurement fell from 20.71 to
+9.37 ms. With 290 copies of `GPU 렌더링 CPU 테스트 16 ms ` it fell
+from 6.70 to 4.03 ms. Exclude paint and presentation. Check every
+reused answer against system fallback in a separate run. Compare
+length, face and scale before and after a middle insertion.
+
+Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
+per field. Pass only text and DirectWrite formatting. [Invalidate the
+field](https://learn.microsoft.com/en-us/windows/win32/gdi/invalidating-and-validating-the-update-region)
+on completion. Before scheduling more work, accept a completed layout
+across revisions only for identical text, wrap width, DPI and font
+generation. An unwrapped input has no wrap width. Recompute offsets
+and placement from the live document and selection.
+
+For deferred text, share an immutable rope slice of the paragraph
+without its line ending. Preserve the full length including the
+break when locating the next paragraph. Convert to UTF-16 when
+creating the DirectWrite layout. A burst can then replace pending
+input without copying the full paragraph for every keystroke.
+On a return to the same paragraph in the same revision of a store,
+compare decorations and reuse the layout at a matching width and
+scale. Across revisions compare the full text too.
+
+[Type 44 letters](../host/windows/tests/multiline/reflow/jumps.rs)
+before an emoji without servicing paint. Check every published edit.
+Compare the final pixels, caret and text service hit with a fresh layout
+on each side of the emoji. Alternate build order in four pairs. Time
+each of the last 40 inputs through the request for paint. Record
+the median of the four 38th sorted times. On Windows 11 x64 build
+26300 this fell from 156 to 19 µs for a 65,536-unit mixed paragraph
+and from 2,540 to 19 µs for 1,048,576 English units. After the burst,
+the median wait through flush was still 94 and 96 ms respectively.
+These times exclude desktop presentation.
+
+When both paragraphs need the worker, the editor asks for the caret
+paragraph first. Until the view is complete, keep one successful
+result for another paragraph from an older revision, up to 131,072
+UTF-16 units. The paragraph number helps choose what to keep. Require
+the same text and formatting checks before reuse. Release unused
+results when the view is complete.
+
+When the pending paragraph no longer qualifies for reuse, signal its
+worker to stop. Keep the request slot until it replies. Check each
+chunk during UTF-16 conversion and check again before `GetMetrics`.
+Where a [font callback](../host/windows/editor/src/tsf/fallback.rs)
+already handles reuse or shorter searches, return `E_ABORT` from
+the next lookup, including requests with font axes. Keep ordinary
+paragraphs on system fallback. A callback added only for cancellation
+increased the median time to measure 65,536 units of mixed Latin,
+Hebrew and Arabic from 88.37 to 108.24 ms on Windows 11 x64. Alternate
+both paths in one process at 406 DIPs over eight warm pairs.
+
+Cancellation can arrive after the final check. Discard the
+entire reply even if measurement succeeded or Undo restored the text.
+Report errors from live requests as usual. [Hold the reply](../host/windows/editor/tests/shaping/worker.rs)
+across an edit and Undo to check both cases.
+
+[Submit W](../host/windows/tests/multiline/reflow/dense.rs) at the
+paragraph end and immediately type X. Start at W and time through
+`GdiFlush` after X. At 96, 120, 144 and 192 DPI, compare four
+optimized pairs with the new editor first in pairs one and four.
+On Windows 11 x64, across 64 pairs of mixed Latin, Hebrew and Arabic,
+numbered Han districts, Hangul with emoji and English, the median
+fell from 68.26 to 34.22 ms. For `Latin עברית كتب ` repeated
+4,096 times it fell from 186.61 to 91.56 ms. Submission can precede
+measurement. These times exclude desktop composition.
+
+If a layout is missing on a new revision, wrapping width or DPI,
+repaint before submitting text so a burst replaces obsolete requests.
+Keep old pixels, hide the caret and report layout unavailable. Notify
+TSF after paint. Stop notifications before destroying the field.
+
+The [reflow check](../host/windows/tests/multiline/reflow.rs) replaces
+a character and changes width and DPI before the next paint. Compare the
+final pixels and TSF hit with a fresh synchronous layout. Check adjacent
+long paragraphs and a late result after replacing the entire document.
+Leave a wrapped reply pending and request the same text as a single
+line. Require a fresh layout even at the same revision, width and DPI.
+
+After the worker completes a 65,538-unit paragraph, insert X and 🦊
+in the adjacent short paragraph before consuming the reply. Test both
+orders. Require the next paint to finish without another worker round
+trip. Compare the caret, pixels and a text service hit in the long
+paragraph with a fresh layout. A replacement in the long paragraph
+that preserves its length but changes one letter must reject the reply.
+
+Time the insertion through `GdiFlush`, including any wait for a second
+layout. Alternate which build runs first. In four pairs on Windows 11
+x64 build 26300, reusing the reply cut the median from 104.4 to 16.8 ms
+with the long paragraph first and from 108.5 to 15.1 ms with it last.
+The initial layout had already finished. These flush times cannot
+establish the visual echo p95. Measure cold paste and edits within the
+long paragraph separately.
+
+[Repeat with two long paragraphs](../host/windows/tests/multiline/reflow/jumps.rs)
+of 65,538 and 16,385 units. Type at the start of the second while
+the first reply awaits paint. Check both paragraphs against fresh
+layout. Repeat with another edit before paint, then with a narrower
+wrap width. Only the width change should make the editor wait for
+the first paragraph again. In four paired runs on the same machine,
+the median time from the final insertion through flush fell from
+117.6 to 28.6 ms for one edit and from 117.8 to 26.4 ms for two.
+Both builds rewrapped both paragraphs after the width change.
+
+Skip unmeasured paragraphs that qualify for the worker outside the clip.
+Exclude line endings from the count. Keep matching layouts across edits
+for scrolling. Even one visible pixel requires the full paragraph.
+When a key or a drag needs missing geometry, keep the selection
+intact until the host measures the row and retries. A drag can
+require synchronous layout. Clamping it to the last measured row
+loses the movement.
+
+At a hard break, Right from the measured row enters the next paragraph
+at its first visual position. Down from column zero does the same. Left
+enters the last visual position of the previous paragraph. Apply the
+[wrapped arrow rules](../host/windows/editor/src/tsf/viewport.rs) below.
+Use the leading side at the start and the trailing side at the end.
+For Left, require room for the last glyph and a clip covering the wrap
+width within one pixel. Cross CRLF as one break. Preserve the anchor
+with Shift and withhold screen geometry until paint.
+
+[Compare the selection and side](../host/windows/tests/multiline.rs)
+with a measured view at 96, 120, 144 and 192 DPI. Wait for Hebrew
+letters, a combining sequence, a trailing space or an override.
+In the mounted form, end a long paragraph in W and put enough short
+rows after it to fill the field. Press Left from the first short
+row and type 🦊 without an intervening paint. Require the insertion
+immediately after W before the worker replies. Undo, cross the break
+in both directions and repeat the insertion on measured text.
+Compare the final caret and time the first edit through local flush.
+
+An arrow or page key can be the first request for an unseen paragraph.
+Queue the movement and following input on the active field. Request
+one extra row in the direction of the arrow or one screen for a page
+key. Use the same background worker as for a paste. Leave an unseen
+long paragraph on the opposite side unmeasured. Check the edit target
+before using the rows. If a character follows the arrow, keep the old
+pixels until the edit succeeds or the field refuses it. Page movement
+requires a painted view.
+
+[Fill the clip](../host/windows/tests/multiline/reflow.rs) with short
+lines above or below a 65,536-unit mixed-direction paragraph. At 96,
+120, 144 and 192 DPI require Home and typing to paint without waiting
+for that paragraph. Compare the caret, a text service hit and pixels
+with a full layout. Expose one more pixel, hide the paragraph, edit
+and scroll back. Compare arrow and drag selections at both edges.
+Repeat the drag with nine pixels of the short row outside the clip.
+Check the row under the pointer up to one line beyond the field.
+In the [form](../host/windows/form/tests/desktop/services.rs), verify
+the system caret before moving up into the pasted text and typing.
+Place five visible lines between two unmeasured paragraphs. Compare
+the selection and active end after each Shift+arrow and Shift+Page
+movement with the fully measured view. Require a second request on
+the opposite side. In the form, press Up into a hidden paragraph and
+type Y without an intervening paint. Require both handlers to return
+before the edit reaches the store. Verify the inserted range and
+caret again after undo, Down, Up and typing Y on the measured text.
+
+Time the editor from the first draw through Home, insertion of X and
+`GdiFlush`. On Windows 11 x64 build 26300, one observation per edge
+and scale took 85.68 to 99.41 ms when the editor measured the hidden
+paragraph and 2.19 to 3.15 ms when it skipped that work. These samples
+exclude document creation, key delivery and display refresh. They
+establish no bound on editing inside the long paragraph.
+
+When a visible neighbor still needs layout, retain the completed
+rows of the pending view for Home, End and arrow keys. Their relative
+positions survive a vertical shift of the whole view. Require the
+current revision and no open composition. Discard the rows on the
+next layout attempt or a geometry or font change. Keep screen hits,
+page movement, the system caret and text service geometry tied to the
+painted view. Wait when the motion would enter a missing row. Remember
+the preferred column only when vertical movement succeeds. A failed
+move can be retried at a different scale.
+
+[Compare pending movement](../host/windows/tests/multiline/reflow.rs)
+with a complete layout on both sides of a long neighbor, including
+wrapped text, selection with Shift, a width change and a scale change.
+Compare the final caret and pixels after insertion. At 96 DPI try
+moving down into a missing paragraph. Retry at 192 DPI and compare
+with a fresh movement there.
+
+During unwrapped layout an arrow can use the shared grapheme stops
+between simple letters of the same strong direction. Follow the
+direction of the run. At a field edge allow movement into a
+left-to-right run. Require a single scalar of grapheme break class
+Other on each occupied side of the caret.
+
+For digits and punctuation require left-to-right bounds on both sides.
+Scan past up to 64 printable ASCII characters or marks from the
+[punctuation list](../host/windows/editor/src/tsf/edge.rs) in each direction
+to a strong left-to-right letter or a field edge. Between these bounds [W7](https://www.unicode.org/reports/tr9/#W7)
+resolves European numbers to L. A [bracket pair](https://www.unicode.org/reports/tr9/#N0)
+crossing a bound encloses an L. A pair inside cannot enclose an R.
+[N1](https://www.unicode.org/reports/tr9/#N1) resolves remaining neutrals
+to L. Always shape the complete paragraph.
+
+[In a wrapped field](../host/windows/tests/multiline/bidi.rs), Right
+from the paragraph start or Left from its end can enter one visible
+left-to-right grapheme before layout. Require one UTF-16 unit of graphic ASCII,
+listed punctuation or a Latin, Greek, Cyrillic, Han or kana letter.
+Only a document edge or hard break establishes the row. Exclude
+positions inside CRLF. [Check all 95 printable ASCII characters](../host/windows/editor/tests/tsf.rs)
+beside a Latin letter. Compare both keys with and without Shift at 96,
+120, 144 and 192 DPI against a painted view, including inside a document.
+
+In the mounted form paste a long mixed paragraph ending in `W`, `Done.`,
+`v2.0`, `end)` or `東京。`. Press Left and type 🦊. Require the insertion
+before the last character while layout is pending. Compare the caret
+after undo and retyping with a painted movement. In a single line,
+compare a trailing bracket with a run of 65 exclamation marks.
+
+Exclude U+2028, U+2029 and explicit embeddings, overrides and isolates.
+Remember a successful check only for that text revision. Wait on a
+direction change, selection collapse, possible soft wrap, open composition
+or uncertain cluster. Withhold geometry until paint.
+[Compare selection, active end and side](../host/windows/tests/multiline/reflow.rs)
+with a painted reference.
+
+In plain fields, apply edits directly until a movement needs missing
+geometry. Save that movement and subsequent keys in order. Include
+UTF-16 units, Backspace, Delete and line breaks. Record the repeat count
+and whether deletion is by word when the key arrives. Keep the original
+focus binding and use the latest viewport. Check the revision,
+selection, active end and wrap side before accepting more input or
+resuming on paint. Retry the first pending key as each paragraph
+arrives. In the [mounted form](../host/windows/form/tests/desktop/services.rs),
+paste a 65,536-unit paragraph followed by a short one. In the short
+paragraph press Home and Right twice, then type 🦊. Require the edit
+before the first worker reply. With two long paragraphs require a
+queued Home and character to take effect on the active paragraph's
+reply while its neighbor is still pending.
+
+When an edit follows one or more queued arrows, Home or End, use the
+completed rows to locate the edit before painting. Check the
+remaining keys against the new selection after each movement. Keep
+the previous pixels and hide the caret while the new text wraps.
+Keep those rows for undo. Withhold screen coordinates from text
+services and publish no layout change until the field paints. If the
+edit is refused, show the movement on the original text.
+
+In the mounted form, paste 16,384 letters, press Home and type 🦊.
+Sample the field before the worker starts and after the edit reaches
+the app. Require the same pixels and no caret until the edited layout
+arrives. Check the new pixels and caret, undo the two UTF-16 units
+and require the caret at the line start without another worker
+reply. Repeat with Up, Home and three Right presses in one message
+before the emoji. Compare the insertion offset and caret before and
+after undo with the same keys painted one at a time. Wrapping can place the caret on the next line.
+In a full field, verify that a rejected insertion leaves Home visible.
+Page keys still need a painted viewport.
+
+If a text service changes the target, discard the
+old commands and signal the refusal. Never attach a new character to
+the stale commands. Use no such buffer for the private field.
+
+[Test the draft](../host/windows/form/tests/desktop/reflow.rs) on a separate
+desktop. Paste a long paragraph, press Up and Home, then send two
+presses of an edit key in one message and type 🦊. Check Backspace and
+Delete with and without Ctrl, and Enter. No edit may reach the app before
+the rows arrive. Compare both splices, the caret and two undo steps with
+the same keys on painted rows. Switch fields with Tab while Delete and
+Enter are pending. Require both edits in the original field. At the
+length limit, a refused Enter must leave the caret where Home put it.
+
+Finish pending input before switching focus, transferring text, changing
+history, submitting or processing a pointer gesture. Resolve the selection
+before interpreting Shift+Delete as Cut. At 64 commands or units,
+finish before buffering more. These boundaries can require synchronous
+layout. In the [mounted form](../host/windows/form/tests/desktop/services.rs)
+test Home followed immediately by typing, undo after a focus switch,
+arrows and a surrogate pair during a focus switch and an independent TSF
+selection. In an unbounded single-line input, paste a mixed-direction
+paragraph, press Left and enter a supplementary character before the
+layout arrives. At a final Latin letter and after `tail!` or `tail)`
+verify the splice before paint. After 65 exclamation marks require
+the key to wait. Undo must remove just the inserted character in each case.
+Measure dispatch, the edit and time through paint separately.
+A fast dispatch cannot qualify visual echo.
+
+The [multiline check](../host/windows/tests/multiline.rs) uses the native
+breaker as a reference. At 96 DPI, draw 20 rows of 64 bytes with two
+styled ranges per row. Warm up with 20 changes and time 200 single-unit
+replacements through `GdiFlush` on each document size. Require one new
+paragraph layout per replacement and compare the styled pixels with a
+fresh paint. The W2 timing bar still needs the shared breaker under D3.
+
+Reuse a [software Direct2D target](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1factory-createdcrendertarget)
+and its backing bitmap. Hide the [system caret](../host/windows/editor/src/tsf/line/caret.rs)
+before copying. [Flush GDI](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gdiflush)
+before publishing its new position. [Check](../host/windows/editor/tests/tsf.rs)
+the position during a copy, on failure, after a height change and on focus loss.
+An edit retires geometry. A transform invalidates layout before the next
+query. Test a real TSF composition and a hit on its glyph.
+
+[Hold the engine](../host/windows/tests/field.rs) until system input appears on
+the desktop. Check Contract echoes in order. Time from the first UTF-16 unit
+including both halves of a surrogate pair. Record first use separately, then
+50 warm replacements per character spread across a refresh period. Measure
+local flush and the first matching [desktop sample](../host/windows/tests/field/echo.rs).
+Exclude the blinking caret and require each glyph to reject the other samples.
+[Screen readback](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdc)
+can take another refresh if it starts before the copy. Report when sampling
+begins. These timings cannot establish scanout or qualify the presenter.
+
+In the [mounted field](../host/windows/form/src/desktop/field.rs), keep edits,
+selection, navigation, scrolling and replay inside the content clip. Repaint
+the padding and border on focus changes and whenever validating an update
+region, even for a key handled by TSF. It may cover a resize or scale change.
+
+[Mark the inner stroke](../host/windows/form/tests/desktop/services.rs)
+of the focused name field. Type A and require the mark to survive while
+the caret advances. Deliver `WM_PAINT` and require the focus color to
+return. Move focus away and back during resize. Check the inner stroke
+and the caret again. Keep the two UTF-16 units of the emoji in separate
+input calls for timing. Report the time spent waiting for the second
+unit separately when diagnosing a slow edit.
+
+With the [installed Japanese IME](../host/windows/tests/japanese.rs),
+type か, convert it to カ with F7 and commit with Enter. Clear the mark
+and underline. Escape during a second composition restores the text and pixels.
+With the [Microsoft IME key template](https://support.microsoft.com/en-us/windows/hardware/input-devices/microsoft-japanese-ime),
+select a committed カ in a scrolled note. Convert, F6 and Enter must yield か.
+Keep each splice inside the selection and the first line clipped. Check the
+screen rectangle and hit at each step. Repeat in a horizontally scrolled
+input after moving left from the end and selecting カ with Shift+Left.
+Keep the preceding word fixed and the field start clipped. One undo restores
+the selection and pixels. Redo restores か.
+
+After F7, focus a private input before Enter. End the mark, apply the private
+input guard and keep further typing out of the original field. On return
+with a one-unit limit, read the glyph through TSF and undo it as one group.
+With a zero-unit limit, require one corrective splice, the original selection
+and pixels, and empty history.
+
+On Windows 11 at 100% scale, press Space twice after か. Find the candidate
+[frame](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-windowfrompoint) below the TSF glyph rectangle.
+Move the field 190 pixels right and 51 down. Require the frame to follow exactly.
+Down changes the candidate, Up restores it and commit closes the frame.
+Allow updates after key release and compare text independently of order.
+
+Read the [display attributes](https://learn.microsoft.com/en-us/windows/win32/api/msctf/ns-msctf-tf_displayattribute)
+in [OnEndEdit](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itftexteditsink-onendedit).
+Underline the composition by one pixel and its [target clause](../host/windows/editor/src/tsf/conversion.rs)
+by two. Convert きょうはいいてんきです with Space. Right and Left must move
+the thick stroke without changing the text. Enter clears both strokes.
+
+For a field with a UTF-16 length limit, retain the starting rope and
+selection during composition. Track the untouched prefix and suffix
+across every change, including moves of the marked range. If a commit
+exceeds both the limit and the starting length, wait for the current
+TSF lock to end. The service can still read the proposed text and set
+its final caret after ending composition. Refuse further text changes
+in that lock. Restore the original selection, active end and side of
+the wrap with one compensating splice, then notify TSF.
+[Check readback and selection in the same edit session](../host/windows/editor/tests/tsf.rs).
+Verify the correction on both document sizes, then
+commit past a one-unit limit with the Japanese IME and start another
+composition. Test other input profiles, long paragraphs and
+bidirectional reflow separately.
+
+On Windows 11, [open the emoji picker](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
+with Windows + period. [Search for a fox](../host/windows/tests/emoji.rs)
+in the Emoji tab. Combined search can also return GIFs. Require a
+visible emoji item named with 🦊 and invoke that item through UI
+Automation. Replace a one-unit selection with the two-unit emoji. Search keys
+must stay in the picker. At the limit, check one undo and redo. One
+unit over, require the original pixels and selection with no undo entry.
+
+The shell can replace a result while the test reads its properties.
+On [`UIA_E_ELEMENTNOTAVAILABLE`](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-error-codes)
+during a lookup, find the control again within the same six-second
+deadline. Send each key and invoke each action once. Propagate any
+invocation error since the edit may already have taken effect. Check
+dismissal against the picker window itself.
 
 `exact3` commits to **one** text-editing architecture on Windows for all fields—plain inputs, decorated `textarea`s, and Markdown editors. Windowless RichEdit (`EXACT_INK_RICHEDIT`) is not carried; RichEdit is reopened only if a demonstrated requirement cannot be satisfied by the TSF path.
 
 - **Window-thread live editing store and local echo (`LLP 1172.023` E13; `LLP 1172.023.000` §5; `LLP 1172.015` §1, E9):**
   - `ITextStoreACP::RequestLock` (`TS_LF_READ` / `TS_LF_READWRITE`) invokes `OnLockGranted` synchronously on the UI thread, where the input method calls `SetText` and immediately reads back `GetText` and `GetTextExt`. An immutable scene `Snapshot` cannot take synchronous writes, and waiting on the off-thread engine deadlocks or violates `LLP 1172` P2.
   - Therefore, the focused field's **live editing store** (UTF-16-indexed buffer projection, selection, active composition range/attributes, local caret/line layout cache, and undo stack) lives as a **window-thread-owned object**—registered as a named live-state owner in `LLP 1172.023.000` §5.
-  - **Where shaping, breaking, and local echo run:** To keep local visual echo and `GetTextExt` live even when the engine thread is stalled, the live editing store updates the focused field's dirty line range on the UI thread using **`exact-textflow` (the same kernel line breaker—never a second breaking algorithm, preserving `LLP 1172.004` E1)** over cached DirectWrite runs (`D3`) and hands the updated glyph runs directly to the presenter for the active field. If a run's initial DirectWrite shape is not yet ready during a synchronous query, `GetTextExt` returns `TS_E_NOLAYOUT` and emits `OnLayoutChange` as soon as the UI-thread shape lands—never waiting on an engine revision.
+  - **Where shaping, breaking, and local echo run:** To keep local visual echo and `GetTextExt` live even when the engine thread is stalled, the live editing store updates the focused field's dirty line range on the UI thread using the shared `exact-text` line breaker (LLP 1186, LLP 1172.004 E1) over cached DirectWrite runs (`D3`) and hands the updated glyph runs directly to the presenter for the active field. If a run's initial DirectWrite shape is not yet ready during a synchronous query, `GetTextExt` returns `TS_E_NOLAYOUT` and emits `OnLayoutChange` as soon as the UI-thread shape lands—never waiting on an engine revision.
   - **Reconciliation with authored state:** Edits post edit transactions carrying `(displayed_revision, text_revision)` to the off-thread engine (`LLP 1172.015` E9). Authored engine writes respect `LLP 1172.015` E9's queued-edit and active-composition rules: no engine revision overwrites live composition or unacknowledged user edits.
   - **Locking and reentrancy:** Asynchronous `TS_LF_READ` → `TS_LF_READWRITE` upgrades enqueue cleanly; sink notifications (`OnTextChange`, `OnSelectionChange`, `OnLayoutChange`) fire only after the active lock releases (and with no mutable borrow held across the sink call), preventing nested `RequestLock` reentrancy.
   - **Admission (`LLP 1172.015` E9):** Classify TSF writes by **open composition state**, not by feature name (Windows voice dictation and the emoji panel frequently open a composition). Keystroke `beforeinput` and `maxlength` predicates compile to pure UI-thread checks over the snapshot. Active composition updates (`insertCompositionText`) are non-cancelable per Input Events Level 2; non-composition commits validate against the local predicate on commit or emit an immediate compensating `OnTextChange` rollback (verified in W2).
-- **Secure / password entry mode:**
-  - Microsoft documents `IS_PASSWORD` as unsupported and requires disabling text services to protect password input. When focus enters a password field, the shared editor enters **secure mode**: it detaches/disables both TSF text-service association (`ITfThreadMgr::AssociateFocus(hwnd, NULL, ...)` / disabled input context) and the legacy IMM32 input context (`ImmAssociateContext(hwnd, NULL)`), suppresses undo, clipboard-copy, spelling, and composition history, tags clipboard writes if ever enabled with `ExcludeClipboardContentFromMonitorProcessing`, and configures the UI Automation provider to set `IsPassword = true`, return an error from `ValuePattern::Value` (per Microsoft's Edit control UIA specification—never returning plaintext or a masked string), and withhold plaintext from `TextPattern`. W2 includes negative tests proving neither TSF, IMM32, nor an external UIA client can read password plaintext.
+- **Displayed geometry and live edits.** The published frame carries the
+  edit revision it paints. Only the focused store may advance it locally.
+  TSF and UIA read text and selection at that live revision. Use geometry
+  only when it belongs to that revision and the current transform. Otherwise
+  report layout unavailable and notify after layout. A delayed frame or
+  acknowledgment must never restore stale text, selection or composition.
+  Check with the presenter stalled while focus and DPI change.
+- **Secure entry.** The [password adapter](../host/windows/password/src/lib.rs)
+  uses the same document, UTF-16 decoder and grapheme boundaries. Its budget
+  is 360 counted lines for secure focus, masking and the password UIA provider.
+  Only the app receives edit splices. Keep no undo or composition history.
+  Suppress copy, cut and spelling. Send one bullet per grapheme to DirectWrite.
+  Map selection endpoints to the same bullet positions. Test 24 and 192
+  graphemes. The single-line trial scans the field once per projection.
+  - On focus, save and clear the [TSF association](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfthreadmgr-associatefocus)
+    and the [IMM32 association](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immassociatecontext).
+    An empty document manager can acquire a context on focus. Create a context
+    without a text store and set both [keyboard disabled and empty context](https://learn.microsoft.com/en-us/windows/win32/tsf/predefined-compartments)
+    before focusing it. Check the active window, document, context, both flags
+    and the absence of an IMM32 context on every input unit. On failure refuse
+    input and discard any pending surrogate. Restore the prior associations
+    before handing focus to the next field.
+  - The [UIA Edit provider](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supporteditcontroltype)
+    receives only the authored label and window handle. Set `IsPassword` to
+    true. Return `E_ACCESSDENIED` from both value getters. Withhold text
+    ranges in this trial. An external client can receive an empty default
+    string on a denied read. Compare with a native password control, then
+    [disable default values](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement-getcurrentpropertyvalueex)
+    and require an unsupported property or access denial. No client may
+    receive plaintext or bullets as the value.
+  - The [desktop check](../host/windows/tests/secure.rs) mounts a compiled
+    password field. Verify identical client pixels for distinct values of
+    equal grapheme count, zero units read through TSF, unchanged clipboard
+    sequence, separate-process UIA readback, refusal after a service switch
+    and ordinary editing after blur. Verify the same properties in a mixed
+    control tree before admitting secure fields in the runner.
+- **Mixed fields in W2.** Compile [Profile](../host/windows/form/app.contract)
+  at build time. The private editor also opens a compiled Contract form.
+  Keep the compiler out of the executable. The `host/windows/form`
+  ceiling covers the executable, admission, field routing, clipboard,
+  presentation and the adapter to the shared engine. Use a child window
+  per field or button to exercise focus, hit testing and UIA reads.
+  W3 still needs retained editing surfaces with shared clipping and stacking.
+  - Use one admission path for embedded and supplied plans. Before creating
+    a window, check the plan against the linked engine and require a fixed
+    tree of views, labels, plain fields and buttons. Each field owns a
+    distinct state slot. Its input action assigns the incoming text
+    directly to that slot. A supplied single-line input or button may
+    invoke a local action without arguments.
+    [Check every submit and press body](../host/windows/form/src/admit.rs)
+    after collecting all fields. Reject a write to any editor’s slot,
+    including one declared later in the form. Reject other handlers,
+    conditional mounts and app services. Only the embedded Profile may
+    use a password field during this trial.
+  - Publish the submit handler with the field (LLP 1211). Offer Enter to
+    TSF first. Never submit from a composition, a locked store or an
+    auto-repeat. Keep line breaks in a textarea. When the same field still
+    has focus, post the submit after pending edits, with the field identity,
+    displayed revision and local edit revision. End the typing group.
+    [Hold a frame](../host/windows/form/tests/plans.rs), edit, submit and
+    edit again. The review must show the submitted value while the field
+    shows the newer draft. [Check on Windows](../host/windows/form/tests/desktop/actions.rs)
+    that Undo restores the submitted text and focus stays in the field.
+  - For this trial use a [native button](../host/windows/form/src/desktop/button.rs)
+    with one constant caption. Let Windows handle Space, mouse input
+    and UI Automation. Handle Enter once per key press. Create controls
+    in reading order so Tab and Shift+Tab cross field and button boundaries.
+    Accept [clicks](https://learn.microsoft.com/en-us/windows/win32/controls/bn-clicked)
+    only from a mounted button. Queue its identity and displayed revision
+    alongside edits. Reject stale identities, clipping and overlapping
+    controls. Keep the shipping button design in D5.
+  - Initialize ordinary fields from the first scene in reading order.
+    Apply that text only at control creation. Check the mounted identities,
+    field policies and bounds before handing a page to the presenter.
+    [Test](../host/windows/form/tests/plans.rs) a two-field [draft](../host/windows/form/letter.contract)
+    with nonempty values and no test IDs. Reject aliased writes, dynamic policies and invalid plans.
+  - Give ordinary single-line fields a [Value provider](../host/windows/form/src/desktop/field/access.rs)
+    in the window's [COM apartment](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/ne-uiautomationcore-provideroptions).
+    Use the authored label and read both values from the live store.
+    Refuse [replacements](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-ivalueprovider-setvalue)
+    over the UTF-16 limit, with line breaks, during a text service lock or
+    during composition. Preserve selection on refusal. Group each accepted
+    replacement as one undo step. Notify listeners after posting splices.
+    Disconnect on teardown. Keep the private provider separate.
+    [From another process](../host/windows/form/tests/mixed.rs) replace one
+    letter with an emoji and 46 Japanese characters. Reject another unit
+    and a line break. Observe the change and keyboard undo in the Contract
+    preview and property events. Check the held pattern after focusing the
+    private field and after exit. Match native focus in the draft. Reading
+    Subject leaves focus in Message. SetValue moves it to Subject.
+  - Expose [Text and Text2](../host/windows/form/src/desktop/field/access/range.rs)
+    on ordinary fields. Use Edit for a single line and Document for multiple
+    lines. Report text changes after posting edits and selection changes
+    after paint. Keep the last reported selection while DirectWrite prepares
+    rows for a queued key. A text service can move the active end in a
+    layout callback. [Check the painted range](../host/windows/editor/src/tsf/viewport.rs),
+    active end and side of a soft wrap against the live selection before
+    sending the event. [Reject an intermediate view](../host/windows/tests/multiline/reflow.rs)
+    even when the text revision matches. Allow one selection. Refuse
+    selection changes during a text service lock or composition. Withhold
+    all text patterns on private fields.
+  - Expose the composition and target through [TextEdit](https://learn.microsoft.com/en-us/windows/win32/winauto/textedit-control-pattern).
+    Send changed text before target notifications. [Check externally](../host/windows/form/tests/desktop/conversion.rs)
+    for the final marked text on Enter and an empty string after
+    canceling new input or rejecting a commit. A reconversion that
+    restores existing text reports that text on dismissal and adds no
+    Undo step. Exclude text outside the composition.
+  - Keep [range endpoints](../host/windows/editor/src/tsf/span.rs) in
+    UTF-16 units. Each splice updates live endpoints, including on undo.
+    The document grows at either end. An insertion at the edge of other
+    ranges stays outside them. A collapsed caret follows inserted text.
+    Never split a surrogate pair on a capped read. Reject endpoints from
+    another field and disconnect held ranges when the field closes.
+  - Follow the [Windows text range rules](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementingtextandtextrange).
+    Use the editor's character and word boundaries. Use visual lines
+    where DirectWrite has laid out a paragraph and hard breaks elsewhere.
+    Promote format to word and page to document. A [failed move](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-move)
+    leaves both endpoints intact. Report read-only, hidden and italic
+    as false. Return the unsupported value for other attributes.
+  - [Check from another process](../host/windows/form/tests/desktop/ranges.rs)
+    that scrolling a range leaves the caret in place. At 96 DPI the
+    draft's 212-pixel field has 196 pixels between its insets. For 17
+    rows at a 22-pixel pitch require eight full rectangles and one
+    20-pixel rectangle. Count the line break with its text. Compare
+    the last wrapped line with Shift+Home. Test selection, search,
+    deletion and undo with a held range. Jump into a long offscreen
+    paragraph with Ctrl+End, type and undo. At each selection event,
+    sample the system caret before calling the provider. Require a caret
+    in the focused field, a visible final character and a selection at
+    the document end. Narrator qualification remains open.
+  - Keep drafts and selection on the window thread. Apply splices in order
+    to the corresponding Contract field on the engine thread. Reject foreign
+    mounts, skipped or replayed edits and references to future frames.
+    Each field owns its slot. Cache the last splice end in UTF-16 units
+    and UTF-8 bytes. Find the first endpoint from there or the start,
+    whichever is closer in UTF-16. For the second use the nearer of the
+    cache and the first endpoint. Check order and both boundaries before
+    joining UTF-8 slices. Reject [split emoji](../host/windows/form/tests/form.rs)
+    even if the remaining halves pair. Keep the draft, cache and revision on refusal.
+    On 2,048 and 16,384 lines of 64 bytes, [count](../host/windows/form/tests/edits/mod.rs)
+    original scalars visited during position lookup. Append, delete the append,
+    replace the last newline and append again. Require 0, 1, 1 and 0 visits.
+    [Time](../host/windows/form/tests/form.rs) alternating emoji insertion and
+    deletion near each end. Include the full string copy and Contract action.
+    Present every ten edits outside the timed interval.
+    Draw any revision released by acknowledgment without waiting for input.
+    A delayed frame may reposition a field but cannot replace its draft or selection.
+  - Allow one outstanding repaint. One flag records further damage and resize.
+    Only the matching reply clears it. Finish each revision at its own size.
+    Resample the viewport before the next request even after a mismatch.
+  - Return `TRUE` for a [WM_UNICHAR](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-unichar)
+    probe (`UNICODE_NOCHAR`). Leave the draft and any pending high
+    surrogate intact.
+    A focused field accepts a Unicode scalar through the same UTF-16
+    decoder as [WM_CHAR](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-char).
+    Ignore invalid scalars. Check the private field's input context
+    on each UTF-16 unit.
+  - Take the repeat count from the low word of the message flags.
+    Treat zero as a single press. Apply repeats to the completed character
+    in one typing edit, including when navigation has to wait for layout.
+    [Count the space freed by the selection](../host/windows/editor/src/lib.rs)
+    and insert as many whole copies as fit. When none fit, preserve
+    the selection and text. Test the name and private code fields with
+    65,535 repeats and space for one UTF-16 unit. [Check](../host/windows/form/tests/desktop/held.rs)
+    that a probe between surrogate halves preserves the character.
+    After a queued Home, type X and two emoji. Undo must remove all
+    five units after focus returns.
+  - After each character message, take a ready reply without waiting. [Check](../host/windows/form/tests/desktop/services.rs)
+    the old limit for that input and the new limit for the next one.
+    Adjacent `WM_CHAR` messages for the same focused ordinary field can
+    [share one redraw](../host/windows/form/src/desktop/field.rs).
+    Post each edit in order. Stop [reading ahead](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew)
+    after 32 UTF-16 units or 4 ms. Count the low word's repeats against
+    that budget. Each additional copy completed by a low surrogate
+    costs two units. Keep each message intact so one repeat still
+    applies to one selection and one length limit. Return a repeat
+    that would exceed the remaining budget to the pump. A first
+    message of 32 units or more gets its own redraw.
+    Recheck focus after each peek. Return other messages, including
+    whole scalars and quit. Draw private input individually.
+    [Split an emoji across draws](../host/windows/form/tests/desktop/held.rs).
+    Check fifteen copies after the split, a repeat that fills the
+    budget exactly, the next arrow and undo. [Observe events and the final caret](../host/windows/form/tests/desktop/ranges.rs) externally.
+  - When the 256-event form channel fills, [hold later events](../host/windows/form/src/delivery.rs)
+    in order on the window thread. Allow 16,384 slots including one for
+    close and 16 MiB of string capacity in that backlog. End the preview
+    on overflow or disconnect. Retry up to 64 events on every frame reply,
+    even during close or after a skipped copy. Release storage on drain.
+    [Check](../host/windows/form/tests/desktop/delivery.rs) both bounds and order
+    through a partial drain. Hold a frame across 384 edits, resize, focus
+    transfer and two close requests. Expect one close after all edits.
+  - On the [CPU presenter](../host/windows/form/src/desktop/paint.rs),
+    read the window's client size and DPI after drawing offscreen and
+    before copying the pixels. Skip the copy on a mismatch. Retire the
+    engine revision and return an empty viewport in the reply. Only a
+    copied frame that still fits can update the mounted fields. Otherwise
+    request the current size if no repaint is pending.
+    [Hold a page on the presenter](../host/windows/form/tests/desktop/held.rs).
+    Widen the window, then test a scale mismatch at the same pixel size.
+    Check the pixels and the reply. Return to the original size between
+    a skipped copy and its reply. The skipped frame must still leave the
+    field bounds alone. These two checks cannot make the final copy and
+    a concurrent resize atomic.
+  - During a separate presenter stall of at least 200 ms, measure desktop
+    echo in the mounted name field with the [same samples](../host/windows/tests/field/echo.rs)
+    as the isolated engine stall. Change focus and deliver a synthetic
+    DPI notification before releasing the page. Verify the last glyph,
+    the system caret, each queued splice and the final Contract label.
+    A synthetic notification leaves a physical scale transition open.
+  - In the private form use a Windows [shortcut menu](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
+    for right-click, Shift+F10 and the menu key. Keep an existing selection
+    when the pointer hits its text. Otherwise move the caret to the hit.
+    Anchor keyboard requests to the selection or caret. Offer the same
+    commands as the keyboard. Omit undo, redo, cut and copy on private
+    fields. Disable unavailable commands. The [menu loop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackpopupmenuex)
+    can dispatch messages. Check focus, the field binding, live revision
+    and selection again before applying a command. Cancel on any change.
+    [Dismiss an active menu](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-endmenu)
+    on close so the window pump observes the engine's final message.
+    W3 still qualifies the Forma menu and touch handles.
+  - Offer **Reconvert** only for a nonempty ordinary selection. Ask the
+    [system text service](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nn-ctffunc-itffnreconversion)
+    for a [convertible range](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nf-ctffunc-itffnreconversion-queryrange).
+    Require both permission and an exact match in UTF-16 units. Drop
+    the range before showing the menu. Query again after the choice
+    and repeat the focus and selection checks before [reconversion](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nf-ctffunc-itffnreconversion-reconvert).
+    [Select a syllable between emoji](../host/windows/form/tests/desktop/conversion.rs)
+    from another process. Check the Menu key, Shift+F10, commit, Undo,
+    Redo and dismissal after returning to the original reading.
+  - While the field owns mouse capture, extend a drag beyond the left
+    or right edge of an input or above or below a textarea. Use the
+    latest pointer position on each timer tick. Preserve the anchor and
+    stop at the document edge. Stop scrolling on reentry, release,
+    cancellation, focus transfer or capture loss. A [canceled timer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-killtimer)
+    can leave a message behind. Give each new timer its own identifier.
+  - Double-clicking ordinary text selects a word. Keep capture while the
+    second button press lasts. Extend by whole words and include the
+    starting word when reversing direction. Release capture if an edit
+    or another selection interrupts the gesture. The private field keeps
+    its single selection unit. [Test both directions](../host/windows/form/tests/desktop/services.rs)
+    and check that the next single click restores character selection.
+  - Publish Contract `maxlength` with the companion revision (LLP 1211
+    D3), even when the limit is the only change. Count UTF-16 units after
+    subtracting the selected range. An absent or negative limit permits
+    any length the store can address. A lower limit preserves existing
+    text and permits edits that leave it the same length or shorten it.
+    Apply the limit to the private document before masking.
+  - Reject an oversized insertion as a whole. Keep the selection, edit
+    revision and history cursor. Use the same rule for [TSF insertion
+    queries](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-queryinsert)
+    and writes. During composition allow marked updates, then check the
+    current limit against the pre-composition length at commit. Test a
+    [limit change during composition](../host/windows/editor/tests/document.rs)
+    and [paste and typing at the last unit](../host/windows/form/tests/desktop/services.rs).
+  - Give each ordinary field one [input scope](../host/windows/editor/src/tsf/scope.rs)
+    through `GUID_PROP_INPUTSCOPE`. Default to `IS_DEFAULT` for an input and `IS_TEXT` for a textarea.
+    Map literal `inputmode` values to [Windows scopes](https://learn.microsoft.com/en-us/windows/win32/api/inputscope/ne-inputscope-inputscope).
+    Use digits for numeric or number, number for decimal, SMTP address for email,
+    full telephone number for tel and the matching scopes for text, url and search.
+    These [keyboard hints](https://learn.microsoft.com/en-us/windows/apps/design/input/use-input-scope-to-change-the-touch-keyboard)
+    never filter edits. Refuse dynamic modes, unknown modes and `none` in the preview.
+    Return a value on [request](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-requestsupportedattrs)
+    or for a positional query under a read lock. Retain only the scope and give each [reader](https://learn.microsoft.com/en-us/windows/win32/api/inputscope/nf-inputscope-itfinputscope-getinputscopes)
+    its own array. Check TSF after changing [fields](../host/windows/form/contact.contract) and returning.
+    Keep passwords outside TSF. Qualify voice and touch input separately.
+  - Accept a literal `placeholder` on ordinary inputs and textareas in
+    the [private form](../host/windows/form/letter.contract). Draw it
+    with the empty field’s DirectWrite format only while the live store
+    is empty and outside composition. Use the light `::placeholder`
+    color from the same display revision (LLP 1211 D3) or `#58697a`.
+    Redraw the whole field interior when the hint appears or disappears.
+    Keep the authored name. Expose the hint as [HelpText](https://learn.microsoft.com/en-us/uwp/api/windows.ui.xaml.automation.automationproperties.helptext).
+    The hint occupies no document positions. [Clear and undo](../host/windows/form/tests/mixed.rs)
+    in both fields from a separate process. Check the hint pixels, empty
+    text ranges, single-line value and restored text.
+  - A service can edit the field without sending a key. After a TSF write
+    lock, request a paint if the document, selection or marked range
+    changed. A composition boundary outside the lock can also request a
+    paint. Drain pending edits once before rendering. The [form check](../host/windows/form/tests/desktop/services.rs)
+    writes through a real TSF edit session and changes the selection twice.
+    Require one Contract edit, visible text, a visible selection and no
+    repaint on the repeated selection.
+  - Give the [Windows caret](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createcaret)
+    to the focused field. Position it from the same layout as the TSF
+    range. Reserve the configured caret width in a scrolling input and
+    let Windows control blinking. Hide the caret while copying pixels and
+    release it during selection, when scrolled out of view and on blur.
+    Verify ownership and geometry with [GetGUIThreadInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguithreadinfo).
+    Two equally masked values must give the same caret rectangle.
+  - Draw [form labels](../host/windows/form/src/desktop/paint.rs) with DirectWrite on the CPU presenter thread.
+    Resolve text roles with the neutral light palette. Preserve literal alpha. Clip single-line labels to the viewport and trim overflow with an ellipsis.
+    [Check](../host/windows/form/tests/desktop/labels.rs) the background and [color glyphs](https://learn.microsoft.com/en-us/windows/win32/direct2d/color-fonts) at 150% scale.
+    Show the name and only the presence of a code and notes. The [desktop check](../host/windows/form/tests/mixed.rs)
+    verifies the app response, grapheme deletion, identical masks, pointer
+    placement, splitting and joining lines and denied code reads across
+    focus changes. Keep this executable separate from the plan runner
+    until general field admission qualifies.
+- **Undo and clipboard.** Exercise these commands in the private CPU
+  form and repeat them on the integrated W3 presenter. The [history](../host/windows/editor/src/tsf/history.rs)
+  belongs to one ordinary field. Group adjacent typing or deletion in
+  one direction until movement, a selection change, a separate command
+  or loss of focus. Treat a committed composition as one group and
+  discard a canceled or refused composition. Replay the affected span
+  as a new edit with a fresh revision. Restore the selection, active end
+  and side of a wrap. A new edit discards redo.
+  - Share unchanged rope leaves. Retain at most 128 groups and budget
+    1,048,576 UTF-16 units across the old and new spans. If the latest
+    edit alone exceeds that budget, retain only that group so the user
+    can still undo it. [Check](../host/windows/editor/tests/history.rs)
+    both limits, reversed selection, branch replacement and grouped
+    deletion through a grapheme and a newline.
+  - Use [Unicode clipboard text](https://learn.microsoft.com/en-us/windows/win32/dataxchg/standard-clipboard-formats)
+    with a terminator and CRLF on export, LF in multiline fields and no
+    hard breaks in single-line fields on paste. Bound each transfer to
+    16 MiB including the terminator in this trial. Refuse malformed text.
+    Prepare the allocation before clearing the clipboard. Apply a cut
+    only after a successful copy. Delayed clipboard rendering can dispatch
+    messages, so recheck focus, mount, revision and selection before
+    replacing text. Check secure input associations around a private paste.
+  - Run the [Unicode transfer test](../host/windows/form/tests/clipboard.rs)
+    on its own noninteractive window station. On the interactive desktop,
+    verify that copy, cut and undo on a selected code leave the mask and
+    clipboard sequence unchanged. Test delayed rendering by moving
+    the caret and changing focus before returning synthetic paste data.
+    Neither case may publish a splice. Replace a selected two-unit emoji
+    in the private field with a single letter. Require the same mask.
 - **Incremental text buffer and complexity law:**
   - The editor uses a line-indexed rope with dirty-range invalidation. Work per edit scales with inserted text, invalidated shaping context, and propagated reflow/reparse until line breaks stabilize (`LLP 1172.004` E6)—not full-document rebuilds on unrelated lines.
   - Isolated single-line edits in a 1 MiB / 16,384-line decorated file serve as a concrete benchmark case alongside long-paragraph, bidi, newline, and Markdown propagation cases.
-- **Word and grapheme segmentation:** Retire `exact2`'s hidden `MSFTEDIT_CLASS` `EM_FINDWORDBREAK` HWND. W2 selects between Windows' in-box `icu.dll` (`ubrk_open(UBRK_WORD)`, Windows 10 1903+) and WinRT `Windows.Data.Text.WordsSegmenter` for UAX #29 + CJK/Thai word boundaries, qualifying word-selection parity under `LLP 1115` against native Windows `EM_FINDWORDBREAK` behavior.
+- **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
+  uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
+  on the current hard line. Intersect word boundaries with grapheme starts.
+  Group adjacent punctuation, split identifiers at underscores and stop
+  at periods and commas even within numbers. Preserve internal apostrophes.
+  Arrows with Ctrl move between word starts. Use those stops for extending
+  selection, deleting words and double-clicking.
+  - Treat the [WM_KEYDOWN](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keydown)
+    repeat count for Backspace or Delete as a single request against
+    the text at dispatch. Count a selection as the first deletion.
+    Extend the range by one grapheme per remaining press, or one word
+    stop with Ctrl. Stop at the document edge. The private field counts
+    as a single word. Keep Shift+Delete on a selection as a cut.
+  - [Resolve the range](../host/windows/editor/src/lib.rs) before
+    changing text. For Backspace, restart the grapheme iterator at a
+    safe boundary before a block of preceding characters. Retain only
+    as many trailing starts as the request still needs. This avoids
+    rescanning a run of regional indicators for every flag.
+    [Check](../host/windows/editor/tests/document.rs) every selection
+    in a mixed string in both directions and remove 32,767 of 32,768
+    flags. [Compare Ctrl deletion](../host/windows/editor/tests/words.rs)
+    with extending the selection across empty lines. Require one edit
+    and [one undo](../host/windows/form/tests/desktop/held.rs) for a
+    single message that deletes two graphemes in an ordinary field.
+  - Keep at most one hard line of word offsets per store. Reuse the stops
+    only at the same document revision and inside that line, including
+    its end. Keep at most 65,536 offsets and no source text. Recompute
+    after a dictionary failure. Check a same-length edit, undo, redo,
+    deletion and crossing CRLF. On a long unchanged line, compare the
+    first Ctrl+Left with 100 repeats, excluding paint. Require p95 of
+    the repeats below a quarter of the median first move.
+  - A language-neutral tokenizer can split Chinese and Thai text into
+    individual characters. ICU supplies dictionary boundaries. On lines
+    with kana, merge stops inside kana-bearing tokens returned by the
+    [Japanese word segmenter](https://learn.microsoft.com/en-us/uwp/api/windows.data.text.wordssegmenter).
+    For example, keep `今日は` together in `今日は東京です`. Release the document
+    before calling WinRT. Recheck its revision, selection, direction and
+    lock afterwards. If the segmenter is unavailable, retain the ICU stops.
+  - Treat a password as one unit. Never send its value to either segmenter.
+    Compare ordinary word stops against [Rich Edit](https://learn.microsoft.com/en-us/windows/win32/controls/em-findwordbreak)
+    at every grapheme boundary in the [test corpus](../host/windows/editor/tests/words.rs).
+    Only the test creates a Rich Edit control. Use the same Windows
+    [manifest](../host/windows/Exact.manifest) for the MSVC apps and the
+    comparison. Omitting the Windows 10 compatibility declaration can
+    change the reference control's Chinese and Japanese segmentation.
 - **Windows editor capability and owner table (amends `LLP 1172.015` E8):**
 
 | Editing capability | Windows owner / API | Stage |
 |---|---|---|
-| CJK IME composition, reconversion, candidate placement | TSF `ITextStoreACP` + `ITfContextOwnerCompositionSink` + local `exact-textflow`/DirectWrite bounds | M3 W2/W3 |
-| Win+H voice dictation, emoji panel, touch-keyboard prediction | TSF `ITextStoreACP` (classified by open composition state) + `InputScope` + UIA `TextPattern` | M3 W2/W3 |
+| CJK IME composition, reconversion, candidate placement | TSF `ITextStoreACP` + `ITfContextOwnerCompositionSink` + local `exact-text`/DirectWrite bounds | CPU W2, integrated W3 |
+| Win+H voice dictation, emoji panel, touch-keyboard prediction | TSF `ITextStoreACP` (classified by open composition state) + `InputScope` + UIA `TextPattern` | CPU W2, integrated W3 |
 | Legacy IMM32 IME fallback | Default `DefWindowProcW` for `WM_IME_*` (no `winit` IMM32 subclassing) | M3 W3 |
 | Undo grouping and clipboard | Window-thread live editing store + Win32 clipboard | M3 W3 |
 | Spell check | Windows `ISpellCheckerFactory` (`spellcheck.h`) | M3 W3 |
-| Password / secure entry | Shared editor secure mode: disabled TSF association (`ITfThreadMgr::AssociateFocus(NULL)`) + disabled IMM32 (`ImmAssociateContext(NULL)`), suppressed undo/spelling/copy, UIA `IsPassword = true` with error on `ValuePattern::Value` and withheld `TextPattern` plaintext | M3 W2/W3 |
+| Password / secure entry | Shared editor secure mode: disabled TSF association (`ITfThreadMgr::AssociateFocus(NULL)`) + disabled IMM32 (`ImmAssociateContext(NULL)`), suppressed undo/spelling/copy, UIA `IsPassword = true` with error on `ValuePattern::Value` and withheld `TextPattern` plaintext | CPU W2, integrated W3 |
 | System caret for Magnifier | `CreateCaret` / `SetCaretPos` synchronized with displayed caret | M3 W3 |
 | Touch-keyboard invocation & occlusion inset | `IInputPaneInterop` / UIA focus + `LLP 1172.004` E2 visual viewport | M3 W3 |
 | Context menu & touch selection handles | Forma-spec context menu + painted touch handles (qualified in W3) | M3 W3 |
 | Password-manager / OS autofill parity | Documented Windows limit: Win32 apps without browser credentials rely on UIA/input scopes; declare supported scope explicitly in `LLP 1172.015` | M3 W3 |
 
-### D3. DirectWrite end-to-end on Windows from M3 day one, gated by required `LLP 1172.004` step 16
+### D3. DirectWrite on the CPU and production paths, gated by LLP 1172.004 step 16
 
 Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` E6, E13), gated by `LLP 1172.004` step 16's shaping-contract qualification:
 
@@ -85,16 +1203,413 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
 2. **Shaping (`IDWriteTextAnalyzer`) and required step-16 qualification:**
    - DirectWrite exposes `DWRITE_SHAPING_TEXT_PROPERTIES::canBreakShapingAfter` (bit 2, `0x0004`, per UTF-16 position from `GetGlyphs`, whose `clusterMap` and `glyphIndices` stay in ascending logical order for both LTR and RTL runs). That bit is intra-run and does not supply cross-run context dependencies or distinguish safe-to-break from safe-to-concatenate; where those E6 facts are unavailable, the kernel reshapes the paragraph (`LLP 1172.004` E6).
    - Automatic `opsz` belongs only to `IDWriteTextFormat`/`IDWriteTextLayout`; with `IDWriteTextAnalyzer`, the host explicitly instances `IDWriteFontFace5` via `IDWriteFontResource::CreateFontFace` with resolved optical-size (`opsz`) and variation coordinates per size, keying shaped runs by face, size, variation axes, and measuring mode.
-   - **Preliminary contract probe + complete step-16 gate & fail branch:** `trials/directwrite-shaping/` serves as the preliminary hostless shaping-contract probe (exiting nonzero on invariant, edit-equivalence, or missing Chrome opportunity failures; verified live on Windows 11 NT 10.0.26200 across the 271-paragraph Chrome corpus with 0 missing / 5 extra of 17,220 opportunities, matching `exact-textflow`'s baseline). Before Slice W3 retires Parley, the **complete step-16 qualification** (painted-path timing on edits and width changes against reference plus the 200-string `LLP 1115` comparison) must also pass. **Fail branch:** if complete step 16 fails, M3 Windows keeps Parley (or HarfBuzz) shaping over DirectWrite font discovery and grayscale rasterization behind the `LLP 1172.004` E6 seam—applying `LLP 1172.004` E13's advance audit and explicit variation-axis mapping wherever shaper and rasterizer differ—while the failing script or boundary case is fixed.
+   - **Shaping probe and step 16.** The reference probe is at
+     `a502d78770:trials/directwrite-shaping/`. Adapt its shaper to
+     `exact_layout::Shaper`, map clusters to paragraph byte offsets, reverse
+     glyph order for odd bidi levels, and use `exact_text::lines::Prepared`
+     with the recorded words and fixed vertical metrics.
+     On Windows x64 (NT 10.0.26300), this comparison at width zero covers
+     271 paragraphs and all 17,220 reference opportunities. The two extra
+     Thai breaks and three extra Burmese breaks match the five differences
+     in `text/engine/tests/css_text_and_shaping.rs`. All seven edit probes
+     match fresh shaping but each reshapes the whole paragraph twice.
+     Recorded dictionary boundaries and fixed metrics qualify neither native
+     fallback nor incremental editing.
+   - **Live segmentation.** At 144, 320 and 572 DIPs, compare the first
+     non-space source byte of every line in the same corpus. Use Segoe UI
+     regular at 16 DIPs and each paragraph's locale and direction. Call
+     the Windows ICU word iterator on the text requested by the breaker.
+     On x64 build 26300 with ICU 72.1.0.4 this matched DirectWrite
+     whole-word wrapping in 751 of 813 comparisons. Recorded words
+     matched in 750. Only two Khmer layouts changed between the trials.
+     Check the shared breaker's zero-width opportunities against
+     [native cluster flags](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_cluster_metrics).
+     In 60 of the 62 differences, including every Burmese and Thai case,
+     one side used a break the other did not offer.
+   - **Line ends.** For the two remaining cases, vary the width one
+     [layout unit](../layout/unit/src/lib.rs) at a time. The following
+     paragraph indices and UTF-8 offsets start at zero.
+     In `ar-al-bukhala` paragraph 2, the line from byte 994 through
+     the last visible glyph before byte 1075 measures 320.015625 DIPs.
+     The shared fit rule accepts it at 320. DirectWrite first accepts
+     it at 320.015625. Preserve the shared allowance.
+     In `ja-kumo-no-ito` paragraph 6, the line starting at byte 93
+     differs at 144 DIPs. Shaping only `でご` instead of `でございます`
+     can widen `ご` at byte 123 by 0.796875 DIPs in Yu Gothic UI.
+     The glyph ID stays the same. Check placement as well as identity
+     when deciding whether a run can be reused at a break.
+   - **Shape the requested context.** The [analyzer trial](../host/windows/editor/tests/shaping/run.rs)
+     shapes the requested context in one resolved face, script and
+     direction. Return only whole clusters in the target. Map the
+     UTF-16 units back to paragraph bytes and reverse the glyphs at
+     odd levels. Refuse a target that cuts a cluster. Publish neither
+     break nor concatenation guarantees. With the first two letters
+     of `بببب`, using the whole paragraph for an isolated request
+     changes the last letter from final to medial. The same shortcut
+     changes the width of `ご` above.
+   - **Compare line ends after an edit.** [Append and remove](../host/windows/editor/tests/shaping/context.rs)
+     `ざいます` after `でご`. At each integer width from 16 through
+     80 DIPs, compare the line and trailing edge of each character
+     with the [recorded browser ranges](../host/windows/editor/tests/shaping/yu-gothic-ui.txt).
+     Use Yu Gothic UI Regular at 16 DIPs. In Chrome set `lang=ja`
+     and `white-space: pre-wrap`. On Windows use the editor's default
+     locale. Multiply font size and width by 1, 1.25, 1.5 and 2
+     at one device pixel per CSS pixel. On x64 build 26300,
+     the shared breaker matched Chrome 158 on all 260 layouts.
+     Its 1,560 edges were within 0.014 device pixels. Require at
+     most 0.02 and restore the original lines after removing the
+     suffix. Native DirectWrite layout broke differently at 22,
+     24 and 35 DIPs at each scale. At 25 DIPs and scale 1, both
+     fit two letters. The native trailing hit was 23.6328125 pixels
+     from the left edge, against 24.4375 in Chrome. Comparing line
+     starts and visible ink alone misses this difference.
+   - **Caret positions after wrapping.** For a plain left-aligned
+     paragraph with base level zero, [use the visual clusters](../host/windows/editor/tests/shaping/caret.rs)
+     and keep the source byte and side together. The trailing side
+     at a soft wrap belongs to the previous row. Apply
+     [UAX #9 L1](https://www.unicode.org/reports/tr9/#L1) to spaces
+     at the end of the line. The paragraph run can still have odd
+     level there. Read the advances used for drawing and group all
+     glyphs of a cluster before choosing the nearer edge.
+     [Insert and undo](../host/windows/editor/tests/shaping/keyboard.rs)
+     through the Windows store. At 96, 120, 144 and 192 DPI compare
+     the offset, side and row with native layout. Check positions
+     within 0.02 device pixels. For a left-to-right trailing edge,
+     measure the line in isolation. At 144 DIPs, wrap 48 copies of
+     `Waving` in Segoe UI Regular at 16 DIPs. The second line ends
+     in W before the next line's a. At 96 DPI the native paragraph
+     gives 137.75 pixels. The line on its own, the shared breaker and
+     Chrome 159 give 138.375. Check all four scales.
+     On Windows x64 build 26300 eight points per row over 120,269
+     rows matched native offsets and sides. Keeping the run direction
+     instead of resetting spaces changed 70,320 hits without moving
+     the caret. The 1,362 differences over 0.02 pixels fell at Japanese
+     line ends. Check the last character's range in Chrome with
+     Segoe UI followed by Yu Gothic UI. The largest difference from
+     the shared edge was 0.013671875 pixels. Keep the trial separate
+     until it handles the rest of the editor's geometry and meets the
+     complete path requirement of step 16.
+   - Use the same `text/engine` decisions for installed faces, glyph runs,
+     caret geometry and line breaks on both presenters. Check real font
+     metrics, missing glyphs, bidi carets and captured grayscale pixels
+     at 100%, 125%, 150% and 200%. Run the 200-string LLP 1115 comparison
+     and measure edit and width-change work against fresh layout. Repeat
+     step 16 on the integrated production path. Test the editor through
+     the E6 interface independently of selecting the shaper. If it fails, demonstrate a
+     compatible alternative shaper through E6 with explicit variation axes
+     and the E13 advance audit. Keep affected plans closed until one passes.
+   - **Long runs.** On Windows x64 build 26300, with Segoe UI at 16 DIPs,
+     [`GetGlyphs`](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextanalyzer-getglyphs)
+     accepted 32,000 copies of `a` and returned `E_INVALIDARG` at 32,001.
+     The [analyzer trial](../host/windows/editor/tests/shaping/run.rs)
+     shapes one script, level and face at a time. Overlap calls by at
+     least 512 UTF-16 units. Choose grapheme boundaries and join only
+     where complete clusters inside the overlap agree on source ranges,
+     glyphs, placement and text properties. Widen the cluster indices
+     before combining the results. Reject a missing boundary or a mismatch.
+     Repeat with limits of 32,000 and 24,001 to move the joins.
+   - **Joining across draws.** [Compare](../host/windows/editor/tests/shaping.rs)
+     the result with the glyphs and clusters from
+     [native layout](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextrenderer-drawglyphrun).
+     For 65,536 copies of Arabic beh, use a single 31-letter draw to
+     identify initial, medial and final forms. On build 26300 the native
+     layout restarts joining every 16,000 units. It changes eight glyphs
+     inside lines both without wrapping and at 572 DIPs with the Notes
+     format. The overlapping calls preserve the medial forms. Require
+     this check on the final painted path. Matching the long native
+     layout alone would preserve the error. The trial does not establish
+     a universal context bound for E6.
+   - **Cost of full reshaping.** Repeat `A paragraph with words العربية and spaces. `
+     to fill 65,536 UTF-8 bytes, padding the remainder with `x`. Alternate
+     one initial letter near the middle between A and B. Time one complete
+     shape in an optimized build, discard four warmups and take observation
+     38 of 40 sorted samples. The isolated adapter took 153 ms at p95.
+     Reusing each fallback span's font face and indexing the runs reduced
+     this to about 20 ms. This already exceeds the 16 ms echo budget,
+     excluding layout and paint. Require bounded invalidation or a qualified
+     fallback before coupling the editor cache to a shaper.
+   - **Reuse after an edit.** Repeat that measurement with `A 東京の電車と駅 `
+     and alternate inserting and removing B before the middle A. Reanalyze
+     script, direction and breaks across the paragraph. Reuse only entire
+     unchanged runs with matching face, axes, scale, script, direction and
+     style. On Windows x64 build 26300, resolving fonts again took 140 ms
+     p95 including shaping. Tracking the 256-unit UTF-16 blocks read by
+     [font fallback](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_2/nf-dwrite_2-idwritefontfallback-mapcharacters)
+     and moving unaffected mappings with the text cut this to 9.6 ms.
+     The result and cache retained 5.84 MB of Rust buffers. Keep this
+     experiment isolated. Matching the text read does not establish that
+     a changed position or remaining length preserves the mapping. Require
+     fresh comparisons after edits and font changes, a memory bound and
+     the E6 checks before using it for layout.
+   - **Short font runs.** Asking for the entire remaining text at
+     each font change can make the total length requested quadratic.
+     In the [analyzer trial](../host/windows/editor/tests/shaping/spans.rs),
+     keep the first four requests unchanged. A short prefix often
+     precedes one long run. Then start with 32 UTF-16 units and extend
+     to a grapheme boundary. When the mapping reaches the cut or stops
+     one unit before it, quadruple the request from the same position.
+     Stop growing at paragraph end. Reject zero and oversized replies.
+
+     Within one analysis at fixed font options, direction and locale,
+     keep at most 128 results for complete local sources of up to 64
+     units. Both ends must be grapheme boundaries. Query each local
+     source at offset zero. Match all its units before sharing a result.
+     Use the paragraph source for larger requests and for a start
+     inside a grapheme. Discard the cache at the end of the analysis.
+
+     [Compare each mapping](../host/windows/editor/tests/shaping/reference.rs)
+     with a full request at its original offset. Require the same range,
+     scale and face, including agreement on missing fonts. Compare
+     the final clusters, glyphs, placements and breaks after edits.
+     On Windows 11 x64 build 26300, 2,013 shaping comparisons agreed.
+     Across four scales, 119,528 line ranges and Home hits and 1,080
+     sampled views matched native layout. These checks do not prove
+     that removing context always preserves fallback. Keep this in
+     the trial until step 16 qualifies it.
+
+     At 96 DPI and 572 DIPs, measure from a known edit offset through
+     software paint. Both paths reuse the previous paragraph. After
+     four warmups, alternate inserting and removing X for 40 edits.
+     Take the 38th sorted time in each run and the median across four
+     paired runs. For 1,024 copies of `A 東京の電車と駅 ` between 東京 and
+     W, p95 at the start of the last line fell from 52.32 to 5.37 ms.
+     Joining the [recorded paragraphs](../text/engine/tests/breaks.txt)
+     by language gives 4,800 UTF-16 units each. Midpoint edits fell
+     from 175.67 to 27.92 ms in Japanese and 36.15 to 19.76 ms in
+     Chinese. Both still exceed 16 ms before input delivery and
+     presentation are counted.
+   - **Identical font requests after an edit.** In the same trial,
+     keep up to 2,048 complete local sources for the next analysis
+     of one ordinary field. Retain only entries used in the latest
+     analysis. Invalidate on a change of font collection, style,
+     locale or direction, an empty field or a failed mapping. Never
+     retain private text. The keys hold at most 256 KiB of UTF-16
+     after an update. Allow for both tables during the update and
+     measure the table storage and live font objects separately.
+
+     Repeat the four paired prose runs with short requests on both
+     paths. Keeping results across edits reduced p95 through software
+     paint from 28.05 to 8.21 ms for Japanese and 19.87 to 7.28 ms
+     for Chinese. This leaves the first layout, font changes, actual
+     keyboard echo and the context checks in step 16 open.
+   - **Repeated runs within a paragraph.** Recompute fallback, script,
+     direction and breaks on every edit. Within one shape at fixed style
+     and locale, keep up to 128 whole calls of at most 64 UTF-16 units.
+     Match text, resolved face, scale, script, shape flags and level.
+     Move each cluster to its new source range. Compare captured faces
+     with [`IDWriteFontFace5::Equals`](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_3/nf-dwrite_3-idwritefontface5-equals).
+     Separate objects can describe the same face. On x64 build 26300,
+     repeat `Latin עברית كتب ` 4,096 times and append `tail`. Alternate
+     adding and removing 🦊 before the final letter. With the same p95
+     method, reuse cut shaping from 54.1 to 7.6 ms. Numbering each
+     Latin word from `L0000` to `L4095` raised that to 17.7 ms.
+     Repeating `A 東京の電車と駅 ` 1,024 times took 56.0 ms with reuse.
+     The isolated trial excludes wrapping and paint. Repetition alone
+     cannot bound editing latency.
+   - **Positioning a single line.** Check the origin of each draw and
+     both [caret positions](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)
+     of sampled clusters. Adding the advances across the line can
+     reproduce `GetMetrics` while missing the painted end by hundreds
+     of pixels. Accumulate advances within each draw and position the
+     draws in visual order. For a right-to-left cluster, subtract the
+     preceding advances from the origin, then subtract its width to
+     get its left edge. Add the width back for its leading caret.
+     Preserve that order of operations when comparing `f32` results.
+     For a long English run, shape across draw boundaries and break
+     the draws at the last space within 16,000 units. Verify these
+     observed boundaries for the sample only.
+   - **Paint comparison.** On x64 build 26300, use the shared bidi
+     order and software Direct2D with grayscale antialiasing. Compare
+     plain glyph runs and [color runs](https://learn.microsoft.com/en-us/windows/win32/directwrite/color-fonts-preview)
+     with `DrawTextLayout`. Sample the start, middle and end of a
+     scrolled line. Seven lines before and after inserting 🦊 at four
+     scales matched on 17,592 caret checks and 392 pixel comparisons.
+     At 96 DPI, time a fresh layout through painting the last 406 pixels,
+     excluding presentation. With the same 40-pair method, p95 fell
+     from 95.1 to 15.2 ms on the repeated mixed line and from 96.3 to
+     25.9 ms on its numbered variant. It rose from 8.3 to 12.0 ms on
+     the English line and from 115.4 to 123.4 ms on the Japanese line.
+     Keep the trial separate. It omits wrapping, selection, decorated
+     runs and edits inside a cluster.
+   - **Wrapped editing.** Use Segoe UI at 16 DIPs, a left-to-right
+     paragraph, preserved spaces and emergency wrapping. Give the shared
+     breaker the advances and source clusters from a fresh shape of the
+     whole paragraph. Compare the range of every line, the offset and
+     side hit by Home and the pixels at the start, middle and end.
+     Use eight copies of `Latin עברית كتب ` between `東京` and `W`.
+     At 153 DIPs and 120 DPI, offering the rounded 191 pixels put Home
+     on the last line at UTF-16 offset 114. Scaling the logical width
+     plus the allowance put it at 129, on the trailing side.
+   - **Fractional scale.** On x64 build 26300, sweep eight short
+     paragraphs at each whole width from 144 through 572 DIPs and all
+     four scales. Compare with layout at 16 DIPs scaled only for paint.
+     Of 13,728 comparisons, the rounded native offer differed in 216.
+     In 142 the final Home changed. Adding the scaled allowance after
+     rounding left 202 differences. Scaling the logical offer including
+     the allowance matched all 13,728. Include repeated spaces, Hebrew
+     with digits, joining Arabic, unbroken English, Japanese and emoji.
+   - **Time to paint after Home.** At 96 DPI and 572 DIPs, repeat the
+     mixed phrase 4,096 times with the same prefix and suffix. Start
+     with fresh layout, find Home on the last row, insert X, lay out
+     again and draw the last seven rows with software Direct2D.
+     In 40 alternating pairs after four warmups, p95 was 186 ms with
+     native layout and 71 ms with the shared breaker. With 1,872
+     copies of `A paragraph with words and spaces. ` it rose from
+     14 to 45 ms. Exclude presentation and readback. Keep this adapter
+     separate. Reading the original glyphs for an isolated range does
+     not prove that the requested shaping context produces them.
+   - **Reusing lines in the trial.** Shape the entire paragraph after
+     each edit. Compare complete runs before the edit, including text,
+     direction, script, faces, clusters, glyphs and positions. Replace
+     the suffix from the first run that changed or contains the edit.
+     Across seven paragraphs at four scales, check the original and
+     four insertions and their reversals. All 117,036 line ranges and
+     Home hits and 756 views matched DirectWrite on x64 build 26300.
+     With the edit position already known, alternate inserting and
+     removing X at the last Home position. In 40 pairs after four
+     warmups, p95 through paint fell from 40.1 to 11.9 ms on the long
+     mixed line and rose from 25.1 to 27.7 ms on English. Both paths
+     use the shared breaker. Keep native layout in the app.
+   - **Restarting inside an English run.** Extending the comparison
+     through matching clusters still revisited all 936 English rows.
+     The breaker needs a restart at a line boundary. In the trial,
+     for level-zero ASCII runs over 256 bytes, give the breaker
+     separate handles to the same face after each space that forms a
+     complete cluster with `canBreakShapingAfter`. Keep the original
+     glyphs. Compare complete clusters and placements before the edit
+     in both full shapes. Stop at the preceding matching space. If
+     eligibility changes, stop before that run to retire stale handles.
+     With the same paired method, the English edit revisited three
+     rows and took 10.7 ms p95 through paint against 25.6 ms for
+     fresh layout. Across four scales, 192 edits crossing the length
+     threshold or changing the text and script matched all 4,520
+     native line ranges and Home hits and 576 views. Keep this
+     experiment separate. It relies on shaping the whole paragraph
+     on every edit and supplies no general concatenation guarantee.
+   - **Cost of isolated requests.** Repeat the preceding comparison
+     using the requested context for every partial run. For the
+     first measured English insertion the shared breaker asked for
+     36 partial runs with reuse and 936 with fresh layout. With the
+     position known, p95 through software paint was 11.0 ms with
+     reuse and 32.6 ms with fresh layout.
+     The reused path still took 28.7 ms for the middle of the mixed
+     paragraph and 61.9 ms for the Japanese edit. Full paragraph
+     analysis and shaping still run after every edit. Keep the
+     editor on native layout until step 16 passes.
+   - **Reusing both sides of an edit.** Compare runs from each end
+     after shaping the whole paragraph. For the suffix, shift source
+     ranges by the edit delta and require the same text, analysis,
+     face, axes, clusters, glyphs and placements. Inside a long
+     ASCII run use the matching spaces described above. Keep the
+     handles of unchanged spans when other spans move. The
+     [repeated-word check](../host/windows/editor/tests/shaping/retained.rs)
+     uses each preparation window's source range (LLP 1186 E9)
+     to distinguish identical words. Check all six edits against
+     fresh lines and native glyphs, advances and line starts.
+     In the separate trial, all 119,528 line ranges and Home hits
+     and 1,080 views matched native layout at four scales.
+     For the first midpoint insertion the shared breaker visited
+     three rows in the long mixed paragraph and two in English.
+     In two paired runs through software paint at 96 DPI, English
+     midpoint p95 fell from 32.2 to 11.1 ms and from 29.9 to 10.3 ms
+     against prefix reuse. For 512 copies of `🦊a אב 12 z ` between
+     `東京` and `W` at 320 DIPs, the changed lines did not converge
+     early. Retries raised the first insertion from 1,564 to 3,454
+     shape requests and p95 from 33.6 to 38.6 ms and from 21.0 to
+     22.4 ms. The position was known in each pair. Keep the trial
+     separate until the retry cost and step 16 are resolved.
+   - **Bound repeated preparation.** Apply [LLP 1186 §5.6](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9)
+     to the same edit. Count the bytes in the edited document so
+     a large paste contributes to the size of the next request.
+     [Insert and remove](../host/windows/editor/tests/shaping/retained.rs)
+     1,025 copies of `cat ` at word 26 of 128 in a 240 DIP field. Require
+     at most two attempts for the paste. Check every line start, glyph
+     and advance against native layout and every line against a fresh
+     layout with the same font handles.
+     On x64 build 26300 the midpoint emoji insertion visited 109 rows
+     and made 2,236 shaping requests. The first insertion in each of
+     the other nine workloads kept its row and request counts.
+     Run four pairs, reversing order in the middle two. In each run
+     measure 40 edits after four warmups at 96 DPI. The median of
+     the four reflow p95s fell from 3.21 to 2.19 ms. This interval
+     includes preparing and updating lines after verifying the font
+     handles. It excludes the initial shape and painting. The median
+     through software paint fell from 28.58 to 24.93 ms, but the
+     prefix control also varied. The position was known. Keep the
+     16 ms echo target open.
+   - **Fallback after insertion.** At a native run boundary inside
+     a grapheme, [try the mapped faces](../host/windows/editor/tests/shaping/spans.rs)
+     in source order. Keep one run for the grapheme and require
+     coverage of every scalar. Refuse the trial if none qualifies.
+     Mapping X to Segoe UI and its Thai tone mark to Leelawadee UI
+     splits a grapheme. Leelawadee UI covers both.
+     Check the result for missing glyphs. Face coverage alone cannot
+     establish joining or placement.
+     [Compare the requested bytes](../host/windows/editor/tests/shaping/run.rs)
+     before reusing the glyphs of an entire run. Removing hidden
+     controls can leave an empty buffer. A virtual joiner can occupy
+     the same offsets as different text. Shape these requests in their
+     own buffers and let the engine restore the source offsets.
+   - **Compare paragraph edits.** At 96 DPI, use Segoe UI at 16 DIPs,
+     left-to-right base direction, empty locale, preserved spaces
+     and emergency wrapping. In each of the 271 paragraphs above
+     insert X at the grapheme boundary at or before the middle scalar
+     and then remove it. At 144, 320 and 572 DIPs on x64 build 26300
+     all 2,439 states matched fresh shared layout after mapping the
+     retained handles. All 3,503 sampled views matched fresh software
+     paint. Native DirectWrite matched the shared line starts in
+     2,254 states. Final-row Home hits differed in 139.
+     In Chrome 158 follow Segoe UI with Yu Gothic UI, Malgun Gothic,
+     Leelawadee UI, Microsoft JhengHei UI, Nirmala UI, Myanmar Text,
+     Segoe UI Emoji and Segoe UI Symbol, in that order.
+     Compare the last rectangle of each scalar's range. After a
+     visible soft hyphen the first rectangle can repeat the hyphen.
+     With Windows ICU 72.1 the shared breaker matched 2,434 states.
+     The five differences concern the Khmer break at byte 6,037 of
+     paragraph 220, counting from zero. Supplying only Chrome's word
+     boundaries to the shared breaker brought agreement to 2,439.
+     Keep Windows ICU in the trial. Using token starts and ends
+     from WordsSegmenter with `km-KH` gave 38 matches in 54 Khmer
+     states against ICU's 49.
+     Repeat at the scalar midpoint even when it splits a grapheme.
+     This moves the insertion in 13 paragraphs. With the fallback list,
+     Windows ICU matched 2,423 states and recorded words matched
+     2,428. With only Segoe UI specified in Chrome, Windows ICU
+     matched 1,444. Record fallback separately from wrapping.
+     These comparisons leave glyph positions, other scales and the
+     integrated step 16 checks open.
+   - **Retry size on the corpus.** Count shaping calls for the 1,626
+     insertions and removals at each of the two kinds of midpoint.
+     Compare doubling, tripling, quadrupling and multiplying by six
+     after a miss, all with the same limit on partial attempts.
+     Quadrupling gave 55,594 calls at grapheme boundaries and 57,628
+     at scalar boundaries, against 56,087 and 58,439 with the old
+     line count rule. Multiplying by six saved 181 more calls at
+     grapheme boundaries but cost 23 more at scalar boundaries and
+     252 more for the midpoint emoji insertion. Keep four as the
+     multiplier. Larger windows can prepare text past convergence.
+     At 144 DIPs, removing X at the scalar midpoint of Khmer
+     paragraph 220 needed 757 calls against 634. All four schedules
+     incurred that increase. The result for every line and sampled
+     view must agree with fresh layout regardless of retry size.
+   - **Retained memory.** At 572 DIPs and 96 DPI use 1,024 copies of
+     the mixed phrase between `東京` and `W`. Change L to Z every
+     24 phrases, moving forward 40 times. Read process
+     [private committed bytes](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex)
+     after painting each edit. Keeping a whole preparation for each
+     surviving line left 77.0 MB committed at the end. Keeping the
+     line's edit boundaries (LLP 1186 E9) left 13.6 MB. In reverse
+     order the readings were 20.2 and 12.9 MB. All 220 lines matched
+     fresh layout in each run.
 3. **Rasterization:**
-   - **M3 day one:** DirectWrite grayscale rasterization into Ink's `R8_UNORM` atlas, using `IDWriteGlyphRunAnalysis::GetAlphaBlendParams` (gamma/contrast) and matching measuring modes, qualified visually and in advances against DirectWrite output.
+   - **Ink candidate.** DirectWrite grayscale rasterization into Ink's `R8_UNORM` atlas, using `IDWriteGlyphRunAnalysis::GetAlphaBlendParams` (gamma/contrast) and matching measuring modes, qualified visually and in advances against DirectWrite output.
    - **Colour emoji (runtime capability detection):** Probe `IDWriteFactory8` and `IDWriteFontFace7::CreatePaintReader` via COM `QueryInterface` at runtime (`IDWriteFactory8::TranslateColorGlyphRun` with `DWRITE_PAINT_FEATURE_LEVEL_COLR_V1`), falling back cleanly to `IDWriteFactory4::TranslateColorGlyphRun` (COLRv0 / bitmap / SVG) and grayscale on Windows 10 1903+ and older Windows 11 builds. The COLRv1 paint-tree rasterizer cost and visual output are priced and verified against DirectWrite output (not advances alone).
    - **ClearType as a measured opt-in row:** Ink's coverage atlas is `R8_UNORM` and its swap chain is premultiplied (`exact2`'s `host/ink/src/device/d3d11/composition.rs:211-220`), so ClearType requires three-channel RGB coverage, dual-source blending, and provably opaque surfaces (excluding opacity groups, layer targets, and non-integer transforms). ClearType is not an M3 day-one requirement and enters only as a measured follow-up row.
-4. **Pay for what you use (P9):** Once step 16 passes, Parley, swash, and `fontique` leave Windows builds.
+4. **Pay for what you use (P9).** Verify that unused text backends are absent from the linked product.
 
-### D4. D3D11 `exact-ink` default, lazy GPU bounds, measured software-adapter arm, and split Spike W1
+### D4. D3D11 candidate, lazy GPU bounds, measured software-adapter arm, and split Spike W1
 
-1. **Hardware-GPU default and scoped `wgpu`/`naga` rule:** Hardware-GPU Windows windows render through `exact-ink` on D3D11 over `exact3`'s retained scene (`LLP 1172.023.006` D1–D3). `exact-ink` and the Windows UI host link **no `wgpu` or `naga`**, and any Windows app whose **generated reachability set** (current plan, data code, and declared update envelope; `LLP 1172.006` E8, `LLP 1172.014` E7) reaches no GPU canvas or game links neither (P9). Apps whose reachability set includes games or GPU canvases link the optional `gpu/` runtime (`LLP 1183` D0–D1) and compose via W1a's cross-device surface contract.
+1. **Proposed hardware path and scoped `wgpu`/`naga` rule.** W1 evaluates `exact-ink` on D3D11 over `exact3`'s retained scene (`LLP 1172.023.006` D1–D3). `exact-ink` and the Windows UI host link **no `wgpu` or `naga`**, and any Windows app whose **generated reachability set** (current plan, data code, and declared update envelope; `LLP 1172.006` E8, `LLP 1172.014` E7) reaches no GPU canvas or game links neither (P9). Apps whose reachability set includes games or GPU canvases link the optional `gpu/` runtime (`LLP 1183` D0–D1) and compose via W1a's cross-device surface contract.
 2. **Lazy GPU initialization and pre-registered warm-hidden bounds:**
    - **Cold-hidden:** A process launched `--login hidden` or running windowless creates **zero** D3D11 devices, swap chains, or GPU driver threads before a window is requested to show (formalizing `exact2`'s `prepare_window_painter`).
    - **Warm-hidden:** When a `keepRunning` window hides after being shown, transient render targets, back buffers, and unmounted canvas bitmaps release immediately. Before executing W1b, the W1b trial plan fixes explicit numeric rejection ceilings for cold-hidden private bytes, warm-hidden private bytes, and first-show / repeat-show p50 and p95 reveal latency on a named reference workload (resident utility shell at 100% and 150% DPI on the reference Windows 11 x64 machine). Retaining a trimmed D3D11 device (`IDXGIDevice3::Trim`) is chosen over full teardown only if it satisfies the fixed warm-hidden RAM ceiling and beats teardown on repeat-show p95 reveal latency.
@@ -103,7 +1618,10 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
    - Target **≤ 16 ms** per 64 KiB textarea redraw on a software adapter (one 60 Hz frame for smooth interactive typing), without locking a second shipped CPU renderer ahead of measurement. Spike W1b compares **Ink on WARP with damage-scissored presentation** (`LLP 1172.023.006` T4 B15, F27) against a damage-tracked CPU painter (explicitly pricing representation, supported effects, presentation API, island behavior, and P9 byte cost).
    - The Win32 tally can compare the same CPU pixels with `cargo build --release -p exact-windows --features warp`. The default build uses GDI. The trial creates a WARP device on the presenter thread at the first frame and attaches a retained DirectComposition visual. Exposure leaves that visual in place. A size change can reuse both buffers if the client fits, each dimension is at least half its allocation and at most 8 MiB of pixel capacity would remain unused across both buffers. Otherwise, allocate at the new extent. Upload only the live pixels and clip the visual to them so a smaller client keeps its scale. The engine may keep one retired CPU pixel allocation of at most 8 MiB and at most twice the live pixel count. When that allocation is too small, it can grow to the next power of two within the same limits. Release larger allocations. A removed or reset device releases the target before one retry of the same frame. A second loss or any other failure ends the turn without acknowledging that frame. Compare launch, idle memory, press and resize through desktop presentation at identical window sizes. This trial leaves shipping adapter selection open.
    - For a solid margin, use the same buffer for the unscaled foreground and a background pixel scaled to the client. A crop must include every differing pixel, two solid rows at the top and at least two columns. These protect the background from neighbouring samples at the far edge of a scaled pixel. Use a two by two upload for a solid frame that can supply it. Otherwise crop only when the upload would use at most half the client area. Keep the foreground explicitly above the backdrop. The full CPU frame remains the input and replay reference. Check the displayed pixels through resizes, restores and transitions to and from full coverage, including all four client edges.
-   - The optional `quads` tally measures a hardware D3D11 device. For an eligible frame (LLP 1231 D3), discard-map the instance buffer and submit one four-vertex strip per fill in a single draw. Test whole pixel centres against the original corners. Retain the commands for expose and release the back buffer before resize. Other frames use the CPU upload. Recreate the pipeline with its device and report hardware or shader initialization failures to the caller.
+   - Apply the physical stretch once to the DirectComposition root so the crop and its backdrop share the same origin and scale. Keep the transform and input map until the next successful present. Verify refusal, retry and queued input with `seeded_scale_retry_keeps_the_commands_and_retires_the_old_click`.
+   - The optional `quads` tally measures a hardware D3D11 device. For an eligible frame (LLP 1231 D3), discard-map the instance buffer and submit one four-vertex strip per fill or bitmap cell in a single draw. Test whole pixel centres against the original corners. Keep the displayed commands for expose until presentation succeeds, including on a resize with no animation. Release the back buffer before resize. Other frames use the CPU upload. Recreate the pipeline with its device and report hardware or shader initialization failures to the caller.
+   - On the first batch with bitmap text, give the [strip shader](../host/windows/src/win32/quads.hlsl) an [immutable texture](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createtexture2d) of the shared strike. Each glyph has one texel per row of 16 bits, leftmost bit first. Keep the texture with the device. A negative radius carries the complemented glyph index. Divide the distance from the original cell origin by the integer scale and [load the row without filtering](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-to-load). Discard unlit pixels. A command stays 40 bytes and an instance stays 48. This trial uses the preview bitmap font. Native editing and D3 qualification still require DirectWrite.
+   - [Read back](../host/windows/tests/shaders.rs) every BGRA pixel on WARP and on a hardware adapter. Match the CPU at 361 × 267 and 640 × 480 for Hello, the tally, a reading list article, clipped and overlapping text and every non-space character in the strike. Test the button’s outer and inner corners, fallback character and integer scaling. Reject an upload on these frames. An unsupported draw after a label must still replay that label (`seeded_hardware_batch_uses_no_cpu_surface_and_falls_back_completely`).
    - On static frames, reuse the presented control positions for simple scrolling rows under the bounds in LLP 1231 D3. Skip the editor check only when the painter has proved that every input row has no field. Compare the visible row steps and the following press against a full paint across jumps and reversals. After a failed presentation, keep the previous targets for retry (`seeded_clipped_rows_only_reuse_a_successful_static_presentation`).
    - For a Windows target built on Windows, compile the strip vertex and fill pixel programs from the same HLSL during the `quads` build. Embed both bytecode blobs and reuse them on device recovery. A failed compilation stops the build. Check both blobs against the executable and reject a runtime compiler import (`seeded_native_tally_embeds_both_shaders_without_runtime_compilation`). A build from another host retains runtime compilation with the same entry points and profiles. Compare the first two visible steps, frame gaps and resident memory on a 120 Hz display with 1,000 and 5,000 moving fills, six launches per build and count.
    - A nonempty hardware batch supplies the frame dimensions and clears the target on the device. Retain zero CPU pixel capacity for its ground, including on expose. An empty batch requires a complete checked upload. On a failed transition to an upload, keep the displayed commands for replay until presentation succeeds (`seeded_hardware_retries_a_mixed_frame_without_losing_the_old_batch`).
@@ -111,7 +1629,7 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
    - A native app can supply the hardware tally with a presentation callback. Sample the current scene on the engine thread when it changes or the callback is due. Use elapsed window time and one map of effects for that sample only (LLP 1231 D3). A requested deadline must follow the sample time. Sleep until the earlier of that deadline and the engine timer. A minimized window waits for input or engine work. A callback that requests no further sample sleeps until the next scene change. Retain the displayed commands, targets and deadline until presentation succeeds. Test a missed deadline, a refused presentation, a translated button and a timer that would spin.
    - For consecutive node numbers, borrow the committed displacements and index them from the first number. Require each successor to exist without wrapping. A gap, duplicate or change in order takes the ordinary effect map. Check that an unbroken run leaves a fresh map at zero capacity and all lookups agree with the last entry for the node (`seeded_dense_offsets_borrow_only_unbroken_runs`).
    - With no supplied callback, the hardware tally can apply committed whole-pixel displacements to eligible Contract rows (LLP 1190 C9.2). A changed displacement wakes presentation even if no scene field changed. On fallback discard the offsets and draw the published layout. The Contract clock owns all deadlines.
-4. **Split Spike W1 (authorized M3 qualification trial):**
+4. **Split Spike W1 (requires M3 authorization).**
    - **W1a — Fixed island seam, present thread, and live resize:** `exact2` already presents through a DirectComposition swap chain (`exact2`'s `host/ink/src/device/d3d11/composition.rs:225`), and one visual cannot rounded-clip or z-order external native surfaces under painted UI. W1a qualifies:
      - real composition-hosted **`ICoreWebView2CompositionController`** (not a video stand-in): transformed input forwarding, focus traversal, rounded clipping, and UIA fragment parenting;
      - both zero-readback GPU canvas routes (`LLP 1172.023` E10, `LLP 1172.018` E3, serving `LLP 1183` D0–D1's optional game/GPU runtime): a child DirectComposition visual for a game's own swap chain, and a D3D12→D3D11 shared texture sampled by Ink;
@@ -133,6 +1651,16 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
 3. **Pay for what you use (P9):** Tray icon, global shortcuts, WebView2 hosting, and heavy text-editor services link only when the app's **generated reachability set** (plan, data code, and declared update envelope; `LLP 1172.006` E8, `LLP 1172.014` E7) reaches them.
 4. **Incremental scene-fed UI Automation:** UI Automation updates derive from `exact3`'s scene change receipts, item-keyed identities (`LLP 1172.015` E3, E6, E7), the window-thread live editing store (`D2`), and the displayed scroll offset (`D4`). Conformance is checked semantically against a hand-built Fluent screen and ARIA-AT (internal scene layout nodes and UIA elements are not 1:1). Whether M3 Windows keeps `accesskit-windows` directly (dropping `accesskit_winit`) or writes a direct on-demand UIA provider over `Snapshot` is Open Question 1.
 
+The minimum external-client example uses the guide in step 3. On Windows 11
+x64 the bitmap runner exposes no descendants. A separate
+`accesskit_windows` 0.35.3 prototype exposes six elements at
+`/read/navigation`. A UI Automation client can read the article, invoke
+Bookmark, follow Back to reading list, reopen the saved article and remove
+the bookmark. The original button reference expires after navigation.
+Require this behavior from either candidate. The prototype rebuilds a flat
+tree and replaces identities on revision changes. It cannot establish
+incremental cost, stable identity for surviving nodes or Narrator support.
+
 ### D6. Windows delivery, per-user packaging, unified CRT policy, Windows 10 floor, and durable-storage gate
 
 1. **Durable-storage gate and opt-in update store (`LLP 1172.014` E1, E9; `LLP 1115.004` D15):**
@@ -143,7 +1671,7 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
    - **Scoped self-updater (`direct` profile only):** Updating the host binary or runtime uses versioned side-by-side install directories, atomic activation/relaunch, and rollback bound to `LLP 1172.014` E4's persisted-state compatibility rule. Binary self-update is permitted **only under the `direct` distribution profile** (`LLP 1172.014` E7, `LLP 1185.003` D5—never for Store/MSIX or enterprise-managed distributions) and links as an **opt-in P9 unit** (zero self-updater bytes when outside `direct` or not reached by the generated reachability set). Restart Manager coordinates installer shutdown and does not replace a running binary.
    - Sign both executables and installers; qualify downloaded installation under default Windows security (SmartScreen / Smart App Control), noting that code signing is required but does not by itself establish reputation.
 3. **Unified CRT policy from the complete native artifact closure:**
-   - Do not split CRT linkage by app source language (which would fragment `LLP 1177.002`'s shared prebuilt catalogue). Derive one linkage and packaging policy from the complete native artifact closure (Rust crates, WebView2 loader, Hermes): link the in-box **Universal CRT dynamically** (present on all Windows 10/11 systems) and link VC++ runtime components statically where all linked artifacts agree, or ship verified app-local CRT DLLs inside the installer—with a strict rule that no CRT-owned allocation crosses a module/DLL boundary. Audit both normal and delay-loaded DLL imports and verify clean-VM launch on Windows 10 (floor) and Windows 11 (x64 and ARM64) without Visual C++ Redistributable installed.
+   - Do not split CRT linkage by app source language (which would fragment `LLP 1177.002`'s shared prebuilt catalogue). Derive one linkage and packaging policy from the complete native artifact closure (Rust crates, WebView2 loader, ibex3 when selected): link the in-box **Universal CRT dynamically** (present on all Windows 10/11 systems) and link VC++ runtime components statically where all linked artifacts agree, or ship verified app-local CRT DLLs inside the installer—with a strict rule that no CRT-owned allocation crosses a module/DLL boundary. Audit both normal and delay-loaded DLL imports and verify clean-VM launch on Windows 10 (floor) and Windows 11 (x64 and ARM64) without Visual C++ Redistributable installed.
 4. **Windows 10 1903+ capability-degrade table:** Features introduced above Windows 10 1903 detect capability at runtime and degrade cleanly without crashing or refusing launch:
 
 | Feature | Windows 11 / newer build | Windows 10 1903+ degrade path |
@@ -160,34 +1688,94 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
 
 ### D7. Native Windows MSVC CI by capability class and M3 platform order
 
+For remote trials [reuse one SSH connection per batch](1197.001-reusing-ssh-for-windows-tests.research.md).
+Keep waits on the Windows host. Check for completed results after a
+disconnect before starting another desktop run.
+
 1. **Native Windows MSVC verification, started ahead of W1/W2:** Add native Windows MSVC verification units inside `exact3`'s asynchronous hourly tier (`1177/hourly-3600s`), declaring three explicit capability classes (recording any unavailable capability explicitly in the qualification receipt rather than silently skipping):
-   - **`windows-msvc-build` (x64 & ARM64 VMs; starts at M2 exit before W1/W2):** `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` builds, unit and integration tests, the hostless DirectWrite step-16 probe (`trials/directwrite-shaping/`), and CRLF/path/backslash/file-lock hygiene tests; software-adapter (WARP) smoke joins once `exact-ink` is carried at M3.
+   - **`windows-msvc-build` (x64 & ARM64 VMs; starts with the CPU preview):** `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` builds, unit and integration tests, the D3 DirectWrite probe, and CRLF/path/backslash/file-lock hygiene tests; software-adapter (WARP) smoke joins once `exact-ink` is carried at M3.
    - **`windows-interactive-desktop` (unlocked interactive desktop session; disposable Windows 11 and Windows 10 floor VMs):** Real windowed lifecycle drive (first frame, DPI change, hide/show, cancelled shutdown, `ENDSESSION_CLOSEAPP` driven through the Restart Manager API, Windows 10 capability-degrade smoke), out-of-process UI Automation client (`LLP 1172.015` E4), and installed IME / TSF qualification.
    - **`windows-hardware-gpu` (physical GPU host):** D3D11 timing, Mica, DirectManipulation, cold/warm hidden memory, reveal latency, and fling bars.
 2. **M3 platform order (`macOS → Android → Windows → Linux`) and bounded M6:** Windows precedes Linux in `LLP 1177` M3. Linux's M6 GTK 4 GSK vs. Ink probe runs as a **bounded post-M2 trial (capped at five engineering days / one calendar week) before M3 painted presenter work locks**. If a Linux desktop machine is unavailable within that window, M6 records an unavailable-machine receipt, **Windows M3 proceeds on schedule**, and Linux remains provisional until the probe runs.
 
-## 2. Sequence from M2 through M3
+## 2. Execution and exit criteria
 
-One consistent order governs this document and `LLP 1185.003` E1 (respecting `LLP 1172.023.006` D7—no painted GPU host code in `exact3` before M3 authorization):
-
-1. **Pre-M3 hostless groundwork (no GPU host code):**
-   - After the `9c0431fd5` audit pin (`LLP 1197.000`), `exact2` landed orderly windowed close (`bc039bb46`), `WM_QUERYENDSESSION`/`WM_ENDSESSION` + bake-time refusal for unsupported `deploy.store.windows` (`19bb86453`), and `ShutdownBlockReasonCreate` + `EndMenu` + out-of-process session-end verification (`957e9e727`).
-   - `exact3` carries the preliminary hostless DirectWrite step-16 probe (`trials/directwrite-shaping/`), verified live on Windows 11 (NT 10.0.26200).
-   - Enable `windows-msvc-build` at M2 exit ahead of W1/W2.
-2. **M2 decision authorizes M3 painted work.**
-3. **Required M3 qualification trials (before production presenter code):**
-   - **M6 (Linux GTK 4 vs. Ink probe):** Bounded one-week post-M2 probe settling whether Ink serves Windows alone; if the Linux machine is unavailable within budget, Windows M3 proceeds while Linux stays provisional.
-   - **Carried Ink + feeder (`LLP 1172.023.006` slices 4–5) and UIA prototype (Open Question 1):** Supply the retained feeder required by W1b and settle `accesskit-windows` vs. direct UIA before Slice W3.
-   - **W1a & W1b (DirectComposition islands, present thread, and composition/WARP fork, D4):** Qualify real WebView2, both GPU-canvas zero-readback routes, present thread + live resize + DirectManipulation handoff (W1a); then run pre-registered cold/warm-hidden memory + reveal bounds, single vs. multi-visual scroll/effect composition, and Ink-on-WARP+damage vs. CPU painter (W1b).
-   - **Complete Step 16 on Windows (D3):** Painted-path edit/rebreak timing against reference plus the 200-string `LLP 1115` comparison, building on `trials/directwrite-shaping/` before Slice W3 retires Parley (D3 fail branch applies if it fails).
-   - **W2 (TSF qualification gate, D2):** Qualify the window-thread live editing store + `exact-textflow`/DirectWrite local echo + `ITextStoreACP` under a 200 ms stalled off-thread engine, exercising CJK IME matrix, reconversion, `GetTextExt`, refused edits, Win+H dictation, touch prediction, emoji panel, secure password mode (TSF, IMM32, and UIA negative disclosure tests), `icu.dll` vs. `WordsSegmenter` word-break parity, callback reentry, and 1 MiB / long-paragraph / bidi / Markdown reflow.
-4. **Slice W3 (Direct Win32 carrier + DirectWrite + incremental UIA + TSF editor, D1, D2, D3, D5):** First `exact3` Windows app running on the retained scene off the UI thread.
-5. **Slice W4 (Durable-storage qualification + per-user installer + scoped `direct` self-updater + Windows 10/11 clean-VM CRT checks, D6, D7):** Clean Windows 10 (floor) and Windows 11 x64/ARM64 VM install, `direct` side-by-side update + rollback round trip, and green interactive + hardware-GPU async qualification.
+1. **Prove the CPU preview.** Run `cargo test -p exact-windows` on both MSVC
+   architectures. On an interactive desktop also run
+   `cargo test -p exact-windows --test window presented_hello_and_tally -- --ignored`.
+   Observe Hello, tally pixels 0 → 1 → 0, a solid button changing color,
+   navigation from a deep link and clean exit. Repeat with `--features warp`
+   and `--features quads`. Compare the visible client with the CPU reference.
+   Sample the edges away from the rounded corners of the desktop window.
+   On a dedicated unlocked desktop also run
+   `cargo test -p exact-windows --test window system_input_and_capture -- --ignored`.
+   Check the child owns the hit point and receives focus before sending keys.
+   Posted messages and synthetic scaling cover regressions only. Report
+   cross-compilation, native execution, desktop and hardware separately.
+2. **Establish admission and ownership (D1).** Test inactive fields and
+   unsupported sources at load. Bind the same capability decision to the
+   build before distributing an app. Establish `ExactApp` before adding
+   app services. Verify distinct session IDs, independent navigation,
+   sibling wakes for shared changes and teardown. Define the published
+   frame interface independently of the painter. Decide the UIA provider
+   with the external-client prototype in §4. Exercise stale input, capture,
+   keyboard navigation and a real move between monitors at different DPI.
+3. **Install a reading list, then add durable writes.** Keep installation
+   trials private until W4 passes. Use
+   [the Windows guide](../host/windows/tests/reading-list.contract) for
+   offline navigation and a bookmark that lasts one session. Launch the
+   GUI executable through the current user's Start menu shortcut. Verify
+   the loaded CRT path, reject a mismatched plan before activation, change
+   the article heading and compare the original pixels after rollback.
+   Remove the shortcut and version directories. Test without elevation.
+   A local file swap leaves signed update and recovery checks open.
+   Open a deep link, read the article and go Back with the keyboard and
+   Narrator. Require native read-only text at device resolution, contrast
+   and text scale checks. Test the installer and CRT closure on clean
+   machines. Qualify storage under interruption and file locks before
+   enabling writes. Fetch articles over HTTP, mark one for offline use
+   through a TypeScript action on ibex3 and restart offline. Reconnect,
+   verify one durable effect and reject an unsupported update. Close one
+   of two sessions during a delayed reply and repeat the D1 ownership
+   checks. Compare bytes, startup and idle work with Hello. Record native
+   D7 results for the exact revision and each missing capability.
+4. **Prove shaping and editing.** Measure the CPU software redraw and
+   fling bars at 100% and 200% before investing in a CPU delivery path.
+   Run D3 with real metrics, live segmentation, the 200 strings and
+   incremental edit comparisons from 64 bytes to 64 KiB in Latin, Arabic,
+   Indic and CJK text. Resolve the E6 contract before building the shared
+   production layout cache. Start W2 with one focused field and secure
+   entry, then exercise the D2 matrix under separate engine and presenter
+   stalls.
+   Require the decorated-file edit under 2 ms p95 and visual echo within
+   16 ms p95. Keep fields closed until their checks pass. Test store
+   behavior independently of the renderer. Verify final echo, geometry
+   and editor integration on the selected presenter in W3.
+5. **After M3 authorization, qualify the renderer.** Run bounded M6 (D7).
+   Verify a buildable source and measure the retained feeder before relying
+   on Ink. If only Windows needs it, compare a Windows-only Direct2D path
+   on that feeder before committing to the carry. Price lines and release
+   bytes as well as W1b results. Establish thread affinity and live resize
+   first. A product without islands can start W3 integration during the
+   island trials. W3 cannot exit until W1 and W2 pass in full.
+   W1a must pass real WebView2, both canvas routes, modal loops, present
+   affinity, live resize and DirectManipulation.
+   A deferred canvas route keeps W1 open. W1b must pass both composition
+   arms, cold and warm hidden bounds, reveal and WARP versus CPU (D4).
+6. **Integrate W3.** Repeat step 16, W2 and the application, accessibility
+   and input checks on the selected presenter. Complete every W3 row of
+   the D2 capability table here. Verify shared multi-window
+   state, OLE drag and drop, Fluent chrome and the D5 control table.
+7. **Deliver W4.** Require durable storage, compatible content OTA, signed
+   per-user installation, prebuilt packs, clean Windows 10 floor and 11
+   x64 and ARM64 launches, direct-profile update and rollback and all D7
+   verification. Unavailable machines or signing leave their checks open.
+   Windows 1.0 stays conditional under LLP 1209.010 D3.
 
 ## 3. Not taken
 
 - **Presenting Windows UI controls through WinUI 3 / XAML (~54 MB Windows App Runtime) or Win32 `HWND` trees (legacy look and airspace walls).**
-- **Rewriting `exact-ink` from scratch.** `LLP 1172.023.006` D2 stands; `exact-ink` D3D11 is carried and changed in place.
+- **Assuming a renderer is available.** Verify the carry and price its alternatives under D4 before adoption.
 - **Keeping `winit` or `accesskit_winit` in the Windows UI host.** Dropped under D1.
 - **Linking `wgpu` or `naga` into `exact-ink` or Windows apps whose generated reachability set reaches no GPU canvas or game.** Refused under D4 and D6 (`LLP 1172.023.006` T3; optional `gpu/` stays governed by `LLP 1183` D0–D1).
 - **Maintaining two parallel Windows text-editing engines (windowless RichEdit alongside a painted editor).** One TSF-backed editor serves all Windows fields (D2).
@@ -196,7 +1784,7 @@ One consistent order governs this document and `LLP 1185.003` E1 (respecting `LL
 
 ## 4. Open questions
 
-1. **UIA layer (D5):** Should Slice W3 keep vendored `accesskit-windows` directly (without `accesskit_winit`, fed by revision-checked deltas + live editor state) or build a direct on-demand UIA provider over `Snapshot` (matching `LLP 1172.015` E3/E7's pull model, eliminating run-node floods and foreign-fragment patches, keeping `accesskit-windows` as a differential oracle during W3, and moving Linux in `LLP 1172.023` step 9 to `GtkAccessible`)? Decide via a bounded prototype before Slice W3 covering UIA reentrancy (`exact2`'s `vendor/accesskit-windows/src/adapter.rs:585`-class hazards), text-range lifetimes, patterns, events, virtualization, embedded WebView2 fragment parenting, secure password masking, and Narrator conformance—not line count alone.
+1. **UIA layer (D5):** Should the host use `accesskit-windows` directly (without `accesskit_winit`, fed by revision-checked deltas + live editor state) or build a direct on-demand UIA provider over `Snapshot` (matching `LLP 1172.015` E3/E7's pull model, eliminating run-node floods and foreign-fragment patches, keeping `accesskit-windows` as a differential oracle during W3, and moving Linux in `LLP 1172.023` step 9 to `GtkAccessible`)? Decide via a bounded prototype in step 2 covering UIA reentrancy (`exact2`'s `vendor/accesskit-windows/src/adapter.rs:585`-class hazards), text-range lifetimes, patterns, events, virtualization, embedded WebView2 fragment parenting, secure password masking, and Narrator conformance—not line count alone.
 2. **Dedicated present thread vs. UI-thread D3D11 commit (D1; assigned to W1a):** Does W1a confirm clean DirectComposition commits and live-resize synchronization from a dedicated render thread (preserving `LLP 1172.023` E14 without modal-loop stalls), or do UI-thread commit constraints require a modal-loop timer pump and an explicit E14 amendment?
 
 ## 5. How we know
@@ -204,9 +1792,9 @@ One consistent order governs this document and `LLP 1185.003` E1 (respecting `LL
 | Decision | Bar / Verification | Seeded failure check |
 |---|---|---|
 | D1 (Direct Win32 carrier) | 0 `winit`/`accesskit_winit` crates in the Windows UI host; `OleInitialize` STA verified with OLE drop + WebView2 + TSF; zero borrows across outbound Win32/COM/UIA/OLE calls and zero Rust unwinding across `extern "system"` (`panic = "abort"` in release, caught at boundary in debug/test); `WM_QUERYENDSESSION` answers synchronously without engine wait (registering `ShutdownBlockReasonCreate` on veto, never blocking `ENDSESSION_CRITICAL`); `WM_ENDSESSION(FALSE)` cancels cleanly; standard `WM_ENDSESSION(TRUE)` finishes bounded flush before returning and `ENDSESSION_CLOSEAPP` exits 0; `GetPointerInfoHistory` / DirectManipulation handoff matches flick velocity; core carrier ≤ 1,200 lines + fixed per-adapter ceilings | Hold a mutable borrow across `ShowWindow`/`SetFocus` in `WM_ENDSESSION`, drop `WM_ENDSESSION`, or block `WM_QUERYENDSESSION` on engine turn → seeded reentrancy or interactive shutdown test fails |
-| D2 (TSF live editing) | Local keystroke-to-present echo ≤ 16 ms p95 even under a 200 ms engine stall; isolated 1-char edit + incremental `exact-textflow`/DirectWrite layout update (excluding GPU swap wait) in a 1 MiB / 16,384-line decorated textarea < 2 ms p95 on reference Windows 11 x64 desktop (100% DPI), plus bounded long-paragraph/bidi/Markdown reflow; W2 passes with stalled off-thread engine across CJK IMEs, reconversion, `GetTextExt`, refused edits, Win+H dictation, touch prediction, emoji panel, secure password mode, word-break parity, and callback reentry | Trigger full-buffer reshape on isolated edit, block `RequestLock` on engine, or expose password plaintext through TSF, IMM32, or UIA (`ValuePattern`/`TextPattern`) → W2 fails |
-| D3 (DirectWrite end-to-end) | Preliminary hostless probe (`trials/directwrite-shaping/`, nonzero exit on error) + complete step-16 painted-path timing and 200-string `LLP 1115` comparison pass on `IDWriteTextAnalyzer` (or D3 fail branch retains Parley/HarfBuzz shaping over DirectWrite discovery/rasterization with E13's advance audit and explicit axis mapping); once passed, 0 `parley`/`swash`/`fontique` symbols in Windows release ledger; Devanagari (`रि`), CJK, Arabic, bundled custom fonts, explicit-axis `Segoe UI Variable` (via `IDWriteFactory6` typographic collection), and runtime-QI COLRv1 colour emoji match DirectWrite output visually and within ≤ 0.02 device-px advance drift | Drop explicit axis instancing, mis-read `canBreakShapingAfter` bit 2, or drop bundled-font fallback → step-16 / fixture fails |
+| D2 (TSF live editing) | Local keystroke-to-present echo ≤ 16 ms p95 even under a 200 ms engine stall; isolated 1-char edit + incremental `exact-text`/DirectWrite layout update (excluding GPU swap wait) in a 1 MiB / 16,384-line decorated textarea < 2 ms p95 on reference Windows 11 x64 desktop (100% DPI), plus bounded long-paragraph/bidi/Markdown reflow; W2 passes with stalled off-thread engine across CJK IMEs, reconversion, `GetTextExt`, refused edits, Win+H dictation, touch prediction, emoji panel, secure password mode, word-break parity, and callback reentry | Trigger full-buffer reshape on isolated edit, block `RequestLock` on engine, or expose password plaintext through TSF, IMM32, or UIA (`ValuePattern`/`TextPattern`) → W2 fails |
+| D3 (DirectWrite end-to-end) | D3 shaping probe (nonzero exit on error) + complete step-16 painted-path timing and 200-string `LLP 1115` comparison pass on `IDWriteTextAnalyzer` (or D3 qualifies an alternative shaper over DirectWrite discovery/rasterization with E13's advance audit and explicit axis mapping); once passed, 0 `parley`/`swash`/`fontique` symbols in Windows release ledger; Devanagari (`रि`), CJK, Arabic, bundled custom fonts, explicit-axis `Segoe UI Variable` (via `IDWriteFactory6` typographic collection), and runtime-QI COLRv1 colour emoji match DirectWrite output visually and within ≤ 0.02 device-px advance drift | Drop explicit axis instancing, mis-read `canBreakShapingAfter` bit 2, or drop bundled-font fallback → step-16 / fixture fails |
 | D4 (Ink / lazy GPU / W1) | 0 `wgpu`/`naga` symbols in `exact-ink` and in Windows apps whose generated reachability set reaches no GPU canvas or game; cold-hidden (`--login hidden`) creates 0 GPU devices/driver threads before first show; pre-registered W1b numeric ceilings for cold-hidden RAM, warm-hidden RAM, and first/repeat-show p50 & p95 reveal latency hold on reference Windows 11 x64 desktop (100% & 150% DPI); software-adapter 64 KiB textarea redraw ≤ 16 ms (mechanism chosen by W1b); 60 Hz fling ≤ 25 ms/s process CPU (`LLP 1172.023` E2), ≤ 160 MiB peak (`LLP 1172.023` E6), and ≤ 37 ms/s at 120 Hz (`LLP 1172.023.006` slice 6); W1a passes real WebView2 + both GPU canvas handover routes | Eagerly create D3D11 device on hidden launch or double-apply scroll offset → hidden-memory or tap-hit-test gate fails |
 | D5 (D6 table + OS tells + UIA) | Every Windows control has a table row with reason and measurement; external UIA client matches hand-built Fluent reference / ARIA-AT semantics (`aria-level`, dialogs, `ScrollPattern`, `TextPattern`, WebView2 fragment); theme, accent, High Contrast, 200% `TextScaleFactor`, reduced motion, `AdvancedEffectsEnabled`, and `AutoHideScrollBars` apply live; unused tray/hotkey/WebView2/editor modules outside generated reachability leave 0 release bytes | Drop `ScrollPattern` or scan all labels per click → external UIA / cost gate fails |
-| D6 (Delivery, OS floor & hygiene) | Durable storage passes crash/antivirus-lock qualification before update store enables; declaring `host.windows` with an unsupported `deploy.store.windows` fails at bake time naming `app.json`; clean Windows 10 (1903+ floor, verifying degrade table) and Windows 11 x64/ARM64 VMs without VC++ Redistributable launch both Rust-only and TypeScript/Hermes builds, install per user (with AUMID/Start shortcut), and complete a `direct`-profile side-by-side update + rollback round trip with 0 self-updater bytes outside `direct` | Break unified CRT closure, allow unsupported store level past bake, or link self-updater outside `direct` → clean-VM or bake test fails |
-| D7 (MSVC CI & order) | Native `windows-msvc-build` runs at M2 exit ahead of W1/W2; `windows-interactive-desktop` (Win10 + Win11) and `windows-hardware-gpu` report explicit capability receipts within `1177/hourly-3600s`; `LLP 1177` M3 and `README.md` list Windows ahead of Linux; M6 runs within its one-week post-M2 cap with explicit Windows-proceeds fallback | Break `ENDSESSION_CLOSEAPP` or introduce backslash glob bug → native Windows lane fails |
+| D6 (Delivery, OS floor & hygiene) | Durable storage passes crash/antivirus-lock qualification before update store enables; declaring `host.windows` with an unsupported `deploy.store.windows` fails at bake time naming `app.json`; clean Windows 10 (1903+ floor, verifying degrade table) and Windows 11 x64/ARM64 VMs without VC++ Redistributable launch both Rust-only and TypeScript/ibex3 builds, install per user (with AUMID/Start shortcut), and complete a `direct`-profile side-by-side update + rollback round trip with 0 self-updater bytes outside `direct` | Break unified CRT closure, allow unsupported store level past bake, or link self-updater outside `direct` → clean-VM or bake test fails |
+| D7 (MSVC CI & order) | Native `windows-msvc-build` runs ahead of W1/W2; `windows-interactive-desktop` (Win10 + Win11) and `windows-hardware-gpu` report explicit capability receipts within `1177/hourly-3600s`; `LLP 1177` M3 and `README.md` list Windows ahead of Linux; M6 runs within its one-week post-M2 cap with explicit Windows-proceeds fallback | Break `ENDSESSION_CLOSEAPP` or introduce backslash glob bug → native Windows lane fails |

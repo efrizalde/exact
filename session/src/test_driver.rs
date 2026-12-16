@@ -408,6 +408,40 @@ fn run_lines(
                     assertions.push(format!("expected tree to {verb} {target:?}"));
                 }
             }
+            Step::ExpectDrag {
+                target,
+                kind,
+                present,
+                value,
+                name,
+                ..
+            } => {
+                let Answer::DragOffer(read) = call(client, Op::DragOffer(target.clone()))? else {
+                    return Err(format!("could not read the drag offer for {target:?}"));
+                };
+                let offer = read?;
+                let matches = offer.iter().any(|entry| {
+                    let (format, data, file) = match entry {
+                        crate::api::DragFormat::Value(k, v) => (k, Some(v), None),
+                        crate::api::DragFormat::File(k, n) => (k, None, Some(n)),
+                    };
+                    kind.as_ref().is_none_or(|k| k == format)
+                        && value.as_ref().is_none_or(|v| Some(v) == data)
+                        && name.as_ref().is_none_or(|n| Some(n) == file)
+                });
+                if matches != *present {
+                    let want = if *present { "offer" } else { "omit" };
+                    let format = kind.as_deref().unwrap_or("all formats");
+                    let detail = match (value, name) {
+                        (Some(v), _) => format!(" with value {v:?}"),
+                        (_, Some(n)) => format!(" named {n:?}"),
+                        _ => String::new(),
+                    };
+                    assertions.push(format!(
+                        "expected drag source {target:?} to {want} {format}{detail}"
+                    ));
+                }
+            }
             Step::ExpectDisabled {
                 target, disabled, ..
             } => {

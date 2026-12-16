@@ -1,0 +1,693 @@
+# Windows desktop preview
+
+The Win32 host runs a compiled Contract plan in one resizable window. It uses
+the shared engine and defaults to the CPU painter. The Windows x64 developer toolchain and this
+app host have separate release criteria.
+
+For remote checks, [reuse one SSH connection](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
+for the build, tests and file transfers. Wait on Windows. Interactive
+tests need the signed-in desktop and run one at a time.
+
+## Run the tally
+
+From the repository root on Windows with the pinned Rust toolchain and MSVC,
+run these commands in PowerShell.
+
+```powershell
+cargo run -p contract --bin contract -- build host/windows/tests/tally.contract --target windows -o target/tally.plan
+cargo run -p exact-windows -- target/tally.plan
+```
+
+Click **Admit** once. The total should change to 1. Press **Tab** and **Enter**
+to reset it. Resize the window or move it between displays. The controls should
+still respond where they appear. To run Hello, replace the source path with
+`apps/hello/app.contract` and use `target/hello.plan` in both commands.
+
+## Compare Windows presentation on the tally
+
+Build `target/tally.plan` as above. Run each command on the same Windows
+desktop, closing the previous window first.
+
+```powershell
+cargo run --release -p exact-windows -- target/tally.plan
+cargo run --release -p exact-windows --features warp -- target/tally.plan
+cargo run --release -p exact-windows --features quads -- target/tally.plan
+```
+
+The first run uses GDI. The second sends the same pixels to DirectComposition
+on the WARP software adapter. The third requests hardware D3D11. It draws the
+tally’s opaque backgrounds, button faces and bitmap labels in one draw.
+Press **Tab** to show keyboard focus. The inverted control needs a CPU
+frame. Click **Admit** to return to hardware drawing. Translucent text
+and text under a rounded clip also use a CPU frame.
+
+Check the commands and compare the shader output with the CPU image.
+The last command needs a hardware D3D11 adapter. The readback checks
+use offscreen textures and leave the desktop alone.
+
+```powershell
+cargo test -p exact-windows --test quads
+cargo test -p exact-windows --features quads --test shaders
+cargo test -p exact-windows --features quads --test shaders seeded_bitmap_labels_match_hardware_readback -- --ignored --nocapture
+```
+
+Repeat the pointer and keyboard steps at each scale. Resize, minimize
+and restore the window. Watch for uncovered edges, stale frames or shifted
+controls. These options apply to the general runner. The Profile form keeps
+its native child windows and its own drawing path.
+
+## Try the reading list
+
+```powershell
+cargo run -p contract --bin contract -- build host/windows/tests/reading-list.contract --target windows -o target/reading-list.plan
+cargo run -p exact-windows -- target/reading-list.plan /read/navigation
+```
+
+Select **Bookmark**, then **Back to reading list**. The saved article is
+marked in the list. You can save one article at a time. Closing the window
+clears the bookmark. The articles are compiled into the plan.
+
+## Try the Profile form
+
+Run the [Profile preview](form/app.contract) on Windows with MSVC.
+
+```powershell
+cargo run --release -p exact-windows-form
+```
+
+Use synthetic data. Enter a display name and press **Tab**. Type a made-up
+code and press **Tab** again to write a note. The code field draws one
+bullet per grapheme. The panel below shows your name and whether the code
+and note have content. Closing the window discards all three values.
+
+The name allows 48 UTF-16 units and the code allows 64. For example, 🦊
+uses two units and draws one bullet in the code field. If a paste would
+exceed the limit, the entire selection stays intact. Notes has no authored
+length limit.
+
+If an edit joins two emoji into one character, the caret follows the
+joined character. **Backspace** removes it in one step. In the code
+field the joined character occupies one bullet.
+
+The fields accept [whole Unicode characters](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-unichar)
+from Windows input tools. Hold a key near the length limit. If Windows
+sends several repeats in one message, the field inserts as many complete
+characters as fit in a single edit. An emoji that needs two UTF-16 units
+leaves a one-unit selection intact when the field is full.
+
+In an ordinary field, queued characters can share a redraw, including
+repeats from a held key. The window sends each edit separately and
+checks for a ready frame after each message. It collects up to 32 UTF-16
+units or 4 ms of input for the same field. A repeat that would cross
+the limit starts the next redraw. A larger repeat gets a redraw of its
+own. The window never waits for more typing. Private input stays separate.
+
+When you type at the end of Notes, Windows text services can receive
+one change for the characters in that redraw. Each character message
+still reaches the app separately. Replacing a selection, typing in the
+middle of a note and composing with an IME keep individual notifications.
+
+In Notes, press **Enter** to start a paragraph. The text wraps as you
+resize the window. Use **Home** and **End** to move within a visual line.
+Hold **Ctrl** to reach the start or end of the note. Use **Ctrl+Up** and
+**Ctrl+Down** to move between paragraph starts. **Page Up** and **Page
+Down** move by a screen with one row of overlap. Hold **Shift** with
+any movement key to select. The mouse wheel scrolls without moving the
+caret. To select more than a screen of text, drag above or below Notes
+and hold the mouse button. Bring the pointer back into the field to stop
+scrolling, or release to finish the selection. **Shift+Tab** returns to
+the code.
+
+Single-line inputs scroll horizontally when the caret reaches the edge.
+Moving the caret within the visible text keeps that text in place.
+Resize the window while editing a long line. The field keeps the text
+in place until it needs to reveal the caret or fill a gap on the right.
+To extend a selection, hold the mouse button and drag past the left
+or right edge. Move back inside or release the button to stop scrolling.
+
+Try a long paragraph of color emoji in Notes. Scroll, select across
+a wrap and type at the end. Windows still lays out the entire paragraph.
+The editor can skip [drawing offscreen runs](editor/src/tsf/line/visible.rs)
+in a paragraph taller than twice the field or a single line scrolled
+by more than the field width. Try alternating letters and emoji in
+Note, then select back across the left edge. Marks that reach the
+field should stay visible.
+
+In a wrapped paragraph with color emoji, the editor can keep pixels
+above and beside an edit. Type after Hebrew and English text on the
+same line until the text wraps and the field scrolls up. The editor
+can move unchanged rows up in the bitmap. Undo the last word and
+check the top and bottom edges for missing or duplicated text. Try
+resizing and changing scale. On Windows builds without the color
+drawing API, the editor uses the full layout.
+
+In Notes, try a long Japanese or Khmer paragraph. Type in the
+middle, resize the window and undo. Check that the original characters
+and caret return. While measuring a paragraph, the editor can
+[reuse a font choice](editor/src/tsf/fallback.rs) when Windows asks
+the same question again. It drops the answers after measurement.
+
+Ordinary fields lay out a paragraph in the background from 8,192
+UTF-16 units. This can start at 1,024 units when Han characters
+or emoji fill most of the paragraph or ASCII letters or digits often
+alternate with Han or Hangul. Try a few hundred copies of
+`A 東京駅 B 新宿駅 C 品川駅 `, `第1区 第2区 第3区 第4区 ` or
+`1호선 2호선 3호선 4호선 `. Type two letters at the end, select
+across languages and check the selection after delete and undo.
+When you type again, the editor can drop the earlier draft as it
+prepares the text for Windows. For paragraphs that reuse font choices
+or shorten searches, it can also stop at the next font lookup.
+It measures the entire updated paragraph before showing it.
+
+Paste a few hundred copies of
+👍👍🏾👍🏻❤️🎶🤝 into Notes and immediately type two letters.
+Check that both letters appear in order and the skin tones stay intact.
+Repeat with 🇺🇦❤️🇬🇧❤️ and ✈️❤️☝🏻☘️. Check flags and colors after undo and redo.
+The previous text stays on screen and the caret hides until layout is ready.
+A long paragraph just outside Notes can wait. Typing in the short
+lines beside it keeps the caret visible. Try a long paragraph ending
+in W followed by enough short lines to fill Notes. At the start of
+the first short line, press Left and immediately type X. The field
+can insert X after W before Windows measures the long paragraph.
+Press Ctrl+Z to remove X.
+
+Try two long paragraphs in Notes. Type at the start of the second
+while the first is still wrapping. The editor can [reuse the first
+layout](editor/src/tsf/prepare.rs) across several keystrokes. Narrow
+the window and check that both paragraphs wrap to the new width.
+
+When a key needs the positions of wrapped lines, the field queues
+the key and following text while Windows measures the paragraph.
+The caret hides until the field paints. A drag can pause for layout.
+
+In a single-line input an arrow can move between simple letters in
+the same direction while layout runs. It can also cross numbers,
+spaces and punctuation within left-to-right text. Try pasting a long
+line ending in “Hello!”, then press Left and type immediately. The new
+text goes before the exclamation point.
+
+In Notes, paste a long paragraph ending in `Done.`, press Left and
+immediately type X. The note should end in `DoneX.`. Press Ctrl+Z to
+restore the sentence. Repeat with `v2.0`, `(end)` and `東京。`. Look for
+`v2.X0`, `(endX)` and `東京X。`.
+
+At a paragraph boundary, Left from the end or Right from the start
+can move one character into left-to-right text while the lines wrap.
+This works for simple Latin, Greek, Cyrillic, Han and kana letters,
+digits and common punctuation. A bracket next to right-to-left text,
+a trailing space, a combining sequence or a possible soft wrap can
+make the next character wait for the new position. A click, shortcut
+or focus change can pause briefly to finish that input. If a text service
+moves the selection first, the field beeps and cancels the waiting keys.
+
+In Notes, paste a long English paragraph. Immediately press Up, Home
+and Delete. The first character on the previous visual line disappears.
+Try Backspace, Ctrl+Delete, Ctrl+Backspace or Enter in place of Delete.
+These keys keep their order while Windows wraps the paragraph. Tab
+finishes the edits before moving focus.
+
+Moving the window keeps a scrolled note in place. In Notes, separate
+two long paragraphs by several screens of short lines. Jump between
+them with **Ctrl+Home** and **Ctrl+End**. Once both have appeared,
+the editor can reuse the paragraph you just left. Type a letter at
+the end, jump to the start and undo. The caret should return to the
+end. Each ordinary field keeps at most one extra view. Undo and redo
+take priority, followed by restoring the window size. A new width,
+scale or font can require a new layout.
+
+All three fields use the system caret width and blink settings.
+The field draws the new text before moving the system caret. If the
+copy fails, the field clears the caret. Try typing while switching focus
+or resizing the window. Check that the caret stays with the focused text.
+
+The fields support clicking, dragging, **Shift** with the arrows and **Ctrl+A**.
+**Left** and **Right** follow the visible text through Hebrew and Arabic
+runs. Use **Ctrl+Left** or **Ctrl+Right** to move by word.
+Hold **Shift** as well to select. Double-click a word and keep the second
+click held to drag by whole words. Drag back across the starting word to
+select in the other direction. **Ctrl+Backspace** and **Ctrl+Delete** remove
+text up to the previous or next word boundary. These commands treat the
+code as a single unit.
+
+Hold **Backspace** or **Delete** across a line break or a sequence
+of joined emoji. When Windows sends several presses at once, the
+first removes any selection. The rest remove whole characters, or
+words with **Ctrl**. In Notes, undo once to restore the deleted text.
+
+Selected text uses the Windows highlight colors. Color emoji keep their
+original colors inside the selection.
+
+In the name and notes fields, use **Ctrl+Z** to undo and **Ctrl+Y** or
+**Ctrl+Shift+Z** to redo. Consecutive typing and repeated deletions in one
+direction form groups. A committed IME conversion is one change.
+
+Right-click in a field or press **Shift+F10** or the **Menu** key. A
+right-click on selected text keeps the selection. A click elsewhere
+places the caret there. Select **Delete** to remove the selection.
+The private code menu offers only Paste, Delete and Select All. Changing
+focus or the selection while the menu is open cancels the command.
+
+If the active input method supports reconversion of the exact
+selection, the menu also offers **Reconvert**. To try it with the
+Microsoft Japanese IME in hiragana mode, select just `カ` in `Z🦊カ🦉`.
+Press **Shift+F10**, choose **Reconvert**, press **F6** and then
+**Enter**. Look for `Z🦊か🦉`. **Ctrl+Z** restores the selected `カ`.
+
+Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** for plain text. Windows line
+endings become line breaks in Notes. The other fields strip line breaks
+on paste. The private code allows paste and suppresses copy, cut and
+history. Text you copy from the ordinary fields goes to the system
+clipboard and can outlive the app.
+
+The private trial uses Windows text services for the name and notes and
+DirectWrite for all three fields and the form labels. Enter an emoji
+in Display name and compare it with the summary. The summary stays
+on one line and shows an ellipsis when the name is too long.
+
+Through UI Automation, a client can
+read or replace Display name and the draft's Subject, then follow changes
+through the Value property. A read preserves focus. Replacing text moves
+focus to that field. The private code denies both operations.
+
+In any ordinary field, a client can read text, find a phrase, select it
+and track the selection through edits and Undo. Ask for the visible
+text or scroll a range into view without moving the caret. On a wrapped
+line, compare the text from the caret to the start of the line with
+the selection after **Shift+Home**. Outside the paragraphs DirectWrite
+has laid out, line navigation follows paragraph breaks. The private
+code offers no text ranges. Narrator qualification remains open.
+
+## Open a compiled form
+
+Build the [draft](form/letter.contract) and open the plan with the same
+executable. Use plans you build from this revision.
+
+```powershell
+cargo run -p contract --bin contract -- build host/windows/form/letter.contract --target windows -o target/Letter.plan
+cargo run --release -p exact-windows-form -- target/Letter.plan
+```
+
+Clear **Subject** to see “Add a subject” in the field. The heading
+stays empty until you type. Press **Tab** and clear **Message**.
+The field shows “Write a message” and the status reads “Empty message”.
+**Ctrl+Z** restores the draft. Closing the window discards the edits.
+Launching without an argument opens Profile.
+
+Give an input or textarea a constant `placeholder` and a separate
+`aria-label`. The [draft](form/letter.contract) uses `::placeholder`
+to set the color of the subject hint. UI Automation exposes the hint
+as `HelpText`. A cleared field still has an empty document.
+
+To try the [reservation](form/contact.contract), build it with the
+same command using `host/windows/form/contact.contract` as the source
+and `target/Contact.plan` as the output. Open the plan and tab through
+the four fields. On a touch device, compare the keyboards Windows
+offers for an email address, phone number, guest count and budget.
+Type **4** into **Guests** and press **Enter**. The heading changes to
+“Reviewing party of 4”. Type **5** without submitting. The live party
+size below now reads 45 and the heading still shows 4. Press **Ctrl+Z**
+to return to 4. Type **2** and click **Review**. The heading now shows
+42. To review from the keyboard, tab from **Guests** through **Budget
+per guest** to **Review** and press **Space** or **Enter**.
+
+The `submit` handler on a single-line input and the `press` handler
+on a button can use the same action. Give the button a short,
+constant caption and room for the system font. Windows draws it
+and uses the caption as its accessible name.
+
+```contract
+button "Review" press=review width="6rem" height=30
+```
+
+Use actions without arguments. They can read all the fields and
+update other local state. Only a field’s own `input` action can write
+its value. Enter during composition belongs to the input method. Enter
+in a textarea starts a new line.
+
+Set a constant `inputmode` on a plain input or textarea to suggest a
+keyboard. Use `text`, `numeric`, `decimal`, `email`, `tel`, `url` or `search`.
+The hint leaves typing and paste unrestricted. The preview rejects
+`none` because it cannot suppress the touch keyboard.
+
+For your own form, use a fixed layout of views, text labels, plain
+text fields and buttons. Give each input or textarea its own string state and
+one input action that assigns the incoming value to that state. Labels
+can show expressions. Keep styles and field settings constant. Leave
+room for every control at the smallest window size, 420 × 446 logical
+pixels. A layout that clips or overlaps controls will close with an error.
+The preview rejects conditional fields, styled or disabled buttons,
+other controls, services and password fields in supplied plans.
+
+## Check the editor
+
+Run the [submission test](form/tests/desktop/actions.rs) alone in a
+signed-in Windows session. It checks the submitted value, Undo, tab
+order and button activation. A second process checks the button’s
+UI Automation name and Invoke pattern. The hidden window needs
+Windows text services even though the test sends no system input. For a [remote run](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md),
+launch the test in the interactive session.
+
+```powershell
+cargo test -p exact-windows-form --bin exact-windows-form seeded_hidden_submit -- --ignored
+```
+
+Run the [editing key test](form/tests/desktop/reflow.rs) alone in the
+same signed-in session. It creates its own desktop, sets modifiers on
+the [test thread](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setkeyboardstate)
+and sends messages to the draft. It compares edits during wrapping with
+the same edits on painted lines, then checks Undo, Tab and a length limit.
+
+```powershell
+cargo test -p exact-windows-form --bin exact-windows-form seeded_edit_keys_wait -- --ignored --nocapture
+```
+
+On a dedicated, unlocked Windows desktop, leave the keyboard and mouse idle
+and run the following test by itself. A separate process opens the draft
+from a Unicode path, edits both fields and checks undo. It tracks text
+and selection events, compares the visible lines with the field bounds
+and checks a held text range after the window closes. In a second draft,
+it jumps to the end of a long paragraph, types a letter and undoes the
+edit. At each selection event it checks the system caret before reading
+the visible text. It also verifies the error for a truncated plan.
+It then opens Profile and replaces
+Display name through UI Automation. It checks the result, the 48-unit limit,
+change notifications and keyboard undo. It tries to change the private
+code and read it during and after editing. It also opens the menu by
+mouse and keyboard, deletes a selection and uses Undo and Redo. During
+two window resizes it checks that Notes follows the window while the
+code keeps focus.
+
+```powershell
+cargo test -p exact-windows-form --test mixed seeded_ordinary -- --ignored
+```
+
+Run the next test alone on an unlocked desktop. It sends real keyboard
+input to Profile and reads back the typed characters while the background
+presenter holds a frame. Leave the keyboard and mouse idle. It checks
+that the presenter skips a frame when the window size or scale has
+changed before the copy. The scale change is simulated.
+
+The test also writes 東京 directly through Windows text services. It checks
+the pixels and the Contract response, then verifies that a selection
+change redraws the field without sending another edit. It also supplies
+synthetic clipboard text to the form. A late paste must be discarded
+after a selection or focus change. Replacing one selected code grapheme
+with another must leave the mask unchanged. The same test holds a frame
+while typing and switching fields. It checks that 512 resize messages
+leave room for the edits and that the final window size takes effect.
+With the engine paused, the test also types 384 characters, changes
+focus and resizes the window. It checks every UTF-16 edit and verifies
+that two close requests deliver one close after the final edit.
+The preview can hold 16,383 more events behind a full channel. It
+exits with an error if that backlog fills or its strings would exceed
+16 MiB.
+It also drags in both directions in single-line and multiline fields,
+changes focus and transfers mouse capture. A delayed timer message must
+leave a later selection intact.
+
+```powershell
+cargo test --release -p exact-windows-form --bin exact-windows-form seeded_service -- --ignored --nocapture
+```
+
+The clipboard test needs a runner that can create a new noninteractive
+[window station](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations).
+It fails before touching a clipboard if it cannot isolate the test.
+Run it separately from the interactive checks. The history tests need
+only the native Windows build.
+
+```powershell
+cargo test -p exact-windows-form --test clipboard -- --ignored --test-threads=1
+cargo test -p exact-windows-editor --test history
+```
+
+## Open an app route
+
+An optional URL selects the initial route. It defaults to `/`.
+
+```powershell
+cargo run -p contract --bin contract -- build apps/web-fixture/routes/links/app.contract --target windows -o target/links.plan
+cargo run -p exact-windows -- target/links.plan /items/a
+```
+
+The heading should read **Item**. Click **About**, then press **Alt+Left**
+to return to **Item**. The engine handles the app path and navigation history.
+The preview does not launch an external browser or open additional windows.
+
+## Verify the host
+
+`cargo test -p exact-windows` exercises the display without opening a window.
+On an unlocked Windows desktop, also run the following check.
+
+```powershell
+cargo test -p exact-windows --test window presented_hello_and_tally -- --ignored
+```
+
+The check compares visible pixels in Hello, the tally, a solid button and a
+routed app against the CPU reference. It posts messages to the child windows,
+cancels a simulated shutdown and verifies that each process closes cleanly.
+Repeat with `--features warp` and `--features quads` before `--test window`
+to check both DirectComposition builds. Keep the test windows unobscured.
+
+On a dedicated, unlocked desktop, run this test separately. It moves the
+pointer to the tally, clicks through the system input queue, checks capture
+release and sends Tab and Enter while the tally has focus.
+
+```powershell
+cargo test -p exact-windows --test window system_input_and_capture -- --ignored
+```
+
+## Check the native editor
+
+The [note field](tests/edit.contract) is the first Windows editing trial.
+It uses the editor as a test dependency. The application runner keeps its
+existing admission checks.
+
+Run the document tests on any build host. On Windows this command also
+checks TSF read locks, deferred write locks and callback order.
+
+```powershell
+cargo test -p exact-windows-editor
+```
+
+On Windows, compare word movement with a native Rich Edit control. The
+test and the apps use the same Windows compatibility and DPI manifest.
+The second command measures the first Ctrl+Left on a long line and 100
+repeats. A field remembers word positions for one unchanged line, up
+to 65,536 positions. These measurements exclude keyboard delivery,
+layout and paint.
+
+```powershell
+cargo test -p exact-windows-editor --test words -- --nocapture
+cargo test --release -p exact-windows-editor --test words repeated_word_movement_cost -- --ignored --nocapture
+```
+
+On an interactive Windows desktop, check composition, readback and the
+position of the first character through the system text services.
+
+```powershell
+cargo test -p exact-windows-editor --test tsf windows_text_services -- --ignored
+```
+
+Run the next check alone on a dedicated, unlocked desktop. Leave the field
+unobscured on the primary display. It sends Unicode keyboard input while
+the engine is held. It compares a 24 × 24 pixel patch of the desktop
+against the field, then checks the sequence of Contract values after
+release. The timing includes the cost of reading the desktop. It cannot
+measure physical key travel or monitor scanout.
+
+```powershell
+cargo test --release -p exact-windows --test field -- --ignored --nocapture
+```
+
+Run the Japanese input check separately on a dedicated, unlocked desktop
+with the Microsoft Japanese IME already loaded. Leave the keyboard idle.
+The test switches the input language on its window thread, types `か`,
+converts it to `カ` with F7 and commits with Enter. It starts a second
+composition and checks that Escape restores the committed pixels. The
+test then commits past the one-unit limit and checks that the editor
+restores the previous value and accepts a new composition.
+
+The reconversion cases use the [Microsoft IME key template](https://support.microsoft.com/en-us/windows/hardware/input-devices/microsoft-japanese-ime).
+They select an existing カ, press Convert and F6, and commit か. The tests
+check its position in a scrolled note and a single-line input. In the
+input, nearby text should stay still and Undo should restore the original
+selection and pixels. The tests restore the input mode and keyboard layout.
+
+The placement test uses the Windows 11 conversion window at 100% scale.
+It presses Space twice, changes the candidate with Down, returns to the
+original with Up and checks that the window disappears after commit.
+The two field positions must move the popup by exactly the same distance.
+
+The focus test switches to a private input window during conversion.
+On return, one Undo removes the accepted character. With a zero-length
+limit the original field must stay empty, with nothing to undo or redo.
+
+```powershell
+cargo test -p exact-windows --test japanese -- --ignored --test-threads=1
+```
+
+To try clause conversion in Profile, switch Display name to Japanese
+hiragana input. Type `kyouhaiitenkidesu` and press Space. The current
+clause should have a thicker underline. Right and Left move the thick
+line between clauses. Enter removes both underlines.
+
+The next test follows the same conversion from another process. It uses
+UI Automation to read the whole composition and the active clause. It
+checks the change events on conversion, commit, Escape and a commit past
+the field limit. The private field must withhold the TextEdit pattern.
+Run this test alone with the same Japanese keyboard setup.
+
+```powershell
+cargo test -p exact-windows-form --test mixed seeded_japanese -- --ignored
+```
+
+Run the emoji picker check alone on an unlocked Windows 11 test desktop
+at 100% scale with the US English keyboard active. Leave the keyboard
+idle. The test opens the system picker with Windows + period and selects
+the Emoji tab. It searches for a fox and invokes the 🦊 item through UI
+Automation. It replaces a selection, checks undo and redo, then repeats
+with a shorter field limit. Windows can add the fox to recent emoji.
+
+```powershell
+cargo test -p exact-windows --test emoji -- --ignored
+```
+
+Check password masking and selection on any host. On Windows the same
+command also checks that the provider denies access to the value.
+
+```powershell
+cargo test -p exact-windows-password
+```
+
+Run the [password field](tests/password.contract) check separately on a
+dedicated, unlocked Windows desktop. It uses synthetic input, compares
+the masked pixels for two different values and checks the clipboard
+sequence without reading its contents. A second process queries the
+test window and a native password control through UI Automation.
+The test switches back to ordinary input before closing the window.
+
+```powershell
+cargo test -p exact-windows --test secure -- --ignored --nocapture
+```
+
+Measure isolated replacements and caret movement on the store. The second
+test finds the previous and next grapheme near the end of a single
+paragraph of up to 1,048,576 UTF-16 units. The timings exclude DirectWrite,
+painting, the engine and delivery to the screen. The last command checks
+every permitted restart against every reachable grapheme state.
+
+```powershell
+cargo test --release -p exact-windows-editor --test document single_character_replacement_cost -- --ignored --nocapture
+cargo test --release -p exact-windows-editor --test document long_paragraph_navigation_cost -- --ignored --nocapture
+cargo test --release -p exact-text --test unicode_conformance all_grapheme_restarts -- --ignored --nocapture
+```
+
+On Windows, measure single-character replacement through local paint.
+Run this test alone on an unlocked desktop. Each sample replaces the
+selected character. The test reports first use and 50 warm samples per
+character. Timing starts at the first UTF-16 unit and ends at `GdiFlush`.
+It excludes key delivery and desktop composition.
+
+```powershell
+cargo test --release -p exact-windows --test line -- --ignored --nocapture
+```
+
+To check [typing during layout](tests/multiline/reflow/dense.rs)
+alone, run this command in a signed-in Windows session. The test
+uses a separate desktop for its own window. It sends a second
+letter both before and after the first goes to the layout worker.
+It compares pixels, caret position, selection and text service hits
+with fresh layout at four scales. See [remote testing](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
+when running over SSH.
+
+```powershell
+cargo test --release -p exact-windows --test multiline seeded_dense_paragraph -- --ignored --nocapture
+```
+
+On an idle desktop, check wrapped lines, CRLF, range geometry after
+scrolling, changes of scale and selection across short lines. Compare
+arrow movement during layout against the painted DirectWrite field.
+Check the caret across Hebrew and Arabic runs. The long paragraph test measures
+one replacement and 100 arrow moves separately. Every move must put the
+system caret at the correct position without reshaping. Compare the
+result with a fresh paint.
+
+[Select a long note](tests/multiline/reflow/jumps.rs) and compare it with
+a short selection covering the visible rows. Check the pixels, text ranges
+and bounds at the top, middle and end. The test also times three queries
+together on a warm layout. It reads the visible text ranges, document
+rectangles and selection bounds.
+
+The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
+after several widths and two scales. Check the caret, text service hit
+and sampled ink on each return. Then type, resize, restore and undo.
+The previous size can use the spare layout only while Undo and Redo
+leave it free.
+
+The decorated text measurement uses a 704 × 440 pixel area at 96 DPI with two decorated
+spans per paragraph. With history enabled, it times 200 local edits
+after 20 warmups in each of two documents. Each sample includes
+selection, replacement, local DirectWrite layout, software painting
+and `GdiFlush`. It excludes keyboard delivery, engine work and desktop
+composition.
+
+```powershell
+cargo test --release -p exact-windows --test multiline -- --ignored --test-threads=1 --nocapture
+```
+
+On Windows, compare bounded DirectWrite analyzer calls with native
+layout on long runs. The [shaping tests](editor/tests/shaping.rs)
+check unbroken Latin, Arabic joining, combining marks and surrogate
+pairs. They also refuse a join if adjacent calls disagree. Compare
+an isolated line end with the same letters inside a longer run. A
+different context can change a glyph or just its advance.
+
+The [repeated-word check](editor/tests/shaping/retained.rs) inserts and
+removes words in a wrapped paragraph. A word that moves keeps its font
+handle. Check each line against fresh layout and compare line starts,
+glyphs and advances with DirectWrite.
+
+The [caret trial](editor/tests/shaping/keyboard.rs) starts with a
+point on a wrapped line. Compare the UTF-16 offset, caret side, line
+and horizontal position with DirectWrite. Insert through the Windows
+store and undo. Check the edited caret and the restored lines. Include
+spaces that wrap between Hebrew words. The right edge of a space can
+give the correct screen position but the wrong insertion offset.
+
+The [fallback checks](editor/tests/shaping/spans.rs) keep a letter and
+its marks together when a font or script changes inside the grapheme.
+For paragraphs with many short font runs, compare smaller requests
+with [system fallback](editor/tests/shaping/reference.rs) over the
+entire remaining text. Check each UTF-16 range, face and scale.
+Repeating the same first character can still require a different font.
+Compare identical short sources within one analysis and across edits.
+The [edit test](editor/tests/shaping/spans.rs) inserts and removes a
+letter in the middle of a paragraph. It checks every range after the
+shift and forces fresh requests when the language or font generation
+changes. Keep this trial out of private fields.
+
+[Check the bytes](editor/tests/shaping/context.rs) before reusing a
+run. Removing a control can leave an empty request, and two buffers
+can have the same length but different glyphs.
+
+With Yu Gothic UI Regular installed, include the [recorded line ends](editor/tests/shaping/yu-gothic-ui.txt)
+from [LLP 1197 D3](../../llp/1197-the-windows-host-in-exact3.rfc.md).
+The shared breaker appends four Japanese characters, compares all six
+positions with Chrome and removes the suffix. This check needs the
+recorded font metrics. The form still uses native DirectWrite layout.
+
+```powershell
+cargo test --release -p exact-windows-editor --test shaping -- --include-ignored --nocapture
+```
+
+## Preview limits
+
+The runner accepts trusted local plans. It checks the plan before creating
+a window, including controls behind conditions and unopened routes. Fields,
+images, application functions, HTTP, host commands, native modules and
+explicit link targets are outside this preview. Compilation alone does not
+check that a plan will run on Windows.
+
+The general plan runner uses bitmap text. DirectWrite, text services, UI Automation,
+GPU composition and signed app delivery still need qualification under
+[LLP 1197](../../llp/1197-the-windows-host-in-exact3.rfc.md).

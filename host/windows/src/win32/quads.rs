@@ -1,6 +1,6 @@
-//! Opaque, pixel-aligned fills in one instanced strip per frame (LLP 1197 D4).
+//! Opaque, pixel-aligned fills and bitmap cells in one instanced strip per frame (LLP 1197 D4).
 use super::Quad;
-use display::Rect;
+use display::{font, Rect};
 use std::mem::{offset_of, size_of};
 use windows::{
     core::{s, Error, Result},
@@ -41,6 +41,7 @@ pub(super) struct Pipeline {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     buffer: Option<ID3D11Buffer>,
+    strike: Option<ID3D11ShaderResourceView>,
     capacity: usize,
 }
 
@@ -95,9 +96,40 @@ impl Pipeline {
             vs: required(vs)?,
             ps: required(ps)?,
             buffer: None,
+            strike: None,
             capacity: 0,
         })
     }
+}
+
+// Each texel holds one 16-bit row. Strip the CPU-only advance from each glyph.
+fn strike(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
+    let rows: Vec<_> = font::GLYPHS.iter().map(|(_, bitmap)| *bitmap).collect();
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: font::LINE,
+        Height: rows.len() as u32,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R16_UINT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..Default::default()
+    };
+    let data = D3D11_SUBRESOURCE_DATA {
+        pSysMem: rows.as_ptr().cast(),
+        SysMemPitch: font::LINE * size_of::<u16>() as u32,
+        ..Default::default()
+    };
+    let (mut texture, mut view) = (None, None);
+    unsafe {
+        device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))?;
+        device.CreateShaderResourceView(&required(texture)?, None, Some(&mut view))?;
+    }
+    required(view)
 }
 
 pub(super) fn draw(
@@ -140,7 +172,16 @@ pub(super) fn draw(
         )?;
         // The painter caps the count at 65536. The mapped range holds at
         // least that frame's count and is write-only until Unmap.
+        let mut text = false;
         for (i, q) in batch.iter().enumerate() {
+            // A negative radius carries the complemented strike index.
+            let radius = match q.glyph {
+                Some(index) => {
+                    text = true;
+                    !i32::from(index)
+                }
+                None => i32::from(q.radius),
+            };
             mapped
                 .pData
                 .cast::<Instance>()
@@ -148,12 +189,18 @@ pub(super) fn draw(
                 .write_unaligned(Instance {
                     bounds: edges(q.rect),
                     clip: edges(q.clip),
-                    radius: q.radius,
+                    radius,
                     rgba: q.rgba,
                     scale,
                 });
         }
         context.Unmap(required(pipeline.buffer.as_ref())?, 0);
+        if text {
+            if pipeline.strike.is_none() {
+                pipeline.strike = Some(strike(&device)?);
+            }
+            context.PSSetShaderResources(0, Some(std::slice::from_ref(&pipeline.strike)));
+        }
         let mut target = None;
         device.CreateRenderTargetView(back, None, Some(&mut target))?;
         context.ClearRenderTargetView(required(target.as_ref())?, &[1.0; 4]);

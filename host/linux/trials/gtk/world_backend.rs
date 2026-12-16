@@ -138,6 +138,35 @@ fn keyboard(window: &Window, pointer: &Rc<Pointer>, receipt: Rc<Cell<Receipt>>) 
     window.add_controller(keys);
 }
 
+pub(super) fn picture(overlay: &gtk4::Overlay) -> gtk4::Picture {
+    let image = gtk4::Picture::builder()
+        .can_target(false)
+        .can_shrink(true)
+        .accessible_role(gtk4::AccessibleRole::Presentation)
+        .content_fit(gtk4::ContentFit::Fill)
+        .build();
+    overlay.add_overlay(&image);
+    image
+}
+
+pub(super) fn paint(picture: &gtk4::Picture, pixels: Vec<u8>, size: (u32, u32)) {
+    // The worker supplies opaque 0xffRRGGBB words in native byte order.
+    let format = if cfg!(target_endian = "little") {
+        gdk::MemoryFormat::B8g8r8a8Premultiplied
+    } else {
+        gdk::MemoryFormat::A8r8g8b8Premultiplied
+    };
+    let (width, height) = if pixels.len() == 4 { (1, 1) } else { size };
+    let texture = gdk::MemoryTexture::new(
+        width as i32,
+        height as i32,
+        format,
+        &glib::Bytes::from_owned(pixels),
+        width as usize * 4,
+    );
+    picture.set_paintable(Some(&texture));
+}
+
 pub(super) fn install(
     window: &Window,
     overlay: &gtk4::Overlay,

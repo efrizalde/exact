@@ -12,6 +12,7 @@ use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
 use crate::paint::{field_value, paint_with, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
+pub use exact_core_engine::ExactApp;
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
 use exact_core_plan::{Links, StyleColumn};
 use exact_engine_api::{
@@ -183,6 +184,8 @@ pub struct Host<
     const SELECT: u32 = { u32::MAX },
 > {
     pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
+    #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+    pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
     calls: C,
     http: H,
     /// What reaches the session from other threads, until a pass delivers it.
@@ -249,7 +252,7 @@ impl<C: Calls, H: Http> Host<C, H> {
         &mut self,
         measurement: crate::desktop::reader::Measurement,
     ) -> Result<(), String> {
-        if measurement.apply(&mut self.engine) {
+        if measurement.apply(&mut self.engine)? {
             self.settle()?;
         }
         Ok(())
@@ -321,7 +324,7 @@ where
     }
 
     pub(crate) fn start_measured(
-        plan: Plan,
+        plan: impl exact_core_plan::IntoPlan,
         (session, url, configure): (
             u64,
             &str,
@@ -333,6 +336,7 @@ where
         links: Links,
         platform: Box<dyn exact_scene::text::StyledPlatform>,
     ) -> Result<Self, String> {
+        let plan = plan.into_plan();
         let inputs = HostInputs {
             viewport: viewport(size),
             platform,
@@ -352,6 +356,8 @@ where
         engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
         Ok(Self {
             engine,
+            #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+            wall: None,
             calls,
             http,
             mailbox: Arc::default(),
@@ -496,6 +502,8 @@ where
     fn settle_from(&mut self, press: bool) -> Result<(), String> {
         for turn in 0..64 {
             while self.engine.run() != Verdict::Idle {}
+            // This display never replays old turns. Each can hold a whole field.
+            self.engine.forget_turns(self.engine.next_turn_index());
             let calls: Vec<exact_engine_api::Call<Capability>> = self.engine.released_calls();
             let work = self.engine.take_work();
             if C::cancellable() {

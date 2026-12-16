@@ -140,7 +140,7 @@ import UIKit
       let role = snapshot.role(id)
       let state = accessState(id)
       let previous = presentedStates.updateValue(state, forKey: id) ?? 0
-      var traits = role.access?.traits ?? role.traits
+      var traits = role.access?.traits ?? role.traits(for: n.kind)
       traits.formUnion(stateTraits(state))
       if n.flags & SceneFlag.disabled != 0 {
         traits.insert(.notEnabled)
@@ -286,8 +286,9 @@ import UIKit
                 synthesized.accessibilityLabel = snapshot.text(id)
               }
             #endif
-            synthesized.accessibilityTraits = (role.access?.traits ?? role.traits).union(
-              stateTraits(state))
+            synthesized.accessibilityTraits =
+              (role.access?.traits ?? role.traits(for: snapshot.node(id)?.kind)).union(
+                stateTraits(state))
             synthesized.accessibilityValue = rangeValue(id, role, state)
             synthesized.accessibilityContainerType = .none
             synthesized.accessibilityViewIsModal = false

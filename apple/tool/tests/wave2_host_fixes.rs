@@ -736,6 +736,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 
@@ -909,6 +910,23 @@ struct StyleCornerClipMain {
       "hitTest inside rounded SceneBox interior must hit child control"
     )
 
+    // A link around an image also receives its clip before its frame.
+    host.views[3] = childBtn
+    for width: CGFloat in [120, 196] {
+      let size = CGSize(width: width, height: 80)
+      let rect = CGRect(origin: .zero, size: size)
+      s.nodes[3] = ExactSceneNode(node: 3, flags: SceneFlag.pressable, frame: rect)
+      s.clips[3] = ExactSceneClipRect(width: Float(width), height: 80)
+      s.paints[3] = uniformPaint
+      if width == 120 { childBtn.frame = .zero }
+      host.style(3)
+      childBtn.frame = rect
+      let mask = childBtn.layer.mask as? CAShapeLayer
+      check(mask?.frame == rect, "control clip retained its previous bounds")
+      check(mask?.path?.contains(CGPoint(x: 1, y: 1)) == false, "control lost its corner")
+      check(mask?.path?.contains(CGPoint(x: width - 1, y: 40)) == true, "control lost its edge")
+    }
+
     // 4. Plain SceneScroll with ClipRect and NO border-radius keeps zero masks & zero cornerRadius!
     let plainScroll = SceneScroll(frame: CGRect(x: 150, y: 0, width: 100, height: 48))
     plainScroll.host = host
@@ -991,10 +1009,17 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
 
     fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
     let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
+    let control_path = repo_root().join("apple/swift/Control.swift");
     let identifiers = repo_root().join("apple/swift/NoTestIdentifiers.swift");
     compile_swift(
-        &[&chrome_path, &badge_path, &identifiers, &harness_path],
-        &["TEXT_STYLES"],
+        &[
+            &chrome_path,
+            &badge_path,
+            &control_path,
+            &identifiers,
+            &harness_path,
+        ],
+        &["TEXT_STYLES", "BUTTON"],
         &bin,
     );
 
@@ -1008,8 +1033,14 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let mutant = tmp.path().join("chrome_bar_items_seed");
     fs::write(&seed, &seeded_chrome).unwrap();
     compile_swift(
-        &[&seed, &badge_path, &identifiers, &harness_path],
-        &["TEXT_STYLES"],
+        &[
+            &seed,
+            &badge_path,
+            &control_path,
+            &identifiers,
+            &harness_path,
+        ],
+        &["TEXT_STYLES", "BUTTON"],
         &mutant,
     );
 
@@ -1034,6 +1065,16 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     );
     let badge_src = fs::read_to_string(&badge_path).unwrap();
     for (from, to, failure) in [
+        (
+            "barButton.applyTint(id, in: s, host: self)",
+            "_ = id",
+            "symbol item lost its authored foreground",
+        ),
+        (
+            "guard next != foreground else { return }",
+            "guard foreground == nil else { return }",
+            "foreground change missed or replaced the symbol item",
+        ),
         (
             "item is ProjectedBarButton ? replacements.next() : item",
             "item is ProjectedBarButton ? replacements.next() : nil",
@@ -1142,8 +1183,8 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         assert_eq!(source.matches(from).count(), 1, "{from}");
         fs::write(&seed, source.replace(from, to)).unwrap();
         compile_swift(
-            &[&seed, other, &identifiers, &harness_path],
-            &["TEXT_STYLES"],
+            &[&seed, other, &control_path, &identifiers, &harness_path],
+            &["TEXT_STYLES", "BUTTON"],
             &mutant,
         );
         let result = run_on_sim(&sim, &mutant);
@@ -1246,6 +1287,9 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
     let source = fs::read_to_string(repo_root().join("apple/swift/GroupedLines.swift")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let harness = repo_root().join("apple/tool/tests/appearance/GroupedLineProbe.swift");
+    let source = source
+        + "\n"
+        + &fs::read_to_string(repo_root().join("apple/swift/SidebarList.swift")).unwrap();
     let file = tmp.path().join("Lines.swift");
     let sim = acquire_simulator();
     for (name, before, after) in [
@@ -1255,6 +1299,14 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
         ("top", "site.grouped_edges & 2 == 0", "true"),
         ("bottom", "site.grouped_edges & 4 == 0", "true"),
         ("retire", "old?.removeFromSuperlayer()", "_ = old"),
+        ("offset", "force: descendants", "force: true"),
+        ("ambiguous", "matches.count == 1", "!matches.isEmpty"),
+        (
+            "restore",
+            "content?.isOpaque = saved.1",
+            "content?.isOpaque = false",
+        ),
+        ("card", "if sidebarCard(host, card)", "if false"),
     ] {
         let changed = source.replacen(before, after, 1);
         assert_eq!(changed == source, name == "positive", "{name}");

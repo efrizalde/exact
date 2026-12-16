@@ -525,3 +525,57 @@ fn implicit_fills_follow_the_named_scroll_and_the_live_inspector_pair() {
         }
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn split_defaults_follow_the_primary_list_without_an_inspector() {
+    let base = SOURCE
+        .replace("navigationInspector=true", "")
+        .replace(
+            "navigationSplit=\"split\"",
+            "navigationSplit=\"split\" navigationScroll=\"pages\"",
+        )
+        .replace(
+            r#"            link href="/detail" height=64:
+              text "Open landmark""#,
+            r#"            list id="pages" listStyle="inset-grouped" flex=1 testId="pages":
+              section:
+                link href="/detail" height=64:
+                  text "Open landmark""#,
+        );
+    for (page, list, expected) in [
+        ("", "", 3),
+        (r#"background-color="-exact-grouped-background""#, "", 2),
+        ("", r#"background-color="-exact-grouped-background""#, 1),
+        ("class=Fill", "class=Fill", 0),
+    ] {
+        let source = base
+            .replace(
+                "component App:",
+                "style Fill:\n  background-color=\"-exact-grouped-background\"\ncomponent App:",
+            )
+            .replace("navigationSplit=", &format!("{page} navigationSplit="))
+            .replace("listStyle=", &format!("{list} listStyle="));
+        let plan = compile(&source);
+        assert!(plan.route_inspectors.is_empty());
+        let mut engine =
+            CoreEngine::new(&plan, 1, host(sample_at(1024., 810.).viewport())).unwrap();
+        engine.open("/detail").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let root = node_id(&mut engine, "sidebar");
+        let pages = node_id(&mut engine, "pages");
+        let row = scene.row::<exact_scene::Chrome>(root).unwrap().0;
+        assert_eq!(row.scroll, pages);
+        assert_eq!(row.implicit_backgrounds, expected, "{page} / {list}");
+        let detail = node_id(&mut engine, "detail");
+        assert_eq!(
+            scene
+                .row::<exact_scene::Chrome>(detail)
+                .unwrap()
+                .0
+                .implicit_backgrounds,
+            0
+        );
+    }
+}

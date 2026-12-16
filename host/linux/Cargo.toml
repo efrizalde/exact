@@ -1,5 +1,4 @@
-# Linux host over `CoreEngine` + `exact-scene` (LLP 1231). Linked only by Linux
-# binaries and tests; zero bytes in web, iOS, Android and terminal builds (P9).
+# The Win32 trial shares the CPU display. Only Linux links Wayland (LLPs 1197, 1231).
 [package]
 name = "exact-linux"
 version.workspace = true
@@ -9,7 +8,7 @@ description = "Linux host: the scene painted in whole pixels into a Wayland surf
 publish = false
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_canvas_draw)'] }
 
 [lib]
 bench = false
@@ -77,7 +76,7 @@ exact-data-actor-api = { path = "../../data/actor-api" }
 exact-vector = { path = "../../vector" }
 sha2 = "0.10"
 tempfile = "3"
-exact-linux-api = { path = "api", features = ["account","script"] }
+exact-linux-api = { path = "api", features = ["account","script","query-clock"] }
 contract = { path = "../../contract/cli" }
 png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"]}
@@ -89,12 +88,15 @@ clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]
 queries = ["dep:exact-engine-carrier"]
+query-clock = ["desktop", "queries", "dep:exact-origin-state", "dep:getrandom", "exact-linux-api/query-clock"]
 commands = ["desktop", "dep:exact-markdown", "exact-core-engine/form-controls"]
 showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
 drag-trial = ["desktop", "exact-core-engine/typed-drag"]
 reader-trial = ["desktop", "exact-core-engine/document-reader", "dep:tempfile", "dep:webkit6"]
+guest-trial = ["reader-trial", "dep:getrandom"]
 world-trial = ["desktop"]
+canvas-trial = ["query-clock", "exact-core-engine/canvas-draw"]
 world-provider = ["world-trial"]
 swarm-trial = ["world-trial"]
 plant-trial = ["world-trial"]
@@ -170,6 +172,12 @@ required-features = ["region-provider"]
 name = "exact-linux-origin"
 path = "src/origin_main.rs"
 required-features = ["origin"]
+test = false
+
+[[bin]]
+name = "exact-linux-timed-queries"
+path = "src/timed_queries_main.rs"
+required-features = ["query-clock"]
 test = false
 
 [[bin]]

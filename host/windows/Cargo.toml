@@ -24,6 +24,8 @@ quads = ["warp", "windows/Win32_Graphics_Direct3D_Fxc"]
 display = { package = "exact-linux", path = "../linux" }
 exact-plan = { path = "../../plan" }
 exact-scene = { path = "../../scene" }
+exact-core-link = { path = "../../engine/core-link" }
+exact-core-plan = { path = "../../engine/core-plan" }
 
 [target.'cfg(windows)'.build-dependencies]
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }
@@ -52,3 +54,22 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 contract = { path = "../../contract/cli" }
+
+[target.'cfg(windows)'.dev-dependencies]
+exact-windows-editor = { path = "editor" }
+exact-windows-password = { path = "password" }
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_TextServices",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

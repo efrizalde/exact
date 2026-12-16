@@ -7,10 +7,12 @@ publish = false
 
 [features]
 providers = []
+query-clock = ["dep:exact-origin-state"]
 script = ["dep:exact-js-ibex"]
 account = ["dep:exact-auth-oauth"]
 
 [dependencies]
+exact-origin-state = { path = "../../../engine/origin-state", optional = true }
 exact-js-ibex = { path = "../../../js/ibex", optional = true }
 exact-auth-oauth = { path = "../../../auth/oauth", optional = true }
 exact-motion = { path = "../../../motion" }

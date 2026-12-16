@@ -43,6 +43,15 @@ fn style(s: exact_scene::text::ResolvedStyle, arena: &mut Vec<u8>) -> ResolvedSt
 }
 impl StyledPlatform for PlatformStyledMeasure {
     fn measure(&self, r: &Measurement<'_>) -> Metrics {
+        self.request(r, false)
+    }
+    #[cfg(exact_native)]
+    fn measure_single_line_field(&self, r: &Measurement<'_>) -> Metrics {
+        self.request(r, true)
+    }
+}
+impl PlatformStyledMeasure {
+    fn request(&self, r: &Measurement<'_>, _single_line: bool) -> Metrics {
         let mut arena = vec![];
         let runs: Vec<_> = r
             .runs
@@ -71,6 +80,8 @@ impl StyledPlatform for PlatformStyledMeasure {
             hyphens: p.hyphens as u32,
             trim: p.text_box_trim as u32,
             edge: p.text_box_edge as u32,
+            #[cfg(exact_native)]
+            single_line_field: u32::from(_single_line),
         };
         use exact_scene::text::AxisOffer::{Definite, MaxContent, MinContent};
         use exact_schema::WhiteSpace::{Nowrap, Pre};

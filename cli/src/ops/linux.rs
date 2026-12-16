@@ -219,6 +219,7 @@ fn stamp(
                 | api::Provider::Script
                 | api::Provider::Documents
                 | api::Provider::Queries
+                | api::Provider::TimedQueries
         )
     {
         let result = Command::new(dir.path().join("app"))
@@ -524,6 +525,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
                 | api::Provider::Regions
                 | api::Provider::Script
                 | api::Provider::Queries
+                | api::Provider::TimedQueries
         ) {
             match launch(&next) {
                 Ok(opened) => Some(opened),

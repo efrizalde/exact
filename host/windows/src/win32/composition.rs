@@ -17,9 +17,9 @@ use windows::{
 pub(super) fn presenter(
     handle: usize,
     premultiplied: bool,
-) -> impl FnMut(&Frame, &[Quad]) -> std::result::Result<(), String> {
+) -> impl FnMut(&Frame, &[Quad], (u32, u32)) -> std::result::Result<(), String> {
     let mut slot = None;
-    move |frame, batch| {
+    move |frame, batch, pixels| {
         let (pitch, area) = if batch.is_empty() {
             let pitch = retained::pitch(frame.width, frame.height, frame.pixels.len())?;
             (
@@ -35,7 +35,7 @@ pub(super) fn presenter(
         retained::submit(
             &mut slot,
             || Surface::open(handle, (area.2, area.3), premultiplied),
-            |surface| surface.present(frame, pitch, area, batch),
+            |surface| surface.present(frame, pitch, area, batch, pixels),
             |error| {
                 matches!(
                     error.code(),
@@ -55,7 +55,8 @@ struct Surface {
     chain: IDXGISwapChain2,
     capacity: (u32, u32),
     area: (u32, u32, u32, u32),
-    client: (u32, u32),
+    client: ((u32, u32), (u32, u32)),
+    scale: IDCompositionScaleTransform,
     stretch: IDCompositionScaleTransform,
     #[cfg(feature = "quads")]
     pipeline: Option<super::quads::Pipeline>,
@@ -116,8 +117,12 @@ impl Surface {
             let composition: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let target = composition.CreateTargetForHwnd(hwnd, true)?;
             let root = composition.CreateVisual()?;
-            // Both layers sample the same presented buffer. Magnify one
-            // background pixel below the unscaled content.
+            // Apply the same physical transform to the crop and its backdrop.
+            let scale = composition.CreateScaleTransform()?;
+            root.SetTransform(&scale)?;
+            root.SetBitmapInterpolationMode(
+                DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            )?;
             let pixel = composition.CreateVisual()?;
             pixel.SetContent(&chain)?;
             pixel.SetBitmapInterpolationMode(
@@ -146,7 +151,8 @@ impl Surface {
                 chain,
                 capacity: size,
                 area: (0, 0, 0, 0),
-                client: (0, 0),
+                client: ((0, 0), (0, 0)),
+                scale,
                 stretch,
                 #[cfg(feature = "quads")]
                 pipeline: None,
@@ -160,15 +166,20 @@ impl Surface {
         pitch: u32,
         area: (u32, u32, u32, u32),
         batch: &[Quad],
+        pixels: (u32, u32),
     ) -> Result<()> {
         let (x, y, width, height) = area;
         let size = (width, height);
-        let client = (frame.width, frame.height);
+        let client = ((frame.width, frame.height), pixels);
         unsafe {
             let changed = self.client != client || self.area != area;
             if self.client != client {
-                self.stretch.SetScaleX2(client.0 as f32)?;
-                self.stretch.SetScaleY2(client.1 as f32)?;
+                self.stretch.SetScaleX2(frame.width as f32)?;
+                self.stretch.SetScaleY2(frame.height as f32)?;
+                self.scale
+                    .SetScaleX2(pixels.0 as f32 / frame.width as f32)?;
+                self.scale
+                    .SetScaleY2(pixels.1 as f32 / frame.height as f32)?;
                 self.client = client;
             }
             if self.area != area {

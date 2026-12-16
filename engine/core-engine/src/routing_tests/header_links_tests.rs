@@ -538,3 +538,71 @@ component App:
         }
     }
 }
+
+#[test]
+fn a_header_button_owns_its_foreground_even_when_only_a_symbol_names_it() {
+    let source = r##"
+routes nav:
+  home "/"
+component App:
+  state warning = true
+  action change:
+    warning = !warning
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBar="auto" color="#3388ff":
+          header:
+            button press=change testId="delete" aria-label="Delete" color=(warning ? "-exact-system-red" : "light-dark(#133355, #55aaff)"):
+              image "symbol:delete"
+            h2 "Edit"
+            button press=change testId="done" aria-label="Done":
+              image "symbol:checkmark"
+          text "Home"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let (mut h, _) = host(&plan);
+    for (turn, want) in [
+        (0xff383cff, 0xff4245ff),
+        (0x133355ff, 0x55aaffff),
+        (0xff383cff, 0xff4245ff),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if turn > 0 {
+            h.apply(&Op::Press("delete"));
+            assert!(h.apply(&Op::Take).starts_with("taken"));
+            assert!(h.apply(&Op::Present).contains("Accepted"));
+        }
+        let mut items = 0;
+        for id in h.scene.all_reading_order() {
+            let Some((_, spec)) = h.scene.row::<ChromeItem>(id) else {
+                continue;
+            };
+            let color = h
+                .scene
+                .row::<exact_scene::TextColour>(id)
+                .map(|(v, _)| (v.light, v.dark));
+            if spec.ends_with("Delete") {
+                #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
+                if turn != 1 {
+                    let role = h.scene.row::<exact_scene::ColourRoles>(id).unwrap().0.text;
+                    assert_eq!(role, exact_scene::ColourRole::SystemRed);
+                    assert_eq!(color, Some((0, 0)));
+                    items += 1;
+                    continue;
+                }
+                assert_eq!(color, Some(want), "button foreground at turn {turn}");
+            } else {
+                assert!(spec.ends_with("Done"));
+                assert_eq!(
+                    color, None,
+                    "the header must leave an unstyled control to the host"
+                );
+            }
+            items += 1;
+        }
+        assert_eq!(items, 2);
+    }
+}

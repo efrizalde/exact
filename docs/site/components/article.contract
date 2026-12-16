@@ -1,0 +1,216 @@
+use Page, Link, Nav, Crumb from "./shapes.contract"
+use Rail, PageActions, Helpful from "./toc.contract"
+use Footer from "./footer.contract"
+use Home from "./home.contract"
+use ArchivedBanner from "./version.contract"
+
+style Eyebrow:
+  text-transform="uppercase" font-family="var(--font-mono)" font-size="var(--text-xs)" font-weight=500 letter-spacing="-0.25px" color="var(--color-text-secondary)" margin-bottom=8
+
+style Title:
+  font-size="var(--text-3xl)" font-weight=600 letter-spacing="-0.03em" line-height=1.2 text-wrap="balance" color="var(--color-text-default)"
+
+style PagerCard:
+  display="flex" flex-direction="column" gap=6 padding="20px 24px"
+  border="0.5px solid var(--color-border-default)" border-radius="var(--radius-lg)"
+  background-color="var(--color-background-default)" transition="background-color 140ms ease, border-color 140ms ease"
+  :hover:
+    background-color="var(--color-background-subtle)"
+    border-color="var(--color-border-hover)"
+  :active:
+    background-color="var(--color-background-element)"
+
+style CrumbLink:
+  padding="3px 6px" border-radius="var(--radius-md)" color="var(--color-text-secondary)" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+style MissingCard:
+  flex="1 1 12rem" padding="14px 16px" border="0.5px solid var(--color-border-default)" border-radius="var(--radius-lg)" background-color="var(--color-background-default)" transition="background-color 120ms ease, border-color 120ms ease"
+  :hover:
+    background-color="var(--color-background-subtle)"
+    border-color="var(--color-border-hover)"
+  :active:
+    background-color="var(--color-background-element)"
+
+component PageLink:
+  props:
+    link: Link
+    label: string
+    end: bool
+  view:
+    link href=link.href class=PagerCard grid-column=(end ? "-2 / -1" : "auto") align-items=(end ? "flex-end" : "flex-start") testId=`page-${label.toLowerCase()}`:
+      row gap=4 align-items="center":
+        if !end:
+          image "symbol:icon.chevronleft" aria-hidden=true
+            width="0.95rem"
+            height="0.95rem"
+            color="var(--color-icon-tertiary)"
+        text label text-transform="uppercase"
+          font-family="var(--font-mono)"
+          font-size="var(--text-xs)"
+          font-weight=500
+          line-height=1
+          letter-spacing="-0.25px"
+          color="var(--color-text-secondary)"
+        if end:
+          image "symbol:icon.chevronright" aria-hidden=true
+            width="0.95rem"
+            height="0.95rem"
+            color="var(--color-icon-tertiary)"
+      text link.title font-size="var(--text-sm)"
+        font-weight=500
+        line-height=1.4
+        color="var(--color-text-default)"
+        text-align=(end ? "end" : "start")
+
+style CrumbLabel:
+  font-size="var(--text-xs)" line-height=1.6
+
+style CrumbText:
+  padding="3px 6px" border-radius="var(--radius-md)" font-size="var(--text-xs)" line-height=1.6 color="var(--color-text-secondary)" white-space="normal"
+
+style CurrentCrumb:
+  font-size="var(--text-xs)" font-weight=500 line-height=1.6 color="var(--color-text-default)" padding="3px 6px"
+
+fn noLineBreak() -> string = "\u{2060}"
+
+component Breadcrumbs:
+  props:
+    crumbs: Crumb[]
+    title: string
+  view:
+    nav aria-label="Breadcrumb" margin="0 0 10px -6px" testId="breadcrumbs":
+      row flex-wrap="wrap" align-items="center" row-gap=4:
+        for c in crumbs key=c.title:
+          if c.icon != "":
+            row align-items="center":
+              link href=c.href class=CrumbLink testId=`crumb-${c.title}`:
+                row align-items="center" gap=4:
+                  image c.icon aria-hidden=true width=12 height=12
+                  text c.title class=CrumbLabel
+              image "symbol:icon.chevronright" aria-hidden=true
+                width=12
+                height=12
+                color="var(--color-text-tertiary)"
+          else:
+            text white-space="nowrap" font-size="var(--text-xs)" line-height="calc(1.2rem + 6px)":
+              if c.href != "":
+                text c.title href=c.href class=CrumbText testId=`crumb-${c.title}`
+              else:
+                text c.title class=CrumbText testId=`crumb-${c.title}`
+              text noLineBreak()
+              image "symbol:icon.chevronright" aria-hidden=true
+                width=12
+                height=12
+                color="var(--color-text-tertiary)"
+        text title class=CurrentCrumb testId="crumb-current"
+
+component NotFound:
+  view:
+    column testId="not-found":
+      text "404" class=Eyebrow
+      h1 class=Title testId="not-found-title":
+        text "Page not found"
+      text "Nothing lives at this address. The link may be out of date, or the address may have a typo." font-size="var(--text-base)"
+        color="var(--color-text-secondary)"
+        margin-top=12
+        testId="not-found-message"
+      view height=1 background-color="var(--color-border-secondary)" margin="32px 0 24px"
+      column gap=8 margin-bottom=24 display="none" testId="suggestions"
+      text "Or start from" class=Eyebrow
+      row flex-wrap="wrap" gap=12:
+        link href="/docs/start" class=MissingCard testId="missing-home":
+          row align-items="center" justify-content="space-between":
+            text "Start here" font-size="var(--text-sm)"
+              font-weight=600
+              color="var(--color-text-default)"
+            image "symbol:icon.arrowright" aria-hidden=true
+              width=13
+              height=13
+              color="var(--color-icon-tertiary)"
+        link href="/docs/learn/contract-for-humans" class=MissingCard:
+          row align-items="center" justify-content="space-between":
+            text "Learn Contract" font-size="var(--text-sm)"
+              font-weight=600
+              color="var(--color-text-default)"
+            image "symbol:icon.arrowright" aria-hidden=true
+              width=13
+              height=13
+              color="var(--color-icon-tertiary)"
+        link href="/docs/start-site" class=MissingCard:
+          row align-items="center" justify-content="space-between":
+            text "Website recipe" font-size="var(--text-sm)"
+              font-weight=600
+              color="var(--color-text-default)"
+            image "symbol:icon.arrowright" aria-hidden=true
+              width=13
+              height=13
+              color="var(--color-icon-tertiary)"
+
+component Article:
+  props:
+    page: Page
+    nav: Nav
+    missing: bool
+    home: bool
+    archivedLabel: string
+    latestHref: string
+    year: string
+  view:
+    row justify-content="center" box-sizing="border-box" padding-top=(home ? "clamp(8px, 1.5vw, 20px)" : "clamp(24px, 5vw, 64px)") padding-right="calc(clamp(20px, 3vw, 32px) + var(--exact-safe-area-inset-right))" padding-bottom="max(24px, var(--exact-safe-area-inset-bottom))" padding-left="calc(clamp(20px, 3vw, 32px) + var(--exact-safe-area-inset-left))" testId="page-layout":
+      main flex=1 min-width=0 max-width=(home ? "60rem" : "48rem") testId="page":
+        text position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" white-space="nowrap" data-markdown-ignore="true" testId="agent-note":
+          text "This documentation is available as Markdown for AI agents and LLMs. See the full Markdown index at "
+          text "/llms.txt" href="https://exact.expo.dev/llms.txt" target="_blank" tabindex=-1
+          text ", or add .md to any page's URL."
+        if missing:
+          NotFound()
+        elif home:
+          Home(page=page, nav=nav)
+        else:
+          if archivedLabel != "":
+            ArchivedBanner(label=archivedLabel, latestHref=latestHref)
+          row display="none" gap=8 align-items="center" margin-bottom=20 padding="10px 14px" border="0.5px solid var(--color-border-info)" border-radius="var(--radius-lg)" background-color="var(--color-background-info)" testId="redirected":
+            image "symbol:icon.info" aria-hidden=true
+              width="1.05rem"
+              height="1.05rem"
+              color="var(--color-icon-info)"
+            text "" font-size="var(--text-sm)" color="var(--color-text-secondary)" testId="redirected-text"
+          if page.crumbs.length > 0:
+            Breadcrumbs(crumbs=page.crumbs, title=page.title)
+          row flex-wrap="wrap" align-items="flex-start" column-gap=8 row-gap=6:
+            h1 class=Title flex="1 1 20rem" min-width=0:
+              text page.title
+            PageActions(page=page)
+          text page.description font-size="var(--text-base)"
+            line-height=1.55
+            color="var(--color-text-secondary)"
+            margin-top=10
+            testId="page-summary"
+          view height=1
+            background-color="var(--color-border-secondary)"
+            margin="28px 0 20px"
+            testId="header-rule"
+          view testId="article-body"
+          view overflow="hidden" testId="helpful-end-wrap":
+            Helpful(href=page.feedbackUrl, place="-end")
+          view height=1
+            background-color="var(--color-border-secondary)"
+            margin-bottom=36
+            testId="pager-rule"
+          view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(100%, 17rem), 1fr))" gap=16 data-markdown-ignore="true" testId="pager":
+            if page.prev.href != "":
+              PageLink(link=page.prev, label="Previous", end=false)
+            if page.next.href != "":
+              PageLink(link=page.next, label="Next", end=true)
+          if page.updated != "":
+            text `Last updated ${page.updated}` font-size="var(--text-xs)"
+              color="var(--color-text-secondary)"
+              margin-top=24
+              testId="updated"
+        view height=36
+        Footer(year=year)
+      if !missing && !home:
+        Rail(page=page)

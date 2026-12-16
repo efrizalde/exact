@@ -12,6 +12,9 @@ pub use script::run as run_script;
 mod backend;
 #[cfg(feature = "camera")]
 pub mod camera;
+#[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+#[path = "../trials/gtk/canvas.rs"]
+pub mod canvas;
 #[cfg(feature = "commands")]
 mod commands;
 #[cfg(feature = "drag-trial")]
@@ -40,6 +43,8 @@ mod vector;
 pub mod views;
 #[cfg(feature = "showcase")]
 pub use vector::draw_static;
+#[cfg(feature = "query-clock")]
+pub(crate) mod wall;
 #[cfg(feature = "commands")]
 mod windows;
 mod worker;
@@ -57,10 +62,11 @@ use futures_util::{
     StreamExt,
 };
 use gtk4::{
-    accessible::Property, cairo, gdk, glib, pango, prelude::*, Button, DrawingArea, Entry, Fixed,
-    Label, Widget, Window,
+    accessible::Property, cairo, gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*,
+    Button, DrawingArea, Entry, Fixed, Label, Widget, Window,
 };
 use native::Native;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -72,6 +78,10 @@ use std::{
 use worker::{Action, Control, Frame, Receipt, Target};
 
 fn drawing_area(widget: &Widget) -> DrawingArea {
+    #[cfg(feature = "canvas-trial")]
+    if let Some(overlay) = widget.downcast_ref::<gtk4::Overlay>() {
+        return overlay.child().and_downcast().unwrap();
+    }
     if let Some(button) = widget.downcast_ref::<Button>() {
         button
             .child()
@@ -87,13 +97,39 @@ fn drawing_area(widget: &Widget) -> DrawingArea {
     }
 }
 
+glib::wrapper! {
+    struct Ground(ObjectSubclass<GroundData>)
+        @extends DrawingArea, Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
 #[derive(Default)]
-struct Clock {
+struct GroundData {
+    node: RefCell<Option<gsk::RenderNode>>,
     drawn: Cell<bool>,
     pending: Cell<Option<u64>>,
     first: Cell<bool>,
     aim: RefCell<Vec<(Widget, bool)>>,
 }
+
+#[glib::object_subclass]
+impl ObjectSubclass for GroundData {
+    const NAME: &'static str = "ExactDesktopGround";
+    type Type = Ground;
+    type ParentType = DrawingArea;
+}
+impl ObjectImpl for GroundData {}
+impl DrawingAreaImpl for GroundData {}
+impl WidgetImpl for GroundData {
+    fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+        // Reuse the same node so GTK can exclude unchanged pixels from damage.
+        if let Some(node) = self.node.borrow().as_ref() {
+            snapshot.append_node(node);
+        }
+        self.drawn.set(true);
+    }
+}
+
 type Gesture = fn(
     &Control,
     &Widget,
@@ -102,6 +138,8 @@ type Gesture = fn(
 ) -> Result<Rc<Cell<photo::Pose>>, String>;
 
 struct WindowState {
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    projected: canvas::Display,
     #[cfg(feature = "drag-trial")]
     transfers: drag::Controller,
     #[cfg(feature = "commands")]
@@ -114,7 +152,7 @@ struct WindowState {
     name: String,
     url: String,
     window: Window,
-    ground: DrawingArea,
+    ground: Ground,
     #[cfg(feature = "world-trial")]
     picture: Option<gtk4::Picture>,
     fixed: Fixed,
@@ -131,8 +169,28 @@ struct WindowState {
     widgets: HashMap<Target, Native>,
     #[cfg(feature = "providers")]
     views: views::Registry,
-    clock: Rc<Clock>,
     input: Sender<Action>,
+}
+
+impl Ground {
+    fn background(pixels: Vec<u8>, size: (u32, u32)) -> Result<gsk::RenderNode, String> {
+        let (w, h) = (size.0 as i32, size.1 as i32);
+        // Scrolling can allocate more than the painted viewport.
+        let bounds = graphene::Rect::new(0., 0., w as f32, h as f32);
+        if let Ok(pixel) = pixels.as_slice().try_into() {
+            let [_, r, g, b] = u32::from_ne_bytes(pixel).to_be_bytes();
+            let rgb = gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.);
+            return Ok(gsk::ColorNode::new(&rgb, &bounds).upcast());
+        }
+        let node = gsk::CairoNode::new(&bounds);
+        let ctx = node.draw_context();
+        let image = cairo::ImageSurface::create_for_data(pixels, cairo::Format::Rgb24, w, h, w * 4)
+            .map_err(|e| e.to_string())?;
+        ctx.set_source_surface(&image, 0., 0.)
+            .and_then(|_| ctx.paint())
+            .map_err(|e| e.to_string())?;
+        Ok(node.upcast())
+    }
 }
 
 impl WindowState {
@@ -145,50 +203,27 @@ impl WindowState {
             None => &self.fixed,
         }
     }
-    fn background(
-        &self,
-        pixels: Vec<u8>,
-        width: u32,
-        height: u32,
-    ) -> Result<Option<cairo::ImageSurface>, String> {
+    fn set_background(&self, pixels: Vec<u8>, size: (u32, u32)) -> Result<(), String> {
         #[cfg(feature = "world-trial")]
         if let Some(picture) = &self.picture {
-            // The worker supplies opaque 0xffRRGGBB words in native byte order.
-            let format = if cfg!(target_endian = "little") {
-                gdk::MemoryFormat::B8g8r8a8Premultiplied
-            } else {
-                gdk::MemoryFormat::A8r8g8b8Premultiplied
-            };
-            let texture = gdk::MemoryTexture::new(
-                width as i32,
-                height as i32,
-                format,
-                &glib::Bytes::from_owned(pixels),
-                width as usize * 4,
-            );
-            picture.set_paintable(Some(&texture));
-            return Ok(None);
+            world::paint(picture, pixels, size);
+            return Ok(());
         }
-        cairo::ImageSurface::create_for_data(
-            pixels,
-            cairo::Format::Rgb24,
-            width as i32,
-            height as i32,
-            (width * 4) as i32,
-        )
-        .map(Some)
-        .map_err(|e| e.to_string())
+        let node = Ground::background(pixels, size)?;
+        self.ground.imp().node.replace(Some(node));
+        Ok(())
     }
 
     fn present(&mut self, frame: Frame) -> Result<(), String> {
+        let ground = self.ground.imp();
         #[cfg(feature = "account")]
         {
             if frame.screen.expired() {
                 return Ok(());
             }
             if matches!(frame.screen, account::Screen::Waiting) {
-                self.clock.aim.take();
-                self.clock.pending.take();
+                ground.aim.take();
+                ground.pending.take();
                 self.return_to = None;
                 gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
             }
@@ -203,8 +238,9 @@ impl WindowState {
             self.body.hadjustment().set_value(0.);
             self.url = frame.url;
         }
-        let (width, height) = frame.size;
-        let surface = self.background(frame.pixels, width, height)?;
+        if let Some(pixels) = frame.pixels {
+            self.set_background(pixels, frame.size)?;
+        }
         self.visit.set(frame.back);
         self.back.set_visible(frame.back.is_some());
         let modal_changed = frame.dialog.is_some() != self.card.is_visible();
@@ -255,6 +291,17 @@ impl WindowState {
         let mut headers = Vec::new();
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
+        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+        if !frame.projections.is_empty()
+            && self
+                .window
+                .renderer()
+                .is_none_or(|r| r.is::<gsk::CairoRenderer>())
+        {
+            return Err(
+                "projected canvas buttons need a GTK renderer with perspective support".into(),
+            );
+        }
         let controls = frame.controls;
         #[cfg(feature = "commands")]
         let controls = if let Some(workspace) = &mut self.workspace {
@@ -418,6 +465,9 @@ impl WindowState {
             }
             self.widgets.insert(target, native);
         }
+        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+        self.projected
+            .present(&self.window, frame.projections, &self.widgets)?;
         #[cfg(feature = "commands")]
         if let Some(menus) = self.commands.as_mut() {
             menus.update(frame.commands, &self.widgets, frame.dialog.is_some());
@@ -490,29 +540,19 @@ impl WindowState {
                 .iter()
                 .find_map(|(t, n)| (t.node == node).then_some(n))
             {
-                self.clock
-                    .aim
-                    .borrow_mut()
-                    .push((native.widget.clone(), focus));
+                ground.aim.borrow_mut().push((native.widget.clone(), focus));
             }
         }
         if let Some(update) = &self.reorder {
             update(mounts, order, frame.receipt);
         }
         self.ground.set_size_request(extent.0, extent.1);
-        let clock = self.clock.clone();
-        clock.drawn.set(false);
-        clock.pending.replace(Some(frame.receipt.id));
-        self.ground.set_draw_func(move |_, ctx, _, _| {
-            if surface.as_ref().is_none_or(|image| {
-                ctx.set_source_surface(image, 0., 0.)
-                    .and_then(|_| ctx.paint())
-                    .is_ok()
-            }) {
-                clock.drawn.set(true)
-            }
-        });
+        ground.drawn.set(false);
+        ground.pending.replace(Some(frame.receipt.id));
         self.ground.queue_draw();
+        if frame.activation {
+            native::draw_activation(&self.window);
+        }
         Ok(())
     }
 }
@@ -529,8 +569,15 @@ fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
         .with_file_name("app.exact");
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     #[cfg(feature = "queries")]
-    if provider == api::Provider::Queries && args.len() == 1 && args[0] == "--verify" {
-        api::live::decode(&bytes, &path.with_file_name(api::live::FILE))?;
+    let queries = match provider {
+        api::Provider::Queries => true,
+        #[cfg(feature = "query-clock")]
+        api::Provider::TimedQueries => true,
+        _ => false,
+    };
+    #[cfg(feature = "queries")]
+    if queries && args.len() == 1 && args[0] == "--verify" {
+        api::live::decode(&bytes, &path.with_file_name(api::live::FILE), provider)?;
         return Ok(None);
     }
     #[cfg(feature = "script")]
@@ -549,6 +596,32 @@ fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
         return Err("unexpected Linux host arguments".into());
     }
     Ok(Some((bytes, dev)))
+}
+
+#[cfg(any(feature = "origin", feature = "query-clock"))]
+fn wall_time(
+    start: std::time::Instant,
+) -> Result<(exact_origin_state::time::WallTime, glib::DateTime, f64), String> {
+    let elapsed = || start.elapsed().as_secs_f64() * 1000.;
+    let before = elapsed();
+    let now = glib::DateTime::now_local().map_err(|e| e.to_string())?;
+    let after = elapsed();
+    Ok((wall_at(&now, before, after)?, now, after))
+}
+
+#[cfg(any(feature = "origin", feature = "query-clock"))]
+fn wall_at(
+    now: &glib::DateTime,
+    before: f64,
+    after: f64,
+) -> Result<exact_origin_state::time::WallTime, String> {
+    let unix = now.to_unix() as f64 * 1000. + f64::from(now.microsecond()) / 1000.;
+    let time = exact_origin_state::time::WallTime {
+        epoch_at_zero: unix - (before + after) / 2.,
+        utc_offset: now.utc_offset().as_microseconds() as f64 / 60_000_000.,
+    };
+    time.validate().map_err(|_| "invalid desktop clock")?;
+    Ok(time)
 }
 
 #[cfg(feature = "origin")]
@@ -628,13 +701,23 @@ fn with_sends(
 
 #[cfg(feature = "queries")]
 pub fn run_queries() -> Result<(), String> {
-    let Some((bytes, dev)) = package(api::Provider::Queries)? else {
+    queries(api::Provider::Queries)
+}
+
+#[cfg(feature = "query-clock")]
+pub fn run_timed_queries() -> Result<(), String> {
+    queries(api::Provider::TimedQueries)
+}
+
+#[cfg(feature = "queries")]
+fn queries(provider: api::Provider) -> Result<(), String> {
+    let Some((bytes, dev)) = package(provider)? else {
         return Ok(());
     };
     let file = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(api::live::FILE);
-    let (app, plan) = api::live::decode(&bytes, &file)?;
+    let (app, plan) = api::live::decode(&bytes, &file, provider)?;
     let catalogue = vector::decode(&app)?;
     let (calls, supervisor) = crate::live::Queries::start(file)?;
     let result = window(
@@ -898,7 +981,7 @@ async fn session(
     }
     #[cfg(feature = "reader-trial")]
     reader::traversal(&window);
-    let ground = DrawingArea::new();
+    let ground: Ground = glib::Object::new();
     ground.set_size_request(320, 360);
     let fixed = Fixed::new();
     let overlay = gtk4::Overlay::new();
@@ -909,16 +992,8 @@ async fn session(
             .map_err(|_| "game prompt unavailable")?;
     }
     #[cfg(feature = "world-trial")]
-    let picture = matches!(game, Some((world::Transport::Memory, _))).then(|| {
-        let image = gtk4::Picture::builder()
-            .can_target(false)
-            .can_shrink(true)
-            .accessible_role(gtk4::AccessibleRole::Presentation)
-            .content_fit(gtk4::ContentFit::Fill)
-            .build();
-        overlay.add_overlay(&image);
-        image
-    });
+    let picture =
+        matches!(game, Some((world::Transport::Memory, _))).then(|| world::picture(&overlay));
     overlay.add_overlay(&fixed);
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let popup = Fixed::new();
@@ -1007,6 +1082,8 @@ async fn session(
         });
     }
     let (close, mut closed) = unbounded();
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    let projected = canvas::Display::new(close.clone());
     #[cfg(feature = "commands")]
     let grouped = port.is_some();
     #[cfg(not(feature = "commands"))]
@@ -1015,7 +1092,7 @@ async fn session(
         let quit = close.clone();
         thread::spawn(move || {
             let _ = std::io::stdin().read(&mut [0]);
-            let _ = quit.unbounded_send(());
+            let _ = quit.unbounded_send(Ok(()));
         });
     }
     #[cfg(feature = "commands")]
@@ -1028,7 +1105,7 @@ async fn session(
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.
     window.connect_close_request(move |_| {
-        let _ = close.unbounded_send(());
+        let _ = close.unbounded_send(Ok(()));
         glib::Propagation::Stop
     });
     let vertical = gtk4::Orientation::Vertical;
@@ -1060,8 +1137,10 @@ async fn session(
             let _ = send.unbounded_send(Err(e));
         }
     });
-    let clock = Rc::new(Clock::default());
+    let mounted = ground.downgrade();
     let mut state = WindowState {
+        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+        projected,
         #[cfg(feature = "commands")]
         workspace,
         #[cfg(feature = "drag-trial")]
@@ -1091,7 +1170,6 @@ async fn session(
         widgets: HashMap::new(),
         #[cfg(feature = "providers")]
         views,
-        clock: clock.clone(),
         input,
     };
     #[cfg(feature = "world-trial")]
@@ -1105,7 +1183,7 @@ async fn session(
             &window,
             &overlay,
             &state.fixed,
-            &state.ground,
+            state.ground.upcast_ref(),
             state.receipt.clone(),
             state.input.clone(),
         );
@@ -1136,6 +1214,10 @@ async fn session(
     window.present();
     let receipt_tx = state.input.clone();
     window.frame_clock().unwrap().connect_after_paint(move |_| {
+        let Some(ground) = mounted.upgrade() else {
+            return;
+        };
+        let clock = ground.imp();
         if clock.drawn.replace(false) {
             // Scroll only once GTK has allocated the target in this revision.
             for (widget, focus) in clock.aim.take() {
@@ -1159,7 +1241,7 @@ async fn session(
         #[cfg(not(feature = "providers"))]
         let event = next.await;
         match event {
-            Either::Left(_) => break Ok(()),
+            Either::Left((reason, _)) => break reason.unwrap_or(Ok(())),
             Either::Right((Some(page), _)) => {
                 if let Err(error) = page.and_then(|frame| state.present(frame)) {
                     break Err(error);
@@ -1171,7 +1253,7 @@ async fn session(
     #[cfg(feature = "providers")]
     drop(presentation);
     let _ = state.input.send(Action::End);
-    state.clock.pending.take();
+    state.ground.imp().pending.take();
     if drain_on_close {
         gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&Widget>);
         window.set_sensitive(false);
@@ -1182,7 +1264,7 @@ async fn session(
             }
         }
         if let Err(error) = &result {
-            if !dev || state.clock.first.get() {
+            if !dev || state.ground.imp().first.get() {
                 window.set_sensitive(true);
                 let message = "Collection unavailable";
                 #[cfg(feature = "sends")]

@@ -45,7 +45,9 @@ enum SceneRole: UInt32 {
   case alert = 4
   case separator = 5
   var control: Bool { self == .button }
-  var traits: UIAccessibilityTraits { self == .button ? .button : .staticText }
+  func traits(for kind: @autoclosure () -> UInt32?) -> UIAccessibilityTraits {
+    self == .button ? .button : .staticText
+  }
   var access: RoleAccess? { self == .separator ? RoleAccess(percent: true) : nil }
 }
 func stateTraits(_ state: UInt32) -> UIAccessibilityTraits {

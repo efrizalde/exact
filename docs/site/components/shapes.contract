@@ -1,0 +1,262 @@
+type Run = {
+  id: string,
+  text: string,
+  code: bool,
+  strong: bool,
+  em: bool,
+  href: string,
+}
+
+type Cell = {
+  id: string,
+  runs: Run[],
+}
+
+type Row = {
+  id: string,
+  header: bool,
+  cells: Cell[],
+}
+
+type Tok = {
+  id: string,
+  text: string,
+  color: string,
+}
+
+type Line = {
+  id: string,
+  mark: string,
+  tokens: Tok[],
+}
+
+type TreeRow = {
+  id: string,
+  name: string,
+  depth: number,
+  folder: bool,
+}
+
+type Link = {
+  title: string,
+  href: string,
+}
+
+type CardLink = {
+  id: string,
+  title: string,
+  href: string,
+  description: string,
+}
+
+type Block = {
+  id: string,
+  kind: string,
+  depth: number,
+  lang: string,
+  text: string,
+  href: string,
+  title: string,
+  width: number,
+  height: number,
+  group: string,
+  runs: Run[],
+  rows: Row[],
+  lines: Line[],
+  tree: TreeRow[],
+  links: CardLink[],
+}
+
+type TocItem = {
+  id: string,
+  title: string,
+  href: string,
+}
+
+type Crumb = {
+  title: string,
+  href: string,
+  icon: string,
+}
+
+type Page = {
+  slug: string,
+  version: string,
+  tab: string,
+  path: string,
+  canonical: string,
+  movedFrom: string[],
+  section: string,
+  crumbs: Crumb[],
+  title: string,
+  headTitle: string,
+  description: string,
+  updated: string,
+  prev: Link,
+  next: Link,
+  editUrl: string,
+  feedbackUrl: string,
+  markdownPath: string,
+  markdownUrl: string,
+  claudeUrl: string,
+  claudeCodeUrl: string,
+  chatgptUrl: string,
+  codexUrl: string,
+  cursorUrl: string,
+  t3Url: string,
+  grokUrl: string,
+  metaUrl: string,
+  blocks: Block[],
+  toc: TocItem[],
+}
+
+type NavItem = {
+  id: string,
+  title: string,
+  href: string,
+  route: string,
+  depth: number,
+  parent: string,
+  children: number,
+}
+
+type NavTab = {
+  id: string,
+  title: string,
+  icon: string,
+  href: string,
+  routes: string[],
+}
+
+type NavGroup = {
+  id: string,
+  title: string,
+  tab: string,
+  card: NavItem,
+  items: NavItem[],
+}
+
+type AgentLink = {
+  id: string,
+  title: string,
+  detail: string,
+  href: string,
+}
+
+type HomeCard = {
+  id: string,
+  title: string,
+  description: string,
+  href: string,
+  route: string,
+  icon: string,
+}
+
+type Principle = {
+  id: string,
+  number: string,
+  title: string,
+  description: string,
+}
+
+type SuggestedPage = {
+  route: string,
+  title: string,
+  href: string,
+  description: string,
+}
+
+type NavSuggestion = {
+  title: string,
+  items: SuggestedPage[],
+}
+
+type VersionNav = {
+  id: string,
+  label: string,
+  archived: bool,
+  prefix: string,
+  fallback: string,
+  tabs: NavTab[],
+  groups: NavGroup[],
+  slugs: string[],
+}
+
+type Nav = {
+  tabs: NavTab[],
+  groups: NavGroup[],
+  archived: VersionNav[],
+  latestSlugs: string[],
+  exploreCards: HomeCard[],
+  suggestions: NavSuggestion[],
+  year: string,
+  shareImage: string,
+  siteName: string,
+  homeTitle: string,
+  principlesHeading: string,
+  principles: Principle[],
+  agentIntro: string,
+  startPrompt: string,
+  startLabel: string,
+  agents: AgentLink[],
+}
+
+type Moved = {
+  to: string,
+  go: string,
+  suggestions: Link[],
+}
+
+type Markdown = {
+  text: string,
+}
+
+type Address = {
+  url: string,
+}
+
+type Viewport = {
+  width: number,
+  prefersReducedMotion: bool,
+}
+
+type ToolAnswer = {
+  failed: bool,
+  text: string,
+}
+
+type ToolDestination = {
+  url: string,
+  error: string,
+}
+
+type SearchPart = {
+  id: string,
+  text: string,
+  mark: bool,
+}
+
+type SearchHit = {
+  id: string,
+  href: string,
+  title: SearchPart[],
+  description: SearchPart[],
+  nested: bool,
+  index: number,
+}
+
+type SearchSection = {
+  id: string,
+  title: string,
+  hits: SearchHit[],
+}
+
+// A small link or button the platform washes on hover: the wash gets room around its contents and the
+// sidebar's radius, and the negative margin keeps the contents where they were.
+style Key:
+  display="flex" align-items="center" justify-content="center" font-family="var(--font-sans)" font-size="var(--text-xs)" line-height=1 font-weight=500 color="var(--color-text-secondary)" padding="0 5px" min-width=22 height=20 margin-bottom=1 box-sizing="border-box" border="1px solid var(--color-border-default)" box-shadow="0 1.6px 0 1px var(--color-border-default)" border-radius=4 background-color="var(--color-background-default)"
+
+style Hit:
+  padding="4px 8px" margin="-4px -8px" border-radius="var(--radius-lg)" transition="background-color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"

@@ -12,7 +12,7 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
-exact-linux-api = { path = "../host/linux/api", features = ["account","script","providers"] }
+exact-linux-api = { path = "../host/linux/api", features = ["account","script","providers","query-clock"] }
 tempfile = "3"
 exact-module-schema = { path = "../modules/schema" }
 contract = { path = "../contract/cli", default-features = false }
