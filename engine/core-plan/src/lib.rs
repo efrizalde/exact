@@ -304,9 +304,8 @@ impl Links {
                 .or_else(|| {
                     (SELECT & self.property_mask & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.openURL" | "command.setRangeText"))
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.openURL" | "command.selectText" | "command.setRangeText"))
                             || (uikit && key == "command.scrollBy")
-                            || (appkit && key == "command.selectText")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })

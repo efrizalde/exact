@@ -992,6 +992,8 @@ fn build_at(
             selected_inputs,
             sharing::Commands {
                 field_drain: field && field_commands,
+                select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
+                replace_text: (reloadable && captured) || sharing::uses_replace_text(&plan),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
@@ -1002,7 +1004,6 @@ fn build_at(
             &mut registry,
         );
         if field {
-            sharing::link_replacement(&plan, reloadable, &mut sources);
             captured_inputs::emit_field_entries(
                 &mut sources,
                 &mut header,

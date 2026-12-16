@@ -5,22 +5,19 @@ pub(super) fn uses_share(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, _| name == "share")
 }
 
-pub(super) fn link_replacement(
-    plan: &exact_plan::Plan,
-    reloadable: bool,
-    sources: &mut Vec<PathBuf>,
-) {
-    if reloadable || exact_core_plan::any_command(plan, |name, _| name == "setRangeText") {
-        sources.push(crate::root().join("apple/swift/TextReplacement.swift"));
-        sources.push(crate::root().join("apple/swift/ReplaceText.swift"));
-    }
+pub(super) fn uses_replace_text(plan: &exact_plan::Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, _| name == "setRangeText")
 }
 
 pub(super) fn uses_open_url(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 1)
 }
 
-/// The admission key and reason when UIKit cannot run the sharing or URL commands `plan`
+pub(super) fn uses_select_text(plan: &exact_plan::Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, _| name == "selectText")
+}
+
+/// The admission key and reason when UIKit cannot run the host commands `plan`
 /// issues. The build, `exact check ios` and the resident preflight refuse alike.
 pub(crate) fn command_refusal(
     plan: &exact_plan::Plan,
@@ -35,7 +32,12 @@ pub(crate) fn command_refusal(
     }
     if !canvas && !origin {
         None
-    } else if exact_core_plan::any_command(plan, |name, _| name == "setRangeText") {
+    } else if uses_select_text(plan) {
+        Some((
+            "command.selectText",
+            "selectText requires the captured UIKit session",
+        ))
+    } else if uses_replace_text(plan) {
         Some((
             "command.setRangeText",
             "setRangeText requires the captured UIKit session",
@@ -76,6 +78,8 @@ pub(super) fn emit_drain(
 #[derive(Default)]
 pub(super) struct Commands {
     pub field_drain: bool,
+    pub select_text: bool,
+    pub replace_text: bool,
     pub share: bool,
     pub reveal: bool,
     pub scheme: bool,
@@ -89,6 +93,13 @@ pub(super) fn emit(
     header: &mut String,
     swift: &mut String,
 ) {
+    if commands.field_drain && commands.replace_text {
+        sources.push(crate::root().join("apple/swift/TextReplacement.swift"));
+        sources.push(crate::root().join("apple/swift/ReplaceText.swift"));
+    }
+    if commands.field_drain && commands.select_text {
+        sources.push(crate::root().join("apple/swift/SelectEditorText.swift"));
+    }
     if !commands.field_drain
         && (commands.share || commands.reveal || commands.scheme || commands.open_url)
     {
@@ -149,6 +160,7 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
                 reveal: true,
                 scheme: true,
                 open_url: true,
+                ..Default::default()
             },
             &mut sources,
             &mut header,
@@ -200,54 +212,6 @@ fn a_reveal_without_fields_or_sharing_selects_the_session_drain() {
 #[path = "open_url_tests.rs"]
 mod open_url_tests;
 
-#[test]
-fn range_text_selects_the_apple_editor_and_ordered_drain_only_on_apple() {
-    use exact_core_plan::AdmissionHost;
-    for arguments in [
-        r#""note", "a""#,
-        r#""note", "b", 1, 3"#,
-        r#""note", "", 0, 2, "end""#,
-    ] {
-        let plan = contract::compile(&format!(
-            r#"component App:
-  state draft = "text"
-  action edit(value: string):
-    draft = value
-  action replace:
-    setRangeText({arguments})
-  view:
-    column:
-      textarea id="note" aria-label="Note" value=draft input=edit
-      button "Replace" press=replace
-"#
-        ))
-        .unwrap();
-        for host in [
-            AdmissionHost::AppKit,
-            AdmissionHost::UIKit,
-            AdmissionHost::Portable,
-            AdmissionHost::AndroidCanvas,
-        ] {
-            let result = exact_core_link::DYNAMIC
-                .admit_on(host, &plan, |_, _| {})
-                .unwrap();
-            assert_eq!(
-                result.missing.contains_key("command.setRangeText"),
-                !matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit),
-                "{:?}",
-                result.missing
-            );
-        }
-        for (canvas, origin) in [(true, false), (false, true)] {
-            assert_eq!(
-                command_refusal(&plan, canvas, origin).unwrap().0,
-                "command.setRangeText"
-            );
-        }
-        let mut sources = Vec::new();
-        link_replacement(&plan, false, &mut sources);
-        assert!(sources.iter().any(|p| p.ends_with("ReplaceText.swift")));
-        assert!(exact_core_link::plan_uses_field_commands(&plan));
-        assert!(exact_core_link::plan_uses_host_commands(&plan));
-    }
-}
+#[cfg(test)]
+#[path = "editor_command_tests.rs"]
+mod editor_command_tests;
