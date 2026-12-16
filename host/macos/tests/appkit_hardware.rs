@@ -267,43 +267,16 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
     let start = source.find("class SceneTextAreaView:").unwrap();
     let end = source.find("final class SceneTextAreaScroll:").unwrap();
-    let program = format!(
-        r#"import AppKit
-func macViewIsDark(_ view: NSView) -> Bool {{ false }}
-final class SessionView {{
-  var changes: [String] = []
-  let isDarkAppearance = false
-  func deliverFieldText(nodeId: UInt32, value: String) {{ changes.append(value) }}
-  func flushPendingFocusOut() {{}}
-  func deliverFieldFocus(nodeId: UInt32, focused: Bool) {{}}
-  func noteFieldBlur(_ node: UInt32) {{}}
-}}
-{}
-_ = NSApplication.shared
-let host = SessionView()
-let view = SceneTextAreaView(nodeId: 1, frame: .zero)
-view.host = host
-view.applyControlledValue("one")
-view.insertText("!", replacementRange: NSRange(location: 3, length: 0))
-view.applyControlledValue("one!")
-precondition(view.editorUndo.canUndo)
-view.isEditable = false
-view.undo(nil)
-precondition(view.string == "one!", "read-only undo")
-view.isEditable = true
-view.undo(nil)
-precondition(view.string == "one" && host.changes == ["one!", "one"], "undo once")
-view.isEditable = false
-view.redo(nil)
-precondition(view.string == "one", "read-only redo")
-view.isEditable = true
-view.redo(nil)
-precondition(host.changes == ["one!", "one", "one!"], "redo once")
-view.applyControlledValue("second")
-precondition(!view.editorUndo.canUndo && !view.editorUndo.canRedo, "stale history")
-"#,
-        &source[start..end]
-    );
+    let program = [
+        "import AppKit",
+        &source[start..end],
+        include_str!("../../../apple/swift/TextReplacement.swift"),
+        include_str!("../swift/ReplaceText.swift"),
+        include_str!("Replacement.swift"),
+        include_str!("../swift/MarkdownImages.swift"),
+        include_str!("ImageReplacement.swift"),
+    ]
+    .join("\n");
     assert!(Command::new("swift")
         .args(["-e", &program])
         .status()

@@ -66,6 +66,7 @@ pub struct SelectedPlan {
     pub ordered_keys: bool,
     pub prepare_editor: bool,
     pub select_text: bool,
+    pub replace_text: bool,
     pub selection_range: bool,
     pub context_menus: bool,
     pub multi_window: bool,
@@ -611,7 +612,10 @@ pub(crate) fn select_with_modules(
             .any(|node| node.node_type == NodeType::TextInput as u8 && listens(&node));
     let select_text =
         host_commands && exact_core_plan::any_command(plan, |name, _| name == "selectText");
+    let replace_text =
+        field && exact_core_plan::any_command(plan, |name, _| name == "setRangeText");
     let can_focus = select_text
+        || replace_text
         || plan_uses_prop(plan, PropId::Autofocus)
         || (host_commands
             && exact_core_plan::any_command(plan, |name, argc| name == "focus" && argc != 0));
@@ -630,7 +634,9 @@ pub(crate) fn select_with_modules(
                     .any(|n| n.arm.is_some())
             })
             || (host_commands
-                && exact_core_plan::any_command(plan, |name, _| matches!(name, "focus" | "blur"))));
+                && exact_core_plan::any_command(plan, |name, _| {
+                    matches!(name, "focus" | "blur" | "setRangeText")
+                })));
     archive_plan.mac_reader = worker_engine && webview;
     SelectedPlan {
         worker_engine,
@@ -737,6 +743,7 @@ pub(crate) fn select_with_modules(
         ordered_keys,
         prepare_editor,
         select_text,
+        replace_text,
         selection_range: field
             && exact_core_plan::any_command(plan, |name, n| name == "setSelectionRange" && n == 3),
         context_menus,
@@ -879,6 +886,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         ordered_keys: false,
         prepare_editor: false,
         select_text: true,
+        replace_text: true,
         selection_range: true,
         context_menus: true,
         multi_window: true,

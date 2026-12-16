@@ -147,11 +147,9 @@ final class MacMarkdownArea: SceneTextAreaView {
     return result
   }
 
-  override func sourceForInsertion(at index: Int) -> (String, Int) {
-    guard formatting != nil, let storage = textStorage else { return (string, index) }
-    var caret = NSRange(location: index, length: 0)
-    let source = expanded(storage, selection: &caret)
-    return (source, caret.location)
+  override func sourceForSelection(_ selection: inout NSRange) -> String {
+    guard formatting != nil, let storage = textStorage else { return string }
+    return expanded(storage, selection: &selection)
   }
 
   override func editorRange(forSourceRange range: NSRange) -> NSRange? {

@@ -5,8 +5,10 @@ extension SessionView {
   @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
   @inline(__always) private func selectRange<T>(_: T, _: UInt32, _: UInt32) {}
   @inline(__always) private func applyWindowScheme<T>(_ argument: T) {}
+  @inline(__always) private func replaceTextCommand<T>(_ batch: T) -> Bool { false }
   @inline(__always) private func openURLCommand<T>(_ batch: T) {}
   @inline(__always) private func revealElement<T>(_ batch: T) {}
+  @inline(__always) private func selectEditorText<T>(_ id: T) {}
 
   @discardableResult
   func applyFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: ExactSceneAcknowledgement?)
@@ -39,14 +41,19 @@ extension SessionView {
         applyEditorCommand(kind, argument)
       case 16...47, 56, Float.leastNormalMagnitude.bitPattern...:
         revealElement(commands[start...index])
+      case 65:
+        if replaceTextCommand(commands[start...index]) { explicit = true }
       case 68:
         if index == start + 2, commands[start].0 == 66, commands[start + 1].0 == 67 {
           selectRange(commands[start].1, commands[start + 1].1, argument)
         }
-      case 48...52, 54, 55, 57, 58, 66, 67:
+      case 48...52, 54, 55, 57, 58, 61...64, 66, 67:
         continue
       case 59:
         openURLCommand(commands[start...index])
+      case 60:
+        explicit = true
+        selectEditorText(argument)
       default:
         sharing.apply(self, kind, argument)
       }

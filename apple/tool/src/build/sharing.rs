@@ -1,34 +1,43 @@
 use super::captured_inputs::CapturedInputs;
+use exact_core_plan::any_command;
 use std::path::PathBuf;
 
 pub(super) fn uses_share(plan: &exact_plan::Plan) -> bool {
-    exact_core_plan::any_command(plan, |name, _| name == "share")
+    any_command(plan, |name, _| name == "share")
 }
 
 pub(super) fn uses_open_url(plan: &exact_plan::Plan) -> bool {
-    exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 1)
+    any_command(plan, |name, n| name == "openURL" && n == 1)
 }
 
-pub(super) fn uses_selection_range(plan: &exact_plan::Plan) -> bool {
-    exact_core_plan::any_command(plan, |name, n| name == "setSelectionRange" && n == 3)
-}
-
-/// The admission key and reason when UIKit cannot run the sharing or URL commands `plan`
+/// The admission key and reason when UIKit cannot run the host commands `plan`
 /// issues. The build, `exact check ios` and the resident preflight refuse alike.
 pub(crate) fn command_refusal(
     plan: &exact_plan::Plan,
     canvas: bool,
     origin: bool,
 ) -> Option<(&'static str, &'static str)> {
-    if exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 2) {
+    if any_command(plan, |name, n| name == "openURL" && n == 2) {
         return Some((
             "command.openURL.reply",
             "UIKit cannot report whether openURL(url, id) opened; call openURL(url)",
         ));
     }
     if !canvas && !origin {
-        None
-    } else if uses_selection_range(plan) {
+        return None;
+    }
+    let editors = editor_commands(plan, false);
+    if editors.select_text {
+        Some((
+            "command.selectText",
+            "selectText requires the captured UIKit session",
+        ))
+    } else if editors.replace_text {
+        Some((
+            "command.setRangeText",
+            "setRangeText requires the captured UIKit session",
+        ))
+    } else if editors.selection_range {
         Some((
             "command.setSelectionRange",
             "setSelectionRange requires the captured UIKit session",
@@ -69,11 +78,23 @@ pub(super) fn emit_drain(
 #[derive(Default)]
 pub(super) struct Commands {
     pub field_drain: bool,
+    pub select_text: bool,
+    pub replace_text: bool,
     pub selection_range: bool,
     pub share: bool,
     pub reveal: bool,
     pub scheme: bool,
     pub open_url: bool,
+}
+
+pub(super) fn editor_commands(plan: &exact_plan::Plan, reloadable: bool) -> Commands {
+    Commands {
+        select_text: reloadable || any_command(plan, |name, _| name == "selectText"),
+        replace_text: reloadable || any_command(plan, |name, _| name == "setRangeText"),
+        selection_range: reloadable
+            || any_command(plan, |name, n| name == "setSelectionRange" && n == 3),
+        ..Commands::default()
+    }
 }
 
 pub(super) fn emit(
@@ -83,6 +104,13 @@ pub(super) fn emit(
     header: &mut String,
     swift: &mut String,
 ) {
+    if commands.field_drain && commands.replace_text {
+        sources.push(crate::root().join("apple/swift/TextReplacement.swift"));
+        sources.push(crate::root().join("apple/swift/ReplaceText.swift"));
+    }
+    if commands.field_drain && commands.select_text {
+        sources.push(crate::root().join("apple/swift/SelectEditorText.swift"));
+    }
     if commands.field_drain && commands.selection_range {
         sources.push(crate::root().join("apple/swift/FieldRangeUIKit.swift"));
     }
@@ -142,11 +170,11 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
             Some(inputs),
             Commands {
                 field_drain,
-                selection_range: false,
                 share: true,
                 reveal: true,
                 scheme: true,
                 open_url: true,
+                ..Default::default()
             },
             &mut sources,
             &mut header,
@@ -199,5 +227,5 @@ fn a_reveal_without_fields_or_sharing_selects_the_session_drain() {
 mod open_url_tests;
 
 #[cfg(test)]
-#[path = "selection_range_tests.rs"]
-mod selection_range_tests;
+#[path = "editor_command_tests.rs"]
+mod editor_command_tests;

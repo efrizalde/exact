@@ -142,30 +142,23 @@ fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
         .expect("simctl spawn")
 }
 
-fn compile_swift(files: &[&Path], defines: &[&str], out_bin: &Path) {
+fn compile_for_simulator(files: &[&Path], defines: &[&str], out_bin: &Path) {
     let sdk = sim_sdk();
-    let triple = sim_target();
-    let mut args = vec![
-        "swiftc".to_owned(),
-        "-parse-as-library".to_owned(),
-        "-sdk".to_owned(),
-        sdk,
-        "-target".to_owned(),
-        triple,
-        "-swift-version".to_owned(),
-        "5".to_owned(),
-    ];
-    for def in defines {
-        args.push("-D".to_owned());
-        args.push((*def).to_owned());
+    let target = sim_target();
+    let mut flags = vec!["-sdk", &sdk, "-target", &target];
+    for define in defines {
+        flags.extend(["-D", *define]);
     }
-    for file in files {
-        args.push(file.to_str().unwrap().to_owned());
-    }
-    args.push("-o".to_owned());
-    args.push(out_bin.to_str().unwrap().to_owned());
+    compile_swift(files, &flags, out_bin);
+}
+
+fn compile_swift(files: &[&Path], flags: &[&str], out_bin: &Path) {
     let out = Command::new("xcrun")
-        .args(&args)
+        .args(["swiftc", "-parse-as-library", "-swift-version", "5"])
+        .args(flags)
+        .args(files)
+        .arg("-o")
+        .arg(out_bin)
         .output()
         .expect("run swiftc");
     assert!(
@@ -294,6 +287,10 @@ final class Snapshot {
   }
 }
 
+final class TestWindow: UIWindow {
+  override var isKeyWindow: Bool { true }
+}
+
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var snapshot: Snapshot? = Snapshot()
@@ -367,6 +364,29 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
   view.accessibilityTraits = traits
 }
 
+typealias Receive = @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt32) -> Void
+struct ExactSceneAcknowledgement {
+  let target: UInt32
+}
+func takeFieldCommands(_ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
+  receive(buffer, 60, 1)
+  return 1
+}
+func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
+  receive(buffer, 60, ack.target)
+  return 1
+}
+@MainActor enum KeyboardHost {
+  static func owns(_ input: UIView, in view: SessionView) -> Bool { input.isDescendant(of: view) }
+  static func firstResponder(in view: UIView) -> UIView? {
+    if view.isFirstResponder { return view }
+    for child in view.subviews {
+      if let input = firstResponder(in: child) { return input }
+    }
+    return nil
+  }
+}
+
 @main
 @MainActor
 struct TextAreaProbeMain {
@@ -378,10 +398,10 @@ struct TextAreaProbeMain {
   }
 
   static func main() {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let window = TestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
     window.addSubview(host)
-    window.isHidden = false
+    window.makeKeyAndVisible()
     window.layoutIfNeeded()
     let s = host.snapshot!
 
@@ -475,6 +495,50 @@ struct TextAreaProbeMain {
     host.fieldFace(2)
     check(area.text == "Line 1\nLine 2", "textarea must preserve embedded newlines; got \(String(describing: area.text))")
     check(placeholderLabel?.isHidden == true, "placeholder must hide when textarea has text")
+
+    // Focus and select through the same command drain the engine calls.
+    let owner = host.session!
+    func select(_ id: UInt32) {
+      let ack = id == 1 ? nil : ExactSceneAcknowledgement(target: id)
+      check(host.applyFieldCommands(owner, ack), "missing selection command")
+    }
+    func covers(_ editor: any TextInputView) -> Bool {
+      guard editor.isFirstResponder, let range = editor.selectedTextRange else { return false }
+      return editor.offset(from: editor.beginningOfDocument, to: range.start) == 0
+        && editor.offset(from: range.end, to: editor.endOfDocument) == 0
+    }
+    select(99)
+    check(!single.isFirstResponder && !area.isFirstResponder, "missing field stole focus")
+    select(1)
+    check(covers(single), "selectText must focus and select the whole field")
+    single.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+    check(single.markedTextRange != nil, "missing marked field text")
+    select(1)
+    select(2)
+    check(single.isFirstResponder && single.markedTextRange != nil, "selection interrupted composition")
+    single.unmarkText()
+    s.nodes[2]!.flags |= SceneFlag.disabled
+    select(2)
+    check(single.isFirstResponder, "disabled field stole focus")
+    s.nodes[2]!.flags &= ~SceneFlag.disabled
+    area.isHidden = true
+    select(2)
+    check(single.isFirstResponder, "hidden field stole focus")
+    area.isHidden = false
+    s.inertIds.insert(2)
+    select(2)
+    check(single.isFirstResponder, "inert field stole focus")
+    s.inertIds.remove(2)
+    select(2)
+    check(covers(area), "selectText must cover all lines")
+    area.selectedRange = NSRange(location: 2, length: 0)
+    host.applyEditorCommand(2, 2)
+    check(area.selectedRange == NSRange(location: 2, length: 0), "plain focus moved the caret")
+    _ = area.resignFirstResponder()
+    g_posted_focus.removeAll()
+    g_posted_texts.removeAll()
+    single.text = "Single"
+    host.settleFields()
 
     host.textFieldDidBeginEditing(single)
     host.textFieldDidEndEditing(single)
@@ -640,6 +704,39 @@ struct TextAreaProbeMain {
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
     check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
 
+    // Restore the editor disabled by the policy test.
+    s.nodes[2]!.flags = SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
+      | SceneFlag.fieldComputed | SceneFlag.fieldInput
+    area.textInputApplyEnabled(true, editable: true, readonly: false)
+    for id: UInt32 in [1, 2] {
+      let field = host.views[id] as! any TextInputView
+      field.textInputText = "a🌊z"
+      let words: [(UInt32, UInt32)] = [(61, id), (62, 1), (63, 3), (64, 120), (65, 3)]
+      let before = g_posted_texts.count
+      check(host.replaceTextCommand(words[...]), "field must receive focus")
+      let caret = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.end) }
+      check(caret == 2 && field.textInputText == "axz", "replace a UTF-16 range and move to its end")
+      check(g_posted_texts.count == before + 1 && g_posted_texts.last?.1 == "axz",
+        "each replacement must publish the result once")
+    }
+    area.undoManager?.undo()
+    check(area.text == "a🌊z", "undo the multiline replacement in one step")
+    area.selectedRange = NSRange(location: 1, length: 2)
+    let live: [(UInt32, UInt32)] = [(61, 2), (64, 0x1F334), (64, 97), (65, 0)]
+    let beforeLive = g_posted_texts.count
+    for flag in [SceneFlag.disabled, SceneFlag.fieldReadonly] {
+      s.nodes[2]!.flags |= flag
+      check(!host.replaceTextCommand(live[...]), "protected field accepted a replacement")
+      s.nodes[2]!.flags &= ~flag
+    }
+    s.inertIds.insert(2)
+    check(!host.replaceTextCommand(live[...]), "inert editor accepted a replacement")
+    s.inertIds.remove(2)
+    check(!host.replaceTextCommand(live.dropLast()), "unfinished edit took focus")
+    check(host.replaceTextCommand(live[...]), "live replacement lost focus")
+    check(area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
+      "live replacement must preserve the selection over the new text")
+    check(g_posted_texts.count == beforeLive + 1, "refused replacements must not post")
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
@@ -669,7 +766,16 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
 
     fs::write(&field_path, &field_src).unwrap();
     fs::write(&area_path, &area_src).unwrap();
-    fs::write(&harness_path, TEXTAREA_HARNESS_SWIFT).unwrap();
+    let harness = [
+        TEXTAREA_HARNESS_SWIFT,
+        include_str!("../../swift/FieldCommands.swift"),
+        include_str!("../../swift/SelectEditorText.swift"),
+        include_str!("../../swift/FieldFocus.swift"),
+        include_str!("../../swift/TextReplacement.swift"),
+        include_str!("../../swift/ReplaceText.swift"),
+    ]
+    .join("\n");
+    fs::write(&harness_path, harness).unwrap();
 
     let defines = [
         "FIELD",
@@ -679,17 +785,17 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "CAPTURED_SHOWN",
         "CANVAS_FIELD_EVENTS",
     ];
-    compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
+    compile_for_simulator(&[&field_path, &area_path, &harness_path], &defines, &bin);
 
     let core_bin = tmp.path().join("s2_textarea_core");
     let core = &defines[..defines.len() - 1];
-    compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
+    compile_for_simulator(&[&field_path, &area_path, &harness_path], core, &core_bin);
 
     // Omitting the selected event source leaves the unobserved editor's no-op in place.
     let unobserved = tmp.path().join("Unobserved.swift");
     let unobserved_bin = tmp.path().join("s2_textarea_unobserved");
     fs::write(&unobserved, without_events).unwrap();
-    compile_swift(
+    compile_for_simulator(
         &[&unobserved, &area_path, &harness_path],
         core,
         &unobserved_bin,
@@ -705,7 +811,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let seed_ime_path = tmp.path().join("FieldSeedIme.swift");
     let seed_ime_bin = tmp.path().join("s2_textarea_seed_ime");
     fs::write(&seed_ime_path, &seeded_ime).unwrap();
-    compile_swift(
+    compile_for_simulator(
         &[&seed_ime_path, &area_path, &harness_path],
         &defines,
         &seed_ime_bin,
@@ -725,7 +831,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let seed_ro_path = tmp.path().join("TextAreaSeedRo.swift");
     let seed_ro_bin = tmp.path().join("s2_textarea_seed_ro");
     fs::write(&seed_ro_path, &seeded_ro).unwrap();
-    compile_swift(
+    compile_for_simulator(
         &[&field_path, &seed_ro_path, &harness_path],
         &defines,
         &seed_ro_bin,
@@ -739,7 +845,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     );
     assert_ne!(overwritten, area_src);
     fs::write(&seed_traits, overwritten).unwrap();
-    compile_swift(
+    compile_for_simulator(
         &[&field_path, &seed_traits, &harness_path],
         &defines,
         &traits_bin,
@@ -832,25 +938,22 @@ fn selection_range_in_focused_apple_editors() {
     let sim = acquire_simulator();
     for (file, expect) in [(&decoder, true), (&seed, false)] {
         let bin = tmp.path().join("Selection");
-        let result = Command::new("xcrun")
-            .args(["swiftc", "-parse-as-library", "-swift-version", "5"])
-            .args([file, &harness, &area])
-            .arg(root.join("apple/tool/tests/ranges/InlineSelection.swift"))
-            .arg("-o")
-            .arg(&bin)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
+        compile_swift(
+            &[
+                file,
+                &harness,
+                &area,
+                &root.join("apple/tool/tests/ranges/InlineSelection.swift"),
+            ],
+            &[],
+            &bin,
         );
         let mac = Command::new(&bin).output().unwrap();
         check_selection(&mac, expect);
         if expect {
             assert!(String::from_utf8_lossy(&mac.stdout).contains("INLINE_RANGE_PASSED"));
         }
-        compile_swift(
+        compile_for_simulator(
             &[
                 &harness,
                 if expect { &command } else { &missing },

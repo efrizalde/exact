@@ -992,11 +992,11 @@ fn build_at(
             selected_inputs,
             sharing::Commands {
                 field_drain: field && field_commands,
-                selection_range: (reloadable && captured) || sharing::uses_selection_range(&plan),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
                 scheme: (scheme || reloadable) && !canvas && origin.is_none(),
+                ..sharing::editor_commands(&plan, reloadable && captured)
             },
             &mut sources,
             &mut header,

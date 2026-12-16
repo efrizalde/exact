@@ -497,8 +497,10 @@ final class SessionView: NSView {
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
+    var replacement = MacTextReplacement()
     var ranges = FieldRangeCommands()
     for (kind, arg) in commands {
+      if replacement.consume(self, kind, arg) { continue }
       if !ranges.consume(self, kind, arg) && !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }
