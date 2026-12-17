@@ -7,10 +7,11 @@ use std::path::PathBuf;
 mod tests;
 
 pub fn run() -> Result<(), String> {
-    let Some((bytes, dev)) = package(api::Provider::Documents)? else {
+    let Some((bytes, dev, entry)) = package(api::Provider::Documents)? else {
         return Ok(());
     };
     let (mut app, plan) = api::script::decode_for(&bytes, api::Provider::Documents)?;
+    entry.check(&plan)?;
     let Some(api::Payload::Documents(binding, module)) = app.payload.take() else {
         return Err("Missing document binding".into());
     };
@@ -27,7 +28,7 @@ pub fn run() -> Result<(), String> {
         path
     };
     drop(bytes);
-    windows::run(app, plan, dev, move |plan| {
+    windows::run(app, plan, entry, dev, move |plan| {
         open(
             library.clone(),
             plan.clone(),

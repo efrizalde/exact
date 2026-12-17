@@ -68,6 +68,59 @@ pub struct Run<'a> {
     pub locale: &'a [u16],
 }
 
+// The analyzer sees the full context. Its reply contains UTF-16 offsets
+// relative to that context, independent of the paragraph and target.
+#[derive(Default)]
+pub struct Contexts {
+    saved: std::collections::HashMap<Box<str>, Entry>,
+    pub hits: usize,
+}
+
+struct Entry {
+    analyzer: IDWriteTextAnalyzer,
+    face: IDWriteFontFace,
+    script: DWRITE_SCRIPT_ANALYSIS,
+    rtl: bool,
+    size: f32,
+    locale: Box<[u16]>,
+    shape: Shape,
+}
+
+impl Contexts {
+    pub fn request(&mut self, run: &Run<'_>, q: &ShapeRequest<'_>) -> Result<ShapedRun, String> {
+        let text = run.context(q)?;
+        if text.is_empty() || text.len() > 64 || run.locale.len() > 32 {
+            return run.request(q);
+        }
+        if let Some(old) = self.saved.get(text).filter(|old| {
+            old.analyzer == *run.analyzer
+                && old.face == *run.face
+                && old.script == run.script
+                && old.rtl == run.rtl
+                && old.size.to_bits() == run.size.to_bits()
+                && &*old.locale == run.locale
+        }) {
+            self.hits += 1;
+            return run.project(q, text, &old.shape);
+        }
+        let shape = run.shape(&text.encode_utf16().collect::<Vec<_>>())?;
+        let reply = run.project(q, text, &shape)?;
+        if self.saved.len() < 128 && shape.glyphs.len() <= 128 {
+            let entry = Entry {
+                analyzer: run.analyzer.clone(),
+                face: run.face.clone(),
+                script: run.script,
+                rtl: run.rtl,
+                size: run.size,
+                locale: run.locale.into(),
+                shape,
+            };
+            self.saved.insert(text.into(), entry);
+        }
+        Ok(reply)
+    }
+}
+
 impl Run<'_> {
     pub fn shape(&self, text: &[u16]) -> Result<Shape, String> {
         self.bounded(text, 32000)
@@ -213,40 +266,59 @@ impl Run<'_> {
     // The caller resolves one face, scale, locale and script for the context.
     // Project complete clusters only after shaping both sides of the target.
     pub fn request(&self, q: &ShapeRequest<'_>) -> Result<ShapedRun, String> {
+        let text = self.context(q)?;
+        if text.is_empty() {
+            return Ok(ShapedRun {
+                font: q.font,
+                glyphs: Box::default(),
+                unsafe_to_break: None,
+                unsafe_to_concat: None,
+            });
+        }
+        let shape = self.shape(&text.encode_utf16().collect::<Vec<_>>())?;
+        self.project(q, text, &shape)
+    }
+
+    fn context<'a>(&self, q: &ShapeRequest<'a>) -> Result<&'a str, String> {
         if !q.is_valid() || (q.level.0 & 1 == 1) != self.rtl {
             return Err("invalid DirectWrite request".into());
         }
-        let text = &q.paragraph[q.context.clone()];
+        Ok(&q.paragraph[q.context.clone()])
+    }
+
+    fn project(
+        &self,
+        q: &ShapeRequest<'_>,
+        text: &str,
+        shape: &Shape,
+    ) -> Result<ShapedRun, String> {
         let mut glyphs = Vec::new();
-        if !text.is_empty() {
-            let shape = self.shape(&text.encode_utf16().collect::<Vec<_>>())?;
-            let mut unit = 0;
-            let mut cluster = q.context.start;
-            for (byte, ch) in text.char_indices() {
-                let first = shape.map[unit];
-                unit += ch.len_utf16();
-                if first != shape.map[unit - 1] {
-                    return Err("cluster splits a surrogate pair".into());
-                }
-                let end = q.context.start + byte + ch.len_utf8();
-                let next = shape.map.get(unit).copied().unwrap_or(shape.glyphs.len());
-                if first == next {
-                    if end == q.target.start || end == q.target.end {
-                        return Err("target splits a shaped cluster".into());
-                    }
-                    continue;
-                }
-                if q.target.contains(&cluster) {
-                    glyphs.extend(shape.glyphs[first..next].iter().map(|g| LayoutGlyph {
-                        id: g.id.into(),
-                        advance: g.advance,
-                        x_offset: g.offset.advanceOffset,
-                        y_offset: g.offset.ascenderOffset,
-                        cluster: cluster as u32,
-                    }));
-                }
-                cluster = end;
+        let mut unit = 0;
+        let mut cluster = q.context.start;
+        for (byte, ch) in text.char_indices() {
+            let first = shape.map[unit];
+            unit += ch.len_utf16();
+            if first != shape.map[unit - 1] {
+                return Err("cluster splits a surrogate pair".into());
             }
+            let end = q.context.start + byte + ch.len_utf8();
+            let next = shape.map.get(unit).copied().unwrap_or(shape.glyphs.len());
+            if first == next {
+                if end == q.target.start || end == q.target.end {
+                    return Err("target splits a shaped cluster".into());
+                }
+                continue;
+            }
+            if q.target.contains(&cluster) {
+                glyphs.extend(shape.glyphs[first..next].iter().map(|g| LayoutGlyph {
+                    id: g.id.into(),
+                    advance: g.advance,
+                    x_offset: g.offset.advanceOffset,
+                    y_offset: g.offset.ascenderOffset,
+                    cluster: cluster as u32,
+                }));
+            }
+            cluster = end;
         }
         if self.rtl {
             glyphs.reverse();

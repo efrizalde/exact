@@ -138,6 +138,8 @@ and case-equivalent destinations. A failed build leaves the last published bundl
 
 Use the `macos` package target for both checking and building ordinary apps and local collections. For ordinary apps, `exact check macos` uses the AppKit admission rules for the plan, including scroll padding and scroll margins. The package declaration decides whether a keyboard overlay operation is available. A native text field needs no overlay package.
 
+For each reachable node, check every possible explicit role against the AppKit scene table or the role supplied by its native control (LLP 1258.003 D4). A literal text field type must name a keyboard in the scene table or request a password field. Live field hints follow LLP 1246.000 D1. Checking and building report the same source locations and repairs before creating a bundle.
+
 1. **Make `Table` enum numbering catalogue-invariant across Rust, Swift, AND Kotlin (`scene/tables/scene.json` + `scene/build.rs`):**
    - Currently `scene/tables/scene.json:2836-2906` puts four `sparse_extension: true` tables (`ColourRoles`, `RowTemplate`, `RuntimeVector`, `VectorHitTarget`) **before** `GlyphLines` (non-sparse). On `target_os = "macos"`, `generate()` (`scene/build.rs:757-766`) writes `Scene*.swift` without sparse extensions (`SceneTable.glyphlines = 14` in base Tier-2) and overwrites `scene*.rs` with sparse extensions (`Table::GlyphLines = 18`), causing `exact_snapshot_row` and `exact_snapshot_side_text` to confuse `GlyphLines` with `ColourRoles`!
    - **Fix:** Move `GlyphLines` strictly before `ColourRoles` in `scene/tables/scene.json` so every non-`sparse_extension` table precedes every `sparse_extension` table in the single source of truth (`P15`), AND enforce an explicit assertion in `scene/build.rs` that no non-`sparse_extension` table ever follows a `sparse_extension` table. Because `codegen_kotlin::generate`, `generate_catalogue`, and `revision_arrays` all read the same ordered `table["tables"]`, Rust `Table`, Swift `SceneTable`, and Kotlin `SceneTable` (plus `ANDROID_CATALOGUE_FINGERPRINT`) stay 100% aligned across every catalogue and platform, while iOS discriminants remain completely unchanged!
@@ -252,6 +254,16 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      windows check both radio states, direct selection and reuse as a
      plain button. Painting and applying an unchanged choice read and
      write neither native property.
+     For a single-choice strip keep the group identifier on the control
+     and its cell. Give each native segment its button’s identifier. AppKit
+     can retain identifiers by position when the buttons change. Replace
+     or clear them by index. Skip the native child query when the sequence
+     is unchanged. Let AppKit enumerate the control’s children. Overriding
+     that lookup prevents identifiers from sticking to individual segments.
+     Stop traversal at a hidden cell so hiding a group from accessibility
+     keeps the same control, focus and selection. Check assignment and
+     removal in Product Tabs, selection in Fieldbook and hiding and showing
+     the focused Period strip in the keyboard window.
      A default row can then reuse those values without another write.
      Compare identifiers and box and image labels by their exact UTF-8.
      Two canonically equivalent spellings can have different glyphs.
@@ -369,9 +381,11 @@ pending change. A push cancels the covered page’s measurement and
 preserves an outstanding clear. Drop retired generations. The engine checks
 generation again on delivery (LLP 1250.001 D2).
 
-While a page is attached, place its root at the sheet content origin.
-Stop accumulating ancestor offsets there when snapping descendants to
-pixels. When attaching or detaching changes the alignment, snap the
+Before the first accepted measurement, place the page at the sheet
+content origin. The scene can still contain a document offset. Once
+measured, use the scene’s local origin, including the edges reserved
+inside the pane. Include this origin when snapping descendants to
+pixels and stop there. When attaching or detaching changes the alignment, snap the
 mounted descendants again, even without a new measurement. A move by
 whole pixels carries them together. Keep a weak reference to the pane
 by node and generation. A push shares the pane and hides the previous
@@ -379,6 +393,40 @@ page. A nested sheet has its own pane. Only the matching pane and
 generation can release a live page.
 Detach before ending the sheet if the page survives. Clearing a
 measurement alone leaves the page in place.
+
+A change of the document’s viewport fit can leave every sheet’s native
+geometry unchanged. Schedule the usual coalesced measurement for the
+current page of each attached sheet when the fit changes. In
+`mail::list_navigation_on_main` and `mail::list_navigation_on_appkit`,
+switch from cover to automatic fit and back. A 312-point pane with
+35 points above the safe rectangle places its page at 35 with height 277
+under automatic fit. Check a nested sheet against its own safe rectangle
+while the parent retains a different top inset. Cover restores both full
+rectangles without replacing either window. Inside the 412-point nested
+sheet with 17 and 13 points of side clearance, keep the vertical reader
+at 160 with zero horizontal travel in both modes. Check the scroll
+indicators, the button’s accessibility frame and its native hit target.
+
+When only the pane changes size, AppKit can constrain the clip before
+it receives the new insets. For a primary scroll view that supplies
+clearance through padding, sample its position and attached edges
+before placing the pane, just as for a document resize. Leave live
+scrolling and automatic inset adjustment to AppKit.
+
+Repeat the nested fit change with only 31 points of top clearance and
+nine at the bottom. The document stays the same size. A reader at
+1000 stays there throughout. A reader at the end follows it from
+1004 to 1035 and back. The temporary limit of 995 on return must
+not turn the first reader into one following the end.
+
+In the same nested sheet, take the top inset above and below the
+96-point padding minimum while resizing the window. Check the resting
+clip, a reader at 160, another four points before the end and one at the
+end. Keep the first at rest. Move the two interior readers by the change
+in padding. Only the last follows the new end. The indicator clears the
+full local inset. Hide and restore the document toolbar with the sheet
+still open. The sheet’s `env(safe-area-inset-top)` must follow the
+document window while the local inset and reader stay fixed.
 
 #### Presentation and return
 
@@ -625,15 +673,44 @@ clip even while its origin is negative inside the leading inset.
 Settle the drag when the gesture ends. Growing the document below
 a stationary row preserves its hover target.
 
-When a horizontal strip and its pane widen together, give AppKit
-the new document size before widening the pane. Otherwise the new
-clip can consume all the travel in the old document. On contraction
-narrow the pane first. Let the native clip enforce the final limit.
+When the document and pane resize together, sample the reader and any
+list follow decision against the old clip. Away from the resting origin,
+apply growth on each axis before placing the pane and shrinkage afterward.
+Otherwise AppKit can clamp a valid position against a temporary range.
+At the origin, place the pane first. Growing a strip’s document first
+can introduce vertical travel while AppKit aligns its clip to a pixel
+in a fractionally scrolled parent.
+
+Ignore a bounds notification during geometry adjustment when the clip
+has no reported range, stays at the logical origin and has no live
+gesture. Measure the new viewport after placement. A listener or list
+that needs a report still gets one through the viewport check. Once
+the engine has received a range, report changes to the final position
+and range together without ending a gesture.
+
 In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`,
-a reader 91 points into an 868-point strip keeps that position as
-the pane grows from 580 to 930 and the document grows to 1159.
-At a document width of 986 only 56 points remain. Report the final
-position and range once without ending a gesture.
+grow a strip from 140 to 192 points high under a fractional offset.
+Check that a bounds notification at rest sends no report for a quiet
+strip and one for a listener. A reader 91 points into an 868-point
+strip keeps that position as the pane grows from 580 to 930 and the
+document grows to 1159.
+At a document width of 986 only 56 points remain. Also check a page
+that narrows while growing taller. Preserve 91 points on both axes
+through the round trip. In a sheet growing from 200 to 340 points,
+append rows while introducing 32 points of bottom clearance. Keep
+ordinary readers at the position just before the append. Follow the
+new end only within the list’s requested tolerance.
+
+Apply `scrollBy(id, x, y)` to the named scroll view in the active window
+after accepting the scene (LLP 1258.001 D3). Read its live clip position
+for each command. Clamp against the clip’s range, which already includes
+the content insets. Adding the indicator insets would count clearance paid
+by document padding twice. Leave enclosing scroll views alone.
+
+In both `mail::scroll_actions` tests, start at 368 in a strip with 480
+points of travel. Move forward 200, move a second list back 16 and move
+the strip back 48 in one action. The strip ends at 432 and the list moves
+from 1248 to 1232. Check the strip’s scroll event as well as its position.
 
 Apply `scrollIntoView` after the scene that contains the target. Walk the
 scene from the target out through each enclosing scroll view, including
@@ -741,6 +818,15 @@ Apply the displayed list’s end tolerance to both inset changes and
 document growth. Preserve the actual offset within that tolerance.
 With four points of tolerance, a reader at 914 of 916 returns to 914
 after the same temporary clamp if no row changed.
+Use the same rule when the document pays for bottom clearance.
+Its padded height can shrink before the navigation update while
+the native clip inset stays zero. For the same list and row count,
+sample the position before contraction. Keep AppKit in control
+until release. Removing and restoring 36 points of padding clamps
+a live reader at 900 to 880. On release return to 900, or to 880
+if an edit moved the row up 20 points. A new scroll to 840 wins.
+Exercise these cases at 900, 912, 914 and 916 in
+`appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`.
 On scrollbar release, resolve a pending end once, without first
 restoring the thumb.
 A bounds jump during mouse-up is part of the release. Dragging away
@@ -922,6 +1008,7 @@ A burst of scripted reveals inside the quiet range reports the final offset once
    - **ABI parity test + W1 seed:** parses every `SceneTable` and `SceneArray` constant across generated `Scene*.swift` catalogues (including Tier-2) and asserts exact equality with Rust `exact_scene::Table` and `exact_scene::Array`, plus live `exact_snapshot_row` / `exact_snapshot_side_text` round-trip for `GlyphLines`; W1 seed shifting `GlyphLines` by `+1` fails.
    - **Source-contract tests + W1 seeds (`host/macos/swift/`):** `<= 1500` lines/file, `xcrun swift-format` clean (gated on `#[cfg(target_os = "macos")]`), zero `static var` (`P12`), zero `resetCursorRects` overrides, at most 1 `NSTrackingArea` construction site (only in `SessionView.swift`), and zero `syncKeyViewLoop` calls from `keyDown`; each backed by a W1 seeded mutation that fails.
    - **Manifest & plist tests + W1 seeds:** validates `app.json` `host.macos` parsing, default window synthesis when `host.macos` is absent, XML escaping, `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac`, and refusal of non-positive window dimensions.
+   - **Window dimensions in the CLI:** A window of 300 by 300 points falls below the default minimum width of 320 points. A window of 400 by 200 points falls below the default minimum height of 240 points. On every developer host, `exact check macos` reports `check.finding` and exits with status 1. On a Mac, `exact build macos` reports the same `app.json` error and exits with status 1 before writing a bundle. Check with `macos_window_dimensions_are_manifest_findings`.
    - **Recipe selector tests:** verifies single-archive selection (never links two `staticlib` archives), `exact_no_scene_colours` propagation, `exact_core_no_std` selection for release `hello`, and matching `Links.swift` constructor/prefix pairing.
 2. **macOS hardware qualification (`macos-host-appkit`, run manually per slice before opening the next slice):**
    - **Slice 1a:** Build, sign, launch, and inspect `apps/hello` (release `no_std` + dev), `apps/apple-appearance`, and `apps/apple-text` from outside the process (`AXUIElement` roles/labels + screenshot capture + click verification). Record in §3: stripped binary size, zipped `.app` size, cold & warm launch (`exact_process_start` to first presented frame), and `footprint` / RSS at 3 s and 30 s beside `host/macos/bench/floor.swift` (`LLP 1158.003`), plus `nm` verification that `apps/hello` links zero `URLCarrier`/`GlyphTextView`/`row_pairs` symbols.

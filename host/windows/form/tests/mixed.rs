@@ -541,7 +541,7 @@ unsafe fn exercise() -> Result<()> {
             .area;
         move || sample(root, r.x, r.y)
     };
-    let preview = label("Your name will appear here");
+    let preview = label("Name preview");
     let status = label("No code entered");
     let notes_status = label("No notes");
     let no_notes = notes_status();

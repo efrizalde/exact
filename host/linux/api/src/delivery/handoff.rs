@@ -42,6 +42,7 @@ impl Handoff {
         }
         let names = root_slots(p).map(|(name, _)| name).collect::<Vec<_>>();
         if self.slots.len() != names.len()
+            || self.slots.values().collect::<BTreeSet<_>>().len() != names.len()
             || names.iter().any(|name| {
                 self.slots
                     .get(*name)

@@ -2561,6 +2561,7 @@ dependencies = [
  "exact-auth-oauth",
  "exact-core-link",
  "exact-core-plan",
+ "exact-delivery",
  "exact-js-ibex",
  "exact-kernel-style",
  "exact-motion",

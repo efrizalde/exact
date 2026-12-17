@@ -7,6 +7,25 @@ use exact_scene::{flag, state, Authored, Role, Text};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+// A drawing reload opens another session in the same process. Retire this
+// window's pipe watch with it so no reader waits on behalf of a closed window.
+pub(super) fn watch_parent(
+    fd: std::os::fd::RawFd,
+    quit: futures_channel::mpsc::UnboundedSender<Result<(), String>>,
+) -> glib::Source {
+    use glib::IOCondition;
+    glib::source::unix_fd_source_new(
+        fd,
+        IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
+        None,
+        glib::Priority::DEFAULT,
+        move |_, _| {
+            let _ = quit.unbounded_send(Ok(()));
+            glib::ControlFlow::Break
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Target {
     pub visit: u64,
@@ -53,6 +72,8 @@ pub(super) enum Action {
     Image(String, u64, Option<api::Raster>),
     Wake,
     Size(i32, i32),
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    CanvasSize(canvas::WindowSample),
     Back(u64),
     Scroll(Target, exact_engine_api::ScrollPosition),
     Press(Target),
@@ -829,6 +850,7 @@ fn project(
 }
 
 pub(super) struct Channels {
+    pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
     pub commands: bool,
     #[cfg(feature = "commands")]
@@ -882,6 +904,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
     symbol_size: f32,
     origin: Instant,
     Channels {
+        entry: _,
         input,
         events,
         frames,
@@ -1187,6 +1210,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                         Update::Painted(_, id, _) if id == receipt.id && pending.is_some() => {
                             control(host, event)?;
                         }
+                        #[cfg(feature = "signed-network")]
+                        Update::Download(_) => {
+                            control(host, event)?;
+                        }
                         Update::Stable(..) => {
                             control(host, event)?;
                         }
@@ -1269,6 +1296,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                         {
                             prev.input = next.input;
                         }
+                        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                        (Some(Action::CanvasSize(old)), Action::CanvasSize(next)) => *old = *next,
                         (Some(Action::Size(w, h)), Action::Size(x, y)) => {
                             (*w, *h) = (*x, *y);
                         }
@@ -1332,6 +1361,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                             i.node.flags & flag::DISABLED == 0
                                 && Kind::of(i.node.kind) == Some(Kind::NativeView)
                         }) => {}
+                #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                Action::CanvasSize(_) => {}
                 Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}

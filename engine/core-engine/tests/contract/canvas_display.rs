@@ -147,3 +147,115 @@ fn seeded_surface_arguments_publish_without_a_draw_or_scene_change() {
         .take_canvas_with_bindings(&mut display, &["chart".to_owned()].into(), &mut bindings)
         .is_err());
 }
+
+#[test]
+fn seeded_canvas_backing_scale_replaces_the_whole_batch_without_relayout() {
+    let plan = contract::compile(
+        r#"component App:
+  state value = 1
+  action bump:
+    value = value + 1
+  view:
+    column align-items="flex-start":
+      canvas surface=chart(value) width=120 height=80:
+        button "One" press=bump
+      canvas surface=chart(2) width=120 height=80:
+        button "Two" press=bump
+"#,
+    )
+    .unwrap();
+    let core = CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+    let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &["chart"], 1.).unwrap();
+    let mut display = TerminalCompanion::default();
+    engine.open("/").unwrap();
+    let first = take(&mut engine, &mut display);
+    let jobs = engine.take_draws().unwrap();
+    assert_eq!(jobs.len(), 2);
+    let reply = || {
+        Reply::Drawn(Ok(DrawList {
+            lists: vec![],
+            wants_frame: false,
+        }))
+    };
+    assert_eq!(
+        engine.deliver(&jobs[0].capability, reply()),
+        Verdict::Accepted
+    );
+
+    // The rounded pixel dimensions are unchanged. One old list is ready,
+    // and its sibling still belongs to the previous recorder.
+    engine.set_backing_scale(1.001).unwrap();
+    assert_eq!(
+        engine.deliver(&jobs[1].capability, reply()),
+        Verdict::StaleGeneration
+    );
+    let mut retired = engine.take_draw_retirements();
+    retired.sort();
+    assert_eq!(retired, jobs.iter().map(|j| j.recorder).collect::<Vec<_>>());
+    let next = engine.take_draws().unwrap();
+    assert_eq!(next.len(), 2);
+    for (old, new) in jobs.iter().zip(&next) {
+        assert_eq!(new.scale, 1.001);
+        assert_eq!(old.content, new.content);
+        assert_eq!(old.identity.node, new.identity.node);
+        assert_ne!(old.recorder, new.recorder);
+    }
+    assert_eq!(
+        engine.deliver(&next[1].capability, reply()),
+        Verdict::Accepted
+    );
+    assert!(engine
+        .take_canvas_with_display(&mut display)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        engine.acknowledge_canvas(&first.acknowledgement),
+        Verdict::Accepted
+    );
+    assert!(engine
+        .take_canvas_with_display(&mut display)
+        .unwrap()
+        .is_none());
+    for bad in [0., -1., f64::NAN, f64::INFINITY] {
+        assert!(engine.set_backing_scale(bad).is_err());
+    }
+    engine.set_backing_scale(1.001).unwrap();
+    assert!(engine.take_draws().unwrap().is_empty());
+    assert_eq!(
+        engine.deliver(&next[0].capability, reply()),
+        Verdict::Accepted
+    );
+    let frame = take(&mut engine, &mut display);
+    assert!(engine.drawing_only());
+    assert_eq!(frame.drawings.len(), 2);
+    assert!(frame.drawings.iter().all(|d| d.scale == 1.001 && d.reset));
+
+    engine.set_backing_scale(2.).unwrap();
+    let pending = engine.take_draws().unwrap();
+    assert_eq!(pending.len(), 2);
+    engine.set_backing_scale(1.5).unwrap();
+    assert_eq!(
+        engine.refuse_canvas(&frame.acknowledgement),
+        Verdict::Accepted
+    );
+    let retry = engine.take_draws().unwrap();
+    assert_eq!(retry.len(), 2);
+    for job in retry {
+        assert_eq!(job.scale, 1.5);
+        assert_eq!(engine.deliver(&job.capability, reply()), Verdict::Accepted);
+    }
+    let whole = take(&mut engine, &mut display);
+    assert_eq!(whole.scene.header.whole, 1);
+    assert_eq!(whole.drawings.len(), 2);
+    assert!(whole.drawings.iter().all(|d| d.reset && d.scale == 1.5));
+    assert_eq!(
+        engine.acknowledge_canvas(&whole.acknowledgement),
+        Verdict::Accepted
+    );
+    engine.set_backing_scale(1.5).unwrap();
+    assert!(engine.take_draws().unwrap().is_empty());
+    assert!(engine
+        .take_canvas_with_display(&mut display)
+        .unwrap()
+        .is_none());
+}

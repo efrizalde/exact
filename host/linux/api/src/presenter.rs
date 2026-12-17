@@ -84,7 +84,7 @@ impl Provider {
             #[cfg(feature = "facts")]
             Self::Facts => "exact-linux-facts",
             #[cfg(feature = "signed-live")]
-            Self::Live => "exact-linux-live",
+            Self::Live => "exact-linux-updates",
             #[cfg(feature = "queries")]
             Self::Queries => "exact-linux-queries",
             #[cfg(feature = "query-clock")]

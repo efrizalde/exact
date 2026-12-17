@@ -45,17 +45,17 @@ fn seeded_canvas_reuses_the_painter_only_within_one_recorder() {
     for (generation, reset, expected) in [(1, true, 1), (1, false, 2), (1, true, 1), (2, true, 1)] {
         drawing.identity.generation = generation;
         drawing.reset = reset;
-        update(&mut layers, &mut painter, &drawing).unwrap();
+        update(&mut layers, &mut painter, std::slice::from_ref(&drawing)).unwrap();
         assert_eq!(layers[&(7, generation)].1.rgba[0], expected);
         drawing.revision += 1;
     }
     drawing.list.lists.clear();
-    update(&mut layers, &mut painter, &drawing).unwrap();
+    update(&mut layers, &mut painter, std::slice::from_ref(&drawing)).unwrap();
     assert!(!layers.contains_key(&(7, 2)));
     assert!(layers.contains_key(&(7, 1)));
     drawing.list.lists.push(vec![]);
     drawing.scale = f64::MAX;
-    assert!(update(&mut layers, &mut painter, &drawing).is_err());
+    assert!(update(&mut layers, &mut painter, std::slice::from_ref(&drawing)).is_err());
     drawing.scale = 1.5;
     let mut short = |_| -> Result<Render, String> {
         Ok(Box::new(|_| {
@@ -66,7 +66,42 @@ fn seeded_canvas_reuses_the_painter_only_within_one_recorder() {
             })
         }))
     };
-    assert!(update(&mut layers, &mut short, &drawing).is_err());
+    assert!(update(&mut layers, &mut short, std::slice::from_ref(&drawing)).is_err());
+}
+
+#[test]
+fn seeded_canvas_rescale_releases_the_batch_before_allocating() {
+    let mut drawings = [canvas_frame(), canvas_frame()];
+    drawings[1].identity.node = 8;
+    let mut layers = Backings::default();
+    let device = Rc::new(());
+    let mut batch = |scale: f64, expected: [u32; 2]| {
+        for drawing in &mut drawings {
+            drawing.scale = scale;
+        }
+        let mut created = 0;
+        let mut painter = |[width, height]: [u32; 2]| -> Result<Render, String> {
+            assert_eq!(Rc::strong_count(&device), 1 + created);
+            assert_eq!([width, height], expected);
+            created += 1;
+            let target = device.clone();
+            Ok(Box::new(move |_| {
+                let _live = &target;
+                Ok(api::Raster {
+                    width,
+                    height,
+                    rgba: vec![0; (width * height * 4) as usize],
+                })
+            }))
+        };
+        update(&mut layers, &mut painter, &drawings).unwrap();
+        assert_eq!(created, 2);
+        layers[&(7, 1)].1.clone()
+    };
+    let original = batch(1., [10, 6]);
+    batch(1.5, [15, 9]);
+    batch(2., [20, 12]);
+    assert_eq!(original.rgba.len(), 10 * 6 * 4);
 }
 
 #[test]
@@ -149,7 +184,7 @@ fn seeded_canvas_motion_follows_a_mount_and_rejects_a_bad_tick() {
             (Some(p), *age < 100)
         })
     };
-    let layer = |targets: &[Target]| Layer {
+    let layer = |targets: &[Target]| Buttons {
         parent,
         children: targets.iter().map(|&t| (t, [20., 30.])).collect(),
         motions: targets.iter().map(|_| motion()).collect(),
@@ -480,6 +515,8 @@ fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
     );
     let (queries, thread) = crate::live::Queries::start(PathBuf::new()).unwrap();
     let mut app: Session<Motion> = Session {
+        #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+        probe: None,
         engine,
         queries,
         pages: Pages {
@@ -487,7 +524,10 @@ fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
         },
         #[cfg(feature = "activity-queries")]
         activities: None,
-        projector: None,
+        hosts: Hosts {
+            projector: None,
+            artwork: None,
+        },
         providers: Default::default(),
         bindings: Vec::new(),
         clock: None,
@@ -550,7 +590,7 @@ fn seeded_canvas_vulkan_keeps_pixels_and_state_only_until_reset() {
         drawing.identity.node = node;
         drawing.reset = reset;
         drawing.list.lists = vec![list.finish()];
-        update(&mut layers, &mut factory, &drawing).unwrap();
+        update(&mut layers, &mut factory, std::slice::from_ref(&drawing)).unwrap();
         let image = layers[&(node, 1)].1.clone();
         assert_eq!((image.width, image.height, image.rgba.len()), (15, 9, 540));
         image

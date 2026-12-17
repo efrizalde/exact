@@ -25,10 +25,16 @@ impl Warning {
     }
 }
 
-fn assistant(app: api::App, plan: Plan, sites: Vec<Site>, dir: PathBuf) -> Result<(), String> {
+fn assistant(
+    app: api::App,
+    plan: Plan,
+    entry: exact_linux::desktop::LaunchUrl,
+    sites: Vec<Site>,
+    dir: PathBuf,
+) -> Result<(), String> {
     let (warning, signal) = Warning::channel();
     let (service, worker) = service::Service::start(sites, dir, warning);
-    let result = exact_linux::desktop::regions::present(app, plan, service, signal);
+    let result = exact_linux::desktop::regions::present(app, plan, entry, service, signal);
     let stopped = worker
         .join()
         .map_err(|_| "Notes Assistant service failed")?;
@@ -36,12 +42,15 @@ fn assistant(app: api::App, plan: Plan, sites: Vec<Site>, dir: PathBuf) -> Resul
 }
 
 pub fn installed() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
-    let argument = args.next();
-    if args.next().is_some() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (entry, args) = exact_linux::desktop::LaunchUrl::split(&args)?;
+    if args.len() > 1 {
         return Err("unexpected Linux sample arguments".into());
     }
-    let arg = argument.as_deref();
+    let arg = args
+        .first()
+        .map(|arg| arg.to_str().ok_or("Expected a UTF-8 launch mode"))
+        .transpose()?;
     match arg {
         Some("--protocol") => {
             println!("{}", api::Provider::Regions.protocol());
@@ -57,6 +66,7 @@ pub fn installed() -> Result<(), String> {
         .with_file_name("app.exact");
     let bytes = std::fs::read(path).map_err(error)?;
     let (mut app, plan) = api::regions::decode(&bytes)?;
+    entry.check(&plan)?;
     let profile = app.regions.ok_or("no region profile")?;
     let manifest = match profile {
         Profile::Assistant => exact_sdui_server::assistant::manifest(),
@@ -83,7 +93,7 @@ pub fn installed() -> Result<(), String> {
     lock.try_lock()
         .map_err(|_| format!("{} is already open", app.name))?;
     match profile {
-        Profile::Assistant => assistant(app, plan, sites, dir),
-        Profile::Showcase => compiled::launch(app, plan, sites, dir),
+        Profile::Assistant => assistant(app, plan, entry, sites, dir),
+        Profile::Showcase => compiled::launch(app, plan, entry, sites, dir),
     }
 }

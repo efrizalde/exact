@@ -417,6 +417,9 @@ impl Native {
                 drawing.set_accessible_role(Ar::Presentation);
                 drawing.set_can_target(false);
                 layer.set_child(Some(&drawing));
+                #[cfg(exact_canvas_draw)]
+                let children = canvas::container();
+                #[cfg(not(exact_canvas_draw))]
                 let children = Fixed::new();
                 layer.add_overlay(&children);
                 layer.set_overflow(gtk4::Overflow::Hidden);

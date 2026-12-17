@@ -82,7 +82,7 @@ impl Display {
         self.cancel();
         let input = input.clone();
         self.timer
-            .set(Some(health::after_stability(ground, move |at| {
+            .set(Some(health::after_stability(ground, None, move |at| {
                 let _ = input.send(Action::Live(Event::Stable(id, at)));
             })));
     }

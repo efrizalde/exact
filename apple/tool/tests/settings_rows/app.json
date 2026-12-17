@@ -1,1 +1,1 @@
-{"app":{"name":"Settings","id":"org.exact.settings"},"modules":["settings-rows"]}
+{"app":{"name":"Settings","id":"org.exact.settings"},"modules":["settings-rows","settings-scope"]}

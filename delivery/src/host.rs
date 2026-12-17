@@ -157,20 +157,67 @@ impl HostSession {
     /// Opens the delivery store, resolves the active release (demoting after crash loops),
     /// and pins the active generation for verified on-demand asset reads.
     pub fn launch(config: HostConfig, prior: PriorTermination) -> Result<Self> {
+        Self::launch_inner(config, prior, None)
+    }
+
+    /// Check caller input on the pinned selection before recording a boot
+    /// attempt. Reject only caller mistakes. A broken asset or invalid app
+    /// still needs ordinary startup failure accounting.
+    pub fn launch_admitting(
+        config: HostConfig,
+        prior: PriorTermination,
+        mut accepts: impl FnMut(&Generation) -> bool,
+    ) -> Result<Self> {
+        Self::launch_inner(config, prior, Some(&mut accepts))
+    }
+
+    fn launch_inner(
+        config: HostConfig,
+        prior: PriorTermination,
+        accepts: Option<&mut dyn FnMut(&Generation) -> bool>,
+    ) -> Result<Self> {
         let embedded = EmbeddedBundle {
             directory: config.embedded_dir,
             schema: config.embedded_schema,
             assets: Arc::new(config.embedded_assets),
         };
-        let (mut store, launch) = Delivery::open_and_begin_launch_with_termination(
+        let (mut store, lock, before) = Delivery::open_locked(
             &config.store_root,
             config.envelope,
             embedded,
             config.bootstrap.into_trust_state(),
-            config.schema_version,
-            prior,
         )?;
-        let generation = store.open_generation(launch.active)?;
+        let mut pinned = None;
+        let launch = match accepts {
+            None => store.begin_launch_locked(lock, before, config.schema_version, prior)?,
+            Some(check) => {
+                let mut inspect = |candidate: Result<Generation>| {
+                    let accepted = candidate.as_ref().map_or(true, &mut *check);
+                    pinned = Some(candidate);
+                    accepted
+                };
+                let launch = store.begin_checked(
+                    lock,
+                    before,
+                    config.schema_version,
+                    prior,
+                    Some(&mut inspect),
+                )?;
+                // A different process can already own the selected boot.
+                if pinned.is_none() {
+                    let selected = store.open_generation(launch.active)?;
+                    if !check(&selected) {
+                        return Err(Error::LaunchRefused);
+                    }
+                    pinned = Some(Ok(selected));
+                }
+                launch
+            }
+        };
+        let generation = match pinned {
+            Some(candidate) => candidate?,
+            None => store.open_generation(launch.active)?,
+        };
         let marker = CrashMarkerSlot::default();
         if let Some(id) = launch.boot_id {
             marker.set(Some(store.crash_marker(id)?));

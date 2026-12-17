@@ -56,7 +56,7 @@ pub(super) fn viewport_record(
     Some(Value::record(fields))
 }
 
-pub(super) fn row_keys_for(core: &exact_core::CoreSession, id: exact_core::SlotId) -> Vec<String> {
+pub(crate) fn row_keys_for(core: &exact_core::CoreSession, id: exact_core::SlotId) -> Vec<String> {
     let Some(row) = core.repeated_row(id) else {
         return Vec::new();
     };
@@ -84,7 +84,7 @@ fn parse_core_row_keys(address: &str) -> Option<Vec<String>> {
         rest = after;
         if digits(identity) == identity.len()
             || identity
-                .strip_prefix('u')
+                .strip_prefix(['u', 's'])
                 .is_some_and(|u| !u.is_empty() && digits(u) == u.len())
         {
             continue;

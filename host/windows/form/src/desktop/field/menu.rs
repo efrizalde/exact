@@ -1,11 +1,64 @@
 use super::*;
-use windows_core::Owned;
+use windows::Win32::{
+    Globalization::{ISpellCheckerFactory, LCIDToLocaleName, SpellCheckerFactory},
+    System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER},
+};
+use windows_core::{Owned, PWSTR};
 
 const REDO: u32 = 1;
 const SELECT_ALL: u32 = 2;
 const RECONVERT: u32 = 3;
+const SUGGESTION: u32 = 0x1000;
 
-unsafe fn build(store: &Store, private: bool, reconvert: bool) -> Result<Owned<HMENU>> {
+unsafe fn suggestions(store: &Store) -> Result<Vec<String>> {
+    let mut words = Vec::new();
+    if !(1..=64).contains(&store.selection().len()) {
+        return Ok(words);
+    }
+    let word = store.selected_text()?;
+    if !word.chars().any(char::is_alphabetic)
+        || !word
+            .chars()
+            .all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-'))
+    {
+        return Ok(words);
+    }
+    let language = GetKeyboardLayout(0).0 as u32 & 0xffff;
+    let mut locale = [0; 85];
+    if LCIDToLocaleName(language, Some(&mut locale), 0) == 0 {
+        return Ok(words);
+    }
+    let factory: ISpellCheckerFactory =
+        CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER)?;
+    let checker = factory.CreateSpellChecker(PCWSTR(locale.as_ptr()))?;
+    let input: Vec<_> = word.encode_utf16().chain([0]).collect();
+    let values = checker.Suggest(PCWSTR(input.as_ptr()))?;
+    for _ in 0..5 {
+        let mut item = [PWSTR::null()];
+        if values.Next(&mut item, None) != S_OK || item[0].is_null() {
+            break;
+        }
+        let value = item[0].to_string();
+        CoTaskMemFree(Some(item[0].0.cast()));
+        let Ok(value) = value else { continue };
+        if !value.is_empty()
+            && value != word
+            && !value.contains(char::is_control)
+            && !words.contains(&value)
+            && store.replacement_fits(&value)
+        {
+            words.push(value);
+        }
+    }
+    Ok(words)
+}
+
+unsafe fn build(
+    store: &Store,
+    private: bool,
+    reconvert: bool,
+    words: &[String],
+) -> Result<Owned<HMENU>> {
     let menu = Owned::new(CreatePopupMenu()?);
     let add = |id: u32, label, enabled| {
         let flags = if enabled { MF_ENABLED } else { MF_GRAYED };
@@ -15,6 +68,13 @@ unsafe fn build(store: &Store, private: bool, reconvert: bool) -> Result<Owned<H
     let selected = !store.selection().is_empty();
     let writable = !store.is_read_only();
     if !private {
+        for (i, word) in words.iter().enumerate() {
+            let label: Vec<_> = word.replace('&', "&&").encode_utf16().chain([0]).collect();
+            add(SUGGESTION + i as u32, PCWSTR(label.as_ptr()), true)?;
+        }
+        if !words.is_empty() {
+            separator()?;
+        }
         let (undo, redo) = store.history_steps();
         add(WM_UNDO, w!("&Undo\tCtrl+Z"), undo)?;
         add(REDO, w!("&Redo\tCtrl+Y"), redo)?;
@@ -89,7 +149,7 @@ impl Control {
         if param.0 as u32 != u32::MAX {
             let _ = SetFocus(Some(self.hwnd));
         }
-        if window.closing.get() || GetFocus() != self.hwnd {
+        if window.closing() || GetFocus() != self.hwnd {
             return Ok(());
         }
         self.resume(window, true)?;
@@ -107,7 +167,7 @@ impl Control {
             return Ok(());
         };
         let current = || {
-            !window.closing.get()
+            !window.closing()
                 && GetFocus() == self.hwnd
                 && binding.upgrade().is_some_and(|a| self.still_active(&a))
                 && std::ptr::eq(self.store().as_ref(), store.as_ref())
@@ -116,7 +176,16 @@ impl Control {
         // Drop the service and its range before entering the nested menu loop.
         let reconvert = matches!(binding.upgrade().as_deref(),
             Some(Active::Plain(text)) if text.reconversion().is_some());
-        let menu = build(&store, self.private.is_some(), reconvert)?;
+        if !current() {
+            return Ok(());
+        }
+        let private = self.private.is_some();
+        let words = if self.spellcheck && !private && !store.is_read_only() {
+            suggestions(&store).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let menu = build(&store, private, reconvert, &words)?;
         if !current() {
             return Ok(());
         }
@@ -139,7 +208,7 @@ impl Control {
                 if convert().is_err() {
                     let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONWARNING);
                 }
-                if !window.closing.get() && GetFocus() == self.hwnd {
+                if !window.closing() && GetFocus() == self.hwnd {
                     self.flush(window)?;
                     self.paint()?;
                 }
@@ -151,6 +220,13 @@ impl Control {
             SELECT_ALL => {
                 self.navigate(Motion::SelectAll, false, 1)?;
                 self.paint()?;
+            }
+            SUGGESTION.. => {
+                if let Some(word) = words.get((command - SUGGESTION) as usize) {
+                    store.insert(word)?;
+                    self.flush(window)?;
+                    self.paint()?;
+                }
             }
             _ => (),
         }

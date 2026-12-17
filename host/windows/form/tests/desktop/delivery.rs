@@ -20,8 +20,12 @@ fn edit(i: usize) -> Edit {
 fn seeded_held_engine_preserves_the_tail_through_close() {
     let (mut queue, events) = Queue::channel();
     let view = Viewport {
+        text_scale: 1.,
+        offset: 0,
         pixels: (777, 512),
         dpi: 144,
+        #[cfg(windows)]
+        contrast: None,
     };
     let total = EVENT_CAPACITY * 5 + 51;
     for i in 0..total {

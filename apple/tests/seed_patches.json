@@ -675,8 +675,8 @@
         "stops-scroll-at-view"
       ],
       "infrastructure": false,
-      "find": "        size.width = CGFloat(extent.width)\n",
-      "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        size.width = CGFloat(extent.width)\n"
+      "find": "        let old = scroll.contentSize\n",
+      "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        let old = scroll.contentSize\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -934,8 +934,8 @@
         "chrome-bar"
       ],
       "infrastructure": false,
-      "find": "        if col != 0 || !deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden) {\n          nav.setNavigationBarHidden(hidden, animated: false)\n          nav.view.layoutIfNeeded()\n",
-      "replace": "        if col != 0 || !deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden) {\n          nav.setNavigationBarHidden(seeded(\"chrome-bar\") ? !hidden : hidden, animated: false)\n          nav.view.layoutIfNeeded()\n"
+      "find": "        let hidden =\n          syncChromeBackBindings(for: colGroup)\n          && !(results != nil && nav.topViewController === results)\n",
+      "replace": "        let hidden = (\n          syncChromeBackBindings(for: colGroup)\n          && !(results != nil && nav.topViewController === results)) != seeded(\"chrome-bar\")\n"
     },
     {
       "file": "Chrome.swift",

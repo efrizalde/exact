@@ -239,9 +239,21 @@ extension SessionView {
     #if SCROLL && VIEWPORT && NAV_CHROME
       // Navigation can retag a controller without moving its view.
       var checkScrollRoutes = navChanged && !scrollInsets.routes.isEmpty
+      // Removing an inline header can briefly enlarge the list before
+      // UIKit reveals the bar. Save the reader before that frame clamps it.
+      var barReaders: [(UInt32, UIScrollView, ViewportScrollInsets.Position)] = []
       let insetBarChanges =
-        revision.chrome.compactMap {
-          ((chrome($0.node)?.bar ?? 2) == 2) != ($0.bar == 2) ? $0.node : nil
+        revision.chrome.compactMap { row -> UInt32? in
+          let old = chrome(row.node)
+          guard ((old?.bar ?? 2) == 2) != (row.bar == 2) else { return nil }
+          if old != nil, row.bar != 2, row.scroll != 0,
+            scrollInsets.routes[row.scroll] == .some(row.node),
+            let list = views[row.scroll] as? UIScrollView
+          {
+            let position = ViewportScrollInsets.Position(list)
+            if !position.top { barReaders.append((row.scroll, list, position)) }
+          }
+          return row.node
         }
         + revision.removals.compactMap {
           $0.table == SceneTable.chrome.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
@@ -470,14 +482,14 @@ extension SessionView {
       for extent in revision.scroll_extents {
         let id = extent.node
         scrolls.insert(id)
-        // Widening a strip first lets UIKit clamp the reader against the old cards.
+        // Grow before UIKit clamps to the new frame and shrink after the frame fits.
         guard frameSet.contains(id), let scroll = views[id] as? UIScrollView,
-          !(scroll is UITextView), scroll.contentSize.width > 0,
-          scroll.contentSize.height <= scroll.bounds.height,
-          CGFloat(extent.width) > scroll.contentSize.width
+          !(scroll is UITextView), scroll.contentSize != .zero
         else { continue }
-        var size = scroll.contentSize
-        size.width = CGFloat(extent.width)
+        let old = scroll.contentSize
+        let size = CGSize(
+          width: max(old.width, CGFloat(extent.width)),
+          height: max(old.height, CGFloat(extent.height)))
         resizeScroll(scroll, id, size)
       }
     #endif
@@ -662,6 +674,11 @@ extension SessionView {
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty)
+      #if SCROLL && VIEWPORT
+        for (id, list, position) in barReaders where views[id] === list {
+          restoreBarReader(list, position)
+        }
+      #endif
       #if BUTTON
         refreshChromeItemTints(touched)
       #endif

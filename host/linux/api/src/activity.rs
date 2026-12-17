@@ -148,10 +148,48 @@ fn admit_drawing(
 pub struct Drawing {
     pub drawers: Vec<(String, usize)>,
     pub projector: Option<(String, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<(String, usize)>,
 }
 
 #[cfg(feature = "drawing-activities")]
 impl Drawing {
+    /// Both kinds of native composition are supplied by the same linked crate.
+    pub fn needs_projector_crate(&self) -> bool {
+        self.projector.is_some() || self.artwork.is_some()
+    }
+
+    fn check_artwork(&self, owner: &Plan) -> Result<(), String> {
+        let Some((name, _)) = &self.artwork else {
+            return Ok(());
+        };
+        let mut children = std::collections::BTreeMap::new();
+        for (index, node) in owner.nodes.iter().enumerate() {
+            if node
+                .surface
+                .is_some_and(|s| owner.str(owner.surfaces[s.0 as usize].name) == name)
+            {
+                children.insert(index as u32, false);
+            }
+        }
+        let invalid = "Linux artwork needs one direct scroll child.";
+        if children.is_empty() {
+            return Err(invalid.into());
+        }
+        for node in owner.nodes.iter() {
+            if let Some(seen) = node.parent.and_then(|id| children.get_mut(&id.0)) {
+                if *seen || node.node_type != NodeType::ScrollView as u8 {
+                    return Err(invalid.into());
+                }
+                *seen = true;
+            }
+        }
+        if children.values().any(|seen| !seen) {
+            return Err(invalid.into());
+        }
+        Ok(())
+    }
+
     fn admit(
         &self,
         owner: &Plan,
@@ -163,10 +201,12 @@ impl Drawing {
         if self.drawers.is_empty() {
             return Err("the drawing presenter needs a Canvas 2D source".into());
         }
+        self.check_artwork(owner)?;
         let roster = self
             .drawers
             .iter()
             .chain(&self.projector)
+            .chain(&self.artwork)
             .cloned()
             .collect::<Vec<_>>();
         admit_drawing(owner, entries, &roster, bundled, push, installed)
@@ -217,7 +257,14 @@ impl Drawing {
         receipt.drawing = Some(Box::new(self.clone()));
         #[cfg(feature = "page-activities")]
         if let Some(names) = names {
-            receipt.page = Some(Box::new(super::page::Files::read(owner, root, names)?));
+            let signed = cfg!(feature = "signed-updates")
+                && super::manifest(root)?
+                    .pointer("/host/linux/updates/mode")
+                    .and_then(|mode| mode.as_str())
+                    == Some("nextLaunch");
+            receipt.page = Some(Box::new(super::page::Files::read(
+                owner, root, names, signed,
+            )?));
         }
         super::describe_inner(root, owner, false, Some(bundle(entries, Some(receipt))))
     }
@@ -367,13 +414,27 @@ enum Package<'a> {
     Ordinary(Option<&'a std::path::Path>),
     #[cfg(feature = "drawing-activities")]
     Drawing(&'a std::path::Path, &'a Drawing, bool),
+    #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+    Update,
 }
 
 fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
+    let (app, plan) = unpack(bytes, package)?;
+    local(app, plan)
+}
+
+#[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+pub(super) fn update(bytes: &[u8]) -> Result<(App, Plan), String> {
+    unpack(bytes, Package::Update)
+}
+
+fn unpack(bytes: &[u8], package: Package<'_>) -> Result<(App, Plan), String> {
     let (mut header, body) = super::unpack(bytes)?;
     let (presenter, file) = match package {
         #[cfg(feature = "drawing-activities")]
         Package::Drawing(path, ..) => (Provider::DrawingActivities, Some(path)),
+        #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+        Package::Update => (Provider::DrawingActivities, None),
         #[cfg(feature = "activity-queries")]
         Package::Ordinary(Some(path)) => (Provider::ActivityQueries, Some(path)),
         Package::Ordinary(path) => (Provider::Activities, path),
@@ -385,6 +446,14 @@ fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
     let (receipt, body) = match file {
         Some(path) => {
             let (r, body) = live::Receipt::read(body, path, presenter)?;
+            (Some(r), body)
+        }
+        #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+        None if matches!(package, Package::Update) => {
+            let (r, body) = live::Receipt::parse(body, presenter)?;
+            if r.native.is_none() {
+                return Err("Missing signed drawing profile".into());
+            }
             (Some(r), body)
         }
         None => (None, body),
@@ -445,6 +514,21 @@ fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
             }
             actual.admit(&plan, &mut placements, None, installed.as_ref(), bundled)?;
         }
+        #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+        Package::Update => {
+            let r = receipt.as_ref().ok_or("Missing drawing receipt")?;
+            #[cfg(feature = "page-activities")]
+            let bundled = r.page.is_some();
+            #[cfg(not(feature = "page-activities"))]
+            let bundled = false;
+            r.drawing.as_ref().ok_or("Missing drawing roster")?.admit(
+                &plan,
+                &mut placements,
+                None,
+                installed.as_ref(),
+                bundled,
+            )?;
+        }
         Package::Ordinary(_) => admit(
             &mut placements,
             &plan,
@@ -458,7 +542,11 @@ fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
     #[cfg(not(feature = "activity-queries"))]
     let payload = Payload::Activities(placements);
     header.app.payload = Some(payload);
-    let mut app = super::validate_header::<false, true>(header, &plan)?;
+    Ok((super::validate_header::<false, true>(header, &plan)?, plan))
+}
+
+pub(super) fn local(mut app: App, plan: Plan) -> Result<Local, String> {
+    let installed = delivery::installed(&app).cloned();
     #[cfg(feature = "page-activities")]
     let page = match &mut app.payload {
         Some(Payload::ActivityQueries(_, r)) => {

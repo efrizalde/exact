@@ -31,15 +31,35 @@ struct Request {
 struct Queue {
     requests: Mutex<Option<VecDeque<Request>>>,
     wake: Condvar,
+    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+    probe: Option<Probe>,
 }
 
 pub struct Queries(Arc<Queue>);
 
 impl Queries {
     pub fn start(file: PathBuf) -> Result<(Self, thread::JoinHandle<()>), String> {
+        Self::spawn(file, Queue::default())
+    }
+
+    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+    pub(crate) fn observed(
+        file: PathBuf,
+        probe: Probe,
+    ) -> Result<(Self, thread::JoinHandle<()>), String> {
+        Self::spawn(
+            file,
+            Queue {
+                probe: Some(probe),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn spawn(file: PathBuf, initial: Queue) -> Result<(Self, thread::JoinHandle<()>), String> {
         let queue = Arc::new(Queue {
             requests: Mutex::new(Some(VecDeque::new())),
-            ..Default::default()
+            ..initial
         });
         let owner = queue.clone();
         let supervisor = thread::Builder::new()
@@ -106,9 +126,17 @@ struct Generation {
 }
 
 impl Generation {
-    fn start(file: &Path) -> Result<Self, String> {
+    fn start(file: &Path, _owner: &Queue) -> Result<Self, String> {
+        #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+        let probe = _owner.probe.clone();
         let (send, events) = mpsc::sync_channel(2);
         let child = Carrier::start_bounded(Command::new(file), MAX_LINE, move |msg| {
+            #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+            if !matches!(msg, Heard::Answered(_)) {
+                if let Some(p) = &probe {
+                    p.fail();
+                }
+            }
             let _ = send.send(msg);
         })?;
         Ok(Self { child, events })
@@ -173,15 +201,28 @@ fn supervise(file: &Path, owner: Arc<Queue>) {
                 continue;
             }
             starts.push_back(now);
-            match Generation::start(file) {
+            match Generation::start(file, &owner) {
                 Ok(g) => generation = Some(g),
                 Err(reason) => {
+                    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+                    if let Some(p) = &owner.probe {
+                        p.fail();
+                    }
                     answer.give(Err(reason));
                     continue;
                 }
             }
         }
-        match generation.as_mut().unwrap().answer(&call, &owner) {
+        let result = generation.as_mut().unwrap().answer(&call, &owner);
+        #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+        if let Some(p) = &owner.probe {
+            if matches!(result, Ok((Ok(_), false))) {
+                p.answered();
+            } else {
+                p.fail();
+            }
+        }
+        match result {
             Ok((reply, drained)) => {
                 answer.complete(reply);
                 if drained {
@@ -196,12 +237,129 @@ fn supervise(file: &Path, owner: Arc<Queue>) {
     }
 }
 
+#[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+mod health {
+    use super::*;
+    type Close = futures_channel::mpsc::UnboundedSender<Result<(), String>>;
+
+    #[derive(Default)]
+    pub(super) struct State {
+        answered: bool,
+        ready: Option<futures_channel::oneshot::Sender<()>>,
+        drawn: bool,
+        failed: bool,
+        close: Option<Close>,
+    }
+
+    #[derive(Clone, Default)]
+    pub(crate) struct Probe(pub(super) Arc<Mutex<State>>);
+
+    impl Probe {
+        pub(crate) fn arm(&self, close: Close) {
+            let mut state = self.0.lock().unwrap();
+            state.close = Some(close);
+            if state.failed {
+                Self::stop(&mut state)
+            }
+        }
+        fn stop(state: &mut State) {
+            if let Some(tx) = state.close.take() {
+                let _ =
+                    tx.unbounded_send(Err("The Linux query worker failed during startup.".into()));
+            }
+        }
+        pub(super) fn fail(&self) {
+            let mut state = self.0.lock().unwrap();
+            state.failed = true;
+            state.ready.take();
+            Self::stop(&mut state);
+        }
+        fn update(&self, record: impl FnOnce(&mut State)) {
+            let mut state = self.0.lock().unwrap();
+            if state.failed {
+                return;
+            }
+            record(&mut state);
+            if state.drawn && state.answered {
+                if let Some(ready) = state.ready.take() {
+                    let _ = ready.send(());
+                }
+            }
+        }
+        pub(super) fn answered(&self) {
+            self.update(|state| state.answered = true);
+        }
+        pub(crate) fn when_ready(&self) -> futures_channel::oneshot::Receiver<()> {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            self.update(|state| state.ready = Some(tx));
+            rx
+        }
+        pub(crate) fn drawn(&self) {
+            self.update(|state| state.drawn = true);
+        }
+        pub(crate) fn healthy(&self) -> bool {
+            let mut state = self.0.lock().unwrap();
+            state.close = None;
+            !state.failed && state.answered && state.drawn
+        }
+    }
+}
+#[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+pub(crate) use health::Probe;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::answer::{Mail, Mailbox};
     use exact_engine_carrier::Answered;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+    fn seeded_signed_drawing_needs_a_frame_and_a_responding_worker() {
+        for (answered, drawn, failed) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+            (true, true, false),
+        ] {
+            let probe = Probe::default();
+            let (close, mut rx) = futures_channel::mpsc::unbounded();
+            probe.arm(close);
+            if answered {
+                probe.answered();
+            }
+            if drawn {
+                probe.drawn();
+            }
+            if failed {
+                probe.fail();
+            }
+            assert_eq!(probe.healthy(), answered && drawn && !failed);
+            assert_eq!(rx.try_recv().is_ok(), failed);
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+    fn seeded_entry_station_picker_can_present_the_map_after_the_health_interval() {
+        let probe = Probe::default();
+        probe.answered();
+        let mut ready = probe.when_ready();
+        assert_eq!(ready.try_recv(), Ok(None));
+        probe.drawn();
+        assert_eq!(ready.try_recv(), Ok(Some(())));
+        assert!(probe.healthy());
+
+        let map = Probe::default();
+        map.drawn();
+        let mut ready = map.when_ready();
+        assert_eq!(ready.try_recv(), Ok(None));
+        map.answered();
+        assert_eq!(ready.try_recv(), Ok(Some(())));
+        map.fail();
+        assert!(!map.healthy());
+    }
 
     #[test]
     fn seeded_worker_rejects_a_duplicate_and_recovers_after_eof() {

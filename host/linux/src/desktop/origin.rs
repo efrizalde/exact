@@ -69,10 +69,10 @@ pub(super) fn timed<T>(start: Instant, boot: impl FnOnce() -> T) -> Result<T, St
     )
 }
 
-fn open(engine: &mut Collecting, start: Instant) -> Result<(), String> {
+fn open(engine: &mut Collecting, start: Instant, url: &str) -> Result<(), String> {
     timed(start, || {
         engine
-            .open("/")
+            .open(url)
             .map_err(|e| format!("could not open the collection: {e:?}"))
     })??;
     clock(engine, start)
@@ -148,7 +148,7 @@ pub(super) fn run(
         };
     };
     let zero = Instant::now();
-    open(&mut session.engine.0, zero)?;
+    open(&mut session.engine.0, zero, channels.entry.url())?;
     session.engine.0.resize(viewport(size));
     let mut host = Device {
         session,

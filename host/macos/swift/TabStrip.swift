@@ -1,10 +1,19 @@
 import AppKit
 
+// AppKit manages segment identifiers only when the control owns its child
+// lookup. Stop traversal at the hidden cell before AppKit flattens its children.
+private final class MacTabCell: NSSegmentedCell {
+  override func accessibilityChildren() -> [Any]? {
+    isAccessibilityElement() ? super.accessibilityChildren() : []
+  }
+}
+
 /// A plain, single-selection tab or radio row owns one focus stop. Its scene buttons
 /// remain the action targets and take over again if the row changes shape.
 final class MacTabStrip: NSSegmentedControl {
   private var buttons: [SceneControlView] = []
   private var selection = -1
+  private var identifiers: [String] = []
 
   var selectedNode: UInt32? {
     buttons.indices.contains(selection) ? buttons[selection].nodeId : nil
@@ -39,6 +48,7 @@ final class MacTabStrip: NSSegmentedControl {
       }
       let strip = existing ?? MacTabStrip(frame: .zero)
       if existing == nil {
+        strip.cell = MacTabCell()
         strip.trackingMode = .selectOne
         strip.segmentStyle = .rounded
         strip.target = strip
@@ -142,6 +152,7 @@ final class MacTabStrip: NSSegmentedControl {
     if selectedSegment != selection { selectedSegment = selection }
     let height = min(row.height, intrinsicContentSize.height)
     frame = NSRect(x: row.minX, y: floor(row.midY - height / 2), width: width, height: height)
+    syncIdentifiers()
     // AppKit clears the responder when its view is hidden or removed.
     if isEnabled, let window, let focused = window.firstResponder as? SceneControlView,
       tabs.contains(where: { $0 === focused })
@@ -151,8 +162,20 @@ final class MacTabStrip: NSSegmentedControl {
     for button in tabs where !button.isHidden { button.isHidden = true }
   }
 
-  override func accessibilityChildren() -> [Any]? {
-    cell?.isAccessibilityElement() == false ? [] : super.accessibilityChildren()
+  // AppKit keeps a segment's identifier by index even when the item changes.
+  private func syncIdentifiers() {
+    guard !identifiers.isEmpty || buttons.contains(where: { !$0.axIdentifier.isEmpty }),
+      !identifiers.elementsEqual(buttons, by: { $0.utf8.elementsEqual($1.axIdentifier.utf8) }),
+      let items = cell?.accessibilityChildren() as? [NSAccessibilityProtocol],
+      items.count == buttons.count
+    else { return }
+    for (i, item) in items.enumerated() {
+      let next = buttons[i].axIdentifier
+      if identifiers.count != items.count || !identifiers[i].utf8.elementsEqual(next.utf8) {
+        item.setAccessibilityIdentifier(next)
+      }
+    }
+    identifiers = buttons.map(\.axIdentifier)
   }
 
   override var acceptsFirstResponder: Bool { isEnabled }

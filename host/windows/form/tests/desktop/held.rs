@@ -168,10 +168,7 @@ pub(super) unsafe fn typing(
             assert_eq!(clear.replaced, 0..2);
             form.edit(clear).unwrap();
             let cleared = form.stage().unwrap();
-            assert!(cleared
-                .labels
-                .iter()
-                .any(|l| l.text == "Your name will appear here"));
+            assert!(cleared.labels.iter().any(|l| l.text == "Name preview"));
             assert!(!show(form, cleared, Some(view), false));
             assert_eq!(caret(hwnd)?, start);
             return Ok(());
@@ -434,6 +431,7 @@ pub(super) unsafe fn burst(
         }
         for _ in 0..2 {
             window.handle(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            window.finish_close()?;
         }
         Ok(())
     })?;

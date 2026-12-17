@@ -69,6 +69,9 @@ impl IRawElementProviderSimple_Impl for Provider_Impl {
             UIA_HasKeyboardFocusPropertyId => self.has_keyboard_focus().into(),
             UIA_IsPasswordPropertyId => false.into(),
             UIA_ValueIsReadOnlyPropertyId if !self.multiline => self.live()?.is_read_only().into(),
+            UIA_IsOffscreenPropertyId => {
+                exact_windows_editor::tsf::field_offscreen(self.hwnd)?.into()
+            }
             UIA_NamePropertyId => self.label.as_str().into(),
             UIA_HelpTextPropertyId => self.help.as_deref().unwrap_or_default().into(),
             UIA_AutomationIdPropertyId => self.node.to_string().as_str().into(),

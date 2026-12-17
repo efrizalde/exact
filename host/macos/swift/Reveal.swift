@@ -1,12 +1,22 @@
 // Insets precede one aligned reveal in the same command batch. The target supplies
 // its margin and each enclosing scroll view supplies its own padding.
 struct MacReveal {
+  private var relative: (id: UInt32, x: Float?)?
   private var owner: UInt32 = 0
   private var edges: [UInt32: NSEdgeInsets] = [:]
 
   @MainActor mutating func apply(_ host: SessionView, _ arg: UInt32, _ kind: UInt32) {
+    let previous = relative
+    relative = nil
     let length = CGFloat(Int32(bitPattern: arg)) / 64
     switch kind {
+    case 54: relative = (arg, nil)
+    case 55:
+      guard let previous, previous.x == nil else { return }
+      relative = (previous.id, Float(bitPattern: arg))
+    case 56:
+      guard let previous, let x = previous.x else { return }
+      scrollMacTarget(host, previous.id, x, Float(bitPattern: arg))
     case 48: owner = arg
     case 49: edges[owner, default: NSEdgeInsets()].top = length
     case 50: edges[owner, default: NSEdgeInsets()].right = length
@@ -17,6 +27,22 @@ struct MacReveal {
       edges.removeAll(keepingCapacity: true)
     }
   }
+}
+
+// Resolve each delta after the previous command has moved the native clip.
+// Its range already includes the safe edges left to AppKit.
+@MainActor private func scrollMacTarget(_ host: SessionView, _ id: UInt32, _ x: Float, _ y: Float) {
+  guard x.isFinite, y.isFinite, let snapshot = host.snapshot, snapshot.node(id) != nil,
+    !snapshot.inert(id), let scroll = host.views[id] as? SceneScrollView,
+    !scroll.isHiddenOrHasHiddenAncestor, let window = scroll.window, window === macInputWindow(host)
+  else { return }
+  let clip = scroll.contentView
+  let range = clip.scrollRange
+  let current = clip.scrollPosition
+  let next = CGPoint(
+    x: min(range.width, max(0, current.x + CGFloat(x))),
+    y: min(range.height, max(0, current.y + CGFloat(y))))
+  if next != current { scroll.revealPosition(next) }
 }
 
 // Walk scene parents so a layout-only row can be revealed without giving it a view.

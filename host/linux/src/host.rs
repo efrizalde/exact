@@ -406,16 +406,23 @@ where
 
     /// Lay the session out again for a display of `size` pixels.
     pub fn resize(&mut self, size: (u32, u32)) -> Result<(), String> {
+        self.resize_scaled(size, 1.)
+    }
+
+    pub fn resize_scaled(&mut self, size: (u32, u32), text_scale: f32) -> Result<(), String> {
         if self.size != size {
             self.cancel_height()?;
         }
-        self.set_viewport(size);
+        self.set_viewport(size, text_scale);
         self.settle()
     }
 
-    pub(crate) fn set_viewport(&mut self, size: (u32, u32)) {
+    pub(crate) fn set_viewport(&mut self, size: (u32, u32), text_scale: f32) {
         self.size = size;
-        self.engine.resize(viewport(size));
+        self.engine.resize(Viewport {
+            font: font::SIZE * text_scale,
+            ..viewport(size)
+        });
         self.stale = true;
     }
 
@@ -1293,6 +1300,17 @@ where
             position: Some(position),
         });
         self.settle()
+    }
+
+    /// Move the single root scroller to an absolute display position.
+    pub fn scroll_root(&mut self, offset: u32) -> Result<(), String> {
+        if let &[root] = self.snapshot.roots() {
+            if let Some((_, port, content)) = self.port(root) {
+                self.scroll_to(root, offset as f32, port, content);
+                return self.settle();
+            }
+        }
+        Ok(())
     }
 
     /// A scroller's top in the window, its port's height and its content's.

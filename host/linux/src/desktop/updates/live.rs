@@ -8,9 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const CONTRACT: &str = "evolution.json";
-/// The live GTK profile permits no persistent stores or migrations. Include
-/// these exact bytes in the embedded package and every signed generation.
-pub const EVOLUTION: &[u8] = br#"{"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}"#;
 
 pub(super) fn embedded(
     presenter: api::Provider,
@@ -18,10 +15,7 @@ pub(super) fn embedded(
     mut assets: BTreeMap<String, Blob>,
 ) -> Result<BTreeMap<String, Blob>, String> {
     if presenter == api::Provider::Live {
-        let receipt = Blob {
-            sha256: Sha256::digest(EVOLUTION).into(),
-            bytes: EVOLUTION.len() as u64,
-        };
+        let receipt = package::blob(EVOLUTION);
         let file = fs::File::open(directory.join(CONTRACT)).map_err(detail)?;
         exact_delivery::verify_blob(file.take(receipt.bytes + 1), receipt).map_err(detail)?;
         assets.insert(CONTRACT.into(), receipt);
@@ -143,7 +137,7 @@ impl Owner {
         } = content;
         let host = Host::start_measured(
             plan,
-            (1, "/", |engine| {
+            (1, install.entry.url(), |engine| {
                 engine.set_delivery(facts.clone());
             }),
             (),
@@ -207,6 +201,9 @@ impl Owner {
 
     fn show_offer(&mut self, host: &mut Host, offer: Option<ReleaseId>) -> Result<(), String> {
         self.offer = offer;
+        if self.facts.staged == offer.is_some() {
+            return Ok(());
+        }
         self.facts.staged = offer.is_some();
         set_facts(host, &self.facts)
     }
@@ -339,6 +336,8 @@ pub(in crate::desktop) enum Step {
 }
 
 pub(in crate::desktop) enum Event {
+    #[cfg(feature = "signed-network")]
+    Download(online::Completion),
     Idle,
     Painted(Step, u64, Instant),
     Stable(u64, Instant),
@@ -349,6 +348,10 @@ pub(in crate::desktop) type Control<'a, B> = dyn FnMut(&mut B, Event) -> Result<
 
 #[derive(Default)]
 struct Boundary {
+    #[cfg(feature = "signed-network")]
+    checks: online::Checks,
+    #[cfg(feature = "signed-network")]
+    notify: Option<Sender<Action>>,
     started: bool,
     waiting: bool,
     frozen: bool,
@@ -356,13 +359,34 @@ struct Boundary {
 }
 
 impl Boundary {
+    #[cfg(feature = "signed-network")]
+    fn discover(&mut self, owner: &Owner) {
+        if let Some(tx) = self.notify.clone() {
+            self.checks
+                .start(&owner.install, owner.session.active_release(), move |v| {
+                    let _ = tx.send(Action::Live(Event::Download(v)));
+                });
+        }
+    }
+
     fn turn(&mut self, owner: &mut Owner, host: &mut Host, event: Event) -> Result<Step, String> {
         match event {
+            #[cfg(feature = "signed-network")]
+            Event::Download(response) => {
+                if self.checks.receive(response) {
+                    owner.check_pending = true;
+                }
+            }
             Event::Painted(step, id, at) => {
                 match step {
                     Step::Start | Step::Replace => owner.painted(id, at)?,
                     Step::Freeze => self.frozen = true,
                     Step::Resume | Step::None => {}
+                }
+                #[cfg(feature = "signed-network")]
+                if step == Step::Start && owner.install.online {
+                    owner.check_pending = true;
+                    self.discover(owner);
                 }
                 self.waiting = false;
             }
@@ -392,10 +416,22 @@ impl Boundary {
                     Step::Freeze
                 } else {
                     if request == Some(Request::Check) || (owner.check_pending && owner.stable) {
+                        #[cfg(feature = "signed-network")]
+                        self.checks.publish(owner.stable);
                         owner.check(host)?;
+                        #[cfg(feature = "signed-network")]
+                        if owner.offer.is_some() {
+                            self.checks = online::Checks::default();
+                        } else if request == Some(Request::Check) {
+                            self.discover(owner);
+                        }
                     }
                     Step::None
                 };
+                #[cfg(feature = "signed-network")]
+                if step == Step::Replace {
+                    self.checks = online::Checks::default();
+                }
                 self.waiting = step != Step::None;
                 return Ok(step);
             }
@@ -408,6 +444,7 @@ impl Boundary {
 impl Installation {
     pub(super) fn run_live(self) -> Result<(), String> {
         let name = self.name.clone();
+        let requested = self.entry.explicit().then(|| self.launch()).transpose()?;
         let cancelled = Arc::new(AtomicBool::new(false));
         super::super::window(
             name,
@@ -418,9 +455,17 @@ impl Installation {
             move |font, channels| {
                 let size = match channels.events.recv() {
                     Ok(Action::Size(w, h)) => worker::dimensions(w, h)?,
-                    _ => return Ok(()),
+                    _ => {
+                        if let Some(mut session) = requested {
+                            session.mark_clean_exit().map_err(detail)?;
+                        }
+                        return Ok(());
+                    }
                 };
-                let mut session = self.launch()?;
+                let mut session = match requested {
+                    Some(session) => session,
+                    None => self.launch()?,
+                };
                 let mut content = match self.load(&session) {
                     Ok(content) => content,
                     Err(e) => {
@@ -436,7 +481,11 @@ impl Installation {
                     .unwrap_or_else(|| font.measurer());
                 let (mut owner, host) =
                     Owner::start(self, session, content, size, Box::new(measure))?;
-                let mut boundary = Boundary::default();
+                let mut boundary = Boundary {
+                    #[cfg(feature = "signed-network")]
+                    notify: owner.install.online.then(|| channels.input.clone()),
+                    ..Default::default()
+                };
                 let result = worker::controlled::<false, _>(
                     host,
                     worker::Interactions {

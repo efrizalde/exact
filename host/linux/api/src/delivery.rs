@@ -1,5 +1,9 @@
 //! Linux installation and delivery facts for the engine's exactDelivery resource (LLP 1231.000 D30).
 use super::*;
+#[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+pub mod linked;
+#[cfg(feature = "signed-updates")]
+pub mod package;
 use exact_core_plan::host_facts::{self, DeliveryFacts};
 use std::collections::BTreeSet;
 

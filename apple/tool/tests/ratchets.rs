@@ -477,25 +477,27 @@ fn input_entries(symbols: &str) -> Vec<&'static str> {
         .collect()
 }
 
-fn catalogue_runner(symbols: &str, source: &str) -> std::result::Result<(), String> {
-    let mut registry = Vec::new();
-    let mut runners = Vec::new();
-    for (object, symbol) in symbols.lines().filter_map(|line| line.split_once(": ")) {
-        if symbol == "_exact_links_create" {
-            registry.push(object);
-        }
-        if symbol.starts_with("<exact_runner::runner::Runner<")
-            && symbol.contains(">>::boot_inner::<")
-            && !symbol.contains("{closure")
-        {
-            runners.push((object, symbol));
-        }
-    }
-    match (registry.as_slice(), runners.as_slice()) {
-        ([registry], [(object, runner)]) if registry == object && runner.contains(source) => Ok(()),
-        _ => Err(format!(
-            "expected one {source} runner in the link registry object, found {runners:?}"
-        )),
+/// The engine every catalogue archive instantiates: each of its links, whatever a plan
+/// selects (LLP 1047.001.002 D2).
+const EVERY_LINK_ENGINE: &str = "true, true, true, 4294967295";
+
+/// One object defines the link registry, and it instantiates `engine` and no other.
+fn catalogue_engine(symbols: &str, engine: &str) -> std::result::Result<(), String> {
+    let registry: Vec<_> = symbols
+        .lines()
+        .filter_map(|line| line.strip_suffix(": _exact_links_create"))
+        .collect();
+    let engines = input_check::engines(symbols);
+    let elsewhere = symbols.lines().any(|line| {
+        line.contains("<exact_core_engine::CoreEngine<")
+            && !registry.iter().any(|object| line.starts_with(object))
+    });
+    if registry.len() == 1 && !elsewhere && engines.iter().eq([&engine]) {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected the engine CoreEngine<{engine}> alone in the one link registry object, found {engines:?} beside registries {registry:?}"
+        ))
     }
 }
 
@@ -524,27 +526,23 @@ fn only_a_catalogue_for_lists_and_timers_exports_their_entries() {
             }
             count += 1;
             let name = archive.file_stem().unwrap().to_str().unwrap();
-            let (source, expected) = match name {
-                "libexact_apple_session" | "libexact_apple_transport" => {
-                    ("Declared", &INPUT_ENTRIES[..0])
-                }
-                "libexact_apple_shown" | "libexact_apple_images_shown" => {
-                    ("CapturedInputs<false, true>", &INPUT_ENTRIES[..3])
-                }
+            let expected = match name {
+                "libexact_apple_session" | "libexact_apple_transport" => &INPUT_ENTRIES[..0],
+                "libexact_apple_shown" | "libexact_apple_images_shown" => &INPUT_ENTRIES[..3],
                 "libexact_apple_images"
                 | "libexact_apple_inputs"
                 | "libexact_apple_image_reports"
-                | "libexact_apple_vectors" => ("CapturedInputs<true, true>", &INPUT_ENTRIES[..]),
+                | "libexact_apple_vectors" => &INPUT_ENTRIES[..],
                 _ => {
                     failures.push(format!(
-                        "{}: declare the archive's expected runner and roots",
+                        "{}: declare the archive's expected roots",
                         archive.display()
                     ));
                     continue;
                 }
             };
             let symbols = archive_symbols(&archive);
-            if let Err(error) = catalogue_runner(&symbols, source) {
+            if let Err(error) = catalogue_engine(&symbols, EVERY_LINK_ENGINE) {
                 failures.push(format!("{}: {error}", archive.display()));
             }
             let roots = input_entries(&symbols);
@@ -554,18 +552,24 @@ fn only_a_catalogue_for_lists_and_timers_exports_their_entries() {
                     archive.display()
                 ));
             }
-            let seed = format!("{symbols}\nseed.o: <exact_runner::runner::Runner<ExtraRunner>>::boot_inner::<Plan>");
-            if !catalogue_runner(&seed, source).is_err_and(|error| error.contains("ExtraRunner")) {
-                failures.push(format!("{} accepted an extra runner", archive.display()));
+            let seed = format!(
+                "{symbols}\nseed.o: <exact_core_engine::CoreEngine<false, false, false, 0>>::open"
+            );
+            if !catalogue_engine(&seed, EVERY_LINK_ENGINE)
+                .is_err_and(|error| error.contains("false, false, false, 0"))
+            {
+                failures.push(format!("{} accepted an extra engine", archive.display()));
             }
-            if catalogue_runner(&symbols, "WrongSource").is_ok() {
-                failures.push(format!("{} accepted a different source", archive.display()));
+            if catalogue_engine(&symbols, "false, false, false, 0").is_ok() {
+                failures.push(format!("{} accepted a different engine", archive.display()));
             }
         }
     }
     assert_eq!(count, 50, "{failures:#?}");
     assert!(failures.is_empty(), "{failures:#?}");
-    eprintln!("{count} Apple catalogue objects each define one selected runner; refused both seeds on each");
+    eprintln!(
+        "{count} Apple catalogue objects each define the one engine; refused both seeds on each"
+    );
 }
 
 // input-check runs the catalogue check on Cargo's archives; this crate runs its unit tests.

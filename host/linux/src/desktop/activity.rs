@@ -389,10 +389,12 @@ mod display;
 pub(super) use display::Display;
 
 pub fn installed() -> Result<(), String> {
-    let Some((bytes, dev)) = super::package(api::Provider::Activities)? else {
+    let Some((bytes, dev, entry)) = super::package(api::Provider::Activities)? else {
         return Ok(());
     };
-    show(api::activity::decode(&bytes)?, dev, ())
+    let local = api::activity::decode(&bytes)?;
+    entry.check(&local.plan)?;
+    show(local, entry, dev, ())
 }
 
 #[cfg(feature = "activity-queries")]
@@ -410,7 +412,7 @@ pub(super) fn pin(path: &std::path::Path) -> Result<(std::fs::File, std::path::P
 
 #[cfg(feature = "activity-queries")]
 pub fn installed_queries() -> Result<(), String> {
-    let Some((bytes, dev)) = super::package(api::Provider::ActivityQueries)? else {
+    let Some((bytes, dev, entry)) = super::package(api::Provider::ActivityQueries)? else {
         return Ok(());
     };
     let path = std::env::current_exe()
@@ -418,8 +420,9 @@ pub fn installed_queries() -> Result<(), String> {
         .with_file_name(api::live::FILE);
     let (worker, pinned) = pin(&path)?;
     let local = api::activity::decode_queries(&bytes, &pinned)?;
+    entry.check(&local.plan)?;
     let (calls, supervisor) = crate::live::Queries::start(pinned)?;
-    let result = show(local, dev, calls);
+    let result = show(local, entry, dev, calls);
     supervisor
         .join()
         .map_err(|_| "Linux query supervisor failed")?;
@@ -447,7 +450,7 @@ fn load(root: &Path) -> Result<Local, String> {
 
 #[cfg(feature = "activity-trial")]
 pub fn run(root: &Path) -> Result<(), String> {
-    show(load(root)?, false, ())
+    show(load(root)?, Default::default(), false, ())
 }
 
 pub(super) fn connect(placements: Vec<Placement>) -> (Display, impl FnOnce() -> Box<Service>) {
@@ -489,11 +492,13 @@ fn show(
         installed,
         ..
     }: Local,
+    entry: super::LaunchUrl,
     dev: bool,
     calls: impl crate::Calls + Send + 'static,
 ) -> Result<(), String> {
     let (display, service) = connect(placements);
     let options = super::Options {
+        entry,
         dev,
         activities: Some(display),
         ..Default::default()

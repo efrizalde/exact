@@ -90,6 +90,20 @@ impl History {
     pub fn remember(&mut self, old: &Rc<Layout>, next: &Layout) {
         let edited = old.revision != next.revision;
         if edited && old.revision != self.keep {
+            // The second slot can follow typing for a quick Backspace.
+            // A view from before this group still belongs to Undo.
+            let spare = self.saved[1]
+                .as_ref()
+                .is_none_or(|l| l.revision > self.keep);
+            if self.joining == Some(Kind::Typing)
+                && spare
+                && self.saved[0]
+                    .as_deref()
+                    .is_some_and(|start| start.revision == self.keep && old.fits_with(Some(start)))
+                && old.can_save(next, None)
+            {
+                self.saved[1] = Some(old.clone());
+            }
             return;
         }
         if old.can_save(next, self.saved[0].as_deref()) {

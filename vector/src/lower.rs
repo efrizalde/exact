@@ -193,7 +193,8 @@ pub fn lower_plan<'a>(plan: &'a Plan, seed: Option<&'a dyn Fn(&str) -> String>) 
     lower_catalogue(plan, seed, true)
 }
 
-pub(crate) fn lower_catalogue<'a>(
+/// Check the same catalogue as the packager, retaining each refusal’s source operand.
+pub fn lower_catalogue<'a>(
     plan: &'a Plan,
     seed: Option<&'a dyn Fn(&str) -> String>,
     bound_shapes: bool,
@@ -352,7 +353,7 @@ impl Lowering<'_> {
                 Some(p) => self.refuse(
                     site,
                     format!("the {p:?} property on an svg"),
-                    "Remove it; vector drawing on UIKit reads viewBox, preserveAspectRatio, aria-label and aria-hidden",
+                    "Remove it; the vector catalogue reads viewBox, preserveAspectRatio, aria-label and aria-hidden",
                 ),
                 None => self.refuse(site, format!("property id {id}"), "Rebuild with this toolchain"),
             }
@@ -422,7 +423,7 @@ impl Lowering<'_> {
             let tag = ty.svg_tag().unwrap_or("?");
             return self.refuse(
                 site,
-                format!("<{tag}> is not drawn by vectors on UIKit"),
+                format!("<{tag}> is not drawn by the vector catalogue"),
                 format!("Remove <{tag}>, or draw the icon as an image (refused: {})", REFUSED.join(", ")),
             );
         }
@@ -515,7 +516,7 @@ impl Lowering<'_> {
                 (s, v) => self.refuse(
                     site,
                     format!("{} {v:?} on <{}>", style_name(s), ty.svg_tag().unwrap_or("?")),
-                    format!("Remove it: vector drawing on UIKit does not build it (refused: {})", REFUSED.join(", ")),
+                    format!("Remove it: the vector catalogue does not include it (refused: {})", REFUSED.join(", ")),
                 ),
             }
         }
