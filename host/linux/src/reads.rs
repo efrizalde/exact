@@ -1,10 +1,9 @@
 //! Session-owned workers for declared HTTP reads (LLP 1231.000 D7).
+pub(crate) use crate::http_agent::agent;
 use crate::{Http, HttpAnswer};
 use exact_core_engine::Capability;
 use exact_engine_api::{FailureKind, Reply, Work};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
-use ureq::tls::{RootCerts, TlsConfig};
 
 struct Read {
     url: String,
@@ -20,23 +19,6 @@ enum Answer {
 }
 
 pub struct Reads(mpsc::SyncSender<Read>);
-
-pub(crate) fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .max_redirects_will_error(false)
-        .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_global(Some(Duration::from_secs(15)))
-        .proxy(None)
-        .tls_config(
-            TlsConfig::builder()
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .build()
-        .into()
-}
 
 impl Reads {
     pub fn open() -> Result<Self, String> {

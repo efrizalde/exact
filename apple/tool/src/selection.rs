@@ -531,6 +531,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
             .iter()
             .any(|b| exact_core_plan::presentation::rotates(&b))
         || press_haptics(plan)
+        || exact_apple_stamp::classify::system_bars(plan)
         || authored_native_hints(plan)
         // The placement table is native (LLP 1172.002.001).
         || exact_core_plan::lists::places(plan)
@@ -611,7 +612,7 @@ pub fn heading(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::AccessibilityRole])
 }
 
-fn control_kind(
+pub fn control_kind(
     plan: &exact_plan::Plan,
     n: &exact_plan::NodesRow,
 ) -> Option<exact_schema::ControlKind> {
@@ -1293,53 +1294,46 @@ pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
         .any(|h| h.event == exact_plan::EventKind::Keyboardgeometrychange)
 }
 
-/// Preferences need reports on trait changes even at a fixed window size.
-pub fn viewport_preferences(plan: &exact_plan::Plan) -> bool {
+fn reads_viewport(plan: &exact_plan::Plan, names: &[&str]) -> bool {
     plan.resources.iter().any(|res| {
-        plan.str(res.source) == "exactViewport"
-            && plan.type_(res.ty).fields.iter().any(|id| {
-                matches!(
-                    plan.str(plan.field(id).name),
-                    "prefersReducedMotion"
-                        | "prefersReducedTransparency"
-                        | "prefersContrast"
-                        | "prefersColorScheme"
-                )
-            })
+        let reads = |id| names.contains(&plan.str(plan.field(id).name));
+        plan.str(res.source) == "exactViewport" && plan.type_(res.ty).fields.iter().any(reads)
     })
 }
 
-/// Opt-in foldable posture & layout-region sampling selection (`LLP 1245.000` S1, `P9`).
-///
-/// Select sampling for split routes, viewport fields and styles that read fold geometry.
+/// Preferences need reports on trait changes even at a fixed window size.
+pub fn viewport_preferences(plan: &exact_plan::Plan) -> bool {
+    reads_viewport(
+        plan,
+        &[
+            "screenReader",
+            "prefersReducedMotion",
+            "prefersReducedTransparency",
+            "prefersContrast",
+            "prefersColorScheme",
+        ],
+    )
+}
+
+/// Opt-in foldable posture & layout-region sampling selection (LLP 1245.000 S1, P9).
 pub fn fold_env(plan: &exact_plan::Plan) -> bool {
     if !plan.route_splits.is_empty() || keyboard_geometry(plan) || viewport_preferences(plan) {
         return true;
     }
-    let reads_viewport_fold = plan.resources.iter().any(|res| {
-        if plan.str(res.source) != "exactViewport" {
-            return false;
-        }
-        let ty = plan.type_(res.ty);
-        if ty.kind != exact_plan::TypeKind::Record {
-            return false;
-        }
-        ty.fields.iter().any(|field_id| {
-            matches!(
-                plan.str(plan.field(field_id).name),
-                "devicePosture"
-                    | "horizontalViewportSegments"
-                    | "verticalViewportSegments"
-                    | "segments"
-                    | "safeAreaTop"
-                    | "safeAreaRight"
-                    | "safeAreaBottom"
-                    | "safeAreaLeft"
-                    | "keyboardHeight"
-            )
-        })
-    });
-    if reads_viewport_fold {
+    if reads_viewport(
+        plan,
+        &[
+            "devicePosture",
+            "horizontalViewportSegments",
+            "verticalViewportSegments",
+            "segments",
+            "safeAreaTop",
+            "safeAreaRight",
+            "safeAreaBottom",
+            "safeAreaLeft",
+            "keyboardHeight",
+        ],
+    ) {
         return true;
     }
     style_reads(plan, |_, _, text| {

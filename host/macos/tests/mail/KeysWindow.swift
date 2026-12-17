@@ -123,7 +123,10 @@ extension ExactMacAppDelegate {
           element.accessibilityLabel() == "Period", element.accessibilityIdentifier() == "period",
           element.accessibilityChildren()?.compactMap({
             ($0 as? NSAccessibilityProtocol)?.accessibilityLabel()
-          }) == ["Today", "Week"]
+          }) == ["Today", "Week"],
+          element.accessibilityChildren()?.compactMap({
+            ($0 as? NSAccessibilityProtocol)?.accessibilityIdentifier()
+          }) == ["today", "week"]
         else { fatalError("missing accessible Period name, identifier or choices") }
       } else {
         guard group.accessibilityChildren()?.isEmpty != false,

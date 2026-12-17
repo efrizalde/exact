@@ -236,11 +236,18 @@ pub(crate) fn append_cold_modal_attrs(
     }
 }
 
+fn threshold(split: &exact_plan::RouteSplitsRow) -> u32 {
+    match split.min_width {
+        0 => exact_route::ViewportGeometry::COMPACT_MAX_PX,
+        width => width,
+    }
+}
+
 fn min_query(plan: &Plan) -> String {
     let min_px = plan
         .route_splits
         .iter()
-        .map(|s| s.min_width)
+        .map(threshold)
         .min()
         .unwrap_or(u32::from(SPLIT_MINIMUM_PX));
     format!("(min-width:{min_px}px)")
@@ -284,7 +291,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         let mut by_min: std::collections::BTreeMap<u32, Vec<u32>> =
             std::collections::BTreeMap::new();
         for s in &plan.route_splits {
-            let widths = by_min.entry(s.min_width).or_default();
+            let widths = by_min.entry(threshold(s)).or_default();
             if !widths.contains(&s.width) {
                 widths.push(s.width);
             }
@@ -297,8 +304,13 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
                 if parent.route != child.route
                     && is_ancestor_route(plan, parent.route.0 as usize, child.route.0 as usize)
                 {
-                    let entry = nested_by_min.entry(child.min_width).or_default();
-                    let tuple = (parent.width, parent.min_width, child.width, child.min_width);
+                    let entry = nested_by_min.entry(threshold(child)).or_default();
+                    let tuple = (
+                        parent.width,
+                        threshold(parent),
+                        child.width,
+                        threshold(child),
+                    );
                     if !entry.contains(&tuple) {
                         entry.push(tuple);
                     }
@@ -492,7 +504,7 @@ pub(crate) fn cold_decl_split_info(
                 .and_then(route_idx)
                 .and_then(split_for)
                 .filter(|_| is_top || c < max_col)
-                .map(|s| (s.width, s.min_width));
+                .map(|s| (s.width, threshold(s)));
             return Some((spec, c));
         }
     }
@@ -572,9 +584,9 @@ pub(crate) fn runtime_for(
         for s in &plan.route_splits {
             if let Some(row) = plan.routes.get(s.route.0 as usize) {
                 let entry = if resizable {
-                    serde_json::json!([s.width, s.min_width, s.min_pane, s.max_pane])
+                    serde_json::json!([s.width, threshold(s), s.min_pane, s.max_pane])
                 } else {
-                    serde_json::json!([s.width, s.min_width])
+                    serde_json::json!([s.width, threshold(s)])
                 };
                 splits.insert(plan.str(row.name).to_owned(), entry);
             }

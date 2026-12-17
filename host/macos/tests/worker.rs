@@ -469,19 +469,18 @@ fn only_grouped_header_candidates_link_appkit_pinning() {
 
 #[test]
 fn element_reveal_only_links_with_a_scroll_command() {
-    for enabled in [false, true] {
-        let action = if enabled {
-            r#"scrollIntoView("end")"#
-        } else {
-            "n = n + 1"
-        };
+    for (action, enabled) in [
+        ("n = n + 1", false),
+        (r#"scrollIntoView("end")"#, true),
+        (r#"scrollBy("port", 0, -20.5)"#, true),
+    ] {
         let plan = contract::compile(&format!(
             r#"component App
   state n = 0
   action run
     {action}
   view
-    scroll height=80 scroll-padding-top=12
+    scroll id="port" height=80 scroll-padding-top=12
       column
         button "Run" press=run
         text "End" id="end" scroll-margin-bottom=4
@@ -494,7 +493,19 @@ fn element_reveal_only_links_with_a_scroll_command() {
         assert_eq!(selected.reveal, enabled);
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("macRevealOrigin("), enabled);
-        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
+        let product =
+            exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission)
+                .unwrap();
+        let mask: u32 = product
+            .split_once("property_mask: ")
+            .unwrap()
+            .1
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(mask & exact_core_plan::HOST_COMMANDS != 0, enabled);
         exact_core_link::admit_ios(&plan, false).unwrap();
     }
 }

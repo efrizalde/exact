@@ -87,6 +87,7 @@ final class SessionView: UIView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
+  var layers: [UInt32: CALayer] = [:]
   var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
   let modals = ModalChain()

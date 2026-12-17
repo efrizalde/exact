@@ -186,6 +186,19 @@ fn clock() -> Result<u64> {
         .map_err(|_| Error::Trust(TrustError::ClockUnavailable))
 }
 
+fn linux_package(dir: &Directory, manifest: &BundleManifest) -> Result<Vec<u8>> {
+    let blob = manifest
+        .assets
+        .get("app.exact")
+        .ok_or_else(|| Error::MissingAsset("app.exact".into()))?;
+    if blob.bytes > crate::host::BUNDLE_JSON_LIMIT as u64 {
+        return Err(Error::Envelope("oversized Linux package".into()));
+    }
+    let mut bytes = Vec::new();
+    transfer_blob(open(dir, &encode_hex(blob.sha256))?, *blob, &mut bytes)?;
+    Ok(bytes)
+}
+
 /// With no destination, the candidate is an unsigned bundle manifest. Staging
 /// accepts a signed head and the digest of the earlier comparison.
 pub fn compare(
@@ -194,12 +207,30 @@ pub fn compare(
     candidate: &Path,
     stage: Option<(&str, PathBuf)>,
 ) -> Result<Comparison> {
+    compare_with_linux(bootstrap, recovery, candidate, stage, |_, _, _| {
+        Err("Use a publisher with Linux support.".into())
+    })
+}
+
+/// Keep GTK decoding in the toolchain that supplies the Linux presenter.
+pub fn compare_with_linux(
+    bootstrap: &Path,
+    recovery: &Path,
+    candidate: &Path,
+    stage: Option<(&str, PathBuf)>,
+    validate: impl FnOnce(
+        &DeliveryBootstrap,
+        (&BundleManifest, &[u8]),
+        (&BundleManifest, &[u8]),
+    ) -> std::result::Result<(), String>,
+) -> Result<Comparison> {
     let now = clock()?;
     let raw = input(bootstrap)?;
     let (app, _) = DeliveryBootstrap::parse_for_launch(&raw)?;
-    if !matches!(app.target.as_str(), "ios-arm64" | "android-arm64") {
+    let linux = app.target.starts_with("linux-x86_64/");
+    if !linux && !matches!(app.target.as_str(), "ios-arm64" | "android-arm64") {
         return Err(Error::Envelope(format!(
-            "unsupported mobile target {}",
+            "unsupported update target {}",
             app.target
         )));
     }
@@ -220,7 +251,6 @@ pub fn compare(
     let (id, old) = verify_head(&verified, prior.manifest.as_bytes(), &config.envelope)?;
     let source = blobs(recovery)?;
     content(&source, &old, None)?;
-    let old_state = evolution(&source, &old)?;
 
     let bytes = input(candidate)?;
     let signed = stage
@@ -241,8 +271,30 @@ pub fn compare(
         (None, m)
     };
     let src = blobs(candidate)?;
-    let new_state = evolution(&src, &new)?;
-    check_data(v, &old, &new, &old_state, &new_state)?;
+    if linux {
+        if std::iter::once(id)
+            .chain(release)
+            .any(|r| !(1..(1u64 << 53)).contains(&r.sequence))
+        {
+            return Err(Error::Schema(
+                "Linux sequences must be positive and below 2^53",
+            ));
+        }
+        validate(
+            &app,
+            (&old, &linux_package(&source, &old)?),
+            (&new, &linux_package(&src, &new)?),
+        )
+        .map_err(Error::Envelope)?;
+    } else {
+        check_data(
+            v,
+            &old,
+            &new,
+            &evolution(&source, &old)?,
+            &evolution(&src, &new)?,
+        )?;
+    }
 
     let base = sha256_bytes(&raw);
     let digest = sha256_bytes(manifest_bytes);

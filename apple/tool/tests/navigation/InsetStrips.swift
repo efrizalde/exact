@@ -192,30 +192,39 @@ extension FoldHostProbeMain {
     apply()
     checkTravel(40)
     // A split can withdraw its side bands before the new window width arrives.
-    func crossWindow(_ move: CGFloat? = nil, resize: Bool = false) {
-      let credit = host.sideCredit
-      host.sideCredit = nil
-      apply()
-      strip.frame.size.width = strip.contentSize.width - 1
-      apply()
-      check(strip.contentOffset.x == 1, "the interim width did not clamp the reader")
-      strip.frame = group.bounds
-      if resize { strip.contentSize.width += 8 }
-      if let move { strip.contentOffset.x = move }
-      host.sideCredit = credit
-      apply()
+    for together in [false, true] {
+      func crossWindow(_ move: CGFloat? = nil, resize: Bool = false) {
+        let credit = host.sideCredit
+        host.sideCredit = nil
+        if !together { apply() }
+        var rect = group.bounds
+        rect.size.width = strip.contentSize.width - 1
+        strip.frame = strip.stripFrame(rect)
+        apply()
+        check(strip.contentOffset.x == 1, "the interim width did not clamp the reader")
+        strip.frame = group.bounds
+        if resize { strip.contentSize.width += 8 }
+        if let move { strip.contentOffset.x = move }
+        host.sideCredit = credit
+        apply()
+      }
+      strip.contentOffset.x = 21 - left
+      crossWindow()
+      check(
+        strip.contentOffset.x == 21 - left,
+        together
+          ? "a simultaneous width change lost the reader"
+          : "the interim strip width became the reading position")
+      crossWindow(12)
+      check(strip.contentOffset.x == 12 - left, "a new scroll lost to an earlier position")
+      strip.contentOffset.x = 40 - left
+      crossWindow()
+      check(strip.contentOffset.x == 40 - left, "a clamped strip lost its last card")
+      strip.contentOffset.x = 21 - left
+      crossWindow(resize: true)
+      check(strip.contentOffset.x == 1 - left, "a replacement extent inherited the old position")
+      strip.contentSize.width = width + 40
     }
-    crossWindow()
-    check(strip.contentOffset.x == 21 - left, "the interim strip width became the reading position")
-    crossWindow(12)
-    check(strip.contentOffset.x == 12 - left, "a new scroll lost to an earlier position")
-    strip.contentOffset.x = 40 - left
-    crossWindow()
-    check(strip.contentOffset.x == 40 - left, "a clamped strip lost its last card")
-    strip.contentOffset.x = 21 - left
-    crossWindow(resize: true)
-    check(strip.contentOffset.x == 1 - left, "a replacement extent inherited the old position")
-    strip.contentSize.width = width + 40
     strip.contentOffset.x = 21 - left
     group.clipsToBounds = true
     apply()
@@ -285,6 +294,35 @@ extension SessionView {
 }
 
 extension FoldHostProbeMain {
+  // The old reader is at the end. Only the list can request following
+  // appended rows. Clearance alone still keeps the last row in view.
+  private static func appendedRows() {
+    for growth: CGFloat in [0, 80] {
+      for (top, bottom): (CGFloat, CGFloat) in [(0, 32), (16, 16), (32, 0)] {
+        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        host.snapshot?.header.revision = 9
+        let list = UIScrollView(frame: host.bounds)
+        host.addSubview(list)
+        host.views[11] = list
+        host.locateScrollInset(11, under: host)
+        list.contentSize = CGSize(width: 320, height: 1000)
+        list.contentOffset.y = 600
+        let saved = ViewportScrollInsets.Position(list)
+        host.terms.overlap.top = Float(top)
+        host.terms.overlap.bottom = Float(bottom)
+        host.padding = host.terms.overlap
+        list.contentSize.height += top + bottom + growth
+        host.applyReportedInsets([11: saved])
+        let expected = 600 + top + (growth == 0 ? bottom : 0)
+        check(list.contentOffset.y == expected, "clearance followed appended rows")
+        check(list.contentInset == .zero, "the appended rows duplicated the safe area")
+        check(list.verticalScrollIndicatorInsets.bottom == bottom, "the last row hid the indicator")
+        host.applyReportedInsets()
+        check(list.contentOffset.y == expected, "the repeated sample moved the reader")
+      }
+    }
+  }
+
   private static func changedLeadingInsets() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
     host.snapshot?.header.revision = 9
@@ -336,8 +374,42 @@ extension FoldHostProbeMain {
       "returning the band to UIKit moved the list")
   }
 
+  private static func returningBar() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    host.snapshot?.header.revision = 9
+    let list = StripScroll(frame: host.bounds)
+    list.contentSize = CGSize(width: 320, height: 1000)
+    host.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: host)
+    list.contentOffset.y = 240
+    let prior = ViewportScrollInsets.Position(list)
+    // UIKit moved the origin before the document gained the same padding.
+    list.contentInset.top = 80
+    list.contentOffset.y = 160
+    host.padding.top = 80
+    list.contentSize.height += 80
+    host.applyReportedInsets([11: prior])
+    check(list.contentOffset.y == 240, "top padding counted the bar twice")
+
+    list.contentOffset.y = 680
+    let last = ViewportScrollInsets.Position(list)
+    list.contentOffset.y = 620
+    list.simulateDrag = true
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 620, "the returning bar moved a drag")
+    list.simulateDrag = false
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 680, "the returning bar lost the end")
+    list.contentSize.height += 80
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 680, "the returning bar followed an append")
+  }
+
   static func movingScrollGroup() {
+    appendedRows()
     changedLeadingInsets()
+    returningBar()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     host.snapshot?.header.revision = 9
     host.terms.overlap.top = 64

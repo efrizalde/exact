@@ -9,6 +9,7 @@ final class SceneAdmissionObserver {
   private var changeStart = 0.0
   private var mountReport: [String: Any]?
   private var headOrder: [String] = []
+  private var backTitles: [[String]] = []
   private var firstHeadDepths: [Int] = []
   private var openedAlert = false
   private var settledScope = false
@@ -56,7 +57,7 @@ final class SceneAdmissionObserver {
       }
     #endif
     if CommandLine.arguments.contains("--head-order"), let session = controller.sessions.first {
-      let buttons = ["Remove title", "Push detail", "Pop detail"]
+      let buttons = ["Remove title", "Push detail", "Pop detail", "Clear title"]
       let step = headOrder.count
       if step == 0, let snapshot = session.snapshot {
         firstHeadDepths = snapshot.all.filter { snapshot.node($0)?.kind == SceneKind.head.rawValue }
@@ -71,6 +72,18 @@ final class SceneAdmissionObserver {
           }
       }
       headOrder.append(window.windowScene?.title ?? "")
+      #if NAVIGATION
+        let stack = session.navigation.values.first?.viewControllers ?? []
+        backTitles.append(
+          stack.map { page in
+            let item = page.navigationItem
+            let title = item.backButtonTitle
+            guard item.backButtonDisplayMode == (title == nil ? .default : .minimal) else {
+              return "incorrect Back display mode"
+            }
+            return title ?? ""
+          })
+      #endif
       if step < buttons.count {
         if let button = control(buttons[step], in: session) {
           button.sendActions(for: .touchUpInside)
@@ -334,6 +347,7 @@ final class SceneAdmissionObserver {
     row["scopeMounts"] = mountReport
     if !headOrder.isEmpty {
       row["headOrder"] = headOrder
+      row["backTitles"] = backTitles
       row["firstHeadDepths"] = firstHeadDepths
     }
     if CommandLine.arguments.contains("--header-head"), let snapshot = session.snapshot {

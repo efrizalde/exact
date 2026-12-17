@@ -106,7 +106,9 @@ mod draw_resources;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
 mod drawing;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
-pub use drawing::{requires_draws, CanvasBinding, CoreDrawing, DrawingCapability};
+pub use drawing::{
+    requires_draws, CanvasBinding, CoreDrawing, DrawingCapability, DrawingPresentation,
+};
 #[cfg(feature = "ibex-carrier")]
 pub mod ibex_carrier;
 #[cfg(not(exact_core_no_std))]

@@ -227,7 +227,7 @@ enum SceneTable: UInt32 {
   case tabbaritem = 5
 }
 
-enum SceneRole: UInt32 { case none = 0, button = 1, list, listitem }
+enum SceneRole: UInt32 { case none = 0, button = 1, list, listitem, group }
 enum SceneKind: UInt32 { case button, field }
 
 struct ExactSceneEntry {
@@ -425,7 +425,7 @@ func check(_ cond: Bool, _ msg: String) {
 @main
 enum Main {
   @MainActor
-  static func main() {
+  static func main() async {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let rootVC = UIViewController()
     let session = SessionView(frame: window.bounds)
@@ -648,10 +648,21 @@ enum Main {
 
     if #available(iOS 26.0, *), let controller = clearedTbc {
       let host = TabBarHost.attached(to: session)!
-      check(!host.tabBarController(controller, shouldSelectTab: controller.tabs[1]),
-            "UIKit must wait for the committed tab")
-      check(session.pressed.last?.0 == 42 && controller.selectedIndex == 0,
-            "a press alone must not select the destination")
+      let count = session.pressed.count
+      let allowed = host.tabBarController(controller, shouldSelectTab: controller.tabs[1])
+      check(allowed == !UIAccessibility.isReduceMotionEnabled,
+            "a glass tap must continue the native animation when motion is enabled")
+      check(session.pressed.count == count + 1 && session.pressed.last?.0 == 42,
+            "a tab tap must send one press to the authored control")
+      // Simulate UIKit accepting the tap, but no engine revision following the press.
+      if allowed { controller.selectedTab = controller.tabs[1] }
+      await withCheckedContinuation { done in
+        DispatchQueue.main.async { done.resume() }
+      }
+      check(controller.selectedIndex == 0 && nav.view.window === window,
+            "a refused press must restore the original tab and its content")
+
+      // A later programmatic change must still animate.
       var animated: Bool?
       let selection = controller.observe(\.selectedTab, options: [.prior]) { _, change in
         if change.isPrior { animated = UIView.areAnimationsEnabled }

@@ -5,6 +5,32 @@ fn fixture() -> &'static Path {
 }
 
 #[test]
+fn seeded_activity_packages_the_owner_logo_without_network_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["app.json", "activities.contract"] {
+        std::fs::copy(fixture().join(file), root.join(file)).unwrap();
+    }
+    let owner = std::fs::read_to_string(fixture().join("app.contract")).unwrap();
+    let with_image = |source: &str| {
+        let app = owner.replace(
+            "      text \"Mountain View\"",
+            &format!("      image \"{source}\" width=96"),
+        );
+        std::fs::write(root.join("app.contract"), app).unwrap();
+        load(root)
+    };
+    let source = "assets/logo.png";
+    assert!(with_image(source).is_err());
+    std::fs::create_dir(root.join("assets")).unwrap();
+    let logo = include_bytes!("../../../../apps/caltrain/assets/caltrain.png");
+    std::fs::write(root.join(source), logo).unwrap();
+    let installed = with_image(source).unwrap();
+    assert_eq!(installed.images.files[source], logo);
+    assert!(with_image("https://example.invalid/logo.png").is_err());
+}
+
+#[test]
 fn seeded_activity_refuses_push_and_unsupported_sends_before_linking() {
     let app = load(fixture()).unwrap();
     assert_eq!(app.placements[0].plan.activity_slots.len(), 8);
@@ -908,6 +934,7 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let linked = api::activity::Drawing {
         drawers: vec![chart.clone()],
         projector: Some(cards.clone()),
+        artwork: None,
     };
     let worker = root.join(api::live::FILE);
     std::fs::write(&worker, b"app worker").unwrap();
@@ -922,6 +949,9 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let bytes = seal(&mut app, &plan);
     let pin = checksum(&bytes);
     let local = linked.decode(&bytes, &pin, &worker).unwrap();
+    let mut changed = linked.clone();
+    changed.artwork = changed.projector.take();
+    assert!(changed.decode(&bytes, &pin, &worker).is_err());
     assert_eq!(local.placements[0].kind, "departure");
     assert!(api::activity::decode_queries(&bytes, &worker).is_err());
     #[cfg(feature = "page-activities")]
@@ -929,6 +959,7 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let swapped = api::activity::Drawing {
         drawers: vec![cards],
         projector: Some(chart),
+        artwork: None,
     };
     assert!(swapped.decode(&bytes, &pin, &worker).is_err());
     let mut next = app.clone();
@@ -988,6 +1019,7 @@ fn seeded_activity_installed_page_retains_the_sealed_release() {
     let linked = api::activity::Drawing {
         drawers: vec![("chart".to_owned(), 1)],
         projector: None,
+        artwork: None,
     };
     let worker = root.join(api::live::FILE);
     std::fs::write(&worker, b"app worker").unwrap();

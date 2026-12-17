@@ -35,6 +35,7 @@ fn check_edge(text: &str, prefix: &str) -> Result<(), String> {
         joined.id,
         joined.advance
     );
+    let mut cache = super::run::Contexts::default();
     for (end, expected) in [
         (prefix.len(), short.glyphs.as_slice()),
         (text.len(), &long.glyphs[..edge]),
@@ -42,6 +43,8 @@ fn check_edge(text: &str, prefix: &str) -> Result<(), String> {
         let mut q = request(text, 0..prefix.len(), native.rtl);
         q.context.end = end;
         let result = run.request(&q)?;
+        assert_eq!(cache.request(&run, &q)?, result);
+        assert_eq!(cache.request(&run, &q)?, result);
         assert!(q.accepts(&result));
         assert!(result.unsafe_to_break.is_none() && result.unsafe_to_concat.is_none());
         assert_eq!(result.glyphs.len(), expected.len());
@@ -58,6 +61,7 @@ fn check_edge(text: &str, prefix: &str) -> Result<(), String> {
             assert_eq!(g.y_offset, raw.offset.ascenderOffset);
         }
     }
+    assert_eq!(cache.hits, 2);
     Ok(())
 }
 
@@ -253,4 +257,57 @@ fn seeded_equal_offsets_cannot_identify_a_shaping_buffer() {
     assert!(super::run::matches_source(&q, source, 1..6, 2..5));
     q.context = 0..5;
     assert!(!super::run::matches_source(&q, source, 1..6, 2..5));
+}
+
+#[test]
+fn seeded_repeated_context_keeps_the_requested_clusters() -> Result<(), String> {
+    let context = "ae\u{301}b";
+    let text = format!("{context} {context}");
+    let native =
+        reference::layout(&text.encode_utf16().collect::<Vec<_>>()).map_err(|e| e.to_string())?;
+    let mut run = analyzer(&native);
+    let mut cache = super::run::Contexts::default();
+    let full = request(&text, 0..context.len(), false);
+    let first = run.request(&full)?;
+    assert_eq!(cache.request(&run, &full)?, first);
+    let start = context.len() + 1;
+    let mut second = request(&text, start + 1..text.len(), false);
+    second.context = start..text.len();
+    second.font = api::FontId(3).at_size(run.size);
+    assert_eq!(cache.request(&run, &second)?, run.request(&second)?);
+    assert_eq!(cache.hits, 1);
+    second.target.start += 1;
+    assert!(cache.request(&run, &second).is_err());
+    assert_eq!(cache.hits, 2);
+    run.size *= 2.;
+    let large = cache.request(&run, &full)?;
+    assert_eq!(large, run.request(&full)?);
+    assert_ne!(first, large);
+    run.locale = &[101, 110, 0];
+    assert_eq!(cache.request(&run, &full)?, run.request(&full)?);
+    run.rtl = true;
+    let rtl = request(&text, 0..context.len(), true);
+    assert_eq!(cache.request(&run, &rtl)?, run.request(&rtl)?);
+    assert_eq!(cache.hits, 2);
+    Ok(())
+}
+
+#[test]
+fn seeded_shaping_storage_stops_at_the_edit_budget() -> Result<(), String> {
+    let native = reference::layout(&[b'a' as u16]).map_err(|e| e.to_string())?;
+    let run = analyzer(&native);
+    let mut cache = super::run::Contexts::default();
+    let mut check = |text: &str, hits| -> Result<(), String> {
+        let q = request(text, 0..text.len(), false);
+        let fresh = run.request(&q)?;
+        assert_eq!(cache.request(&run, &q)?, fresh);
+        assert_eq!(cache.request(&run, &q)?, fresh);
+        assert_eq!(cache.hits, hits);
+        Ok(())
+    };
+    check(&"a".repeat(65), 0)?;
+    for n in 0..129 {
+        check(&format!("word {n}"), (n + 1).min(128))?;
+    }
+    Ok(())
 }

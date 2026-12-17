@@ -557,7 +557,12 @@ fn seeded_retry_accounts_for_the_inserted_text() {
     // Three words fit after whitespace collapses. Inserting one or
     // 1,025 shifts the wraps until a full-width word realigns them.
     let word = "café  ";
-    for (words, paste, realign) in [(512, 1025, false), (200, 1, false), (144, 1, true)] {
+    for (words, paste, realign) in [
+        (512, 1025, false),
+        (200, 1, false),
+        (144, 1, true),
+        (512, 1, false),
+    ] {
         let mut text = word.repeat(words);
         if realign {
             text.push_str(&"abcdefghijklmn ".repeat(256));
@@ -584,7 +589,14 @@ fn seeded_retry_accounts_for_the_inserted_text() {
         assert_eq!(state.lines(), plain_paragraph(&text).lines());
         let tail = text.len() - windows[0].start;
         let total: usize = windows.iter().map(|w| w.len()).sum();
-        assert!(windows.len() <= 2, "{windows:?}");
+        if words == 512 && paste == 1 {
+            // A third partial pass would cover most of the tail just
+            // before the full pass. Keep the two smaller attempts.
+            assert_eq!(windows.len(), 3, "{windows:?}");
+            assert!(total <= tail + tail / 2, "{windows:?}");
+        } else {
+            assert!(windows.len() <= 2, "{windows:?}");
+        }
         assert!(total <= 2 * tail, "{windows:?}");
         if realign {
             assert!(total < tail / 4, "{windows:?}");
@@ -600,5 +612,65 @@ fn seeded_retry_accounts_for_the_inserted_text() {
             "{} scalars shaped",
             host.scalars
         );
+    }
+}
+
+#[test]
+fn seeded_numbered_labels_keep_the_unmoved_rows() {
+    let style = TextStyle {
+        white_space: WhiteSpace::PreWrap,
+        overflow_wrap: OverflowWrap::Anywhere,
+        ..Default::default()
+    };
+    let settings = Settings {
+        width: LayoutUnit::from_raw(48 * 64),
+        ..Default::default()
+    };
+    let build = |s: &str| {
+        ParagraphState::new(
+            s.into(),
+            style.clone(),
+            settings.clone(),
+            Epoch(0),
+            &mut MeasuredHost::default(),
+            None,
+        )
+        .unwrap()
+    };
+    let mut text = "P".repeat(6);
+    for i in 0..192 {
+        text.push_str(&format!("L{i:04} עברית كتب "));
+    }
+    let mut state = build(&text);
+    let label = text.find("L0096").unwrap();
+    for (i, (range, replacement)) in [
+        (2..2, "X"),
+        (2..3, ""),
+        (label..label + 5, "א0096"),
+        (label..label + "א0096".len(), "L0096"),
+        (label + 5..label + 6, ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        text.replace_range(range.clone(), replacement);
+        let cost = state
+            .apply(
+                EditReceipt {
+                    range,
+                    new_text: replacement.into(),
+                    epoch: Epoch(i as u64 + 1),
+                },
+                &mut MeasuredHost::default(),
+                None,
+            )
+            .unwrap();
+        assert!(state.lines() == build(&text).lines(), "edit {i}");
+        if i < 2 {
+            assert!(
+                cost.existing_lines_revisited <= 2 && cost.existing_cp_in_windows <= 5 * 48,
+                "{cost:?}"
+            );
+        }
     }
 }

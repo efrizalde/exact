@@ -898,33 +898,48 @@ fn main() {
         }
     }
     let _ = writeln!(w, " }}");
-    // Every data range a row names: the data pool's only references (no
-    // opcode operand addresses it), so a rewrite of the pool remaps these.
-    let _ = writeln!(w, "    /// Call `f` with every data range a table row names, table by table: the data pool's only references.");
+    let _ = writeln!(w, "    /// Visit interned strings referenced directly by table fields. Walk code operands separately.");
     let _ = write!(
         w,
-        "    pub fn each_bytes_mut(&mut self, f: &mut dyn FnMut(&mut Bytes)) {{"
+        "    pub fn each_table_string(&self, f: &mut dyn FnMut(StrId)) {{"
     );
     for t in &schema.tables {
-        for fl in t
-            .fields
-            .iter()
-            .filter(|fl| matches!(parse_codec(&fl.codec), Codec::Bytes))
-        {
-            let mutable = if LENT_TABLES.contains(&t.name.as_str()) {
-                ".to_mut()"
-            } else {
-                ""
-            };
-            let _ = write!(
-                w,
-                " for r in self.{}{mutable}.iter_mut() {{ f(&mut r.{}); }}",
-                t.name, fl.name
-            );
+        for fl in &t.fields {
+            if matches!(parse_codec(&fl.codec), Codec::Str) {
+                let _ = write!(
+                    w,
+                    " for r in self.{}.iter() {{ f(StrId(r.{}.0)); }}",
+                    t.name, fl.name
+                );
+            }
         }
     }
     let _ = writeln!(w, " }}");
-
+    for (method, ty) in [("code", "Code"), ("bytes", "Bytes")] {
+        let _ = writeln!(
+            w,
+            "    /// Visit every {method} range in the tables when rewriting its pool."
+        );
+        let _ = write!(
+            w,
+            "    pub fn each_{method}_mut(&mut self, f: &mut dyn FnMut(&mut {ty})) {{"
+        );
+        for t in &schema.tables {
+            for fl in t.fields.iter().filter(|fl| fl.codec == method) {
+                let mutable = if LENT_TABLES.contains(&t.name.as_str()) {
+                    ".to_mut()"
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    w,
+                    " for r in self.{}{mutable}.iter_mut() {{ f(&mut r.{}); }}",
+                    t.name, fl.name
+                );
+            }
+        }
+        let _ = writeln!(w, " }}");
+    }
     codec::write_encode_and_structure(&mut w, &schema);
     codec::write_decode_and_validate(&mut w, &schema);
 

@@ -9,22 +9,22 @@ component Profile:
   action takeNotes(value: string):
     notes = value
   view:
-    column height="100%" box-sizing="border-box" padding=24 gap=8 background-color="#f5f7fb":
-      text "EXACT  /  WINDOWS" color="#236257" font-size=13 height=18
-      text "Profile preview" color="#192738" font-size=28 height=36
-      text "Try a made-up code. Nothing is saved or sent." color="#476072" font-size=15 height=22
-      column gap=8 padding=16 flex=1 background-color="#ffffff" border-radius=10:
-        row gap=16:
-          column flex=1 gap=6:
-            text "Display name" color="#28364a" font-size=14 height=20
-            input value=name maxlength=48 input=rename aria-label="Display name" testId="name" height=42
-          column flex=1 gap=6:
-            text "Private demo code" color="#28364a" font-size=14 height=20
-            input type="password" value=code maxlength=64 input=changeCode aria-label="Private demo code" testId="code" height=42
-        text "Notes" color="#28364a" font-size=14 height=20
+    scroll display="flex" flex-direction="column" width="100%" height="100%" box-sizing="border-box" padding=24 padding-top=20 padding-bottom=20 gap=8 background-color="#f5f7fb":
+      text "EXACT  /  WINDOWS" color="#236257" font-size="0.8125rem" flex-shrink=0 height="1.125rem"
+      text "Profile preview" color="#192738" font-size="1.75rem" font-weight=600 flex-shrink=0 white-space="pre-wrap" min-height="2.25rem"
+      text "Try a made-up code. Nothing is saved or sent." color="#476072" font-size="0.9375rem" flex-shrink=0 white-space="pre-wrap" min-height="1.375rem"
+      column gap=8 padding=16 flex-grow=1 flex-shrink=0 background-color="#ffffff" border-radius=10:
+        row gap=16 flex-wrap="wrap":
+          column flex=1 min-width="8.875rem" gap=6:
+            text "Display name" color="#28364a" font-size="0.875rem" flex-shrink=0 height="1.25rem"
+            input value=name maxlength=48 input=rename aria-label="Display name" testId="name" height=42 min-height="1.5625rem"
+          column flex=1 min-width="8.875rem" gap=6:
+            text "Private demo code" color="#28364a" font-size="0.875rem" flex-shrink=0 height="1.25rem"
+            input type="password" value=code maxlength=64 input=changeCode aria-label="Private demo code" testId="code" height=42 min-height="1.5625rem"
+        text "Notes" color="#28364a" font-size="0.875rem" flex-shrink=0 height="1.25rem"
         textarea value=notes input=takeNotes aria-label="Notes" testId="notes" flex=1 min-height=80
       column padding=14 gap=4 background-color="#dff2ec" border-radius=10:
-        text (name == "" ? "Your name will appear here" : name) color="#17473d" font-size=19 height=28 testId="preview"
-        row gap=16:
-          text (code == "" ? "No code entered" : "Code entered") color="#236257" font-size=14 height=20 width=132 testId="status"
-          text (notes == "" ? "No notes" : "Notes added") color="#236257" font-size=14 height=20 width=132
+        text (name == "" ? "Name preview" : name) color="#17473d" font-size="1.1875rem" flex-shrink=0 height="1.75rem" testId="preview"
+        row gap=16 flex-wrap="wrap":
+          text (code == "" ? "No code entered" : "Code entered") color="#236257" font-size="0.875rem" flex-shrink=0 height="1.25rem" width="8.25rem" testId="status"
+          text (notes == "" ? "No notes" : "Notes added") color="#236257" font-size="0.875rem" flex-shrink=0 height="1.25rem" width="8.25rem"

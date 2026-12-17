@@ -1,5 +1,10 @@
 import UIKit
 
+@MainActor
+func splitPreference(_ host: SessionView) -> UInt32 {
+  host.traitCollection.horizontalSizeClass == .compact ? 1 << 30 : 0
+}
+
 /// Instance-owned adaptive multi-column split presenter (`LLP 1212.000` D2, `LLP 1212.003` D2; `P9`).
 @MainActor
 final class SplitHost {

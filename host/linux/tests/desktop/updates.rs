@@ -4,10 +4,19 @@ use serde_json::json;
 
 #[allow(dead_code)]
 #[path = "../../../../delivery/tests/common/mod.rs"]
-mod common;
+pub(super) mod common;
 use common::{blob, Fixture, NOW};
 
 fn bytes(id: &str, text: &str, dev: bool) -> Vec<u8> {
+    bytes_from_source(
+        id,
+        text,
+        dev,
+        &format!("component App:\n  view:\n    text \"{text}\"\n"),
+    )
+}
+
+fn bytes_from_source(id: &str, text: &str, dev: bool, source: &str) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     std::fs::write(
@@ -16,17 +25,13 @@ fn bytes(id: &str, text: &str, dev: bool) -> Vec<u8> {
     )
     .unwrap();
     let entry = path.join("app.contract");
-    std::fs::write(
-        &entry,
-        format!("component App:\n  view:\n    text \"{text}\"\n"),
-    )
-    .unwrap();
+    std::fs::write(&entry, source).unwrap();
     let plan = contract::compile_path(&entry).unwrap();
     let app = api::describe(path, &plan, dev).unwrap();
     api::encode(&app, &plan).unwrap()
 }
 
-fn bootstrap(f: &Fixture) -> Vec<u8> {
+pub(super) fn bootstrap(f: &Fixture) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "domain":f.root.domain, "channel":f.root.channel,
         "origin":"https://example.invalid", "root_version":1,
@@ -38,7 +43,7 @@ fn bootstrap(f: &Fixture) -> Vec<u8> {
     .unwrap()
 }
 
-fn app(provider: api::Provider, contents: Vec<u8>) -> (Fixture, Installation) {
+pub(super) fn app(provider: api::Provider, contents: Vec<u8>) -> (Fixture, Installation) {
     let mut f = Fixture::new();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(f.dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -49,6 +54,10 @@ fn app(provider: api::Provider, contents: Vec<u8>) -> (Fixture, Installation) {
     f.envelope.linked_capabilities.clear();
     f.envelope.embedded_bundle_id = encode_hex(blob(&contents).sha256);
     std::fs::write(f.embedded.directory.join("app.exact"), &contents).unwrap();
+    #[cfg(feature = "signed-live")]
+    if provider == api::Provider::Live {
+        std::fs::write(f.embedded.directory.join("evolution.json"), EVOLUTION).unwrap();
+    }
     let instance = Installation::open(
         &bootstrap(&f),
         blob(&contents),
@@ -64,7 +73,11 @@ fn plain() -> (Fixture, Installation) {
 }
 
 fn signed(f: &Fixture, seq: u64, data: &[u8]) -> Vec<u8> {
-    let signed = f.signed(seq, &f.manifest(&[("app.exact", data)]));
+    metadata(f, seq, &[("app.exact", data)])
+}
+
+fn metadata(f: &Fixture, seq: u64, assets: &[(&str, &[u8])]) -> Vec<u8> {
+    let signed = f.signed(seq, &f.manifest(assets));
     serde_json::to_vec(&SignedUpdateMetadata {
         root_chain: Vec::new(),
         timestamp: Some(String::from_utf8(signed.timestamp).unwrap()),
@@ -130,7 +143,13 @@ fn finish(mut session: HostSession, paint: bool, stable: bool, clean: bool) {
     };
     tx.send(Event::End(end, clean)).unwrap();
     drop(tx);
-    health::observe(&mut session, rx).unwrap();
+    health::observe(
+        &mut session,
+        rx,
+        #[cfg(feature = "signed-network")]
+        None,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -249,4 +268,86 @@ fn seeded_signed_gtk_reserves_zero_for_embedded_and_requires_the_installed_signe
         install.launch().unwrap().active_release(),
         ActiveRelease::Embedded
     );
+}
+
+#[cfg(feature = "signed-live")]
+#[path = "handoff.rs"]
+pub(super) mod handoff;
+
+#[cfg(feature = "signed-network")]
+mod discovery;
+
+#[test]
+fn seeded_entry_rejection_preserves_the_selected_attempt_and_its_recovery() {
+    let (f, mut install) = plain();
+    let entry = LaunchUrl::split(&["--url".into(), "/board".into()])
+        .unwrap()
+        .0;
+    let routed = bytes_from_source(
+        "test.app",
+        "Board",
+        false,
+        r#"routes nav:
+  home "/":
+    details "/board"
+component App:
+  view:
+    column:
+      text (top(nav).name == "home" ? "Home" : "Board")
+"#,
+    );
+    let a = select(&f, &install, 1, &routed);
+    install.entry = entry.clone();
+    let first = install.launch().unwrap();
+    assert_eq!(first.active_release(), a);
+    finish(first, true, true, true);
+    let b = select(&f, &install, 2, &bytes("test.app", "Next", false));
+    let file = install.config.store_root.join("record.json");
+    let record = || std::fs::read(&file).unwrap();
+    for _ in 0..2 {
+        let before = record();
+        assert!(install.launch().is_err());
+        assert_eq!(record(), before);
+        install.entry = LaunchUrl::default();
+        let attempt = install.launch().unwrap();
+        assert_eq!(attempt.active_release(), b);
+        drop(attempt);
+        install.entry = entry.clone();
+    }
+    let fallback = install.launch().unwrap();
+    assert_eq!(fallback.active_release(), a);
+    assert_eq!(fallback.open_asset(ASSET).unwrap(), routed);
+    finish(fallback, true, true, true);
+}
+
+#[test]
+fn seeded_entry_rechecks_selection_after_the_host_reads_the_pinned_plan() {
+    let (f, install) = plain();
+    let initial = bytes("test.app", "First update", false);
+    select(&f, &install, 1, &initial);
+    let mut successor = None;
+    let result = HostSession::launch_admitting(
+        install.config.clone(),
+        PriorTermination::Unknown,
+        |generation| {
+            let mut opened = Vec::new();
+            generation
+                .open_asset(ASSET)
+                .unwrap()
+                .read_to_end(&mut opened)
+                .unwrap();
+            assert_eq!(opened, initial);
+            successor = Some(select(
+                &f,
+                &install,
+                2,
+                &bytes("test.app", "Second update", false),
+            ));
+            true
+        },
+    );
+    assert!(matches!(result, Err(exact_delivery::Error::StaleRelease)));
+    let replacement = install.launch().unwrap();
+    assert_eq!(replacement.active_release(), successor.unwrap());
+    finish(replacement, true, true, true);
 }

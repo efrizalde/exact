@@ -245,7 +245,8 @@ impl Lowerer<'_> {
                         Expr::Number(n, _) => Some(n as u32),
                         _ => None,
                     })
-                    .unwrap_or(600);
+                    // Zero keeps an omitted threshold distinct from an authored 600.
+                    .unwrap_or(0);
                 let min_pane = row
                     .fields
                     .iter()

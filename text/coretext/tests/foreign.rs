@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 
 /// The blocks of each file that has any, by path under the package.
 const HELD: [(&str, usize); 4] = [
-    ("src/ffi.rs", 53),
+    ("src/ffi.rs", 56),
     ("tests/cost.rs", 1),
     ("tests/spike.rs", 5),
     ("tests/support/textkit.rs", 3),

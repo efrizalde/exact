@@ -168,7 +168,7 @@ panic = "unwind"
 strip = true
 "#;
 
-fn sdk_identity(root: &Path) -> std::io::Result<[u8; 32]> {
+pub(super) fn sdk_identity(root: &Path) -> std::io::Result<[u8; 32]> {
     // Cargo checks the vendored sources against Provider.lock. The SDK owns
     // the remaining sources, including the shared engine and kernel tables.
     let mut entries = fs::read_dir(root)?.collect::<Result<Vec<_>, _>>()?;

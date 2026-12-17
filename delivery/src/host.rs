@@ -157,20 +157,67 @@ impl HostSession {
     /// Opens the delivery store, resolves the active release (demoting after crash loops),
     /// and pins the active generation for verified on-demand asset reads.
     pub fn launch(config: HostConfig, prior: PriorTermination) -> Result<Self> {
+        Self::launch_inner(config, prior, None)
+    }
+
+    /// Check caller input on the pinned selection before recording a boot
+    /// attempt. Reject only caller mistakes. A broken asset or invalid app
+    /// still needs ordinary startup failure accounting.
+    pub fn launch_admitting(
+        config: HostConfig,
+        prior: PriorTermination,
+        mut accepts: impl FnMut(&Generation) -> bool,
+    ) -> Result<Self> {
+        Self::launch_inner(config, prior, Some(&mut accepts))
+    }
+
+    fn launch_inner(
+        config: HostConfig,
+        prior: PriorTermination,
+        accepts: Option<&mut dyn FnMut(&Generation) -> bool>,
+    ) -> Result<Self> {
         let embedded = EmbeddedBundle {
             directory: config.embedded_dir,
             schema: config.embedded_schema,
             assets: Arc::new(config.embedded_assets),
         };
-        let (mut store, launch) = Delivery::open_and_begin_launch_with_termination(
+        let (mut store, lock, before) = Delivery::open_locked(
             &config.store_root,
             config.envelope,
             embedded,
             config.bootstrap.into_trust_state(),
-            config.schema_version,
-            prior,
         )?;
-        let generation = store.open_generation(launch.active)?;
+        let mut pinned = None;
+        let launch = match accepts {
+            None => store.begin_launch_locked(lock, before, config.schema_version, prior)?,
+            Some(check) => {
+                let mut inspect = |candidate: Result<Generation>| {
+                    let accepted = candidate.as_ref().map_or(true, &mut *check);
+                    pinned = Some(candidate);
+                    accepted
+                };
+                let launch = store.begin_checked(
+                    lock,
+                    before,
+                    config.schema_version,
+                    prior,
+                    Some(&mut inspect),
+                )?;
+                // A different process can already own the selected boot.
+                if pinned.is_none() {
+                    let selected = store.open_generation(launch.active)?;
+                    if !check(&selected) {
+                        return Err(Error::LaunchRefused);
+                    }
+                    pinned = Some(Ok(selected));
+                }
+                launch
+            }
+        };
+        let generation = match pinned {
+            Some(candidate) => candidate?,
+            None => store.open_generation(launch.active)?,
+        };
         let marker = CrashMarkerSlot::default();
         if let Some(id) = launch.boot_id {
             marker.set(Some(store.crash_marker(id)?));
@@ -465,6 +512,32 @@ impl HostSession {
         self.store.stage_blob(id, digest, reader)
     }
 
+    /// Inspect a possible handoff without claiming its boot. Activation must
+    /// still name this exact release and revalidate it in `adopt_live`.
+    pub fn live_offer(&mut self) -> Result<Option<(ReleaseId, Generation)>> {
+        if !self.healthy || self.first_pixel_ms.is_none() {
+            return Ok(None);
+        }
+        let selected = self.store.select_launch()?;
+        let ActiveRelease::Staged(id) = selected else {
+            return Ok(None);
+        };
+        match self
+            .store
+            .live_selection(self.launch.active, selected, self.schema_version)
+        {
+            Ok(_) => {}
+            Err(Error::StaleRelease) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let old = self.generation.as_ref().ok_or(Error::StaleRelease)?;
+        let generation = self.store.open_generation(selected)?;
+        if old.live_contract()? != generation.live_contract()? {
+            return Ok(None);
+        }
+        Ok(Some((id, generation)))
+    }
+
     /// At a serialized host boundary, prepare a replacement without side effects.
     /// Returns the retired value. Refusals preserve the running mount.
     /// Keep that value through the health window. Bind the new crash slot and
@@ -475,6 +548,18 @@ impl HostSession {
         mounted: &mut T,
         prepare: impl FnOnce(&Generation, &T) -> Result<T>,
     ) -> Result<T> {
+        self.adopt_live_pinned(expected, mounted, prepare)
+            .map(|(retired, _)| retired)
+    }
+
+    /// Retain the old file pin with the retired value. Once the selection
+    /// advances, a second open of the old release would be stale.
+    pub fn adopt_live_pinned<T>(
+        &mut self,
+        expected: ReleaseId,
+        mounted: &mut T,
+        prepare: impl FnOnce(&Generation, &T) -> Result<T>,
+    ) -> Result<(T, Generation)> {
         if self.first_pixel_ms.is_none() || !self.healthy {
             return Err(Error::BootStage);
         }
@@ -499,10 +584,13 @@ impl HostSession {
         self.marker.set(Some(marker));
         self.live_attempt = launch.boot_id;
         self.launch = launch;
-        self.generation = Some(generation);
+        let pin = self
+            .generation
+            .replace(generation)
+            .expect("checked mounted generation");
         self.first_pixel_ms = None;
         self.healthy = false;
-        Ok(std::mem::replace(mounted, replacement))
+        Ok((std::mem::replace(mounted, replacement), pin))
     }
 
     /// Phase 3 of streaming staging: promotes the fully staged release for the next launch.

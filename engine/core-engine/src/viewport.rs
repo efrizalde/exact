@@ -281,32 +281,35 @@ where
         let Some(row) = reader.get(slot) else {
             return Verdict::AppRefused;
         };
-        let mounted = matches!(
-            row.properties
-                .owned(exact_core::scene_delta::StringProperty::NavigationKey),
-            Ok(Some(_))
-        );
+        let snapshot = self.view.scene.snapshot();
+        let mounted = row
+            .properties
+            .string(exact_core::scene_delta::StringProperty::NavigationKey)
+            .is_some();
         #[cfg(exact_native)]
         let mounted = mounted
             || (next.is_none() && session.has_content_owner(slot))
-            || crate::carried::controller_child(self.view.scene.snapshot(), owner.node);
+            || crate::carried::controller_child(snapshot, owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
             return Verdict::AppRefused;
         }
         let epoch = reader.epoch();
-        let modal_route = self
-            .view
-            .scene
-            .snapshot()
-            .rows::<exact_scene::Entry>()
-            .values()
-            .find(|(entry, _)| {
-                entry.node == owner.node
-                    && entry.modal_group != 0
-                    && entry.presentation != exact_scene::Presentation::FullScreen as u32
-            })
-            .map(|(entry, _)| entry.route);
-        match session.update_owner(slot, next, modal_route, resize_content) {
+        let modal_route = self.view.owner_modal_route(
+            &snapshot,
+            owner.node,
+            #[cfg(all(test, not(exact_native)))]
+            &self.tests.entries_read,
+        );
+        // A transparent bar lets its content scroll underneath it. The sheet
+        // still reserves the controller's sides and bottom independently.
+        #[cfg(exact_native)]
+        let sheet_bar = minimum.zip(modal_route).and_then(|_| {
+            let (bar, _) = snapshot.row::<exact_scene::Chrome>(owner.node)?;
+            crate::native::sheet_scroll_bar(bar)
+        });
+        #[cfg(not(exact_native))]
+        let sheet_bar = None;
+        match session.update_owner(slot, next, modal_route, resize_content, sheet_bar) {
             Ok(true) if session.reader().epoch() != epoch => {
                 self.view.status.changed(false);
                 Verdict::Accepted
@@ -704,7 +707,8 @@ where
         let env_changed = core_env != prev_env
             || next_insets != self.window.insets
             || sample_in.preferences != self.window.preferences();
-        let next_split_geom = routing::viewport_geometry_from_fold(next, &core_env.fold);
+        let next_split_geom =
+            routing::viewport_geometry_from_fold(next, &core_env.fold, sample_in.preferences);
         let prev_split_geom = self.window.split_geometry();
         let split_changed = ROUTES
             && (next_split_geom != prev_split_geom

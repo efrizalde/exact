@@ -102,29 +102,33 @@ its edit intact. This probe used an adapted route on iOS 27.1.
 
 ### The 15 reference checks
 
-Each row corresponds in order to a test in
-`contract/cli/tests/it/duo_lab.rs` at the reference snapshot. Preserve
-these observations when porting the wrapper. Unless marked partial,
-the exact3 behavior check is pending. Use the 402 × 874 phone, 62 above
-and 34 below. The strip variant adds 84 on the right.
+The rows follow `contract/cli/tests/it/duo_lab.rs` at the reference
+snapshot. Use the 402 × 874 phone with 62 above and 34 below. The strip
+variant adds 84 on the right.
 
-| Input | Observation to retain |
-|---|---|
-| Keyboard resize | Root, ordinary, ignore container, ignore keyboard, ignore both end at 840, 840, 874, 840, 874. With keys they end at 546, 546, 546, 840, 874. Dismissal restores the first set. |
-| Overlay composer | Composer stays at 840. Field ends at 840 → 546 → 840. A Core test includes an intermediate 200-point overlap with the field ending at 674. |
-| Visual resize, partial | List keeps its frame. Bottom reach is 34 and keyboard overlap is 328. Core ends the list at 840 and retains the frame and edited field through dismissal. Core reports both terms. The adapted simulator route above exercises a live docked keyboard. |
-| Four bars | Filters and toolbar end at x = 318. Toolbar bottom is 840. Center the second bar over it and leave 8 above it for the list. |
-| Bar grammar | One side before options. Accept `left edge-effect region`. Refuse reversed options, missing side and two sides. |
-| Margins | Left and right pairs are 8/8, 16/16 and 30/17.5. |
-| Container units | 201 × 77.8 becomes 150 wide under a 300-point owner with unchanged viewport. |
-| Ignore | Full box reads the strip. Side and bottom probes read 84 and 34 respectively. The aligned 44-point child ends at 874. |
-| Safe-area padding | Minimum 16 leaves 84 on the strip side. Parent and cleared child read zero. A child that reaches back sees 20. |
-| Additional inset | Removing the addition leaves both boxes at 874 and both readings at 34. |
-| Attribute lowering | Keep keyboard-bottom/top alignment distinct from both regions/center. Expand the addition to 0 above and 20 below and padding to auto above and 0 left. |
-| Keyboard variables | Lower docked, undocked and fallback forms. Refuse an unknown nested variable. |
-| Outside overlay | Reads 62 above, then 62 on each side after rotation, with no bottom overlap. |
-| Owner segments, partial | Endpoints 7/7 → 455.5/495.5 → 7/7 at fixed size. Document folds work. Local owner segments remain open. |
-| Moving edge | Both start at 168. Collapsing the title moves the live edge to 116 and keeps the held one at 168. |
+Run the named Core checks with
+`cargo test --locked -p exact-core-engine --test layout_env_1245`.
+They use sampled geometry. The [driver tests](../contract/cli/tests/behavior/duo_lab.rs)
+preserve inputs and reject malformed actions. Neither run establishes
+native screen parity.
+
+| Input | Observation to retain | Exact3 coverage |
+|---|---|---|
+| Keyboard resize | Root, ordinary, ignore container, ignore keyboard, ignore both end at 840, 840, 874, 840, 874. With keys they end at 546, 546, 546, 840, 874. Dismissal restores the first set. | Core checks the three ignore policies in `owners::route_ignores_only_the_requested_region`. The five columns together remain pending. |
+| Overlay composer | Composer stays at 840. Field ends at 840 → 546 → 840. A Core test includes an intermediate 200-point overlap with the field ending at 674. | Core checks both edges through dismissal in `owners::overlay_composer_tracks_only_keyboard_overlap_inside_the_route`. |
+| Visual resize, partial | List keeps its frame. Bottom reach is 34 and keyboard overlap is 328. Core ends the list at 840 and retains the frame and edited field through dismissal. Core reports both terms. The adapted simulator route above exercises a live docked keyboard. | Core checks the list and draft in `duo_visual_list_ends_above_the_home_indicator` and `duo_visual_keyboard_keeps_list_frame_and_draft_across_dismissal`. |
+| Four bars | Filters and toolbar end at x = 318. Toolbar bottom is 840. Center the second bar over it and leave 8 above it for the list. | Pending the stacked bar reservations. |
+| Bar grammar | One side before options. Accept `left edge-effect region`. Refuse reversed options, missing side and two sides. | Pending the side and option parser cases. |
+| Margins | Left and right pairs are 8/8, 16/16 and 30/17.5. | Pending the directional and readable margin pairs. |
+| Container units | 201 × 77.8 becomes 150 wide under a 300-point owner with unchanged viewport. | Core checks the full width, narrow width and return in `container_units::duo_geometry_follows_the_route_while_the_screen_stays_fixed`. A viewport-sized sibling stays fixed. |
+| Ignore | Full box reads the strip. Side and bottom probes read 84 and 34 respectively. The aligned 44-point child ends at 874. | Core checks individual policies in `owners::route_ignores_only_the_requested_region`. The aligned child and strip together remain pending. |
+| Safe-area padding | Minimum 16 leaves 84 on the strip side. Parent and cleared child read zero. A child that reaches back sees 20. | Core checks reentry and a narrower strip in `owners::nested_padding_only_charges_the_strip_a_child_reenters`. |
+| Additional inset | Removing the addition leaves both boxes at 874 and both readings at 34. | Pending the removal and both readings. |
+| Attribute lowering | Keep keyboard-bottom/top alignment distinct from both regions/center. Expand the addition to 0 above and 20 below and padding to auto above and 0 left. | Pending the alignment and shorthand comparisons. |
+| Keyboard variables | Lower docked, undocked and fallback forms. Refuse an unknown nested variable. | Core checks fallback substitution in `owners::keyboard_remains_live_after_environment_fallback_substitution`. The undocked and invalid forms remain pending. |
+| Outside overlay | Reads 62 above, then 62 on each side after rotation, with no bottom overlap. | Pending the overlay rotation outside the route. |
+| Owner segments, partial | Endpoints 7/7 → 455.5/495.5 → 7/7 at fixed size. Document folds work. Local owner segments remain open. | Document segments run in `duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen`. The two local fallback probes remain pending. |
+| Moving edge | Both start at 168. Collapsing the title moves the live edge to 116 and keeps the held one at 168. | Pending the held edge comparison during collapse. |
 
 The app inputs are retained separately from the shipping lab. The
 reference asserts 39 distinct iOS routes explicitly and covers

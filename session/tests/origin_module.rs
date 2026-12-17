@@ -453,6 +453,8 @@ fn verifying_accepts_a_concrete_launcher_in_an_arc() {
 
     let scratch = Scratch::new("concrete-launcher");
     let app = fixture(&scratch.0, PLAIN);
+    // With app.ts present the session answers heading in-process.
+    fs::remove_file(app.join("app.ts")).unwrap();
     let session = scratch.0.join("session");
     let started =
         start_app_verifying(&session, &app, Hosts::default(), Arc::new(launcher), None).unwrap();

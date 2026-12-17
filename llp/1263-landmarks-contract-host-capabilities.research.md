@@ -99,7 +99,11 @@ On the open dual display the system material became visible only after all three
 
 ### R12. Choosing a value and repeating a press
 
-A native segmented control gives two equal choices in a 370-point row. Its accessible items expose their titles but omit the individual button identifiers. A tap on the selected segment can leave the value unchanged without delivering the button’s action. Keep the two button actions for a tab list that permits repeated presses. A control that chooses a value would require a different contract.
+A UIKit segmented control with two titles divides 370 points equally by default. On the iOS 27.1 Duo simulator, assigning widths of 148 and 222 points and giving each segment a `UIAction` with its own accessibility identifier preserved both widths, both identifiers and the 44-point hit targets. Tapping the selected segment delivered no action, value change or primary action. Momentary tracking cleared selection. Keep the two button actions for a tab list that permits repeated presses. Use the published selection as the authority (LLP 1263.001 D1).
+
+The Info picker only assigns a value. In an iOS trial the app supplied a native segmented control, sent the key through `events.change` and read the selection back from a prop. On the same simulator the 248-point row split into 99 and 149 points. Folding with Activities selected transferred the panel to a sheet with a 342-point row split into 136 and 206 points. Both targets stayed 44 points high. Switching back to Map and reopening preserved the selected identifier and the visible panel. This measures the app-owned control. The shared tab list still needs each press and its individual test target.
+
+AppKit exposes a single-choice row through a segmented cell. On macOS, overriding the control’s child lookup prevented identifier assignments to the native segments, even when the override simply forwarded to AppKit. Filtering hidden children at the cell preserved the per-button identifiers and keyboard focus (LLP 1252 D3).
 
 ### R13. What belongs to a Mac grouped card?
 
@@ -343,6 +347,44 @@ Replay the two open-device scenarios with XCUITest in a 951 by 669 window on the
 Open Landmarks, tap card 1016 and open Info. The selected stack grew from two visits to three and then four. Tap the side strip at (903, 148) once. Info disappeared and the featured image returned. The next exported stack contained just the original Home and Landmarks visits.
 
 On Home, type “e” in Search. Drag up 240 points from (600, 315). Result 1011 ended 105⅓ points above the list top, satisfying the upper bound of 340 points below it. Tap Clear at (227, 621). The list disappeared and the bound value became empty. Type “a”. Result 1015 began 40⅓ points below the list top for both queries, within the specified half point of 40.
+
+### R51. A fractional change after resizing the gallery
+
+Scroll to the end of the gallery at 900 by 420 points. Resize to 1250 by 960 and back. Growing the clip against the old document lost the last two continents. Applying growth first and contraction last (LLP 1252 D3) kept North America and South America visible.
+
+On a display with one pixel per point, the gallery clip began at y = 1108.21875 and returned at 1108. A separate flipped AppKit document with the same 52-point top inset and sizes gave the same three origins. The document grew from 580 by 1528.21875 to 930 by 2162.21875. The clip grew from 580 by 420 to 930 by 960. The reported distance from rest includes the top inset.
+
+In Favorites, begin at 900 by 700, scroll 91 points and repeat the resize. The horizontal offset stayed at 91. The four card images returned to their original 196 by 140 frames. Their layers retained 270 by 193 bitmaps after enlargement, up from 197 by 141. Compare positions separately from exact pixel equality. The instrumented builds produced the same final captures as the release app.
+
+### R52. A compact phone above the default split threshold
+
+On a 375 by 667 point phone simulator, open the mountain detail from the gallery and rotate. Width alone admitted a 320 point sidebar, leaving 347 points for the detail and removing Back. With the session’s compact horizontal trait, the detail took all 667 points. Its title began at x 26 and measured 589 points wide, matching the reference. Rotating back restored a 297 point title at x 26. Back returned to the gallery after a selection and to the root after a direct launch.
+
+The last location row remained reachable in the sheet in both orientations. On the dual-screen simulator the open inspector’s 280 point scroll view transferred to a 374 point sheet scroll view when folded and returned to 280 on reopening. These checks cover navigation and geometry. Picker height still differs.
+
+### R53. The name and footprint of Back
+
+In a 667 by 375 point phone simulator, Back named Landmarks after a gallery selection and Sections after direct launch. A title alone expanded the control to 138 points. Minimal display on the originating navigation item kept the 44 point square at (38, 24) for both paths. Each tap returned to the named page. The two apps matched on the dual-screen simulator as well. The vertical strip exposed a 38 point square system control with an empty automation label. Folding and reopening kept one such control. Tapping it restored the gallery. These observations establish geometry and destinations. Speech output and long-press menu contents remain unverified.
+
+### R54. Toolbar groups on two axes
+
+The detail header groups Favorite and Collections together, with Share and Info outside the group. Flattening all four actions placed Share 5.5 points too far right on a compact phone and Info 16 points too high on a vertical bar. Keeping the group boundaries with native fixed spaces reproduced the reference geometry on both axes without specifying widths.
+
+On the 375 point phone simulator, the four buttons began at 149, 205, 261.5 and 319 points. Toggling Favorite preserved the frames. Rotation moved each origin 270 points to the right. On the open dual-screen simulator the vertical origins were 189, 249, 301 and 361 points. The gap inside the group was 14 points and each outer gap was 22. Folding moved each origin down 50 points and reopening restored all four. These measurements describe the tested layouts. UIKit owns the distances.
+
+### R55. The status bar over a scrolling photo
+
+On a 375 point phone the document initially sat below the native scroll edge and indicators. Ordering every view again during navigation raised it above both. Restoring just the document's position changed the navigation controller's preferred status bar style from dark content to light content. Rebinding the scroll view and requesting another status bar update independently left it dark.
+
+With ordering limited to the outlet's siblings, UIKit chose light content above the photo, dark over the article and light again after returning to the top and presenting Info. The heading returned to y = 337.5. A repeated navigation layout test keeps an overlay above the outlet while preserving the sibling order inside the scroll view.
+
+On the open 951 point dual display the reference showed light icons on the detail photo. A standalone two-column UIKit split with the same photo and a 320 point sidebar reported the default style and showed dark icons both on direct display and after a push. The port matched that split. Leave the choice to UIKit when the page declares no style. These cases do not test an explicit status bar style.
+
+### R56. A system weight on two Apple hosts
+
+The detail heading requests weight 700. At 28 points the emphasized system role gave “Mount Fuji” a width of 132.996 points on the phone, matching UIKit semibold. UIKit bold measured 136.650 points. On the Mac the same role picked bold. A role alone cannot express a numeric weight on both hosts.
+
+Applying a weight trait to the system font matched the native advances for all nine named weights at 17, 28 and 44 points on each host, upright and italic. Between named weights the text engine uses the continuous Core Text trait. AppKit's system font convenience method can round to a named weight. The fallback check mixes the title with an emoji at weight 650 and keeps the title's face through resizing and a cache reset.
 
 ## Confidence and exit criteria
 

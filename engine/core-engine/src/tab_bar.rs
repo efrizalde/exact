@@ -3,7 +3,7 @@
 //! Projects a horizontal root `role="tablist"` (without `appearance="none"`) inside a
 //! tabbed `routes` application onto `Table::TabBar`, `Table::TabBarItem`, and optional
 //! `Table::TabBarAccessory` rows when every visible child is a `role="tab"` carrying the
-//! `LLP 1059` tab-bar shape (symbol + label), preserving text-only `role="tablist"`
+//! `LLP 1059` tab-bar shape (icon + label), preserving text-only `role="tablist"`
 //! fixtures, mixed/non-tab bars, vertical rails, and `appearance="none"` hand-drawn tab
 //! bars unchanged.
 
@@ -319,6 +319,8 @@ fn extract_tab_parts(
                         if symbol.is_empty() {
                             if let Some(rest) = src.strip_prefix("symbol:") {
                                 symbol = exact_schema::apple_symbol_name(rest).to_owned();
+                            } else if exact_core_plan::native_tables::bundled_tab_icon(&src) {
+                                symbol = src.to_owned();
                             }
                         }
                         continue;

@@ -72,5 +72,42 @@ extension SessionView {
       paintProbe.applied[info.node] == paintProbe.paint
         && paintProbe.applied[41] == paintProbe.paint,
       "sheet did not restore current fills")
+    let id = info.node
+    let content = controllers[info.visit]!.view!
+    var sheet = info
+    sheet.modal_group = 7
+    sheet.column = 0
+    sheet.presentation = ScenePresentation.sheet.rawValue
+    entryByNode[id] = sheet
+    let layer = CALayer()
+    layers[id] = layer
+    defer {
+      layers[id] = nil
+      entryByNode[id] = info
+      paintProbe.implicit_backgrounds = 3
+    }
+    for color in [UIColor.blue, UIColor.yellow] {
+      layer.backgroundColor = color.cgColor
+      paintInspectorSheet(self, id)
+      check(content.backgroundColor?.cgColor == color.cgColor, "sheet safe band lost default fill")
+    }
+    content.backgroundColor = .systemBackground
+    paintProbe.implicit_backgrounds = 2
+    paintInspectorSheet(self, id)
+    check(content.backgroundColor == .systemBackground, "authored route filled sheet margins")
+    paintProbe.implicit_backgrounds = 3
+    layer.cornerRadius = 12
+    paintInspectorSheet(self, id)
+    check(content.backgroundColor == .systemBackground, "rounded route filled sheet margins")
+    layer.cornerRadius = 0
+    layer.opacity = 0.5
+    paintInspectorSheet(self, id)
+    check(content.backgroundColor == .systemBackground, "faded route filled sheet margins")
+    layer.opacity = 1
+    paintInspectorSheet(self, id)
+    layers[id] = nil
+    paintInspectorSheet(self, id)
+    check(
+      content.backgroundColor == .systemBackground, "removed route fill stayed in sheet margins")
   }
 }

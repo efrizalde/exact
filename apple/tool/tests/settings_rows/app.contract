@@ -4,6 +4,13 @@ routes nav:
     alerts "/alerts"
 component App:
   state visits = 0
+  state scope = "all"
+  state changes = 0
+  action selectScope(key: string):
+    scope = key
+    changes = changes + 1
+  action resetScope:
+    scope = "all"
   action pick(key: string):
     if key == "profile" || key == "alerts":
       visits = visits + 1
@@ -15,6 +22,10 @@ component App:
       if top(nav).name == "settings":
         settings-rows message=pick width="100%" height=240
         text `Settings visits ${visits}`
+        settings-scope mode=scope change=selectScope width="100%" height=44
+        text `Scope ${scope} changes ${changes}`
+        button press=resetScope:
+          text "Reset scope"
       else:
         text `${top(nav).name} visit ${visits}`
         button press=close:

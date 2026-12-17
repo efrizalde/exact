@@ -377,3 +377,82 @@ fn store_locks_exclude_other_descriptors_and_release_on_drop() {
     drop(transaction);
     record::transaction(dir.path()).expect("a dropped transaction is released");
 }
+
+#[test]
+fn seeded_discovery_cannot_overwrite_a_concurrent_selection() {
+    let f = Fixture::new();
+    let mut client = f.open();
+    let before = client.selection().unwrap();
+    let mut other = f.open();
+    let first = f.install(&mut other, 1, &[("plan", b"first")]);
+    healthy(&mut other, first);
+    let current = client.selection().unwrap();
+    assert_eq!(current.release, ActiveRelease::Staged(first));
+
+    let manifest = f.manifest(&[("plan", b"second")]);
+    let id = client
+        .stage_update(f.signed(2, &manifest).input(), SCHEMA)
+        .unwrap();
+    client
+        .stage_blob(id, blob(b"second").sha256, &b"second"[..])
+        .unwrap();
+    let mut bytes = Vec::new();
+    client
+        .staged_asset(id, "plan")
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"second");
+    for stale in [
+        before,
+        Selection {
+            release: current.release,
+            ..before
+        },
+    ] {
+        assert!(matches!(
+            client.activate_if_current_at(id, SCHEMA, stale, || Some(NOW)),
+            Err(Error::StaleRelease)
+        ));
+        assert_eq!(client.selection().unwrap(), current);
+    }
+    client
+        .activate_if_current_at(id, SCHEMA, current, || Some(NOW))
+        .unwrap();
+    assert_eq!(other.select_launch().unwrap(), ActiveRelease::Staged(id));
+}
+
+#[test]
+fn seeded_discovery_resumes_only_a_verified_published_prefix() {
+    let f = Fixture::new();
+    let mut root = f.root.clone();
+    let mut successor = || {
+        root.version += 1;
+        f.sign(&exact_trust::serialize_root(&root))
+    };
+    let second = successor();
+    let third = successor();
+    let fourth = successor();
+    let chain = [second.as_slice(), third.as_slice(), fourth.as_slice()];
+    let signed = f.signed(1, &f.manifest(&[("plan", b"next")]));
+    let mut store = f.open();
+    let mut original = signed.input();
+    original.root_chain = &chain[..2];
+    let staged = store.stage_published_update(original, SCHEMA).unwrap();
+    let damaged = [&b"wrong"[..], third.as_slice(), fourth.as_slice()];
+    let mut wrong = signed.input();
+    wrong.root_chain = &damaged;
+    assert!(matches!(
+        store.stage_published_update(wrong, SCHEMA),
+        Err(Error::Trust(_))
+    ));
+    let mut retry = signed.input();
+    retry.root_chain = &chain;
+    assert_eq!(store.stage_published_update(retry, SCHEMA).unwrap(), staged);
+    let mut strict = signed.input();
+    strict.root_chain = &chain[2..];
+    assert!(matches!(
+        store.stage_update(strict, SCHEMA),
+        Err(Error::Trust(TrustError::VersionJump { .. }))
+    ));
+}

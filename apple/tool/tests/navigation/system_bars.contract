@@ -1,0 +1,35 @@
+routes nav:
+  home "/":
+    detail "/detail"
+    info "/info" modal detents="large"
+component App:
+  state hidden = false
+  action toggle:
+    hidden = !hidden
+  action back:
+    nav = back(nav)
+  action next:
+    nav = push(nav, path("detail"))
+  action openInfo:
+    nav = push(nav, path("info"))
+  view:
+    main viewport-fit="cover" navigationKey=`${top(nav).id}` navigationBack="" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0 status-bar-style="dark-content" system-bars-hidden=hidden padding-top=150:
+            button press=next testId="next"
+              text "Detail"
+            button press=toggle
+              text "Toggle"
+            if hidden:
+              column height=12 color-scheme="dark" status-bar-style="auto" status-bar-animation="fade"
+        if e.name == "detail":
+          column navigationKey=`${e.id}` position="absolute" inset=0 status-bar-style="light-content" padding-top=150:
+            button press=openInfo testId="open"
+              text "Sheet"
+            button press=back testId="prev"
+              text "Home"
+        if e.name == "info":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationPresentation="modal" system-bars-hidden=true padding-top=150:
+            button press=back testId="close"
+              text "Close"

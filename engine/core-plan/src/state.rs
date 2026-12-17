@@ -30,7 +30,7 @@ mod root_font;
 mod selection;
 pub use selection::{direct, needs_session};
 mod terminal_reload;
-pub use terminal_reload::{types_compatible, CarryReport, TerminalCarry};
+pub use terminal_reload::{is_carryable_root_slot, types_compatible, CarryReport, TerminalCarry};
 
 pub const MAX_CLOCK: f64 = 9_007_199_254_740_991.;
 #[derive(Clone, Copy)]
@@ -485,16 +485,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         leaving: &[SlotId],
         entering: &[SlotId],
     ) -> Result<(), exact_core::CoreVerdict> {
-        self.core.turn(|t| {
-            for &id in leaving {
-                t.set_covered(id, false)?;
-            }
-            for &id in entering {
-                t.set_covered(id, true)?;
-            }
-            Ok(())
-        })?;
-        Ok(())
+        self.set_navigation_coverage(leaving, entering, core::iter::empty())
+            .map(|_| ())
     }
     /// Close an open modal dialog by `id` (for host-driven Escape / backdrop dismiss).
     pub fn close_modal(&mut self, id: &str) -> bool {

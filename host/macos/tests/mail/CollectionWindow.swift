@@ -94,18 +94,21 @@ extension ExactMacAppDelegate {
         let reader = paragraph.subviews.first as? NSTextView
       else { fatalError("missing native selectable paragraph") }
       let fresh = MacParagraph(frame: paragraph.bounds)
-      fresh.isEditable = false
+      precondition(!fresh.isEditable && fresh.inputContext == nil, "paragraph requested text input")
       fresh.enabledTextCheckingTypes = 0
       guard let emptyBuffer = fresh.textStorage, fresh.textContentStorage != nil else {
         fatalError("missing initial TextKit storage")
       }
       MacParagraph.display(fresh, NSAttributedString(string: "First line"))
       precondition(emptyBuffer.length == 0, "initial display edited the empty storage")
+      fresh.insertText("x", replacementRange: NSRange(location: 0, length: 1))
       precondition(fresh.string == "First line" && fresh.selectedRange() == NSRange())
       paragraph.displayIfNeeded()
       precondition(reader.string == "One mountain" && reader.isSelectable && !reader.isEditable)
       precondition(reader.enabledTextCheckingTypes == 0, "paragraph scheduled text checks")
       precondition(reader.frame == paragraph.bounds && reader.textContainerInset == .zero)
+      precondition(!reader.isHorizontallyResizable && !reader.isVerticallyResizable)
+      precondition(reader.textContainer?.widthTracksTextView == true)
       precondition(
         paragraph.hitTest(NSPoint(x: paragraph.frame.midX, y: paragraph.frame.midY)) === reader)
       paragraph.isHidden = true

@@ -16,12 +16,18 @@ fn operation_errors_start_with_their_kind() {
     }
 }
 
-#[test]
-fn hourly_only_refusals_name_the_missing_value_and_unknown_unit() {
+fn repository() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     support::isolate_cargo(root.path());
+    std::fs::write(root.path().join(".gitignore"), "target/\n").unwrap();
     let git = support::command_in("git", root.path()).args(["init", "-q"]).output().unwrap();
     assert!(git.status.success(), "{git:?}");
+    root
+}
+
+#[test]
+fn hourly_only_refusals_name_the_missing_value_and_unknown_unit() {
+    let root = repository();
     let refusal = |args: &[&str]| {
         let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())
             .arg("hourly")
@@ -40,8 +46,7 @@ fn hourly_only_refusals_name_the_missing_value_and_unknown_unit() {
 
 #[test]
 fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_nothing() {
-    let root = tempfile::tempdir().unwrap();
-    support::isolate_cargo(root.path());
+    let root = repository();
     let units = root.path().join("loop/tables/units");
     std::fs::create_dir_all(&units).unwrap();
     std::fs::write(root.path().join("input"), "fixture").unwrap();
@@ -126,11 +131,7 @@ fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_n
 
 #[test]
 fn check_json_has_no_selection_counters() {
-    let root = tempfile::tempdir().unwrap();
-    support::isolate_cargo(root.path());
-    std::fs::write(root.path().join(".gitignore"), "target/\n").unwrap();
-    let git = support::command_in("git", root.path()).args(["init", "-q"]).output().unwrap();
-    assert!(git.status.success());
+    let root = repository();
     let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())
         .args(["gate", "check"])
         .output()
@@ -159,7 +160,7 @@ fn the_unavailable_integrate_operation_returns_usage() {
 #[cfg(target_os = "linux")]
 #[test]
 fn hourly_with_no_linux_rows_exits_successfully_without_a_record() {
-    let root = tempfile::tempdir().unwrap();
+    let root = repository();
     let units = root.path().join("loop/tables/units");
     let cache = root.path().join("cache");
     std::fs::create_dir_all(&units).unwrap();
@@ -168,25 +169,23 @@ fn hourly_with_no_linux_rows_exits_successfully_without_a_record() {
         "check = 'touch unwanted'\ngate = false\npaths = ['.']\nplatform = 'macos'\n",
     )
     .unwrap();
-    let commit = |args: &[&str]| {
-        let output = support::command_in("git", root.path()).args(args).output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    for args in [
-        &["init", "-q"][..],
-        &["add", "."][..],
-        &[
+    let commit = |message: &str| {
+        let git = |args: &[&str]| {
+            let output = support::command_in("git", root.path()).args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["add", "."]);
+        git(&[
             "-c",
             "user.name=Fixture",
             "-c",
             "user.email=fixture.invalid",
             "commit",
             "-qm",
-            "fixture",
-        ][..],
-    ] {
-        commit(args);
-    }
+            message,
+        ]);
+    };
+    commit("fixture");
     let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())
         .args(["hourly", "--cache"])
         .arg(&cache)
@@ -215,16 +214,7 @@ fn hourly_with_no_linux_rows_exits_successfully_without_a_record() {
     .unwrap();
     std::fs::write(root.path().join(".gitignore"), "/target/\n/cache/\n").unwrap();
     std::fs::write(root.path().join("loop/tables/recorded.jsonl"), "").unwrap();
-    commit(&["add", "."]);
-    commit(&[
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture.invalid",
-        "commit",
-        "-qm",
-        "linux row",
-    ]);
+    commit("linux row");
     let weekly = tier("weekly");
     assert!(!weekly.status.success());
     let verdict: serde_json::Value = serde_json::from_slice(&weekly.stdout).unwrap();

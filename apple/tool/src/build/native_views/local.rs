@@ -497,9 +497,12 @@ impl Packages {
         let mut args = Vec::new();
         let mut search = Vec::new();
         if let Some(root) = &self.legacy_root {
+            graph.select(root)?;
             graph.frameworks(root, ctx.sdk_name)?;
         }
         if self.providers.is_empty() {
+            search.extend(graph.build(ctx, &self.lock, &mut args)?);
+            args.extend_from_slice(&search);
             graph.link(ctx.resources, ctx.triple, &mut args)?;
             return Ok((args, search));
         }

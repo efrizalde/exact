@@ -363,6 +363,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_canvas_images",
         "exact_bound_path",
         "exact_file_input",
+        "exact_arrangement",
         "exact_date_input",
         "exact_wall_clock",
     ] {
@@ -861,27 +862,22 @@ fn only_nested_text_selects_paragraph_presentation() {
 
 #[test]
 fn ios_products_bake_appearance_pairs_and_preserve_transparent_ink() {
-    let plan = contract::compile(
-        r#"component App:
+    let source = r#"component App:
   view:
     column:
       text "Continent" color="-exact-secondary-label"
       text "Invisible" color="transparent"
-"#,
-    )
-    .unwrap();
+"#;
+    let plan = contract::compile(source).unwrap();
+    let zero = contract::compile(&source.replace("transparent", "#00000000")).unwrap();
     crate::admit_ios_plan(&plan, &root().join("apps/hello"), false).unwrap();
+    let pair = format!("ColorPair({:?})", [0x3c3c4399_u32, 0xebebf599]);
     for own in [Own::Core, Own::Tier2] {
         let links = registered_links(&plan, own);
-        let arm = |value: &str| links.lines().find(|line| line.contains(value)).unwrap();
-        let subtitle = arm("\"-exact-secondary-label\"");
-        let pair = [0x3c3c4399_u32, 0xebebf599];
-        assert!(
-            subtitle.contains(&format!("ColorPair({pair:?})")),
-            "{subtitle}"
-        );
-        let transparent = arm("\"transparent\"");
-        assert!(transparent.contains("Set(Color(0))"), "{transparent}");
+        assert!(links
+            .lines()
+            .any(|arm| arm.contains("\"-exact-secondary-label\"") && arm.contains(&pair)));
+        assert_eq!(links, registered_links(&zero, own));
     }
 }
 

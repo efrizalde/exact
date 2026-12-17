@@ -154,3 +154,72 @@ fn viewport_cover_reads_follow_placed_outlets() -> Result<()> {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
+
+#[test]
+#[ignore = "checks the window and sheet controller preferences on an owned simulator"]
+fn system_bars_follow_the_visible_route_and_presentation() -> Result<()> {
+    prepare_native()?;
+    let scoped = include_str!("system_bars.contract");
+    // A local colour scheme selects scene admission. Exercise the plain native link too.
+    let plain = scoped.replace(
+        r#"color-scheme="dark" status-bar-style="auto""#,
+        r#"status-bar-style="light-content""#,
+    );
+    assert_ne!(plain, scoped);
+    let mut device = Simulator::named(&format!("system-bars-{}", std::process::id()))?;
+    let result = check_bars(&mut device, "system-bars", &plain)
+        .and_then(|_| check_bars(&mut device, "system-bars-scoped", scoped));
+    device.delete()?;
+    result
+}
+
+fn check_bars(device: &mut Simulator, app: &str, contract: &str) -> Result<()> {
+    let dir = root().join("target/navigation-phase").join(app);
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("app.contract");
+    fs::write(&source, contract).unwrap();
+    fs::copy(root().join("apps/hello/app.json"), dir.join("app.json")).unwrap();
+    let product = build::build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        app,
+        &source,
+    )?;
+    let steps =
+        ["Toggle", "Toggle", "Detail", "Sheet", "Close", "Home"].map(|name| json!({"press":name}));
+    let record = walk_with_capture(device, &product, "/", &steps, "", &[], |_, _, _, _, _| {
+        Ok(None)
+    })?;
+    let states = record["walk"].as_array().unwrap();
+    // UIKit raw values for darkContent and lightContent.
+    let (dark, light) = (3, 1);
+    let expected = [dark, light, dark, light, light, light, dark];
+    assert_eq!(states.len(), expected.len());
+    let toggle_frame = |index: usize| {
+        states[index]["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["text"] == "Toggle" && item["shown"] == true)
+            .expect("visible toggle")["frame"]
+            .clone()
+    };
+    let home = toggle_frame(0);
+    assert!(home.is_array());
+    assert_eq!(toggle_frame(2), home, "restoring the bars moved the toggle");
+    assert_eq!(toggle_frame(6), home, "returning home moved the toggle");
+    for (i, (state, style)) in states.iter().zip(expected).enumerate() {
+        assert_eq!(state["refusal"], "", "step {i}");
+        assert_eq!(state["statusStyle"], style, "step {i}");
+        assert_eq!(state["barsHidden"], i == 1, "step {i}");
+        assert_eq!(
+            state["sheetBarsHidden"].as_bool(),
+            (i == 4).then_some(true),
+            "step {i}"
+        );
+    }
+    Ok(())
+}

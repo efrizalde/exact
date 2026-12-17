@@ -55,6 +55,20 @@ fn publish(
     (temp, result)
 }
 #[test]
+fn screen_reader_status_is_unknown_in_browser_documents() {
+    let source = r#"type Window = { screenReader: string }
+component App:
+  resource viewport = exactViewport() as shape Window
+  view:
+    text viewport.screenReader
+"#;
+    let (temp, result) = publish("reader", source, false, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(temp.path().join("reader/index.html")).unwrap();
+    assert!(html.contains(">unknown<"));
+}
+
+#[test]
 fn arrangement_availability_is_false_in_browser_documents() {
     let source = r#"type Window = { arrangementAvailable: bool }
 component App:

@@ -12,6 +12,7 @@ struct Words<'a> {
     run: Run<'a>,
     window: Range<usize>,
     ids: Vec<usize>,
+    contexts: Option<super::run::Contexts>,
 }
 
 impl Shaper for Words<'_> {
@@ -49,7 +50,11 @@ impl Shaper for Words<'_> {
     }
 
     fn shape(&mut self, q: &api::ShapeRequest<'_>) -> api::ShapedRun {
-        self.run.request(q).unwrap()
+        match &mut self.contexts {
+            Some(cache) => cache.request(&self.run, q),
+            None => self.run.request(q),
+        }
+        .unwrap()
     }
 
     fn metrics(&mut self, font: api::FontId) -> api::FontMetrics {
@@ -75,6 +80,7 @@ fn seeded_insertions_preserve_the_handles_of_shifted_words() -> Result<(), Strin
         run: analyzer(&face),
         window: 0..text.len(),
         ids: (0..128).collect(),
+        contexts: None,
     };
     let build = |text: &str, host: &mut Words<'_>| {
         host.window = 0..text.len();
@@ -125,6 +131,7 @@ fn seeded_insertions_preserve_the_handles_of_shifted_words() -> Result<(), Strin
             assert_eq!(slots[id], slot);
         }
         host.ids = ids;
+        host.contexts = Some(Default::default());
         let mut attempts = 0;
         let mut prepared = 0;
         state
@@ -150,7 +157,9 @@ fn seeded_insertions_preserve_the_handles_of_shifted_words() -> Result<(), Strin
             text.len()
         );
         assert!(prepared <= 2 * (text.len() - host.window.start));
+        let hits = host.contexts.take().unwrap().hits;
         if replacement.len() == pasted.len() {
+            assert!(hits >= 1024, "only {hits} repeated words reused");
             assert!(attempts <= 2, "a large paste took {attempts} attempts");
         }
         retried |= attempts > 1;
@@ -175,5 +184,146 @@ fn seeded_insertions_preserve_the_handles_of_shifted_words() -> Result<(), Strin
         }
     }
     assert!(retried && kept);
+    Ok(())
+}
+
+// The samples share one face. A space can change direction at a line end.
+struct Scripts<'a> {
+    latin: Run<'a>,
+    hebrew: Run<'a>,
+    arabic: Run<'a>,
+    contexts: Option<super::run::Contexts>,
+}
+
+impl Shaper for Scripts<'_> {
+    fn shape(&mut self, q: &api::ShapeRequest<'_>) -> api::ShapedRun {
+        use exact_text_tables::Script;
+        let run = if q.script.0 == Script::Arabic as u32 {
+            &mut self.arabic
+        } else if q.script.0 == Script::Hebrew as u32 {
+            &mut self.hebrew
+        } else {
+            &mut self.latin
+        };
+        run.rtl = q.level.0 & 1 != 0;
+        match &mut self.contexts {
+            Some(cache) => cache.request(run, q).unwrap(),
+            None => run.shape(q),
+        }
+    }
+
+    fn fallback_is_edit_local(&self) -> bool {
+        true
+    }
+
+    fn fallback(
+        &mut self,
+        text: &str,
+        style: &api::FontStyle,
+        lang: api::Lang,
+    ) -> Vec<(Range<usize>, api::FontId)> {
+        self.latin.fallback(text, style, lang)
+    }
+
+    fn metrics(&mut self, font: api::FontId) -> api::FontMetrics {
+        self.latin.metrics(font)
+    }
+
+    fn word_boundaries(&mut self, _: &str, _: api::Lang) -> Option<api::Segmentation> {
+        None
+    }
+
+    fn capabilities(&self) -> api::ShaperCapabilities {
+        self.latin.capabilities()
+    }
+}
+
+#[test]
+#[ignore = "requires the recorded Segoe UI metrics"]
+fn seeded_typing_keeps_chrome_line_starts() -> Result<(), String> {
+    let face = |s: &str| {
+        reference::layout(&s.encode_utf16().collect::<Vec<_>>()).map_err(|e| e.to_string())
+    };
+    let latin = face("Latin")?;
+    let hebrew = face("עברית")?;
+    let arabic = face("كتب")?;
+    use windows::Win32::Graphics::DirectWrite::IDWriteFontFace5;
+    use windows_core::Interface;
+    let face: IDWriteFontFace5 = latin.face.cast().map_err(|e| e.to_string())?;
+    for other in [&hebrew, &arabic] {
+        assert!(unsafe { face.Equals(&other.face).as_bool() });
+    }
+    let mut scripts = Scripts {
+        latin: analyzer(&latin),
+        hebrew: analyzer(&hebrew),
+        arabic: analyzer(&arabic),
+        contexts: None,
+    };
+    let build = |text: &str, scripts: &mut Scripts<'_>| {
+        let mut style = api::TextStyle {
+            white_space: api::WhiteSpace::PreWrap,
+            overflow_wrap: api::OverflowWrap::Anywhere,
+            line_height: Some(api::LayoutUnit::from_raw(22 * 64)),
+            ..Default::default()
+        };
+        style.font.size = 16.;
+        ParagraphState::new(
+            text.to_owned(),
+            style,
+            Settings {
+                width: api::LayoutUnit::from_raw(196 * 64),
+                ..Default::default()
+            },
+            api::Epoch(0),
+            scripts,
+            None,
+        )
+        .unwrap()
+    };
+    let mixed = "Latin עברית كتب ";
+    // Chrome 159 at 96 DPI, one row of UTF-16 line starts per edit (LLP 1197 D3).
+    let mut recorded = include_str!("typing.txt").lines();
+    let mut hits = 0;
+    for (prefix, phrase) in [
+        ("( ", mixed),
+        ("( ", "Latin words "),
+        ("(", mixed),
+        ("A ", mixed),
+    ] {
+        let mut text = format!("{prefix}{} ) xyz", phrase.repeat(4));
+        let mut state = build(&text, &mut scripts);
+        for (i, ch) in "Windows".chars().cycle().take(24).enumerate() {
+            let at = prefix.len() + 2 + i;
+            text.insert(at, ch);
+            let edit = EditReceipt {
+                range: at..at,
+                new_text: ch.to_string(),
+                epoch: api::Epoch(i as u64 + 1),
+            };
+            scripts.contexts = Some(Default::default());
+            state.apply(edit, &mut scripts, None).unwrap();
+            hits += scripts.contexts.take().unwrap().hits;
+            assert_eq!(state.text(), text);
+            let fresh = build(&text, &mut scripts);
+            assert!(state.lines() == fresh.lines(), "reflow at {text}");
+            let starts: Vec<_> = state
+                .lines()
+                .iter()
+                .map(|line| {
+                    assert!(line.shape_failure.is_none());
+                    text[..line.source.start].encode_utf16().count()
+                })
+                .collect();
+            let expected: Vec<usize> = recorded
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .map(|n| n.parse().unwrap())
+                .collect();
+            assert_eq!(starts, expected, "{text}");
+        }
+    }
+    assert!(hits > 0);
+    assert!(recorded.next().is_none());
     Ok(())
 }

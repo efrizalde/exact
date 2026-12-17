@@ -104,9 +104,27 @@ extension ExactMacAppDelegate {
       filter.label(forSegment: 0) == "All", filter.label(forSegment: 1) == "Open",
       all.isHidden, open.isHidden
     else { fatalError("expected a native Filter radio group") }
+    func checkIdentifiers(_ expected: [String]) {
+      let actual = (filter.cell?.accessibilityChildren() ?? []).map {
+        ($0 as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
+      }
+      if !actual.elementsEqual(expected, by: { $0.utf8.elementsEqual($1.utf8) }) {
+        fatalError("Expected filter identifiers \(expected), got \(actual)")
+      }
+    }
+    all.setAccessibilityIdentifier("caf\u{e9}")
+    open.setAccessibilityIdentifier("filter-open")
+    syncMacTabs(host, scene, [all.nodeId, open.nodeId])
+    checkIdentifiers(["caf\u{e9}", "filter-open"])
+    all.setAccessibilityIdentifier("cafe\u{301}")
+    open.setAccessibilityIdentifier(nil)
+    syncMacTabs(host, scene, [open.nodeId])
+    checkIdentifiers(["cafe\u{301}", ""])
+    // The next scene supplies the original buttons without identifiers.
     filter.selectedSegment = 1
     precondition(filter.sendAction(filter.action, to: filter.target))
     precondition(filter.selectedSegment == 1 && filter.superview === group)
+    checkIdentifiers(["", ""])
     checkChoice(all, false)
     checkChoice(open, true)
     precondition(sort.accessibilityPerformPress())

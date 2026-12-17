@@ -53,8 +53,49 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     ticket,
                     saved.expect("admitted reply has no journal record"),
                 )));
+                self.record_test_failure(ticket, verdict);
                 verdict
             }
+        }
+    }
+
+    pub fn enable_test_work(&mut self, watch_failures: bool) {
+        self.pending_failures = watch_failures.then(|| Ok(Vec::new()));
+        self.test_work = Some(std::mem::take(&mut self.work));
+    }
+
+    pub fn take_test_work(&mut self) -> Vec<Seen> {
+        std::mem::take(self.test_work.as_mut().expect("test session"))
+    }
+
+    pub fn release_test_work(&mut self, work: Seen) {
+        self.work.push(work);
+    }
+
+    pub fn test_live(&self, ticket: Ticket) -> bool {
+        self.books.outstanding.contains(&ticket)
+    }
+
+    /// A second delivery can clear this failure before the driver reads the next step.
+    fn record_test_failure(&mut self, ticket: Ticket, verdict: Verdict) {
+        let Some(Ok(events)) = &mut self.pending_failures else {
+            return;
+        };
+        if !matches!(verdict, Verdict::Accepted | Verdict::ReplyRefused) {
+            return;
+        }
+        match self.engine.test_failure(&self.books.held[&ticket].1) {
+            Ok(Some(failure)) => events.push(failure),
+            Ok(None) => {}
+            Err(why) => self.pending_failures = Some(Err(why)),
+        }
+    }
+
+    pub(super) fn test_failures(&mut self) -> Result<Vec<api::TestFailure>, String> {
+        match &mut self.pending_failures {
+            Some(Ok(events)) => Ok(std::mem::take(events)),
+            Some(Err(why)) => Err(why.clone()),
+            None => Err("reading failures requires an authored failure assertion".into()),
         }
     }
 

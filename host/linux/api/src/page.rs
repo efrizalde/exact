@@ -47,7 +47,7 @@ pub struct Page {
 
 impl Page {
     pub fn read(plan: &Plan, root: &Path, names: &[&str]) -> Result<(Vec<usize>, Self), String> {
-        Files::read(plan, root, names)?.open(plan)
+        Files::read(plan, root, names, false)?.open(plan)
     }
 
     pub fn get(&self, source: &str) -> Option<(&[u8], &'static str)> {
@@ -86,12 +86,18 @@ fn mime(entry: &str, path: &str) -> Option<&'static str> {
 }
 
 impl Files {
-    pub(crate) fn read(plan: &Plan, root: &Path, names: &[&str]) -> Result<Self, String> {
+    pub(crate) fn read(
+        plan: &Plan,
+        root: &Path,
+        names: &[&str],
+        signed_drawing: bool,
+    ) -> Result<Self, String> {
         let (_, entry) = exact_core_link::reader::bundled_entry(plan)?;
-        if root
-            .join("delivery.json")
-            .try_exists()
-            .map_err(|e| e.to_string())?
+        if !signed_drawing
+            && root
+                .join("delivery.json")
+                .try_exists()
+                .map_err(|e| e.to_string())?
         {
             return Err("A bundled page must ship with its plan. Remove delivery.json.".into());
         }
