@@ -1097,23 +1097,32 @@ pub(super) fn pointer_target(
     }
 }
 
+#[cfg(not(exact_core_no_std))]
+pub(super) fn markdown_text(text: &str) -> String {
+    exact_markdown::pieces(text)
+        .into_iter()
+        .map(|p| p.text)
+        .collect()
+}
+
 #[cfg(all(exact_native, not(exact_core_no_std)))]
-pub(super) fn paragraph_links(
+pub(super) fn linked_markdown(
     sides: &mut exact_scene::Sides,
     node: u32,
     properties: &Properties,
-    pieces: &[exact_markdown::Piece],
-) {
+    text: &str,
+) -> String {
     use std::fmt::Write;
     if !properties.carried().is_some_and(|set| {
         column_text(set.as_ref(), PropId::Dataset)
             .is_some_and(|dataset| dataset.with_str(exact_core_plan::presentation::markdown_links))
     }) {
-        return;
+        return markdown_text(text);
     }
+    let pieces = exact_markdown::pieces(text);
     let mut links = String::new();
     let mut start = 0;
-    for piece in pieces {
+    for piece in &pieces {
         let length = piece.text.encode_utf16().count();
         let href = &piece.href;
         if length > 0 && web_link(href) {
@@ -1124,6 +1133,7 @@ pub(super) fn paragraph_links(
     if !links.is_empty() {
         crate::publication::insert(sides, exact_scene::ParagraphLinks::new(node), links);
     }
+    pieces.into_iter().map(|p| p.text).collect()
 }
 
 #[cfg(all(exact_native, not(exact_core_no_std)))]

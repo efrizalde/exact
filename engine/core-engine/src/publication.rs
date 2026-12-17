@@ -1333,12 +1333,13 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
                 #[cfg(not(exact_core_no_std))]
                 if is_markdown {
-                    let pieces = exact_markdown::pieces(&text);
                     #[cfg(exact_native)]
-                    if record.selectable != 0 && transform == 0 {
-                        crate::carried::paragraph_links(sides, node, &row.properties, &pieces);
-                    }
-                    text = pieces.into_iter().map(|p| p.text).collect();
+                    let linked = (record.selectable != 0 && transform == 0).then(|| {
+                        crate::carried::linked_markdown(sides, node, &row.properties, &text)
+                    });
+                    #[cfg(not(exact_native))]
+                    let linked = None;
+                    text = linked.unwrap_or_else(|| crate::carried::markdown_text(&text));
                 }
                 #[cfg(exact_typography)]
                 if let Some(row) = extended {
