@@ -1,16 +1,5 @@
 import UIKit
 
-private func runMarkdown(_ source: String, _ range: NSRange, _ op: String) -> [String: Any]? {
-  let end = UInt32(NSMaxRange(range))
-  let start = UInt32(range.location)
-  let bytes = source.utf8.count
-  guard let result = source.withCString({ exact_mac_markdown($0, bytes, start, end, op, "") })
-  else { return nil }
-  defer { exact_mac_markdown_free(result) }
-  let data = Data(bytesNoCopy: result, count: strlen(result), deallocator: .none)
-  return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-}
-
 extension SessionView {
   func textView(
     _ textView: UITextView, editMenuForTextIn range: NSRange,
@@ -94,27 +83,13 @@ final class MarkdownTextArea: MarkdownTextAreaBase {
 
   // One replacement gives list renumbering a single Undo step. UIKit owns plain newlines.
   fileprivate func applyMarkdown(_ command: String) -> Bool {
-    guard let result = runMarkdown(text, selectedRange, command),
-      let edits = result["replacements"] as? [[Any]], let first = edits.first,
-      let last = edits.last, let start = first[0] as? Int, let end = last[1] as? Int,
-      let caret = result["selection"] as? [Int], caret.count == 2
-    else { return false }
-    let span = NSRange(location: start, length: end - start)
-    let plain = edits.count == 1 && span == selectedRange && first[2] as? String == "\n"
-    if plain, command == "paragraph" || command == "newline" { return false }
-    let changed = NSMutableString(string: (text as NSString).substring(with: span))
-    for part in edits.reversed() {
-      guard let left = part[0] as? Int, let right = part[1] as? Int, let value = part[2] as? String
-      else { return false }
-      changed.replaceCharacters(
-        in: NSRange(location: left - start, length: right - left), with: value)
-    }
-    guard let from = position(from: beginningOfDocument, offset: start),
-      let to = position(from: beginningOfDocument, offset: end),
+    guard let edit = markdownEdit(textStorage, selectedRange, command),
+      let from = position(from: beginningOfDocument, offset: edit.span.location),
+      let to = position(from: from, offset: edit.span.length),
       let range = textRange(from: from, to: to)
     else { return false }
-    replace(range, withText: changed as String)
-    selectedRange = NSRange(location: caret[0], length: caret[1] - caret[0])
+    replace(range, withText: edit.text.string)
+    selectedRange = edit.selection
     return true
   }
 }
