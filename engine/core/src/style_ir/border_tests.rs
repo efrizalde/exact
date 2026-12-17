@@ -129,7 +129,9 @@ fn current_color_uses_local_ink_at_native_controls() {
     let plain = rule(P::APPEARANCE, V::Keyword(2));
     let pair = V::ColorPair([0x123456ff, 0xabcdefff]);
     let label = exact_kernel_style::style::roles::role("-exact-label").unwrap();
-    for value in [pair, V::ColorRole(label + 1), V::Color(0x123456ff)] {
+    let clear = literal::value(P::COLOR, literal::Literal::Str("transparent")).unwrap();
+    assert_eq!(clear, V::Color(0));
+    for value in [pair, V::ColorRole(label + 1), V::Color(0x123456ff), clear] {
         let color = rule(P::COLOR, value);
         let parent = compute(K::Container, None, &[solid, color]);
         for kind in [K::Button, K::Field, K::TextArea] {

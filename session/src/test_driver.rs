@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 pub use crate::origin::observed::start_observed_module_collection;
 pub use crate::test_faults::{Failure, Hit};
 
+mod unarranged;
+
 /// The source records kept by the hostless test session.
 #[derive(Clone, Copy)]
 pub enum CompileMode {
@@ -185,6 +187,10 @@ pub(crate) fn run_case<T>(
         faults: Faults::default(),
         settings: reloads(test).then(Arc::default),
     };
+    case.faults.lock().watch_failures = test
+        .steps
+        .iter()
+        .any(|step| matches!(step, Step::ExpectNoFailures { .. }));
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
         let ended = crate::close(&dir.0).map_err(|refusal| refusal.message)?;
@@ -387,6 +393,7 @@ fn run_lines(
     });
     let mut observed_hits = 0;
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
+    let mut watch = unarranged::Unarranged::default();
     for step in steps {
         if faults.lock().arm(step) {
             continue;
@@ -395,8 +402,12 @@ fn run_lines(
             |client: &mut Client| take_work_requests(client, faults, &mut observed_hits);
         match step {
             Step::Reload { .. } => {
+                if faults.lock().watch_failures {
+                    watch.observe(client, faults)?;
+                }
                 *client = restart()?;
                 observed_hits = faults.lock().hits.len();
+                watch.reload(observed_hits);
                 open_at_size(client, viewport)?;
             }
             Step::ExpectTree {
@@ -406,6 +417,16 @@ fn run_lines(
                 if *present != node.is_some() {
                     let verb = if *present { "have" } else { "omit" };
                     assertions.push(format!("expected tree to {verb} {target:?}"));
+                }
+            }
+            Step::ExpectFocused { target, .. } => {
+                let Answer::TestFocus(read) = call(client, Op::TestFocus(target.clone()))? else {
+                    return Err(format!("could not read focus for {target:?}"));
+                };
+                match read {
+                    Ok(true) => {}
+                    Ok(false) => assertions.push(format!("expected {target:?} to be focused")),
+                    Err(why) => assertions.push(why),
                 }
             }
             Step::ExpectDrag {
@@ -565,6 +586,10 @@ fn run_lines(
                         "expected wakelock {want}, the session has it {got}"
                     ));
                 }
+            }
+            Step::ExpectNoFailures { .. } => {
+                watch.observe(client, faults)?;
+                watch.report(assertions);
             }
             Step::ExpectNoRequests { .. } => {
                 let issued = take_requests(client)?;
@@ -736,6 +761,15 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         }
         Step::Back { .. } => Event::Back,
         Step::Clock { arg, .. } if arg == "data" || arg == "settle" => return settle(client),
+        Step::Clock { arg, .. } if arg.starts_with("until ") => {
+            return clock_until(client, arg);
+        }
+        Step::Clock { arg, .. } if arg == "held" || arg.starts_with("held ") => {
+            return Err("the hostless test cannot wait for held requests with `clock held`".into());
+        }
+        Step::Clock { arg, .. } if !arg.starts_with('+') => {
+            return Err(format!("the hostless test cannot seek to `clock {arg}`. Advance by an interval with `clock +N`."));
+        }
         Step::Clock { arg, .. } => {
             let (ms, real) =
                 interval(arg).ok_or("the test needs a finite nonnegative clock advance")?;
@@ -783,6 +817,50 @@ fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
         ));
     }
     Err(refused())
+}
+
+/// The parser writes the scalar as JSON. It can itself contain ` == ` or ` within `.
+fn clock_until(client: &Client, arg: &str) -> Result<(), String> {
+    use crate::api::{TestValue, Until};
+
+    let (path, rest) = arg
+        .strip_prefix("until state ")
+        .and_then(|s| s.split_once(" == "))
+        .ok_or("`clock until` takes `state <path> == <literal> within <ms>`")?;
+    let (literal, bound) = rest
+        .rsplit_once(" within ")
+        .ok_or("missing `within <ms>`")?;
+    let within_ms = bound
+        .parse::<u64>()
+        .ok()
+        .filter(|ms| (1..=3_600_000).contains(ms))
+        .ok_or("`within` takes positive whole milliseconds up to an hour")?;
+    let expected = match serde_json::from_str(literal) {
+        Ok(serde_json::Value::Null) => TestValue::None,
+        Ok(serde_json::Value::Bool(b)) => TestValue::Bool(b),
+        Ok(serde_json::Value::String(s)) => TestValue::Text(s),
+        Ok(serde_json::Value::Number(n)) => {
+            TestValue::Number(n.as_f64().ok_or("expected a finite number")?)
+        }
+        _ => return Err("`clock until state` needs a scalar literal".into()),
+    };
+
+    // The session checks on admission, on committed turns and at the wall-clock bound.
+    // Posting a clock event here would fire app timers while the test waits.
+    let until = Until::TestState {
+        path: path.into(),
+        expected,
+    };
+    let wait = Op::Wait {
+        until,
+        within_ms,
+        host: None,
+    };
+    match call(client, wait) {
+        Ok(Answer::Held(_)) => Ok(()),
+        Ok(_) => Err("the session did not answer the state wait".into()),
+        Err(why) => Err(format!("clock {arg}: {why}")),
+    }
 }
 
 /// The interval of a `clock +N` or `clock +N real` argument, spelled as the parser writes

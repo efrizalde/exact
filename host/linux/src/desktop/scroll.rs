@@ -3,6 +3,29 @@ use super::*;
 use exact_engine_api::ScrollPosition;
 use gtk4::{Adjustment, Overlay, ScrolledWindow, Viewport};
 
+// The ground can be as wide as an overflowing image. Feeding its
+// allocation back into layout prevents the next page from shrinking.
+pub(super) fn watch_size(
+    port: &ScrolledWindow,
+    notify: impl Fn(i32, i32) + 'static,
+) -> Rc<dyn Fn()> {
+    let viewport = port.downgrade();
+    let report: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(port) = viewport.upgrade() {
+            let w = port.hadjustment().page_size() as i32;
+            let h = port.vadjustment().page_size() as i32;
+            if w > 0 && h > 0 {
+                notify(w, h);
+            }
+        }
+    });
+    for axis in [port.hadjustment(), port.vadjustment()] {
+        let report = report.clone();
+        axis.connect_page_size_notify(move |_| report());
+    }
+    report
+}
+
 pub(super) struct Scroll {
     pub window: ScrolledWindow,
     pub content: Fixed,

@@ -775,7 +775,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Enclosing `component_uses` chain (outermost to innermost) encoded in `slot`'s occurrence
     /// address (`:len:u<use_idx>` segments), respecting `slot` caller-context pops (`s<slot_idx>`).
-    fn component_use_chain(&self, slot: SlotId) -> Vec<u32> {
+    pub fn component_use_chain(&self, slot: SlotId) -> Vec<u32> {
         let Some(row) = self.core.repeated_row(slot) else {
             return Vec::new();
         };

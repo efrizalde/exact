@@ -38,7 +38,7 @@ struct Table {
 
 pub(super) const DENSE_PARAGRAPH: usize = 1024;
 
-fn bmp_picture(c: u16) -> bool {
+pub(super) fn bmp_picture(c: u16) -> bool {
     c >= 0xa9
         && char::from_u32(u32::from(c)).is_some_and(exact_text_tables::is_extended_pictographic)
 }

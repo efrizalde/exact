@@ -85,7 +85,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
   private static let placeholderVisitBit: UInt64 = 1 << 63
 
-  fileprivate var backGuardsActive: Bool {
+  var backGuardsActive: Bool {
     #if BACK_GUARDS && RESIDENT
       return usesBackGuards
     #elseif BACK_GUARDS
@@ -181,9 +181,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           #if NATIVE_HINTS && DEVELOPMENT
             worked("navigation-stack", outlet)
           #endif
-          #if DEVELOPMENT
-            worked("back-pop-staged", outlet)
-          #endif
+          worked("back-pop-staged", outlet)
           pendingPops[outlet] = stack.last
           continue
         }
@@ -982,9 +980,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
 
     func updateBackGuard(_ entry: ExactSceneEntry) {
-      #if DEVELOPMENT
-        worked("back-guard-check", entry.node)
-      #endif
+      worked("back-guard-check", entry.node)
       guard entry.visit < Self.placeholderVisitBit else { return }
       let ownerNav: UINavigationController? =
         entry.modal_group != 0
@@ -1006,9 +1002,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         && (entry.backGuarded
           || (nav.topViewController === controller && inspectorGuardsDetail(self, nav)))
       guard (item.routeBackAction != nil) != guarded else { return }
-      #if DEVELOPMENT
-        worked("back-guard-update", entry.node)
-      #endif
+      worked("back-guard-update", entry.node)
       // backAction preserves UIKit's button appearance and replaces its tap action.
       // https://developer.apple.com/documentation/uikit/uinavigationitem/backaction
       item.routeBackAction =

@@ -154,7 +154,7 @@ where
                     && (matches!(name, "share" | "selectText" | "setRangeText")
                         || (name == "openURL" && n == 1)
                         || (name == "setSelectionRange" && n == 3)))
-                || (cfg!(target_os = "ios") && name == "scrollBy" && n == 3)
+                || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
                 || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
         });

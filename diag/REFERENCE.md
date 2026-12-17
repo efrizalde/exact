@@ -1481,7 +1481,7 @@ Failing input:
 Its record:
   error[verify.incomplete] finding: Verification coverage is incomplete
     verification coverage is incomplete (1 unknown)
-    actual    termination: app.contract:10:3: main entry `app`: Carried state `items` can change the list-step work in timer `poll`. The compiler cannot establish that it stays within 65,536 steps. Cap each list before iterating, for example `items.slice(0, 1)`.
+    actual    termination: app.contract:10:3: main entry `app`: Carried state `items` can change the list-step work in timer `poll`. The compiler cannot establish that it stays within 65,536 steps. Cap each list before iterating, for example `items.slice(0, 1)`. Or declare a bounded list type on the state slot, for example `state items: Item[256] = ...`.
     lost      The app is not verified until all open obligations are decided.
     fix       Read the rule for verify.incomplete: exact explain verify.incomplete [a step to complete]
     doc       diag/REFERENCE.md#verify.incomplete

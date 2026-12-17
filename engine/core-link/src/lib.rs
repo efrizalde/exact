@@ -815,10 +815,9 @@ fn emit_for_with_sites(
         property_mask |= exact_core_plan::DECODE_COMPONENTS;
     }
     if plan_uses_host_commands(p)
-        || (host == AdmissionHost::UIKit && plan_uses_element_scroll(p))
-        || (host == AdmissionHost::AppKit && admission.used.contains_key("command.scrollIntoView"))
         || (matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit)
-            && (admission.used.contains_key("command.share")
+            && (plan_uses_element_scroll(p)
+                || admission.used.contains_key("command.share")
                 || admission.used.contains_key("command.openURL")))
     {
         property_mask |= exact_core_plan::HOST_COMMANDS;

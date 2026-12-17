@@ -908,6 +908,7 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let linked = api::activity::Drawing {
         drawers: vec![chart.clone()],
         projector: Some(cards.clone()),
+        artwork: None,
     };
     let worker = root.join(api::live::FILE);
     std::fs::write(&worker, b"app worker").unwrap();
@@ -922,6 +923,9 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let bytes = seal(&mut app, &plan);
     let pin = checksum(&bytes);
     let local = linked.decode(&bytes, &pin, &worker).unwrap();
+    let mut changed = linked.clone();
+    changed.artwork = changed.projector.take();
+    assert!(changed.decode(&bytes, &pin, &worker).is_err());
     assert_eq!(local.placements[0].kind, "departure");
     assert!(api::activity::decode_queries(&bytes, &worker).is_err());
     #[cfg(feature = "page-activities")]
@@ -929,6 +933,7 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let swapped = api::activity::Drawing {
         drawers: vec![cards],
         projector: Some(chart),
+        artwork: None,
     };
     assert!(swapped.decode(&bytes, &pin, &worker).is_err());
     let mut next = app.clone();
@@ -988,6 +993,7 @@ fn seeded_activity_installed_page_retains_the_sealed_release() {
     let linked = api::activity::Drawing {
         drawers: vec![("chart".to_owned(), 1)],
         projector: None,
+        artwork: None,
     };
     let worker = root.join(api::live::FILE);
     std::fs::write(&worker, b"app worker").unwrap();

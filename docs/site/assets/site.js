@@ -725,10 +725,6 @@
 
   const sidebarList = document.querySelector('[data-testid="sidebar-list"]');
   if (sidebarList) {
-    const tabsBox = document.querySelector('[data-testid="tab-reference"]')?.parentElement;
-    const syncShadow = () => {
-      if (tabsBox) tabsBox.style.boxShadow = sidebarList.scrollTop > 0 ? '0 4px 12px rgba(0, 0, 0, 0.06)' : 'none';
-    };
     const currentItem = sidebarList.querySelector('[aria-current="page"]');
     if (currentItem) {
       const listRect = sidebarList.getBoundingClientRect();
@@ -736,8 +732,14 @@
       const target = sidebarList.scrollTop + (itemRect.top + itemRect.height / 2) - (listRect.top + listRect.height / 2);
       sidebarList.scrollTop = Math.max(0, Math.min(target, sidebarList.scrollHeight - sidebarList.clientHeight));
     }
-    syncShadow();
-    sidebarList.addEventListener('scroll', syncShadow, { passive: true });
+    const sidebarShown = document.querySelector('[data-testid="sidebar-shown"]');
+    if (sidebarShown) {
+      const syncScrolled = () => {
+        sidebarShown.dataset.sidebarScrolled = sidebarList.scrollTop > 0 ? 'true' : 'false';
+      };
+      sidebarList.addEventListener('scroll', syncScrolled, { passive: true });
+      syncScrolled();
+    }
   }
 
   document.documentElement.dataset.bootMs = String(Math.round(performance.now()));

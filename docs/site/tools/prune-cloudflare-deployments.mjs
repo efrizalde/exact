@@ -25,14 +25,14 @@ const { values: args } = parseArgs({
 });
 
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-const token = process.env.CLOUDFLARE_PAGES_API_TOKEN;
+const token = process.env.CLOUDFLARE_PAGES_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN;
 const project = args.project;
 const branch = args.branch;
 const keep = parseInt(args.keep, 10);
 const dryRun = args['dry-run'];
 
 if (!accountId || !token) {
-  console.error('Error: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_PAGES_API_TOKEN are required');
+  console.error('Error: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_PAGES_API_TOKEN (or CLOUDFLARE_API_TOKEN) are required');
   process.exit(1);
 }
 if (!project || !branch || Number.isNaN(keep)) {

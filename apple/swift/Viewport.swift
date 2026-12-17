@@ -12,6 +12,12 @@ import UIKit
     // document and the reader's position agree with it.
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
+    private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
+      guard !position.left else { return }
+      let x = position.offset.x + position.leading.x
+      stripReader = (contentSize, x, position.right, x)
+    }
+
     fileprivate func stripPosition(
       _ sides: UIEdgeInsets, _ previous: inout ViewportScrollInsets.Position?
     ) {
@@ -20,9 +26,8 @@ import UIKit
         stripReader = nil
         return
       }
-      if stripInsets != .zero && sides == .zero, let position = previous, !position.left {
-        let x = position.offset.x + position.leading.x
-        stripReader = (contentSize, x, position.right, x)
+      if stripReader == nil, stripInsets != .zero && sides == .zero, let position = previous {
+        rememberStripReader(position)
       } else if var saved = stripReader {
         let inset = adjustedContentInset
         let limit = max(0, contentSize.width + inset.left + inset.right - bounds.width)
@@ -47,6 +52,15 @@ import UIKit
     }
 
     func stripFrame(_ rect: CGRect) -> CGRect {
+      let next = extendedFrame(rect)
+      // The frame can widen before the same pass withdraws the side bands.
+      if stripInsets != .zero && next.width > bounds.width {
+        rememberStripReader(.init(self))
+      }
+      return next
+    }
+
+    private func extendedFrame(_ rect: CGRect) -> CGRect {
       CGRect(
         x: rect.minX - stripInsets.left, y: rect.minY,
         width: rect.width + stripInsets.left + stripInsets.right, height: rect.height)
@@ -55,7 +69,7 @@ import UIKit
     fileprivate func extendStrip(_ sides: UIEdgeInsets) {
       let rect = frame.inset(by: stripInsets)
       stripInsets = sides
-      frame = stripFrame(rect)
+      frame = extendedFrame(rect)
     }
 
     override var accessibilityFrame: CGRect {
@@ -444,8 +458,14 @@ import UIKit
           if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
             shift.x = position.leading.x - before.left
           }
-          if shift.y == 0 && followsNative(old.content.top, content.top, padding.top) {
-            shift.y = position.leading.y - before.top
+          // When a list extends under a bar, UIKit can move its origin
+          // in the same pass that the document gains top padding.
+          let followTop =
+            shift.y == 0
+            ? followsNative(old.content.top, content.top, padding.top)
+            : scroll.contentInsetAdjustmentBehavior == .automatic
+          if followTop {
+            shift.y += position.leading.y - before.top
           }
         }
         restoreScrollOrigin(scroll, position, rebase: rebase, shift: shift, searchY: searchY)
@@ -518,6 +538,14 @@ import UIKit
         operationWork["scroll-inset-writes", default: 0] += 1
       #endif
       return previous
+    }
+    func restoreBarReader(_ scroll: UIScrollView, _ prior: ViewportScrollInsets.Position) {
+      guard prior.height == scroll.contentSize.height else { return }
+      let live = ViewportScrollInsets.Position(scroll)
+      let lost = prior.offset.y + prior.leading.y - live.offset.y - live.leading.y
+      if prior.bottom ? !live.bottom : lost > 0.5 {
+        restoreScrollOrigin(scroll, prior, rebase: true)
+      }
     }
     private func restoreScrollOrigin(
       _ scroll: UIScrollView, _ position: ViewportScrollInsets.Position,

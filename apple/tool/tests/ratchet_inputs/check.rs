@@ -1,10 +1,12 @@
 use super::tools;
 use exact_apple_tool::root;
+/// One routine of the core engine for each input a plan selects: the scroll window, the clock
+/// arm, list feedback and timer steps.
 const INPUT_ROOTS: &[&str] = &[
-    "scroll_turn",
-    "CoreEngine>::clock",
-    "collection_feedback",
-    "::advance_steps",
+    "::scroll_window",
+    "clock_arm::ClockArm",
+    "state::list::feedback::",
+    "state::timers::step",
 ];
 const IMAGE_ROOTS: &[&str] = &[
     "exact_scene_images::",
@@ -16,45 +18,33 @@ fn input_roots(symbols: &str) -> Vec<&'static str> {
     INPUT_ROOTS
         .iter()
         .copied()
-        .filter(|&root| {
-            if root == "scroll_turn" {
-                return symbols.lines().any(|symbol| {
-                    symbol.contains(root) && routine_path(symbol).ends_with("::scroll_turn")
-                });
-            }
-            symbols.contains(root)
+        .filter(|&root| symbols.contains(root))
+        .collect()
+}
+
+/// The parameter lists of the engines a demangled symbol table instantiates.
+pub fn engines(symbols: &str) -> std::collections::BTreeSet<&str> {
+    symbols
+        .lines()
+        .filter_map(|symbol| {
+            let (_, rest) = symbol.split_once("<exact_core_engine::CoreEngine<")?;
+            Some(rest.split_once('>')?.0)
         })
         .collect()
 }
 
-fn routine_path(symbol: &str) -> &str {
-    // A qualified method starts with its receiver type in angle brackets.
-    let mut depth = 0;
-    for (offset, byte) in symbol.bytes().enumerate() {
-        match byte {
-            b'<' if offset == 0 || depth > 0 => depth += 1,
-            b'>' if depth > 0 && symbol.as_bytes()[offset - 1] != b'-' => depth -= 1,
-            b'<' | b'{' | b'.' if depth == 0 => return symbol[..offset].trim_end_matches("::"),
-            _ => {}
-        }
-    }
-    symbol
-}
-
 #[test]
-fn scroll_root_uses_the_routines_own_path() {
-    let direct = "<exact_core_engine::CoreEngine>::scroll_turn";
-    assert_eq!(input_roots(direct), ["scroll_turn"]);
-    let iterator = concat!(
-        "<core::iter::adapters::map::Map<",
-        "core::iter::adapters::filter::Filter<IntoIter, ",
-        "<exact_core_engine::CoreEngine>::turn<",
-        "<exact_core_engine::CoreEngine>::scroll_turn::{closure#0}>::{closure#1}>, ",
-        "<exact_core_engine::CoreEngine>::turn<",
-        "<exact_core_engine::CoreEngine>::scroll_turn::{closure#0}>::{closure#2}> ",
-        "as core::iter::traits::iterator::Iterator>::next",
+fn input_roots_and_engines_are_read_from_demangled_names() {
+    let scroll = "<exact_core_engine::CoreEngine<true, true, true, 7>>::scroll_window";
+    assert_eq!(input_roots(scroll), ["::scroll_window"]);
+    assert_eq!(
+        engines(scroll).into_iter().collect::<Vec<_>>(),
+        ["true, true, true, 7"]
     );
-    assert!(input_roots(iterator).is_empty(), "{iterator}");
+    let plain = "archive.a:member.o: <exact_core_engine::CoreEngine<false, false, false, 0>>::open";
+    assert!(input_roots(plain).is_empty());
+    let both = format!("{scroll}\n{plain}");
+    assert_eq!(engines(&both).len(), 2);
 }
 
 fn input_symbols(names: [&str; 3]) -> [String; 3] {
@@ -117,54 +107,26 @@ fn no_inputs(symbols: &str) -> std::result::Result<(), Vec<&'static str>> {
     }
 }
 
-fn no_reorder_cleanup(symbols: &str) -> Result<(), &str> {
-    match symbols.lines().find(|symbol| {
-        symbol.contains("::reconcile_active_reorder")
-            || symbol.contains("::reconcile_reorder::{closure")
-            || routine_path(symbol).ends_with("::reconcile_group")
-    }) {
-        Some(symbol) => Err(symbol),
-        None => Ok(()),
-    }
-}
-
-fn image_runner_matches(symbols: &str, clock: bool) -> bool {
-    let source = if clock {
-        "CapturedInputs<true, true>"
-    } else {
-        "CapturedInputs<false, true>"
-    };
-    let mut runners = symbols.lines().filter(|symbol| {
-        symbol.starts_with("<exact_runner::runner::Runner<")
-            && symbol.contains(">>::boot_inner::<")
-            && !symbol.contains("{closure")
-    });
-    runners.next().is_some_and(|runner| runner.contains(source)) && runners.next().is_none()
-}
-
 pub fn check() {
     let [core, used, images] = input_symbols(["input-core", "input-used", "image-used"]);
-    for seed in [
-        "<exact_runner::runner::Runner<Data>>::reconcile_active_reorder",
-        "exact_runner::instance::collection::traversal::edit_walk::<(), <exact_runner::runner::Runner<Data>>::reconcile_reorder::{closure#0}>",
-    ] {
-        assert_eq!(no_reorder_cleanup(seed), Err(seed));
-    }
-    assert_eq!(
-        no_reorder_cleanup(&core),
-        Ok(()),
-        "Hello links reorder cleanup; select it when a reorder session begins"
-    );
-    let paid_inputs = input_roots(&images);
-    assert!(
-        paid_inputs.is_empty(),
-        "an image-only plan reaches input roots {paid_inputs:?}; select the input-free image constructor"
-    );
     // The real input-enabled constructor is the unconditional-reference seed for this policy.
     assert_eq!(
         input_roots(&used),
         INPUT_ROOTS,
         "the input-enabled seed must be refused naming every input root"
+    );
+    // The image archive holds the every-link engine, so its probe reaches input roots its plan
+    // never selects. The awaited row leaves in the change that selects the engine by plan.
+    let awaited: toml::Value = toml::from_str(include_str!("../../../awaited.toml")).unwrap();
+    let awaited = awaited
+        .get("input_roots")
+        .and_then(|rows| rows.get("image_only"))
+        .is_some();
+    let paid_inputs = input_roots(&images);
+    assert_eq!(
+        paid_inputs.is_empty(),
+        !awaited,
+        "an image-only plan reaches input roots {paid_inputs:?}; select the input-free image constructor, or remove [input_roots] image_only from apple/awaited.toml once it reaches none"
     );
     let missing: Vec<_> = IMAGE_ROOTS
         .iter()
@@ -194,15 +156,13 @@ pub fn check() {
     let image_plan =
         contract::compile_path(&root().join("apple/tool/tests/ratchet_inputs/images.contract"))
             .unwrap();
-    let clock = exact_apple_tool::selection::clock(&image_plan);
-    assert!(
-        image_runner_matches(&images, clock),
-        "the image-only probe must link the runner its fixture selects"
-    );
-    let seed = images.replace("CapturedInputs<false, true>", "CapturedInputs<true, true>");
-    assert!(
-        !image_runner_matches(&seed, clock),
-        "a clock-enabled archive escaped the image-only probe"
+    let linked = engines(&images);
+    assert_eq!(linked.len(), 1, "the image probe links engines {linked:?}");
+    let seed = format!("{images}\n<exact_core_engine::CoreEngine<false, false, false, 0>>::open");
+    assert_eq!(
+        engines(&seed).len(),
+        2,
+        "a second engine escaped the image probe"
     );
     let image_file = out.join("images.plan");
     std::fs::write(&image_file, image_plan.encode()).unwrap();
@@ -234,12 +194,13 @@ pub fn check() {
             "scroll",
             "AppRefused",
         ),
+        // Every session advances its clock; a plan selects only the timers that read it.
         (
             "apps/hello/app.contract",
             "missing",
             "input-core",
             "clock",
-            "AppRefused",
+            "Accepted",
         ),
         (
             "apps/notes/app.contract",

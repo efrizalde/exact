@@ -610,7 +610,7 @@ pub fn heading(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::AccessibilityRole])
 }
 
-fn control_kind(
+pub fn control_kind(
     plan: &exact_plan::Plan,
     n: &exact_plan::NodesRow,
 ) -> Option<exact_schema::ControlKind> {

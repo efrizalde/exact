@@ -36,6 +36,9 @@ func exact_session_resize_with_insets(
 
 final class SessionView: NSView {
   let viewport = AppViewport()
+  var routeSheets: SessionView { self }
+  var fitChanges = 0
+  func fitChanged() { fitChanges += 1 }
   var samples: [ExactSafeAreaInsets] = []
   var ready = false
   var started = false
@@ -137,8 +140,12 @@ MainActor.assumeIsolated {
   view.verify(4)
   view.needsLayout = true
   view.verify(4)
+  precondition(view.fitChanges == 1)
+  view.viewport.applied(view, view.raw, Revision(viewports: [1]))
+  precondition(view.fitChanges == 1, "unchanged fit resampled sheets")
   view.cover = false
   view.viewport.applied(view, view.raw, Revision(viewports: [1]))
+  precondition(view.fitChanges == 2)
   view.verify(5)
   precondition(view.safeAreaInsets.top == 3)
   view.refused = true

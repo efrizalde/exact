@@ -550,6 +550,8 @@ extension SessionView {
     group: UInt32? = nil
   ) {
     let hidden = syncChromeBackBindings(for: entries)
+    let pending = group.map { deferPendingModalBarHidden(self, group: $0, hidden: hidden) } ?? false
+    if hidden && !pending { nav.setNavigationBarHidden(true, animated: false) }
     nav.navigationBar.prefersLargeTitles =
       entries.contains { chrome($0.node)?.large == 1 }
       || (nav.navigationBar.prefersLargeTitles && arrangementOwnsBar(self, nav))
@@ -560,8 +562,8 @@ extension SessionView {
       if !arrangementOwnsBar(self, c) { c.setContentScrollView(scroll, for: .top) }
       applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
     }
-    if let group, deferPendingModalBarHidden(self, group: group, hidden: hidden) { return }
-    nav.setNavigationBarHidden(hidden, animated: false)
+    if pending { return }
+    if !hidden { nav.setNavigationBarHidden(false, animated: false) }
     nav.view.layoutIfNeeded()
   }
   func applyNavigationChrome(
@@ -590,6 +592,11 @@ extension SessionView {
         let hidden =
           syncChromeBackBindings(for: colGroup)
           && !(results != nil && nav.topViewController === results)
+        // Clearing the visible item's large title collapses the bar. UIKit
+        // keeps that collapse on return, even for a list at its origin.
+        let pending =
+          col == 0 && deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden)
+        if hidden && !pending { nav.setNavigationBarHidden(true, animated: false) }
         nav.navigationBar.prefersLargeTitles =
           results != nil || colGroup.contains { chrome($0.node)?.large == 1 }
           || (nav.navigationBar.prefersLargeTitles && arrangementOwnsBar(self, nav))
@@ -604,8 +611,8 @@ extension SessionView {
           if !arrangementOwnsBar(self, c) { c.setContentScrollView(scroll, for: .top) }
           applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
         }
-        if col != 0 || !deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden) {
-          nav.setNavigationBarHidden(hidden, animated: false)
+        if !pending {
+          if !hidden { nav.setNavigationBarHidden(false, animated: false) }
           nav.view.layoutIfNeeded()
         }
       }

@@ -235,6 +235,19 @@ where
             .map_or_else(Vec::new, Session::failed_resources)
     }
 
+    /// The committed failure of a named send, including a reply that failed to decode.
+    pub fn failed_send(&self, name: &str) -> Option<String> {
+        let (_, Value::Option(Some(failure))) = self.session.as_ref()?.mutation_snapshot(name)?
+        else {
+            return None;
+        };
+        let message = match failure.as_ref() {
+            Value::Record(fields) => fields.get(1).and_then(Value::as_str),
+            _ => None,
+        };
+        Some(message.unwrap_or("failed").to_owned())
+    }
+
     /// Append a line to the open session's journal buffer.
     pub fn push_log(&mut self, line: String) {
         if let Some(session) = self.session.as_mut() {

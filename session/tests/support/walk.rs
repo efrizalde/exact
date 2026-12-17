@@ -206,6 +206,10 @@ fn steps(
     passes("answer the note", &e, 7, |_| true)?;
     let e = at("show the note", &["show", "title"])?;
     passes("show the note", &e, 7, |r| r["texts"] == json!(["Ideas"]))?;
+    let field = at("inspect the title field", &["inspect", "title"])?;
+    passes("inspect the title field", &field, 7, |r| {
+        r["text"].as_str().is_some_and(|s| s.starts_with("input "))
+    })?;
 
     let e = at(
         "type a title",
@@ -293,7 +297,7 @@ fn steps(
             && r["text"] == r#"text n.title color="note.ink" testId=`title-${formatId(n.id)}`"#
             && r["tokens"] == tokens
     })?;
-    lookups(&e, &at)?;
+    lookups(&e, &field["result"]["place"], &at)?;
     if host.is_none() {
         tokens(app, &before, commands)?;
     }
@@ -333,7 +337,7 @@ fn steps(
 /// that is no declaration is refused; one whose node is not mounted answers none.
 type Lookup<'a> = dyn Fn(&'static str, &[&str]) -> Result<Value, Wrong> + 'a;
 
-fn lookups(inspected: &Value, at: &Lookup<'_>) -> Result<(), Wrong> {
+fn lookups(inspected: &Value, field: &Value, at: &Lookup<'_>) -> Result<(), Wrong> {
     let p = &inspected["result"]["place"];
     let place = format!("app.contract:{}:{}", p["line"], p["col"]);
     let e = at("lookup the title's place", &["lookup", &place])?;
@@ -346,9 +350,10 @@ fn lookups(inspected: &Value, at: &Lookup<'_>) -> Result<(), Wrong> {
     })?;
     let e = at("lookup no declaration", &["lookup", "app.contract:1:1"])?;
     refused("lookup no declaration", &e, "session.no-target", 13)?;
-    let e = at("lookup what is not mounted", &["lookup", "app.contract:80"])?;
+    let place = format!("app.contract:{}", field["line"]);
+    let e = at("lookup what is not mounted", &["lookup", &place])?;
     passes("lookup what is not mounted", &e, 13, |r| {
-        r["nodes"] == json!([]) && r["declaration"]["line"] == 80
+        r["nodes"] == json!([]) && r["declaration"] == *field
     })
     .map(drop)
 }

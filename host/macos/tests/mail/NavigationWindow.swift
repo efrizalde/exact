@@ -401,6 +401,14 @@ extension ExactMacAppDelegate {
       host.take()
       precondition(host.snapshot!.header.revision == revision)
     }
+    for cover in [false, true] {
+      precondition(host.performAccessiblePress(find("sheet-fit")!))
+      until("sheet follows cover \(cover)") {
+        window.styleMask.contains(.fullSizeContentView) == cover
+          && editor.frame == (cover ? pane.bounds : pane.safeAreaRect)
+      }
+      precondition(editor.window === paneWindow && pane.safeAreaInsets.top == 35)
+    }
     report(nil)
     checkEdges(host.safeAreaInsets.top, host.bounds.size)
     report(pane)
@@ -630,8 +638,114 @@ extension ExactMacAppDelegate {
         precondition(
           choices.contentView.bounds.origin == origin, "sheet moved the reading position")
       }
+      // Keep the row in place across the padding minimum. Only a reader
+      // already at the end follows the end as the window changes height.
+      let clip = choices.contentView
+      let end = clip.scrollRange.maxY
+      let initial = content.bounds.size
+      for start in [CGFloat(0), end - 4, end, origin.y] {
+        clip.scroll(to: CGPoint(x: 0, y: start))
+        choices.reflectScrolledClipView(clip)
+        for (depth, shrink) in [(CGFloat(124), CGFloat(0)), (160, 48), (82, 16), (0, 0)] {
+          let size = CGSize(width: initial.width, height: initial.height - shrink)
+          options.setContentSize(size)
+          content.additionalSafeAreaInsets = NSEdgeInsets(top: depth, left: 0, bottom: 0, right: 0)
+          let padding = max(96, depth)
+          until("sheet top padding \(padding) for \(depth)") {
+            options.layoutIfNeeded()
+            let value = clearance(host.snapshot!.header.revision, id)
+            return choices.bounds.size == size && value?.padding.top == Float(padding)
+              && value?.credit.top == Float(depth)
+              && choices.scrollerInsets.top == depth && choices.contentInsets.top == 0
+          }
+          let shift = padding - 96
+          precondition(
+            clip.scrollRange.maxY == end + shift + shrink,
+            "sheet range \(clip.scrollRange) at \(depth)")
+          let expected = start == end ? clip.scrollRange.maxY : start == 0 ? 0 : start + shift
+          precondition(
+            clip.bounds.minY == expected,
+            "sheet at \(depth) moved \(start) to \(clip.bounds.minY), expected \(expected)")
+        }
+      }
+      let windowTop = host.safeAreaInsets.top
+      for visible in [false, true] {
+        documentToolbar?.isVisible = visible
+        until("document toolbar visibility \(visible) under nested sheet") {
+          guard let global = find("options-window-top").flatMap({ host.snapshot?.node($0) })
+          else { return false }
+          let top = host.safeAreaInsets.top
+          return (visible ? top == windowTop : top < windowTop) && CGFloat(global.height) == top
+        }
+        precondition(window.toolbar === documentToolbar && options.sheetParent === paneWindow)
+        precondition(choices.contentView.bounds.origin == origin && choices.scrollerInsets.top == 0)
+        precondition(pane.safeAreaInsets.top == 23)
+      }
     }
     checkSheetScroll()
+    let child = options.contentView!
+    let nestedEdges = NSEdgeInsets(top: 31, left: 17, bottom: 9, right: 13)
+    child.additionalSafeAreaInsets = nestedEdges
+    options.layoutIfNeeded()
+    until("nested sheet clearance") {
+      (mounted("options-list") as? SceneScrollView)?.scrollerInsets.top == 31
+    }
+    precondition(NSEdgeInsetsEqual(child.safeAreaInsets, nestedEdges))
+    precondition(pane.safeAreaInsets.top == 23)
+    for cover in [false, true] {
+      precondition(host.performAccessiblePress(find("options-fit")!))
+      until("nested sheets follow cover \(cover)") {
+        options.layoutIfNeeded()
+        return window.styleMask.contains(.fullSizeContentView) == cover
+          && mounted("page")?.frame == (cover ? pane.bounds : pane.safeAreaRect)
+          && mounted("options")?.frame == (cover ? child.bounds : child.safeAreaRect)
+      }
+      precondition(options.sheetParent === paneWindow && paneWindow.sheetParent === window)
+      let scroll = mounted("options-list") as! SceneScrollView
+      let button = mounted("options-fit")!
+      let screenFrame = options.convertToScreen(button.convert(button.bounds, to: nil))
+      let hit = host.contentHit(
+        at: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil))
+      precondition(
+        scroll.contentView.scrollRange.width == 0, "vertical sheet gained sideways travel")
+      precondition(scroll.contentView.scrollPosition.y == 160, "fit moved the reader")
+      precondition(scroll.scrollerInsets.left == (cover ? nestedEdges.left : 0))
+      precondition(scroll.scrollerInsets.right == (cover ? nestedEdges.right : 0))
+      precondition(button.accessibilityFrame() == screenFrame)
+      precondition(hit === button)
+    }
+    // With no side clearance, only the viewport resizes. The document
+    // stays the same size, even while the legal end moves twice.
+    child.additionalSafeAreaInsets = NSEdgeInsets(top: 31, left: 0, bottom: 9, right: 0)
+    let reader = mounted("options-list") as! SceneScrollView
+    let clip = reader.contentView
+    until("vertical sheet clearance") {
+      options.layoutIfNeeded()
+      return reader.scrollerInsets.left == 0 && clip.scrollRange.width == 0
+        && reader.documentView?.frame.width == child.bounds.width
+    }
+    let document = reader.documentView!.frame.size
+    let end = clip.scrollRange.maxY
+    for start in [end - 4, end] {
+      clip.scroll(to: CGPoint(x: 0, y: start))
+      reader.reflectScrolledClipView(clip)
+      precondition(clip.bounds.minY == start)
+      for cover in [false, true] {
+        precondition(host.performAccessiblePress(find("options-fit")!))
+        until("vertical fit \(cover)") {
+          options.layoutIfNeeded()
+          return reader.frame.size == (cover ? child.bounds : child.safeAreaRect).size
+            && reader.contentInsets.bottom == (cover ? 9 : 0)
+        }
+        precondition(
+          mounted("options-list") === reader && reader.documentView!.frame.size == document)
+        precondition(clip.scrollRange.maxY == (cover ? end : end + 31))
+        let expected = start == end ? clip.scrollRange.maxY : start
+        precondition(
+          clip.bounds.minY == expected,
+          "fit moved \(start) to \(clip.bounds.minY), expected \(expected)")
+      }
+    }
     options.cancelOperation(nil)
     until("proof page restored") {
       options.sheetParent == nil && macInputWindow(host) === paneWindow
