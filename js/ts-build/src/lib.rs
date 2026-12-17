@@ -401,6 +401,9 @@ fn run_bundler(
             .args([
                 "--bundle",
                 "--minify-syntax",
+                // Ibex supports public fields. Lowering them creates a helper with
+                // a dynamic key that admission must refuse.
+                "--supported:class-field=true",
                 "--format=esm",
                 "--platform=neutral",
                 "--main-fields=module,main",

@@ -162,7 +162,14 @@ extension SessionView {
     view.setImagePriority(
       lazy ? mountPriority : (mountPriority == .visible ? .visible : .lookahead))
     syncImageLoadSourceHook(self, id, n.generation, row?.kind ?? 0, source)
-    view.preferredSymbolConfiguration = row?.kind == 2 ? symbolPaint(style, tint) : nil
+    let paint = row?.kind == 2 ? symbolPaint(style, tint) : nil
+    if row?.kind == 2, let list = listSymbolConfiguration(snapshot, id) {
+      view.listSymbol = true
+      view.preferredSymbolConfiguration = paint.map { list.applying($0) } ?? list
+    } else {
+      view.listSymbol = false
+      view.preferredSymbolConfiguration = paint
+    }
     view.imageEdges = style?.extend ?? 0
     #if VECTORS
       view.templateCatalogue = vectorCatalogue

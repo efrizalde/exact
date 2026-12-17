@@ -567,3 +567,66 @@ fn digest_requires_a_direct_call_and_crypto_grant() {
         "{rewritten}"
     );
 }
+
+#[test]
+fn seeded_numeric_indices() {
+    let numeric = [
+        "for (let i = 0; i < 2; i++) a[i] = i;",
+        "function f(a) { const start = 1, offset = 2; return a[start + offset]; }",
+        "function f(a) { const i = -1; return a[i]; }",
+        "function f(a) { for (var b = a, i = 0; i < 3; i++) a[i] = b[i]; }",
+        "function f(a) { for (let i = 2; i >= 0; --i) a[i]++; }",
+        "function f(a) { for (var i = -1, n = a.length; ++i < n;) a[i] = i; }",
+        "function f(a) { let i = 0; i += 1; return a?.[i]; }",
+        "function f(a) { const i = 1; return () => a[i]; }",
+        "function f(a) { var i = 1; i = 3; i -= 2; return a[i + 1]; }",
+        "function f(a) { let i = 0; a[i++] = a[++i]; }",
+        "function f(a) { for (let i = a.length - 1; i >= 0; i--) a[i]; }",
+        "function f(a, flag) { return a[flag ? a.length - 1 : 0]; }",
+        "function f(a, flag) { if (flag) for (var i = 1; i > 0; i--) a[i]; }",
+        "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
+    ];
+    let unknown = [
+        "function f(a, i) { return a[i]; }",
+        "function f(a) { let i = 0; return i => a[i]; }",
+        "function f(a) { let i = 0; a[i]; i = 'word'; }",
+        "function f(a) { let i = 0; function set(x) { i = x; } return a[i]; }",
+        "function f(a) { let i = 0; i += 's'; return a[i]; }",
+        "function f(a) { let i = 0; [i] = a; return a[i]; }",
+        "function f(a) { let i = 0; for (i of a) a[i]; }",
+        "function f(a) { const [i] = [0]; return a[i]; }",
+        "function f(a) { const i = 0; return i[a]; }",
+        "function f(a) { const i = 0; return { [i]: a }; }",
+        "function f(a) { var i = 'word'; for (var i = 0; i < 3; i++) a[i]; }",
+        "function f(a) { a[i]; for (var i = 0; i < 3; i++) {} }",
+        "function f(a) { var i = 0; return () => a[i]; }",
+        "function f(a, flag) { if (flag) var i = 0; return a[i]; }",
+        "function f(a, flag) { if (flag) for (var i = 0; i < 3; i++) {} return a[i]; }",
+        "function f(a, i) { var i = 0; return a[i]; }",
+        "function f(a, i) { return a[i + 1]; }",
+        "function f(a, i) { return a[i++]; }",
+        "function f(a) { let i = 0; ({ i } = a); return a[i]; }",
+        "function f(a) { let i = 0; for (i in a) a[i]; }",
+        "function f(a) { const i = 0; return a[i + '0']; }",
+        "function f(a, i) { return a[i ? 0 : 'word']; }",
+        "function f(a, i) { return a[a[i] - 1]; }",
+        "let i = 0; function f(a) { return a[i]; }",
+        "function f(a) { let i = 0; return a[i];",
+    ];
+
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for src in unknown {
+            let report = admit_source(src, origin, Default::default());
+            assert!(
+                report.findings.iter().any(|f| f.symbol == "[<dynamic>]"),
+                "{origin:?} {src} {report:?}"
+            );
+        }
+        for src in numeric {
+            let (out, report) = admit_and_rewrite_traps(src, origin, Default::default())
+                .unwrap_or_else(|e| panic!("{origin:?} {src} {e:?}"));
+            assert!(report.passed());
+            assert_eq!(out, src);
+        }
+    }
+}

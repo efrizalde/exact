@@ -32,6 +32,7 @@ pub(super) struct Sites<const SELECT: u32> {
     /// retained map.
     pub(super) stacking_written: crate::stacking::Written,
     pub(super) plan: exact_core_plan::PlanRef,
+    pub(super) keyboard_policy: core::cell::OnceCell<Option<KeyboardPolicy>>,
     #[cfg(feature = "development")]
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
@@ -164,6 +165,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             stacking,
             stacking_written: Default::default(),
             plan: shared.clone(),
+            keyboard_policy: Default::default(),
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
@@ -262,15 +264,8 @@ impl<const SELECT: u32> Sites<SELECT> {
     pub(super) fn control(&self, site: Site) -> Option<&str> {
         site.control(&self.plan)
     }
-    /// Whether a row's site has a press handler, which an alert's close button reads.
-    #[cfg(exact_native)]
-    pub(super) fn pressed(
-        &self,
-        core: &exact_core_plan::paint::Reader<'_>,
-        host: &HostRow,
-    ) -> bool {
-        self.site(core, host.row.id)
-            .is_some_and(|(_, site)| site.press)
+    fn has_press(&self, core: &exact_core::CoreSession, slot: SlotId) -> bool {
+        self.site(core, slot).is_some_and(|(_, site)| site.press)
     }
     #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
     pub(super) fn button_caption(&self, core: &exact_core::CoreSession, row: &TextNode) -> bool {
@@ -347,7 +342,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut stacking_inputs = crate::stacking::Retained::new(&self.stacking_written);
         tables.sides.entries.clone_from(&entries.rows);
         #[cfg(exact_native)]
-        let mut navigation = self.navigation.then(crate::native::Navigation::default);
+        let mut navigation = self
+            .navigation
+            .then(|| crate::native::Navigation::new(&self.plan));
         #[cfg(exact_native)]
         let mut dialogs = crate::native::Dialogs::default();
         #[cfg(exact_native)]
@@ -385,7 +382,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-                dialogs.visit(&host, self.pressed(core, &host), native_links)?;
+                dialogs.visit(&host, self.has_press(core, host.row.id), native_links)?;
             }
             if SELECT & exact_core_plan::PAINT_ORDER != 0 {
                 if let Some(stacking) = &mut stacking {
@@ -415,7 +412,12 @@ impl<const SELECT: u32> Sites<SELECT> {
             core.table_work().count(|c| c.sites_projected += 1);
         }
         if self.back_guards && !tables.sides.entries.is_empty() {
-            structure::apply_back_guards(&reader, |n| numbers.id(n), &mut tables.sides.entries);
+            structure::apply_back_guards(
+                &reader,
+                |n| numbers.id(n),
+                |slot| self.has_press(core, slot),
+                &mut tables.sides.entries,
+            );
         }
         #[cfg(exact_native)]
         if let Some(emit) = native_links.and_then(|t| t.snap) {
@@ -646,7 +648,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-                let pressed = self.pressed(core, &host);
+                let pressed = self.has_press(core, host.row.id);
                 next.dialogs.visit(&host, pressed, self.native.copied())?;
             }
             next.tables.items[at] = self.row(core, host, &mut next.tables.sides)?;
@@ -724,7 +726,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             if self.dialogs {
                 let entry = crate::native::Dialogs::entry(
                     &host,
-                    self.pressed(core, &host),
+                    self.has_press(core, host.row.id),
                     self.native.copied(),
                 )?;
                 if !last.dialogs.independent(scene, node, Some(&entry)) {
@@ -1146,7 +1148,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         crate::native::press_feedback(sides, node, flags, paint.as_ref());
         let item = Node::new(node, generation, kind as u32, flags, x, y, width, height);
         if site.clips || flags & exact_scene::flag::SCROLLS != 0 {
-            publish_overflow::<SELECT>(sides, &host, site.clips, extended, &item)?;
+            publish_overflow::<SELECT>(
+                sides,
+                &host,
+                site.clips,
+                extended,
+                &item,
+                computed_style.as_deref(),
+            )?;
         }
         let fields = crate::carried::display_fields(row, kind).map_err(fault)?;
         #[cfg(exact_canvas_images)]
@@ -1231,10 +1240,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
-        if kind == Kind::NativeView {
-            if let Some(payload) = crate::carried::native_view_payload(&row.properties) {
-                insert(sides, exact_scene::NativeViewData::new(node), payload);
-            }
+        if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {
+            insert(sides, exact_scene::NativeViewData::new(node), payload);
         }
         #[cfg(exact_vectors)]
         if matches!(kind, Kind::Svg | Kind::SvgPart) {

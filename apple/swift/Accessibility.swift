@@ -140,7 +140,7 @@ import UIKit
       let role = snapshot.role(id)
       let state = accessState(id)
       let previous = presentedStates.updateValue(state, forKey: id) ?? 0
-      var traits = role.access?.traits ?? role.traits
+      var traits = role.access?.traits ?? role.traits(for: n.kind)
       traits.formUnion(stateTraits(state))
       if n.flags & SceneFlag.disabled != 0 {
         traits.insert(.notEnabled)
@@ -211,7 +211,7 @@ import UIKit
     }
     func accessibleTree(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
       guard let snapshot = snapshot else { return [] }
-      let covered = coveredSearchRoots(self)
+      let covered = coveredControllerRoots(self)
       // UIKit can request a sheet or route directly, below a hidden group.
       if let root, let parent = UInt32(exactly: snapshot.parent(root)),
         accessPathHidden(parent, in: snapshot, covered: covered)
@@ -286,8 +286,9 @@ import UIKit
                 synthesized.accessibilityLabel = snapshot.text(id)
               }
             #endif
-            synthesized.accessibilityTraits = (role.access?.traits ?? role.traits).union(
-              stateTraits(state))
+            synthesized.accessibilityTraits =
+              (role.access?.traits ?? role.traits(for: snapshot.node(id)?.kind)).union(
+                stateTraits(state))
             synthesized.accessibilityValue = rangeValue(id, role, state)
             synthesized.accessibilityContainerType = .none
             synthesized.accessibilityViewIsModal = false
@@ -333,7 +334,7 @@ import UIKit
     }
     func announceModal() {
       guard let snapshot = snapshot, openModal != nil || snapshot.hasModal else { return }
-      let covered = coveredSearchRoots(self)
+      let covered = coveredControllerRoots(self)
       let open = snapshot.order.last {
         snapshot.role($0).access?.modal == true
           && accessReachable($0, in: snapshot, covered: covered)
@@ -461,7 +462,7 @@ import UIKit
         #else
           let previous = candidates(before)
         #endif
-        let previousCover = previous.isEmpty ? nil : coveredSearchRoots(self)
+        let previousCover = previous.isEmpty ? nil : coveredControllerRoots(self)
         let prior = Dictionary(
           uniqueKeysWithValues: previous.compactMap { id in
             status(id, previousCover).map { (id, $0) }
@@ -500,7 +501,7 @@ import UIKit
           // in the applied scene's order, whichever row named it. An id says which node
           // and never which is announced first.
           let now = CACurrentMediaTime()
-          let currentCover = visits.isEmpty ? nil : coveredSearchRoots(self)
+          let currentCover = visits.isEmpty ? nil : coveredControllerRoots(self)
           let changed = visits.compactMap { id -> (UInt32, String, Bool)? in
             guard let (generation, text) = status(id, currentCover), !text.isEmpty,
               prior[id]?.0 != generation || prior[id]?.1 != text
@@ -602,6 +603,14 @@ import UIKit
   func disposeAccess(_ view: SessionView) { view.clearAccessibilityState() }
 #endif
 
+@MainActor
+func coveredControllerRoots(_ host: SessionView) -> Set<UInt32>? {
+  let covered = coveredSearchRoots(host)
+  guard let panes = coveredArrangementRoots(host) else { return covered }
+  return covered?.union(panes) ?? panes
+}
+
+@inline(__always) private func coveredArrangementRoots<T: UIView>(_: T) -> Set<UInt32>? { nil }
 @inline(__always) func coveredSearchRoots<T: UIView>(_: T) -> Set<UInt32>? { nil }
 @inline(__always) private func syncSeparatorHook<T: UIView>(_: T, _: UIView, _: UInt32, _: Bool) {}
 @inline(__always) private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }

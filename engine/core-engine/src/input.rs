@@ -1161,6 +1161,31 @@ where
         core::mem::take(&mut self.window.resolved_host_commands)
     }
 
+    /// The AppKit presenter applies an instant reveal with its scene or
+    /// discards it on refusal. Keep mixed effects in worker order.
+    #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+    pub fn take_frame_reveals(&mut self, shown: Acknowledgement) -> Vec<HostCommand> {
+        use HostCommand::{Reveal, RevealInsets};
+        use RevealPosition::Align;
+        let dialogs = &self.view.dialogs.in_flight;
+        let flight = &mut self.window.in_flight_host_commands;
+        if let Some((_, commands)) = flight {
+            let instant = |cmd: &HostCommand| {
+                matches!(
+                    cmd,
+                    RevealInsets(..) | Reveal(_, Align { smooth: false, .. })
+                )
+            };
+            if dialogs.as_ref().is_none_or(|(_, d)| d.is_empty())
+                && matches!(commands.last(), Some(Reveal(..)))
+                && commands.iter().all(instant)
+            {
+                return state::take_commands(flight, shown);
+            }
+        }
+        Vec::new()
+    }
+
     /// Drain host commands bound to an acknowledged revision (in exact post-apply order).
     #[cfg(not(exact_core_no_std))]
     pub fn take_acknowledged_host_commands(
@@ -1170,17 +1195,8 @@ where
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return Vec::new();
         }
-        let mut out = match self.window.in_flight_host_commands.take() {
-            Some((ack, cmds)) if ack == shown => cmds,
-            Some(other) => {
-                self.window.in_flight_host_commands = Some(other);
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
-        if !self.window.resolved_host_commands.is_empty() {
-            out.append(&mut self.window.resolved_host_commands);
-        }
+        let mut out = state::take_commands(&mut self.window.in_flight_host_commands, shown);
+        out.append(&mut self.window.resolved_host_commands);
         out
     }
 

@@ -52,6 +52,15 @@ pub(crate) fn sized(r: &exact_scene::text::Measurement<'_>) -> (String, f32, f32
     (text, r.runs[0].style.font_size, width)
 }
 
+pub(crate) fn grid_engine(plan: &Plan, id: u64, height: f32) -> CoreEngine {
+    let viewport = Viewport {
+        width: 320.,
+        height,
+        font: 16.,
+    };
+    CoreEngine::new(plan, id, test_host(viewport)).unwrap()
+}
+
 /// A grid measurer for the crate's own tests: half the size per character, one size a line.
 pub(crate) fn test_host(viewport: Viewport) -> HostInputs {
     struct Grid;

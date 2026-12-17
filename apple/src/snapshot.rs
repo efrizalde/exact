@@ -287,6 +287,14 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
         let mut max_y = 0.0f32;
         for &id in ids {
             let Some(item) = scene.item(id) else { continue };
+            // UIKit mounts a commanded dialog in its own controller or storage, outside this scroll view.
+            #[cfg(exact_native)]
+            if scene
+                .row::<exact_scene::Dialog>(id)
+                .is_some_and(|(dialog, _)| dialog.commanded != 0)
+            {
+                continue;
+            }
             let x = ox + item.node.x;
             let y = oy + item.node.y;
             let w = item.node.width;
@@ -525,6 +533,12 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
         Some(exact_scene::Table::DropTarget) => (*raw.cast::<Held>())
             .scene
             .row::<exact_scene::DropTarget>(node as u32)
+            .map(|(_, s)| s.as_str()),
+        #[cfg(exact_native)]
+        Some(exact_scene::Table::Entry) => (*raw.cast::<Held>())
+            .scene
+            .rows::<exact_scene::Entry>()
+            .get(&node)
             .map(|(_, s)| s.as_str()),
         #[cfg(exact_native)]
         Some(exact_scene::Table::Href) => (*raw.cast::<Held>())

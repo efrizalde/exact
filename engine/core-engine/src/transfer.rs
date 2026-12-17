@@ -1,7 +1,9 @@
 //! Shared drag representations and drop event values (LLP 1263.003).
+#![cfg(any(exact_native, feature = "typed-drag", feature = "development"))]
 use exact_core::scene_delta::{columns::Value, Properties};
 use exact_schema::PropId;
 
+#[cfg(any(exact_native, feature = "typed-drag"))]
 pub(super) fn drop_policy(props: &Properties) -> Option<(String, String)> {
     let columns = props.carried()?;
     let Some(Value::Str(kind)) = columns.get(PropId::DropAccept as u16) else {
@@ -31,6 +33,7 @@ pub(super) fn local_drop(
     payload(props, kind, data, [x, y, dx, dy], event)
 }
 
+#[cfg(any(exact_native, feature = "typed-drag"))]
 pub(super) fn accepts(accepted: &str, rejected: &str, kind: &str, data: &str) -> bool {
     if kind != accepted {
         return false;
@@ -42,6 +45,7 @@ pub(super) fn accepts(accepted: &str, rejected: &str, kind: &str, data: &str) ->
     !rejected.split_terminator('\n').any(|item| item == id)
 }
 
+#[cfg(any(exact_native, feature = "typed-drag"))]
 pub(super) fn payload(
     props: &Properties,
     kind: &str,

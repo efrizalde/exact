@@ -94,24 +94,32 @@ impl<const FACTOR: u32> Lcg<FACTOR> {
     }
 
     fn sentence(&mut self, words: usize) -> String {
-        let mut text = WORDS[self.index(WORDS.len())].to_owned();
+        let mut text = String::with_capacity(words * 12);
+        self.append_sentence(&mut text, words);
+        text
+    }
+
+    fn append_sentence(&mut self, text: &mut String, words: usize) {
+        let start = text.len();
+        text.push_str(WORDS[self.index(WORDS.len())]);
+        text[start..start + 1].make_ascii_uppercase();
         for _ in 1..words {
             text.push(' ');
             text.push_str(WORDS[self.index(WORDS.len())]);
         }
-        text[..1].make_ascii_uppercase();
         text.push('.');
-        text
     }
 
     fn paragraph(&mut self, sentences: usize) -> String {
-        (0..sentences)
-            .map(|_| {
-                let words = 8 + self.index(10);
-                self.sentence(words)
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut text = String::with_capacity(sentences * 128);
+        for i in 0..sentences {
+            if i > 0 {
+                text.push(' ');
+            }
+            let words = 8 + self.index(10);
+            self.append_sentence(&mut text, words);
+        }
+        text
     }
 }
 

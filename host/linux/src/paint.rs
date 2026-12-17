@@ -6,13 +6,16 @@
 //! one pixel frame, and the control the keys are on shown with ink and ground swapped.
 
 use crate::font;
-use crate::frame::{faded, inner, Clip, Frame, Picture, Radii, Rect, SQUARE};
+use crate::frame::{faded, inner, Clip, Frame, Grid, Picture, Radii, Rect, SQUARE};
 use crate::navigation::Navigation;
 use exact_core_engine::{TerminalCompanion, TerminalNodeMeta};
 use exact_scene::text::WhiteSpace;
 use exact_scene::{flag, state, Authored, ClipRect, Font, Heading, Kind, Paint, PaintOrder};
 use exact_scene::{Snapshot, Text, TextColour, TextStyle};
 use std::collections::HashMap;
+
+mod offsets;
+pub use offsets::Effects;
 
 /// The display's ground and ink, and the pair a disabled control is drawn in.
 pub const GROUND: u32 = 0xffff_ffff;
@@ -222,38 +225,124 @@ pub fn paint(view: &View<'_>) -> Painted {
     )
 }
 
-/// One opaque fill in paint order. Clipping does not move the corners.
+/// The current label in paint order. Button titles follow their background
+/// and precede the focus indicator.
+#[derive(Clone, Copy)]
+pub struct Label<'a> {
+    pub id: u32,
+    pub text: &'a str,
+    pub rect: Rect,
+    pub clip: Clip,
+    pub ink: u32,
+    pub button: bool,
+    pub white_space: WhiteSpace,
+}
+
+pub trait Native {
+    /// A scaled surface supplies all its own text. Controls and scroll
+    /// ports keep their layout coordinates for input.
+    fn grid(&self) -> Grid {
+        Grid::ONE
+    }
+
+    /// A separate surface takes the whole face.
+    fn delegate(&mut self, _id: u32, _kind: Kind, _rect: Rect) -> bool {
+        false
+    }
+
+    /// A native painter owns every label or none. It may record a label
+    /// at the current position in the batch until the first CPU draw.
+    fn label(
+        &mut self,
+        _view: &View<'_>,
+        _frame: &mut Frame,
+        _label: Label<'_>,
+        _batch: &mut Option<&mut Vec<Quad>>,
+    ) -> bool {
+        false
+    }
+
+    fn pending(&self) -> bool {
+        false
+    }
+
+    fn replay(&mut self, _frame: &mut Frame, _quads: &[Quad]) {}
+}
+
+impl<F: FnMut(u32, Kind, Rect) -> bool> Native for F {
+    fn delegate(&mut self, id: u32, kind: Kind, rect: Rect) -> bool {
+        self(id, kind, rect)
+    }
+}
+
+const MAX_QUADS: usize = 65536;
+const MAX_EDGE: i32 = 16384;
+
+/// A fill or one cell of the bitmap strike. Clipping preserves the original origin.
 #[derive(Clone, Copy, Debug)]
 pub struct Quad {
     pub rect: Rect,
     pub clip: Rect,
-    pub radius: i32,
+    pub radius: u16,
+    pub glyph: Option<u8>,
     pub rgba: u32,
 }
 
 impl Quad {
     pub fn rasterize(&self, frame: &mut Frame) {
-        frame.fill(
-            self.rect,
-            [(self.radius, self.radius); 4],
-            Clip::to(self.clip),
-            self.rgba,
-        );
+        self.replay::<true>(frame)
+    }
+
+    fn replay<const HARDWARE: bool>(&self, frame: &mut Frame) {
+        let clip = Clip::to(self.clip);
+        if let Some(index) = self.glyph.filter(|_| HARDWARE) {
+            let ch = char::from_u32(font::FIRST + u32::from(index)).unwrap();
+            frame.text(
+                ch.encode_utf8(&mut [0; 4]),
+                self.rect.x,
+                self.rect.y,
+                self.rect.w as u32 / u16::BITS,
+                clip,
+                self.rgba,
+            );
+        } else {
+            let r = i32::from(self.radius);
+            frame.fill(self.rect, [(r, r); 4], clip, self.rgba);
+        }
     }
 }
 
 fn ground(frame: &mut Frame) {
-    let pixels = std::mem::take(&mut frame.pixels);
-    *frame = Frame::with_pixels(frame.width, frame.height, GROUND, pixels);
+    let count = (frame.width * frame.height) as usize;
+    if frame.pixels.capacity() < count {
+        *frame = Frame::new(frame.width, frame.height, GROUND);
+    } else {
+        frame.pixels.clear();
+        frame.pixels.resize(count, crate::frame::opaque(GROUND));
+    }
 }
 
 /// On the first unsupported operation, finish the prefix on the CPU and
 /// keep the remainder of this walk there. No second traversal or reordering.
-fn flush(frame: &mut Frame, batch: &mut Option<&mut Vec<Quad>>) {
+pub fn finish<const HARDWARE: bool>(
+    frame: &mut Frame,
+    batch: &mut Option<&mut Vec<Quad>>,
+    native: &mut impl Native,
+) {
+    if !native.pending() {
+        flush::<HARDWARE>(frame, batch);
+    } else if let Some(quads) = batch.take() {
+        ground(frame);
+        native.replay(frame, quads);
+        quads.clear();
+    }
+}
+
+fn flush<const HARDWARE: bool>(frame: &mut Frame, batch: &mut Option<&mut Vec<Quad>>) {
     if let Some(quads) = batch.take() {
         ground(frame);
         for quad in quads.drain(..) {
-            quad.rasterize(frame);
+            quad.replay::<HARDWARE>(frame);
         }
     }
 }
@@ -273,15 +362,20 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     navigation: &Navigation,
     base: Option<Frame>,
     pixels: Vec<u32>,
-    native: &mut impl FnMut(u32, Kind, Rect) -> bool,
+    native: &mut impl Native,
     mut batch: Option<&mut Vec<Quad>>,
     effect: &impl Fn(u32) -> Effect,
     previous: Option<&Painted>,
 ) -> Painted {
-    let (width, height) = view.size;
+    let bounds = Rect {
+        w: view.size.0 as i32,
+        h: view.size.1 as i32,
+        ..Rect::default()
+    };
+    let surface = native.grid().rect(bounds);
     let mut frame = Frame {
-        width,
-        height,
+        width: surface.w as u32,
+        height: surface.h as u32,
         pixels,
     };
     if let Some(quads) = &mut batch {
@@ -298,7 +392,6 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         visited: 0,
         rows: None,
     };
-    let bounds = out.frame.bounds();
     let whole = Inherited {
         moving: false,
         origin: (0.0, 0.0),
@@ -307,7 +400,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         alpha: 255,
     };
     for &root in view.snapshot.roots() {
-        node(
+        node::<HARDWARE>(
             view, &mut out, root, whole, false, navigation, native, &mut batch, effect, previous,
         );
     }
@@ -318,15 +411,15 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         // What is behind an open dialog takes no input while it is open.
         out.controls.clear();
         out.scrollers.clear();
-        flush(&mut out.frame, &mut batch);
-        out.frame.fill(bounds, SQUARE, whole.clip, SCRIM);
+        finish::<HARDWARE>(&mut out.frame, &mut batch, native);
+        out.frame.fill(surface, SQUARE, Clip::to(surface), SCRIM);
         // The dialog is centred on the display, wherever layout left its box.
         let centre = |side: u32, length: f32| ((side as f32 - length) / 2.0).max(0.0).round();
         let origin = (
             centre(view.size.0, record.width) - record.x,
             centre(view.size.1, record.height) - record.y,
         );
-        node(
+        node::<HARDWARE>(
             view,
             &mut out,
             dialog,
@@ -359,7 +452,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             view.size,
         );
         let origin = (x as f32 - record.x, y as f32 - record.y);
-        node(
+        node::<HARDWARE>(
             view,
             &mut out,
             id,
@@ -373,7 +466,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         );
     }
     if let Some(quads) = batch {
-        if HARDWARE && !quads.is_empty() {
+        if HARDWARE && (!quads.is_empty() || native.pending()) {
             // The device clears its own target. A previous CPU frame can retire.
             out.frame.pixels = Vec::new();
         } else {
@@ -403,14 +496,14 @@ fn is_dialog(meta: Option<&TerminalNodeMeta>) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn node(
+fn node<const HARDWARE: bool>(
     view: &View<'_>,
     out: &mut Painted,
     id: u32,
     from: Inherited,
     top_root: bool,
     navigation: &Navigation,
-    native: &mut impl FnMut(u32, Kind, Rect) -> bool,
+    native: &mut impl Native,
     batch: &mut Option<&mut Vec<Quad>>,
     effect: &impl Fn(u32) -> Effect,
     previous: Option<&Painted>,
@@ -439,7 +532,8 @@ fn node(
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
     let own_ink = text_ink(snapshot, id);
     let ink = own_ink.unwrap_or(from.ink);
-    let delegated = native(id, kind, rect);
+    let delegated = native.delegate(id, kind, rect);
+    let grid = native.grid();
     // GTK composes the controls over a canvas and moves a gesture subtree.
     // Baking the same backgrounds underneath would double their opacity.
     let moving = from.moving
@@ -456,34 +550,48 @@ fn node(
         if let Some(background) = sample.background {
             paint.background_light = background;
         }
-        padding = boxed(&mut out.frame, &paint, rect, radii, from.clip, alpha, batch);
+        padding = boxed::<HARDWARE>(
+            &mut out.frame,
+            &paint,
+            (rect, radii),
+            from.clip,
+            alpha,
+            batch,
+            native,
+        );
     }
     let source = meta.and_then(|m| m.image_source.as_deref());
     if let Some(picture) = source.and_then(|source| view.pictures.get(source)) {
-        flush(&mut out.frame, batch);
+        finish::<HARDWARE>(&mut out.frame, batch, native);
         let fit = meta.map_or(0, |m| m.object_fit);
         let (iw, ih) = (picture.width.into(), picture.height.into());
         let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
         let dest = Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h);
-        out.frame.picture(picture, dest, from.clip.within(rect));
+        out.frame
+            .picture(picture, grid.rect(dest), grid.clip(from.clip.within(rect)));
     }
-    if kind.drawn_by_role() || kind == Kind::Text {
-        flush(&mut out.frame, batch);
+    if !HARDWARE && (kind.drawn_by_role() || kind == Kind::Text) {
+        finish::<HARDWARE>(&mut out.frame, batch, native);
     }
     if kind.drawn_by_role() && !delegated {
         let disabled = record.flags & flag::DISABLED != 0;
-        radii = face(view, out, id, kind, rect, from.clip, alpha, disabled);
+        radii = face::<HARDWARE>(
+            view, out, id, kind, rect, from.clip, alpha, disabled, batch, native,
+        );
     } else if kind == Kind::Text && !delegated {
         if let Some((_, text)) = snapshot.row::<Text>(id) {
-            lines(
-                view,
-                &mut out.frame,
+            let label = Label {
                 id,
                 text,
                 rect,
-                from.clip,
-                faded(ink, alpha),
-            );
+                clip: from.clip,
+                ink: faded(ink, alpha),
+                button: false,
+                white_space: white_space(view, id),
+            };
+            if !native.label(view, &mut out.frame, label, batch) {
+                lines::<HARDWARE>(view.snapshot, &mut out.frame, label, batch);
+            }
         }
     }
     let reachable = flag::PRESSABLE | flag::EDITABLE | flag::FOCUSABLE;
@@ -560,22 +668,23 @@ fn node(
                 {
                     out.controls.push(target);
                 } else {
-                    node(
+                    node::<HARDWARE>(
                         view, out, child, below, false, navigation, native, batch, effect, None,
                     );
                 }
             }
         } else {
             for &child in children.iter() {
-                node(
+                node::<HARDWARE>(
                     view, out, child, below, false, navigation, native, batch, effect, None,
                 );
             }
         }
     }
     if view.focus == Some(id) {
-        flush(&mut out.frame, batch);
-        out.frame.invert(rect, radii, from.clip);
+        finish::<HARDWARE>(&mut out.frame, batch, native);
+        out.frame
+            .invert(grid.rect(rect), grid.radii(radii), grid.clip(from.clip));
     }
 }
 
@@ -614,43 +723,149 @@ fn corners(paint: &Paint) -> Radii {
     .map(|(rx, ry)| (rx.round() as i32, ry.round() as i32))
 }
 
+fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32) -> bool {
+    let seen = rect.intersect(clip.rect);
+    if seen.is_empty() {
+        return true;
+    }
+    // Keep doubled distances and their squared sum within signed 32 bits.
+    if rgba & 255 != 255
+        || clip.round.is_some()
+        || radii != [(radii[0].0, radii[0].0); 4]
+        || rect.w.max(rect.h) > MAX_EDGE
+        || quads.len() >= MAX_QUADS
+    {
+        return false;
+    }
+    quads.push(Quad {
+        rect,
+        clip: seen,
+        rgba,
+        glyph: None,
+        radius: crate::frame::fitted(rect, radii)[0].0 as u16,
+    });
+    true
+}
+
+fn caption<const HARDWARE: bool>(
+    frame: &mut Frame,
+    batch: &mut Option<&mut Vec<Quad>>,
+    line: &str,
+    (x, y): (i32, i32),
+    scale: u32,
+    clip: Clip,
+    rgba: u32,
+) {
+    if let Some(quads) = batch.as_mut().filter(|_| HARDWARE) {
+        let start = quads.len();
+        if clip.round.is_none()
+            && rgba & 255 == 255
+            && scale <= MAX_EDGE as u32 / font::LINE.max(u16::BITS)
+        {
+            let mut cell = Rect {
+                x,
+                y,
+                w: (u16::BITS * scale) as i32,
+                h: (font::LINE * scale) as i32,
+            };
+            if clip.rect.is_empty() || y >= clip.rect.y + clip.rect.h || y + cell.h <= clip.rect.y {
+                return;
+            }
+            for ch in line.chars() {
+                if cell.x >= clip.rect.x + clip.rect.w {
+                    break;
+                }
+                let index = font::glyph_index(ch);
+                let seen = cell.intersect(clip.rect);
+                if !seen.is_empty() && ch != ' ' {
+                    if quads.len() >= MAX_QUADS || index > u8::MAX as usize {
+                        // Replay earlier lines exactly once, then paint this whole line.
+                        quads.truncate(start);
+                        flush::<HARDWARE>(frame, batch);
+                        return frame.text(line, x, y, scale, clip, rgba);
+                    }
+                    quads.push(Quad {
+                        rect: cell,
+                        clip: seen,
+                        rgba,
+                        radius: 0,
+                        glyph: Some(index as u8),
+                    });
+                }
+                cell.x += i32::from(font::GLYPHS[index].0) * scale as i32;
+            }
+            return;
+        }
+        flush::<HARDWARE>(frame, batch);
+    }
+    frame.text(line, x, y, scale, clip, rgba);
+}
+
+// Snapping a one-unit border can leave different radii on the four
+// inner corners. Only the short bands at the ends need individual rows.
+fn control_inset(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32) -> bool {
+    if radii == [(radii[0].0, radii[0].0); 4] {
+        return solid(quads, rect, radii, clip, rgba);
+    }
+    let band = radii.iter().map(|r| r.1).max().unwrap();
+    if band > 32 || clip.round.is_some() {
+        return false;
+    }
+    let shape = Clip {
+        rect,
+        round: Some((rect, radii)),
+    };
+    let mut y = rect.y;
+    let bottom = rect.y + rect.h;
+    while y < bottom {
+        let (x, end) = shape.columns(y, rect.x, rect.x + rect.w);
+        let h = if y == rect.y + band {
+            (rect.h - 2 * band).max(1)
+        } else {
+            1
+        };
+        let row = Rect {
+            x,
+            y,
+            w: end - x,
+            h,
+        };
+        if !solid(quads, row, SQUARE, clip, rgba) {
+            return false;
+        }
+        y += h;
+    }
+    true
+}
+
 /// An authored background and border. Returns the box's padding edge.
-fn boxed(
+fn boxed<const HARDWARE: bool>(
     frame: &mut Frame,
     paint: &Paint,
-    rect: Rect,
-    radii: Radii,
+    (rect, radii): (Rect, Radii),
     clip: Clip,
     alpha: u32,
     batch: &mut Option<&mut Vec<Quad>>,
+    native: &mut impl Native,
 ) -> (Rect, Radii) {
+    let grid = native.grid();
+    let area = grid.rect(rect);
+    let corners = grid.radii(radii);
+    let clip = grid.clip(clip);
     let rgba = faded(paint.background_light, alpha);
     let widths = [paint.top, paint.right, paint.bottom, paint.left].map(|w| w.round() as i32);
     if let Some(quads) = batch {
-        let seen = rect.intersect(clip.rect);
-        if seen.is_empty() || (rgba & 255 == 0 && widths == [0; 4]) {
+        let handled = if widths == [0; 4] {
+            rgba & 255 == 0 || solid(quads, area, corners, clip, rgba)
+        } else {
+            area.intersect(clip.rect).is_empty()
+        };
+        if handled {
             return inner(rect, radii, widths);
         }
-        // Keep doubled distances and their squared sum within signed 32 bits.
-        if widths == [0; 4]
-            && rgba & 255 == 255
-            && clip.round.is_none()
-            && radii == [(radii[0].0, radii[0].0); 4]
-            && rect.w.max(rect.h) <= 16384
-            && quads.len() < 65536
-        {
-            let radius = crate::frame::fitted(rect, radii)[0].0;
-            quads.push(Quad {
-                rect,
-                clip: seen,
-                radius,
-                rgba,
-            });
-            return inner(rect, radii, widths);
-        }
-        flush(frame, batch);
+        finish::<HARDWARE>(frame, batch, native);
     }
-    frame.fill(rect, radii, clip, rgba);
+    frame.fill(area, corners, clip, rgba);
     if widths != [0; 4] {
         let colours = [
             paint.top_light,
@@ -659,7 +874,7 @@ fn boxed(
             paint.left_light,
         ]
         .map(|colour| faded(colour, alpha));
-        frame.border(rect, radii, widths, colours, clip);
+        frame.border(area, corners, grid.widths(rect, widths), colours, clip);
     }
     inner(rect, radii, widths)
 }
@@ -667,15 +882,17 @@ fn boxed(
 /// A control the scene leaves to its host, drawn plainly (above). Returns the
 /// corners its shape has.
 #[allow(clippy::too_many_arguments)]
-fn face(
+fn face<const HARDWARE: bool>(
     view: &View<'_>,
     out: &mut Painted,
     id: u32,
     kind: Kind,
-    rect: Rect,
-    clip: Clip,
+    bounds: Rect,
+    layout_clip: Clip,
     alpha: u32,
     disabled: bool,
+    batch: &mut Option<&mut Vec<Quad>>,
+    native: &mut impl Native,
 ) -> Radii {
     let (ground, ink) = match disabled {
         true => (DISABLED_GROUND, DISABLED_INK),
@@ -683,14 +900,19 @@ fn face(
     };
     let (ground, ink) = (faded(ground, alpha), faded(ink, alpha));
     let frame = &mut out.frame;
+    let grid = native.grid();
+    let rect = grid.rect(bounds);
+    let clip = grid.clip(layout_clip);
+    let border = grid.widths(bounds, [1; 4]);
     let middle = rect.y + (rect.h - font::LINE as i32) / 2;
     match kind {
         Kind::Progress => {
+            finish::<HARDWARE>(frame, batch, native);
             frame.fill(rect, SQUARE, clip, ground);
-            frame.border(rect, SQUARE, [1; 4], [ink; 4], clip);
+            frame.border(rect, SQUARE, border, [ink; 4], clip);
             let authored = view.snapshot.row::<Authored>(id).map(|(row, _)| *row);
             if let Some(row) = authored.filter(|row| row.state & state::VALUED != 0) {
-                let inside = rect.inset([2; 4]);
+                let inside = grid.rect(bounds.inset([2; 4]));
                 let done = i64::from(inside.w) * i64::from(row.value.min(1_000_000)) / 1_000_000;
                 let bar = Rect {
                     w: done as i32,
@@ -701,8 +923,9 @@ fn face(
             SQUARE
         }
         Kind::Field => {
+            finish::<HARDWARE>(frame, batch, native);
             frame.fill(rect, SQUARE, clip, ground);
-            frame.border(rect, SQUARE, [1; 4], [ink; 4], clip);
+            frame.border(rect, SQUARE, border, [ink; 4], clip);
             let meta = view.companion.nodes.get(&id);
             let value = field_value(view.snapshot, view.companion, view.typed, id);
             let placeholder = meta.and_then(|m| m.placeholder.as_deref()).unwrap_or("");
@@ -734,13 +957,40 @@ fn face(
             SQUARE
         }
         _ => {
-            let radii = CONTROL_RADII;
-            frame.fill(rect, radii, clip, ground);
-            frame.border(rect, radii, [1; 4], [ink; 4], clip);
+            let radii = grid.radii(CONTROL_RADII);
+            // For an opaque control the border is the outer fill minus its inset.
+            if !HARDWARE
+                || !batch.as_mut().is_some_and(|quads| {
+                    let (inset, corners) = inner(rect, radii, border);
+                    solid(quads, rect, radii, clip, ink)
+                        && control_inset(quads, inset, corners, clip, ground)
+                })
+            {
+                finish::<HARDWARE>(frame, batch, native);
+                frame.fill(rect, radii, clip, ground);
+                frame.border(rect, radii, border, [ink; 4], clip);
+            }
             let label = label(view.snapshot, id);
+            let clip = clip.within(rect);
+            if native.label(
+                view,
+                frame,
+                Label {
+                    id,
+                    text: &label,
+                    rect: bounds,
+                    clip: layout_clip.within(bounds),
+                    ink,
+                    button: true,
+                    white_space: WhiteSpace::Nowrap,
+                },
+                batch,
+            ) {
+                return CONTROL_RADII;
+            }
             let left = rect.x + (rect.w - font::width(&label) as i32) / 2;
-            frame.text(&label, left, middle, 1, clip.within(rect), ink);
-            radii
+            caption::<HARDWARE>(frame, batch, &label, (left, middle), 1, clip, ink);
+            CONTROL_RADII
         }
     }
 }
@@ -802,29 +1052,37 @@ fn text_scale(snapshot: &Snapshot, id: u32) -> u32 {
     font::scale(size.unwrap_or(font::SIZE))
 }
 
-/// A text node's lines, broken as layout measured them.
-fn lines(
-    view: &View<'_>,
-    frame: &mut Frame,
-    id: u32,
-    text: &str,
-    rect: Rect,
-    clip: Clip,
-    ink: u32,
-) {
-    // Wrapped text may extend below its box, but never above its first line.
-    if rect.y >= clip.rect.y + clip.rect.h {
-        return;
-    }
-    let snapshot = view.snapshot;
-    let scale = text_scale(snapshot, id);
-    let white_space = match view.companion.nodes.get(&id).map_or(0, |m| m.white_space) {
+fn white_space(view: &View<'_>, id: u32) -> WhiteSpace {
+    match view.companion.nodes.get(&id).map_or(0, |m| m.white_space) {
         1 => WhiteSpace::Nowrap,
         2 => WhiteSpace::Pre,
         3 => WhiteSpace::PreWrap,
         4 => WhiteSpace::PreLine,
         _ => WhiteSpace::Normal,
-    };
+    }
+}
+
+/// A text node's lines, broken as layout measured them.
+fn lines<const HARDWARE: bool>(
+    snapshot: &Snapshot,
+    frame: &mut Frame,
+    label: Label<'_>,
+    batch: &mut Option<&mut Vec<Quad>>,
+) {
+    let Label {
+        id,
+        text,
+        rect,
+        clip,
+        ink,
+        white_space,
+        ..
+    } = label;
+    // Wrapped text may extend below its box, but never above its first line.
+    if rect.y >= clip.rect.y + clip.rect.h {
+        return;
+    }
+    let scale = text_scale(snapshot, id);
     let alignment = snapshot
         .row::<TextStyle>(id)
         .map_or(0, |(style, _)| style.alignment);
@@ -841,7 +1099,7 @@ fn lines(
             let spare = rect.w - (width * scale) as i32;
             let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
             let top = rect.y + (index * font::LINE * scale) as i32;
-            frame.text(line, left, top, scale, clip, ink);
+            caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, ink);
             index += 1;
         },
     );
@@ -866,6 +1124,28 @@ fn wrapped_for_paint(
         }
     }
     font::each_line(text, Some(limit), space, emit);
+}
+
+#[test]
+fn seeded_bitmap_batch_falls_back_in_the_middle_of_a_line() {
+    let mut frame = Frame::new(40, 18, GROUND);
+    let clip = Clip::to(frame.bounds());
+    let mut quads = Vec::new();
+    let first = Rect {
+        x: 0,
+        y: 0,
+        w: 1,
+        h: 1,
+    };
+    assert!(solid(&mut quads, first, SQUARE, clip, INK));
+    quads.resize(MAX_QUADS - 1, quads[0]);
+    let mut expected = frame.clone();
+    expected.fill(first, SQUARE, clip, INK);
+    expected.text("AB", 2, 0, 1, clip, INK);
+    let mut slot = Some(&mut quads);
+    caption::<true>(&mut frame, &mut slot, "AB", (2, 0), 1, clip, INK);
+    assert!(slot.is_none() && quads.is_empty());
+    assert_eq!(frame, expected);
 }
 
 #[test]

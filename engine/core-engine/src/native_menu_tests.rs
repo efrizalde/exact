@@ -187,3 +187,103 @@ component App:
         }
     }
 }
+
+#[test]
+fn bar_menu_resolves_sibling_radio_groups_in_the_opening_visit() {
+    use crate::failure_tests::{Host, Op};
+    let source = r#"routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  state selected = "automatic"
+  action choose(value: string):
+    selected = value
+  action next:
+    nav = push(nav, "/detail")
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Page"
+            button popovertarget=`options-${e.id}` testId="open":
+              text "Options"
+          column id=`options-${e.id}` popover="auto" role="menu" testId="menu":
+            button popovertarget=`scroll-${e.id}` role="menuitem" aria-haspopup="menu" testId="scroll":
+              text "Scroll"
+              text "›" aria-hidden=true
+            button popovertarget=`area-${e.id}` role="menuitem" aria-haspopup="menu" testId="area":
+              text "Safe area"
+          column id=`scroll-${e.id}` popover="auto" role="menu" testId="scroll-menu":
+            button press=choose("primary") popovertarget=`options-${e.id}` popovertargetaction="hide" role="menuitemradio" aria-checked=(selected == "primary") testId="primary":
+              text "Primary"
+          column id=`area-${e.id}` popover="auto" role="menu" testId="area-menu":
+            button press=choose("enabled") popovertarget=`options-${e.id}` popovertargetaction="hide" role="menuitemradio" aria-checked=(selected == "enabled") testId="enabled":
+              text "Enabled"
+          button press=next testId="next":
+            text "Next"
+"#;
+    for invalid in [
+        source.replace(
+            "button popovertarget=`area-",
+            "button popovertarget=`scroll-",
+        ),
+        source.replace("id=`area-", "id=`options-"),
+        source.replace(
+            "popovertarget=`options-${e.id}` popovertargetaction",
+            "popovertarget=`scroll-${e.id}` popovertargetaction",
+        ),
+        source.replace(
+            "button popovertarget=`area-",
+            "button popovertarget=`options-",
+        ),
+    ] {
+        let plan = contract::compile(&invalid).unwrap();
+        let mut h = Host::new(&plan);
+        h.apply(&Op::Open("/"));
+        assert!(h.apply(&Op::Present).contains("UIKit requires"));
+    }
+    let plan = contract::compile(source).unwrap();
+    let mut h = Host::new(&plan);
+    let opened = h.apply(&Op::Open("/"));
+    let taken = h.apply(&Op::Present);
+    assert!(taken.starts_with("taken"), "{opened}, {taken}");
+    for (button, menu) in [
+        ("open", "menu"),
+        ("scroll", "scroll-menu"),
+        ("area", "area-menu"),
+    ] {
+        let id = h.node(button);
+        let target = h.node(menu);
+        assert_eq!(
+            h.scene.row::<exact_scene::Invocation>(id).unwrap().0.target,
+            target
+        );
+    }
+    let enabled = h.node("enabled");
+    for expected in [false, true] {
+        let state = h
+            .scene
+            .row::<exact_scene::Authored>(enabled)
+            .unwrap()
+            .0
+            .state;
+        assert_eq!(state & exact_scene::state::CHECKED != 0, expected);
+        if !expected {
+            h.apply(&Op::Press("enabled"));
+            assert!(h.apply(&Op::Present).starts_with("taken"));
+        }
+    }
+    h.apply(&Op::Press("next"));
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    let mut children = 0;
+    for id in h.scene.all_reading_order() {
+        if let Some((part, _)) = h.scene.row::<exact_scene::DialogPart>(id) {
+            if let Some((binding, _)) = h.scene.row::<exact_scene::Invocation>(id) {
+                assert_eq!(h.scene.parent(part.owner), h.scene.parent(binding.target));
+                children += 1;
+            }
+        }
+    }
+    assert_eq!(children, 4);
+}

@@ -70,10 +70,34 @@ pub(super) fn compile_for_build_in(
     };
     contract::check_plan_target(plan, "ios", Some(map), source).map_err(compiler_error)?;
     match compiled {
-        PortCompiled::Ordinary(plan, map) => Ok(((plan, map), None)),
+        PortCompiled::Ordinary(plan, map) => {
+            let plan = fixed_answers(map.compiled_app_root(), plan)
+                .map_err(|why| Failure::finding(why, &["exact", "check", "ios"]))?;
+            Ok(((plan, map), None))
+        }
         PortCompiled::Collection(compiled) => select_collection(source, target, compiled, qualify)
             .map(|(mapped, origin)| (mapped, Some(origin))),
     }
+}
+
+/// Resolve fixed app queries before both iOS admission and product selection.
+pub fn fixed_answers(app: &Path, plan: Plan) -> std::result::Result<Plan, String> {
+    use exact_static_web::rust_snapshot;
+    if !app.join("rust").is_dir() {
+        return Ok(plan);
+    }
+    let Some(package) = rust_snapshot::package(app).map_err(|e| e.detail)? else {
+        return Ok(plan);
+    };
+    if app.join("app.ibc").exists() || app.join("logic").exists() {
+        return Err("A Rust snapshot cannot supply calls alongside app.ibc or live logic".into());
+    }
+    rust_snapshot::apply(app, &package, &plan).map_err(|error| {
+        format!(
+            "Rust snapshot failed. {}. Prepare rust/answers.json with exact-web-bake snapshot APP.",
+            error.detail
+        )
+    })
 }
 
 /// Apply the ordinary standalone iOS build's collection selection to the editor's compiled source.

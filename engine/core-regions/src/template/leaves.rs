@@ -72,6 +72,18 @@ impl Forest {
 }
 
 impl Styles<'_> {
+    /// Prepare once when a presenter requests projected positions.
+    pub fn row_numbers(&self, p: &Plan) -> Vec<(BindingsId, exact_core_eval::RowNumber)> {
+        self.dynamic
+            .iter()
+            .filter_map(|&i| {
+                let (id, body) = &self.fields[i].1;
+                let number = exact_core_eval::row_number(p.code(p.binding(*id).expr), body)?;
+                Some((*id, number))
+            })
+            .collect()
+    }
+
     /// Numeric changes preserve the receipt for the row's rendered bytes.
     /// A different representation needs the ordinary render and budget check.
     pub fn refresh(
@@ -82,6 +94,7 @@ impl Styles<'_> {
         index: usize,
         fields: &[(Field, Option<Value>)],
         values: &mut Vec<f64>,
+        numbers: &[(BindingsId, exact_core_eval::RowNumber)],
     ) -> Result<bool, Trap> {
         if fields.len() != self.fields.len() {
             return Ok(false);
@@ -92,10 +105,11 @@ impl Styles<'_> {
             if fields[i].0 != *field || !matches!(fields[i].1, Some(Value::Number(_))) {
                 return Ok(false);
             }
-            let value = self
-                .scratch
-                .run(body, p, &mut frame)
-                .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
+            let value = match numbers.iter().find(|(id, _)| id == bid) {
+                Some((_, number)) => number(p, &mut frame, item),
+                None => self.scratch.run(body, p, &mut frame),
+            }
+            .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
             let Value::Number(number) = exact_core_eval::one_nan(value) else {
                 return Ok(false);
             };

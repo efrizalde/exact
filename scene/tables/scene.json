@@ -101,6 +101,7 @@
     {
       "name": "heading",
       "uikit": "header",
+      "uikit_text_trait": "staticText",
       "name_from": "content",
       "control": false
     },
@@ -199,7 +200,17 @@
     },
     {
       "name": "checkbox",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "button"
+        ],
+        "ios17_traits": [
+          "toggleButton"
+        ],
+        "source": "A custom checkbox exposes a toggle button with .selected while aria-checked is true. The input control has separate admission."
+      },
       "appkit": "button",
       "name_from": "content",
       "control": true
@@ -458,7 +469,7 @@
     },
     {
       "name": "menuitemradio",
-      "uikit": null,
+      "uikit": "button",
       "appkit": "button",
       "name_from": "content",
       "control": true
@@ -805,7 +816,7 @@
       "name": "checked",
       "prop": "accessibilityChecked",
       "uikit": "selected",
-      "source": "aria-checked on a radio or switch: UIAccessibilityTraits.selected, as a chosen segment, checkmarked row, or toggling button"
+      "source": "aria-checked on a checkbox, radio or switch: UIAccessibilityTraits.selected, as a chosen segment, checkmarked row, or toggling button"
     },
     {
       "name": "pressed",
@@ -1708,8 +1719,8 @@
         [
           "grouped_edges",
           "u32",
-          [0, 7],
-          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author."
+          [0, 15],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image."
         ]
       ],
       "key": [
@@ -2861,7 +2872,7 @@
           "implicit_backgrounds",
           "u32",
           [0, 3],
-          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to the inspector column."
+          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to an attached sidebar or inspector."
         ],
         [
           "title",
@@ -3317,6 +3328,10 @@
         ],
         [
           "layout_timing",
+          "TransitionTiming"
+        ],
+        [
+          "rotate_timing",
           "TransitionTiming"
         ],
         [
@@ -5000,8 +5015,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 121,
-  "admission_version": 122,
+  "native_version": 123,
+  "admission_version": 124,
   "field_traits": {
     "content": [
       [
@@ -5627,8 +5642,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 212,
-  "admission_vector_version": 213,
+  "native_vector_version": 214,
+  "admission_vector_version": 215,
   "vector_kinds": [
     {
       "name": "Svg",

@@ -78,7 +78,7 @@ pub(crate) mod images;
 pub mod module_pack;
 pub use images::{plan_uses_image_load, ImageEvents};
 mod origin;
-pub use origin::{admit_ios_collection, collection_declaration_range};
+pub use origin::{admit_ios_collection, collection_declaration_range, fixed_answers};
 mod list_placement;
 mod origin_product;
 pub use origin_product::{
@@ -563,6 +563,7 @@ fn build_at(
         let search = reloadable || crate::selection::header_search(&plan);
         let bar_menus = reloadable || !crate::admit::bar_menu_nodes(&plan).is_empty();
         own.bar_menus = bar_menus;
+        own.arrangement = owner.arrangement;
         nav_chrome |= bar_menus
             || search
             || crate::selection::navigation_chrome(&plan)
@@ -1031,12 +1032,6 @@ fn build_at(
                 },
             );
         }
-        if field_keys {
-            sources.push(root().join("apple/swift/FieldKeys.swift"));
-        }
-        if hover {
-            sources.push(root().join("apple/swift/Hover.swift"));
-        }
         captured_inputs::emit_installers(
             &mut header,
             &mut registry,
@@ -1044,17 +1039,18 @@ fn build_at(
             resident_submit,
             [field_policy, field_submit, keys, hover, gesture_commits],
         );
-        if development && app == "apple-fields" {
-            sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
-        }
-        if scroll_touch {
-            sources.push(root().join("apple/swift/ScrollTouch.swift"));
-        }
-        if appearance {
-            sources.push(root().join("apple/swift/Style.swift"));
-        }
-        if heading {
-            sources.push(root().join("apple/swift/Heading.swift"));
+        let check_fields = development && app == "apple-fields";
+        for (selected, path) in [
+            (field_keys, "apple/swift/FieldKeys.swift"),
+            (hover, "apple/swift/Hover.swift"),
+            (check_fields, "apple/tool/tests/fields/Checks.swift"),
+            (scroll_touch, "apple/swift/ScrollTouch.swift"),
+            (appearance, "apple/swift/Style.swift"),
+            (heading, "apple/swift/Heading.swift"),
+        ] {
+            if selected {
+                sources.push(root().join(path));
+            }
         }
         if accessibility {
             fs::write(
@@ -1080,6 +1076,9 @@ fn build_at(
         let image_accessibility_acceptance = simulator && images && accessibility && !canvas;
         if image_accessibility_acceptance {
             sources.push(root().join("apple/tool/tests/images/MixedChecks.swift"));
+        }
+        if gestures || layout_pan || back_guards {
+            sources.push(root().join("apple/swift/GestureScroll.swift"));
         }
         let row_raster = swift_hooks::attach_optional_bridges(
             app_dir,
@@ -1176,7 +1175,7 @@ fn build_at(
             navigation_acceptance,
             appearance_acceptance,
             alerts_acceptance: (development || simulator) && app == "apple-alerts",
-            fields_acceptance: development && app == "apple-fields",
+            fields_acceptance: check_fields,
             image_acceptance: images && development && app == "apple-images",
             list_acceptance: list_checks,
             image_accessibility_acceptance,

@@ -541,7 +541,7 @@ impl<'p> Plan<'p> {
                 .enumerate()
                 .filter(|(_, region)| region.kind == exact_plan::RegionKind::When)
                 .filter_map(|(id, region)| {
-                    crate::baked_arms::branch(self, region.subject)
+                    crate::baked_arms::browser_branch(self, region.subject)
                         .map(|branch| (exact_plan::RegionsId(id as u32), branch))
                 })
                 .collect()

@@ -1,0 +1,33 @@
+routes nav:
+  trip "/":
+    details "/details"
+
+component Packing:
+  state destination = ""
+  state reminder = "Bring water"
+  state notes = ""
+  derive expanded = top(nav).name == "details"
+  action rename(value: string):
+    destination = value
+  action edit(value: string):
+    reminder = value
+  action write(value: string):
+    notes = value
+  action show:
+    nav = push(nav, path("details"))
+  action hide:
+    nav = back(nav)
+  view:
+    column height="100%" box-sizing="border-box" padding=20 gap=8 background-color="-exact-secondary-background":
+      text "Packing list" color="-exact-label" font-size=25 height=34
+      text "Destination" color="-exact-label" font-size=15 height=20
+      input value=destination input=rename submit=show aria-label="Destination" placeholder="Enter a place" height=40
+      if expanded:
+        text "Reminder" color="-exact-label" font-size=15 height=20
+        input value=reminder input=edit submit=hide aria-label="Reminder" height=40
+        button "Hide reminder" press=hide height=36
+      else:
+        button "Show reminder" press=show height=36
+      text "Things to pack" color="-exact-label" font-size=15 height=20
+      textarea value=notes input=write aria-label="Things to pack" flex=1 min-height=58
+      text "Changes last until you close the window." color="-exact-secondary-label" font-size=14 height=20

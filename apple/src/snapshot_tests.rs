@@ -231,6 +231,56 @@ fn a_kind_or_role_uikit_does_not_present_is_refused_by_name() {
     assert!(applied(&revision(Kind::Box, Some(Role::Heading))).0);
 }
 
+fn measure_scroll_extent(r: &Revision) -> (f32, f32) {
+    unsafe {
+        let raw = exact_snapshot_create();
+        assert!(exact_snapshot_apply(raw, (r as *const Revision).cast()));
+        let (mut w, mut h) = (-1.0f32, -1.0f32);
+        exact_snapshot_scroll_extent(raw, 1, &mut w, &mut h);
+        exact_snapshot_free(raw);
+        (w, h)
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn a_dialog_only_extends_the_scroll_view_when_mounted_inline() {
+    use exact_scene::{flag, Dialog, Item, Kind, Node, Producer, Tables};
+    let mut tables = Tables {
+        roots: vec![1],
+        ..Default::default()
+    };
+    let mut add = |node, flags, y, height, children| {
+        tables.items.push(Item {
+            node: Node {
+                node,
+                generation: 1,
+                kind: Kind::Box as u32,
+                flags,
+                y,
+                width: 200.,
+                height,
+                ..Default::default()
+            },
+            children,
+        });
+    };
+    add(1, flag::SCROLLS, 0., 300., vec![2]);
+    add(2, 0, 0., 250., vec![3]);
+    add(3, 0, -68., 200., vec![4]);
+    add(4, 0, 0., 500., vec![]);
+    let extent = |mut scene: Tables, kind, commanded| {
+        scene
+            .sides
+            .dialogs
+            .insert(3, (Dialog::new(3, kind, commanded, 0, 0, 0), String::new()));
+        let revision = Producer::new(1, 1).unwrap().walked(scene).unwrap().unwrap();
+        measure_scroll_extent(&revision)
+    };
+    assert_eq!(extent(tables.clone(), 1, 1), (200., 250.));
+    assert_eq!(extent(tables, 0, 0), (200., 500.));
+}
+
 #[test]
 fn scroll_extent_accounts_for_negative_and_rtl_origins() {
     use exact_scene::{flag, Item, Kind, Node, Producer, Tables};
@@ -262,14 +312,6 @@ fn scroll_extent_accounts_for_negative_and_rtl_origins() {
         }
         Producer::new(1, 1).unwrap().walked(t).unwrap().unwrap()
     };
-    let measure = |r: &Revision| unsafe {
-        let raw = exact_snapshot_create();
-        assert!(exact_snapshot_apply(raw, (r as *const Revision).cast()));
-        let (mut w, mut h) = (-1.0f32, -1.0f32);
-        exact_snapshot_scroll_extent(raw, 1, &mut w, &mut h);
-        exact_snapshot_free(raw);
-        (w, h)
-    };
     // 1. RTL horizontal overflow extending left into negative x:
     //    child1 at x = 100..200, child2 at x = -150..-50 -> span [-150, 200] = 350 wide!
     let rtl_rev = build(
@@ -297,7 +339,7 @@ fn scroll_extent_accounts_for_negative_and_rtl_origins() {
             },
         ],
     );
-    let (w, h) = measure(&rtl_rev);
+    let (w, h) = measure_scroll_extent(&rtl_rev);
     assert!(
         (w - 350.0).abs() < 0.01 && (h - 50.0).abs() < 0.01,
         "RTL negative x scroll extent must span full range [-150, 200] = 350; got ({w}, {h})"
@@ -318,7 +360,7 @@ fn scroll_extent_accounts_for_negative_and_rtl_origins() {
             ..Default::default()
         }],
     );
-    let (w, h) = measure(&rev_y);
+    let (w, h) = measure_scroll_extent(&rev_y);
     assert!(
         (w - 200.0).abs() < 0.01 && (h - 300.0).abs() < 0.01,
         "negative y scroll extent must span [-220, 80] = 300; got ({w}, {h})"
@@ -338,7 +380,7 @@ fn scroll_extent_accounts_for_negative_and_rtl_origins() {
             ..Default::default()
         }],
     );
-    let (w, h) = measure(&pos_rev);
+    let (w, h) = measure_scroll_extent(&pos_rev);
     assert!(
         (w - 200.0).abs() < 0.01 && (h - 350.0).abs() < 0.01,
         "positive offset extent must remain (200, 350); got ({w}, {h})"
@@ -359,7 +401,7 @@ fn scroll_extent_accounts_for_negative_and_rtl_origins() {
             ..Default::default()
         }],
     );
-    let (w, h) = measure(&all_neg);
+    let (w, h) = measure_scroll_extent(&all_neg);
     assert!(
         (w - 300.0).abs() < 0.01 && (h - 120.0).abs() < 0.01,
         "fully negative child extent must span [-300, 0] x [-120, 0]; got ({w}, {h})"

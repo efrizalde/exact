@@ -4453,7 +4453,7 @@ Arguments:
   --host-pack <string>  optional. Trusted unpacked iOS host pack or matching macOS MacHostPack directory.
   --bundle-id <string>  optional. Override CFBundleIdentifier without mutating app.json.
   --version <string>  optional. Set the Debian version or override CFBundleShortVersionString.
-  --build-number <string>  optional. Override CFBundleVersion without mutating app.json.
+  --build-number <string>  optional. Set a Linux build number or override CFBundleVersion.
   --notary-profile <string>  optional. Submit a direct macOS release to Apple with this Keychain profile, then staple and verify tickets.
   --sign-identity <string>  optional. Codesign identity for macOS --release hardened-runtime signing.
 Flags:

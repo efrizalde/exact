@@ -75,17 +75,10 @@ where
                 self.receiver.refused.push(shown.revision);
             }
             #[cfg(all(exact_native, not(exact_core_no_std)))]
-            self.clear_dialog_flight(shown);
+            state::take_commands(&mut self.view.dialogs.in_flight, shown);
             #[cfg(not(exact_core_no_std))]
             if const { SELECT & exact_core_plan::HOST_COMMANDS != 0 } {
-                if self
-                    .window
-                    .in_flight_host_commands
-                    .as_ref()
-                    .is_some_and(|(ack, _)| *ack == shown)
-                {
-                    self.window.in_flight_host_commands = None;
-                }
+                state::take_commands(&mut self.window.in_flight_host_commands, shown);
             }
         } else if self.view.scene.acknowledge(&shown).is_err() {
             return Verdict::OutOfOrder;

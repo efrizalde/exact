@@ -320,6 +320,55 @@ fn video_retirement_forwards_the_departure_only_when_video_is_linked() {
 }
 
 #[test]
+fn only_standalone_images_need_the_empty_list_configuration_hook() {
+    use super::super::swift_hooks::SwiftHooks;
+    for images in [false, true] {
+        for grouped_rows in [false, true] {
+            let mut out = String::new();
+            SwiftHooks {
+                images,
+                appearance: true,
+                grouped_rows,
+                ..SwiftHooks::default()
+            }
+            .emit(&mut out);
+            assert_eq!(
+                out.contains("func listSymbolConfiguration"),
+                images && !grouped_rows
+            );
+            assert!(!out.contains("UIListContentConfiguration"));
+        }
+    }
+}
+
+#[test]
+fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
+    use super::super::swift_hooks::SwiftHooks;
+    for colour_scopes in [false, true] {
+        for window_host in [false, true] {
+            let mut out = String::new();
+            SwiftHooks {
+                colour_scopes,
+                window_host,
+                ..SwiftHooks::default()
+            }
+            .emit(&mut out);
+            let root = out
+                .lines()
+                .find(|line| line.contains("func routeScopeRoot"));
+            assert_eq!(root.is_some(), colour_scopes);
+            if let Some(root) = root {
+                assert_eq!(
+                    root.contains("host.controllers[visit]?.viewIfLoaded"),
+                    window_host
+                );
+                assert_eq!(root.contains("{ nil }"), !window_host);
+            }
+        }
+    }
+}
+
+#[test]
 fn only_a_product_with_a_switch_reaches_scene_switch() {
     use super::super::swift_hooks::SwiftHooks;
     let links = |hooks: SwiftHooks| {

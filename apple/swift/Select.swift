@@ -52,12 +52,7 @@ extension SessionView {
     }
     select.semanticContentAttribute =
       node.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .unspecified
-    // UIKit retains the indicator placement of an otherwise identical configuration.
     let direction = select.effectiveUserInterfaceLayoutDirection
-    if select.faceDirection != direction {
-      select.configuration = nil
-      select.faceDirection = direction
-    }
     let style: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
     let alignment = style?.alignment ?? 0
     let position: NSTextAlignment = alignment == 0 ? .natural : textAlignment(alignment - 1)
@@ -70,7 +65,11 @@ extension SessionView {
 
     var face = UIButton.Configuration.plain()
     if !actions.isEmpty { face.indicator = .popup }
-    face.contentInsets = .zero
+    let edges: ExactSceneFieldInsets = snapshot.row(id, .fieldinsets) ?? .init()
+    let rtl = direction == .rightToLeft
+    face.contentInsets = NSDirectionalEdgeInsets(
+      top: CGFloat(edges.top), leading: CGFloat(rtl ? edges.right : edges.left),
+      bottom: CGFloat(edges.bottom), trailing: CGFloat(rtl ? edges.left : edges.right))
     face.titleLineBreakMode = .byTruncatingTail
     face.title = chosen.map { options[$0].label } ?? current
     let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
@@ -83,6 +82,13 @@ extension SessionView {
         result.font = font
         return result
       }
+    }
+    // UIKit can retain the previous title and indicator positions across configuration updates.
+    if select.faceDirection != direction
+      || select.configuration?.contentInsets != face.contentInsets
+    {
+      select.configuration = nil
+      select.faceDirection = direction
     }
     // UIKit requires a valid action while automatic selection is on.
     if chosen == nil {

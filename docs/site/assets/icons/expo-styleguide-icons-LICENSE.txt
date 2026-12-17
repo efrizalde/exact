@@ -1,0 +1,54 @@
+These icons come from @expo/styleguide-icons 5.1.2 (styleguide.expo.dev/icons) and are
+Expo's. They are not covered by this repository's MIT licence; the package's licence below
+applies to them:
+
+  alert-triangle.svg
+  book-open-02.svg
+  check.svg
+  chevron-down.svg
+  chevron-left.svg
+  chevron-right.svg
+  claude.svg
+  codex.svg
+  contrast-02.svg
+  copy-03.svg
+  cursor.svg
+  edit-05.svg
+  file-04.svg
+  folder.svg
+  github.svg
+  grok.svg
+  home-02.svg
+  info-circle.svg
+  layers-two-02.svg
+  layout-left.svg
+  link-01.svg
+  magic-wand-01.svg
+  menu-01.svg
+  message-text-square-02.svg
+  moon-01.svg
+  openai.svg
+  search-md.svg
+  stars-02.svg
+  sun.svg
+  x-close.svg
+
+Copyright (c) 2023 Expo
+
+Unauthorized use of this software via any medium is strictly prohibited. Any
+person obtaining a copy of this software and associated documentation files
+(the "Software"), are restricted from using the software in any way other
+than for the use in Expo websites, products, and apps. It is not permitted
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software without the authorization of Expo.
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -40,6 +40,16 @@ extension SessionView {
         button.setPreferredSymbolConfiguration(nil, forImageIn: .normal)
       }
     }
+    let slop: ExactSceneSlop? = snapshot.row(id, .slop)
+    button.slop =
+      slop.map {
+        UIEdgeInsets(
+          top: -CGFloat($0.top), left: -CGFloat($0.left), bottom: -CGFloat($0.bottom),
+          right: -CGFloat($0.right))
+      } ?? .zero
+    // A configured button owns its title label. Clearing its attributed
+    // text here can erase the foreground that UIKit chose for the fill.
+    guard button.configuration == nil else { return }
     if let label = button.titleLabel { clearAttributedForTypography(self, label) }
     let caption = snapshot.buttonCaption(ids)
     button.setTitle(caption.title, for: .normal)
@@ -56,13 +66,6 @@ extension SessionView {
     #endif
     let ink = snapshot.buttonTitleInk(caption.first, button: id)
     button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)
-    let slop: ExactSceneSlop? = snapshot.row(id, .slop)
-    button.slop =
-      slop.map {
-        UIEdgeInsets(
-          top: -CGFloat($0.top), left: -CGFloat($0.left), bottom: -CGFloat($0.bottom),
-          right: -CGFloat($0.right))
-      } ?? .zero
   }
 }
 @inline(__always)

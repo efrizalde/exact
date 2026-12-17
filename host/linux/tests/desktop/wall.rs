@@ -52,6 +52,37 @@ component App:
 "#,
     )
     .unwrap();
+    let mut host = seeded_clock_host(plan);
+    assert_eq!(host.text("departure").as_deref(), Some("1700000600000"));
+    assert_eq!(Backend::deadline(&mut host), Some(1000.));
+    Backend::wake(&mut host, 12_500.).unwrap();
+    assert_eq!(Backend::deadline(&mut host), Some(13_500.));
+    host.frame().unwrap();
+    let epoch = host.wall.as_ref().unwrap().sample.time.epoch_at_zero;
+    assert_ne!(epoch, 1_700_000_000_000.);
+    let departure = host.text("departure").unwrap().parse::<f64>().unwrap();
+    assert!((departure - epoch - 600_000.).abs() < 0.01);
+}
+
+#[test]
+fn seeded_countdown_starts_at_wall_time_without_a_clock_resource() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    time datetime=1700000300000 format="countdown" testId="remaining"
+"#,
+    )
+    .unwrap();
+    assert!(plan.resources.is_empty());
+    let mut host = seeded_clock_host(plan);
+    assert_eq!(host.text("remaining").as_deref(), Some("05:00"));
+    host.lend_clock(Box::new(|| 1_000.)).unwrap();
+    host.wake(1_000.).unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.text("remaining").as_deref(), Some("04:59"));
+}
+
+fn seeded_clock_host(plan: exact_plan::Plan) -> crate::Host {
     let mut clock = Clock::new(&plan).unwrap().unwrap();
     clock.sample.time.epoch_at_zero = 1_700_000_000_000.;
     let mut host: crate::Host = crate::Host::start_measured(
@@ -67,13 +98,5 @@ component App:
     host.wall = Some(clock);
     host.settle().unwrap();
     host.frame().unwrap();
-    assert_eq!(host.text("departure").as_deref(), Some("1700000600000"));
-    assert_eq!(Backend::deadline(&mut host), Some(1000.));
-    Backend::wake(&mut host, 12_500.).unwrap();
-    assert_eq!(Backend::deadline(&mut host), Some(13_500.));
-    host.frame().unwrap();
-    let epoch = host.wall.as_ref().unwrap().sample.time.epoch_at_zero;
-    assert_ne!(epoch, 1_700_000_000_000.);
-    let departure = host.text("departure").unwrap().parse::<f64>().unwrap();
-    assert!((departure - epoch - 600_000.).abs() < 0.01);
+    host
 }

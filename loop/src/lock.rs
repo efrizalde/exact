@@ -15,13 +15,15 @@ struct Entry {
     #[serde(default)]
     dependencies: Vec<String>,
 }
-pub(crate) type Graph = BTreeMap<String, BTreeSet<String>>;
+#[derive(Default)]
+pub(crate) struct Graph {
+    roots: BTreeMap<String, Vec<usize>>,
+    edges: Vec<Vec<usize>>,
+    rows: Vec<String>,
+}
 
 pub(crate) fn graph(text: &str) -> Option<Graph> {
-    let lock: Lock = toml::from_str(text).ok()?;
-    if !matches!(lock.version, 3 | 4) {
-        return None;
-    }
+    let lock = toml::from_str::<Lock>(text).ok().filter(|lock| matches!(lock.version, 3 | 4))?;
     let mut rows = BTreeMap::new();
     for row in lock.package {
         let source = row.source.as_ref().map_or(String::new(), |s| format!(" ({s})"));
@@ -30,19 +32,25 @@ pub(crate) fn graph(text: &str) -> Option<Graph> {
             return None;
         }
     }
-    let mut graph = BTreeMap::new();
-    for (key, row) in &rows {
-        let mut dependencies = BTreeSet::new();
-        for dependency in &row.dependencies {
-            let prefix = format!("{dependency} ");
-            let matches: Vec<_> =
-                rows.keys().filter(|k| *k == dependency || k.starts_with(&prefix)).collect();
-            if matches.len() != 1 {
-                return None;
-            }
-            dependencies.insert(matches[0].clone());
+    // Sorted indices preserve the receipt order for both packages and dependencies.
+    let keys: Vec<_> = rows.keys().map(String::as_str).collect();
+    // A lock reference may stop at any space, provided it identifies one row.
+    let mut references = BTreeMap::new();
+    for (index, &key) in keys.iter().enumerate() {
+        for end in key.match_indices(' ').map(|(end, _)| end).chain([key.len()]) {
+            references.entry(&key[..end]).and_modify(|slot| *slot = None).or_insert(Some(index));
         }
-        graph.insert(key.clone(), dependencies);
+    }
+    let mut graph = Graph::default();
+    for (index, (key, row)) in rows.iter().enumerate() {
+        graph.roots.entry(row.name.clone()).or_default().push(index);
+        let mut edges = BTreeSet::new();
+        for name in &row.dependencies {
+            edges.insert(references.get(name.as_str()).copied().flatten()?);
+        }
+        let dependencies: BTreeSet<_> = edges.iter().map(|&i| keys[i]).collect();
+        graph.rows.push(format!("{:?}", (key, dependencies)));
+        graph.edges.push(edges.into_iter().collect());
     }
     Some(graph)
 }
@@ -52,21 +60,17 @@ pub(crate) fn projection(text: &str, names: &BTreeSet<&str>) -> Option<String> {
 }
 
 pub(crate) fn project(graph: &Graph, names: &BTreeSet<&str>) -> Option<String> {
-    let mut seen: BTreeSet<_> = graph
-        .keys()
-        .filter(|k| names.contains(k.split_whitespace().next().unwrap()))
-        .cloned()
-        .collect();
-    loop {
-        let next: BTreeSet<_> = seen
-            .iter()
-            .flat_map(|k| graph[k].iter().cloned())
-            .chain(seen.iter().cloned())
-            .collect();
-        if next == seen {
-            break;
-        }
-        seen = next;
+    let mut selected = vec![None; graph.rows.len()];
+    let mut pending = Vec::new();
+    for roots in names.iter().filter_map(|name| graph.roots.get(*name)) {
+        pending.extend_from_slice(roots);
     }
-    Some(format!("{:?}", graph.iter().filter(|(k, _)| seen.contains(*k)).collect::<Vec<_>>()))
+    while let Some(index) = pending.pop() {
+        if selected[index].is_none() {
+            selected[index] = Some(graph.rows[index].as_str());
+            pending.extend_from_slice(&graph.edges[index]);
+        }
+    }
+    let rows: Vec<_> = selected.into_iter().flatten().collect();
+    Some(format!("[{}]", rows.join(", ")))
 }

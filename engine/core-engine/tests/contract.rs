@@ -432,6 +432,10 @@ fn host_bounded_input_drains_in_order_without_effects() {
     assert!(engine.take_cancelled().is_empty());
 }
 
+#[cfg(all(exact_canvas_draw, feature = "canvas-draw"))]
+#[path = "contract/canvas_display.rs"]
+mod canvas_display;
+
 #[path = "contract/display_guards.rs"]
 mod display_guards;
 

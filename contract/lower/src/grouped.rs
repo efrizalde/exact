@@ -1301,6 +1301,7 @@ fn part(child: &Node, at: Place<'_>, texts: &mut Count) -> Node {
                 s("object-fit", "contain", at),
                 m("margin-right", "symbol-gap", at),
                 n("flex-shrink", 0.0, at),
+                m("color", "symbol-tint", at),
                 attr("-exact-tint-color", tint(mv("symbol-tint", at)), at),
             ],
         ),

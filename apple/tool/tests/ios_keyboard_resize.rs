@@ -150,6 +150,7 @@ struct ExactSceneNode {
   var generation: UInt32 = 1
 }
 struct FocusScene {
+  var generation: UInt32 = 1
   var flags = 0
   var blocked = false
   func node(_ id: UInt32) -> FocusScene? { id == 7 ? self : nil }
@@ -164,14 +165,30 @@ struct FocusScene {
   weak var editor: UISearchTextField?
   weak var host: SessionView?
   let id: UInt32 = 7
+  func current(_ bar: UISearchBar) -> SessionView? {
+    guard let host, let editor, host.views[id] === editor else { return nil }
+    return host
+  }
 }
 final class HeaderSearch: UISearchController {
+  override var isActive: Bool {
+    get { openSearch }
+    set { openSearch = newValue }
+  }
+  var openSearch = true
   let events = SearchEvents()
 }
 final class SearchEditor: UISearchTextField, TextInputView {
   var textInputHost: SessionView? { searchFieldOwner(self) }
   var textInputIsEnabled: Bool { true }
-  override var isFirstResponder: Bool { true }
+  var editingNow = true
+  var attempts = 0
+  override var isFirstResponder: Bool { editingNow }
+  override func becomeFirstResponder() -> Bool {
+    attempts += 1
+    editingNow = true
+    return true
+  }
   var dismissed = false
   override func endEditing(_ force: Bool) -> Bool {
     dismissed = true
@@ -214,6 +231,7 @@ final class SessionView: UIView {
     let session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
     var snapshot: FocusScene? = FocusScene()
+    func textInputPermitsEdit(_ input: UITextField) -> Bool { input.isEnabled }
     var calls: [String] = []
     override func endEditing(_ force: Bool) -> Bool {
       calls.append(force ? "forced" : "blur")
@@ -341,6 +359,34 @@ struct KeyboardResizeMain {
       session.mockFocus = false
       session.applyAutofocus(candidates, owner: UnsafeMutableRawPointer(bitPattern: 2)!)
       check(session.calls.isEmpty, "stale owner cannot take focus")
+      editor.removeFromSuperview()
+      session.snapshot?.flags = SceneFlag.autofocus
+      session.applyAutofocus(candidates, owner: owner)
+      check(session.calls.isEmpty, "a detached field cannot take focus")
+      session.addSubview(editor)
+      finishQueuedWork()
+      check(session.calls == ["focus"], "a newly presented editor must focus on attachment")
+      session.calls.removeAll()
+      editor.removeFromSuperview()
+      session.applyAutofocus(candidates, owner: owner)
+      session.snapshot?.generation = 2
+      session.addSubview(editor)
+      finishQueuedWork()
+      check(session.calls.isEmpty, "a replacement generation cannot inherit a focus request")
+      editor.removeFromSuperview()
+      session.applyAutofocus(candidates, owner: owner)
+      session.applyEditorCommand(3, 0)
+      session.addSubview(editor)
+      finishQueuedWork()
+      check(session.calls.isEmpty, "dismissal cancels focus before attachment")
+      editor.removeFromSuperview()
+      session.applyAutofocus(candidates, owner: owner)
+      session.addSubview(editor)
+      session.mockFocus = true
+      finishQueuedWork()
+      check(session.calls.isEmpty, "a responder acquired before the retry keeps focus")
+      session.mockFocus = false
+      session.snapshot?.flags = 0
       candidates.removeAll()
       session.collectAutofocus(ExactSceneNode(generation: 2), replacing: first, into: &candidates)
       session.applyAutofocus([8] + candidates + candidates, owner: owner)
@@ -607,6 +653,57 @@ struct KeyboardResizeMain {
       check(floatingSearchEditor(nav) == nil, "retired field remained accessible")
       session.views[binding.id] = search
       session.addSubview(search)
+      func moveSidebar(_ change: () -> Void) {
+        preserveSidebarEdit(nav)
+        search.editingNow = false
+        change()
+        finishQueuedWork()
+      }
+      moveSidebar {}
+      check(search.editingNow && search.attempts == 1, "moving the sidebar ended an active edit")
+      moveSidebar { search.editingNow = true }
+      check(search.attempts == 1, "duplicated native focus")
+      moveSidebar { searchController.openSearch = false }
+      searchController.openSearch = true
+      moveSidebar {}
+      check(!search.editingNow, "a dismissed search reopened on the next move")
+      search.editingNow = true
+      moveSidebar { peer.mockFocus = true }
+      peer.mockFocus = false
+      check(!search.editingNow, "sidebar took focus from another editor")
+      search.editingNow = true
+      moveSidebar { session.views.removeValue(forKey: binding.id) }
+      session.views[binding.id] = search
+      check(!search.editingNow, "sidebar revived a retired field")
+      search.editingNow = true
+      moveSidebar { search.isEnabled = false }
+      search.isEnabled = true
+      check(!search.editingNow, "sidebar resumed disabled input")
+      search.editingNow = true
+      moveSidebar { window.current = false }
+      window.current = true
+      check(!search.editingNow, "inactive window restored an edit")
+      // An active search can continue with a new toolbar field. A UITextRange
+      // from the previous input cannot identify a selection in its replacement.
+      let nextField = SearchEditor()
+      session.addSubview(nextField)
+      nextField.editingNow = false
+      search.editingNow = true
+      search.text = "🌲Alps"
+      nextField.text = search.text
+      let start = search.position(from: search.beginningOfDocument, offset: 2)!
+      let end = search.position(from: search.beginningOfDocument, offset: 4)!
+      search.selectedTextRange = search.textRange(from: start, to: end)
+      moveSidebar {
+        binding.editor = nextField
+        session.views[binding.id] = nextField
+      }
+      check(nextField.editingNow && !search.editingNow, "replacement field lost the edit")
+      check(nextField.selectedTextRange.flatMap { nextField.text(in: $0) } == "Al", "replacement field lost the selection")
+      nextField.removeFromSuperview()
+      binding.editor = search
+      session.views[binding.id] = search
+      search.editingNow = true
       NotificationCenter.default.post(name: UITextField.textDidBeginEditingNotification, object: search)
       postKeyboard(UIResponder.keyboardWillShowNotification, screenRect: openRect)
       let replacementSearch = UISearchTextField()
@@ -1074,6 +1171,24 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let hidden = kb_src.replacen(" || view.accessibilityElementsHidden", "", 1);
     assert_ne!(hidden, kb_src);
     let hidden_bin = compile_full(tmp.path(), &hidden, "keyboard_hidden");
+    let steal = kb_src.replace(
+        "host.textInputPermitsEdit(field), KeyboardHost.firstResponder(in: window) == nil,",
+        "host.textInputPermitsEdit(field),",
+    );
+    assert_ne!(steal, kb_src);
+    let steal_bin = compile_full(tmp.path(), &steal, "keyboard_steal");
+    let missed = kb_src.replace(
+        "func preserveSidebarEdit(_ primary: UINavigationController) {",
+        "func preserveSidebarEdit(_ primary: UINavigationController) { return",
+    );
+    assert_ne!(missed, kb_src);
+    let missed_bin = compile_full(tmp.path(), &missed, "keyboard_missing_resume");
+    let selection = kb_src.replace(
+        "field.selectedTextRange = range",
+        "field.selectedTextRange = nil",
+    );
+    assert_ne!(selection, kb_src);
+    let selection_bin = compile_full(tmp.path(), &selection, "keyboard_selection");
     let sim = Simulator::fresh_named("keyboard-resize").expect("owned simulator");
     let res = run_on_sim(&sim, &bin);
     let stdout = String::from_utf8_lossy(&res.stdout);
@@ -1084,6 +1199,9 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (&selection_bin, "replacement field lost the selection"),
+        (&steal_bin, "sidebar took focus from another editor"),
+        (&missed_bin, "moving the sidebar ended an active edit"),
         (&missed_zero_bin, "undocking must clear settled height"),
         (&hidden_bin, "covered editor remained accessible"),
         (&duplicate_bin, "navigation bar published the editor twice"),

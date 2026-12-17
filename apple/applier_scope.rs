@@ -20,6 +20,7 @@ const NON_APPLIER: &[&str] = &[
     "MarkdownMenu.swift",
     "WindowHost.swift",
     "SplitHost.swift",
+    "ArrangementHost.swift",
     "FoldHost.swift",
     "FoldHinge.swift",
     "FoldContinuous.swift",

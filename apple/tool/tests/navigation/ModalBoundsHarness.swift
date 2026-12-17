@@ -80,15 +80,10 @@ func scheduleModalBoundsSyncHook(_ view: SessionView) {
   view.scheduleModalBoundsSync()
 }
 
-@MainActor func engineSplitColumnFrames(_ host: SessionView, activeCols: [UInt32], height: CGFloat)
-  -> [CGRect]
-{
-  host.reportedColumns
-}
-
 final class SessionView: UIView {
   var reportedColumns: [CGRect] = []
-  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { [:] }
+  var splitSpecs: [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] = [:]
+  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { splitSpecs }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
@@ -508,6 +503,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         collapse([home, compactDetail])
         check(!editor.isFirstResponder && ended == 2, "teardown control did not end editing")
         columns.teardownSecondaryColumns(outlet: 100)
+
+        sidebar.setViewControllers([pages[0]], animated: false)
+        host.checkEmptyDetail(home, detail, leading, trailing, check)
       } else {
         failures.append("requires iOS 26")
       }

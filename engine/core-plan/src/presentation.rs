@@ -36,6 +36,8 @@ pub struct Presentation {
     pub layout: TransitionTiming,
     /// Bit 6 animates the native layer that paints the background.
     pub background: TransitionTiming,
+    /// Bit 7 animates the layer’s planar rotation.
+    pub rotate: TransitionTiming,
     /// A handle carries the distance to its ancestor, never a global id.
     pub depth: u32,
     pub photo: bool,
@@ -115,11 +117,20 @@ pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool 
     let Some(gesture) = gesture_owner::<false>(p, node) else {
         return false;
     };
+    let planar = gesture != Gesture::Absent
+        || node.bindings.iter().any(|id| {
+            let b = p.binding(id);
+            if b.kind != BindingKind::Style || b.id != StyleId::Transition as u16 {
+                return false;
+            }
+            let mut policy = Presentation::default();
+            policy.style(p, &b).is_some() && policy.transitions & 128 != 0
+        });
     let mut computed = false;
     paired_rotations(p, node, |index, angle| {
         computed |= CHOICES && crate::literal_value(p, angle).is_none();
         (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, angle)))
-            && (gesture == Gesture::Absent || rotation_choices::<CHOICES>(p, angle, true).is_some())
+            && (!planar || rotation_choices::<CHOICES>(p, angle, true).is_some())
     })
 }
 
@@ -234,6 +245,11 @@ impl Presentation {
                 TransitionProperty::Property(Property::Opacity) => 1,
                 TransitionProperty::Property(Property::Translate) => 2,
                 TransitionProperty::Property(Property::Height) => 3,
+                TransitionProperty::Property(Property::Rotate) => {
+                    self.rotate = Self::timing(row)?;
+                    self.transitions |= 128;
+                    continue;
+                }
                 TransitionProperty::Property(Property::BackgroundColor) => {
                     self.background = Self::timing(row)?;
                     self.transitions |= 64;
@@ -489,6 +505,34 @@ pub fn grouped_row(b: &BindingsRow) -> bool {
     b.kind == BindingKind::Prop && !b.written && b.id == PropId::GroupedRowSeparator as u16
 }
 
+// A leading grouped symbol has a reserved slot. UIKit supplies the glyph
+// size only while the author leaves its fitting and typography to the cell.
+fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
+    if node.node_type != exact_schema::NodeType::Image as u8 {
+        return false;
+    }
+    let mut leading = false;
+    for b in node.bindings.iter().map(|id| plan.binding(id)) {
+        if b.kind != BindingKind::Style {
+            continue;
+        }
+        use exact_schema::StyleId as S;
+        match StyleId::from_bit(b.id.into()) {
+            Some(S::Width | S::Height | S::FontSize | S::FontWeight | S::ObjectFit)
+                if b.written =>
+            {
+                return false
+            }
+            Some(S::Width) => {
+                leading = crate::literal_value(plan, &b)
+                    .is_some_and(|v| v.as_str() == Some("-exact-grouped-symbol-width"))
+            }
+            _ => {}
+        }
+    }
+    leading
+}
+
 fn grouped_edges(plan: &Plan, node: &NodesRow) -> u32 {
     let mut edges = 1;
     for b in node.bindings.iter().map(|id| plan.binding(id)) {
@@ -512,6 +556,13 @@ pub fn resolve(plan: &Plan) -> Policies {
     let selection = crate::uses_selection_group(plan);
     for (i, node) in plan.nodes.iter().enumerate() {
         let mut row = Presentation::default();
+        if matches!(
+            AdmissionHost::CURRENT,
+            AdmissionHost::UIKit | AdmissionHost::Portable
+        ) && list_symbol(plan, &node)
+        {
+            row.grouped_edges = 8;
+        }
         for b in node
             .bindings
             .iter()
@@ -650,6 +701,15 @@ fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<G
         });
     }
     gesture_dataset::<PRESENCE>(plan, node.arm, dataset.expr)
+}
+
+pub fn pane_layout(dataset: &str) -> Option<String> {
+    exact_core_eval::native_props::string_property(dataset, "pane-layout").filter(|mode| {
+        matches!(
+            mode.as_str(),
+            "split" | "horizontal" | "vertical" | "overlay"
+        )
+    })
 }
 
 pub fn gesture_spec(dataset: &str) -> Option<String> {

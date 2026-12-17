@@ -2,18 +2,10 @@ use super::*;
 
 impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     pub(super) fn layout(&mut self, measures: &[(String, String)]) -> Result<Vec<f64>, String> {
-        let mut nodes = Vec::with_capacity(measures.len());
-        for (target, _) in measures {
-            let found = self.engine.sync(Question::Find {
-                test_id: target.clone(),
-            });
-            self.absorb(None);
-            match found {
-                Ok(Answered::Node(Some(node))) => nodes.push(node),
-                Ok(Answered::Node(None)) => return Err(format!("no node has test ID {target:?}")),
-                _ => return Err(format!("could not resolve test ID {target:?}")),
-            }
-        }
+        let nodes = measures
+            .iter()
+            .map(|(target, _)| self.test_node(target))
+            .collect::<Result<Vec<_>, _>>()?;
         let tables = self
             .engine
             .resolved()?

@@ -14,27 +14,32 @@ extension SessionView {
   func localLinkDrop(_ sender: NSDraggingInfo, commit: Bool) -> Bool? {
     guard let source = sender.draggingSource as? LinkSource, let item = source.localTransfer
     else { return nil }
+    guard !item.ended, let root = activePointerRoot(in: sender.draggingDestinationWindow)
+    else { return false }
     func leave() {
       if commit {
         item.end()?.finish()
       } else {
-        item.exit(self)
+        item.exit(root)
       }
     }
-    guard !item.ended else { return false }
-    guard !retired, session != nil, let scene = snapshot,
-      sender.draggingSourceOperationMask.contains(.copy)
+    // The last clip movement can still be waiting for the run loop. Its action
+    // chooses the insertion slot and can replace the scene under the pointer.
+    guard session != nil, sender.draggingSourceOperationMask.contains(.copy),
+      !commit || flushAppScrollReports(self, beforeDrop: true),
+      !item.ended, activePointerRoot(in: sender.draggingDestinationWindow) === root,
+      session != nil, let scene = snapshot
     else {
       leave()
       return false
     }
     let point = sender.draggingLocation
-    let client = convert(point, from: nil)
+    let client = root.convert(point, from: nil)
     var path = DropPath()
     var hit = LocalLinkTransfer.hitOwner.withValue(ObjectIdentifier(self)) {
       contentHit(at: point)
     }
-    while let current = hit, current !== self {
+    while let current = hit, current !== root {
       if macFieldNodeId(current) != nil {
         leave()
         return nil
@@ -59,15 +64,17 @@ extension SessionView {
       let taken = item.commit(path, on: self, scene: scene)
       return path.hasReceiver ? taken : nil
     }
-    item.propose(path, on: self, root: self, scene: scene)
+    item.propose(path, on: self, root: root, scene: scene)
     return path.hasReceiver ? path.receiver != nil : nil
   }
 
   func exitLocalDrag(_ sender: NSDraggingInfo?) {
     // Entering a registered spring link also exits the window destination.
     // Let that handoff update the existing path before treating it as an exit.
-    let item = (sender?.draggingSource as? LinkSource)?.localTransfer
-    (item?.preview as? LinkPreview)?.exitAfterHandoff(from: self)
+    guard let root = sender?.draggingDestinationWindow?.contentView,
+      let item = (sender?.draggingSource as? LinkSource)?.localTransfer
+    else { return }
+    (item.preview as? LinkPreview)?.exitAfterHandoff(from: root)
   }
 
   func postLocalDrag(_ id: UInt32, _ kind: SceneNativeEvent, _ wire: String, _ scene: Snapshot)

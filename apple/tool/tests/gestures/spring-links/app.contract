@@ -1,5 +1,6 @@
 routes nav:
-  home "/"
+  home "/":
+    picker "/picker" modal
   detail "/detail"
   tiles "/tiles"
 component App:
@@ -14,6 +15,16 @@ component App:
   state denied: string[] = ["43"]
   state hovered = "None"
   state preview = "None"
+  state hoverPoint = ""
+  state dropPoint = ""
+  action locate(e: DragEvent):
+    let box = frame("landing")
+    let point = `${e.clientX - box.x} ${e.clientY - box.y} ${e.offsetX} ${e.offsetY}`
+    if e.items.length == 0:
+      hoverPoint = point
+    else:
+      dropPoint = point
+      members = members.concat(e.items.map((it) => it.data))
   action enter(tile: string):
     hovered = tile
   action aim(e: DragEvent):
@@ -58,6 +69,20 @@ component App:
                 link href="/detail" draggable=true -exact-lift-background="transparent" dataTransfer=DataTransfer(text="Lake", type="x-exact/landmark", data="43") dragstart=mark("S") dragend=mark("E") aria-label="Existing" height=68:
                   text "Already in collection"
                 text `Card phases ${phases}`
+                link href="/picker" aria-label="Choose" height=48:
+                  text "Choose"
+        if e.name == "picker":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
+            header:
+              h2 "Picker"
+            column padding-top="var(--exact-safe-area-inset-top, 0px)":
+              view id="landing" width="100%" height=140 background-color="#aaccff" dragover=locate drop=locate dropAccept="x-exact/landmark":
+                text "Landing" height=140
+              link href="/detail" draggable=true dataTransfer=DataTransfer(text="Sierra", type="x-exact/landmark", data="42") dragstart=mark("S") dragend=mark("E") aria-label="Offer" height=68:
+                text "Drag this place"
+              text `Hover ${hoverPoint}`
+              text `Release ${dropPoint}`
+              text `Picked ${members.join(",")} ${phases}`
         if e.name == "detail":
           column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
             header:
@@ -80,7 +105,7 @@ component App:
                 scroll drop=collect("Rear") dragenter=enter("Rear") dragover=aim dragleave=leave dropAccept="x-exact/landmark" dropReject=denied position="absolute" inset=0 background-color="#eeeeee":
                   text "Drop here" height=32
                   view height=440
-                view drop=collect("Front") dragenter=enter("Front") dragover=aim dragleave=leave dropAccept="x-exact/landmark" dropReject=members position="absolute" top=0 right=16 width=184 height=184 border-radius=92 overflow="hidden" background-color="#aaccff":
+                view drop=collect("Front") dragenter=enter("Front") dragover=aim dragleave=leave dropAccept="x-exact/landmark" dropReject=members position="absolute" top=0 right=64 width=184 height=184 border-radius=92 overflow="hidden" background-color="#aaccff":
                   text "Round tile"
               text `Receiver ${surface}`
               text `Members ${members.join(",")}`

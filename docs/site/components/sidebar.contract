@@ -1,0 +1,155 @@
+use NavTab, NavGroup, NavItem from "./shapes.contract"
+
+style TabLink:
+  padding="8px 12px" border-radius="var(--radius-lg)" transition="background-color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+
+style TabLinkActive:
+  padding="8px 12px" border-radius="var(--radius-lg)" background-color="var(--color-background-selected)"
+  :hover:
+    background-color="var(--color-background-selected)"
+
+style Item:
+  display="flex" align-items="center" box-sizing="border-box"
+  padding-top=8 padding-bottom=8 padding-right=12 border-radius="var(--radius-lg)" transition="background-color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+
+style ActiveItem:
+  display="flex" align-items="center" box-sizing="border-box"
+  padding-top=8 padding-bottom=8 padding-right=12 border-radius="var(--radius-lg)" background-color="var(--color-background-selected)"
+  :hover:
+    background-color="var(--color-background-selected)"
+
+style GroupButton:
+  display="flex" align-items="center" justify-content="space-between" gap=8 width="100%" box-sizing="border-box" cursor="pointer"
+  padding="8px 12px" border-radius="var(--radius-lg)" transition="background-color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+
+fn groupHasCurrent(parent: NavItem, items: NavItem[], current: string) -> bool = parent.route == current || items.filter(c => c.parent == parent.route && c.route == current).length > 0
+
+fn overviewItem(parent: NavItem) -> NavItem = NavItem(id=`${parent.id}-overview`, title="Overview", href=parent.href, route=parent.route, depth=1, parent=parent.route, children=0)
+
+fn sentenceCase(s: string) -> string = s.startsWith("app.json") ? s : `${s.slice(0, 1).toUpperCase()}${s.slice(1)}`
+
+fn sidebarLabel(title: string) -> string = title.startsWith("Recipe: ") ? sentenceCase(title.slice(8)) : (title.startsWith("Start here: ") ? sentenceCase(title.slice(12)) : (title.startsWith("Contract: ") ? sentenceCase(title.slice(10)) : title))
+
+fn groupHeading(g: NavGroup, groups: NavGroup[]) -> string = g.tab == "learn" && g.title == "Learn" ? "Contract" : (groups.filter(x => x.tab == g.tab).length > 1 ? g.title : "")
+
+component Tabs:
+  props:
+    tabs: NavTab[]
+    tab: string
+    prefix: string
+  view:
+    nav aria-label="Sections" flex=1 min-width=0:
+      column gap=2
+        margin="0 16px"
+        padding-bottom=10
+        border-bottom="0.5px solid var(--color-border-default)"
+        position="relative"
+        z-index=1
+        for t in tabs key=t.id:
+          if t.id == tab:
+            link href=t.href id=`${prefix}tab-${t.id}` testId=`${prefix}tab-${t.id}` aria-current="true" class=TabLinkActive:
+              row align-items="center" gap=8:
+                image t.icon aria-hidden=true
+                  width="1rem"
+                  height="1rem"
+                  color="var(--color-text-default)"
+                text t.title font-size="var(--text-sm)"
+                  font-weight=500
+                  line-height=1.4
+                  color="var(--color-text-default)"
+          else:
+            link href=t.href id=`${prefix}tab-${t.id}` testId=`${prefix}tab-${t.id}` aria-current="false" class=TabLink:
+              row align-items="center" gap=8:
+                image t.icon aria-hidden=true
+                  width="1rem"
+                  height="1rem"
+                  color="var(--color-icon-default)"
+                text t.title font-size="var(--text-sm)"
+                  font-weight=500
+                  line-height=1.4
+                  color="var(--color-text-default)"
+
+component NavLink:
+  props:
+    item: NavItem
+    current: string
+    prefix: string
+  view:
+    if item.route == current:
+      link href=item.href aria-current="page" id=`${prefix}nav-${item.route}` testId=`${prefix}nav-${item.route}` class=ActiveItem flex=1 min-width=0 min-height=(prefix == "menu-" ? 44 : 0) padding-left=12 padding-right=12:
+        row:
+          text sidebarLabel(item.title) font-size="var(--text-sm)"
+            font-weight=(item.depth == 0 ? 500 : 400)
+            line-height=1.4
+            color="var(--color-text-default)"
+    else:
+      link href=item.href id=`${prefix}nav-${item.route}` testId=`${prefix}nav-${item.route}` class=Item flex=1 min-width=0 min-height=(prefix == "menu-" ? 44 : 0) padding-left=12 padding-right=12:
+        row:
+          text sidebarLabel(item.title) font-size="var(--text-sm)"
+            font-weight=(item.depth == 0 ? 500 : 400)
+            line-height=1.4
+            color=(item.depth == 0 ? "var(--color-text-default)" : "var(--color-text-secondary)")
+
+component GroupTriggerContent:
+  props:
+    title: string
+    open: bool
+  view:
+    row flex=1 min-width=0 align-items="center" justify-content="space-between" gap=8:
+      text title flex=1
+        min-width=0
+        text-align="start"
+        font-size="var(--text-sm)"
+        font-weight=500
+        line-height=1.4
+        color="var(--color-text-default)"
+      image "symbol:icon.chevronleft" aria-hidden=true
+        width="1rem"
+        height="1rem"
+        flex-shrink=0
+        color="var(--color-icon-default)"
+        transition="rotate 200ms ease"
+        rotate=(open ? "90deg" : "270deg")
+
+component Sidebar:
+  props:
+    groups: NavGroup[]
+    current: string
+    tab: string
+    prefix: string
+  view:
+    column padding="10px 16px 16px" testId=`${prefix}sidebar`:
+      nav aria-label="Docs":
+        column gap=16:
+          for g in groups.filter(x => x.tab == tab) key=g.id:
+            column gap=2:
+              if groupHeading(g, groups) != "":
+                text groupHeading(g, groups) text-transform="uppercase"
+                  font-family="var(--font-mono)"
+                  font-size="var(--text-xs)"
+                  font-weight=500
+                  line-height=1
+                  letter-spacing="-0.25px"
+                  color="var(--color-text-secondary)"
+                  padding="8px 12px"
+              for i in g.items.filter(x => x.depth == 0) key=i.id:
+                if i.children > 0:
+                  column:
+                    button appearance="none" aria-expanded=groupHasCurrent(i, g.items, current) class=GroupButton min-height=(prefix == "menu-" ? 44 : 0) testId=`${prefix}nav-toggle-${i.route}`:
+                      GroupTriggerContent(title=sidebarLabel(i.title), open=groupHasCurrent(i, g.items, current))
+                    column overflow="hidden" display=(groupHasCurrent(i, g.items, current) ? "flex" : "none") padding-top=4 margin-left=12 padding-left=4 border-left="0.5px solid var(--color-border-default)":
+                      column gap=2:
+                        view display="flex" testId=(groupHasCurrent(i, g.items, current) ? `${prefix}nav-open-${i.route}` : `${prefix}nav-item-${i.route}`):
+                          NavLink(item=overviewItem(i), current=current, prefix=prefix)
+                        for c in g.items.filter(x => x.parent == i.route) key=c.id:
+                          view display="flex" testId=(groupHasCurrent(i, g.items, current) ? `${prefix}nav-open-${c.route}` : `${prefix}nav-item-${c.route}`):
+                            NavLink(item=c, current=current, prefix=prefix)
+                else:
+                  view display="flex":
+                    NavLink(item=i, current=current, prefix=prefix)

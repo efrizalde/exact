@@ -47,6 +47,7 @@ pub(super) struct NavUpdate {
 
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
+    split_routes: Box<[u32]>,
     nodes: BTreeMap<u32, NavNode>,
     routes: BTreeMap<u32, NavRoute>,
     names: BTreeMap<String, BTreeSet<u32>>,
@@ -70,6 +71,13 @@ impl Tree for RouteTree<'_> {
 }
 
 impl Navigation {
+    pub fn new(plan: &exact_plan::Plan) -> Self {
+        Self {
+            split_routes: plan.route_splits.iter().map(|s| s.route.0 + 1).collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn extract(
         host: &HostRow,
         site: Site,
@@ -400,7 +408,8 @@ impl Navigation {
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
                         entry.node == r.node
-                            && entry.presentation == exact_scene::Presentation::Inspector as u32
+                            && (entry.presentation == exact_scene::Presentation::Inspector as u32
+                                || self.split_routes.contains(&entry.route))
                     })
                 {
                     let implicit =
@@ -1010,7 +1019,7 @@ impl Dialogs {
                 let (part, destructive) = authored
                     .zip(links.and_then(|l| l.dialog_part))
                     .map_or(Ok((None, false)), |((props, _), read)| read(props))?;
-                if item.node.kind == Kind::Button as u32 {
+                if item.node.kind == Kind::Button as u32 || menus.openers.contains_key(&child) {
                     let closes = if root.popover {
                         authored.and_then(|(props, _)| popover_close_of(props)) == Some(node)
                     } else {
@@ -1128,7 +1137,13 @@ pub(super) fn field(
             node,
             capitalization: field_capitalization(if special { "none" } else { "sentences" })?,
             keyboard: keyboard_id,
-            returnkey: field_returnkey(if ty == "search" { "search" } else { "done" })?,
+            returnkey: field_returnkey(if is_textarea {
+                "enter"
+            } else if ty == "search" {
+                "search"
+            } else {
+                "done"
+            })?,
             content: field_content(content)?,
             correction_off: special.into(),
             secure: u32::from(ty == "password"),
