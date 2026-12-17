@@ -10,7 +10,7 @@ use std::{
 };
 #[path = "edit_component.rs"]
 mod component;
-use component::{Calls, Compiled, IdSlots};
+use component::{Calls, Compiled, IdExclusions};
 
 /// Why an edit is refused, each as its own finding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -961,11 +961,11 @@ fn locate_in_with<'a>(
         before_build = Some(compile_before()?);
         let (plan, map) = before_build.as_ref().unwrap();
         let compiled = Compiled { plan, map };
-        let slots = IdSlots::new(&compiled, &files);
+        let excluded = IdExclusions::new(&compiled, &files, test_id);
         targets
             .computed
-            .retain(|target| !compiled.excludes_id(&target.path, target.head, test_id, &slots));
-        compiled.component_targets(calls(), &files, test_id, &slots, &mut targets);
+            .retain(|target| !compiled.excludes_id(&target.path, target.head, test_id, &excluded));
+        compiled.component_targets(calls(), &files, test_id, &excluded, &mut targets);
         if targets.literal.len() <= 1 {
             if let Some(target) = targets
                 .computed

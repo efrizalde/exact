@@ -46,7 +46,7 @@ pub(super) struct CarrySeed<'a> {
 
 /// Whether root slot `id` is ordinary user-authored state eligible for reload carry.
 /// Excludes router, locale, format, late child slots, and mutation-backing slots (M1).
-pub(super) fn is_carryable_root_slot(plan: &Plan, id: SlotsId) -> bool {
+pub fn is_carryable_root_slot(plan: &Plan, id: SlotsId) -> bool {
     let Some(row) = plan.slots.get(id.0 as usize) else {
         return false;
     };

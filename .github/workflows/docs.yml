@@ -70,22 +70,23 @@ jobs:
 
       - name: Restore Exact 3 CLI binary
         id: exact-bin
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .cache/exact-cli
           key: exact-cli-v1-${{ runner.os }}-${{ runner.arch }}-host-dev-${{ steps.cli-key.outputs.hash }}
+          restore-keys: ${{ steps.cli-key.outputs.allow_fallback == 'true' && format('exact-cli-v1-{0}-{1}-host-dev-', runner.os, runner.arch) || '' }}
 
       - name: Rust (rust-toolchain.toml)
-        if: steps.exact-bin.outputs.cache-hit != 'true'
+        if: steps.exact-bin.outputs.cache-matched-key == ''
         run: rustup show active-toolchain || rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        if: steps.exact-bin.outputs.cache-hit != 'true'
+        if: steps.exact-bin.outputs.cache-matched-key == ''
         with:
           cache-on-failure: true
 
       - name: Build Exact 3 CLI
-        if: steps.exact-bin.outputs.cache-hit != 'true'
+        if: steps.exact-bin.outputs.cache-matched-key == ''
         env:
           CARGO_INCREMENTAL: 0
         run: |
@@ -94,6 +95,14 @@ jobs:
           cp target/host-dev/exact .cache/exact-cli/exact
           strip .cache/exact-cli/exact
           chmod +x .cache/exact-cli/exact
+
+      - name: Save Exact 3 CLI binary
+        if: steps.exact-bin.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: .cache/exact-cli
+          key: exact-cli-v1-${{ runner.os }}-${{ runner.arch }}-host-dev-${{ steps.cli-key.outputs.hash }}
 
       - name: Bun dependencies
         run: bun install --frozen-lockfile --cwd docs/site

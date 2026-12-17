@@ -13,7 +13,7 @@ private final class AppliedPlacement {
   var total: Double = 0
   var epoch: UInt32 = 0
   var gesture = false
-  var deferred: (run: UInt32, offset: CGFloat)?
+  var deferred: (run: UInt32, offset: Double)?
 
   init(_ generation: UInt32) { self.generation = generation }
 }
@@ -118,14 +118,14 @@ extension SessionView {
       if state.deferred?.run != row.run { state.deferred = nil }
       if live && !stale {
         if row.kind == 1, state.deferred == nil {
-          state.deferred = (row.run, scroll.contentOffset.y)
+          state.deferred = (row.run, mainAxis(scroll).offset)
         }
         continue
       }
-      // A reader who moved more than a viewport has left the anchor's window.
+      // Measure from UIKit’s adjusted origin at both ends, as in a scroll report.
       let departed =
         state.deferred.map {
-          abs(scroll.contentOffset.y - $0.offset) > scroll.bounds.height
+          abs(mainAxis(scroll).offset - $0.offset) > Double(scroll.bounds.height)
         } ?? false
       state.deferred = nil
       let cancelled = stale || (row.kind == 1 && departed)

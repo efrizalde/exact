@@ -1250,7 +1250,14 @@ impl SourceMap {
         }
         let instances = &self.sites.instances;
         let mut expansions = std::collections::BTreeMap::new();
-        for instance in instances {
+        let mut callers = std::collections::HashMap::new();
+        for (index, instance) in instances.iter().enumerate() {
+            if instance.parent.is_some() {
+                callers
+                    .entry(instance.component.as_str())
+                    .and_modify(|caller| *caller = None)
+                    .or_insert(Some(index as u32));
+            }
             if let Some(span) = instance.span {
                 expansions
                     .entry(span)
@@ -1278,11 +1285,24 @@ impl SourceMap {
             let enclosing = (|| {
                 let mut parent = expansions.get(&span).copied().flatten()?;
                 let mut enclosing = Vec::new();
-                while let Some(outer) = instances[parent as usize].parent {
-                    let span = instances[parent as usize].span?;
+                // Only the app root ends the chain. A shared body's root joins
+                // its caller when exactly one instance mounts that component.
+                while parent != 0 {
+                    if enclosing.len() >= instances.len() {
+                        return None;
+                    }
+                    let mut instance = &instances[parent as usize];
+                    if instance.parent.is_none() {
+                        let caller = callers
+                            .get(instance.component.as_str())
+                            .copied()
+                            .flatten()?;
+                        instance = &instances[caller as usize];
+                    }
+                    let span = instance.span?;
                     let end = self.sites.extents.get(&span).copied().unwrap_or(span);
                     enclosing.push(location(span, end).ok()?);
-                    parent = outer;
+                    parent = instance.parent?;
                 }
                 Some(enclosing.into_boxed_slice())
             })();

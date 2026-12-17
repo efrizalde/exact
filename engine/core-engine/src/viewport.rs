@@ -281,6 +281,7 @@ where
         let Some(row) = reader.get(slot) else {
             return Verdict::AppRefused;
         };
+        let snapshot = self.view.scene.snapshot();
         let mounted = matches!(
             row.properties
                 .owned(exact_core::scene_delta::StringProperty::NavigationKey),
@@ -289,22 +290,12 @@ where
         #[cfg(exact_native)]
         let mounted = mounted
             || (next.is_none() && session.has_content_owner(slot))
-            || (owner.node != 0
-                && self
-                    .view
-                    .scene
-                    .snapshot()
-                    .rows::<exact_scene::ChromeItem>()
-                    .values()
-                    .any(|(item, _)| item.results == owner.node));
+            || crate::carried::controller_child(snapshot, owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
             return Verdict::AppRefused;
         }
         let epoch = reader.epoch();
-        let modal_route = self
-            .view
-            .scene
-            .snapshot()
+        let modal_route = snapshot
             .rows::<exact_scene::Entry>()
             .values()
             .find(|(entry, _)| {
@@ -313,7 +304,16 @@ where
                     && entry.presentation != exact_scene::Presentation::FullScreen as u32
             })
             .map(|(entry, _)| entry.route);
-        match session.update_owner(slot, next, modal_route, resize_content) {
+        // A transparent bar lets its content scroll underneath it. The sheet
+        // still reserves the controller's sides and bottom independently.
+        #[cfg(exact_native)]
+        let sheet_bar = minimum.zip(modal_route).and_then(|_| {
+            let (bar, _) = snapshot.row::<exact_scene::Chrome>(owner.node)?;
+            crate::native::sheet_scroll_bar(bar)
+        });
+        #[cfg(not(exact_native))]
+        let sheet_bar = None;
+        match session.update_owner(slot, next, modal_route, resize_content, sheet_bar) {
             Ok(true) if session.reader().epoch() != epoch => {
                 self.view.status.changed(false);
                 Verdict::Accepted

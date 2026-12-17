@@ -159,6 +159,10 @@ pub fn get(app: &App) -> Result<&Account, String> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<App, String> {
+    decode_with_plan(bytes).map(|v| v.0)
+}
+
+pub fn decode_with_plan(bytes: &[u8]) -> Result<(App, Plan), String> {
     let (mut header, payload) = unpack(bytes)?;
     let split = payload
         .iter()
@@ -170,5 +174,6 @@ pub fn decode(bytes: &[u8]) -> Result<App, String> {
     let plan = account.plan()?;
     check(&header.app, account.project.as_deref())?;
     header.app.payload = Some(Payload::Account(Box::new(account)));
-    validate_header::<false, false>(header, &plan)
+    let app = validate_header::<false, false>(header, &plan)?;
+    Ok((app, plan))
 }

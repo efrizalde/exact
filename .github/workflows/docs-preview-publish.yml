@@ -96,7 +96,7 @@ jobs:
         if: steps.target.outputs.pull && steps.again.outputs.wanted != 'true'
         working-directory: docs/site
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
+          CLOUDFLARE_PAGES_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PULL: ${{ steps.target.outputs.pull }}
         run: bun tools/prune-cloudflare-deployments.mjs --project=exact-docs --branch="pr-$PULL" --keep=0

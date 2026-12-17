@@ -563,6 +563,7 @@ fn build_at(
         let search = reloadable || crate::selection::header_search(&plan);
         let bar_menus = reloadable || !crate::admit::bar_menu_nodes(&plan).is_empty();
         own.bar_menus = bar_menus;
+        own.arrangement = owner.arrangement;
         nav_chrome |= bar_menus
             || search
             || crate::selection::navigation_chrome(&plan)

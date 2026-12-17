@@ -82,6 +82,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 }
 
+fn check_scale(scale: f64) -> Result<(), String> {
+    if !scale.is_finite() || scale <= 0. {
+        return Err("supply a positive finite Canvas 2D scale".into());
+    }
+    Ok(())
+}
+
 fn draw_ticket(identity: &DrawIdentity) -> Ticket {
     u64::MAX - identity.version
 }
@@ -91,6 +98,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// Replace the backing pixels without changing layout or withdrawing a frame in flight.
+    pub fn set_backing_scale(&mut self, scale: f64) -> Result<(), String> {
+        check_scale(scale)?;
+        if self.scale != scale {
+            self.scale = scale;
+            self.draws.rescale();
+        }
+        Ok(())
+    }
+
     /// Borrow the underlying [`CoreEngine`] (matches `Drawing::calling`).
     pub fn calling(&self) -> &CoreEngine<DATA, EDITS, ROUTES, SELECT> {
         &self.core
@@ -113,9 +130,7 @@ where
                 "select Canvas 2D before boot, for a plan that names a registered drawer".into(),
             );
         }
-        if !scale.is_finite() || scale <= 0. {
-            return Err("supply a positive finite Canvas 2D scale".into());
-        }
+        check_scale(scale)?;
         #[cfg(exact_app_calls)]
         let resources = Resources::new(&core.plan, drawers);
         Ok(Self {
@@ -809,6 +824,9 @@ where
             return Ok(None);
         }
         self.refresh();
+        if self.draws.waiting_for_scale() {
+            return Ok(None);
+        }
         #[cfg(exact_canvas_images)]
         if self.waiting_on_canvas_mount() {
             return Ok(None);

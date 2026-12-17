@@ -464,6 +464,16 @@ style ListGround:
         assert!(scene.row::<exact_scene::Paint>(info).is_some());
         assert!(scene.row::<exact_scene::Paint>(list_id).is_some());
         assert_eq!(row.implicit_backgrounds, expected, "{page} / {list}");
+        assert_eq!(
+            engine.resize_with_sample(sample_at(390., 810.)),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        let sheet = scene.row::<exact_scene::Chrome>(info).unwrap().0;
+        assert_eq!(
+            sheet.implicit_backgrounds, expected,
+            "sheet {page} / {list}"
+        );
     }
 }
 
@@ -515,13 +525,13 @@ fn implicit_fills_follow_the_named_scroll_and_the_live_inspector_pair() {
         assert_eq!(engine.run(), Verdict::Accepted);
         sync_snapshot(&mut engine, &mut scene);
         check(&scene, node_id(&mut engine, "activities"), 1);
-        for (width, flags) in [(390., 0), (1024., 1)] {
+        for width in [390., 1024.] {
             assert_eq!(
                 engine.resize_with_sample(sample_at(width, 810.)),
                 Verdict::Accepted
             );
             sync_snapshot(&mut engine, &mut scene);
-            check(&scene, node_id(&mut engine, "activities"), flags);
+            check(&scene, node_id(&mut engine, "activities"), 1);
         }
     }
 }
@@ -630,6 +640,81 @@ component App:
             sync_snapshot(&mut engine, &mut scene);
             let (_, _, w, h) = node_frame(&mut engine, &scene, "checkout");
             assert_eq!((w, h), (320., 600.), "{route} {request} {stops}");
+        }
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn inspector_sheet_can_extend_the_list_without_giving_up_scroll_clearance() {
+    let source = r#"
+routes nav
+  home "/"
+    info "/info"
+component App
+  action pop
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="pop" viewport-fit="cover" interactive-widget="resizes-visual" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "info"
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationInspector=true navigationScroll="form" testId="pane" position="absolute" inset=0 display="flex" flex-direction="column" PANE
+            column height=81 testId="picker"
+            list id="form" testId="form" listStyle="inset-grouped" flex=1 min-height=0 LIST
+              section
+                column height=750
+        else
+          column navigationKey=`${e.id}` position="absolute" inset=0
+"#;
+    let edge = r#"-exact-safe-area-ignore="container bottom""#;
+    for (pane, list, height, overlap, reach) in [
+        ("", "", 555., 0., 34.),
+        (edge, "", 589., 34., 0.),
+        ("", edge, 589., 0., 0.),
+    ] {
+        let plan = compile(&source.replace("PANE", pane).replace("LIST", list));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+        engine.open("/info").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let owner = mounted(&mut engine, &scene, "pane");
+        let report = OwnerSample {
+            width: 450.,
+            height: 670.,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                top: 0.,
+                right: 76.,
+                bottom: 34.,
+                left: 0.,
+            },
+        };
+        for (keyboard, expected) in [
+            (0., Verdict::Accepted),
+            (210., Verdict::Idle),
+            (0., Verdict::Idle),
+        ] {
+            assert_eq!(
+                engine.update_controller(owner, report, Some(keyboard), [16., 16.]),
+                expected
+            );
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                node_frame(&mut engine, &scene, "picker"),
+                (0., 0., 374., 81.)
+            );
+            assert_eq!(
+                node_frame(&mut engine, &scene, "form"),
+                (0., 81., 374., height)
+            );
+            let form = mounted(&mut engine, &scene, "form");
+            let terms = engine
+                .scroll_terms(scene.header.revision, form.node)
+                .unwrap();
+            assert_eq!(terms.overlap.bottom, overlap);
+            assert_eq!(terms.reach.bottom, reach);
+            assert_eq!(terms.keyboard.bottom, keyboard);
+            assert_eq!(engine.local_safe_area(form).unwrap().bottom, 34. - reach);
         }
     }
 }

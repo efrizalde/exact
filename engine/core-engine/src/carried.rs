@@ -206,13 +206,64 @@ fn video_flags(set: &dyn exact_core::scene_delta::columns::Set, bundled: bool) -
 #[cfg(test)]
 mod video_tests;
 
+#[cfg(exact_native)]
+const ARRANGEMENTS: bool = cfg!(any(not(exact_core_product), exact_arrangement));
+
+#[cfg(exact_native)]
+pub(super) fn controller_child(scene: &exact_scene::Snapshot, node: u32) -> bool {
+    if node == 0 {
+        return false;
+    }
+    if ARRANGEMENTS
+        && scene.parent(node).is_some_and(|id| {
+            scene
+                .row::<exact_scene::NativeViewData>(id)
+                .is_some_and(|(_, payload)| payload.starts_with("arranged-panes\0"))
+                && scene.item(id).is_some_and(|item| {
+                    item.children.len() == 2
+                        && item.children.iter().all(|&child| {
+                            scene.item(child).is_some_and(|row| {
+                                row.node.kind == exact_scene::Kind::Scroll as u32
+                            })
+                        })
+                })
+        })
+    {
+        return true;
+    }
+    scene
+        .rows::<exact_scene::ChromeItem>()
+        .values()
+        .any(|(item, _)| item.results == node)
+}
+
 /// Read `<native-view>` module tag and serialized props JSON packed as `"{tag}\0{props_json}"` (`LLP 1024`).
 #[cfg(exact_native)]
 pub(super) fn native_view_payload(
+    kind: exact_scene::Kind,
     properties: &exact_core::scene_delta::Properties,
 ) -> Option<String> {
     use exact_core::scene_delta::columns::Value;
     use exact_core_plan::vocab::PropId;
+    if kind != exact_scene::Kind::NativeView {
+        if !ARRANGEMENTS || kind != exact_scene::Kind::Box {
+            return None;
+        }
+        let set = properties.carried()?;
+        let Some(Value::Str(hatch)) = set.get(PropId::Hatch as u16) else {
+            return None;
+        };
+        if *hatch != "arranged-panes" {
+            return None;
+        }
+        let Some(Value::Str(data)) = set.get(PropId::Dataset as u16) else {
+            return None;
+        };
+        return data.with_str(|dataset| {
+            exact_core_plan::presentation::pane_layout(dataset)?;
+            Some(format!("arranged-panes\0{dataset}"))
+        });
+    }
     let set = properties.carried()?;
     let tag = match set.get(PropId::NativeViewModuleName as u16) {
         Some(Value::Str(s)) => s.try_string().ok()?,

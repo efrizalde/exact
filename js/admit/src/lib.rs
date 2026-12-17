@@ -78,7 +78,7 @@ pub fn admit_source(
     origin: ModuleOrigin,
     grants: GrantedCapabilities,
 ) -> AdmissionReport {
-    let locals = std::cell::LazyCell::new(|| locals::browser_name_locals(src));
+    let locals = std::cell::LazyCell::new(|| locals::analyze(src));
     let mut report = AdmissionReport {
         findings: Vec::new(),
         admitted_traps: Vec::new(),
@@ -288,6 +288,7 @@ pub fn admit_source(
                             last_rbrace_was_expr,
                         ) || is_computed_prop_key)
                             && !is_provably_numeric_bracket(&tokens, i, close)
+                            && !locals.numeric_members.contains(&tokens[close].end)
                         {
                             report.findings.push(Finding {
                                 symbol: "[<dynamic>]".into(),
@@ -855,7 +856,7 @@ pub fn admit_source(
                 continue;
             }
 
-            if (is_foreign_global(name) && !locals.contains(&(tok.start, tok.end)))
+            if (is_foreign_global(name) && !locals.browser_names.contains(&(tok.start, tok.end)))
                 || is_nondeterministic_global(name)
             {
                 record_ungranted(

@@ -12,6 +12,11 @@ final class AppRouteSheets {
   private var chromeChanged = false
   func changedChrome() { chromeChanged = true }
 
+  // A change in fit can leave every sheet's native bounds and safe area unchanged.
+  @MainActor func fitChanged() {
+    for sheet in windows { sheet.measure() }
+  }
+
   var transitioning: Bool { applying || ending != nil || pending != nil }
 
   // AppKit can finish presentation before the page receives its first local allocation.
@@ -198,7 +203,7 @@ final class MacRouteSheet: NSWindow {
   }
 
   // AppKit may lay out several times during a scene update. Sample after acknowledgement.
-  private func measure() {
+  fileprivate func measure() {
     guard !measuring else { return }
     measuring = true
     DispatchQueue.main.async { [weak self] in

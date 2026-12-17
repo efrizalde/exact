@@ -13,6 +13,10 @@ use exact_schema::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) fn sheet_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
+    (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
+}
+
 #[derive(Clone, Default)]
 struct NavNode {
     facts: u32,
@@ -47,7 +51,7 @@ pub(super) struct NavUpdate {
 
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
-    split_routes: Box<[u32]>,
+    column_routes: Box<[u32]>,
     nodes: BTreeMap<u32, NavNode>,
     routes: BTreeMap<u32, NavRoute>,
     names: BTreeMap<String, BTreeSet<u32>>,
@@ -73,7 +77,12 @@ impl Tree for RouteTree<'_> {
 impl Navigation {
     pub fn new(plan: &exact_plan::Plan) -> Self {
         Self {
-            split_routes: plan.route_splits.iter().map(|s| s.route.0 + 1).collect(),
+            column_routes: plan
+                .route_splits
+                .iter()
+                .map(|s| s.route.0 + 1)
+                .chain(plan.route_inspectors.iter().map(|i| i.route.0 + 1))
+                .collect(),
             ..Self::default()
         }
     }
@@ -407,9 +416,7 @@ impl Navigation {
                 if r.key
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
-                        entry.node == r.node
-                            && (entry.presentation == exact_scene::Presentation::Inspector as u32
-                                || self.split_routes.contains(&entry.route))
+                        entry.node == r.node && self.column_routes.contains(&entry.route)
                     })
                 {
                     let implicit =
@@ -1019,7 +1026,7 @@ impl Dialogs {
                 let (part, destructive) = authored
                     .zip(links.and_then(|l| l.dialog_part))
                     .map_or(Ok((None, false)), |((props, _), read)| read(props))?;
-                if item.node.kind == Kind::Button as u32 {
+                if item.node.kind == Kind::Button as u32 || menus.openers.contains_key(&child) {
                     let closes = if root.popover {
                         authored.and_then(|(props, _)| popover_close_of(props)) == Some(node)
                     } else {

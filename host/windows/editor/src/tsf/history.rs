@@ -80,7 +80,7 @@ pub(super) struct History {
     joining: Option<Kind>,
     composition: Option<Change>,
     keep: u64,
-    pub saved: Option<Rc<Layout>>,
+    pub saved: [Option<Rc<Layout>>; 2],
     units: usize,
 }
 
@@ -90,13 +90,31 @@ impl History {
     pub fn remember(&mut self, old: &Rc<Layout>, next: &Layout) {
         let edited = old.revision != next.revision;
         if edited && old.revision != self.keep {
+            // The second slot can follow typing for a quick Backspace.
+            // A view from before this group still belongs to Undo.
+            let spare = self.saved[1]
+                .as_ref()
+                .is_none_or(|l| l.revision > self.keep);
+            if self.joining == Some(Kind::Typing)
+                && spare
+                && self.saved[0]
+                    .as_deref()
+                    .is_some_and(|start| start.revision == self.keep && old.fits_with(Some(start)))
+                && old.can_save(next, None)
+            {
+                self.saved[1] = Some(old.clone());
+            }
             return;
         }
-        if old.can_save(next, self.saved.as_deref()) {
-            self.saved = Some(old.clone());
+        if old.can_save(next, self.saved[0].as_deref()) {
+            // On undo the view we just restored can give up its slot.
+            let mut views = self.saved.iter().flatten();
+            let spare = views.find(|l| edited && !l.same_ink(next) && old.fits_with(Some(l)));
+            self.saved = [Some(old.clone()), spare.cloned()];
         } else if edited {
             // Short rows can move a distant paragraph without changing it.
-            self.saved.take_if(|l| l.revision != old.revision);
+            self.saved[0].take_if(|l| l.revision != old.revision);
+            self.saved[1] = None;
         }
     }
 

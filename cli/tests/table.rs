@@ -4,9 +4,14 @@
 
 #[path = "table/authored.rs"]
 mod authored;
+#[path = "table/macos.rs"]
+mod macos;
 #[path = "support/mobile.rs"]
 mod mobile;
 mod support;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "table/updates.rs"]
+mod updates;
 
 use exact_cli::table::{BUDGET, OPERATIONS};
 use exact_op::{Envelope, Verdict};

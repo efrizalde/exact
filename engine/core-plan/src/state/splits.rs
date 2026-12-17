@@ -50,17 +50,35 @@ pub(super) struct SavedPane {
     owner: Option<OwnerBlock>,
     clearance: [i32; 4],
     intrinsic_height: bool,
-    resize_content: bool,
+    policy: OwnerPolicy,
 }
 
-fn reserved_edges(cover: bool, resize_content: bool, ignored: u8) -> u8 {
-    let container = if cover { 0 } else { 15 };
-    let keyboard = if resize_content { 16 } else { 0 };
-    (container | keyboard) & !ignored
+#[derive(Clone, Copy, Default, PartialEq)]
+struct OwnerPolicy {
+    resize_content: bool,
+    // Only a visible sheet bar with a bound scroll view can release the top.
+    sheet_bar: Option<bool>,
+    ignored: u8,
+}
+
+impl OwnerPolicy {
+    fn reserved(self, cover: bool) -> u8 {
+        let container = if cover { 0 } else { 15 };
+        let top = u8::from(self.sheet_bar == Some(true));
+        let keyboard = if self.resize_content { 16 } else { 0 };
+        ((container & !top) | keyboard) & !self.ignored
+    }
 }
 
 impl SavedPane {
-    fn set_owner(&mut self, owner: Option<OwnerBlock>) {
+    fn set_owner(&mut self, mut owner: Option<OwnerBlock>, policy: OwnerPolicy) -> bool {
+        self.policy = policy;
+        if let Some(block) = &mut owner {
+            block.reserved = policy.reserved(block.cover);
+        }
+        if self.owner == owner {
+            return false;
+        }
         self.owner = owner;
         if let Some(block) = owner {
             self.clearance = block.band;
@@ -75,20 +93,21 @@ impl SavedPane {
                 self.clearance[2] = self.clearance[2].max(keys);
             }
         }
+        true
     }
 
-    fn changed_owner(&self, turn: &Turn<'_>, slot: SlotId) -> Option<OwnerBlock> {
-        let mut owner = self.owner?;
-        let bits = match turn.inline_style_value(slot, StylePropId::SAFE_AREA) {
-            Some(StyleOperand::Value(StyleValue::Keyword(bits))) => bits as u8,
-            _ => return None,
-        };
-        let reserved = reserved_edges(owner.cover, self.resize_content, bits);
-        if owner.reserved == reserved {
-            return None;
+    fn changed_policy(&self, turn: &Turn<'_>, slot: SlotId) -> Option<OwnerPolicy> {
+        self.owner?;
+        let mut next = self.policy;
+        if next.sheet_bar.is_some() {
+            next.sheet_bar = turn.staged_transparent_bar(slot).or(next.sheet_bar);
         }
-        owner.reserved = reserved;
-        Some(owner)
+        if let Some(StyleOperand::Value(StyleValue::Keyword(bits))) =
+            turn.inline_style_value(slot, StylePropId::SAFE_AREA)
+        {
+            next.ignored = bits as u8;
+        }
+        (next != self.policy).then_some(next)
     }
 
     /// A mounted controller supersedes the route projection until it withdraws its report.
@@ -180,7 +199,7 @@ impl PaneStyleState {
         self.saved.iter().any(|(&slot, entry)| {
             turn.layout_parent(slot).is_none()
                 || entry.overwritten(turn, slot)
-                || entry.changed_owner(turn, slot).is_some()
+                || entry.changed_policy(turn, slot).is_some()
         })
     }
 }
@@ -215,6 +234,61 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             .is_some_and(|pane| pane.owner.is_some())
     }
 
+    /// A named scroll can mount or retire without a new controller measurement.
+    /// Stage the sheet changes with native headers so a refusal leaves both intact.
+    pub fn set_navigation_coverage(
+        &mut self,
+        leaving: &[SlotId],
+        entering: &[SlotId],
+        bars: impl Iterator<Item = (SlotId, Option<bool>)>,
+    ) -> Result<bool, exact_core::CoreVerdict> {
+        let mut updates = Vec::new();
+        let mut changed = !leaving.is_empty() || !entering.is_empty();
+        if let Some(state) = self.state.as_ref() {
+            for (slot, bar) in bars {
+                let Some(pane) = state.split_saved_styles.saved.get(&slot) else {
+                    continue;
+                };
+                if pane.policy.sheet_bar == bar
+                    || !pane.owner.is_some_and(|o| o.minimum_margins.is_some())
+                {
+                    continue;
+                }
+                let mut next = pane.clone();
+                let policy = OwnerPolicy {
+                    sheet_bar: bar,
+                    ..pane.policy
+                };
+                let resize = next.set_owner(pane.owner, policy);
+                changed |= resize;
+                updates.push((slot, next, resize, pane.overrides()));
+            }
+        }
+        if changed {
+            self.core.turn(|turn| {
+                for &id in leaving {
+                    turn.set_covered(id, false)?;
+                }
+                for &id in entering {
+                    turn.set_covered(id, true)?;
+                }
+                for (slot, pane, resize, previous) in &mut updates {
+                    if *resize {
+                        pane.apply(turn, *slot, *previous)?;
+                        turn.set_owner(*slot, pane.owner, pane.container())?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if let Some(state) = self.state.as_mut() {
+            for (slot, pane, _, _) in updates {
+                state.split_saved_styles.saved.insert(slot, pane);
+            }
+        }
+        Ok(changed)
+    }
+
     /// Stage one mounted route's allocation in the same transaction as layout.
     pub fn update_owner(
         &mut self,
@@ -222,6 +296,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         owner: Option<OwnerBlock>,
         modal_route: Option<u32>,
         resize_content: bool,
+        sheet_bar: Option<bool>,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
             return Ok(false);
@@ -243,31 +318,30 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                     style.insets[2] == StyleValue::Length(0)
                         && (pinned || style.height == StyleValue::Auto)
                 }));
-        let owner = owner.map(|mut block| {
-            block.reserved = reserved_edges(block.cover, resize_content, self.ignored_edges(slot));
-            block
-        });
-        if pane.owner == owner
-            && pane.intrinsic_height == intrinsic_height
-            && pane.resize_content == resize_content
-        {
+        let policy = OwnerPolicy {
+            resize_content,
+            sheet_bar,
+            ignored: self.ignored_edges(slot),
+        };
+        let previous = pane.overrides();
+        let policy_changed = pane.policy != policy;
+        let changed = pane.set_owner(owner, policy) || pane.intrinsic_height != intrinsic_height;
+        if changed {
+            pane.intrinsic_height = intrinsic_height;
+            self.core.turn(|turn| {
+                pane.apply(turn, slot, previous)?;
+                turn.set_owner(slot, pane.owner, pane.container())
+            })?;
+        } else if !policy_changed {
             return Ok(false);
         }
-        let previous = pane.overrides();
-        pane.resize_content = resize_content;
-        pane.set_owner(owner);
-        pane.intrinsic_height = intrinsic_height;
-        self.core.turn(|turn| {
-            pane.apply(turn, slot, previous)?;
-            turn.set_owner(slot, owner, pane.container())
-        })?;
         let saved = &mut self.state.as_mut().unwrap().split_saved_styles.saved;
         if pane.container().is_none() {
             saved.remove(&slot);
         } else {
             saved.insert(slot, pane);
         }
-        Ok(true)
+        Ok(changed)
     }
 
     /// Depth of the nearest reported band's overlap with a box, in layout units.
@@ -436,13 +510,15 @@ pub(super) fn apply_column_styles(
     let saved = &mut state.split_saved_styles.saved;
     saved.retain(|&slot, _| turn.layout_parent(slot).is_some());
     for (&slot, pane) in saved.iter_mut() {
-        if let Some(owner) = pane.changed_owner(turn, slot) {
-            let previous = pane.overrides();
-            pane.set_owner(Some(owner));
+        let previous = pane.overrides();
+        if pane
+            .changed_policy(turn, slot)
+            .is_some_and(|policy| pane.set_owner(pane.owner, policy))
+        {
             pane.apply(turn, slot, previous)?;
             turn.set_owner(slot, pane.owner, pane.container())?;
         } else if pane.owner.is_some() && pane.overwritten(turn, slot) {
-            pane.apply(turn, slot, pane.overrides())?;
+            pane.apply(turn, slot, previous)?;
         }
     }
     let requests = &mut state.split_saved_styles.requests;

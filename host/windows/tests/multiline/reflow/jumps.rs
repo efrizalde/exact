@@ -360,3 +360,149 @@ fn seeded_burst_retains_only_the_final_paragraph() -> Result<()> {
     }
     Ok(())
 }
+
+fn history_view(hwnd: HWND, store: &Store, binding: &Binding) -> Result<impl PartialEq> {
+    let caret = store.owned_caret()?.unwrap();
+    store.clear_caret()?;
+    Ok((
+        store.selection(),
+        caret,
+        query(binding, 2)?,
+        pixels_across(hwnd, RECTANGLE, 406)?,
+    ))
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_two_undo_groups_share_the_layout_budget() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4095);
+    let length = body.encode_utf16().count();
+    // The two edited views total 131,072 units. With one more unit
+    // even the original and the last view cannot both stay after Undo.
+    for units in [65_534, 65_535] {
+        let text = body.clone() + &"a".repeat(units - length);
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let snapshot = || history_view(hwnd, &store, &binding);
+        let mut views = vec![snapshot()?];
+        for edit in ["W", "🦊"] {
+            store.insert(edit)?;
+            assert_eq!(draw(hwnd, &line, &store)?, 1);
+            views.push(snapshot()?);
+        }
+        assert!(views[0] != views[1] && views[1] != views[2]);
+        for (redo, index) in [(false, 1), (false, 0), (true, 1), (true, 2)] {
+            assert!(if redo { store.redo()? } else { store.undo()? });
+            let count = draw(hwnd, &line, &store)?;
+            assert!(snapshot()? == views[index]);
+            let miss = units == 65_535 && index != 1;
+            assert_eq!(count, usize::from(miss), "units={units}, target={index}");
+        }
+        store.invalidate_layout();
+        for _ in 0..2 {
+            assert!(store.undo()?);
+            assert_eq!(draw(hwnd, &line, &store)?, 1, "stale font metrics");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_history_counts_both_views_at_the_paragraph_limit() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    unsafe {
+        SetWindowPos(hwnd, None, 40, 40, 540, 800, SWP_NOZORDER | SWP_NOACTIVATE)?;
+    }
+    show(hwnd)?;
+    let prefix = "x\r\n".repeat(50);
+    let at = prefix.len() + 2;
+    let text = prefix + &"Latin עברית كتب ".repeat(512);
+    // The view includes the line above the clip. Only the first
+    // view changes height, so the pair totals 64 or 65 paragraphs.
+    for first in [32, 33] {
+        let mut doc = Document::new(FIELD, 1, &text).unwrap();
+        doc.select(at..at).unwrap();
+        let store = Store::multiline(hwnd, doc);
+        store.enable_history();
+        let _binding = Binding::focus(&store)?;
+        let line = Line::interactive(hwnd)?;
+        let paint = |rows| {
+            let area = RECT {
+                bottom: RECTANGLE.top + 22 * rows,
+                ..RECTANGLE
+            };
+            draw_at(hwnd, &line, &store, area, 96)
+        };
+        assert_eq!(paint(first - 1)?, first as usize);
+        for edit in ["W", "X"] {
+            store.insert(edit)?;
+            assert_eq!(paint(31)?, 1);
+        }
+        assert!(store.undo()?);
+        assert_eq!(paint(31)?, 0);
+        assert!(store.undo()?);
+        assert_eq!(paint(31)?, usize::from(first == 33));
+        assert_eq!(store.selection(), at..at);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_backspace_reuses_the_previous_keystroke() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4095);
+    let length = body.encode_utf16().count();
+    for units in [65_533, 65_535, 65_536] {
+        let text = body.clone() + &"a".repeat(units - length);
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let snapshot = || history_view(hwnd, &store, &binding);
+        let mut views = vec![snapshot()?];
+        for unit in "WXY".encode_utf16() {
+            binding.character(unit)?;
+            assert_eq!(draw(hwnd, &line, &store)?, 1);
+            views.push(snapshot()?);
+        }
+        let start = Instant::now();
+        store.delete(false)?;
+        let count = draw(hwnd, &line, &store)?;
+        println!(
+            "{units} units Backspace through flush {:?}",
+            start.elapsed()
+        );
+        assert!(snapshot()? == views[2]);
+        // At 65,535 units the original and WX exactly fill the two slots.
+        assert_eq!(count, usize::from(units > 65_535), "units={units}");
+        if units == 65_533 {
+            for (redo, index) in [(false, 3), (false, 0), (true, 3), (true, 2)] {
+                assert!(if redo { store.redo()? } else { store.undo()? });
+                assert_eq!(draw(hwnd, &line, &store)?, 0);
+                assert!(snapshot()? == views[index]);
+            }
+        }
+    }
+    // An earlier undo group takes precedence over the previous letter.
+    let (store, binding, line) = shown(hwnd, &body)?;
+    let original = history_view(hwnd, &store, &binding)?;
+    store.insert("P")?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    for unit in "WX".encode_utf16() {
+        binding.character(unit)?;
+        assert_eq!(draw(hwnd, &line, &store)?, 1);
+    }
+    for _ in 0..2 {
+        assert!(store.undo()?);
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+    }
+    assert!(history_view(hwnd, &store, &binding)? == original);
+    Ok(())
+}

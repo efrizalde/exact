@@ -38,7 +38,7 @@ struct Table {
 
 pub(super) const DENSE_PARAGRAPH: usize = 1024;
 
-fn bmp_picture(c: u16) -> bool {
+pub(super) fn bmp_picture(c: u16) -> bool {
     c >= 0xa9
         && char::from_u32(u32::from(c)).is_some_and(exact_text_tables::is_extended_pictographic)
 }
@@ -59,7 +59,7 @@ pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> boo
     let counted = text.inspect(|&c| {
         if ascii_letter(c) || matches!(c, 0x30..=0x39) {
             after_ascii = true;
-        } else if after_ascii && label_unit(c) {
+        } else if after_ascii && han_or_hangul(c) {
             switches += 1;
             after_ascii = false;
         }
@@ -400,8 +400,12 @@ impl IDWriteFontFallback1_Impl for Local_Impl {
     }
 }
 
-fn label_unit(c: u16) -> bool {
+fn han_or_hangul(c: u16) -> bool {
     han(c) || matches!(c, 0xac00..=0xd7a3)
+}
+
+fn label_unit(c: u16) -> bool {
+    han_or_hangul(c) || matches!(c, 0x0900..=0x0eff | 0x1000..=0x109f)
 }
 
 fn frequent(text: &[u16]) -> bool {
@@ -424,12 +428,10 @@ fn frequent(text: &[u16]) -> bool {
 // Distinct names can alternate scripts just as often as repeated ones.
 // This sample only decides whether to try caching whole font requests.
 fn recurring_labels(text: &[u16], paired: bool) -> bool {
-    let label = |c| {
-        if paired {
-            matches!(c, 0x0590..=0x06ff)
-        } else {
-            label_unit(c)
-        }
+    let label: fn(u16) -> bool = if paired {
+        |c| matches!(c, 0x0590..=0x06ff)
+    } else {
+        label_unit
     };
     let mut saved = [(&[][..], &[][..]); 16];
     let mut next = 0;

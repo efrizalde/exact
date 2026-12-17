@@ -2,11 +2,13 @@
 use super::*;
 use syn::{punctuated::Punctuated, Item, Token};
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Selection {
     pub sdk: PathBuf,
     pub data: PathBuf,
     pub package: String,
     pub constructor: String,
+    pub drawing: bool,
 }
 
 fn path(root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -62,7 +64,7 @@ fn dependency<'a>(cargo: &'a toml::Table, name: &str) -> Result<&'a str, String>
         .ok_or_else(|| format!("declare {name} as a direct path dependency"))
 }
 
-fn constructor(text: &str, package: &str) -> Result<String, String> {
+fn constructor(text: &str, package: &str) -> Result<(String, bool), String> {
     let file = syn::parse_file(text).map_err(|e| e.to_string())?;
     let err = "expected one unconditional exact_logic_abi::export! of the data constructor";
     if file.shebang.is_some() || !file.attrs.iter().all(|a| a.path().is_ident("doc")) {
@@ -106,6 +108,7 @@ fn constructor(text: &str, package: &str) -> Result<String, String> {
     }
     query
         .filter(|q| drawing.as_ref().is_none_or(|d| d == q))
+        .map(|unit| (unit, drawing.is_some()))
         .ok_or(err.into())
 }
 
@@ -149,12 +152,13 @@ pub(super) fn selection(root: &Path, name: &str) -> Result<Selection, String> {
         .ok_or("declare logic/abi and data/seam from one Rust SDK")?;
     let sdk = logic.join(prefix);
     let text = fs::read_to_string(logic.join("src/lib.rs")).map_err(|e| e.to_string())?;
-    let constructor = constructor(&text, &package)?;
+    let (constructor, drawing) = constructor(&text, &package)?;
     Ok(Selection {
         sdk,
         data,
         package,
         constructor,
+        drawing,
     })
 }
 

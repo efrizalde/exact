@@ -7,6 +7,25 @@ use exact_scene::{flag, state, Authored, Role, Text};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+// A drawing reload opens another session in the same process. Retire this
+// window's pipe watch with it so no reader waits on behalf of a closed window.
+pub(super) fn watch_parent(
+    fd: std::os::fd::RawFd,
+    quit: futures_channel::mpsc::UnboundedSender<Result<(), String>>,
+) -> glib::Source {
+    use glib::IOCondition;
+    glib::source::unix_fd_source_new(
+        fd,
+        IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
+        None,
+        glib::Priority::DEFAULT,
+        move |_, _| {
+            let _ = quit.unbounded_send(Ok(()));
+            glib::ControlFlow::Break
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Target {
     pub visit: u64,
@@ -29,6 +48,8 @@ impl Receipt {
 }
 
 pub(super) enum Action {
+    #[cfg(feature = "signed-live")]
+    Live(Update),
     #[cfg(feature = "activities")]
     Activity(activity::Event),
     #[cfg(feature = "providers")]
@@ -51,6 +72,8 @@ pub(super) enum Action {
     Image(String, u64, Option<api::Raster>),
     Wake,
     Size(i32, i32),
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    CanvasSize(canvas::WindowSample),
     Back(u64),
     Scroll(Target, exact_engine_api::ScrollPosition),
     Press(Target),
@@ -168,6 +191,8 @@ pub(super) enum Background {
 
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(feature = "signed-live")]
+    pub step: Step,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     pub reload: bool,
     pub activation: bool,
@@ -825,6 +850,7 @@ fn project(
 }
 
 pub(super) struct Channels {
+    pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
     pub commands: bool,
     #[cfg(feature = "commands")]
@@ -840,148 +866,45 @@ pub(super) struct Interactions {
     pub(super) reorder: bool,
 }
 
-pub(super) fn work<const MOTION: bool, H: Http>(
-    plan: exact_plan::Plan,
-    reorder: bool,
-    services: (impl crate::Calls, H),
-    catalogue: vector::Catalogue,
-    images: api::Images,
-    font: text::Font,
-    channels: Channels,
-) -> Result<(), String> {
-    work_session::<MOTION, H>(
-        plan,
-        reorder,
-        services,
-        catalogue,
-        images,
-        font,
-        channels,
-        #[cfg(feature = "facts")]
-        None,
-        #[cfg(feature = "activities")]
-        None,
-    )
-}
+mod start;
+pub(super) use start::work;
+#[cfg(feature = "facts")]
+pub(super) use start::work_session;
 
-pub(super) fn work_session<const MOTION: bool, H: Http>(
-    plan: exact_plan::Plan,
-    reorder: bool,
-    (calls, http): (impl crate::Calls, H),
+#[cfg(feature = "signed-live")]
+use updates::live::{Control as DeliveryControl, Event as Update, Step};
+
+pub(super) fn drive<const MOTION: bool>(
+    host: impl Backend,
+    interactions: Interactions,
     catalogue: vector::Catalogue,
     images: api::Images,
-    font: text::Font,
+    symbol_size: f32,
+    origin: Instant,
     channels: Channels,
-    #[cfg(feature = "facts")] installed: Option<&api::delivery::Identity>,
-    #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
-    #[cfg(feature = "commands")]
-    let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
-    #[cfg(feature = "commands")]
-    let mut early = Vec::new();
-    // Resolve fonts on this worker while GTK opens the window.
-    let measure = font.prepare(&plan);
-    let (w, h) = loop {
-        match channels.events.recv() {
-            Ok(Action::Size(w, h)) => break (w, h),
-            #[cfg(feature = "commands")]
-            Ok(Action::Active(value)) => focused = value,
-            #[cfg(feature = "commands")]
-            Ok(Action::Open(url)) => early.push(url),
-            _ => return Ok(()),
-        }
-    };
-    #[cfg(feature = "commands")]
-    let start = windows::start(channels.port.as_ref(), focused);
-    #[cfg(not(feature = "commands"))]
-    let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
-    #[cfg(feature = "wall-clock")]
-    let wall = wall::Clock::new(&plan)?;
-    #[cfg(feature = "facts")]
-    let start = (
-        start.0,
-        start.1,
-        |engine: &mut exact_core_engine::CoreEngine| {
-            (start.2)(engine);
-            if let Some(identity) = installed {
-                engine.set_delivery(identity.facts());
-            }
-            #[cfg(feature = "wall-clock")]
-            if let Some(clock) = &wall {
-                clock.boot(engine);
-            }
-            #[cfg(feature = "activities")]
-            if activities.is_some() {
-                engine.set_activities(true, None);
-            }
-        },
-    );
-    let routed = plan.router.is_some();
-    #[cfg(feature = "clipboard")]
-    let links = api::providers::links(&plan);
-    #[cfg(not(feature = "clipboard"))]
-    let links = api::desktop_links();
-    let symbol_size = font.row;
-    let mut host: Host<_, H> = Host::start_measured(
-        plan,
-        start,
-        calls,
-        http,
-        dimensions(w, h)?,
-        links,
-        Box::new(measure.unwrap_or_else(|| font.measurer())),
-    )?;
-    #[cfg(feature = "activities")]
-    {
-        host.activities = activities;
-    }
-    host.settle()?;
-    #[cfg(feature = "commands")]
-    for url in early {
-        host.input(Action::Open(url))?;
-    }
-    #[cfg(feature = "wall-clock")]
-    let origin = {
-        host.wall = wall;
-        host.wall
-            .as_ref()
-            .map_or_else(Instant::now, |clock| clock.origin)
-    };
-    #[cfg(not(feature = "wall-clock"))]
-    let origin = Instant::now();
-    #[cfg(feature = "activities")]
-    if let Some(service) = host.activities.as_mut() {
-        service.origin = origin;
-    }
-    let clock = move || origin.elapsed().as_secs_f64() * 1000.;
-    host.lend_clock(Box::new(clock))?;
-    host.take_native_aim();
-    let notify = channels.input.clone();
-    host.wake_with(Box::new(move || {
-        let _ = notify.send(Action::Wake);
-    }));
-    // A request can finish between boot and installing the mailbox wake.
-    host.settle()?;
-    let _ = host.project_positions();
-    drive::<MOTION>(
+    controlled::<MOTION, _>(
         host,
-        Interactions { routed, reorder },
+        interactions,
         catalogue,
         images,
         symbol_size,
         origin,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }
 
-pub(super) fn drive<const MOTION: bool>(
-    mut host: impl Backend,
+pub(super) fn controlled<const MOTION: bool, B: Backend>(
+    mut host: B,
     Interactions { routed, reorder }: Interactions,
     catalogue: vector::Catalogue,
     images: api::Images,
     symbol_size: f32,
     origin: Instant,
     Channels {
+        entry: _,
         input,
         events,
         frames,
@@ -990,23 +913,33 @@ pub(super) fn drive<const MOTION: bool>(
         #[cfg(feature = "commands")]
         mut port,
     }: Channels,
+    #[cfg(feature = "signed-live")] mut update: Option<&mut DeliveryControl<'_, B>>,
 ) -> Result<(), String> {
     let mut live = LiveRegions::default();
     let symbols = vector::symbols(&images)?;
     let mut cache = raster::Cache::new(images, input);
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
-    let result = (|| {
+    let mut serial = 0;
+    let mut visits = Visits::default();
+    let mut session = |host: &mut B,
+                       serial: &mut u64,
+                       #[cfg(feature = "signed-live")] update: &mut Option<
+        &mut DeliveryControl<'_, B>,
+    >|
+     -> Result<(), String> {
+        let mut receipt = Receipt {
+            id: *serial,
+            ..Default::default()
+        };
         #[cfg(feature = "drag-trial")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
         let mut last_positions = None;
         let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
-        let mut receipt = Receipt::default();
         let mut hold = None;
         let mut edit = 0;
         let mut previous = None;
-        let mut visits = Visits::default();
         let mut activated = false;
         let mut changed = false;
         let mut draining = false;
@@ -1069,6 +1002,26 @@ pub(super) fn drive<const MOTION: bool>(
             // A busy clock can dirty every frame before its receipt arrives.
             // Give a waiting input one turn before staging the next frame.
             let can_stage = pending.is_none() && !std::mem::take(&mut resume_input);
+            #[cfg(feature = "signed-live")]
+            let step = if can_stage && queued.is_empty() {
+                match update.as_mut() {
+                    Some(control) => control(host, Update::Idle)?,
+                    None => Step::None,
+                }
+            } else {
+                Step::None
+            };
+            #[cfg(feature = "signed-live")]
+            if step != Step::None {
+                changed = true;
+                if step == Step::Replace {
+                    previous = None;
+                    live = LiveRegions::default();
+                    hold = None;
+                    last_positions = None;
+                    edit = 0;
+                }
+            }
             let ground = if can_stage {
                 host.picture(clock())?
             } else {
@@ -1168,8 +1121,11 @@ pub(super) fn drive<const MOTION: bool>(
                     &mut receipt,
                 )?;
                 receipt.id += 1;
+                *serial = receipt.id;
                 receipt.hold = hold.take();
                 let frame = Frame {
+                    #[cfg(feature = "signed-live")]
+                    step,
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     reload: false,
                     activation,
@@ -1240,6 +1196,31 @@ pub(super) fn drive<const MOTION: bool>(
             // The worker must not wait on the frame clock. Hold only inputs that
             // might refer to the incoming frame until the display confirms it.
             match action {
+                #[cfg(feature = "signed-live")]
+                Action::Live(event) => {
+                    let Some(control) = update.as_mut() else {
+                        continue;
+                    };
+                    match event {
+                        Update::Failed(id) if id == receipt.id && pending.is_some() => {
+                            control(host, event)?;
+                            pending = None;
+                            queued.clear();
+                        }
+                        Update::Painted(_, id, _) if id == receipt.id && pending.is_some() => {
+                            control(host, event)?;
+                        }
+                        #[cfg(feature = "signed-network")]
+                        Update::Download(_) => {
+                            control(host, event)?;
+                        }
+                        Update::Stable(..) => {
+                            control(host, event)?;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 // No more frames are guaranteed. Finish earlier user actions in order,
                 // still checking each against the displayed and mounted controls.
                 Action::End if host.durable() && !queued.is_empty() => {
@@ -1315,6 +1296,8 @@ pub(super) fn drive<const MOTION: bool>(
                         {
                             prev.input = next.input;
                         }
+                        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                        (Some(Action::CanvasSize(old)), Action::CanvasSize(next)) => *old = *next,
                         (Some(Action::Size(w, h)), Action::Size(x, y)) => {
                             (*w, *h) = (*x, *y);
                         }
@@ -1378,6 +1361,8 @@ pub(super) fn drive<const MOTION: bool>(
                             i.node.flags & flag::DISABLED == 0
                                 && Kind::of(i.node.kind) == Some(Kind::NativeView)
                         }) => {}
+                #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                Action::CanvasSize(_) => {}
                 Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}
@@ -1481,7 +1466,24 @@ pub(super) fn drive<const MOTION: bool>(
             host.input(action)?;
         }
         host.close()
-    })();
+    };
+    let result = loop {
+        let result = session(
+            &mut host,
+            &mut serial,
+            #[cfg(feature = "signed-live")]
+            &mut update,
+        );
+        #[cfg(feature = "signed-live")]
+        if result.is_err()
+            && update
+                .as_mut()
+                .is_some_and(|control| control(&mut host, Update::Failed(serial)).is_ok())
+        {
+            continue;
+        }
+        break result;
+    };
     let finish = host.finish(&events);
     result.and(finish)
 }

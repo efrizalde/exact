@@ -146,7 +146,7 @@ fn baked_arrangement_reports_live_menu_refusals() {
         "Value::record(vec![Value::Bool(true)])",
     );
     fs::write(rust, enabled).unwrap();
-    let expected = live_menu_refusals();
+    let expected = live_menu_refusals(&projected);
     for (mode, development) in MODES {
         let refused = temp.path().join(format!("enabled-{mode}"));
         let actual = refused_menu_rows(&app, &refused, development);
@@ -214,21 +214,29 @@ fn refused_menu_rows(app: &Path, out: &Path, development: bool) -> Vec<Refusal> 
     actual
 }
 
-fn live_menu_refusals() -> Vec<Refusal> {
+fn live_menu_refusals(source: &str) -> Vec<Refusal> {
+    // Diagnostics identify the attribute name on the trigger, choice or submenu.
+    let spans: Vec<_> = source
+        .match_indices("popovertarget=")
+        .map(|(start, _)| (start, start + "popovertarget".len()))
+        .collect();
+    let [layout, options, choice, submenu] = spans[..] else {
+        panic!("expected four menu target attributes");
+    };
     let file = "app/arrangement-view.contract";
     let references: &[(&str, &[u32], (usize, usize))] = &[
-        ("layout", &[17], (1462, 1589)),
-        ("options", &[19], (1600, 1724)),
-        ("layout", &[24, 26, 28, 30], (6398, 6566)),
+        ("layout", &[17], layout),
+        ("options", &[19], options),
+        ("layout", &[24, 26, 28, 30], choice),
         (
             "options",
             &[46, 48, 50, 53, 55, 57, 60, 62, 64, 66, 69, 71, 73],
-            (6398, 6566),
+            choice,
         ),
-        ("content-scroll", &[33], (6657, 6794)),
-        ("title-display", &[36], (6657, 6794)),
-        ("bar-minimization", &[39], (6657, 6794)),
-        ("safe-area", &[42], (6657, 6794)),
+        ("content-scroll", &[33], submenu),
+        ("title-display", &[36], submenu),
+        ("bar-minimization", &[39], submenu),
+        ("safe-area", &[42], submenu),
     ];
     let mut expected = Vec::new();
     for visit in [1, 2] {
@@ -270,7 +278,7 @@ fn substitute(source: &str, anchor: &str, replacement: &str) -> String {
 // unrelated hatch and native dataset properties from its ordinary pane shell.
 fn web_arrangement(source: &str) -> String {
     let source = substitute(source,
-        " data-title-display=settings.titleDisplay data-bar-minimization=settings.barMinimization data-safe-area-adjustment=settings.safeAreaAdjustment data-content-scroll=(settings.contentScroll == \"automatic\" ? \"\" : `${key}-${settings.contentScroll}`)", "");
+        " data-title-display=settings.titleDisplay data-bar-minimization=settings.barMinimization data-safe-area-adjustment=settings.safeAreaAdjustment data-content-scroll=settings.contentScroll", "");
     let source = substitute(
         &source,
         " hatch=\"arranged-panes\" data-pane-layout=(native ? settings.layout : \"css\")",

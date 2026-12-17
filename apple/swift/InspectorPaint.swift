@@ -33,3 +33,23 @@ import UIKit
     if scroll != 0 { host.style(scroll) }
   }
 }
+
+// In a sheet the controller owns the bands outside the safe rectangle.
+// Only the compiler's solid page background continues through them.
+@MainActor func paintInspectorSheet(_ host: SessionView, _ id: UInt32) {
+  guard let entry = host.entryByNode[id], entry.modal_group != 0,
+    entry.presentation == ScenePresentation.sheet.rawValue
+      || entry.presentation == ScenePresentation.inspector.rawValue,
+    let row = host.chrome(id), row.implicit_backgrounds & 1 != 0,
+    host.modals.inspectorFills.route != id,
+    let content = host.controllers[entry.visit]?.viewIfLoaded
+  else { return }
+  var color: UIColor = .systemBackground
+  if let layer = host.layers[id] ?? host.views[id]?.layer,
+    !layer.isHidden, layer.opacity == 1, layer.cornerRadius == 0, layer.mask == nil,
+    let fill = layer.backgroundColor, fill.alpha == 1
+  {
+    color = UIColor(cgColor: fill)
+  }
+  if content.backgroundColor != color { content.backgroundColor = color }
+}

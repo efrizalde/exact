@@ -34,7 +34,7 @@ component ArrangementView:
   action contentScroll(value: string):
     settings = settings with { contentScroll: value }
   view:
-    column navigationKey=routeKey testId=`${prefix}-screen` data-title-display=settings.titleDisplay data-bar-minimization=settings.barMinimization data-safe-area-adjustment=settings.safeAreaAdjustment data-content-scroll=(settings.contentScroll == "automatic" ? "" : `${key}-${settings.contentScroll}`) position="absolute" inset=0:
+    column navigationKey=routeKey testId=`${prefix}-screen` position="absolute" inset=0:
       header display="flex" align-items="center" gap=8 padding="8px 16px":
         text title role="heading" aria-level=2 flex=1 testId=`${prefix}-title`
         if native:
@@ -203,7 +203,7 @@ component ArrangementView:
             chosen=settings.safeAreaAdjustment,
             choose=safeAreaAdjustment
           )
-      column hatch="arranged-panes" data-pane-layout=(native ? settings.layout : "css") testId=`${prefix}-container` flex=1 min-height=0 flex-direction=paneDirection(viewport):
+      column hatch="arranged-panes" data-pane-layout=(native ? settings.layout : "css") data-title-display=settings.titleDisplay data-bar-minimization=settings.barMinimization data-safe-area-adjustment=settings.safeAreaAdjustment data-content-scroll=settings.contentScroll testId=`${prefix}-container` flex=1 min-height=0 flex-direction=paneDirection(viewport):
         ArrangementPane(
           id=`${key}-primary`,
           name=`${prefix}-primary`,

@@ -1,5 +1,9 @@
-//! Immutable direct-install facts for the engine's exactDelivery resource (LLP 1231.000 D30).
+//! Linux installation and delivery facts for the engine's exactDelivery resource (LLP 1231.000 D30).
 use super::*;
+#[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+pub mod linked;
+#[cfg(feature = "signed-updates")]
+pub mod package;
 use exact_core_plan::host_facts::{self, DeliveryFacts};
 use std::collections::BTreeSet;
 
@@ -119,6 +123,8 @@ impl Identity {
 pub fn installed(app: &App) -> Option<&Identity> {
     match &app.payload {
         Some(Payload::Facts(id)) => id.as_ref(),
+        #[cfg(feature = "signed-live")]
+        Some(Payload::Live(handoff)) => handoff.installed.as_ref(),
         #[cfg(feature = "queries")]
         _ => live::receipt(app).and_then(|r| r.installed.as_ref()),
         #[cfg(not(feature = "queries"))]
@@ -131,6 +137,20 @@ pub(super) fn status(name: &str, clock: bool) -> bool {
 }
 
 pub(super) fn unavailable<'p>(
+    p: &'p Plan,
+    identity: Option<&Identity>,
+    clock: bool,
+) -> Result<BTreeSet<&'p str>, String> {
+    let mut missing = unavailable_fields(p, identity, clock)?;
+    if exact_core_plan::any_command(p, |name, _| {
+        matches!(name, "deliveryActivate" | "deliveryCheck")
+    }) {
+        missing.insert("delivery commands");
+    }
+    Ok(missing)
+}
+
+fn unavailable_fields<'p>(
     p: &'p Plan,
     identity: Option<&Identity>,
     clock: bool,
@@ -154,11 +174,6 @@ pub(super) fn unavailable<'p>(
         if unavailable || host_facts::project(p, row, &facts).is_none() {
             missing.insert(name);
         }
-    }
-    if exact_core_plan::any_command(p, |name, _| {
-        matches!(name, "deliveryActivate" | "deliveryCheck")
-    }) {
-        missing.insert("delivery commands");
     }
     Ok(missing)
 }
@@ -222,4 +237,16 @@ pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), Stri
     let plan = Plan::decode(&body[split + 1..]).map_err(|e| format!("{e:?}"))?;
     header.app.payload = Some(Payload::Facts(installed));
     Ok((validate_header::<false, true>(header, &plan)?, plan))
+}
+#[cfg(feature = "signed-live")]
+mod handoff;
+#[cfg(feature = "signed-live")]
+pub use handoff::{compatible, decode_live, live_product, Handoff};
+
+#[cfg(feature = "signed-live")]
+pub fn live_links() -> exact_core_plan::Links {
+    exact_core_plan::Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::GTK_LIVE),
+        ..desktop_links()
+    }
 }

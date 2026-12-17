@@ -30,6 +30,7 @@ pub const FIELDS: &[&str] = &[
     "colorGamut",
     "dynamicRange",
     "displayMode",
+    "arrangementAvailable",
     "devicePosture",
     "horizontalViewportSegments",
     "verticalViewportSegments",
@@ -547,6 +548,7 @@ impl Viewport {
                 "standard"
             })),
             "displayMode" => Some(Value::str(self.preferences.display_mode.keyword())),
+            "arrangementAvailable" => Some(Value::Bool(false)),
             "devicePosture" => Some(Value::str(self.fold.posture.keyword())),
             "horizontalViewportSegments" => Some(Value::Number(f64::from(self.fold.cols))),
             "verticalViewportSegments" => Some(Value::Number(f64::from(self.fold.rows))),

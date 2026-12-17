@@ -51,6 +51,7 @@ final class AppViewport {
       window.styleMask.remove(.fullSizeContentView)
     }
     fitting = false
+    view.routeSheets.fitChanged()
     view.needsLayout = true
   }
 

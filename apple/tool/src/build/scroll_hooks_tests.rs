@@ -196,3 +196,58 @@ fn only_grouped_cards_link_the_row_separator_painter() {
         }
     }
 }
+
+// A grouped list needs no image, so its painter must compile against a scene without image records.
+#[cfg(target_os = "macos")]
+#[test]
+fn grouped_row_lines_compile_with_and_without_image_records() {
+    let root = crate::root();
+    let dir = tempfile::tempdir().unwrap();
+    for images in [false, true] {
+        let (header, scene) =
+            crate::build::scene_headers::scene_headers(false, false, true, false, images, false);
+        std::fs::write(dir.path().join("Scene.h"), header).unwrap();
+        std::fs::write(dir.path().join("Scene.swift"), scene).unwrap();
+        let mut links = String::from(
+            r#"import UIKit
+final class SessionView: UIView {
+  let groupedLines = GroupedLines()
+  var layers: [UInt32: CALayer] = [:]
+  var views: [UInt32: UIView] = [:]
+  func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
+}
+func suppressLayerActions(_ layer: CALayer) {}
+"#,
+        );
+        SwiftHooks {
+            appearance: true,
+            grouped_rows: true,
+            images,
+            ..Default::default()
+        }
+        .emit_scroll_base(&mut links, "UIScrollView");
+        assert_eq!(links.contains("ExactSceneImageSource"), images);
+        std::fs::write(dir.path().join("Links.swift"), links).unwrap();
+        let mut swiftc = std::process::Command::new("xcrun");
+        swiftc
+            .args(["--sdk", "iphonesimulator", "swiftc", "-typecheck"])
+            .args(["-target", "arm64-apple-ios16.0-simulator", "-swift-version"])
+            .args(["5", "-import-objc-header"])
+            .arg(root.join("apple/include/Session.h"))
+            .args(["-Xcc", "-I", "-Xcc"])
+            .arg(dir.path());
+        if images {
+            swiftc.args(["-Xcc", "-DIMAGES", "-D", "IMAGES"]);
+        }
+        let out = swiftc
+            .args(["Snapshot", "GroupedLines"].map(|n| root.join(format!("apple/swift/{n}.swift"))))
+            .args(["Scene.swift", "Links.swift"].map(|n| dir.path().join(n)))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "images={images}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
