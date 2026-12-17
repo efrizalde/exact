@@ -330,6 +330,7 @@ impl Selected {
             sources.push(root().join("apple/swift/LaunchMark.swift"));
         }
         if self.is_tier2() {
+            sources.push(root().join("apple/selection/GlyphLayout.swift"));
             sources.push(root().join("apple/swift/GlyphTextView.swift"));
             if self.has_tier2_stress_lab() {
                 sources.push(root().join("apple/tests/swift/Tier2StressLab.swift"));
