@@ -220,17 +220,8 @@ fn forgetting_a_view_leaves_no_zombie_view_state() {
 #[test]
 fn seeded_scene_coverage_leaves_other_clears_opaque() {
     let alpha = |linear: bool, coverage: bool| {
-        let passes = post_schedule::<true>(
-            1,
-            [96, 54],
-            false,
-            false,
-            false,
-            linear,
-            true,
-            true,
-            coverage,
-        );
+        let layout = (1, [96, 54], false, false, true);
+        let passes = post_schedule::<true>(layout, false, linear, true, coverage);
         let scene = passes.iter().find(|p| p.name == "post.scene").unwrap();
         scene.clear_color.unwrap()[3]
     };

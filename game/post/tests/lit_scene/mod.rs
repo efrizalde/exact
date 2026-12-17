@@ -54,6 +54,9 @@ pub fn options<const EFFECT: bool>(lit: bool) -> (Frame, exact_game_render_core:
     (draw(&sim, &view, &mut renderer, true), report)
 }
 pub fn prepare<const EFFECT: bool>(lit: bool) -> (Sim, View, Renderer) {
+    prepare_at::<EFFECT>(lit, None)
+}
+pub fn prepare_at<const EFFECT: bool>(lit: bool, percent: Option<u8>) -> (Sim, View, Renderer) {
     let mut sim = Sim::new::<Scene<EFFECT>>((), 1, Identity::default()).unwrap();
     let mut view = View::new(
         ViewId(0),
@@ -84,7 +87,11 @@ pub fn prepare<const EFFECT: bool>(lit: bool) -> (Sim, View, Renderer) {
     let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
     renderer.add(mesh);
     renderer.add(Sprites::new(Atlas::flat(1, 1, &[[17, 81, 153, 255]])));
-    renderer.add(Post::builtins().lit());
+    if let Some(percent) = percent {
+        renderer.add(exact_game_post::post!(lit; builtins).scaled(percent));
+    } else {
+        renderer.add(Post::builtins().lit());
+    }
     renderer.advance(&mut sim, &mut [&mut view], 2, &Settings::default());
     (sim, view, renderer)
 }

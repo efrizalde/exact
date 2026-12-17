@@ -37,7 +37,8 @@ pub use builtins::{
 pub use contact_shadows::{contact_shadows_list, ContactShadows};
 pub use presets::LookPreset;
 pub use scale::{list as scene_scale_list, scene_scale, ScaledScene};
-use schedule::{post_schedule, LitHooks, RegisteredPost, TimeHooks, LIT, TIME};
+pub use schedule::RegisteredPost;
+use schedule::{post_schedule, LitHooks, TimeHooks, LIT, TIME};
 pub use steps::{EffectStep, EffectSteps};
 
 const SLOTS: usize = 8;
@@ -389,13 +390,15 @@ struct Active {
     transitioning: bool,
 }
 
+type Schedule = (usize, [u32; 2], bool, bool, bool);
+
 #[derive(Default)]
 struct ViewState {
     linear: bool,
     retiring: bool,
     tick: Tick,
     active: Vec<Active>,
-    scheduled: Option<(usize, [u32; 2], bool, bool, bool)>,
+    scheduled: Option<Schedule>,
 }
 
 type BoxPost = fn(Post) -> Box<dyn Producer>;
@@ -433,7 +436,7 @@ impl Post {
     /// Enables float scenes for views that request them.
     #[inline]
     pub fn lit(mut self) -> Self {
-        self.box_lit = Some(|post| Box::new(RegisteredPost::<false, true>(post)));
+        self.box_lit = Some(|post| Box::new(RegisteredPost::<false, true>(post, [])));
         self.enable_lit();
         self
     }
@@ -478,9 +481,9 @@ impl Post {
         if E::STEPS.is_some() {
             self.box_steps = Some(|post| {
                 if post.lit.is_some() {
-                    Box::new(RegisteredPost::<true, true>(post))
+                    Box::new(RegisteredPost::<true, true>(post, []))
                 } else {
-                    Box::new(RegisteredPost::<true, false>(post))
+                    Box::new(RegisteredPost::<true, false>(post, []))
                 }
             });
         }
@@ -506,7 +509,7 @@ impl Post {
     }
 
     #[doc(hidden)]
-    pub fn registered<const MULTI: bool, const LIT: bool>(mut self) -> impl Producer {
+    pub fn registered<const MULTI: bool, const LIT: bool>(mut self) -> RegisteredPost<MULTI, LIT> {
         assert_eq!(
             MULTI,
             self.multi.is_some(),
@@ -520,7 +523,7 @@ impl Post {
             self.lit.is_some(),
             "declare the scene format of the post producer"
         );
-        RegisteredPost::<MULTI, LIT>(self)
+        RegisteredPost::<MULTI, LIT>(self, [])
     }
 }
 
@@ -652,7 +655,10 @@ impl Post {
         }
     }
 
-    fn register_with<const MULTI: bool, const LIT: bool>(&mut self, r: &mut Registrar<'_>) {
+    fn register_with<const MULTI: bool, const LIT: bool, const SCALE: bool>(
+        &mut self,
+        r: &mut Registrar<'_>,
+    ) {
         r.name("post");
         if MULTI {
             r.passes(&["post"]);
@@ -708,7 +714,7 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         // The shader's selection: whether it is lit and which seeds it holds, then
         // each effect by its snippet's digest, in order; an effect a game writes is
         // selected as a built-in is.
-        let seeds = u32::from(seed) | u32::from(copied) << 1;
+        let seeds = u32::from(seed) | u32::from(copied) << 1 | u32::from(SCALE) << 2;
         r.shader_part(1, &[u32::from(self.lit.is_some()), seeds]);
         for (number, entry) in self.entries.iter_mut().enumerate() {
             entry.register::<MULTI>(
@@ -751,6 +757,9 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         }
         #[cfg(not(exact_baked_shaders))]
         {
+            if SCALE {
+                source.push_str(include_str!("scale.wgsl"));
+            }
             #[cfg(test)]
             test_validate::shader("post", &source, self.time.is_some());
             r.shader(source);
@@ -759,44 +768,39 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         r.shader_baked();
     }
 
-    fn schedule_with<const MULTI: bool, const LIT: bool>(
+    fn schedule_with<const MULTI: bool, const LIT: bool, const N: usize>(
         &mut self,
         view: exact_game_core::ViewId,
         pixels: [u32; 2],
         reversed: bool,
         skipped: bool,
         has_hud: bool,
+        filter: &[scale::Stretch; N],
     ) -> Option<Vec<ScheduledPass>> {
         let narrow = self.seeded_with(PostSeed::NarrowTargets);
         let producer_depth = self.seeded_with(PostSeed::ProducerChoosesDepth);
         let state = self.views.get_mut(view.0)?;
+        // A resize can keep the same rounded scene but change whether it needs filtering.
         let next = (state.active.len(), pixels, reversed, skipped, has_hud);
         if state.scheduled == Some(next) {
             return None;
         }
         state.scheduled = Some(next);
-        let mut passes = if LIT {
-            (self.lit.expect("lit post hooks").schedule)(
-                state,
-                &self.entries,
-                narrow,
-                producer_depth,
-            )
-        } else {
-            post_schedule::<false>(
-                state.active.len() as u32,
-                pixels,
-                reversed,
-                skipped,
-                narrow,
-                false,
-                true,
-                has_hud,
-                false,
-            )
-        };
-        if MULTI {
-            steps::expand(state, &self.entries, &mut passes);
+        let linear = LIT && state.linear;
+        let depth = !LIT
+            || !(linear || producer_depth)
+            || state.active.iter().any(|a| self.entries[a.entry].depth);
+        let coverage = linear && state.active.iter().any(|a| self.entries[a.entry].coverage);
+        let size = filter
+            .first()
+            .map_or(pixels, |s| scale::extent(pixels, s.percent));
+        let scene = (state.active.len(), size, reversed, skipped, has_hud);
+        let mut passes = post_schedule::<LIT>(scene, narrow, linear, depth, coverage);
+        if MULTI && self.multi.is_some() {
+            steps::expand(state, &self.entries, size, &mut passes);
+        }
+        if N > 0 && size != pixels && !skipped && !state.active.is_empty() {
+            scale::resolve(&mut passes, size, has_hud);
         }
         Some(passes)
     }

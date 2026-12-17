@@ -3,16 +3,18 @@
 
 use super::*;
 
-// The boxed producer carries only the draw, schedule and registration its declaration uses.
-pub(super) struct RegisteredPost<const MULTI: bool, const LIT: bool>(pub(super) Post);
+/// A fixed effect chain created by [`crate::post!`].
+/// It has zero or one final filter. The default stores and registers none.
+pub struct RegisteredPost<const MULTI: bool, const LIT: bool, const N: usize = 0>(
+    pub(super) Post,
+    pub(super) [scale::Stretch; N],
+);
 
-impl<const MULTI: bool, const LIT: bool> Producer for RegisteredPost<MULTI, LIT> {
+impl<const MULTI: bool, const LIT: bool, const N: usize> Producer
+    for RegisteredPost<MULTI, LIT, N>
+{
     fn step_pipelines(&self) -> Option<&exact_game_render_core::StepPipelines> {
-        if MULTI {
-            self.0.step_pipelines()
-        } else {
-            None
-        }
+        self.0.step_pipelines()
     }
     fn scene(&mut self, view: exact_game_core::ViewId, linear: bool) {
         if LIT {
@@ -26,7 +28,7 @@ impl<const MULTI: bool, const LIT: bool> Producer for RegisteredPost<MULTI, LIT>
         self.0.view_moving(view)
     }
     fn until(&self, view: exact_game_core::ViewId) -> Option<Tick> {
-        self.0.time.and_then(|hooks| (hooks.until)(&self.0, view))
+        self.0.until(view)
     }
     fn forget_view(&mut self, view: exact_game_core::ViewId) {
         self.0.forget_view(view);
@@ -35,7 +37,14 @@ impl<const MULTI: bool, const LIT: bool> Producer for RegisteredPost<MULTI, LIT>
         self.0.report(view, out);
     }
     fn register(&mut self, r: &mut Registrar<'_>) {
-        self.0.register_with::<MULTI, LIT>(r);
+        if let Some(stretch) = self.1.first_mut().filter(|s| s.percent < 100) {
+            self.0.register_with::<MULTI, LIT, true>(r);
+            let triangle = self.0.geometry.expect("registered post geometry");
+            let batch = scale::filter(r, triangle, scale::RESOLVED);
+            stretch.batch = Some(batch.range(0, 3).keys(0..1));
+        } else {
+            self.0.register_with::<MULTI, LIT, false>(r);
+        }
     }
     fn schedule(
         &mut self,
@@ -46,10 +55,14 @@ impl<const MULTI: bool, const LIT: bool> Producer for RegisteredPost<MULTI, LIT>
         has_hud: bool,
     ) -> Option<Vec<ScheduledPass>> {
         self.0
-            .schedule_with::<MULTI, LIT>(view, pixels, reversed, skipped, has_hud)
+            .schedule_with::<MULTI, LIT, N>(view, pixels, reversed, skipped, has_hud, &self.1)
     }
     fn draw(&self, role: Role, pass: &mut Pass<'_>) {
-        self.0.draw_with::<MULTI, LIT>(role, pass);
+        if let Some(stretch) = self.1.first().filter(|_| pass.reads(scale::RESOLVED)) {
+            pass.draw(stretch.batch.clone().unwrap());
+        } else {
+            self.0.draw_with::<MULTI, LIT>(role, pass);
+        }
     }
 }
 
@@ -61,15 +74,15 @@ impl Producer for Post {
     fn into_boxed(self) -> Box<dyn Producer> {
         match self.box_steps.or(self.box_lit) {
             Some(boxed) => boxed(self),
-            None => Box::new(RegisteredPost::<false, false>(self)),
+            None => Box::new(RegisteredPost::<false, false>(self, [])),
         }
     }
     fn register(&mut self, r: &mut Registrar<'_>) {
         match (self.multi.is_some(), self.lit.is_some()) {
-            (true, true) => self.register_with::<true, true>(r),
-            (true, false) => self.register_with::<true, false>(r),
-            (false, true) => self.register_with::<false, true>(r),
-            (false, false) => self.register_with::<false, false>(r),
+            (true, true) => self.register_with::<true, true, false>(r),
+            (true, false) => self.register_with::<true, false, false>(r),
+            (false, true) => self.register_with::<false, true, false>(r),
+            (false, false) => self.register_with::<false, false, false>(r),
         }
     }
     fn schedule(
@@ -80,27 +93,10 @@ impl Producer for Post {
         skipped: bool,
         has_hud: bool,
     ) -> Option<Vec<ScheduledPass>> {
-        match (self.multi.is_some(), self.lit.is_some()) {
-            (true, true) => {
-                self.schedule_with::<true, true>(view, pixels, reversed, skipped, has_hud)
-            }
-            (true, false) => {
-                self.schedule_with::<true, false>(view, pixels, reversed, skipped, has_hud)
-            }
-            (false, true) => {
-                self.schedule_with::<false, true>(view, pixels, reversed, skipped, has_hud)
-            }
-            (false, false) => {
-                self.schedule_with::<false, false>(view, pixels, reversed, skipped, has_hud)
-            }
-        }
+        self.schedule_with::<true, true, 0>(view, pixels, reversed, skipped, has_hud, &[])
     }
     fn draw(&self, role: Role, pass: &mut Pass<'_>) {
-        if self.multi.is_some() {
-            self.draw_with::<true, true>(role, pass)
-        } else {
-            self.draw_with::<false, true>(role, pass)
-        };
+        self.draw_with::<true, true>(role, pass);
     }
     fn scene(&mut self, view: exact_game_core::ViewId, linear: bool) {
         if let Some(hooks) = self.lit {
@@ -142,16 +138,11 @@ pub(super) fn hud_pass() -> ScheduledPass {
         .clear(None, false)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn post_schedule<const LIT: bool>(
-    count: u32,
-    pixels: [u32; 2],
-    reversed: bool,
-    skipped: bool,
+    (count, pixels, reversed, skipped, has_hud): Schedule,
     narrow: bool,
     linear: bool,
     depth: bool,
-    has_hud: bool,
     coverage: bool,
 ) -> Vec<ScheduledPass> {
     const READS: [&[&str]; 3] = [
@@ -159,6 +150,8 @@ pub(super) fn post_schedule<const LIT: bool>(
         &["post.a", "post.depth"],
         &["post.b", "post.depth"],
     ];
+    let linear = LIT && linear;
+    let depth = !LIT || depth;
     if count == 0 || skipped {
         return if has_hud {
             vec![ScheduledPass::color(), hud_pass()]
@@ -166,50 +159,47 @@ pub(super) fn post_schedule<const LIT: bool>(
             Vec::new()
         };
     }
-    let mut passes = Vec::with_capacity(count as usize + 3 + usize::from(has_hud));
-    if !LIT || depth {
+    let mut passes = Vec::with_capacity(count + 3 + usize::from(has_hud));
+    if depth {
         passes.push(
             ScheduledPass::depth_only()
                 .named("post.depth")
                 .target(PassTarget::Depth("post.depth", pixels)),
         );
     }
-    let scene = if LIT && linear {
+    let scene = if linear {
         PassTarget::Linear("post.scene", pixels)
     } else {
         PassTarget::Color("post.scene", pixels)
     };
     let mut colour = ScheduledPass::color().named("post.scene").target(scene);
-    if LIT && linear && coverage {
+    if linear && coverage {
         colour.clear_color = Some([0.; 4]);
     }
     passes.push(colour);
-    for n in 0..count as usize {
+    let mut source = 0;
+    for n in 0..count {
         // Effect n reads what effect n - 1 wrote, and writes `post.a` or `post.b`
         // in turn; the last writes the view.
         let into = SOURCES[1 + n % 2];
         let pass = ScheduledPass::color()
             .named("post")
-            .target(match n + 1 == count as usize {
+            .target(match n + 1 == count {
                 true => PassTarget::View,
                 false if narrow => PassTarget::Color(into, pixels),
                 false => PassTarget::Linear(into, pixels),
             })
             .clear(None, true)
-            .reads(if !LIT || depth {
-                READS[if n == 0 { 0 } else { 1 + (n - 1) % 2 }]
-            } else {
-                [&["post.scene"][..], &["post.a"], &["post.b"]]
-                    [if n == 0 { 0 } else { 1 + (n - 1) % 2 }]
-            })
+            .reads(&READS[source][..1 + usize::from(depth)])
             .effect(if reversed {
-                count - n as u32 - 1
+                (count - n - 1) as u32
             } else {
                 n as u32
             });
         passes.push(pass);
+        source = 1 + n % 2;
     }
-    if LIT && linear {
+    if linear {
         passes.push(
             ScheduledPass::color()
                 .named("post.encoded")
@@ -227,7 +217,6 @@ pub(super) fn post_schedule<const LIT: bool>(
 pub(super) struct LitHooks {
     pub(super) scene: fn(&mut Post, exact_game_core::ViewId, bool),
     pub(super) sync: fn(&mut ViewState, &[Entry], &mut Records<'_>),
-    pub(super) schedule: fn(&ViewState, &[Entry], bool, bool) -> Vec<ScheduledPass>,
 }
 
 pub(super) const LIT: LitHooks = LitHooks {
@@ -266,21 +255,6 @@ pub(super) const LIT: LitHooks = LitHooks {
                 transitioning: false,
             });
         }
-    },
-    schedule: |state, entries, narrow, producer_depth| {
-        let (_, pixels, reversed, skipped, has_hud) = state.scheduled.unwrap();
-        post_schedule::<true>(
-            state.active.len() as u32,
-            pixels,
-            reversed,
-            skipped,
-            narrow,
-            state.linear,
-            !(state.linear || producer_depth)
-                || state.active.iter().any(|a| entries[a.entry].depth),
-            has_hud,
-            state.active.iter().any(|a| entries[a.entry].coverage),
-        )
     },
 };
 

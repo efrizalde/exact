@@ -160,12 +160,8 @@ impl LookPreset {
     /// bloom, filmic tone map, and subtle vignette.
     pub fn golden_hour(exposure: f32) -> Self {
         Self {
-            ao: Some(AmbientOcclusion::medium()),
-            contact_shadows: None,
             grade: Grade::golden_hour(exposure),
-            bloom: Some(Bloom::subtle()),
-            tone_map: ToneMap::filmic(),
-            vignette: Vignette::subtle(),
+            ..Self::daylight(exposure)
         }
     }
 
@@ -186,12 +182,8 @@ impl LookPreset {
     /// map, and cinematic vignette.
     pub fn night(exposure: f32) -> Self {
         Self {
-            ao: Some(AmbientOcclusion::medium()),
-            contact_shadows: None,
             grade: Grade::night(exposure),
-            bloom: Some(Bloom::lanterns()),
-            tone_map: ToneMap::filmic(),
-            vignette: Vignette::cinematic(),
+            ..Self::twilight(exposure)
         }
     }
 

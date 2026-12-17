@@ -229,8 +229,12 @@ pub(super) fn register(
     }
 }
 
-pub(super) fn expand(state: &ViewState, entries: &[Entry], passes: &mut Vec<ScheduledPass>) {
-    let (_, size, _, _, _) = state.scheduled.unwrap();
+pub(super) fn expand(
+    state: &ViewState,
+    entries: &[Entry],
+    size: [u32; 2],
+    passes: &mut Vec<ScheduledPass>,
+) {
     let old = std::mem::take(passes);
     passes.reserve(old.len());
     for pass in old {

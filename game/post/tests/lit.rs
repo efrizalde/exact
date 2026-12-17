@@ -376,3 +376,18 @@ fn a_lit_view_refuses_a_missing_or_incapable_post_provider() {
             .is_some_and(|s| s.contains("register Post::lit")));
     }
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn scaling_keeps_encoded_geometry_on_the_world_depth() {
+    for percent in [50, 100] {
+        let (sim, view, mut renderer) = lit_scene::prepare_at::<true>(true, Some(percent));
+        assert!(accepts(&lit_scene::draw(&sim, &view, &mut renderer, true)));
+    }
+}
+
+#[test]
+#[should_panic(expected = "scene scale must be 1 to 100 percent")]
+fn lit_scale_rejects_zero() {
+    let _ = exact_game_post::post!(lit; builtins).scaled(0);
+}

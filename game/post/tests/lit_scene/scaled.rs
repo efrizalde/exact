@@ -2,7 +2,7 @@
 use exact_game_2d::{HudAnchor, HudText, Sprites};
 use exact_game_core::math::{Pose, Vec2};
 use exact_game_core::*;
-use exact_game_post::{scene_scale, scene_scale_list, ScaledScene};
+use exact_game_post::{scene_scale, scene_scale_list, Bloom, Grade, ScaledScene, ViewPost};
 use exact_game_render_core::*;
 use exact_gpu_device::{Capabilities, Frame};
 
@@ -10,13 +10,15 @@ use exact_gpu_device::{Capabilities, Frame};
 struct Layer([f32; 2]);
 components! { looks: [Layer], }
 
-struct Scene<const PERCENT: u8>;
-impl<const PERCENT: u8> Game for Scene<PERCENT> {
+struct Scene<const PERCENT: u8, const LIT: bool>;
+impl<const PERCENT: u8, const LIT: bool> Game for Scene<PERCENT, LIT> {
     type Args = ();
     fn registration() -> Registration {
         Registration::new()
             .list(list())
             .list(scene_scale_list())
+            .list(exact_game_post::grade_list())
+            .list(exact_game_post::bloom_list())
             .list(exact_game_2d::hud_list())
     }
     fn setup(_: &mut World, _: &()) {}
@@ -28,7 +30,13 @@ impl<const PERCENT: u8> Game for Scene<PERCENT> {
     }
     fn view(_: &Read, v: &mut ViewTick) {
         v.camera(Camera::new(Pose::IDENTITY, Lens::orthographic(2.0)));
-        if v.anchor("full-size").is_none() {
+        if LIT {
+            v.post(Bloom {
+                intensity: 0.,
+                ..Bloom::default()
+            });
+            v.post(Grade::default());
+        } else if v.anchor("full-size").is_none() {
             scene_scale(v, PERCENT);
         }
         let point = HudAnchor::TopLeft.place(v.size_points(), v.safe_area(), Vec2::ONE, Vec2::ZERO);
@@ -42,12 +50,13 @@ impl<const PERCENT: u8> Game for Scene<PERCENT> {
 
 #[derive(Default)]
 struct Layers {
+    lit: bool,
     batches: Option<[Batch; 2]>,
 }
 impl Producer for Layers {
     fn register(&mut self, r: &mut Registrar<'_>) {
         r.name("layers");
-        r.passes(&["color", "post.hud"]);
+        r.passes(&[if self.lit { "post.scene" } else { "color" }, "post.hud"]);
         r.named_look::<Layer>("landscape");
         r.shader(
             r#"
@@ -71,7 +80,12 @@ impl Producer for Layers {
         );
         let layout = &[VertexFormat::Float32];
         let quad = r.geometry(layout, vec![0; 24], None);
-        let world = r.pipeline(Pipeline::new(Role::Color, "world", layout).fragment("ground"));
+        let pipeline = Pipeline::new(Role::Color, "world", layout).fragment("ground");
+        let world = if self.lit {
+            r.scene_pipeline(pipeline)
+        } else {
+            r.pipeline(pipeline)
+        };
         let hud = r.pipeline(
             Pipeline::new(Role::Color, "marker", layout)
                 .fragment("green")
@@ -91,7 +105,7 @@ impl Producer for Layers {
     fn draw(&self, _: Role, pass: &mut Pass<'_>) {
         let [world, hud] = self.batches.as_ref().unwrap();
         match (pass.name(), pass.view()) {
-            ("color", None) => pass.draw(world.clone()),
+            ("color" | "post.scene", None) => pass.draw(world.clone()),
             ("post.hud", Some(_)) => pass.draw(hud.clone()),
             _ => {}
         }
@@ -100,7 +114,13 @@ impl Producer for Layers {
 }
 
 pub fn prepare<const PERCENT: u8>(samples: SampleCount) -> (Sim, View, Renderer) {
-    let mut sim = Sim::new::<Scene<PERCENT>>((), 1, Identity::default()).unwrap();
+    prepare_world::<PERCENT, false>(samples)
+}
+
+pub fn prepare_world<const PERCENT: u8, const LIT: bool>(
+    samples: SampleCount,
+) -> (Sim, View, Renderer) {
+    let mut sim = Sim::new::<Scene<PERCENT, LIT>>((), 1, Identity::default()).unwrap();
     let mut view = View::new(
         ViewId(0),
         Size {
@@ -116,9 +136,17 @@ pub fn prepare<const PERCENT: u8>(samples: SampleCount) -> (Sim, View, Renderer)
     });
     let mut renderer = Renderer::for_post(Capabilities::default(), 1, 1);
     renderer.msaa(samples);
-    renderer.add(Layers::default());
+    renderer.add(Layers {
+        lit: LIT,
+        ..Default::default()
+    });
     renderer.add(Sprites::screen_hud());
-    renderer.add(ScaledScene::default());
+    if LIT {
+        view = view.lit();
+        renderer.add(exact_game_post::post!(lit; builtins, Bloom).scaled(PERCENT));
+    } else {
+        renderer.add(ScaledScene::default());
+    }
     renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
     (sim, view, renderer)
 }

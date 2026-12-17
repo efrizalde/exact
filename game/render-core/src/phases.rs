@@ -53,7 +53,8 @@ pub(crate) fn resolved_post_depth(
     if !found
         && (name != "post.scene"
             || encoded.name != "post.encoded"
-            || encoded.target != PassTarget::View)
+            || (encoded.target != PassTarget::View
+                && !matches!(encoded.target, PassTarget::Color("post.scaled", extent) if extent == size)))
     {
         return None;
     }

@@ -262,14 +262,35 @@ If you select chunks yourself, include geometry needed during interpolation and 
 ## Lower the world resolution and keep the HUD sharp
 
 On a 1280 × 720 page at device pixel ratio 2, the default canvas has 2560 × 1440 pixels.
-Leave the page's `renderScale` at 1. With `scene_scale(view, 80)`, the world uses
+Leave the page's `renderScale` at 1. At 80% per dimension, the world uses
 2048 × 1152 pixels. The HUD still draws at 2560 × 1440. Keep camera framing, pointer
 and touch coordinates, and safe-area placement in their usual units. Never multiply
 input coordinates by the scene percentage.
 
-Use `ScaledScene` for a custom producer that writes display colours in `Role::Color`.
-It occupies the renderer's one post slot. Lit views and effect chains need `Post`
-and their own depth and colour transfers.
+### Lit worlds
+
+Choose the percentage when installing the effect chain. For instance, the lit
+chain in the Dusk example can keep bloom and draw at 80% on each axis.
+
+```rust
+use exact_game_post::{post, Bloom};
+use exact_game_render_core::Renderer;
+
+fn install_effects(renderer: &mut Renderer) {
+    renderer.add(post!(lit; builtins, Bloom).scaled(80));
+}
+```
+
+Keep the game's existing effect declarations and its `Sprites::screen_hud()`
+producer. Scene depth, lighting and bloom use the smaller world. A single
+bilinear pass expands the finished colour before the HUD draws. Shadow maps
+keep their declared sizes. Omit `.scaled(80)` for the full-size build.
+
+### Custom colour producers
+
+Use `ScaledScene` for a custom producer that writes display colours in
+`Role::Color`. It occupies the same post slot as a lit effect chain. Choose
+the percentage for each view with `scene_scale`.
 
 ```rust
 use exact_game_2d::{HudAnchor, HudText, Sprites};

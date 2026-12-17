@@ -315,3 +315,51 @@ fn zero_scale_is_refused() {
 fn oversized_scale_is_refused() {
     lit_scene::scaled::prepare::<101>(SampleCount::One);
 }
+
+#[test]
+fn lit_resolution_filters_the_world_after_bloom_and_before_the_hud() {
+    fn render<const PERCENT: u8>(samples: SampleCount) -> Frame {
+        let (sim, view, mut renderer) = lit_scene::scaled::prepare_world::<PERCENT, true>(samples);
+        lit_scene::draw(&sim, &view, &mut renderer, true)
+    }
+    for samples in [SampleCount::One, SampleCount::Four] {
+        let full = render::<100>(samples);
+        let small = render::<50>(samples);
+        let original = pixels(&full);
+        let scaled = pixels(&small);
+        assert_eq!(edge(&original), [0, 255, 0, 255]);
+        assert!(filtered(&scaled), "{:?}", edge(&scaled));
+        assert_eq!(ink(&original), ink(&scaled));
+        assert!(attachments(&small).contains(&([16, 16], samples)));
+        assert!(attachments(&small).contains(&([8, 8], SampleCount::One)));
+        let passes = |frame: &Frame| {
+            frame
+                .commands
+                .iter()
+                .filter(|c| matches!(c, Command::BeginRenderPass(_)))
+                .count()
+        };
+        // The smaller bloom pyramid skips one reduction and expansion, then adds a stretch.
+        assert_eq!(passes(&small) + 1, passes(&full));
+    }
+}
+
+#[test]
+fn scaled_lit_resize_distinguishes_a_direct_pixel_from_a_filtered_one() {
+    use exact_game_core::{Settings, Size};
+    let (mut sim, mut view, mut renderer) = lit_scene::prepare_at::<true>(true, Some(50));
+    let mut passes = |side| {
+        view.resize(
+            Size {
+                width: side,
+                height: side,
+            },
+            1.,
+        );
+        renderer.advance(&mut sim, &mut [&mut view], 0, &Settings::default());
+        renderer.report(&sim, &view, 1.).totals.passes
+    };
+    let direct = passes(1.);
+    assert_eq!(passes(2.), direct + 1);
+    assert_eq!(passes(1.), direct);
+}
