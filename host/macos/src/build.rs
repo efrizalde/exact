@@ -671,6 +671,7 @@ fn build_compiled(
         }
     }
     if selected.tier2 {
+        swift_sources.push(ws.join("apple/selection/GlyphLayout.swift"));
         swift_sources.push(swift_dir.join("GlyphText.swift"));
         swift_sources.push(work_dir.join("ExglWire.swift"));
     }

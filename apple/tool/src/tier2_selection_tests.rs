@@ -220,12 +220,16 @@ fn apps_shop_auto_promotes_to_tier2_without_stress_lab_while_hello_and_notes_sta
         links_swift.contains("GlyphTextView.self"),
         "apps/shop Links.swift must include GlyphTextView"
     );
-    assert!(
-        swift_sources
-            .iter()
-            .any(|p| p.ends_with("apple/swift/GlyphTextView.swift")),
-        "apps/shop sources must include GlyphTextView.swift"
-    );
+    let glyphs = [
+        "apple/swift/GlyphTextView.swift",
+        "apple/selection/GlyphLayout.swift",
+    ];
+    for file in glyphs {
+        assert!(
+            swift_sources.iter().any(|p| p.ends_with(file)),
+            "shop needs {file}"
+        );
+    }
     assert!(
         !swift_sources
             .iter()
@@ -250,12 +254,12 @@ fn apps_shop_auto_promotes_to_tier2_without_stress_lab_while_hello_and_notes_sta
             !links.contains("GlyphTextView"),
             "{app} Links.swift must not mention GlyphTextView"
         );
-        assert!(
-            !sources
-                .iter()
-                .any(|p| p.ends_with("GlyphTextView.swift") || p.ends_with("Tier2StressLab.swift")),
-            "{app} must link 0 Tier-2 Swift sources"
-        );
+        for file in glyphs.into_iter().chain(["Tier2StressLab.swift"]) {
+            assert!(
+                !sources.iter().any(|p| p.ends_with(file)),
+                "{app} links {file}"
+            );
+        }
     }
 }
 
