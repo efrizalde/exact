@@ -1,8 +1,12 @@
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
-    precondition(
-      FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-        .first!.path.hasPrefix(ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!))
+    // Rust canonicalizes /tmp to /private/tmp. Compare the same directory on both sides.
+    let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!)
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[
+      0]
+    let expected = home.resolvingSymlinksInPath().appendingPathComponent(
+      "Library/Application Support")
+    precondition(support.resolvingSymlinksInPath().path == expected.path)
     let background = ProcessInfo.processInfo.arguments.contains("--exact-background")
     precondition((Bundle.main.infoDictionary?["LSBackgroundOnly"] as? Bool ?? false) == background)
     if background {
