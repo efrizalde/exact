@@ -4349,6 +4349,94 @@
       }
     },
     {
+      "name": "ScrollPolicy",
+      "rows": "scroll_policies",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "mode",
+          "u32",
+          [
+            0,
+            4
+          ]
+        ],
+        [
+          "indicators",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "content_top",
+          "f32"
+        ],
+        [
+          "content_right",
+          "f32"
+        ],
+        [
+          "content_bottom",
+          "f32"
+        ],
+        [
+          "content_left",
+          "f32"
+        ],
+        [
+          "vertical_top",
+          "f32"
+        ],
+        [
+          "vertical_right",
+          "f32"
+        ],
+        [
+          "vertical_bottom",
+          "f32"
+        ],
+        [
+          "vertical_left",
+          "f32"
+        ],
+        [
+          "horizontal_top",
+          "f32"
+        ],
+        [
+          "horizontal_right",
+          "f32"
+        ],
+        [
+          "horizontal_bottom",
+          "f32"
+        ],
+        [
+          "horizontal_left",
+          "f32"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "mode": "0 absent, 1 automatic, 2 scrollable axes, 3 always, 4 never (LLP 1123 D14).",
+        "indicators": "0 absent, 1 auto, 2 none. All insets are signed physical points."
+      }
+    },
+    {
       "name": "ParagraphLinks",
       "rows": "paragraph_links",
       "feature": "native",
@@ -5091,8 +5179,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 133,
-  "admission_version": 134,
+  "native_version": 137,
+  "admission_version": 138,
   "field_traits": {
     "content": [
       [
@@ -5722,8 +5810,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 224,
-  "admission_vector_version": 225,
+  "native_vector_version": 228,
+  "admission_vector_version": 229,
   "vector_kinds": [
     {
       "name": "Svg",

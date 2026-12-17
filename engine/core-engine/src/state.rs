@@ -8,8 +8,10 @@ use super::*;
 
 /// Boxed layout environment and fold state owned by `WindowState` (`LLP 1245.000` S1).
 /// Allocated lazily on non-default regions/fold/keyboard so `apps/hello` pays `+0 B`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoxedEnv {
+    pub(super) chain: Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+    pub(super) keyboard_reported: bool,
     pub(super) announced_keyboard: f32,
     pub(super) preferences: u32,
     pub(super) env: exact_core::layout_seam::LayoutEnv,
@@ -145,7 +147,14 @@ impl WindowState {
     pub(super) fn sibling(&self) -> Self {
         Self {
             viewport: self.viewport,
-            env: self.env.as_deref().copied().map(Box::new),
+            // A sibling has its own native view hierarchy from the first frame.
+            env: self.env.as_deref().map(|env| {
+                Box::new(BoxedEnv {
+                    chain: None,
+                    keyboard_reported: false,
+                    ..*env
+                })
+            }),
             rooted: self.rooted,
             back_to_first_tab: self.back_to_first_tab,
             webpage_origin: self.webpage_origin.clone(),

@@ -173,6 +173,7 @@ fn swift_files_are_formatted() {
         "native-views",
         "glass",
         "shadow",
+        "system-bars",
         "motion",
         "list-placement",
         "tabs",
@@ -1057,7 +1058,18 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(tabs.contains("view.autoresizingMask = []"));
     assert!(tabs.contains("layer.removeFromSuperlayer()"));
     assert!(tabs.contains("multiColumn = session.splitColumnCount(outletNode) > 1"));
-    assert!(tabs.contains("if selectedTabIndex >= 0 && selectedTabIndex < slotControllers.count"));
+    let fallback = tabs
+        .split_once("private func activeContainerController(")
+        .unwrap()
+        .1
+        .split_once("\n  }")
+        .unwrap()
+        .0;
+    assert!(fallback.contains("if slotControllers.indices.contains(selectedTabIndex)"));
+    assert!(fallback.contains("return slotControllers[selectedTabIndex]"));
+    assert!(fallback
+        .trim_end()
+        .ends_with("return slotControllers.first"));
 
     // 4. SceneTextArea: FieldCompletion + FieldKeys support, UIScrollView exclusions, recycle reset.
     let area = include_str!("../swift/TextArea.swift");
@@ -1193,6 +1205,7 @@ class UIViewController {}
 FALLBACK
 SUPPORT
 struct UIWindowScene {}
+func makeWindowScreen(_ scene: UIWindowScene) -> ScreenController { ScreenController() }
 struct Context { let url: URL }
 struct Options { let userActivities: [NSUserActivity]; let urlContexts: [Context] }
 struct Session { let stateRestorationActivity: NSUserActivity? }

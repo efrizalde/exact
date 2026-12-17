@@ -181,13 +181,21 @@ impl Preparation {
         text: &Rope,
         factory: &IDWriteFactory,
         format: &IDWriteTextFormat,
-        defer: bool,
+        queued_span: Option<usize>,
     ) -> Result<Shape> {
+        let defer = queued_span.is_some();
         let mut slot = self.worker.borrow_mut();
         if let Some(worker) = slot.as_mut() {
             worker.collect(Some((key, number, text)))?;
             if let Some((_, shape)) = worker.ready.iter().find(|(job, _)| &job.text == text) {
                 return Ok(shape.clone());
+            }
+            // A jump can change the destination without changing the revision.
+            // Leave finished replies and possible neighbors available.
+            if let (Some(span), Some((job, stop))) = (queued_span, &worker.busy) {
+                if job.key == key && job.number.abs_diff(number) > span && &job.text != text {
+                    stop.store(true, Relaxed);
+                }
             }
         }
         // A paste and the next keystroke can arrive in one input burst.

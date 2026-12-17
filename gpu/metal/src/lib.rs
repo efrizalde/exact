@@ -387,7 +387,7 @@ impl MetalDevice {
         }
         Ok(())
     }
-    /// Unanswered presentations displaced by the four-ticket limit.
+    /// Unanswered presentations displaced by the pending receipt limit.
     pub fn presentation_evictions(&self) -> u64 {
         self.feedback.evicted()
     }

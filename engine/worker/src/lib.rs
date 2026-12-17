@@ -50,9 +50,11 @@ pub enum WindowEvent {
         kept: bool,
         restores: u16,
     },
-    ResizeWithInsets(Viewport, SafeAreaInsets),
+    ResizeWithInsets(Viewport, SafeAreaInsets, Option<WindowInsets>),
     #[cfg(any(exact_host_appkit, test))]
     Owner(ContentOwnerId, Option<OwnerSample>),
+    #[cfg(any(exact_host_appkit, test))]
+    Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
     #[cfg(exact_host_appkit)]
     TextScale(f32),
     PresentedDialogs(Vec<Node>),
@@ -612,13 +614,35 @@ where
         )
     }
 
+    #[cfg(any(exact_host_appkit, test))]
+    pub fn update_sheet(
+        &self,
+        owner: ContentOwnerId,
+        sample: OwnerSample,
+        geometry: SheetGeometry,
+    ) -> Result<Sequence, Verdict> {
+        self.enqueue(
+            Call::Window(WindowEvent::Sheet(owner, sample, Box::new(geometry))),
+            Admission::ReserveOrWake,
+        )
+    }
+
     pub fn resize_with_insets(
         &self,
         viewport: Viewport,
         insets: SafeAreaInsets,
     ) -> Result<Sequence, Verdict> {
+        self.resize_with_window_insets(viewport, insets, None)
+    }
+
+    pub fn resize_with_window_insets(
+        &self,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        window: Option<WindowInsets>,
+    ) -> Result<Sequence, Verdict> {
         self.enqueue(
-            Call::Window(WindowEvent::ResizeWithInsets(viewport, insets)),
+            Call::Window(WindowEvent::ResizeWithInsets(viewport, insets, window)),
             Admission::ReserveSettlement,
         )
     }

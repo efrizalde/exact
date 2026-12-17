@@ -181,6 +181,9 @@ pub struct Line {
     /// The inline interval of the line's hanging white space (CSS Text 3
     /// §4.1.3), which takes no part in scrollable overflow.
     pub hanging: Option<[LayoutUnit; 2]>,
+    /// `used` and the spaces that hang conditionally at a forced or final
+    /// break, which count toward max-content (CSS Text 3 §4.1.3).
+    pub max_content_used: LayoutUnit,
     pub shifted_baselines: bool,
     pub glyphs: Vec<PlacedGlyph>,
     /// Glyphless selection intervals and their flow bytes for relative positioning.
@@ -338,6 +341,7 @@ impl Prepared {
         end: usize,
         b: BreakPoint,
         indent: f64,
+        min: bool,
         caps: exact_layout::ShaperCapabilities,
     ) -> Option<f64> {
         if b.byte() < self.flow.text.len()
@@ -347,12 +351,9 @@ impl Prepared {
             return None;
         }
         let first = self.trim_start_at(start).min(end);
-        let fit_end = self.trim_end_at(end).max(first);
-        if first >= fit_end {
-            return Some(0.);
-        }
+        let trimmed = self.trim_end_at(end).max(first);
         let mut ink_end = end;
-        while ink_end > fit_end {
+        while ink_end > trimmed {
             let c = self.flow.cells[ink_end - 1];
             if c.is_forced_break()
                 || whitespace::phase_two(self.styles[self.flow.style(ink_end - 1)].white_space)
@@ -362,6 +363,12 @@ impl Prepared {
             } else {
                 break;
             }
+        }
+        // Spaces before a forced or final break hang conditionally: they
+        // count toward max-content only (CSS Text 3 §4.1.3).
+        let fit_end = if min { trimmed } else { ink_end };
+        if first >= fit_end {
+            return Some(0.);
         }
         let first_byte = self.flow.byte(first);
         let last_byte = self.flow.byte(ink_end);
@@ -506,29 +513,25 @@ impl Prepared {
             } else {
                 0.
             };
-            let contribution = if fast_ok {
-                if let Some(used) = self.try_intrinsic_segment(start, end, b, indent, caps) {
-                    let mut typed = unit(used, Rounding::Ceil);
-                    if fits(used, 0.) {
-                        typed = typed.min(LayoutUnit::ZERO);
-                    }
-                    if min && unit(used, Rounding::Ceil) == typed {
-                        self.minimum_segment_width(start, end, typed).to_f64()
-                    } else {
-                        used
-                    }
+            let fast = fast_ok
+                .then(|| self.try_intrinsic_segment(start, end, b, indent, min, caps))
+                .flatten();
+            let contribution = if let Some(used) = fast {
+                let mut typed = unit(used, Rounding::Ceil);
+                if fits(used, 0.) {
+                    typed = typed.min(LayoutUnit::ZERO);
+                }
+                if min && unit(used, Rounding::Ceil) == typed {
+                    self.minimum_segment_width(start, end, typed).to_f64()
                 } else {
-                    let (line, used) = self.paint(start, b, LayoutUnit::ZERO, indent, 0., shaper);
-                    if min && unit(used, Rounding::Ceil) == line.used {
-                        self.minimum_line_width(&line).to_f64()
-                    } else {
-                        used
-                    }
+                    used
                 }
             } else {
                 let (line, used) = self.paint(start, b, LayoutUnit::ZERO, indent, 0., shaper);
                 if min && unit(used, Rounding::Ceil) == line.used {
                     self.minimum_line_width(&line).to_f64()
+                } else if !min && line.max_content_used != line.used {
+                    used.max(line.max_content_used.to_f64())
                 } else {
                     used
                 }

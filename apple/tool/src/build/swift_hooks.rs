@@ -375,6 +375,16 @@ impl SwiftHooks {
         } else {
             base
         };
+        let base = if self.scroll
+            && !self.canvas
+            && (self.owner.scroll_geometry || self.resident || self.development)
+        {
+            let _ = writeln!(out, "typealias GeometryScrollBase = {base}");
+            out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
+            "GeometryScroll"
+        } else {
+            base
+        };
         let _ = writeln!(out, "typealias ReportingScrollBase = {base}");
         let scroll = if self.row_recycle
             && (self.owner.scroll_completion || self.development || self.resident)

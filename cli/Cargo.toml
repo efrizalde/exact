@@ -39,6 +39,7 @@ exact-js-ts-build = { path = "../js/ts-build" }
 exact-macos = { path = "../host/macos" }
 exact-plan = { path = "../plan" }
 exact-schema = { path = "../kernel/schema" }
+exact-vector = { path = "../vector" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.3"

@@ -55,15 +55,36 @@ pub(super) fn encode(schema: &ModuleSchema, ty: &TypeRef) -> String {
     }
 }
 
-pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut String) {
-    let types = codegen::reachable_types(schema, &["core"]);
-    for name in types
-        .shapes
+fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
+    if !fields
         .iter()
-        .map(|s| &s.name)
-        .chain(types.enums.iter().map(|e| &e.name))
+        .any(|f| f.optional || matches!(f.ty, TypeRef::Option { .. }))
     {
         writeln!(out, "extension {name}: Codable {{}}").unwrap();
+        return;
+    }
+    // Synthesized Encodable omits nil properties. A record has every key,
+    // with null for an empty option. Decodable still supplies CodingKeys.
+    writeln!(out, "extension {name}: Codable {{").unwrap();
+    out.push_str(
+        "  public func encode(to encoder: Swift.Encoder) throws {
+    var fields = encoder.container(keyedBy: CodingKeys.self)
+",
+    );
+    for field in fields {
+        let key = &field.name;
+        writeln!(out, "    try fields.encode(self.{key}, forKey: .{key})").unwrap();
+    }
+    out.push_str("  }\n}\n");
+}
+
+pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut String) {
+    let types = codegen::reachable_types(schema, &["core"]);
+    for shape in types.shapes {
+        codable_record(&shape.name, &shape.fields, out);
+    }
+    for e in types.enums {
+        writeln!(out, "extension {}: Codable {{}}", e.name).unwrap();
     }
     if schema.operations.is_empty()
         && schema.published_values.is_empty()

@@ -103,8 +103,8 @@ export function assertStackPublication(site, mode) {
   // The joined runtime checks that decoded fields belong to the record itself.
   // The development provenance digests the plan's encoding, which carries each style's row.
   const expected = {
-    dev: '548ae72da62eb7512d9b2d0cbaf4c8c1217075706d47fa6525f964d36365523a',
-    release: '3f3e4c0f18203b9d2893a0a512d3afbf6db76b7215a09f839fea63d483f1dc7e',
+    dev: 'b516312145c8c6cc33c87f76194fa786c574e93304f2f6d9fb5e4c5615a848c6',
+    release: '0f88554d4138a9e97d03b226d8ddb313f480637ce3f02b9d2161dfc5751a24f2',
   };
   const message = 'stack-only publication matches its recorded artifacts';
   const check = seed => assert.equal(stackDigest(site,mode,seed),expected[mode],message);

@@ -940,7 +940,7 @@ impl Paragraph {
                         let width = if self.min_pass {
                             p.minimum_line_width(&line)
                         } else {
-                            line.used
+                            line.max_content_used
                         };
                         let indent = if self.committed == 1 {
                             p.settings.indent

@@ -2,8 +2,8 @@
 use crate::events::reach::EdgeMargin;
 use crate::plan::Plan;
 use exact_kernel_style::{Dimension, NodeType, PropId, RowValue, StyleId, StyleProps, StyleValue};
-use exact_plan::{BindingKind, EventKind, NodesId, NodesRow, Opcode, RegionKind, RegionsId, Value};
-use std::collections::BTreeMap;
+use exact_plan::{BindingKind, EventKind, NodesId, NodesRow, Opcode, RegionKind, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "list_window_lazy.rs"]
 mod lazy;
@@ -424,15 +424,52 @@ pub(crate) fn pitch(plan: &Plan, id: NodesId) -> Option<Window> {
 }
 
 pub(crate) fn contains_region(plan: &Plan, id: usize) -> bool {
-    if windows(plan).is_empty() {
-        return false;
+    !windows(plan).is_empty()
+        && plan
+            .facts
+            .window_regions
+            .get_or_init(|| window_regions(plan))
+            .contains(&id)
+}
+
+// A shared factory must emit element rows if any caller is in a window.
+// Its definition has no lexical parent, so walk from the windows to their calls.
+fn window_regions(plan: &Plan) -> BTreeSet<usize> {
+    let mut regions = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let scopes = exact_core_regions::template::component_scopes(plan);
+    let mut pending: Vec<_> = windows(plan)
+        .keys()
+        .map(|&i| NodesId(i as u32))
+        .map(|site| (Some(site), plan.node(site).arm))
+        .collect();
+    while let Some((parent, arm)) = pending.pop() {
+        for (i, node) in plan.nodes_at(parent, arm) {
+            if !matches!(
+                NodeType::from_wire(node.node_type),
+                Some(NodeType::List | NodeType::ScrollView)
+            ) {
+                pending.push((Some(NodesId(i as u32)), arm));
+            }
+        }
+        for (i, region) in plan.regions_at(parent, arm) {
+            regions.insert(i);
+            pending.extend(region.arms.iter().map(|a| (None, Some(a))));
+        }
+        for (i, call) in plan.uses_at(parent, arm) {
+            if seen.insert(call.def) {
+                pending.push((None, Some(plan.component_def(call.def).arm)));
+            }
+            if let Some(fill) = scopes[i].slot_arm {
+                pending.push((None, Some(fill)));
+            }
+        }
     }
-    let region = plan.region(RegionsId(id as u32));
-    contains(plan, region.parent, region.arm, true, true)
+    regions
 }
 
 pub(crate) fn owns_intersection(plan: &Plan, node: &NodesRow) -> bool {
-    contains(plan, node.parent, node.arm, true, false)
+    contains(plan, node.parent, node.arm, true)
         || binding(
             plan,
             node,
@@ -443,7 +480,7 @@ pub(crate) fn owns_intersection(plan: &Plan, node: &NodesRow) -> bool {
 }
 
 pub(crate) fn contains_node(plan: &Plan, node: &NodesRow) -> bool {
-    contains(plan, node.parent, node.arm, false, false)
+    contains(plan, node.parent, node.arm, false)
 }
 
 fn contains(
@@ -451,7 +488,6 @@ fn contains(
     mut parent: Option<NodesId>,
     mut arm: Option<exact_plan::ArmsId>,
     stop_at_list: bool,
-    stop_at_scroll: bool,
 ) -> bool {
     while parent.is_some() || arm.is_some() {
         if let Some(site) = parent {
@@ -459,7 +495,6 @@ fn contains(
             match NodeType::from_wire(node.node_type) {
                 Some(NodeType::List) if pitch(plan, site).is_some() => return true,
                 Some(NodeType::List) if stop_at_list => return false,
-                Some(NodeType::ScrollView) if stop_at_scroll => return false,
                 _ => {}
             }
             (parent, arm) = (node.parent, node.arm);
@@ -770,6 +805,7 @@ pub(crate) fn runtime(
         selection,
         mixed_items,
         mixed_recycle,
+        retained,
         (scoped, qualified_keys, scoped_ids),
     )?;
     let remove_items = "if(changed[0]<before.length)for(const [i,slot]of state.slots)\n    if(!keys.has(slot.dataset.k.slice(2)))windowRemoveSlot(state,i,slot);";

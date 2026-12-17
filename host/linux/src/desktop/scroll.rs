@@ -85,6 +85,13 @@ impl Scroll {
             .child(&document)
             .build();
         let window = ScrolledWindow::builder().child(&viewport).build();
+        let wheels: Rc<[_]> = window
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|c| c.downcast::<gtk4::EventControllerScroll>().ok())
+            .map(|c| c.downgrade())
+            .collect();
         let rows = Rc::new(Rows::default());
         let placed = rows.clone();
         document.connect_get_child_position(move |view, _| {
@@ -115,7 +122,21 @@ impl Scroll {
             let timer = Rc::new(RefCell::new(None::<glib::SourceId>));
             let tx = tx.clone();
             let quiet = quiet.clone();
+            let port = window.downgrade();
+            let wheels = wheels.clone();
+            let live = rows.clone();
             axis.connect_value_changed(move |axis: &Adjustment| {
+                // Only the controller consuming this step has a current event.
+                let events = wheels.iter().filter_map(|c| {
+                    let event = c.upgrade()?.current_event()?;
+                    let step = event.downcast_ref::<gdk::ScrollEvent>()?;
+                    Some((step.unit(), step.is_stop()))
+                });
+                if native::wheel_step(live.shift.get(), events) {
+                    if let Some(port) = port.upgrade() {
+                        native::draw_input(port.upcast_ref());
+                    }
+                }
                 let offset = axis.value();
                 if let Some(source) = timer.take() {
                     source.remove();

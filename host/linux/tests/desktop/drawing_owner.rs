@@ -7,6 +7,10 @@ use std::os::unix::fs::PermissionsExt;
 const LOGO: &[u8] = include_bytes!("../../../../apps/caltrain/assets/caltrain.png");
 
 fn drawing(label: &str, logo: &[u8]) -> (String, Vec<u8>) {
+    release(label, logo, None).unwrap()
+}
+
+fn release(label: &str, logo: &[u8], endpoint: Option<&str>) -> Result<(String, Vec<u8>), String> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir(root.join("assets")).unwrap();
@@ -17,7 +21,12 @@ fn drawing(label: &str, logo: &[u8]) -> (String, Vec<u8>) {
             r#""live_activities":"#,
             r#""host":{"linux":{"updates":{"mode":"live","slots":{}}}},"live_activities":"#,
         );
-    fs::write(root.join("app.json"), manifest).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    if let Some(url) = endpoint {
+        manifest["live_activities"][0]["push"] = true.into();
+        manifest["host"]["linux"]["activityUpdates"] = serde_json::json!({"departure":url});
+    }
+    fs::write(root.join("app.json"), manifest.to_string()).unwrap();
     fs::write(
         root.join("activities.contract"),
         include_str!("../../trials/gtk/departure/activities.contract"),
@@ -30,6 +39,8 @@ fn drawing(label: &str, logo: &[u8]) -> (String, Vec<u8>) {
 component App:
   resource info = exactDelivery() as shape Release
   resource train = twice(55) as shape number
+  action dark:
+    setScheme("dark")
   action apply:
     deliveryActivate()"#,
         )
@@ -37,6 +48,7 @@ component App:
             "      text \"Train 101 to San Francisco\"",
             r#"      image "assets/logo.png" width=96 aria-label="Train"
       text "Period" id="label"
+      button "Dark" press=dark
       canvas surface=chart(train) width=160 height=90
       if info.staged:
         button "Update" press=apply"#,
@@ -49,7 +61,7 @@ component App:
         projector: None,
         artwork: None,
     };
-    let app = roles.product(root, &plan, "schedule", None).unwrap();
+    let app = roles.product(root, &plan, "schedule", None)?;
     linked::build(
         app,
         &plan,
@@ -60,7 +72,26 @@ component App:
             worker: [3; 32],
         },
     )
-    .unwrap()
+}
+
+#[test]
+fn seeded_activity_bulletin_requires_a_new_native_release_to_change_publishers() {
+    let feed = |url| release("Morning", LOGO, Some(url));
+    let (target, bytes) = feed("https://example.org/service").unwrap();
+    linked::open(&bytes, "test.app", &target).unwrap();
+    let (local, _) = drawing("Morning", LOGO);
+    let (_, other) = feed("https://example.org/other").unwrap();
+    assert!(linked::open(&bytes, "test.app", &local).is_err());
+    assert!(linked::open(&other, "test.app", &target).is_err());
+    for invalid in [
+        "http://example.org/",
+        "https://u@example.org/",
+        "https://example.org/?id=1",
+        "https://example.org/#id",
+        "https://example.org:70000/",
+    ] {
+        assert!(feed(invalid).is_err(), "{invalid}");
+    }
 }
 
 #[test]

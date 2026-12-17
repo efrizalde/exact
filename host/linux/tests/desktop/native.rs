@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn seeded_wheel_waits_for_rows_and_ignores_surface_input() {
+    use gdk::ScrollUnit::{Surface, Wheel};
+    let active = [(Surface, false), (Wheel, false)];
+    assert!(wheel_step(0, active.into_iter()));
+    assert!(!wheel_step(
+        0,
+        [(Wheel, true), (Surface, false)].into_iter()
+    ));
+    assert!(!wheel_step(0, std::iter::empty()));
+    assert!(!wheel_step(1, active.into_iter()));
+    assert!(!wheel_step(-1, active.into_iter()));
+}
+
+#[test]
 fn seeded_button_fill_keeps_theme_motion_off_authored_colors() {
     let mut css = String::new();
     push_fill(&mut css, Kind::Pressable, 0x1262bbff);

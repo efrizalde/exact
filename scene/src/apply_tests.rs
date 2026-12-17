@@ -335,6 +335,9 @@ pub(super) fn populate_all_sides_for_node(
         sides.text_selections.insert(key, (TextSelection::new(node, 1), String::new()));
         sides.system_bars.insert(key, (SystemBars::new(node, 1, 1, 1), String::new()));
         sides
+            .scroll_policies
+            .insert(key, (ScrollPolicy { node, mode: 1, ..Default::default() }, String::new()));
+        sides
             .paragraph_links
             .insert(key, (ParagraphLinks::new(node), "0:1:https://example.org/".into()));
         let mut ramp = GradientRamp { count: 2, ..Default::default() };

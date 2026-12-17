@@ -1266,6 +1266,7 @@ where
         let Some(session) = &mut self.session else {
             return Ok(None);
         };
+        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
         // An answer can retire a list's placement request without changing the core.
         #[cfg(exact_native)]
         let placing = session.placements_moved();

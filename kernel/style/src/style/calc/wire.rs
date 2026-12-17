@@ -57,7 +57,7 @@ fn node_out(n: &Node, w: &mut Writer) {
         Node::Env(term) => {
             w.u8(1);
             match term {
-                EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) => {
+                EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) | EnvTerm::WindowInset(..) => {
                     unreachable!("owner expressions travel as authored text")
                 }
                 EnvTerm::Inset(edge) => w.u8(*edge as u8),

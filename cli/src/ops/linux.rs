@@ -527,7 +527,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         });
     }
     if provider.has_activities() {
-        result["activities"] = api::activity::report();
+        result["activities"] = api::activity::report(&app);
     }
     let account = result["account"]["requires"].as_str().map(str::to_owned);
     let trial = "Linux game trial. Full HD missed frame and input budgets. Physical displays and a second GPU remain unqualified.";
@@ -543,7 +543,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             if let Some(message) = account.as_deref() {
                 message
             } else if provider.has_activities() {
-                api::activity::LIFETIME
+                api::activity::summary(&app)
             } else if let Some(profile) = app.regions {
                 profile.summary()
             } else if app.world.is_some() {
@@ -606,7 +606,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         text.push_str(&format!("\n{message}"));
     }
     if product.provider.has_activities() {
-        text.push_str(&format!("\n{}", api::activity::LIFETIME));
+        text.push_str(&format!("\n{}", api::activity::summary(&app)));
     }
     if matches!(product.provider, api::Provider::World(_)) {
         text.push_str(&format!("\n{trial}"));

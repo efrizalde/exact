@@ -429,10 +429,11 @@ impl crate::producer::models::Motion for Palettes {
         }
         let owner = OwnedAnimatedModel::read(bytes)?;
         let model = owner.view();
-        if model.node_count() + model.joint_count() > self.stride {
-            return Err(Refused::Bound);
+        let rows = model.node_count() + model.joint_count();
+        if rows > self.stride {
+            return Err(Refused::AnimationRows);
         }
-        let mut rest = vec![Matrix::IDENTITY; (model.node_count() + model.joint_count()) as usize];
+        let mut rest = vec![Matrix::IDENTITY; rows as usize];
         self.scratch
             .resize(model.node_count() as usize, Pose::IDENTITY);
         sample_nodes(model, &[], 0, &mut self.scratch)?;

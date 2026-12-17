@@ -60,6 +60,7 @@ pub struct CoreDrawing<
     drawers: BTreeSet<String>,
     incarnation: DrawIncarnation,
     scale: f64,
+    platform_accent: Option<u32>,
     draws: DrawRecords,
     scene: Option<SceneHead>,
     issued: u64,
@@ -202,6 +203,7 @@ where
             drawers: drawers.iter().map(|name| (*name).to_owned()).collect(),
             incarnation,
             scale,
+            platform_accent: None,
             draws: DrawRecords::default(),
             scene: None,
             issued: 0,
@@ -217,7 +219,17 @@ where
 
     /// Follow the window's appearance unless the app asks for a scheme.
     pub fn set_platform_dark(&mut self, dark: bool) -> Result<bool, String> {
-        let changed = self.core.set_platform_dark(dark);
+        self.set_platform_appearance(dark, self.platform_accent)
+    }
+
+    /// The desktop accent is read by views that reset their accent to auto.
+    pub fn set_platform_appearance(
+        &mut self,
+        dark: bool,
+        accent: Option<u32>,
+    ) -> Result<bool, String> {
+        let changed = self.core.set_platform_dark(dark) || self.platform_accent != accent;
+        self.platform_accent = accent;
         if changed {
             self.committed_inputs();
         }
@@ -400,6 +412,7 @@ where
     fn drawing_inputs_for(
         engine: &CoreEngine<DATA, EDITS, ROUTES, SELECT>,
         key: CanvasKey,
+        system_accent: Option<u32>,
     ) -> Option<(DrawBox, DrawEnvironment)> {
         let session = engine.session.as_ref()?;
         let slot = session.shown_target(&engine.view.numbers, key.0, key.1)?;
@@ -413,8 +426,55 @@ where
             width,
             height,
         };
-        let dark = engine.platform_dark();
-        let colour = if layout.text.paired_ink() {
+        use exact_core_plan::paint::ScopeColor;
+        let role = layout.text.role_ink()
+            && engine.links.style_column == Some(exact_core_plan::StyleColumn::Neutral);
+        let mut scheme = None;
+        let mut accent = ScopeColor::Inherit;
+        let styles = session.style_reader();
+        if styles.has_canvas_colour_scopes() && (layout.text.paired_ink() || role) {
+            // Read the current ancestors here as well as when issuing the request.
+            // A style-only turn can retire a reply before the next scene is taken.
+            let mut at = Some(slot);
+            while let Some(id) = at {
+                let ancestor = session.reader().get(id)?;
+                let [_, _, w, h] = core.host_frame(&ancestor);
+                if let Some(scope) = engine
+                    .view
+                    .sites
+                    .site(core, id)
+                    .and_then(|(_, site)| styles.paint(site.declaration, &ancestor, [w, h]))
+                    .and_then(|paint| paint.colour_scope())
+                {
+                    scheme = scheme.or(scope.dark);
+                    if accent == ScopeColor::Inherit {
+                        accent = scope.accent;
+                    }
+                    if scheme.is_some() && (!role || accent != ScopeColor::Inherit) {
+                        break;
+                    }
+                }
+                at = ancestor.layout.and_then(|l| l.parent);
+            }
+        }
+        let dark = scheme.unwrap_or_else(|| engine.platform_dark());
+        let colour = if role {
+            #[cfg(any(target_os = "ios", exact_no_scene_colours))]
+            {
+                let _ = system_accent;
+                None
+            }
+            #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
+            {
+                let accent = match accent {
+                    ScopeColor::Pair(pair) => Some(pair[usize::from(dark)]),
+                    ScopeColor::Auto => system_accent,
+                    ScopeColor::Inherit => None,
+                };
+                let role = exact_scene::ColourRole::of(layout.color)?;
+                TerminalCompanion::neutral_role(role, dark, accent).map(u32::to_be_bytes)
+            }
+        } else if layout.text.paired_ink() {
             let rgba = if dark { layout.dark } else { layout.color };
             Some(rgba.to_be_bytes())
         } else if layout.text.colour() {
@@ -463,7 +523,7 @@ where
         self.committed_inputs();
         let core = &self.core;
         self.draws.laid_out(core.platform_dark(), |key| {
-            Self::drawing_inputs_for(core, key)
+            Self::drawing_inputs_for(core, key, self.platform_accent)
         });
     }
 
@@ -483,7 +543,7 @@ where
         if let Err(verdict) = self.draws.check(key, identity.version) {
             return self.core.record_external_delivery(ticket, verdict);
         }
-        let inputs = Self::drawing_inputs_for(&self.core, key);
+        let inputs = Self::drawing_inputs_for(&self.core, key, self.platform_accent);
         if let Err(verdict) = self.draws.check_layout(key, inputs) {
             return self.core.record_external_delivery(ticket, verdict);
         }
@@ -745,6 +805,15 @@ where
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
         self.update_viewport(|core| core.resize_with_insets(viewport, insets))
     }
+
+    fn resize_with_window_insets(
+        &mut self,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        window: exact_engine_api::WindowInsets,
+    ) -> Verdict {
+        self.update_viewport(|core| core.resize_with_window_insets(viewport, insets, window))
+    }
 }
 
 #[cfg(exact_native)]
@@ -766,6 +835,15 @@ where
     /// Apply native placement before drawing the committed frame.
     pub fn resize_placed(&mut self, sample: exact_engine_api::ViewportSample, gap: f32) -> Verdict {
         self.update_viewport(|core| core.resize_placed(sample, gap))
+    }
+
+    pub fn resize_placed_chain(
+        &mut self,
+        sample: exact_engine_api::ViewportSample,
+        gap: f32,
+        bands: &[exact_core_plan::NativeBand],
+    ) -> Verdict {
+        self.update_viewport(|core| core.resize_placed_chain(sample, gap, bands))
     }
 
     pub fn keyboard_settled(&mut self, height: f32) -> Verdict {

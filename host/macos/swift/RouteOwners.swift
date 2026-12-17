@@ -7,9 +7,11 @@ struct AppRouteOwners {
     let size: CGSize
     let safe: NSEdgeInsets
     let cover: Bool
+    let hierarchy: SheetSource.Sample
 
     static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.size == rhs.size && NSEdgeInsetsEqual(lhs.safe, rhs.safe) && lhs.cover == rhs.cover
+        && lhs.hierarchy == rhs.hierarchy
     }
 
     var sample: ExactOwnerSample {
@@ -81,15 +83,17 @@ struct AppRouteOwners {
         return nil
       }
       let cover = window.styleMask.contains(.fullSizeContentView)
-      allocation = Allocation(size: size, safe: safe, cover: cover)
+      guard let hierarchy = content.source.sample(content, host) else { return nil }
+      allocation = Allocation(size: size, safe: safe, cover: cover, hierarchy: hierarchy)
     }
     let previous = admitted[id.node]
     let last = previous?.id.generation == id.generation ? previous?.allocation : nil
     pending[id.node] = nil
     guard allocation != last else { return nil }
     let result: Int32
-    if var sample = allocation?.sample {
-      result = exact_session_update_owner(session, id, &sample)
+    if let allocation {
+      var sample = allocation.sample
+      result = allocation.hierarchy.submit(session, id, &sample)
     } else {
       result = exact_session_update_owner(session, id, nil)
     }
@@ -98,6 +102,7 @@ struct AppRouteOwners {
       pending[id.node] = Retry(id: id, source: source)
     } else if result >= 0 {
       admitted[id.node] = allocation.map { Report(id: id, allocation: $0) }
+      if let content { content.source.changed(content, host) }
     }
     return result
   }
@@ -129,6 +134,7 @@ struct AppRouteOwners {
 
 final class AppRoutePane: NSView {
   override var isFlipped: Bool { true }
+  fileprivate let source = SheetSource()
   var onLayout: (() -> Void)?
 
   func belongsToSheet(of document: NSWindow) -> Bool {

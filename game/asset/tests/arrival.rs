@@ -178,6 +178,19 @@ fn arrived(n: u32, rows: u32, seed: Option<ReadSeed>) -> Result<(Layers, Arrival
 }
 
 #[test]
+fn a_picture_row_over_budget_reports_the_upload_limit() {
+    let (_, mut arrival, records) = begun(2, SIDE * 4 - 1, None);
+    for (digest, bytes) in records {
+        arrival.record(digest, bytes).unwrap();
+    }
+    let (error, _) = arrival
+        .step(&mut |_, _, _| panic!("unexpected write"))
+        .unwrap_err();
+    assert_eq!(error.code(), "E0838");
+    assert!(error.fix().contains("layer_bound"));
+}
+
+#[test]
 fn every_record_is_written_into_its_layer_never_more_than_the_bound_a_step() {
     let (steps, rows, held) = run(4, 5, None).expect("arrives");
     assert!(held, "each layer holds its picture");

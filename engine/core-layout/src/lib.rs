@@ -209,6 +209,7 @@ struct NodeMeta {
     /// Held only by a root or a box told its space: most boxes are neither.
     root: Option<Box<RootMeta>>,
     is_caption: bool,
+    markdown: bool,
     /// Children without solver boxes, in display order. Shared with the undo record.
     captions: Option<Rc<Vec<SlotId>>>,
     placed_parent: Option<NodeKey>,
@@ -671,6 +672,7 @@ impl CoreLayoutDriver {
         kind: LayoutKind,
         style: &ComputedStyle,
         text: &DriverText,
+        markdown: bool,
         parent: Option<NodeKey>,
         space: Constraints,
     ) -> Result<NewBox, CoreFault> {
@@ -682,7 +684,7 @@ impl CoreLayoutDriver {
         let key = self.job.txn_insert_shared(host, box_style.clone());
         let mut first_line = None;
         if self.uses_measured_leaf(kind, style) {
-            let (leaf, cell) = self.make_leaf(id, kind, style, text);
+            let (leaf, cell) = self.make_leaf(id, kind, style, text, markdown);
             self.job.txn_set_leaf(key, Some(leaf));
             first_line = Some(cell);
         } else {
@@ -707,9 +709,10 @@ impl CoreLayoutDriver {
         };
         let (kind, style, text) = (meta.kind, meta.style.clone(), meta.text.clone());
         let space = meta.root_space().unwrap_or_default();
+        let markdown = meta.markdown;
         self.save_meta(slot);
         let (key, viewport, shared, first_line) =
-            self.new_box(slot, kind, &style, &text, parent, space)?;
+            self.new_box(slot, kind, &style, &text, markdown, parent, space)?;
         self.key_to_slot.insert(key, slot);
         if self.txn_active {
             self.undo.push(DriverUndo::Keyed(key));
@@ -990,6 +993,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 text,
                 root: NodeMeta::root(root_space, None),
                 is_caption: true,
+                markdown: false,
                 captions: None,
                 placed_parent: None,
                 placed_offset: LayoutPoint::default(),
@@ -1030,7 +1034,7 @@ impl LayoutDriver for CoreLayoutDriver {
             self.set_viewport_space(space);
         }
         let (key, viewport, shared, first_line) =
-            self.new_box(id, kind, style, &text, parent_key, space)?;
+            self.new_box(id, kind, style, &text, false, parent_key, space)?;
         let was_root = viewport.is_some();
         if was_root {
             self.roots.push(id);
@@ -1046,6 +1050,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 text,
                 root: NodeMeta::root(meta_space, viewport),
                 is_caption: false,
+                markdown: false,
                 captions: None,
                 placed_parent: None,
                 placed_offset: LayoutPoint::default(),
@@ -1266,6 +1271,7 @@ impl LayoutDriver for CoreLayoutDriver {
         }
         let key = meta.key.ok_or(CoreFault::StaleSlot)?;
         let old_kind = meta.kind;
+        let markdown = meta.markdown;
         let style = meta.style.clone();
         let text = meta.text.clone();
         self.save_meta(id);
@@ -1278,7 +1284,7 @@ impl LayoutDriver for CoreLayoutDriver {
         self.job.txn_set_shared_style(key, box_style);
         self.clear_inline_on_kind(id, key, kind, &style);
         let first_line = if self.uses_measured_leaf(kind, &style) {
-            let (leaf, cell) = self.make_leaf(id, kind, &style, &text);
+            let (leaf, cell) = self.make_leaf(id, kind, &style, &text, markdown);
             self.job.txn_set_leaf(key, Some(leaf));
             Some(cell)
         } else {
@@ -1292,6 +1298,27 @@ impl LayoutDriver for CoreLayoutDriver {
         self.releafed.push(id);
         self.table_on_kind(id, old_kind, kind);
         Ok(())
+    }
+
+    fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<bool, CoreFault> {
+        unmounted!(self, "set_markdown");
+        let Some(meta) = self.nodes.find(&slot_key(id)) else {
+            return Ok(false);
+        };
+        if meta.markdown == enabled
+            || !matches!(meta.kind, LayoutKind::Text | LayoutKind::AbsentText)
+        {
+            return Ok(false);
+        }
+        let key = meta
+            .key
+            .filter(|_| self.uses_measured_leaf(meta.kind, &meta.style));
+        self.save_meta(id);
+        self.nodes.find_mut(&slot_key(id)).unwrap().markdown = enabled;
+        if let Some(key) = key {
+            self.refresh_leaf(id, key);
+        }
+        Ok(key.is_some())
     }
 
     fn set_text_runs(

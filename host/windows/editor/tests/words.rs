@@ -64,6 +64,9 @@ fn seeded_word_movement_survives_reopening_the_editor() {
             let store = at("東京です", 0);
             store.navigate(Motion::WordRight, false)?;
             assert_eq!(store.selection(), 2..2);
+            let lines = at("東京です\r\n東京です", 0);
+            assert_eq!(lines.span_words(0, i32::MAX, false)?, (10, 5));
+            assert_eq!(lines.span_words(10, i32::MIN, false)?, (0, -5));
             Ok(())
         })
         .join()
@@ -440,21 +443,111 @@ fn seeded_word_counts_cross_whole_lines_like_individual_steps() -> Result<()> {
 }
 
 #[test]
+fn seeded_dictionary_retries_after_a_failed_line() -> Result<()> {
+    let mut active = None;
+    let missing = || Err(windows_core::Error::from(E_FAIL));
+    let read = |id: &u32| Ok(*id);
+    assert!(japanese::lookup(&mut active, missing, read).is_err());
+    assert_eq!(japanese::lookup(&mut active, || Ok(1), read)?, 1);
+    assert_eq!(japanese::lookup(&mut active, missing, read)?, 1);
+    assert!(japanese::lookup(&mut active, missing, |_| missing()).is_err());
+    assert_eq!(japanese::lookup(&mut active, || Ok(2), read)?, 2);
+    Ok(())
+}
+
+#[test]
+fn seeded_dictionary_rejects_an_edit_during_lookup_or_release() -> Result<()> {
+    use windows::Win32::UI::TextServices::TS_E_SYNCHRONOUS;
+    let store = at("東京です", 0);
+    let current = || store.edit_target();
+    let moved = japanese::checked(current, || store.navigate(Motion::Right, false));
+    assert_eq!(moved.unwrap_err().code(), TS_E_SYNCHRONOUS);
+    assert_eq!(store.selection(), 1..1);
+
+    struct Release<'a>(&'a Store);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            self.0.insert("A").unwrap();
+            self.0.select_span(1..1).unwrap();
+        }
+    }
+    let changed = japanese::release(Some(Release(&store)), current);
+    assert_eq!(changed.unwrap_err().code(), TS_E_SYNCHRONOUS);
+    assert_eq!(store.selection(), 1..1);
+    assert_eq!(store.span_text(1..2, -1)?, [u16::from(b'A')]);
+    Ok(())
+}
+
+fn kana_note() -> String {
+    "今日は東京です\r\nお元気ですか\n\n👩‍🚒 東京は雨ですか\r\n名前 a.3 は入力\n国際空港に到着\n"
+        .repeat(24)
+}
+
+#[test]
+fn seeded_japanese_walk_matches_separate_keys_in_both_directions() -> Result<()> {
+    let _ole = Ole::enter()?;
+    let text = kana_note();
+    let end = text.encode_utf16().count();
+    for (from, sign, edge) in [(0, 1, end), (end, -1, 0)] {
+        let reference = at(&text, from);
+        let mut stops = vec![from];
+        let mut p = from;
+        while p != edge {
+            let next = reference.span_step(p, SpanUnit::Word, sign > 0)?;
+            assert_ne!(next, p);
+            stops.push(next);
+            p = next;
+        }
+        let store = at(&text, from);
+        for (n, &target) in stops.iter().enumerate().step_by(37) {
+            let count = sign * n as i32;
+            assert_eq!(store.span_words(from, count, false)?, (target, count));
+        }
+        store.enable_history();
+        let steps = stops.len() / 2;
+        store.delete_words(sign > 0, steps as u16)?;
+        let target = stops[steps];
+        assert_eq!(
+            store.take_edits()[0].replaced,
+            from.min(target)..from.max(target)
+        );
+        assert!(store.undo()?);
+        assert_eq!(
+            store.span_text(0..end, -1)?,
+            text.encode_utf16().collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "measure Japanese word movement on Windows with optimizations"]
+fn japanese_word_movement_cost() -> Result<()> {
+    let _ole = Ole::enter()?;
+    let text = kana_note();
+    let (_, steps) = at(&text, 0).span_words(0, i32::MAX, false)?;
+    measure_word_moves(&text, steps)
+}
+
+#[test]
 #[ignore = "measure a long word request on Windows with optimizations"]
 fn multiline_word_movement_cost() -> Result<()> {
+    measure_word_moves(&"Latin עברית كتب \r\n".repeat(4096), 16384)
+}
+
+fn measure_word_moves(text: &str, steps: i32) -> Result<()> {
     use std::time::Instant;
-    let text = "Latin עברית كتب \r\n".repeat(4096);
     let end = text.encode_utf16().count();
-    for (from, count, to) in [(0, 16384, end), (end, -16384, 0)] {
+    for (from, count, to) in [(0, steps, end), (end, -steps, 0)] {
         let mut batch = Vec::new();
         let mut single = Vec::new();
         for trial in 0..9 {
-            let store = at(&text, from);
+            let store = at(text, from);
             let start = Instant::now();
             let result = store.span_words(from, count, false)?;
             let elapsed = start.elapsed();
             assert_eq!(result, (to, count));
-            let store = at(&text, from);
+            let store = at(text, from);
             let mut point = from;
             let start = Instant::now();
             for _ in 0..count.unsigned_abs() {

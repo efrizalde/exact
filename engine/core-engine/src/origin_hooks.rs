@@ -100,7 +100,6 @@ where
 
     /// Only actions that read geometry need the current root-relative frames.
     pub(super) fn sync_geometry_frames(&mut self) {
-        use exact_core::scene_delta::StringProperty;
         let Some(session) = &self.session else {
             return;
         };
@@ -124,45 +123,100 @@ where
             None => return,
         };
         let session = self.session.as_mut().expect("open session");
+        Self::read_action_frames(session, &self.view.numbers, tables);
+    }
+
+    pub(crate) fn read_action_frames(
+        session: &mut Session<DATA, SELECT>,
+        numbers: &exact_core::scene_names::NodeNumbers,
+        tables: &exact_scene::Tables,
+    ) {
+        use exact_core::scene_delta::StringProperty;
+        use std::collections::BTreeMap;
         let reader = session.reader();
-        let mut content_origins = std::collections::BTreeMap::new();
-        let mut frames = std::collections::BTreeMap::new();
-        for item in &tables.items {
-            let n = &item.node;
-            if let Some(row) = reader.resolve(n.node).and_then(|id| reader.get(id)) {
-                let parent = row.layout.and_then(|l| l.parent);
-                let (px, py) = parent
-                    .and_then(|p| content_origins.get(&p).copied())
-                    .unwrap_or_default();
-                let (x, y) = (px + n.x as f64, py + n.y as f64);
-                // The port stays in place. Only its children travel with the document.
-                let mut content = (x, y);
-                if n.flags & exact_scene::flag::SCROLLS != 0 {
-                    if let Some((top, _)) = session.observed_window_position(row.id) {
-                        content.1 -= top;
-                    } else {
-                        let offset = self.view.numbers.scroll_offset(row.id);
-                        if offset != 0.
-                            && session
-                                .core()
-                                .computed_style(row.id)
-                                .is_some_and(|style| Self::horizontal_scroll(&style))
-                        {
-                            content.0 -= offset;
-                        } else {
-                            content.1 -= offset;
-                        }
-                    }
-                }
-                content_origins.insert(row.id, content);
-                if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
-                    if !id.is_empty() {
-                        frames.insert(id, [x, y, n.width as f64, n.height as f64]);
-                    }
+        let mut origins = BTreeMap::new();
+        let mut layout = BTreeMap::new();
+        let mut transformed = BTreeMap::new();
+        let mut placements = BTreeMap::<_, Placement>::new();
+        for node in tables.items.iter().map(|item| &item.node) {
+            let Some(row) = reader.resolve(node.node).and_then(|id| reader.get(id)) else {
+                continue;
+            };
+            let parent = row.layout.and_then(|l| l.parent);
+            let (px, py): (f64, f64) = parent
+                .and_then(|p| origins.get(&p).copied())
+                .unwrap_or_default();
+            let [dx, dy, width, height] = [node.x, node.y, node.width, node.height].map(f64::from);
+            let (x, y) = (px + dx, py + dy);
+            let mut placement = parent.and_then(|p| placements.get(&p).copied());
+            if let Some(map) = &mut placement {
+                map.shift(dx, dy);
+            }
+            #[cfg(exact_native)]
+            if let Some((transform, _)) = tables.sides.transforms.get(&u64::from(node.node)) {
+                // A row can carry just the transition policy.
+                if transform.scale != 1.
+                    || transform.angle != 0.
+                    || [
+                        transform.tx,
+                        transform.ty,
+                        transform.tx_pct,
+                        transform.ty_pct,
+                    ] != [0.; 4]
+                {
+                    placement
+                        .get_or_insert_with(|| Placement::at(x, y))
+                        .transform(transform, width, height);
                 }
             }
+            if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
+                if !id.is_empty() {
+                    let rect = [x, y, width, height];
+                    match placement.map(|map| map.frame(width, height)) {
+                        Some(bounds) if bounds != rect => {
+                            transformed.insert(id.clone(), bounds);
+                        }
+                        _ => {
+                            transformed.remove(&id);
+                        }
+                    }
+                    layout.insert(id, rect);
+                }
+            }
+            // Only descendants travel with the document, in the port's own axes.
+            let [across, down] = if node.flags & exact_scene::flag::SCROLLS != 0 {
+                Self::travel(session, numbers, row.id)
+            } else {
+                [0.; 2]
+            };
+            origins.insert(row.id, (x - across, y - down));
+            if let Some(mut map) = placement {
+                map.shift(-across, -down);
+                placements.insert(row.id, map);
+            }
         }
-        session.set_geometry_frames(frames);
+        session.set_action_frames(layout, transformed);
+    }
+
+    /// How far a scroller's content has travelled across and down.
+    pub(crate) fn travel(
+        session: &Session<DATA, SELECT>,
+        numbers: &exact_core::scene_names::NodeNumbers,
+        id: exact_core::SlotId,
+    ) -> [f64; 2] {
+        if let Some((top, _)) = session.observed_window_position(id) {
+            return [0., top];
+        }
+        let offset = numbers.scroll_offset(id);
+        let horizontal = offset != 0.
+            && session
+                .core()
+                .computed_style(id)
+                .is_some_and(|style| Self::horizontal_scroll(&style));
+        match horizontal {
+            true => [offset, 0.],
+            false => [0., offset],
+        }
     }
 
     /// Enable account mode on the open session and return its 32-hex-digit header seal.
@@ -728,6 +782,77 @@ where
         for event in events {
             let _ = self.enqueue(event, false, false);
         }
+    }
+}
+
+/// Keep the local axes until the reader asks for a bounding box. Taking
+/// bounds at each ancestor would inflate a child under opposite rotations.
+#[derive(Clone, Copy)]
+struct Placement {
+    origin: [f64; 2],
+    axes: [f64; 4],
+}
+
+impl Placement {
+    #[cfg(exact_native)]
+    fn at(x: f64, y: f64) -> Self {
+        Self {
+            origin: [x, y],
+            axes: [1., 0., 0., 1.],
+        }
+    }
+
+    fn vector(&self, x: f64, y: f64) -> [f64; 2] {
+        let [a, b, c, d] = self.axes;
+        [a * x + c * y, b * x + d * y]
+    }
+
+    fn shift(&mut self, x: f64, y: f64) {
+        let [dx, dy] = self.vector(x, y);
+        self.origin[0] += dx;
+        self.origin[1] += dy;
+    }
+
+    #[cfg(exact_native)]
+    fn transform(&mut self, row: &exact_scene::Transform, width: f64, height: f64) {
+        let tx = f64::from(row.tx) + f64::from(row.tx_pct) * 0.01 * width;
+        let ty = f64::from(row.ty) + f64::from(row.ty_pct) * 0.01 * height;
+        let [dx, dy] = self.vector(tx, ty);
+        self.origin[0] += dx;
+        self.origin[1] += dy;
+        if row.angle == 0. && row.scale == 1. {
+            return;
+        }
+        // The published translation already includes any noncentral scale pivot.
+        let half = self.vector(width / 2., height / 2.);
+        let scale = f64::from(row.scale);
+        if row.angle != 0. {
+            // Project the axis rotation onto the layer plane.
+            let axis = [row.axis_x, row.axis_y, row.axis_z].map(f64::from);
+            let length = axis.iter().map(|n| n * n).sum::<f64>().sqrt();
+            let [x, y, z] = axis.map(|n| n / length);
+            let (sin, cos) = (f64::from(row.angle) % 360.).to_radians().sin_cos();
+            let k = 1. - cos;
+            let [a, b] = self.vector(cos + k * x * x, k * x * y + sin * z);
+            let [c, d] = self.vector(k * x * y - sin * z, cos + k * y * y);
+            self.axes = [a, b, c, d];
+        }
+        self.axes = self.axes.map(|n| scale * n);
+        let next = self.vector(width / 2., height / 2.);
+        self.origin[0] += half[0] - next[0];
+        self.origin[1] += half[1] - next[1];
+    }
+
+    fn frame(&self, width: f64, height: f64) -> [f64; 4] {
+        let [a, b, c, d] = self.axes;
+        let (ax, ay) = (a * width, b * width);
+        let (bx, by) = (c * height, d * height);
+        [
+            self.origin[0] + ax.min(0.) + bx.min(0.),
+            self.origin[1] + ay.min(0.) + by.min(0.),
+            ax.abs() + bx.abs(),
+            ay.abs() + by.abs(),
+        ]
     }
 }
 

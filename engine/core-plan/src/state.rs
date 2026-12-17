@@ -85,6 +85,7 @@ enum RegionChange {
 }
 #[derive(Default)]
 struct State {
+    geometry: Option<Box<geometry::Samples>>,
     #[cfg(test)]
     evaluations: usize,
     data: Option<Box<dyn exact_core_data::Book>>,
@@ -133,7 +134,7 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     pending_direct_slots: Vec<(SlotsId, Value)>,
     #[cfg(not(exact_core_no_std))]
-    geometry_frames: BTreeMap<String, [f64; 4]>,
+    geometry_frames: hooks::ActionFrames,
     #[cfg(not(exact_core_no_std))]
     running_action: core::cell::Cell<Option<u32>>,
     #[cfg(not(exact_core_no_std))]
@@ -187,6 +188,7 @@ pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError
 mod actions;
 mod columns;
 mod data;
+pub(crate) mod geometry;
 mod guards;
 #[cfg(not(exact_core_no_std))]
 pub mod hooks;
@@ -195,6 +197,7 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
+pub use geometry::{geometry_keyboard, NativeBand};
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;

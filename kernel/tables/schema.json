@@ -327,6 +327,11 @@
     {"id": 329, "name": "transferPictures", "kind": "str"},
     {"id": 330, "name": "transferFiles", "kind": "str"},
     {"id": 331, "name": "transferNames", "kind": "str"},
+    {"id": 332, "name": "scrollInsetAdjustment", "kind": "str"},
+    {"id": 333, "name": "scrollIndicatorAdjustment", "kind": "str"},
+    {"id": 334, "name": "scrollContentInset", "kind": "str"},
+    {"id": 335, "name": "scrollVerticalIndicatorInsets", "kind": "str"},
+    {"id": 336, "name": "scrollHorizontalIndicatorInsets", "kind": "str"},
     {"id": 310, "name": "loading", "kind": "str", "image_hint": [["lazy", "eager"], "inert: native hosts have no image network priority yet"]},
     {"id": 311, "name": "fetchpriority", "kind": "str", "image_hint": [["high", "low", "auto"], "inert: native hosts have no image network priority yet"]},
     {

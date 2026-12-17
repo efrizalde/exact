@@ -309,3 +309,107 @@ component App
         Verdict::Idle
     );
 }
+
+#[cfg(exact_native)]
+#[test]
+fn authored_scroll_policy_is_local_signed_and_reactive_without_a_layout_edit() {
+    let source = r#"
+component App
+  state changed = false
+  action toggle
+    changed = !changed
+  view
+    column
+      scroll testId="port" height=140 -exact-scroll-inset-adjustment=(changed ? "never" : "automatic") -exact-scroll-content-inset=(changed ? "20px" : "-1.5px 2px 0 4px") -exact-scroll-indicator-adjustment=(changed ? "none" : "auto") -exact-scroll-vertical-indicator-insets="1px -2px" -exact-scroll-horizontal-indicator-insets="3px 4px 5px"
+        column height=420 testId="child"
+      scroll testId="temporary" height=100 -exact-scroll-content-inset=(changed ? "unset" : "6px") -exact-scroll-inset-adjustment=(changed ? "unset" : "always")
+        column height=200
+      scroll testId="plain" height=100
+        column height=200
+      button "Toggle" press=toggle testId="toggle"
+"#;
+    let plan = compile(source);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let port = node_id(&mut engine, "port");
+    let plain = node_id(&mut engine, "plain");
+    let child = node_id(&mut engine, "child");
+    let revision = scene.header.revision;
+    use exact_scene::ScrollPolicy;
+    let (first, _) = scene.row::<ScrollPolicy>(port).unwrap();
+    assert_eq!((first.mode, first.indicators), (1, 1));
+    assert_eq!(
+        [
+            first.content_top,
+            first.content_right,
+            first.content_bottom,
+            first.content_left
+        ],
+        [-1.5, 2., 0., 4.]
+    );
+    assert_eq!(
+        [
+            first.vertical_top,
+            first.vertical_right,
+            first.vertical_bottom,
+            first.vertical_left
+        ],
+        [1., -2., 1., -2.]
+    );
+    assert_eq!(
+        [
+            first.horizontal_top,
+            first.horizontal_right,
+            first.horizontal_bottom,
+            first.horizontal_left
+        ],
+        [3., 4., 5., 4.]
+    );
+    assert!(scene.row::<ScrollPolicy>(child).is_none());
+    assert!(scene.row::<ScrollPolicy>(plain).is_none());
+    let temporary = node_id(&mut engine, "temporary");
+    assert_eq!(
+        scene.row::<ScrollPolicy>(temporary).unwrap().0.content_top,
+        6.
+    );
+    let frame = node_frame(&mut engine, &scene, "child");
+    let node = node_id(&mut engine, "toggle");
+    engine.post(exact_engine_api::Event::Press { node });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert!(scene.header.revision > revision);
+    let (next, _) = scene.row::<ScrollPolicy>(port).unwrap();
+    assert!(scene.row::<ScrollPolicy>(temporary).is_none());
+    assert_eq!((next.mode, next.indicators), (4, 2));
+    assert_eq!(
+        [
+            next.content_top,
+            next.content_right,
+            next.content_bottom,
+            next.content_left
+        ],
+        [20.; 4]
+    );
+    let work = engine.work().unwrap().1;
+    assert_eq!(
+        (
+            work.child_visits,
+            work.nodes_measured,
+            work.containers_laid_out
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
+    for (value, invalid) in [
+        ("1px -2px", "1rem"),
+        ("3px 4px 5px", "1px 2px 3px 4px 5px"),
+        ("1px -2px", "NaNpx"),
+    ] {
+        assert!(
+            contract::compile(&source.replace(value, invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+}

@@ -127,6 +127,18 @@ impl MathEnv<'_> {
         self.depth(edge)
     }
 
+    fn window_inset(&self, screen: bool, edge: u8, fallback: Option<f32>) -> Option<f64> {
+        let band = if screen {
+            self.screen
+        } else {
+            self.window_content
+        };
+        Some(f64::from(match band {
+            Some(values) => *values.get(usize::from(edge))?,
+            None => fallback?,
+        }))
+    }
+
     fn region_depth(&self, region: u8, edge: u8) -> Option<f64> {
         let edge = usize::from(edge);
         let extension = *self.extension.get(edge)?;
@@ -189,6 +201,8 @@ pub enum MathOp {
     LocalInset(u8),
     /// A region clipped to this box by the nearest content owner.
     LocalRegion(u8, u8),
+    /// Display (true) or content layout rect (false), physical edge and optional fallback.
+    WindowInset(bool, u8, Option<f32>),
     KeyboardBottom,
     /// `env(-exact-<region>-inset-<edge>)`: `(region 0..5, edge 0..4)`.
     Region(u8, u8),
@@ -289,6 +303,7 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
         MathOp::ViewportF64(axis, n) => Some(env.viewport_length(axis, n)),
         MathOp::Env(edge, plus) => Some(env.window_edge(edge)? + f64::from(plus)),
         MathOp::LocalInset(edge) => env.edge_depth(edge),
+        MathOp::WindowInset(screen, edge, fallback) => env.window_inset(screen, edge, fallback),
         MathOp::LocalRegion(region, edge) => env.region_depth(region, edge),
         MathOp::KeyboardBottom => env.depth(4),
         MathOp::EnvInset(edge) => Some(env.window_edge(edge)?),
@@ -419,6 +434,9 @@ fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
         )),
         MathOp::Env(edge, plus) => Some(linear_px(env.window_edge(edge)? + f64::from(plus))),
         MathOp::LocalInset(edge) => Some(linear_px(env.edge_depth(edge)?)),
+        MathOp::WindowInset(screen, edge, fallback) => {
+            Some(linear_px(env.window_inset(screen, edge, fallback)?))
+        }
         MathOp::LocalRegion(region, edge) => Some(linear_px(env.region_depth(region, edge)?)),
         MathOp::KeyboardBottom => Some(linear_px(env.depth(4)?)),
         MathOp::EnvInset(edge) => Some(linear_px(env.window_edge(edge)?)),

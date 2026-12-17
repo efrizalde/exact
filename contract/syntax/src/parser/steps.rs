@@ -796,11 +796,10 @@ impl Parser<'_> {
                 } else {
                     String::new()
                 };
-                Step::Tap {
-                    target,
-                    form,
-                    modifiers,
-                    span,
+                if self.expect_refusal_suffix()? {
+                    Step::TapRefusal { target, form, modifiers, span }
+                } else {
+                    Step::Tap { target, form, modifiers, span }
                 }
             }
             "type" => {
@@ -850,11 +849,10 @@ impl Parser<'_> {
                     if append {
                         self.next();
                     }
-                    Step::Type {
-                        target,
-                        text,
-                        append,
-                        span,
+                    if self.expect_refusal_suffix()? {
+                        Step::TypeRefusal { target, text, append, span }
+                    } else {
+                        Step::Type { target, text, append, span }
                     }
                 }
             }
@@ -1458,6 +1456,18 @@ fn iso_date(s: &str) -> bool {
 }
 
 impl Parser<'_> {
+    fn expect_refusal_suffix(&mut self) -> R<bool> {
+        if !self.at_ident("expect") {
+            return Ok(false);
+        }
+        self.next();
+        if !self.at_ident("refusal") {
+            return self.err("syntax-expected-step", "use `expect refusal`");
+        }
+        self.next();
+        Ok(true)
+    }
+
     fn state_literal(&mut self) -> R<Expr> {
         let start = self.pos;
         let span = self.peek().span;

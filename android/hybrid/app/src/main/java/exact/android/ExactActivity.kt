@@ -314,7 +314,7 @@ class ExactActivity : WakeActivity() {
             measurer = measurer,
             images = images, vectors = vectors, themeState = themeState,
             onPress = ::dispatchPressOnOwner,
-            onScrollReport = { nodeId, offsetY -> dispatchScrollReportOnOwner(canvasView, nodeId, offsetY) },
+            onScrollReport = { nodeId, offset -> dispatchScrollReportOnOwner(canvasView, nodeId, offset) },
             onGestureCommit = { rev, node, gen, wireKind, payload ->
                 dispatchGestureCommitOnOwner(canvasView, rev, node, gen, wireKind, payload)
             },
@@ -623,12 +623,12 @@ class ExactActivity : WakeActivity() {
         }
     }
 
-    private fun dispatchScrollReportOnOwner(targetCanvas: ExactCanvasView, nodeId: Int, offsetY: Float) {
+    private fun dispatchScrollReportOnOwner(targetCanvas: ExactCanvasView, nodeId: Int, offset: Float) {
         owner.post {
             val h = sessionHandle
             if (h == 0L) return@post
             scrollWakeCount += 1
-            Native.scroll(h, nodeId, offsetY, nowMs())
+            Native.scroll(h, nodeId, offset, nowMs())
             val outcome = drainOwner()
             val hadDelta = outcome != DrainOutcome.IDLE
             val lo: Float

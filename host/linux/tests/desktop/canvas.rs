@@ -992,3 +992,121 @@ component App:
     attempt.completed(new, true);
     assert!(attempt.answered);
 }
+
+#[test]
+fn seeded_scheme_retires_the_light_canvas_before_a_dark_reply() {
+    let source = r##"component App:
+  action night:
+    setScheme("dark")
+  view:
+    column:
+      button "Night" id="night" press=night
+      canvas surface=chart(1) color="light-dark(#ff0000, #0000ff)" width=160 height=90
+"##;
+    let mut engine = drawing(source);
+    let mut display = TerminalCompanion::default();
+    let mut scene = exact_scene::Snapshot::default();
+    publish(&mut engine, &mut display, &mut scene);
+    engine.draw_queue_room(1);
+    let light = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(light.environment.current_color, Some([255, 0, 0, 255]));
+    let node = named(&display, "night");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    run_turns(&mut engine).unwrap();
+    assert_eq!(engine.app_scheme(), 2);
+    assert!(!take_reload(&mut engine));
+    let palette = appearance::resolve(engine.app_scheme(), Default::default());
+    assert!(engine.set_platform_dark(palette.dark).unwrap());
+    engine.draw_queue_room(1);
+    let dark = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(dark.environment.current_color, Some([0, 0, 255, 255]));
+    let complete = || {
+        Reply::Drawn(Ok(DrawList {
+            lists: Vec::new(),
+            wants_frame: false,
+        }))
+    };
+    assert_eq!(
+        engine.deliver(&light.capability, complete()),
+        Verdict::StaleGeneration
+    );
+    assert_eq!(
+        engine.deliver(&dark.capability, complete()),
+        Verdict::Accepted
+    );
+    publish(&mut engine, &mut display, &mut scene);
+    assert!(!engine.set_platform_dark(true).unwrap());
+    assert!(engine.take_draws().unwrap().is_empty());
+}
+
+#[test]
+fn seeded_local_scheme_invalidates_the_descendant_drawing_without_moving_it() {
+    let mut engine = drawing(
+        r##"component App:
+  state scheme = "dark"
+  action brighten:
+    scheme = "light"
+  view:
+    column:
+      button "Day" id="day" press=brighten
+      view color-scheme=scheme:
+        canvas surface=chart(1) color="light-dark(#ff0000, #0000ff)" width=160 height=90
+"##,
+    );
+    let mut display = TerminalCompanion::default();
+    let mut scene = exact_scene::Snapshot::default();
+    publish(&mut engine, &mut display, &mut scene);
+    engine.draw_queue_room(1);
+    let dark = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(dark.environment.current_color, Some([0, 0, 255, 255]));
+    let node = named(&display, "day");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    run_turns(&mut engine).unwrap();
+    assert_eq!(
+        engine.deliver(
+            &dark.capability,
+            Reply::Drawn(Ok(DrawList {
+                lists: Vec::new(),
+                wants_frame: false,
+            }))
+        ),
+        Verdict::StaleGeneration
+    );
+    engine.draw_queue_room(1);
+    let day = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(day.environment.current_color, Some([255, 0, 0, 255]));
+}
+
+#[test]
+fn seeded_local_accent_selects_the_drawing_ink_in_its_nearest_scheme() {
+    let mut engine = drawing(
+        r##"component App:
+  state scheme = "dark"
+  action brighten:
+    scheme = "light"
+  view:
+    column accent-color="light-dark(#a92d21, #ff9b90)":
+      button "Day" id="day" press=brighten
+      view color-scheme=scheme:
+        canvas surface=chart(1) color="AccentColor" width=160 height=90
+"##,
+    );
+    let mut display = TerminalCompanion::default();
+    publish(
+        &mut engine,
+        &mut display,
+        &mut exact_scene::Snapshot::default(),
+    );
+    engine.draw_queue_room(1);
+    let request = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(
+        request.environment.current_color,
+        Some([255, 155, 144, 255])
+    );
+    let node = named(&display, "day");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    run_turns(&mut engine).unwrap();
+    engine.draw_queue_room(1);
+    let request = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(request.environment.current_color, Some([169, 45, 33, 255]));
+}

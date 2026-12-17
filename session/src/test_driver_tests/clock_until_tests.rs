@@ -190,6 +190,7 @@ component App:
     let case = Case {
         faults: Faults::default(),
         settings: None,
+        clock: None,
     };
     let Started::New(handle) = crate::start_chosen(
         &socket.0,

@@ -54,6 +54,7 @@ impl IntoPlan for &Plan {
 /// The source book and optional current-time scheduler named by a generated product.
 #[derive(Clone, Copy)]
 pub struct SourceLinks {
+    pub(crate) geometry: Option<crate::state::geometry::Project>,
     pub(crate) viewport: Option<exact_core_data::viewport::Project>,
     pub(crate) terminal_surface: Option<exact_core_data::terminal_surface::Project>,
     pub(crate) host_facts: Option<exact_core_data::host_facts::Project>,
@@ -68,6 +69,14 @@ pub struct SourceLinks {
 }
 
 impl SourceLinks {
+    /// Select the committed layout reader only for plans with geometry resources.
+    pub const fn with_geometry(&self) -> Self {
+        Self {
+            geometry: Some(crate::state::geometry::project),
+            ..*self
+        }
+    }
+
     /// Select synchronous projection in the destination's field order.
     pub const fn with_viewport(&self) -> Self {
         Self {
@@ -155,6 +164,7 @@ impl SourceLinks {
 }
 
 pub const READS: &SourceLinks = &SourceLinks {
+    geometry: None,
     viewport: None,
     terminal_surface: None,
     host_facts: None,
@@ -168,6 +178,7 @@ pub const READS: &SourceLinks = &SourceLinks {
     schedule: false,
 };
 pub const CALL_SENDS: &SourceLinks = &SourceLinks {
+    geometry: None,
     viewport: None,
     terminal_surface: None,
     host_facts: None,
@@ -181,6 +192,7 @@ pub const CALL_SENDS: &SourceLinks = &SourceLinks {
     schedule: false,
 };
 pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
+    geometry: None,
     viewport: None,
     terminal_surface: None,
     host_facts: None,

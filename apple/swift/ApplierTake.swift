@@ -267,6 +267,7 @@ extension SessionView {
         }
       #endif
       self.acknowledgement = nil
+      if accepted { sampleScrollGeometry(self) }
       completeModuleCommands(self, accepted)
       self.fieldCompletionAcknowledged(accepted)
       #if DIALOG_COMMANDS
@@ -468,6 +469,7 @@ private func resumeImageLoadHost<T: UIView>(_: T) {}
 private func beginRefreshPostedTurnHook<T: UIView>(_: T) -> UInt64 { 0 }
 @MainActor @inline(__always)
 private func reconcileRefreshHost<T: UIView>(_: T, _: UInt64) {}
+@inline(__always) private func sampleScrollGeometry<T: UIView>(_: T) {}
 @inline(__always) private func applyListPlacementsHook<T: UIView>(_: T) {}
 
 @inline(__always) private func drainClipboardWrites<T: UIView>(_: T) {}

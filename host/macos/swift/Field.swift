@@ -394,8 +394,6 @@ extension MacSingleLine {
   }
 }
 
-@inline(__always) private func observeTextAreaSelection<T: NSTextView>(_: T) {}
-
 @MainActor final class MacFieldViews {
   var scroll: SceneTextAreaScroll?
   var recipients: AnyObject?
@@ -574,18 +572,8 @@ class SceneTextAreaView: NSTextView {
     let history = event.charactersIgnoringModifiers?.lowercased() == "z"
     if !history && formatting == nil { return super.performKeyEquivalent(with: event) }
     guard ownsShortcut(event) else { return false }
-    if !history {
-      if formatting?.handle(event) == true { return true }
-      return super.performKeyEquivalent(with: event)
-    }
-    if modifiers.contains(.shift) {
-      guard editorUndo.canRedo else { return false }
-      redo(nil)
-    } else {
-      guard editorUndo.canUndo else { return false }
-      undo(nil)
-    }
-    return true
+    if history { return applyHistory(redo: modifiers.contains(.shift)) }
+    return formatting?.handle(event) == true || super.performKeyEquivalent(with: event)
   }
 
   override func keyDown(with event: NSEvent) {
@@ -602,22 +590,21 @@ class SceneTextAreaView: NSTextView {
     super.keyDown(with: event)
   }
 
-  private func applyHistory(_ apply: () -> Void) {
+  @discardableResult
+  private func applyHistory(redo: Bool) -> Bool {
+    guard acceptsHistory, redo ? editorUndo.canRedo : editorUndo.canUndo else { return false }
     // TextKit can mutate the storage without calling didChangeText. Publish once either way.
     writingValue = true
-    apply()
+    if redo { editorUndo.redo() } else { editorUndo.undo() }
     writingValue = false
     syncPlaceholderVisibility()
     publishEdit()
+    publishTextAreaSelection(self)
+    return true
   }
 
-  @objc func undo(_ sender: Any?) {
-    if acceptsHistory && editorUndo.canUndo { applyHistory(editorUndo.undo) }
-  }
-
-  @objc func redo(_ sender: Any?) {
-    if acceptsHistory && editorUndo.canRedo { applyHistory(editorUndo.redo) }
-  }
+  @objc func undo(_ sender: Any?) { applyHistory(redo: false) }
+  @objc func redo(_ sender: Any?) { applyHistory(redo: true) }
 
   override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
     if item.action == #selector(undo(_:)) { return acceptsHistory && editorUndo.canUndo }
@@ -700,6 +687,9 @@ class SceneTextAreaView: NSTextView {
     return ok
   }
 }
+
+@inline(__always) private func observeTextAreaSelection<T: NSTextView>(_: T) {}
+@inline(__always) private func publishTextAreaSelection<T: NSTextView>(_: T) {}
 
 @MainActor protocol SceneAreaFormatting: NSTextViewDelegate {
   func refresh()

@@ -375,6 +375,18 @@ fn offscreen_by<G: Game<Args: Send>>(
     report(note.ok_or("the world ended without a note")?, started)
 }
 
+fn drawable_sizes(times: &[Timed]) -> String {
+    use std::fmt::Write;
+    let mut sizes = String::new();
+    let mut frame = 1;
+    for run in times.chunk_by(|a, b| a.pixels == b.pixels) {
+        let [width, height] = run[0].pixels;
+        writeln!(sizes, "drawable {width}x{height} pixels from frame {frame}").unwrap();
+        frame += run.len();
+    }
+    sizes
+}
+
 /// Prints what a live run measured. A world that stopped has said why already.
 pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
     let Note::Closed(summary) = note else {
@@ -389,6 +401,7 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
         "{}\nframes {}, the first {first:.1} ms after start; turns {}, idle {}, at rest {}; display period {:.3} ms",
         s.display, s.frames, s.turns, s.idle, s.resting, s.period.as_secs_f64() * 1e3
     );
+    print!("{}", drawable_sizes(&s.times));
     let periods = |d: Duration| d.as_secs_f64() / summary.period.as_secs_f64();
     let names = [
         "turn start to present returned, periods",

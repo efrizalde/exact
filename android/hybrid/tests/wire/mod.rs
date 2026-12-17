@@ -39,6 +39,7 @@ pub struct Node {
     pub parent: u32,
     pub frame: [f32; 4],
     pub inert: bool,
+    pub reports_scroll_x: bool,
     pub ax_value: u32,
     pub clip: Option<[f32; 4]>,
     pub content_width: f32,
@@ -47,6 +48,7 @@ pub struct Node {
     pub border_colors: [u32; 4],
     pub text_color: u32,
     pub has_text_color: bool,
+    pub text_flags: u8,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
     pub children: Vec<u32>,
@@ -196,7 +198,9 @@ impl Mirror {
                 );
                 node.parent = r.u32();
                 node.frame = [r.f32(), r.f32(), r.f32(), r.f32()];
-                node.inert = r.u8() != 0;
+                let geometry = r.u8();
+                node.inert = geometry & 1 != 0;
+                node.reports_scroll_x = geometry & 2 != 0;
                 if node.flags & exact_android::FLAG_AX_VALUED != 0 {
                     expected_valued.insert(id);
                 } else {
@@ -211,12 +215,12 @@ impl Mirror {
                 r.take(16);
             }
             if mask & MASK_TEXT_STYLE != 0 {
-                // Colour, size, weight, line height, alignment, flags (numerals|italic|color_set), opacity, fit, font_family.
+                // Colour, size, weight, line height, alignment, text flags, opacity, fit, font_family.
                 node.text_color = r.u32();
                 r.take(4 + 2 + 4 + 1);
-                let text_flags = r.u8();
-                node.has_text_color = (text_flags & 16) != 0;
-                node.pointer_none = (text_flags & 32) != 0;
+                node.text_flags = r.u8();
+                node.has_text_color = (node.text_flags & 16) != 0;
+                node.pointer_none = (node.text_flags & 32) != 0;
                 node.opacity = Some(r.f32());
                 r.take(1 + 2);
             }

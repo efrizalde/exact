@@ -442,14 +442,12 @@ component App
         assert_eq!(exact_core_plan::vocab::MATERIALS[15], "regular");
         assert_eq!(exact_core_plan::vocab::MATERIALS[20], "glass");
         assert_eq!(exact_core_plan::vocab::MATERIALS[21], "glass-clear");
-        let glass_swift = std::fs::read_to_string(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../apple/glass/GlassHost.swift"),
-        )
-        .unwrap();
+        let glass_swift = include_str!("../../../apple/glass/GlassHost.swift");
+        let buttons = include_str!("../../../apple/glass/ButtonConfiguration.swift");
         assert!(glass_swift.contains("UIGlassEffect"));
         assert!(glass_swift.contains("UIGlassContainerEffect"));
-        assert!(glass_swift.contains(".prominentGlass()"));
+        assert!(glass_swift.contains("buttonConfiguration("));
+        assert!(buttons.contains(".prominentGlass()"));
         assert!(!glass_swift.contains("SceneButton"));
     }
 }

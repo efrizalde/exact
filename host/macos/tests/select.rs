@@ -154,6 +154,10 @@ fn sheet_drag_registration_requires_a_destination_and_a_sheet() {
         let (_, links) = emit_links(&selected);
         assert_eq!(links.contains("final class AppRoutePane"), sheet);
         assert_eq!(
+            links.contains("reportSheet"),
+            sheet && selected.native_chain
+        );
+        assert_eq!(
             links.contains("host.registeredDraggedTypes"),
             sheet && destination
         );

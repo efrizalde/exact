@@ -854,7 +854,9 @@ fn seeded_activity_drawing_requires_every_service_before_launch() {
     let with_page = compile(&page);
     assert!(prepare(&with_page, &roster).is_err());
     bundled(&with_page).unwrap();
+    bundled(&compile(&page.replace("reload()", r#"setScheme("dark")"#))).unwrap();
     for change in [
+        r#"setScheme("dark", "light")"#,
         "deliveryActivate()",
         "reload(\"preview\")",
         "send reply = unsupported(1)",
@@ -1094,5 +1096,146 @@ fn seeded_activity_installed_page_retains_the_sealed_release() {
             Some((expected.as_bytes(), "text/javascript"))
         );
         assert_eq!(page.get("/deck/other.mjs"), None);
+    }
+}
+
+#[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+#[test]
+fn seeded_activity_bulletin_commits_only_drawn_state_and_fences_late_replies() {
+    use serde_json::json;
+    let mut local = load(fixture()).unwrap();
+    local.placements[0].publisher = Some("https://example.org/service".into());
+    let (mut host, mut inbox) = open(local);
+    let (input, _actions) = std::sync::mpsc::channel();
+    service(&mut host).subscribe(input);
+    let (requests, rx) = std::sync::mpsc::channel();
+    service(&mut host)
+        .feeds
+        .get_mut("departure")
+        .unwrap()
+        .worker = Some(requests);
+    let poll = |host: &mut Board| {
+        let service = service(host);
+        let due = service.feeds["departure"].due;
+        service.advance(due).unwrap();
+        rx.try_recv().expect("one request for the active topic")
+    };
+    let reply = |host: &mut Board, data: serde_json::Value| {
+        deliver(
+            host,
+            Event::Bulletin(remote::Reply {
+                kind: "departure".into(),
+                result: remote::parse(data.to_string().as_bytes()).map(Some),
+            }),
+        );
+    };
+    let state = json!({"station":"Palo Alto","destination":"San Jose","train":55,"at":1000,"status":"Boarding"});
+    let update = |n| json!({"generation":2,"revision":n,"state":state});
+    let end = |n| json!({"generation":2,"revision":n,"end":true});
+    press(&mut host, "follow");
+    let (id, first) = shown(&mut inbox, "On time");
+    service(&mut host).advance(0.).unwrap();
+    assert!(rx.try_recv().is_err());
+    deliver(&mut host, Event::Drawn(id.clone(), first));
+    assert_eq!(poll(&mut host), None);
+    reply(&mut host, json!({"generation":1,"revision":5,"end":true}));
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(poll(&mut host), Some((1, 5)));
+    let mut malformed = update(1);
+    malformed["state"]["train"] = "55".into();
+    reply(&mut host, malformed);
+    assert!(service(&mut host).feeds["departure"].stale);
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(poll(&mut host), Some((1, 5)));
+    reply(&mut host, update(1));
+    assert!(!service(&mut host).feeds["departure"].stale);
+    let (_, missed) = shown(&mut inbox, "Boarding");
+    deliver(&mut host, Event::Drawn(id.clone(), first));
+    assert!(service(&mut host).active[&id].state.contains("On time"));
+    let timeout = service(&mut host).pending[&id].limit;
+    service(&mut host).advance(timeout).unwrap();
+    assert_eq!(shown(&mut inbox, "On time").1, 0);
+    deliver(&mut host, Event::Drawn(id.clone(), missed));
+    assert_eq!(rx.try_recv().unwrap(), Some((1, 5)));
+    reply(&mut host, update(1));
+    let (_, next) = shown(&mut inbox, "Boarding");
+    deliver(&mut host, Event::Drawn(id.clone(), next));
+    assert!(service(&mut host).active[&id].state.contains("Boarding"));
+    for old in [update(1), json!({"generation":1,"revision":99,"end":true})] {
+        assert_eq!(poll(&mut host), Some((2, 1)));
+        reply(&mut host, old);
+        assert!(inbox.try_recv().is_err());
+    }
+    poll(&mut host);
+    press(&mut host, "later");
+    let (_, later) = shown(&mut inbox, "Delayed");
+    reply(&mut host, update(2));
+    assert!(inbox.try_recv().is_err());
+    deliver(&mut host, Event::Drawn(id.clone(), later));
+    assert_eq!(poll(&mut host), Some((2, 1)));
+    reply(&mut host, end(3));
+    assert!(matches!(inbox.try_recv(),Ok(Output::Close(k)) if k==id));
+    assert!(host.find("active").is_some());
+    deliver(&mut host, Event::Closed(id));
+    press(&mut host, "follow");
+    let (id, first) = shown(&mut inbox, "On time");
+    deliver(&mut host, Event::Drawn(id.clone(), first));
+    assert_eq!(poll(&mut host), None);
+    press(&mut host, "end");
+    assert!(matches!(inbox.try_recv(),Ok(Output::Close(k)) if k==id));
+    deliver(&mut host, Event::Closed(id));
+    press(&mut host, "follow");
+    let (id, first) = shown(&mut inbox, "On time");
+    deliver(&mut host, Event::Drawn(id, first));
+    reply(&mut host, update(8));
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(poll(&mut host), None);
+    reply(&mut host, update(9));
+    let (a, revision) = shown(&mut inbox, "Boarding");
+    deliver(&mut host, Event::Drawn(a.clone(), revision));
+
+    // A second window joins the topic without inheriting the first cursor.
+    let service = service(&mut host);
+    let entry = &service.entries["departure"];
+    let args = [
+        Value::str("departure"),
+        entry.replacement(&state).unwrap(),
+        Value::str(entry.signatures["startActivity"].first().unwrap()),
+    ];
+    let (b, start) = service.request("startActivity", &args).unwrap();
+    service.stage(b.clone(), start, None);
+    let (_, revision) = shown(&mut inbox, "Boarding");
+    deliver(&mut host, Event::Drawn(b.clone(), revision));
+    assert_eq!(poll(&mut host), None);
+    assert!(rx.try_recv().is_err());
+    reply(&mut host, update(10));
+    let mut both = vec![a, b];
+    for _ in 0..2 {
+        let (id, revision) = shown(&mut inbox, "Boarding");
+        both.retain(|x| *x != id);
+        deliver(&mut host, Event::Drawn(id, revision));
+    }
+    assert!(both.is_empty());
+    assert_eq!(poll(&mut host), Some((2, 10)));
+}
+
+#[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+#[test]
+fn seeded_activity_bulletin_needs_one_complete_operation() {
+    use serde_json::json;
+    for document in [
+        json!({}),
+        json!({"generation":1,"revision":1}),
+        json!({"generation":1,"revision":1,"end":false}),
+        json!({"generation":1,"revision":1,"end":true,"state":{}}),
+        json!({"generation":1,"revision":1,"state":null}),
+        json!({"generation":1,"revision":0,"end":true}),
+        json!({"generation":0,"revision":1,"end":true}),
+        json!({"generation":1,"revision":1,"end":true,"action":"open"}),
+    ] {
+        assert!(
+            remote::parse(document.to_string().as_bytes()).is_err(),
+            "{document}"
+        );
     }
 }

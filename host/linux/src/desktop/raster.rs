@@ -269,7 +269,7 @@ impl Photo {
         }
     }
 
-    pub fn apply(&self, widget: &Widget) {
+    pub fn apply(&self, widget: &Widget, dark: bool) {
         let area = super::drawing_area(widget);
         let asset = self.asset.clone();
         let pixbuf = match &asset {
@@ -308,7 +308,6 @@ impl Photo {
                 cr.source().set_extend(cairo::Extend::Pad);
                 let _ = cr.paint();
             } else if let Asset::Illustration(_, graphic) = image {
-                let dark = area.settings().is_gtk_application_prefer_dark_theme();
                 let _ = graphic.draw(cr, iw, ih, dark, area.color());
             }
         });
