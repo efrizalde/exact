@@ -246,19 +246,21 @@ fn windows_line_endings_collapse_to_one_space() {
     let source = include_str!("../swift/Text.swift");
     let start = source.find("func collapseWhitespace(").unwrap();
     let end = source.find("func clampBaseline(").unwrap();
-    let program = format!(
-        r#"import Foundation
-{}
-precondition(collapseWhitespace("  Natural\r\n  spacing  ") == "Natural spacing")
-precondition(collapseWhitespace("\r\n🍰\t\tcafé\r\n") == "🍰 café")
-"#,
-        &source[start..end]
-    );
-    assert!(Command::new("swift")
+    run_swift(&[
+        "import Foundation",
+        &source[start..end],
+        r#"precondition(collapseWhitespace("  Natural\r\n  spacing  ") == "Natural spacing")
+precondition(collapseWhitespace("\r\n🍰\t\tcafé\r\n") == "🍰 café")"#,
+    ]);
+}
+
+fn run_swift(parts: &[&str]) {
+    let program = parts.join("\n");
+    let status = Command::new("swift")
         .args(["-e", &program])
         .status()
-        .unwrap()
-        .success());
+        .unwrap();
+    assert!(status.success(), "Swift probe exited with {status}");
 }
 
 #[test]
@@ -267,21 +269,14 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
     let start = source.find("class SceneTextAreaView:").unwrap();
     let end = source.find("final class SceneTextAreaScroll:").unwrap();
-    let program = [
-        "import AppKit",
+    run_swift(&[
         &source[start..end],
         include_str!("../../../apple/selection/TextReplacement.swift"),
         include_str!("../swift/ReplaceText.swift"),
         include_str!("Replacement.swift"),
         include_str!("../swift/MarkdownImages.swift"),
         include_str!("ImageReplacement.swift"),
-    ]
-    .join("\n");
-    assert!(Command::new("swift")
-        .args(["-e", &program])
-        .status()
-        .unwrap()
-        .success());
+    ]);
 }
 
 #[test]
