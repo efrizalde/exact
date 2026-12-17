@@ -81,6 +81,44 @@ fn main() {
     }
     out.push_str("];\n");
     let directory = std::env::var_os("OUT_DIR").expect("OUT_DIR");
+    #[cfg(feature = "vulkan-canvas")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        canvas_shaders(std::path::Path::new(&directory)).expect("bake Linux canvas shaders");
+    }
     std::fs::write(std::path::Path::new(&directory).join("glyphs.rs"), out)
         .expect("write the table");
+}
+
+#[cfg(feature = "vulkan-canvas")]
+fn canvas_shaders(directory: &std::path::Path) -> Result<(), String> {
+    use exact_gpu_bake::{bake_vulkan, SpirvValidator};
+    use exact_gpu_painter::{vertex_layout, DESTINATION_WGSL, PAINTER_WGSL};
+
+    println!("cargo:rerun-if-env-changed=EXACT_SPIRV_VAL");
+    let path = std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into());
+    let tool = SpirvValidator::open(&path)?;
+    if std::path::Path::new(&path).is_file() {
+        println!("cargo:rerun-if-changed={}", path.to_string_lossy());
+    }
+    let mut modules = Vec::new();
+    for (name, source) in [
+        ("paint.key", PAINTER_WGSL),
+        ("destination.key", DESTINATION_WGSL),
+    ] {
+        let module = bake_vulkan(source, &[&[vertex_layout()]], &tool)?;
+        std::fs::write(directory.join(name), module.reflection.key.0).map_err(|e| e.to_string())?;
+        modules.push(module);
+    }
+    modules.sort_by_key(|m| m.reflection.key);
+    let bytes = exact_gpu_manifest::encode_vulkan_manifest(&modules)?;
+    println!("cargo:rerun-if-env-changed=EXACT_VULKAN_MANIFEST_SHA256");
+    let digest = exact_gpu_manifest::sha256(&bytes)
+        .map(|b| format!("{b:02x}"))
+        .concat();
+    if std::env::var("EXACT_VULKAN_MANIFEST_SHA256").as_deref() != Ok(&digest) {
+        return Err(format!(
+            "Rebuild the linked canvas with EXACT_VULKAN_MANIFEST_SHA256={digest}"
+        ));
+    }
+    std::fs::write(directory.join("canvas.exm"), bytes).map_err(|e| e.to_string())
 }

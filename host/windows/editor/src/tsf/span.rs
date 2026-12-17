@@ -120,17 +120,19 @@ impl Store {
         {
             return Err(TS_E_SYNCHRONOUS.into());
         }
-        let before = self.selection();
-        self.document
-            .borrow_mut()
-            .select(range.clone())
-            .map_err(position)?;
-        self.stop_group();
-        self.style.set(caret());
-        self.trailing.set(false);
-        self.column.take();
-        self.reveal.set(Reveal::Caret);
-        self.notify(None, before != range)
+        self.service_write(|| {
+            let before = self.selection();
+            self.document
+                .borrow_mut()
+                .select(range.clone())
+                .map_err(position)?;
+            self.stop_group();
+            self.style.set(caret());
+            self.trailing.set(false);
+            self.column.take();
+            self.reveal.set(Reveal::Caret);
+            self.notify(None, before != range)
+        })
     }
 
     pub fn reveal_span(&self, range: Range<usize>, top: bool) -> Result<()> {
@@ -143,6 +145,16 @@ impl Store {
         };
         self.reveal.set(Reveal::Text(at, top));
         Ok(())
+    }
+
+    /// Return the UTF-16 position and the signed number of graphemes moved.
+    /// Set expand when the destination must still contain a character.
+    pub fn span_characters(&self, at: usize, count: i32, expand: bool) -> Result<(usize, i32)> {
+        self.document
+            .try_borrow()
+            .map_err(|_| TS_E_SYNCHRONOUS)?
+            .characters(at, count, expand)
+            .map_err(position)
     }
 
     pub fn span_step(&self, at: usize, unit: SpanUnit, forward: bool) -> Result<usize> {

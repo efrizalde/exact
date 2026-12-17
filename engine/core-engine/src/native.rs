@@ -1019,7 +1019,7 @@ impl Dialogs {
                 let (part, destructive) = authored
                     .zip(links.and_then(|l| l.dialog_part))
                     .map_or(Ok((None, false)), |((props, _), read)| read(props))?;
-                if item.node.kind == Kind::Button as u32 {
+                if item.node.kind == Kind::Button as u32 || menus.openers.contains_key(&child) {
                     let closes = if root.popover {
                         authored.and_then(|(props, _)| popover_close_of(props)) == Some(node)
                     } else {

@@ -427,6 +427,12 @@ mod local {
         for phrase in [
             "A 東京駅 B 新宿駅 C 品川駅 ",
             "GPU 렌더링 CPU 테스트 16 ms ",
+            "नाम Name पता Address शहर City ईमेल Email ",
+            "নাম Name ঠিকানা Address শহর City ফোন Phone ",
+            "பெயர் Name முகவரி Address நகரம் City ",
+            "A ภูเก็ต B กรุงเทพ C เชียงใหม่ ",
+            "A ບ້ານ B ເມືອງ C ສະບາຍດີ ",
+            "A နေ B အချိန် C နာမည် D ရန်ကုန် ",
         ] {
             let units: Vec<_> = phrase.repeat(48).encode_utf16().collect();
             assert!(frequent(&units), "{phrase}");
@@ -436,6 +442,17 @@ mod local {
         for text in [
             "第1区 第2区 第3区 第4区 ".repeat(80),
             "한국어 입력 테스트 ".repeat(80),
+            "फ़ोन 1234 खाता नाम पता मोबाइल 555 100 ".repeat(80),
+            "ไทย 1 คน 2 เรา 3 ".repeat(80),
+            (0..128)
+                .map(|n| {
+                    format!(
+                        "Bus {}{} ",
+                        char::from_u32(0x915 + n / 16).unwrap(),
+                        char::from_u32(0x915 + n % 16).unwrap()
+                    )
+                })
+                .collect(),
             "Latin עברית كتب ".repeat(80),
             format!("A {}", "京".repeat(17)).repeat(80),
             (0..256)
@@ -476,6 +493,12 @@ mod local {
             assert!(!frequent(&text));
             assert!(!dense_fallback(text.len(), text.iter().copied()));
         }
+        let labels: Vec<_> = "नाम Name पता Address शहर City ईमेल Email "
+            .repeat(40)
+            .encode_utf16()
+            .collect();
+        assert!(frequent(&labels));
+        assert!(!defer(&labels));
         assert!(!defer(&[48; 8191]));
         assert!(!defer(
             &"12.5% 3,456.78 "
@@ -506,7 +529,39 @@ mod local {
         Ok(())
     }
 
+    #[test]
+    fn seeded_busy_mixed_worker_can_retire_a_measurement() -> Result<()> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let collect = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        let text = collect(&"Latin עברית كتب ".repeat(1024));
+        assert_eq!(text.len(), 16_384);
+        let table = Table::for_text(&text, Some(&stop)).unwrap();
+        assert!(table.reuse);
+        assert!(Arc::ptr_eq(table.stop.as_ref().unwrap(), &stop));
+        assert!(Table::for_text(&text, None).is_none());
+        assert!(Table::for_text(&text[..16_383], Some(&stop)).is_none());
+        for s in [
+            "עברית كتب ".repeat(2048),
+            "Notes on the platform ".repeat(1024),
+            (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
+            (0..4096)
+                .map(|n| format!("L {} ", char::from_u32(0x05d0 + n % 17).unwrap()))
+                .collect(),
+            "A very long marker עברית ".repeat(1024),
+        ] {
+            assert!(Table::for_text(&collect(&s), Some(&stop)).is_none());
+        }
+        compare_measured(&text, Some(&stop))?;
+        let arabic = collect(&"Visit بيروت  ".repeat(1500));
+        assert!(Table::for_text(&arabic, Some(&stop)).is_some_and(|t| t.reuse));
+        compare_measured(&arabic, Some(&stop))
+    }
+
     fn compare_layout(text: &[u16]) -> Result<()> {
+        compare_measured(text, None)
+    }
+
+    fn compare_measured(text: &[u16], stop: Option<&Arc<AtomicBool>>) -> Result<()> {
         unsafe {
             let f: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let format = super::field_format(&f)?;
@@ -516,7 +571,7 @@ mod local {
             let fast = f.CreateTextLayout(text, &format, 406., f32::MAX)?;
             let mut metrics = DWRITE_TEXT_METRICS::default();
             native.GetMetrics(&mut metrics)?;
-            assert_eq!(metrics, measure(&f, &fast, text, None)?);
+            assert_eq!(metrics, measure(&f, &fast, text, stop)?);
             fast.cast::<IDWriteTextLayout2>()?.GetFontFallback()?;
             for at in 0..=text.len() as u32 {
                 for trailing in [false, true] {

@@ -653,8 +653,11 @@ mod domain {
             }
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
+            let repeated_policy = b.kind == exact_plan::BindingKind::Style
+                && b.id == crate::vocab::StyleId::SafeArea as u16
+                && steps.len() > 1;
             let single = allow_identical_arms || crate::paint::rotates(b) || super::press_cue(b);
-            if values.len() < 2 && !single {
+            if values.len() < 2 && !single && !repeated_policy {
                 return None;
             }
             return values.into_iter().try_for_each(add);

@@ -251,14 +251,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn deadline(&mut self) -> Option<f64> {
         let due = self.deadline();
         #[cfg(feature = "activities")]
-        let due = match self
-            .activities
-            .as_mut()
-            .and_then(|service| service.deadline())
-        {
-            Some(next) => Some(due.map_or(next, |at| at.min(next))),
-            None => due,
-        };
+        let due = activity::next_deadline(self.activities.as_deref_mut(), due);
         #[cfg(feature = "wall-clock")]
         if let Some(clock) = &self.wall {
             return Some(due.map_or(clock.next, |at| at.min(clock.next)));

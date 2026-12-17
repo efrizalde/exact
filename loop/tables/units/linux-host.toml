@@ -7,6 +7,7 @@ gate = true
 package = "exact-linux"
 paths = [
   "host/linux",
+  "delivery/tests/common/mod.rs",
   "host/macos/tests/menus/app.contract",
   "host/macos/tests/select/app.contract",
   "painted/tests/pixels",

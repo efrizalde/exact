@@ -469,7 +469,7 @@
     },
     {
       "name": "menuitemradio",
-      "uikit": null,
+      "uikit": "button",
       "appkit": "button",
       "name_from": "content",
       "control": true

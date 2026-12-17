@@ -927,6 +927,7 @@ counters compile only in tests; browser counters exist only in test documents.
 A standalone document can read `width`, `height`, `pointer`, `devicePosture`,
 `horizontalViewportSegments` and `verticalViewportSegments` from `exactViewport()`.
 `accessibilityTextSize: bool` is always false. Browsers have no native text size categories.
+`arrangementAvailable: bool` is false. Use the authored pane layout in a browser.
 The baked size is 390 × 844 CSS pixels, from the runner's default viewport.
 A read of `prefersReducedMotion: bool` follows the browser’s
 `(prefers-reduced-motion: reduce)` media query. Contract’s

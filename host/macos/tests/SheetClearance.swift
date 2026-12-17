@@ -275,3 +275,93 @@ MainActor.assumeIsolated {
     precondition(clip.scrollPosition == distance)
   }
 }
+
+// The cards and the pane grow together. Compare the mounted clip with
+// the same AppKit document at its new size before the pane widens.
+MainActor.assumeIsolated {
+  let frame = NSRect(x: 0, y: 0, width: 580, height: 140)
+  let original = CGSize(width: 868, height: 140)
+  for width: CGFloat in [830, 930] {
+    for extent: CGFloat in [868, 986, 1159] {
+      let owner = SessionView()
+      let strip = SceneScrollView(nodeId: 33, frame: frame)
+      owner.views[33] = strip
+      strip.host = owner
+      strip.updateExtent(original)
+      let native = NSScrollView(frame: frame)
+      native.documentView = NSView(frame: NSRect(origin: .zero, size: original))
+      for view in [native, strip] {
+        view.contentView.scroll(to: CGPoint(x: 91, y: 0))
+        view.reflectScrolledClipView(view.contentView)
+      }
+      owner.flushMacScrollReports()
+      owner.ends.removeAll()
+      let count = owner.scrollReports.postedCount
+      let pane = CGSize(width: width, height: 192)
+      let document = CGSize(width: extent, height: 192)
+      native.documentView?.frame.size = document
+      native.frame.size = pane
+      updateAppScrollExtent(strip, document, width: width) { strip.frame.size = pane }
+      let expected = native.contentView.bounds.minX
+      precondition(expected == min(91, max(0, extent - width)))
+      precondition(
+        strip.contentView.bounds.minX == expected,
+        "strip moved to \(strip.contentView.bounds.minX) instead of \(expected)")
+      strip.layoutSubtreeIfNeeded()
+      owner.flushMacScrollReports()
+      precondition(owner.scrollReports.postedCount == count + 1 && owner.ends.isEmpty)
+      precondition(owner.lastStrip?.0 == expected && owner.lastStrip?.1 == max(0, extent - width))
+      updateAppScrollExtent(strip, original, width: frame.width) { strip.frame = frame }
+      precondition(strip.contentView.bounds.minX == expected, "restored a discarded offset")
+    }
+  }
+}
+
+// A sheet can gain a bottom inset in the same turn that adds rows.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 320, 200)
+  let sheet = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  sheet.contentView = pane
+  let bottom = NSEdgeInsets(top: 0, left: 0, bottom: 32, right: 0)
+  for layOutFirst in [false, true] {
+    for slack in [0.0, 4] {
+      for rows in [0, 6, 18] {
+        for distance in (rows > 10 ? [0.0, 2, 4, 20] : [0]) {
+          let host = SessionView()
+          let list = SceneScrollView(nodeId: 8, frame: frame)
+          host.views[8] = list
+          list.host = host
+          host.endSlack = slack
+          host.rowCount = rows
+          pane.additionalSafeAreaInsets = NSEdgeInsets()
+          pane.addSubview(list)
+          defer { list.removeFromSuperview() }
+          list.updateExtent(CGSize(width: 320, height: rows * 20))
+          list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+          pane.layoutSubtreeIfNeeded()
+          let offset = list.mainAxis().maximum - distance
+          list.contentView.scrollToPosition(CGPoint(x: 0, y: offset))
+          pane.additionalSafeAreaInsets = bottom
+          // A separate layout keeps the old last row above the inset.
+          let pinned = rows > 10 && (distance == 0 || distance < slack)
+          let beforeAppend = layOutFirst && pinned ? 192.0 : offset
+          if layOutFirst { pane.layoutSubtreeIfNeeded() }
+          precondition(list.mainAxis().offset == beforeAppend)
+          host.rowCount = rows + 16
+          list.updateExtent(CGSize(width: 320, height: host.rowCount * 20 + 32))
+          list.setNavigationInsets(
+            primary: true, creditLimit: bottom, padding: bottom, readsInset: true)
+          pane.layoutSubtreeIfNeeded()
+          let end = Double(host.rowCount * 20 + 32 - 200)
+          precondition(list.mainAxis().maximum == end)
+          let expected = distance < slack ? end : beforeAppend
+          precondition(
+            list.mainAxis().offset == expected,
+            "After appending at \(beforeAppend) with tolerance \(slack), expected \(expected), got \(list.mainAxis().offset)"
+          )
+        }
+      }
+    }
+  }
+}

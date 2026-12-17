@@ -692,6 +692,7 @@ extension SessionView {
     #endif
     syncReorderScene()
     syncTabBarHostHook(self)
+    syncArrangements(self, revision)
     flushPendingBeginRefreshingHook(self)
     applyTransformDeltaHook(self, revision)
     syncMotionApplyHook(self, touched.union(gates))
@@ -1051,7 +1052,7 @@ extension SessionView {
         (parent, frame.origin.x) = (c.view, frame.origin.x + rect.minX)
         frame.origin.y += rect.minY
       }
-      if parent == nil { parent = resultParent(self, id) }
+      if parent == nil { parent = arrangedParent(self, id) ?? resultParent(self, id) }
       if parent == nil { entryPlacement(id) }
     #endif
     var anchor: Int64 = -1
@@ -1413,3 +1414,6 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 }
 
 @inline(__always) private func stripBacking<T: UIView>(_: T, _ frame: CGRect) -> CGRect { frame }
+
+@inline(__always) private func syncArrangements<T: UIView>(_: T, _: Revision) {}
+@inline(__always) private func arrangedParent<T: UIView>(_: T, _: UInt32) -> UIView? { nil }

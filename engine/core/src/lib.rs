@@ -48,6 +48,7 @@ use vm::{MiniPlan, OpcodeTable, PlanLoader, VmBudget};
 pub struct SplitSites {
     /// `(slot, visit_id)` for every mounted or staged node with a numeric `NavigationKey`.
     pub keyed: Vec<(SlotId, u64)>,
+    pub presentations: alloc::collections::BTreeMap<SlotId, Text>,
     /// Every mounted or staged node carrying `navigationSplit="placeholder"`.
     pub placeholders: Vec<SlotId>,
     /// Every mounted or staged node carrying `NavigationBack`.
@@ -826,14 +827,26 @@ impl Turn<'_> {
             }
         }
     }
+    pub fn pane_requests_changed(&self, presentation: u16) -> bool {
+        use scene_delta::{PropertyWrite, StringProperty};
+        self.session.scratch.writes.iter().any(|write| match write {
+            Write::Remove(_)
+            | Write::Property(_, PropertyWrite::String(StringProperty::NavigationKey, _)) => true,
+            Write::Property(_, PropertyWrite::Section(change)) => {
+                change.column().is_some_and(|(id, _)| id == presentation)
+            }
+            _ => false,
+        })
+    }
     /// Collect mounted and in-turn staged split-pane sites (`NavigationKey` panes,
     /// `navigationSplit="placeholder"` boxes, and `NavigationBack` outlets) before
     /// `flush_layout()` so per-column width constraints apply in one layout turn
     /// (`LLP 1212.003` D1, `P1`).
-    pub fn split_sites(&self, split_prop: u16) -> SplitSites {
+    pub fn split_sites(&self, split_prop: u16, presentation: u16) -> SplitSites {
         use alloc::collections::{BTreeMap, BTreeSet};
         use scene_delta::{columns::Value as ColValue, PropertyWrite, StringProperty};
         let mut keyed = BTreeMap::<SlotId, u64>::new();
+        let mut presentations = BTreeMap::new();
         let mut placeholders = BTreeSet::<SlotId>::new();
         let mut outlets = BTreeSet::<SlotId>::new();
         let reader = &self.session.scene.reader;
@@ -853,16 +866,20 @@ impl Turn<'_> {
             {
                 outlets.insert(node.id);
             }
-            if node.properties.carried().is_some_and(
-                |set| matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "placeholder"),
-            ) {
-                placeholders.insert(node.id);
+            if let Some(set) = node.properties.carried() {
+                if matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "placeholder") {
+                    placeholders.insert(node.id);
+                }
+                if let Some(ColValue::Str(text)) = set.get(presentation) {
+                    presentations.insert(node.id, text.clone());
+                }
             }
         }
         for write in &self.session.scratch.writes {
             match write {
                 Write::Remove(id) => {
                     keyed.remove(id);
+                    presentations.remove(id);
                     placeholders.remove(id);
                     outlets.remove(id);
                 }
@@ -892,7 +909,13 @@ impl Turn<'_> {
                 }
                 Write::Property(id, PropertyWrite::Section(change)) => {
                     if let Some((col, value)) = change.column() {
-                        if col == split_prop {
+                        if col == presentation {
+                            if let Some(ColValue::Str(text)) = value {
+                                presentations.insert(*id, text.clone());
+                            } else {
+                                presentations.remove(id);
+                            }
+                        } else if col == split_prop {
                             if matches!(value, Some(ColValue::Str(t)) if *t == "placeholder") {
                                 placeholders.insert(*id);
                             } else {
@@ -906,6 +929,7 @@ impl Turn<'_> {
         }
         SplitSites {
             keyed: keyed.into_iter().collect(),
+            presentations,
             placeholders: placeholders.into_iter().collect(),
             outlets: outlets.into_iter().collect(),
         }

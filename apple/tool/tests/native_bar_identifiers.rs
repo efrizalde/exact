@@ -535,10 +535,25 @@ enum Main {
     )
 
     // Verify TabBarHost exposed home-tab on UITab / UITabBarItem.
-    let initialTabBar = session.tabBarAccessibleView() as? UITabBar
-    check(initialTabBar != nil, "TabBarHost must expose visible UITabBar")
     let initialTbc = rootVC.children.compactMap { $0 as? UITabBarController }.first
     check(initialTbc != nil, "UITabBarController must be attached")
+    // UIKit may put Back and tabs in a shared strip outside the selected page.
+    let container = initialTbc!.view!
+    let strip = UIToolbar()
+    let hiddenStrip = UIToolbar()
+    hiddenStrip.isHidden = true
+    container.addSubview(strip)
+    container.addSubview(hiddenStrip)
+    let initialTabBar = initialTbc?.tabBar
+    let roots = session.tabBarAccessibleViews()
+    check(roots.filter { initialTabBar!.isDescendant(of: $0) }.count == 1,
+      "TabBarHost must expose the visible tab bar once")
+    check(roots.filter { strip.isDescendant(of: $0) }.count == 1,
+      "publish the tab controller's separate strip exactly once")
+    check(!roots.contains { hiddenStrip.isDescendant(of: $0) || nav.view.isDescendant(of: $0) },
+      "leave hidden controls and the separately published page out of the strip")
+    strip.removeFromSuperview()
+    hiddenStrip.removeFromSuperview()
     if #available(iOS 18.0, *) {
       check(
         initialTbc!.tabs[0].accessibilityIdentifier == "home-tab",
@@ -767,6 +782,26 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
         res.status
     );
 
+    let strip_anchor = "    return chrome\n";
+    assert_eq!(tabs_src.matches(strip_anchor).count(), 1);
+    let strip_path = tmp.path().join("TabStripMutation.swift");
+    let strip_bin = tmp.path().join("mutated_strip");
+    fs::write(
+        &strip_path,
+        tabs_src.replace(strip_anchor, "    return [tbc.tabBar]\n"),
+    )
+    .unwrap();
+    compile_swift(
+        &[&chrome_path, &ids_path, &strip_path, &harness_path],
+        &defines,
+        &strip_bin,
+    );
+    let result = run_on_sim(&sim, &strip_bin);
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("separate strip exactly once")
+    );
+
     for (anchor, replacement, failure) in [
         (
             "if changed || nodesRemoved,",
@@ -878,6 +913,8 @@ struct ExactSceneNode { var node: UInt32, generation: UInt32 = 1, flags: UInt32 
 final class Snapshot {
   var header = (session: 1, generation: 1, revision: 1)
   var submenu: UInt32 = 4
+  var menuParent: Int64 = 1
+  var groupParent: Int64 = 2
   var destination = "/lake"
   var enabled = true
   var checked = false
@@ -886,7 +923,11 @@ final class Snapshot {
     ExactSceneNode(node: id, flags: id == 3 && !enabled ? 1 : 0)
   }
   func children(_ id: UInt32) -> [UInt32] { id == 2 ? [3, 4] : [5] }
-  func parent(_ id: UInt32) -> Int64 { id == 5 ? 4 : 2 }
+  func parent(_ id: UInt32) -> Int64 {
+    if id == 2 { return menuParent }
+    if id == 4 { return groupParent }
+    return id == 5 ? 4 : 2
+  }
   func name(_ id: UInt32) -> String { id == 3 ? "Collections" : "Trip" }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { generation == 1 }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
@@ -926,6 +967,23 @@ final class SessionView: UIView {
     let scene = Snapshot()
     host.snapshot = scene
     window.addSubview(host)
+    // Bar groups are sibling popovers. A stale selection must not cross visits.
+    scene.groupParent = 1
+    let groups = menuElements(host, scene, scene.node(2)!) { _ in true }
+    precondition(groups.first is UIMenu, "a sibling popover must open a submenu")
+    let group = groups.first as! UIMenu
+    let choice = UIButton(primaryAction: group.children.first as! UIAction)
+    scene.groupParent = 9
+    choice.sendActions(for: .primaryActionTriggered)
+    scene.groupParent = 1
+    scene.menuParent = 9
+    choice.sendActions(for: .primaryActionTriggered)
+    precondition(host.presses.isEmpty, "a stale group must not activate another visit")
+    scene.menuParent = 1
+    choice.sendActions(for: .primaryActionTriggered)
+    precondition(host.presses == [5])
+    host.presses = []
+    scene.groupParent = 2
     func prepare(_ id: UInt32) -> LinkMenu.Provider {
       let control = UIButton(frame: host.bounds)
       host.views[id] = control

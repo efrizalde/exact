@@ -19,11 +19,12 @@ final class UIScrollView {
   var contentOffset = CGPoint.zero
   let contentSize = CGSize(width: 200, height: 600)
   let bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
-  let adjustedContentInset = (top: CGFloat(0), bottom: CGFloat(0))
+  var adjustedContentInset = (top: CGFloat(0), bottom: CGFloat(0))
   func setContentOffset(_ point: CGPoint, animated: Bool) { contentOffset = point }
 }
 func mainAxis(_ scroll: UIScrollView) -> (offset: Double, maximum: Double) {
-  (Double(scroll.contentOffset.y), 500)
+  let inset = scroll.adjustedContentInset
+  return (Double(scroll.contentOffset.y + inset.top), 500 + Double(inset.top + inset.bottom))
 }
 
 struct ExactSceneTarget {
@@ -56,13 +57,13 @@ final class Snapshot {
   func refuse(_ message: String) { fatalError(message) }
   func take() {}
 }
-var answers = [UInt32]()
+var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
 @MainActor func exact_session_placed(
   _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
   _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32,
   _ applied: Double, _ offset: Double, _ cancelled: Bool
 ) -> Bool {
-  answers.append(sequence)
+  answers.append((sequence, offset, cancelled))
   return true
 }
 
@@ -128,5 +129,31 @@ var answers = [UInt32]()
   resumeListPlacementsHook(view, scroll)
   DispatchQueue.main.drain()
   check(scroll.contentOffset.y == 75, "a fresh run inherited the previous anchor")
+
+  // The controller can change its top inset before a drag settles. The list
+  // reports distance from its adjusted origin throughout the gesture.
+  func move(_ from: CGFloat, _ to: CGFloat, by distance: CGFloat, expected: CGFloat) {
+    view.snapshot = Snapshot()
+    scroll.adjustedContentInset.top = from
+    scroll.contentOffset.y = 300 - from
+    beginListGestureHook(view, scroll)
+    place(1, kind: 1)
+    scroll.adjustedContentInset.top = to
+    scroll.contentOffset.y = 300 + distance - to
+    place(2, kind: 1)
+    check(mainAxis(scroll).offset == 300 + distance, "placement interrupted the drag")
+    resumeListPlacementsHook(view, scroll)
+    DispatchQueue.main.drain()
+    check(mainAxis(scroll).offset == expected, "the top inset changed the anchor decision")
+    check(answers.last?.sequence == 2, "the latest correction was not answered")
+    check(answers.last?.offset == Double(expected), "the answer used the raw origin")
+    check(answers.last?.cancelled == (abs(distance) > 100), "the wrong run was retired")
+  }
+  move(40, 0, by: 90, expected: 415)
+  move(0, 40, by: 110, expected: 410)
+  move(40, 0, by: 100, expected: 425)
+  move(0, 40, by: -90, expected: 235)
+  move(40, 0, by: -110, expected: 190)
+  move(0, 40, by: -100, expected: 225)
 }
 exercise()
