@@ -246,19 +246,19 @@ fn windows_line_endings_collapse_to_one_space() {
     let source = include_str!("../swift/Text.swift");
     let start = source.find("func collapseWhitespace(").unwrap();
     let end = source.find("func clampBaseline(").unwrap();
-    let program = format!(
+    run_swift(&format!(
         r#"import Foundation
 {}
 precondition(collapseWhitespace("  Natural\r\n  spacing  ") == "Natural spacing")
 precondition(collapseWhitespace("\r\n🍰\t\tcafé\r\n") == "🍰 café")
 "#,
         &source[start..end]
-    );
-    assert!(Command::new("swift")
-        .args(["-e", &program])
-        .status()
-        .unwrap()
-        .success());
+    ));
+}
+
+fn run_swift(program: &str) {
+    let mut swift = Command::new("swift");
+    assert!(swift.args(["-e", program]).status().unwrap().success());
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
     let start = source.find("class SceneTextAreaView:").unwrap();
     let end = source.find("final class SceneTextAreaScroll:").unwrap();
-    let program = format!(
+    run_swift(&format!(
         r#"import AppKit
 func macViewIsDark(_ view: NSView) -> Bool {{ false }}
 final class SessionView {{
@@ -281,6 +281,11 @@ final class SessionView {{
 {}
 _ = NSApplication.shared
 let host = SessionView()
+var selections: [NSRange] = []
+@MainActor func publishTextAreaSelection(_ editor: SceneTextAreaView) {{
+  precondition(!editor.writingValue && host.changes.last == editor.string)
+  selections.append(editor.selectedRange())
+}}
 let view = SceneTextAreaView(nodeId: 1, frame: .zero)
 view.host = host
 view.applyControlledValue("one")
@@ -293,22 +298,19 @@ precondition(view.string == "one!", "read-only undo")
 view.isEditable = true
 view.undo(nil)
 precondition(view.string == "one" && host.changes == ["one!", "one"], "undo once")
+precondition(selections == [view.selectedRange()], "undo selection")
 view.isEditable = false
 view.redo(nil)
 precondition(view.string == "one", "read-only redo")
 view.isEditable = true
 view.redo(nil)
 precondition(host.changes == ["one!", "one", "one!"], "redo once")
+precondition(selections.count == 2 && selections.last == view.selectedRange(), "redo selection")
 view.applyControlledValue("second")
 precondition(!view.editorUndo.canUndo && !view.editorUndo.canRedo, "stale history")
 "#,
         &source[start..end]
-    );
-    assert!(Command::new("swift")
-        .args(["-e", &program])
-        .status()
-        .unwrap()
-        .success());
+    ));
 }
 
 #[test]
