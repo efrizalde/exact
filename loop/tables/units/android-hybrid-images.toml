@@ -5,6 +5,8 @@ gate = false
 package = "exact-android"
 paths = [
     "android/hybrid",
+    "apple/glass/ButtonConfiguration.swift",
+    "apple/glass/GlassHost.swift",
     "apps/hello",
     "apps/navigation-forms",
     "apps/notes",

@@ -1203,6 +1203,13 @@ pub(super) fn present<const SELECT: u32>(
             side(sides, exact_scene::TextColour::new(node, light, dark));
         }
     }
+    if presentation.slop != [0.; 4] {
+        let [top, right, bottom, left] = presentation.slop;
+        side(
+            sides,
+            exact_scene::Slop::new(node, top, right, bottom, left),
+        );
+    }
     if let Some(enabled) = presentation.selection {
         side(sides, exact_scene::TextSelection::new(node, enabled.into()));
     }

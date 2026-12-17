@@ -679,6 +679,26 @@ pub(super) unsafe fn check(
     };
     let long = "Latin עברית كتب ".repeat(4096);
     let expected = long.encode_utf16().count();
+    // Type before the paste is drawn. Backspace should restore WX
+    // immediately and report just the deletion to the app.
+    paste(form, &long)?;
+    assert!(note.store().preparing());
+    let mut carets = Vec::new();
+    for (i, &ch) in b"WXY".iter().enumerate() {
+        let at = expected + i;
+        note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1))?;
+        assert_eq!(drain(form, None), [(at..at, char::from(ch).to_string())]);
+        carets.push(settle(hwnd)?);
+    }
+    press(VK_BACK, false, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, carets[1]);
+    assert_eq!(
+        drain(form, None),
+        [(expected + 2..expected + 3, String::new())]
+    );
+    assert_eq!(note.store().value()?, format!("{long}WX"));
+
     let mut late = Vec::new();
     for tail in [" ", "🦊", "👩‍🚒", "e\u{301}", "🇬🇧"] {
         let text = format!("{long}{tail}");
@@ -707,6 +727,73 @@ pub(super) unsafe fn check(
         assert_eq!(drain(form, None), [(expected..expected, "X".into())]);
     }
     assert!(late.is_empty(), "Left waited for layout before {late:?}");
+
+    // A selection crossing a hard break has a known left and right end
+    // even when the paragraphs on either side contain reversed runs.
+    for (i, (key, reverse)) in [
+        (VK_LEFT, false),
+        (VK_RIGHT, false),
+        (VK_LEFT, true),
+        (VK_RIGHT, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = "Latin עברית كتب ".repeat(256);
+        let text = format!("אבג{i}{body}\n🦊{body}{i} كتب");
+        let end = text.encode_utf16().count();
+        let at = if key == VK_LEFT { 0 } else { end };
+        paste(form, &text)?;
+        let select = || {
+            if reverse {
+                press_key(window, note, VK_HOME, true, true, 1)
+            } else {
+                press(VK_A, true, 1)
+            }
+        };
+        assert!(note.store().preparing());
+        select()?;
+        assert_eq!(note.store().selection(), 0..end);
+        press(key, false, 1)?;
+        assert_eq!(
+            note.store().selection(),
+            at..at,
+            "waiting for {key:?}, reversed={reverse}"
+        );
+        assert!(note.store().preparing());
+        assert_eq!(
+            note.store().selection_bounds().unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        assert_eq!(drain(form, None), [(at..at, "X".into())]);
+        let placed = settle(hwnd)?;
+        assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        settle(hwnd)?;
+        assert_eq!(drain(form, None), [(at..at + 1, String::new())]);
+        press(VK_END, true, 1)?;
+        settle(hwnd)?;
+        select()?;
+        while note.store().preparing() {
+            paint(hwnd)?;
+        }
+        assert_eq!(note.store().painted_selection().unwrap().0, 0..end);
+        press(key, false, 1)?;
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        assert_eq!(settle(hwnd)?, placed);
+        assert_eq!(drain(form, None), [(at..at, "X".into())]);
+    }
+    // The break before a selected paragraph is outside the selection.
+    // Its endpoints may be in visual order only after layout.
+    let text = format!("first\nאבג{long}");
+    paste(form, &text)?;
+    press_key(window, note, VK_UP, true, true, 1)?;
+    let selected = note.store().selection();
+    assert_eq!(selected, 6..text.encode_utf16().count());
+    press(VK_LEFT, false, 1)?;
+    assert_eq!(note.store().selection(), selected);
+    settle(hwnd)?;
+    assert_eq!(note.store().selection(), 6..6);
 
     let mut early = Vec::new();
     let mut times = Vec::new();

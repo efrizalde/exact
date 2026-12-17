@@ -426,6 +426,51 @@ fn seeded_an_order_rewritten_from_the_changed_place_to_its_end_is_refused() {
 
 // An overlay costs what changed.
 
+fn remove_overlay_between_frames(n: u32, fault: Option<RenderFault>) -> Check {
+    let (mut sim, mut main) = (stage(n), view(256, 256));
+    let mut renderer = renderer(fault);
+    let mut host = Host::new(&[[256, 256]]);
+    advance(&mut renderer, &mut sim, &mut [&mut main], 1);
+    host.submit(&renderer.frame(&sim, &main, 1.0, target(0, 1)))?;
+
+    let crowd = Rect {
+        x: 1.0,
+        ..Rect::default()
+    };
+    let overlay = || view_of(1, 256, 256).with_anchor("crowd", crowd);
+    advance(&mut renderer, &mut sim, &mut [&mut main, &mut overlay()], 1);
+    renderer.forget(ViewId(1));
+    host.submit(&renderer.frame(&sim, &main, 1.0, target(0, 1)))?;
+
+    let mut overlay = overlay();
+    advance(&mut renderer, &mut sim, &mut [&mut main, &mut overlay], 1);
+    host.submit(&renderer.frame(&sim, &overlay, 1.0, target(0, 1)))?;
+    assert_eq!(
+        renderer.report(&sim, &overlay, 1.0).seen.len(),
+        n as usize + 1
+    );
+    Ok(())
+}
+
+#[test]
+fn an_overlay_removed_between_frames_does_not_overrun_reused_buffers() -> Check {
+    // The overlay needs a second order chunk. At 64 actors it also outgrows
+    // the first frame's record buffer.
+    remove_overlay_between_frames(1, None)?;
+    remove_overlay_between_frames(64, None)
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_retired_rows_in_a_reused_buffer_are_refused() {
+    for n in [1, 64] {
+        refused(
+            remove_overlay_between_frames(n, Some(RenderFault::RetainedMirrorTails)),
+            "buffer usage or bounds",
+        );
+    }
+}
+
 /// How many marks of the overlay change.
 const K: u32 = 10;
 

@@ -19,7 +19,6 @@ function windowAdopt(state,rows){
     if(typeof windowResolve==='function')windowResolve(slot,raw);
     slot.dataset.k='w:'+row.key;
     adopt(slot,[row]);
-    slot._windowItem=row;
     state.slots.set(i,slot);
     state.observer?.observe(slot);
   }

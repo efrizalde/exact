@@ -69,6 +69,7 @@ pub(super) enum Action {
     #[cfg(feature = "commands")]
     Open(String),
     Presented(u64),
+    SystemDark(bool),
     Image(String, u64, Option<api::Raster>),
     Wake,
     Size(i32, i32),
@@ -100,6 +101,7 @@ pub(super) struct Port {
     pub extent: (i32, i32),
     pub hide_bars: bool,
     pub quiet: Option<(f64, f64)>,
+    pub rows: Option<(i32, i32)>,
     pub snap: [scroll::Stops; 2],
 }
 
@@ -114,6 +116,7 @@ impl Control {
 }
 
 pub(super) struct Control {
+    pub palette: paint::Palette,
     #[cfg(feature = "providers")]
     child: Option<String>,
     #[cfg(feature = "commands")]
@@ -156,13 +159,14 @@ pub(super) struct Control {
     pub style: Option<exact_scene::TextStyle>,
 }
 
-fn material(meta: &exact_core_engine::TerminalNodeMeta) -> Option<u32> {
+fn material(palette: paint::Palette, meta: &exact_core_engine::TerminalNodeMeta) -> Option<u32> {
     let base = match meta.background_material.as_deref()? {
+        "glass" if palette.dark => 0x202024aa,
         "glass" => 0xe9e9eeaa,
         "glass-clear" => 0xffffff60,
         _ => return None,
     };
-    Some(meta.glass_tint.map_or(base, |pair| pair[0]))
+    Some(meta.glass_tint.map_or(base, |pair| palette.pick(pair)))
 }
 
 pub(super) struct Modal {
@@ -221,52 +225,8 @@ pub(super) struct Frame {
     pub aim: Vec<(u32, bool)>,
 }
 
-// A region starts quietly. Speak only additions and changed labels in reading order.
-#[derive(Default)]
-struct LiveRegions(HashMap<Target, HashMap<Target, String>>);
-
-impl LiveRegions {
-    fn changes(&mut self, controls: &[Control]) -> Vec<(Target, bool, String)> {
-        let before = std::mem::take(&mut self.0);
-        let mut owners = HashMap::new();
-        let mut messages = Vec::new();
-        for c in controls {
-            let owner = match (c.hidden, c.meta.live.as_deref()) {
-                (true, _) | (_, Some("off")) => None,
-                (_, Some(level @ ("polite" | "assertive"))) => {
-                    self.0.insert(c.target, HashMap::new());
-                    messages.push((c.target, level == "assertive", String::new()));
-                    Some(messages.len() - 1)
-                }
-                _ => c.parent.and_then(|id| owners.get(&id).copied()),
-            };
-            let Some(index) = owner else { continue };
-            if c.group {
-                owners.insert(c.target, index);
-            }
-            if !matches!(c.kind, Kind::Text | Kind::Button | Kind::Pressable) || c.title.is_empty()
-            {
-                continue;
-            }
-            let (id, _, message) = &mut messages[index];
-            if before
-                .get(id)
-                .is_some_and(|old| old.get(&c.target) != Some(&c.title))
-            {
-                if !message.is_empty() {
-                    message.push(' ');
-                }
-                message.push_str(&c.title);
-            }
-            self.0
-                .get_mut(id)
-                .unwrap()
-                .insert(c.target, c.title.clone());
-        }
-        messages.retain(|(_, _, message)| !message.is_empty());
-        messages
-    }
-}
+mod live;
+use live::LiveRegions;
 
 pub(super) const PIXEL_LIMIT: i32 = 16_777_216;
 
@@ -279,6 +239,7 @@ pub(super) fn dimensions(w: i32, h: i32) -> Result<(u32, u32), String> {
 
 #[cfg_attr(test, derive(Default))]
 struct Pictures<'a> {
+    palette: paint::Palette,
     #[cfg(feature = "commands")]
     panes: &'a [String],
     #[cfg(feature = "reader-trial")]
@@ -343,6 +304,7 @@ fn project(
     routed: bool,
     parts: &HashMap<u32, exact_core_engine::ReorderPart>,
     Pictures {
+        palette,
         #[cfg(feature = "commands")]
         panes,
         #[cfg(feature = "reader-trial")]
@@ -366,7 +328,7 @@ fn project(
     let symbol_ink = images
         .iter()
         .filter(|row| row.kind == 2)
-        .filter_map(|row| Some((row.node, row.tint?[0])))
+        .filter_map(|row| Some((row.node, palette.pick(row.tint?))))
         .collect::<HashMap<_, _>>();
     let top = companion.open_modals.last().and_then(|id| {
         companion.nodes.iter().find_map(|(&node, m)| {
@@ -431,7 +393,7 @@ fn project(
             in_dialog = true;
             if top == Some(node) {
                 dialog = Some(Modal {
-                    material: material(&meta),
+                    material: material(palette, &meta),
                     radius: scene
                         .row::<exact_scene::Paint>(node)
                         .map_or(0., |(p, _)| p.top_left_x),
@@ -505,10 +467,10 @@ fn project(
         let raised = scene
             .row::<exact_scene::PaintOrder>(node)
             .is_some_and(|(r, _)| r.rank > 1);
-        let background = paint::box_paint(scene, node).filter(|p| {
+        let background = palette.box_paint(scene, node).filter(|p| {
             in_port
                 || (cfg!(feature = "canvas-trial") && kind == Kind::Canvas)
-                || material(&meta).is_some()
+                || material(palette, &meta).is_some()
                 || moving
                 || (over_world
                     && (p.background_light & 255 != 0 || p.top + p.bottom + p.left + p.right > 0.))
@@ -542,7 +504,7 @@ fn project(
         let mut caption = || {
             if let Some(&child) = item.children.first() {
                 let mut text = String::new();
-                runs = text::runs(scene, companion, child, &mut text);
+                runs = text::runs(scene, companion, palette, child, &mut text);
                 if item.children.len() == 1 && !runs.is_empty() {
                     return text;
                 }
@@ -554,7 +516,7 @@ fn project(
             Kind::NativeView => String::new(),
             Kind::Text => {
                 let mut text = String::new();
-                runs = text::runs(scene, companion, node, &mut text);
+                runs = text::runs(scene, companion, palette, node, &mut text);
                 if scene.row::<exact_scene::Label>(node).is_none() {
                     name = scene
                         .row::<Text>(node)
@@ -633,6 +595,8 @@ fn project(
                     extent,
                     hide_bars: flags & flag::SCROLLBARHIDDEN != 0,
                     quiet: host.engine.scroll_quiet_interval(node),
+                    rows: host.engine.list_placement(node)
+                        .and_then(|_| scroll::mounted_rows(scene, &item.children)),
                     snap: scroll::stops(scene, companion, node),
                 });
                 group = true;
@@ -645,7 +609,7 @@ fn project(
             _ if symbol.is_some() || photo.is_some() || graphic.is_some() => String::new(),
             Kind::Box if flags & (flag::SCROLLS | flag::EDITABLE | flag::PRESSABLE) == 0 => {
                 if background.is_none()
-                    && material(&meta).is_none()
+                    && material(palette, &meta).is_none()
                     && sticky.is_none()
                     && !parts.contains_key(&node)
                     && !meta.height_drag
@@ -724,7 +688,9 @@ fn project(
             .row::<exact_scene::Font>(style_node)
             .map(|(r, _)| r.size);
         let ink = symbol_ink.get(&style_node).copied().or_else(|| {
-            paint::text_ink(scene, style_node).or_else(|| paint::text_ink(scene, node))
+            palette
+                .text_ink(scene, style_node)
+                .or_else(|| palette.text_ink(scene, node))
         });
         let style = scene
             .row::<exact_scene::TextStyle>(style_node)
@@ -734,6 +700,7 @@ fn project(
         let menu = layers::Command::read(host, node);
         let resolved = root || meta.popover.is_none() || menu.is_some();
         controls.push(Control {
+            palette,
             #[cfg(all(feature = "providers", not(exact_native)))]
             child: None,
             #[cfg(all(feature = "providers", exact_native))]
@@ -763,7 +730,7 @@ fn project(
             region,
             port,
             sticky,
-            material: material(&meta),
+            material: material(palette, &meta),
             background,
             target,
             kind,
@@ -803,10 +770,13 @@ fn project(
     let mut staged = paint::paint_with::<true>(
         &host.view,
         host.nav,
+        palette,
         Some(ground.unwrap_or_else(|| crate::Frame {
             width: host.view.size.0,
             height: host.view.size.1,
-            pixels: vec![crate::frame::opaque(paint::GROUND)],
+            pixels: vec![crate::frame::opaque(
+                palette.role(exact_scene::ColourRole::Canvas).unwrap(),
+            )],
         })),
         Vec::new(),
         &mut |id, kind, rect| positions.is_none() && native(id, kind, rect),
@@ -850,6 +820,7 @@ fn project(
 }
 
 pub(super) struct Channels {
+    pub system_dark: bool,
     pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
     pub commands: bool,
@@ -905,6 +876,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
     origin: Instant,
     Channels {
         entry: _,
+        mut system_dark,
         input,
         events,
         frames,
@@ -934,6 +906,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
         #[cfg(feature = "drag-trial")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
+        let mut displayed = paint::Palette::default();
         let mut last_positions = None;
         let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
@@ -968,6 +941,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     // A retired screen may never paint. Its receipts and input cannot
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
+                    displayed = paint::Palette::default();
                     queued.clear();
                     resume_input = false;
                     previous = None;
@@ -990,6 +964,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                     match account::wait(&events, host.deadline(), clock()) {
                         Action::End => break,
+                        Action::SystemDark(dark) => system_dark = dark,
                         size @ Action::Size(..) => host.input(size)?,
                         _ => host.settle()?,
                     }
@@ -1022,7 +997,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     edit = 0;
                 }
             }
+            let palette = appearance::resolve(host.surface().engine.app_scheme(), system_dark);
             let ground = if can_stage {
+                changed |= palette != displayed;
+                host.appearance(palette.dark)?;
                 host.picture(clock())?
             } else {
                 None
@@ -1104,6 +1082,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     routed,
                     &parts,
                     Pictures {
+                        palette,
                         #[cfg(feature = "commands")]
                         panes: port
                             .as_ref()
@@ -1165,7 +1144,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     return Ok(());
                 }
                 host.hold();
-                pending = Some((staged, sizes, outcomes));
+                pending = Some((staged, sizes, outcomes, palette));
             }
             let ready = if draining || flushing || pending.is_none() {
                 queued.pop_front()
@@ -1261,10 +1240,15 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                     continue;
                 }
+                Action::SystemDark(dark) => {
+                    system_dark = dark;
+                    continue;
+                }
                 Action::Presented(id) => {
                     if id == receipt.id {
-                        if let Some((staged, sizes, outcomes)) = pending.take() {
+                        if let Some((staged, sizes, outcomes, palette)) = pending.take() {
                             host.present(staged, &sizes)?;
+                            displayed = palette;
                             resume_input = !queued.is_empty();
                             if !outcomes.is_empty() {
                                 host.image_results(outcomes)?;

@@ -313,15 +313,26 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
                 part_pin: None,
             }),
         };
-        for (start, wake, refusal) in [
+        for (start, extra, refusal) in [
             ("start", "", None),
             ("end", "", Some("list_placement_unlinked")),
+            (
+                "start",
+                r#"status-bar-style="auto""#,
+                Some("system_bars_unlinked"),
+            ),
+            (
+                "start",
+                "system-bars-hidden=false",
+                Some("system_bars_unlinked"),
+            ),
+            ("start", r#"status-bar-animation="fade""#, None),
             ("start", r#"wakelock="screen""#, Some("wakelock_unlinked")),
         ] {
             let source = format!(
                 r#"component App
   view
-    list virtualized=true listStyle="none" height=200 scroll-start="{start}" scrollFollowEnd=true {wake}
+    list virtualized=true listStyle="none" height=200 scroll-start="{start}" scrollFollowEnd=true {extra}
       for i in range(40) key=i
         row height=40
           text `Row ${{i}}`

@@ -137,7 +137,7 @@ impl Installation {
         let root = std::path::PathBuf::from(encode_hex(Sha256::digest(scope).into()));
         let assets = [(ASSET.into(), embedded)].into();
         #[cfg(feature = "signed-live")]
-        let assets = live::embedded(_presenter, directory, assets)?;
+        let assets = live::embedded(&boot.target, directory, assets)?;
         Ok(boot.into_host_config(root, directory.to_owned(), SCHEMA, assets))
     }
 
@@ -238,7 +238,7 @@ impl Installation {
             return Err("Linux update exceeds the package limit.".into());
         }
         #[cfg(feature = "signed-live")]
-        if self.presenter == api::Provider::Live {
+        if package::live_target(&self.config.envelope.target) {
             live::stage(cfg, &manifest, store, id)?;
         }
         Ok((id, blob))
@@ -288,7 +288,7 @@ impl Installation {
 
     fn load(&self, session: &HostSession) -> Result<Content, String> {
         #[cfg(feature = "signed-live")]
-        if self.presenter == api::Provider::Live {
+        if package::live_target(&self.config.envelope.target) {
             live::verify(session)?;
         }
         self.mounted(

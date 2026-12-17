@@ -313,7 +313,7 @@ pub(super) fn emit_for(
     )
 }
 
-pub const UIKIT_PAINT_REPAIR: &str = "Choose supported literal values in every branch. For example, use accent-color=(selected ? \"#146428\" : \"#243855\").";
+pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 
 pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
     let fields: std::collections::BTreeSet<_> = gaps

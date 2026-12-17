@@ -681,6 +681,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let links = match &app.payload {
         #[cfg(feature = "signed-live")]
         Some(Payload::Live(_)) => delivery::live_links(),
+        #[cfg(all(feature = "signed-live", feature = "drawing-activities"))]
+        Some(Payload::ActivityQueries(_, r)) if r.live_drawing() => delivery::live_links(),
         #[cfg(feature = "account")]
         Some(Payload::Account(_)) => account::links(p),
         #[cfg(feature = "providers")]
@@ -1191,7 +1193,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             || app.world.is_some()
             || app.regions.is_some()
             || app.workspace.is_some()
-            || !app.images.empty()
             || !app.vectors.is_empty()
         {
             return Err("use only local controls in an activity app".into());

@@ -18,6 +18,13 @@ pub struct CssLineBreakConfig {
     pub overflow_wrap: OverflowWrap,
     pub lang: Lang,
 }
+impl CssLineBreakConfig {
+    pub(crate) fn emergency(self) -> bool {
+        wraps(self.white_space)
+            && (self.word_break == WordBreak::BreakWord
+                || self.overflow_wrap != OverflowWrap::Normal)
+    }
+}
 impl From<&TextStyle> for CssLineBreakConfig {
     fn from(s: &TextStyle) -> Self {
         Self {
@@ -60,16 +67,16 @@ pub fn css_breaks(
     tailored(text, config, words.as_ref().map_or(&[], |w| &w.boundaries))
 }
 pub(crate) async fn for_flow(
-    flow: &Flow,
+    (flow, clusters): (&Flow, &[usize]),
     styles: &[TextStyle],
     shaper: &mut dyn Shaper,
-    clusters: &[usize],
     state: BreakState,
     [places, end_stays, newline, break_spaces, separated]: [bool; 5],
     work: &mut crate::work::Work,
-) -> (Vec<CssBreak>, Vec<Segmentation>) {
+    emit: &mut dyn FnMut(CssBreak),
+) -> Vec<Segmentation> {
     if !flow.has_paint_positions {
-        return breaks_in_flow(flow, styles, shaper, clusters, state, work).await;
+        return breaks_in_flow(flow, styles, shaper, clusters, state, work, emit).await;
     }
 
     let BreakInput {
@@ -79,11 +86,16 @@ pub(crate) async fn for_flow(
         ..
     } = project_break_input(flow, styles, newline, work).await;
     let clusters = grapheme::boundary_steps(&visible.text, visible.cells.len(), work).await;
-    let (found, mut words) = breaks_in_flow(&visible, styles, shaper, &clusters, state, work).await;
+    // Restore the original offsets before publishing any projected breaks.
+    let mut found = crate::work::Parts::default();
+    let mut words = breaks_in_flow(&visible, styles, shaper, &clusters, state, work, &mut |b| {
+        found.push(b)
+    })
+    .await;
     let map = |byte| original[visible.index(byte)];
     let hanging = if places { &hanging[..] } else { &[] };
     let mut breaks = restore_breaks(
-        found,
+        found.gather(work).await,
         &visible,
         &original,
         flow,
@@ -110,7 +122,11 @@ pub(crate) async fn for_flow(
             state,
         });
     }
-    (breaks, words)
+    for b in breaks {
+        charge!(work);
+        emit(b);
+    }
+    words
 }
 
 /// The breaks of the projected text at their bytes in the flow.
@@ -470,7 +486,8 @@ async fn breaks_in_flow(
     clusters: &[usize],
     state: BreakState,
     work: &mut crate::work::Work,
-) -> (Vec<CssBreak>, Vec<Segmentation>) {
+    emit: &mut dyn FnMut(CssBreak),
+) -> Vec<Segmentation> {
     let mut recorded = vec![];
     let mut words = vec![];
     let mut start = 0;
@@ -508,20 +525,22 @@ async fn breaks_in_flow(
         single_config
             .unwrap_or_else(|| CssLineBreakConfig::from(&styles[flow.style(flow.index(byte))]))
     };
-    (
-        tailored_from(&flow.text, config, clusters, &words, state, work).await,
-        recorded,
-    )
+    tailored_from(&flow.text, config, clusters, &words, state, work, emit).await;
+    recorded
 }
 pub fn tailored(text: &str, config: CssLineBreakConfig, words: &[usize]) -> Vec<CssBreak> {
+    let clusters = grapheme::boundaries(text);
+    let mut breaks = Vec::with_capacity(clusters.len() / 4 + 2);
     crate::work::finish(tailored_from(
         text,
         |_| config,
-        &grapheme::boundaries(text),
+        &clusters,
         words,
         BreakState::default(),
         &mut Default::default(),
-    ))
+        &mut |b| breaks.push(b),
+    ));
+    breaks
 }
 async fn tailored_from(
     text: &str,
@@ -530,19 +549,14 @@ async fn tailored_from(
     words: &[usize],
     mut state: BreakState,
     work: &mut crate::work::Work,
-) -> Vec<CssBreak> {
+    emit: &mut dyn FnMut(CssBreak),
+) {
     let tokens = tokens(
         text,
         |i| matches!(at(i).line_break, LineBreak::Strict | LineBreak::Normal),
         work,
     )
     .await;
-    let mut out_parts = crate::work::Parts::default();
-    let mut out_sync: Vec<CssBreak> = if !work.can_wait_for_shaping {
-        Vec::with_capacity(clusters.len() / 4 + 2)
-    } else {
-        Vec::new()
-    };
     let mut i = 0;
     for byte in clusters.iter().copied().filter(|&b| b != 0) {
         charge!(work);
@@ -623,10 +637,7 @@ async fn tailored_from(
             };
             if soft {
                 BreakKind::Soft
-            } else if (config.word_break == WordBreak::BreakWord
-                || config.overflow_wrap != OverflowWrap::Normal)
-                && !mandatory(b)
-            {
+            } else if config.emergency() && !mandatory(b) {
                 BreakKind::Emergency
             } else {
                 continue;
@@ -638,22 +649,12 @@ async fn tailored_from(
                 after_lookahead.push(t)
             }
         }
-        let brk = CssBreak {
+        emit(CssBreak {
             byte,
             kind,
             state,
             after_lookahead,
-        };
-        if !work.can_wait_for_shaping {
-            out_sync.push(brk);
-        } else {
-            out_parts.push(brk);
-        }
-    }
-    if !work.can_wait_for_shaping {
-        out_sync
-    } else {
-        out_parts.gather(work).await
+        });
     }
 }
 

@@ -364,3 +364,73 @@ fn seeded_linux_drawing_publication_preserves_the_installed_native_interface() {
         assert_eq!(out.exit_code == 0, ok, "{name} {:?}", out.findings);
     }
 }
+
+#[test]
+fn seeded_linux_drawing_activation_requires_an_installed_live_profile() {
+    use super::Scratch;
+    use exact_linux_api::{activity::Drawing, delivery::linked};
+    let (source, manifest, activities) = super::authored::drawing_sample();
+    let source = source
+        .replace(
+            "component App:",
+            r#"type Delivery = { staged: bool }
+component App:
+  resource release = exactDelivery() as shape Delivery
+  action check:
+    deliveryCheck()
+  action update:
+    deliveryActivate()"#,
+        )
+        .replace(
+            "      text \"Train 101",
+            r#"      if release.staged:
+        button "Update now" press=update
+      button "Check" press=check
+      text "Train 101"#,
+        );
+    let mut app: Value = serde_json::from_str(&manifest).unwrap();
+    app["app"]["id"] = json!("test.app");
+    let boot = linux_bootstrap(&mut Fixture::new()).to_string();
+    for (setting, allowed) in [
+        (json!({"mode":"live","slots":{}}), true),
+        (json!({"mode":"live","slots":{"delay":"minutes"}}), false),
+        (json!({"mode":"nextLaunch"}), false),
+    ] {
+        app["host"]["linux"]["updates"] = setting;
+        let manifest = app.to_string();
+        let mut files = super::authored::live_files(source.as_bytes(), manifest.as_bytes());
+        let logic = files
+            .iter_mut()
+            .find(|(path, _)| *path == "logic/src/lib.rs")
+            .unwrap();
+        logic.1 = b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries); exact_logic_abi::export_draw!(sample_data::Queries);";
+        files.push(("projector/src/lib.rs", b""));
+        files.push(("activities.contract", activities));
+        files.push(("delivery.json", boot.as_bytes()));
+        let (out, _) = run(PLAN, &files);
+        assert_eq!(out.exit_code == 0, allowed, "{:?}", out.findings);
+        if !allowed {
+            continue;
+        }
+        assert_eq!(out.result["host"]["updates"]["mode"], "live");
+        let dir = Scratch::new(&files);
+        let plan = contract::compile_path(&dir.0.join("app.contract")).unwrap();
+        let roles = Drawing {
+            drawers: vec![("chart".into(), 2)],
+            projector: Some(("deck".into(), 1)),
+            artwork: None,
+        };
+        let app = roles.product(&dir.0, &plan, "sample-logic", None).unwrap();
+        let native = linked::Native {
+            version: "1".into(),
+            sources: [1; 32],
+            presenter: [2; 32],
+            worker: [3; 32],
+        };
+        let (target, bytes) = linked::build(app, &plan, native).unwrap();
+        assert!(target.starts_with("linux-x86_64/drawing-live-v1/"));
+        linked::open(&bytes, "test.app", &target).unwrap();
+        let wrong = target.replace("drawing-live-v1", "drawing-next-v1");
+        assert!(linked::open(&bytes, "test.app", &wrong).is_err());
+    }
+}

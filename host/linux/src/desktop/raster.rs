@@ -32,6 +32,16 @@ pub(super) struct Outcome {
     pub loaded: bool,
 }
 
+pub(super) fn deliver(
+    engine: &mut exact_core_engine::CoreEngine,
+    results: Vec<Outcome>,
+) -> Result<(), String> {
+    for event in results {
+        engine.terminal_image_result(&event.row, event.generation, event.loaded)?;
+    }
+    Ok(())
+}
+
 pub(super) struct Cache {
     notified: HashMap<u32, Outcome>,
     inputs: api::Images,
@@ -259,7 +269,7 @@ impl Photo {
         }
     }
 
-    pub fn apply(&self, widget: &Widget) {
+    pub fn apply(&self, widget: &Widget, dark: bool) {
         let area = super::drawing_area(widget);
         let asset = self.asset.clone();
         let pixbuf = match &asset {
@@ -298,7 +308,6 @@ impl Photo {
                 cr.source().set_extend(cairo::Extend::Pad);
                 let _ = cr.paint();
             } else if let Asset::Illustration(_, graphic) = image {
-                let dark = area.settings().is_gtk_application_prefer_dark_theme();
                 let _ = graphic.draw(cr, iw, ih, dark, area.color());
             }
         });

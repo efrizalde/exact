@@ -112,9 +112,10 @@ pub(super) fn parts(
     selection: Selection,
     mixed_items: bool,
     mixed_recycle: bool,
+    retained: bool,
     (scoped, qualified_keys, scoped_ids): (bool, bool, bool),
 ) -> Result<LazyParts, String> {
-    let counter = |body| if development { body } else { "" };
+    let dev = |body| if development { body } else { "" };
     let measured = |body| if selection.estimated() { body } else { "" };
     let recycle_guard = if mixed_recycle { "state.recycle&&" } else { "" };
     let lazy_scoped = selection.lazy && scoped;
@@ -148,7 +149,7 @@ pub(super) fn parts(
     };
     let leave_slot = if selection.recycle {
         let work_leave =
-            counter("const work=state.node.windowRowWork;work.positions++;work.removed++;");
+            dev("const work=state.node.windowRowWork;work.positions++;work.removed++;");
         let unobs = measured("state.observer?.unobserve(s);");
         let s_scope = if lazy_scoped {
             "if(s._windowScope){scopeRetire(s._windowScope,null);s._windowScope=null;}"
@@ -197,9 +198,18 @@ pub(super) fn parts(
     };
     let lazy_runtime = if selection.lazy {
         let reuse = if selection.recycle {
-            include_str!("list-window-reuse.js")
+            // Rebinding changes keys below the slot as well as on the rail.
+            let reset = |body| if retained { body } else { "" };
+            crate::control_emission::parts(
+                include_str!("list-window-reuse.js"),
+                &[
+                    ("style", dev(crate::mutation::BIND_STYLE)),
+                    ("reset-node", reset("node._slots=null;")),
+                    ("reset-slot", reset("slot._slots=null;")),
+                ],
+            )?
         } else {
-            ""
+            String::new()
         };
         let prefix = if qualified_keys {
             "const pre=parentKey&&parentKey!=='[]'?parentKey.slice(0,-1)+',['+regionId+',':'[['+regionId+',';"
@@ -260,7 +270,7 @@ pub(super) fn parts(
                     "lazy-stub-clear",
                     if scoped { "row._scope=null;" } else { "" },
                 ),
-                ("lazy-reuse", reuse),
+                ("lazy-reuse", &reuse),
             ],
         )?;
         if let Some(indexed) = selection.page_items_indexed {

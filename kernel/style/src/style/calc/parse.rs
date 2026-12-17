@@ -578,7 +578,13 @@ impl Calc {
             fail => p.new_custom_error(fail),
         })?;
         if fallback.is_some() {
-            return why(p, refusal::FALLBACK);
+            // Core always supplies the safe area. A missing region inherits
+            // that edge. Segments and title-bar areas can be undefined.
+            if self.mode != Mode::Owner || !matches!(term, EnvTerm::Inset(_) | EnvTerm::Region(..))
+            {
+                return why(p, refusal::FALLBACK);
+            }
+            self.owner_read = true;
         }
         Ok((Node::Env(term), Ty::Length))
     }

@@ -891,7 +891,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let b = p.binding(*id);
                 b.kind == BindingKind::Style && b.id == exact_schema::StyleId::Filter as u16
             }) {
-                if !is_leaf(i) || !sites::foreground_text(p, exact_plan::NodesId(i as u32)) {
+                if !is_leaf(i)
+                    || (n.node_type != vocab::NodeType::Image as u8
+                        && !sites::foreground_text(p, exact_plan::NodesId(i as u32)))
+                {
                     let key = "value.style.filter";
                     site(AdmissionSite::Binding(id), key);
                     mapped(key.into(), 1);

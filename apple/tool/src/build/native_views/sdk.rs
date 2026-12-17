@@ -223,6 +223,8 @@ let package = Package(
             return Err(format!("missing SwiftPM archive {}", archive.display()));
         }
         links.push(archive.display().to_string());
+        // The static archive does not carry SwiftPM’s linker settings for C++ targets.
+        links.push("-lc++".into());
         self.resources(&bin)?;
         let mut search = vec!["-I".into(), bin.display().to_string()];
         if bin.join("Modules").is_dir() {

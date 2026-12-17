@@ -32,6 +32,11 @@ pub fn presenter(boot: &DeliveryBootstrap) -> Result<Provider, String> {
     let provider = provider.or_else(|| {
         boot.target
             .strip_prefix(linked::PREFIX)
+            .or_else(|| {
+                boot.target
+                    .strip_prefix(linked::LIVE_PREFIX)
+                    .filter(|_| cfg!(feature = "signed-live"))
+            })
             .and_then(exact_delivery::decode_hex)
             .map(|_| Provider::DrawingActivities)
     });
@@ -46,6 +51,15 @@ pub fn presenter(boot: &DeliveryBootstrap) -> Result<Provider, String> {
         return Err("Provide the embedded Linux package receipt.".into());
     }
     Ok(provider)
+}
+
+#[cfg(feature = "signed-live")]
+pub fn live_target(target: &str) -> bool {
+    #[cfg(feature = "drawing-activities")]
+    if target.starts_with(linked::LIVE_PREFIX) {
+        return true;
+    }
+    target == Provider::Live.protocol()
 }
 
 pub fn validate(boot: &DeliveryBootstrap) -> Result<(), String> {
@@ -148,7 +162,7 @@ pub fn compare(
 ) -> Result<(), String> {
     let provider = presenter(boot)?;
     let check = |(manifest, bytes): (&exact_delivery::BundleManifest, &[u8])| {
-        let live = provider == Provider::Live;
+        let live = live_target(&boot.target);
         if manifest.schema != SCHEMA
             || manifest.assets.len() != 1 + usize::from(live)
             || (live && manifest.assets.get("evolution.json") != Some(&blob(EVOLUTION)))

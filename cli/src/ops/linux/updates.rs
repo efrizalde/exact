@@ -48,11 +48,17 @@ impl Setting {
         let (mut boot, _) = DeliveryBootstrap::parse_and_validate(&data)
             .map_err(|e| format!("delivery.json: {e}"))?;
         if drawing::setting(root)?.is_some() {
-            if !matches!(self, Self::NextLaunch {})
-                || root.join("app.ts").exists()
-                || root.join("app.ibc").exists()
-            {
-                return Err("Use nextLaunch with the installed Linux drawing worker.".into());
+            let live = match self {
+                Self::NextLaunch {} => false,
+                Self::Live { slots } if slots.is_empty() => true,
+                Self::Live { .. } => {
+                    return Err("A live drawing retains its session. Set slots to {}.".into())
+                }
+            };
+            if root.join("app.ts").exists() || root.join("app.ibc").exists() {
+                return Err(
+                    "Use only the installed Linux drawing worker for signed updates.".into(),
+                );
             }
             package::validate(&boot)?;
             let native = if boot.target == "linux" {
@@ -101,14 +107,7 @@ impl Setting {
             } else {
                 None
             };
-            return Ok((
-                app,
-                Package {
-                    boot,
-                    bytes,
-                    live: false,
-                },
-            ));
+            return Ok((app, Package { boot, bytes, live }));
         }
         if root.join("app.ts").exists()
             || root.join("app.ibc").exists()
@@ -157,6 +156,10 @@ impl Setting {
 }
 
 impl Package {
+    pub(super) fn live(&self) -> bool {
+        self.live
+    }
+
     fn validate_size(&self) -> Result<(), String> {
         if serde_json::to_vec(&self.boot)
             .map_err(|e| e.to_string())?
@@ -176,6 +179,9 @@ impl Package {
         native: api::delivery::linked::Native,
     ) -> Result<(), String> {
         let (profile, bytes) = api::delivery::linked::build(app.clone(), plan, native.clone())?;
+        if self.live != package::live_target(&profile) {
+            return Err("The Linux drawing update mode changed during the build.".into());
+        }
         self.boot.target = profile;
         let embedded = package::blob(&bytes);
         self.boot.embedded_bundle_id = Some(encode_hex(embedded.sha256));

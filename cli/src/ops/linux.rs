@@ -558,13 +558,22 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         .map(|v| r.cwd.join(v))
         .unwrap_or_else(|| r.cwd.join("target/exact-linux/build"));
     if provider == api::Provider::DrawingActivities {
-        if let Some(bytes) = updates.as_ref().and_then(updates::Package::content) {
+        if let Some((package, bytes)) = updates
+            .as_ref()
+            .and_then(|u| u.content().map(|bytes| (u, bytes)))
+        {
             let write = || -> std::io::Result<_> {
                 fs::create_dir_all(&dir)?;
                 let folder = tempfile::Builder::new()
                     .prefix("content-")
                     .tempdir_in(&dir)?;
                 fs::write(folder.path().join("app.exact"), bytes)?;
+                if package.live() {
+                    fs::write(
+                        folder.path().join("evolution.json"),
+                        api::delivery::package::EVOLUTION,
+                    )?;
+                }
                 Ok(folder.keep())
             };
             let bundle = write().map_err(|e| format!("{}: {e}", dir.display()))?;

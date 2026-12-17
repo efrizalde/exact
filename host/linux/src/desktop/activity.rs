@@ -487,6 +487,7 @@ pub(super) fn next_deadline(service: Option<&mut Service>, due: Option<f64>) -> 
 fn show(
     Local {
         name,
+        images,
         plan,
         placements,
         installed,
@@ -509,7 +510,7 @@ fn show(
             false,
             (calls, ()),
             Default::default(),
-            Default::default(),
+            images,
             font,
             channels,
             installed.map(|v| v.facts()),

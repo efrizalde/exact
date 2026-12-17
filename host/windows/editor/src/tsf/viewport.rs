@@ -21,7 +21,7 @@ fn background(line: RopeSlice<'_>) -> bool {
     units >= 4096 || super::fallback::defer_layout(units, line.chunks().flat_map(str::encode_utf16))
 }
 
-fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
+pub(super) fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
     let mut tail = line.chars_at(line.len_chars());
     if tail.prev() != Some('\n') {
         return line;
@@ -1085,17 +1085,22 @@ impl Store {
         collapse: Option<Range<usize>>,
     ) -> Result<Hit> {
         let layout = self.key_layout();
-        if layout.is_none() && self.preparing() && collapse.is_none() && !self.is_composing() {
-            return self
-                .early_arrow(at, right)
-                .ok_or_else(|| TS_E_NOLAYOUT.into());
-        }
-        if layout.is_none() && (self.moved.get() || self.preparing()) {
-            return Err(TS_E_NOLAYOUT.into());
-        }
-        if let Some(view) = layout {
-            let p = view.paragraph(at)?;
-            if let Some(range) = &collapse {
+        if let Some(range) = collapse {
+            let boundary = Hit {
+                at: if right { range.end } else { range.start },
+                trailing: false,
+            };
+            if self.multiline && self.preparing() && !self.is_composing() {
+                // Across a hard break, the two ends are on different rows
+                // even if the runs on both sides read right to left.
+                let doc = self.document.borrow();
+                let line = |i| doc.text.char_to_line(doc.text.utf16_cu_to_char(i));
+                if line(range.start) != line(range.end) {
+                    return Ok(boundary);
+                }
+            }
+            if let Some(view) = layout {
+                let p = view.paragraph(at)?;
                 if range.start >= p.start && range.end <= p.end() {
                     let (x1, y1, _) = p.position(range.start, false)?;
                     let (x2, y2, _) = p.position(range.end, true)?;
@@ -1105,22 +1110,27 @@ impl Store {
                         trailing: end,
                     });
                 }
-            } else {
-                return view.horizontal(self, at, right, anchor);
+            } else if self.moved.get() || self.preparing() {
+                return Err(TS_E_NOLAYOUT.into());
             }
+            return Ok(boundary);
         }
-        let at = if let Some(range) = collapse {
-            if right {
-                range.end
-            } else {
-                range.start
-            }
-        } else {
-            self.document
-                .borrow()
-                .adjacent(at, right)
-                .map_err(super::position)?
-        };
+        if let Some(view) = layout {
+            return view.horizontal(self, at, right, anchor);
+        }
+        if self.preparing() && !self.is_composing() {
+            return self
+                .early_arrow(at, right)
+                .ok_or_else(|| TS_E_NOLAYOUT.into());
+        }
+        if self.moved.get() || self.preparing() {
+            return Err(TS_E_NOLAYOUT.into());
+        }
+        let at = self
+            .document
+            .borrow()
+            .adjacent(at, right)
+            .map_err(super::position)?;
         Ok(Hit {
             at,
             trailing: false,

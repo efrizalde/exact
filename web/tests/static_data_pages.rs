@@ -951,9 +951,22 @@ let s0 = false, s1 = [];
 const read = () => [s0, s1];
 {helper_js}
 if (persistHydrate(0, false) !== false) throw Error('default false');
+persistHydrate(1, []);
+persistSave();
+if (store.size) throw Error('untouched defaults written');
 s0 = true; s1 = ['night']; persistSave();
 if (persistHydrate(0, false) !== true) throw Error('hydrated true');
 if (JSON.stringify(persistHydrate(1, [])) !== '["night"]') throw Error('hydrated list');
+store.set(PERSIST_PRE + 'tags', '["peer"]');
+s1 = ['night'];
+s0 = false;
+const write = localStorage.setItem;
+localStorage.setItem = () => {{ throw Error('quota'); }};
+persistSave();
+localStorage.setItem = write;
+persistSave();
+if (store.get(PERSIST_PRE + 'darkMode') !== 'false') throw Error('failed write not retried');
+if (store.get(PERSIST_PRE + 'tags') !== '["peer"]') throw Error('unchanged list overwrote peer');
 // Corrupt / wrong-type values must fail closed to defaults:
 store.set(PERSIST_PRE + 'darkMode', '"not-a-bool"');
 store.set(PERSIST_PRE + 'tags', '[123]');

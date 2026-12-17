@@ -10,7 +10,7 @@ pub fn plan_uses_images(p: &Plan) -> bool {
 }
 
 /// Whether `p` declares >= 2 `tab` routes and may mount a native root `role="tablist"`
-/// without `appearance="none"` whose `role="tab"` children carry `symbol:` images
+/// without `appearance="none"` whose `role="tab"` children carry symbols or bundled PNGs
 /// (`LLP 1059` / `LLP 1212` native `UITabBarController` projection).
 ///
 /// Conservative for dynamic roles/sources and repeated `for`-generated tab templates so a
@@ -41,21 +41,31 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
                     .is_some_and(|s| p.str(exact_plan::StrId(s)) == "none")
         })
     };
-    let may_have_symbol_image = |tab_idx: usize| {
+    // A for inside an if has no direct node parent until the enclosing arm.
+    let parent = |node: &exact_plan::NodesRow| {
+        let mut arm = node.arm;
+        let mut parent = node.parent;
+        while parent.is_none() {
+            let region = p.region(p.arm(arm?).region);
+            parent = region.parent;
+            arm = region.arm;
+        }
+        parent.map(|id| id.0 as usize)
+    };
+    let may_have_tab_image = |tab_idx: usize| {
         p.nodes.iter().any(|child| {
-            let in_tab = child.parent.is_some_and(|pid| pid.0 as usize == tab_idx)
-                || child.arm.is_some_and(|arm_id| {
-                    let region = p.region(p.arm(arm_id).region);
-                    region.parent.is_some_and(|pid| pid.0 as usize == tab_idx)
-                });
-            in_tab
+            parent(&child) == Some(tab_idx)
                 && child.node_type == NodeType::Image as u8
                 && child.bindings.iter().any(|id| {
                     let b = p.binding(id);
                     b.kind == BindingKind::Prop
                         && b.id == PropId::ImageSource as u16
                         && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
-                            Some(s) => p.str(exact_plan::StrId(s)).starts_with("symbol:"),
+                            Some(s) => {
+                                let src = p.str(exact_plan::StrId(s));
+                                src.starts_with("symbol:")
+                                    || exact_core_plan::native_tables::bundled_tab_icon(src)
+                            }
                             None => true,
                         }
                 })
@@ -68,17 +78,12 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
         let mut sym_tabs = 0usize;
         let mut has_repeated_tab = false;
         for (idx, child) in p.nodes.iter().enumerate() {
-            let direct_child = child.parent.is_some_and(|pid| pid.0 as usize == bar_idx);
-            let region_child = child.arm.is_some_and(|arm_id| {
-                let region = p.region(p.arm(arm_id).region);
-                region.parent.is_some_and(|pid| pid.0 as usize == bar_idx)
-            });
-            if (direct_child || region_child)
+            if parent(&child) == Some(bar_idx)
                 && may_have_role(&child, "tab")
-                && may_have_symbol_image(idx)
+                && may_have_tab_image(idx)
             {
                 sym_tabs += 1;
-                if region_child {
+                if child.parent.is_none() && child.arm.is_some() {
                     has_repeated_tab = true;
                 }
             }

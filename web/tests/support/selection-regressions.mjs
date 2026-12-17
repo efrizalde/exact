@@ -86,6 +86,33 @@ export function registerSelectionRegressions({mode, app, column, page, key, acti
     });
   }, 30000);
 
+  test(`${mode} a routed editor keeps the next key when its hint disappears`, async () => {
+    // Plain and persisted drafts use different control writers.
+    for (const storage of ['', ' persist']) {
+      const source = `routes nav:
+  home "/" render=build
+component App:
+  state draft = ""${storage}
+  action edit(value: string):
+    draft = value
+  view:
+    column:
+      if draft == "":
+        text "Add a reading" id="hint"
+      textarea id="entry" value=draft input=edit aria-label="Gauge"
+      text draft id="echo"
+`;
+      await page(mode, source, async p => {
+        expect(await p.evaluate('entry.previousElementSibling?.id')).toBe('hint');
+        await press(p, '#entry');
+        await key(p, '5', 'Digit5', 53);
+        await key(p, '2', 'Digit2', 50);
+        expect(await p.evaluate(`[document.activeElement === entry, entry.selectionStart, entry.selectionEnd,
+          entry.value, echo.textContent, document.getElementById('hint')]`)).toEqual([true, 2, 2, '52', '52', null]);
+      });
+    }
+  });
+
   for (const tag of ['input', 'textarea']) {
     test(`${mode} ${tag} settles a rewrite when composition ends without compositionend`, async () => {
       const source = app + `  state draft = "ab"

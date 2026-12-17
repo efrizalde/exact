@@ -671,6 +671,19 @@ extension SessionView {
         || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
       var itemRoutes = removedChromeItemRoutes
       for row in revision.chrome_items { itemRoutes.insert(row.route) }
+      // A wrapper can change groups without changing any button row.
+      if !chromeChanged,
+        !reordered.isEmpty || !revision.roles.isEmpty
+          || revision.removals.contains(where: { $0.table == SceneTable.authored.rawValue })
+      {
+        for route in ancestors where entryByNode[route] != nil {
+          if let header = chrome(route)?.header, header != 0,
+            touched.contains(header) || ancestors.contains(header)
+          {
+            itemRoutes.insert(route)
+          }
+        }
+      }
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty)
@@ -730,6 +743,7 @@ extension SessionView {
     #if REPORTS && SCROLL
       recordMountedScrollOrigins(scrolls)
     #endif
+    applySystemBars(self, revision)
     return autofocus
   }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
@@ -1446,3 +1460,5 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 
 @inline(__always) private func syncArrangements<T: UIView>(_: T, _: Revision) {}
 @inline(__always) private func arrangedParent<T: UIView>(_: T, _: UInt32) -> UIView? { nil }
+
+@inline(__always) private func applySystemBars<T: UIView>(_: T, _: Revision) {}

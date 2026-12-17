@@ -44,6 +44,9 @@ pub(super) trait Backend {
         account::Screen::Fixed
     }
 
+    fn appearance(&mut self, _dark: bool) -> Result<(), String> {
+        Ok(())
+    }
     fn advance_height(&mut self, _ms: f64) -> Result<(), String> {
         Ok(())
     }
@@ -145,10 +148,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         self.size_images(sizes)
     }
     fn image_results(&mut self, results: Vec<raster::Outcome>) -> Result<(), String> {
-        for event in results {
-            self.engine
-                .terminal_image_result(&event.row, event.generation, event.loaded)?;
-        }
+        raster::deliver(&mut self.engine, results)?;
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {

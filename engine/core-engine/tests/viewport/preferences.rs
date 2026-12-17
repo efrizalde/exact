@@ -78,3 +78,29 @@ component App:
         assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
     }
 }
+
+#[test]
+fn screen_reader_tracks_host_changes_without_a_resize() {
+    let plan = compile(
+        r#"
+type Prefs = { screenReader: string }
+component App:
+  resource p = exactViewport() as shape Prefs
+  view:
+    text p.screenReader testId="reader"
+"#,
+    );
+    let mut sample = sample_at(390., 844.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "reader"), "unknown");
+    for (bits, expected) in [(1 << 17, "off"), (3 << 17, "on"), (1 << 17, "off")] {
+        sample.preferences = bits;
+        assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "reader"), expected);
+        assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+    }
+}

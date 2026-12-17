@@ -506,3 +506,54 @@ fn seeded_backspace_reuses_the_previous_keystroke() -> Result<()> {
     assert!(history_view(hwnd, &store, &binding)? == original);
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_backspace_after_typing_before_the_paste_is_drawn() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let first = "b".repeat(4096);
+    for text in [
+        "Latin עברית كتب ".repeat(4096),
+        "a".repeat(126_974),
+        "a".repeat(126_975),
+    ] {
+        let units = text.encode_utf16().count();
+        let (store, binding, line) = shown(hwnd, &first)?;
+        store.insert("P")?;
+        let before_paste = store.value()?;
+        assert_eq!(draw(hwnd, &line, &store)?, 1);
+        store.navigate(Motion::SelectAll, false)?;
+        store.insert(&text)?;
+        assert_eq!(
+            line.paint(&store, RECTANGLE, 96).unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+        store.navigate(Motion::Home, false)?;
+        let snapshot = || history_view(hwnd, &store, &binding);
+        let mut views = Vec::new();
+        for unit in "WXY".encode_utf16() {
+            binding.character(unit)?;
+            assert_eq!(draw(hwnd, &line, &store)?, 1);
+            views.push(snapshot()?);
+        }
+        store.delete(false)?;
+        let shaped = draw(hwnd, &line, &store)?;
+        assert!(snapshot()? == views[1]);
+        // The paste has no layout. The first view and WX share the budget.
+        let miss = first.len() + units + 2 > 131_072;
+        assert_eq!(shaped, usize::from(miss), "units={units}");
+        assert!(store.undo()?);
+        draw(hwnd, &line, &store)?;
+        assert!(snapshot()? == views[2]);
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, text);
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, before_paste);
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, first);
+    }
+    Ok(())
+}

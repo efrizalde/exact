@@ -10,6 +10,10 @@ func applyFitSheetGround(_ content: UIView, _ frame: CGRect, _ layer: CALayer?) 
     let fill = layer.backgroundColor, fill.alpha == 1
   {
     ground = UIColor(cgColor: fill)
+  } else if content.backgroundColor == .clear {
+    // Preserve the sheet’s native material when the route
+    // stops short of the trailing safe area.
+    return
   }
   if content.backgroundColor != ground { content.backgroundColor = ground }
 }
