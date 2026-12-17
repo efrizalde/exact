@@ -1123,10 +1123,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 mapped(key, 1);
             };
             #[cfg(any(not(exact_core_product), exact_button_metrics))]
-            if is_style(StyleId::ControlSize)
-                && native_tables::uikit_scene(host, links.style_column)
-                && !sites::button_sizing(p, &n, &b)
-            {
+            if is_style(StyleId::ControlSize) && uikit && !sites::button_sizing(p, &n, &b) {
                 refuse(location, "value.style.control_size".into());
             }
             if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
@@ -1245,11 +1242,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && bindings[id.0 as usize].rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
-                && !(native_tables::uikit_scene(host, links.style_column)
-                    && selectable_group(p, exact_plan::NodesId(i as u32), &b))
+                && !(uikit && selectable_group(p, exact_plan::NodesId(i as u32), &b))
                 && !(host == AdmissionHost::AppKit && style_selection::outline_none(p, &b))
-                && !((host == AdmissionHost::AppKit
-                    || native_tables::uikit_scene(host, links.style_column))
+                && !(apple
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, exact_plan::NodesId(i as u32))
                     && is_leaf(i)
@@ -1450,11 +1445,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(
-            p,
-            native_tables::uikit_scene(host, links.style_column),
-            &mut a,
-        );
+        native.admit(p, uikit, &mut a);
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
     if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
