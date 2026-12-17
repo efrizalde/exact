@@ -46,8 +46,8 @@ component Tabs:
   view:
     nav aria-label="Sections" flex=1 min-width=0:
       column gap=2
-        margin="0 16px"
-        padding-bottom=10
+        padding="0 16px 10px"
+        box-sizing="border-box"
         border-bottom="0.5px solid var(--color-border-default)"
         position="relative"
         z-index=1

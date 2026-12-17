@@ -26,8 +26,9 @@ pub(super) fn require_no_turn_record_readers(app: &str, map: &[u8]) -> Compariso
     Ok(())
 }
 
+/// Live symbols of the list window's measurement (`engine/core-plan/src/state/list/feedback.rs`).
 pub(super) fn collection_window_symbols(map: &[u8]) -> Comparison<Vec<&[u8]>> {
-    let needle = b"realize_window";
+    let needle = b"measure_window";
     Ok(live_symbols(map)
         .map_err(String::from)?
         .into_iter()
@@ -83,7 +84,7 @@ mod tests {
     #[test]
     fn live_collection_windows_follow_the_device_registry_selection() {
         let main = format!("{MAP_HEADER}{MAIN_ROW}");
-        let window = "__ZN10Collection23realize_window_with_row17h1234567890abcdefE";
+        let window = "__RNvMNtNtNt15exact_core_plan5state4list8feedback7Session14measure_window";
         let live = format!("{main}0x1004\t0x2\t[  1] {window}\n0x1006\t0x2\t[  1] {window}.1\n");
         let windows = collection_window_symbols(live.as_bytes()).unwrap();
         require_collection_window_selection("List", true, &windows).unwrap();

@@ -1311,7 +1311,13 @@ pub fn push(request: &Request) -> Outcome {
         }
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
-    match exact_delivery::prepare::compare(&bootstrap, &recovery, &candidate, stage) {
+    match exact_delivery::prepare::compare_with_linux(
+        &bootstrap,
+        &recovery,
+        &candidate,
+        stage,
+        exact_linux_api::delivery::package::compare,
+    ) {
         Ok(receipt) => {
             let state = if receipt.release.is_some() {
                 "staged"

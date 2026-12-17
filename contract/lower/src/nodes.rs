@@ -102,7 +102,7 @@ impl Lowerer<'_> {
             .collect();
         let styles = |name: &str| self.styles.get(name).map(Vec::as_slice);
         let primary = tag == "scroll" && self.nav_place.primary_scroll(attrs);
-        let cover = (tag == "list" || primary) && grouped::covers_viewport(&self.root.view);
+        let cover = (tag == "list" || primary) && grouped::may_cover_viewport(&self.root.view);
         let mut class_choices = std::collections::BTreeMap::new();
         let (class_label, mut expanded) = crate::class::rows_mapped(
             attrs,

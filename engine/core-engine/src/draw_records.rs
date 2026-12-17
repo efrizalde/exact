@@ -38,6 +38,7 @@ pub(super) struct DrawRecords {
     room: usize,
     ready: BTreeSet<CanvasKey>,
     cleared: BTreeSet<CanvasKey>,
+    rescaling: bool,
     retirements: Vec<u64>,
     #[cfg(exact_canvas_images)]
     mounting: BTreeSet<CanvasKey>,
@@ -478,6 +479,7 @@ impl DrawRecords {
         let mut drawings = Vec::new();
         let mut changed = std::mem::take(&mut self.ready);
         changed.append(&mut self.cleared);
+        self.rescaling = false;
         for key in changed {
             let Some(record) = self.records.get_mut(&key) else {
                 continue;
@@ -501,6 +503,20 @@ impl DrawRecords {
             self.counts[6] += drawings.len();
         }
         drawings
+    }
+
+    pub(super) fn rescale(&mut self) {
+        self.repaint();
+        self.rescaling = !self.cleared.is_empty();
+    }
+
+    // Keep the previous frame visible until all runnable replacements can
+    // be published together. A drawer waiting on a resource has no work yet.
+    pub(super) fn waiting_for_scale(&self) -> bool {
+        self.rescaling
+            && self.cleared.iter().any(|key| {
+                self.due.contains(key) || self.retry.contains(key) || self.records[key].pending
+            })
     }
 
     pub(super) fn repaint(&mut self) {

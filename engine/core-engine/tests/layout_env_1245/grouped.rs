@@ -1,6 +1,33 @@
 use super::*;
 use exact_kernel_style::style::metrics::Column;
 
+fn uikit_links() -> exact_core_plan::Links {
+    use exact_core_plan::{native_tables::NativeTables, AdmissionHost};
+
+    // UIKit uses shared metrics. A portable native test selects UIKit through the iOS column.
+    let column = if cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::Portable {
+        Column::Ios
+    } else {
+        Column::Web
+    };
+    exact_core_plan::Links {
+        #[cfg(exact_native)]
+        native: Some(&const { NativeTables::select::<{ u8::MAX }>() }),
+        #[cfg(not(exact_native))]
+        native: Some(&NativeTables::UIKIT_TEST),
+        ..exact_core_link::DYNAMIC.in_column(column)
+    }
+}
+
+fn press_toggle(engine: &mut CoreEngine) {
+    let node = node_id(engine, "toggle");
+    assert_eq!(
+        engine.post(exact_engine_api::Event::Press { node }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+}
+
 fn list(style: &str, attrs: &str) -> (CoreEngine, Snapshot, ContentOwnerId) {
     list_in(style, attrs, Column::Web)
 }
@@ -261,9 +288,7 @@ fn grouped_list_reinstates_defaults_when_a_class_drops_its_padding() {
         for step in 0..3 {
             let custom = step == 1;
             if step > 0 {
-                let node = node_id(&mut engine, "toggle");
-                engine.post(exact_engine_api::Event::Press { node });
-                assert_eq!(engine.run(), Verdict::Accepted);
+                press_toggle(&mut engine);
             }
             sync_snapshot(&mut engine, &mut scene);
             let edge = engine
@@ -445,15 +470,7 @@ component App:
     );
     let mut inputs = host(sample_at(466., 678.).viewport());
     inputs.column = Column::Ios;
-    let links = exact_core_plan::Links {
-        #[cfg(exact_native)]
-        native: Some(
-            &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
-        ),
-        #[cfg(not(exact_native))]
-        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-        ..exact_core_link::DYNAMIC.in_column(Column::Web)
-    };
+    let links = uikit_links();
     let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -617,9 +634,7 @@ fn keyboard_dismissal_follows_the_scroll_owner_through_edits() {
         let other = node_id(&mut engine, "favorites");
         for step in 0..3 {
             if step != 0 {
-                let node = node_id(&mut engine, "toggle");
-                engine.post(exact_engine_api::Event::Press { node });
-                assert_eq!(engine.run(), Verdict::Accepted);
+                press_toggle(&mut engine);
                 sync_snapshot(&mut engine, &mut scene);
             }
             let extent = scene.row::<exact_scene::ScrollExtent>(port);
@@ -683,9 +698,7 @@ component App:
     let mut natural = None;
     for step in 0..3 {
         if step != 0 {
-            let node = node_id(&mut engine, "toggle");
-            engine.post(exact_engine_api::Event::Press { node });
-            assert_eq!(engine.run(), Verdict::Accepted);
+            press_toggle(&mut engine);
         }
         sync_snapshot(&mut engine, &mut scene);
         let frame = node_frame(&mut engine, &scene, "first");
@@ -831,6 +844,68 @@ component App:
 "#;
 
 #[test]
+fn dynamic_fit_keeps_primary_and_grouped_documents_inside_the_same_safe_width() {
+    let source = ROUTE_SCROLL
+        .replace(
+            r#"viewport-fit="cover""#,
+            r#"viewport-fit=(custom ? "cover" : "auto")"#,
+        )
+        .replace("class=(custom ? Flush : Ordinary)", "padding-top=9");
+    let grouped = source
+        .replace(
+            "scroll id=\"photos\"",
+            "list listStyle=\"plain\" id=\"photos\"",
+        )
+        .replace("column padding-left=26 padding-right=26:", "section:")
+        .replace("view testId=", "row testId=");
+    for (source, column) in [
+        (&source, Column::Web),
+        (&source, Column::Ios),
+        (&grouped, Column::Ios),
+    ] {
+        let plan = compile(source);
+        let mut inputs = host(sample_at(412., 678.).viewport());
+        inputs.column = column;
+        let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let owner = mounted(&mut engine, &scene, "owner");
+        let port = node_id(&mut engine, "port");
+        for (index, cover) in [0, 1, 0, 1].into_iter().enumerate() {
+            if index > 0 {
+                press_toggle(&mut engine);
+                sync_snapshot(&mut engine, &mut scene);
+            }
+            let mut sample = OwnerSample {
+                width: 412.,
+                height: 678.,
+                cover,
+                safe_area: SafeAreaInsets::default(),
+            };
+            sample.safe_area.left = 17.;
+            sample.safe_area.right = 13.;
+            assert!(matches!(
+                engine.update_owner(owner, Some(sample)),
+                Verdict::Accepted | Verdict::Idle
+            ));
+            sync_snapshot(&mut engine, &mut scene);
+            let p = engine
+                .scroll_clearance(scene.header.revision, port)
+                .unwrap();
+            let sides = if cover == 1 { [17., 13.] } else { [0., 0.] };
+            assert_eq!([p.credit.left, p.credit.right], sides);
+            assert_eq!([p.padding.left, p.padding.right], sides);
+            assert_eq!(p.padding.top, 9.);
+            assert_eq!(
+                node_frame(&mut engine, &scene, "port").2 - sides[0] - sides[1],
+                382.
+            );
+        }
+    }
+}
+
+#[test]
 fn named_route_scroll_pays_local_sides_without_widening_the_document() {
     let plan = compile(ROUTE_SCROLL);
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(636., 440.).viewport())).unwrap();
@@ -848,12 +923,7 @@ fn named_route_scroll_pays_local_sides_without_widening_the_document() {
         (0., 0., false, 0.),
     ] {
         if toggle {
-            let node = node_id(&mut engine, "toggle");
-            assert_eq!(
-                engine.post(exact_engine_api::Event::Press { node }),
-                Verdict::Queued
-            );
-            assert_eq!(engine.run(), Verdict::Accepted);
+            press_toggle(&mut engine);
         } else {
             let sample = OwnerSample {
                 width: 636.,
@@ -995,16 +1065,7 @@ component App:
         let mut inputs = host(at(17.));
         inputs.column = Column::Ios;
         inputs.platform = Box::new(label.clone());
-        // The device uses shared layout metrics and UIKit typography.
-        let links = exact_core_plan::Links {
-            #[cfg(exact_native)]
-            native: Some(
-                &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
-            ),
-            #[cfg(not(exact_native))]
-            native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-            ..exact_core_link::DYNAMIC.in_column(Column::Web)
-        };
+        let links = uikit_links();
         let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
@@ -1047,15 +1108,7 @@ component App:
         font: 17.,
     });
     inputs.column = Column::Ios;
-    let links = exact_core_plan::Links {
-        #[cfg(exact_native)]
-        native: Some(
-            &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
-        ),
-        #[cfg(not(exact_native))]
-        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-        ..exact_core_link::DYNAMIC.in_column(Column::Web)
-    };
+    let links = uikit_links();
     let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -1364,15 +1417,7 @@ component App:
     );
     let mut inputs = host(sample_at(402., 874.).viewport());
     inputs.column = Column::Ios;
-    let links = exact_core_plan::Links {
-        #[cfg(exact_native)]
-        native: Some(
-            &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
-        ),
-        #[cfg(not(exact_native))]
-        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-        ..exact_core_link::DYNAMIC.in_column(Column::Web)
-    };
+    let links = uikit_links();
     let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();

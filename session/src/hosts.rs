@@ -1293,6 +1293,12 @@ impl Running {
 
     /// Refuse unsupported observations before starting a wait; freeze its default revision.
     pub fn admit_wait(&mut self, name: &str, until: &mut Until) -> Result<(), Refused> {
+        if matches!(until, Until::TestState { .. }) {
+            return Err(Refused::new(
+                Code::Malformed,
+                "authored state waits require a hostless test",
+            ));
+        }
         let held = self.get(name)?;
         let admitted = (|| {
             match until {
@@ -1358,6 +1364,9 @@ impl Running {
 
     fn observe_condition(held: &mut Held, until: &Until) -> Result<String, String> {
         let (record, wanted) = match until {
+            Until::TestState { .. } => {
+                return Err("authored state waits require a hostless test".into())
+            }
             Until::State { read, .. } => {
                 let answer = match held.send(Record::State(read.clone())).result {
                     Ok(Answered::State(values)) => values,

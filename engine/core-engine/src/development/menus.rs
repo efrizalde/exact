@@ -161,6 +161,18 @@ where
         .then_some(row.mount)
     }
 
+    /// A field mounted again in the same slot has a new focus lifetime.
+    pub fn authored_focus(&self) -> Option<u32> {
+        let (id, generation) = self.inspect.dev.as_ref()?.focused_field?;
+        if self.visible_mount(id) != Some(generation) {
+            return None;
+        }
+        self.view
+            .numbers
+            .held(id)
+            .or_else(|| self.session.as_ref()?.reader().number(id))
+    }
+
     fn focus_field(&mut self, id: SlotId, writes: &mut Vec<Write>) -> Verdict {
         let Some(mount) = self.visible_mount(id) else {
             return Verdict::Dropped;

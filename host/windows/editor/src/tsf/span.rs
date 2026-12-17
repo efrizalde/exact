@@ -190,7 +190,7 @@ impl Store {
     }
 
     pub fn visible_spans(&self) -> Result<Vec<Range<usize>>> {
-        let Some(view) = self.painted_layout() else {
+        let Some(view) = self.painted_layout().filter(|_| self.visible()) else {
             let at = self.caret_offset();
             return Ok(std::iter::once(at..at).collect());
         };

@@ -537,7 +537,7 @@ final class SessionView: NSView {
       refreshAllAppearances()
     case 10...15, 53:
       sharing.apply(self, kind, arg)
-    case 16...52, Float.leastNormalMagnitude.bitPattern...:
+    case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...:
       reveal.apply(self, arg, kind)
     case 2:
       focusMacNodeById(arg, notifyEngine: true)

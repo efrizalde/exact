@@ -1310,7 +1310,10 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
 
 #[test]
 fn grouped_row_lines_follow_the_label_and_card_lifetime() {
-    let source = fs::read_to_string(repo_root().join("apple/swift/GroupedLines.swift")).unwrap();
+    // The image build links the leading-symbol test beside the painter.
+    let source = ["swift/GroupedLines", "image-pipeline/GroupedSymbol"]
+        .map(|name| fs::read_to_string(repo_root().join(format!("apple/{name}.swift"))).unwrap())
+        .concat();
     let tmp = tempfile::tempdir().unwrap();
     let harness = repo_root().join("apple/tool/tests/appearance/GroupedLineProbe.swift");
     let source = source
@@ -1321,7 +1324,7 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
     for (name, before, after) in [
         ("positive", "", ""),
         ("direction", "row.flags & SceneFlag.layoutRtl != 0", "false"),
-        ("symbol", "source.kind == 2", "source.kind != 0"),
+        ("symbol", "?.kind == 2", "?.kind != 0"),
         ("top", "site.grouped_edges & 2 == 0", "true"),
         ("bottom", "site.grouped_edges & 4 == 0", "true"),
         ("retire", "old?.removeFromSuperlayer()", "_ = old"),

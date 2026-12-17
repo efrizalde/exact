@@ -74,19 +74,28 @@ fn identifier(text: &str) -> Option<&str> {
         .map(|()| name)
 }
 
+fn link_map_rows(map: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut section = "";
+    map.lines().filter_map(move |line| {
+        if let Some(header) = line.strip_prefix("# ") {
+            if header.ends_with(':') {
+                section = header;
+            }
+            return None;
+        }
+        Some((section, line))
+    })
+}
+
 /// Groups the map's live symbols; what they leave of `total` is `UNOWNED`.
 pub fn of_link_map(bytes: &[u8], total: u64) -> Result<Ledger> {
     let map = String::from_utf8_lossy(bytes);
     let mut objects: BTreeMap<u32, String> = BTreeMap::new();
     let mut ledger = Ledger::new();
-    let mut section = "";
-    for line in map.lines() {
-        if let Some(header) = line.strip_prefix("# ") {
-            if header.ends_with(':') {
-                section = header;
-            }
-            continue;
-        }
+    // Mach-O zero-fill sections occupy virtual memory but no bytes in the file.
+    let mut zero_fill = Vec::new();
+    let hex = |value: &str| u64::from_str_radix(value.trim().trim_start_matches("0x"), 16).ok();
+    for (section, line) in link_map_rows(&map) {
         if section == "Object files:" {
             if let Some((index, path)) = line.strip_prefix('[').and_then(|l| l.split_once(']')) {
                 if let Ok(index) = index.trim().parse() {
@@ -95,15 +104,31 @@ pub fn of_link_map(bytes: &[u8], total: u64) -> Result<Ledger> {
             }
             continue;
         }
+        if section == "Sections:" {
+            let mut fields = line.split_whitespace();
+            let start = fields.next().and_then(hex);
+            let size = fields.next().and_then(hex);
+            if fields.next() == Some("__DATA")
+                && matches!(fields.next(), Some("__bss" | "__common" | "__thread_bss"))
+            {
+                if let (Some(start), Some(size)) = (start, size) {
+                    zero_fill.push(start..start.saturating_add(size));
+                }
+            }
+            continue;
+        }
         if section != "Symbols:" {
             continue;
         }
         let mut fields = line.splitn(3, '\t');
-        let (Some(_), Some(size), Some(rest)) = (fields.next(), fields.next(), fields.next())
+        let (Some(address), Some(size), Some(rest)) = (fields.next(), fields.next(), fields.next())
         else {
             continue;
         };
-        let Ok(size) = u64::from_str_radix(size.trim().trim_start_matches("0x"), 16) else {
+        if hex(address).is_some_and(|addr| zero_fill.iter().any(|range| range.contains(&addr))) {
+            continue;
+        }
+        let Some(size) = hex(size) else {
             continue;
         };
         let Some((index, name)) = rest.strip_prefix('[').and_then(|l| l.split_once(']')) else {
@@ -377,17 +402,10 @@ fn legacy_rust(name: &str) -> bool {
 /// read.
 pub fn forbidden(map: &[u8]) -> Forbidden {
     let map = String::from_utf8_lossy(map);
-    let mut section = "";
     let mut out = Forbidden::default();
     let mut held: BTreeMap<(&str, &str), [u64; 3]> = BTreeMap::new();
     let mut reached = vec![0usize; SENTINELS.len()];
-    for line in map.lines() {
-        if let Some(header) = line.strip_prefix("# ") {
-            if header.ends_with(':') {
-                section = header;
-            }
-            continue;
-        }
+    for (section, line) in link_map_rows(&map) {
         if section == "Object files:" {
             let path = line.split_once(']').map_or("", |(_, path)| path.trim());
             if let Some((group, name)) = object_crate(path).and_then(forbidden_crate) {

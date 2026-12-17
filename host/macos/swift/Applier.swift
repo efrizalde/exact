@@ -300,7 +300,7 @@ extension SessionView {
         focusTopologyChanged = true
         attachedOrMoved = true
       }
-      updateAppScrollExtent(view, snapshot.scrollExtent(id), width: snapped.width) {
+      updateAppScrollExtent(view, snapshot.scrollExtent(id), paneSize: snapped.size) {
         if !placedBeforeAttachment && placeMacView(view, snapped, id, snapshot) {
           attachedOrMoved = true
         }
@@ -848,7 +848,8 @@ extension SessionView {
     var frame = node.frame
     let sheets = routeOwners.hasMounts
     if sheets, let pane = routeOwners.pane(id, node.generation) {
-      return (pane, CGRect(origin: .zero, size: frame.size), .zero)
+      frame.origin = routeOwners.localOrigin(id, node.generation, frame.origin)
+      return (pane, frame, frame.origin)
     }
     var absOrigin = CGPoint(x: frame.minX, y: frame.minY)
     var at = snapshot.parent(id)
@@ -862,8 +863,13 @@ extension SessionView {
         frame.origin.y += CGFloat(pn.y)
       }
       if let pn = snapshot.node(pid) {
-        // Pixel snapping starts at the sheet content origin.
-        if sheets, routeOwners.pane(pid, pn.generation) != nil { break }
+        // The sheet's own reserved edges participate in pixel snapping.
+        if sheets, routeOwners.pane(pid, pn.generation) != nil {
+          let local = routeOwners.localOrigin(pid, pn.generation, pn.frame.origin)
+          absOrigin.x += local.x
+          absOrigin.y += local.y
+          break
+        }
         absOrigin.x += CGFloat(pn.x)
         absOrigin.y += CGFloat(pn.y)
       }

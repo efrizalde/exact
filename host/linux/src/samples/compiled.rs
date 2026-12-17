@@ -37,6 +37,7 @@ type Cache = Arc<Mutex<service::Receipts>>;
 pub(super) fn launch(
     app: exact_linux_api::App,
     plan: exact_plan::Plan,
+    entry: exact_linux::desktop::LaunchUrl,
     sites: Vec<Site>,
     dir: std::path::PathBuf,
 ) -> Result<(), String> {
@@ -79,7 +80,7 @@ pub(super) fn launch(
                 leaves,
                 pending: Vec::new(),
             };
-            exact_linux::desktop::regions::present(app, plan, registry, signal)
+            exact_linux::desktop::regions::present(app, plan, entry, registry, signal)
         }
         Err(_) => Err("Missing showcase data".into()),
     };

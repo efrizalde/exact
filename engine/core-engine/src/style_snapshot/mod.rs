@@ -23,7 +23,8 @@ use exact_plan::{
     SlotsId, Value,
 };
 use exact_plan_kernel_helpers::bridge;
-use helpers::{row_keys_for, static_resources, viewport_record};
+pub(crate) use helpers::row_keys_for;
+use helpers::{static_resources, viewport_record};
 pub use index::PlanIndex;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};

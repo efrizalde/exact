@@ -159,6 +159,7 @@ pub(crate) struct Table {
     fetch: Prefixes,
     calls: HashMap<String, Armed>,
     pub hits: Vec<Hit>,
+    pub watch_failures: bool,
     pub carrier_asks: usize,
     pub errors: Vec<String>,
     #[cfg(test)]

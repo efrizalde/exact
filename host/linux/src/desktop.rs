@@ -51,11 +51,14 @@ mod vector;
 pub mod views;
 #[cfg(feature = "showcase")]
 pub use vector::draw_static;
+mod entry;
 #[cfg(feature = "wall-clock")]
 pub(crate) mod wall;
 #[cfg(feature = "commands")]
 mod windows;
 mod worker;
+use entry::package;
+pub use entry::LaunchUrl;
 #[cfg(feature = "commands")]
 mod workspace;
 #[cfg(feature = "world-trial")]
@@ -78,7 +81,6 @@ use native::Native;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    io::Read,
     rc::Rc,
     sync::mpsc::{self, Sender},
     thread,
@@ -393,7 +395,10 @@ impl WindowState {
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-        if !frame.projections.is_empty()
+        if frame
+            .projections
+            .iter()
+            .any(|l| matches!(l, canvas::Layer::Buttons(_)))
             && self
                 .window
                 .renderer()
@@ -660,62 +665,6 @@ impl WindowState {
     }
 }
 
-fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() == 1 && args[0] == "--protocol" {
-        println!("{}", provider.protocol());
-        return Ok(None);
-    }
-    let dev = args.len() == 1 && args[0] == "--dev";
-    let path = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("app.exact");
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    #[cfg(feature = "activities")]
-    if provider == api::Provider::Activities && args.len() == 1 && args[0] == "--verify" {
-        api::activity::decode(&bytes)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "activity-queries")]
-    if provider == api::Provider::ActivityQueries && args.len() == 1 && args[0] == "--verify" {
-        api::activity::decode_queries(&bytes, &path.with_file_name(api::live::FILE))?;
-        return Ok(None);
-    }
-    #[cfg(feature = "facts")]
-    if provider.is_facts() && args.len() == 1 && args[0] == "--verify" {
-        api::delivery::decode_for(&bytes, provider)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "queries")]
-    let queries = match provider {
-        api::Provider::Queries => true,
-        #[cfg(feature = "query-clock")]
-        api::Provider::TimedQueries => true,
-        _ => false,
-    };
-    #[cfg(feature = "queries")]
-    if queries && args.len() == 1 && args[0] == "--verify" {
-        api::live::decode(&bytes, &path.with_file_name(api::live::FILE), provider)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "script")]
-    if matches!(provider, api::Provider::Script | api::Provider::Documents)
-        && args.len() == 1
-        && args[0] == "--verify"
-    {
-        api::script::decode_for(&bytes, provider)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "providers")]
-    if provider == api::Provider::Providers && args.len() == 1 && args[0] == "--verify" {
-        return Ok(Some((bytes, false)));
-    }
-    if !args.is_empty() && !dev {
-        return Err("unexpected Linux host arguments".into());
-    }
-    Ok(Some((bytes, dev)))
-}
-
 #[cfg(any(feature = "origin", feature = "wall-clock"))]
 fn wall_time(
     start: std::time::Instant,
@@ -747,10 +696,11 @@ mod origin;
 
 #[cfg(feature = "origin")]
 pub fn run_origin() -> Result<(), String> {
-    let Some((bytes, dev)) = package(api::Provider::Origin)? else {
+    let Some((bytes, dev, entry)) = package(api::Provider::Origin)? else {
         return Ok(());
     };
     let (app, plan) = api::origin::decode(&bytes)?;
+    entry.check(plan.plan())?;
     if dev && !app.dev {
         return Err("wrong Linux host or launch mode".into());
     }
@@ -760,6 +710,7 @@ pub fn run_origin() -> Result<(), String> {
     window(
         name,
         Options {
+            entry,
             dev,
             drain_on_close: true,
             ..Default::default()
@@ -771,10 +722,11 @@ pub fn run_origin() -> Result<(), String> {
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
     let provider = api::Provider::Sends;
-    let Some((bytes, dev)) = package(provider)? else {
+    let Some((bytes, dev, entry)) = package(provider)? else {
         return Ok(());
     };
     let (app, plan) = api::decode_for::<false>(&bytes)?;
+    entry.check(&plan)?;
     if provider != app.provider(&plan) || (dev && !app.dev) {
         return Err("wrong Linux host or launch mode".into());
     }
@@ -785,6 +737,7 @@ pub fn run_sends() -> Result<(), String> {
         (),
         catalogue,
         Options {
+            entry,
             dev,
             ..Default::default()
         },
@@ -829,19 +782,20 @@ pub fn run_timed_queries() -> Result<(), String> {
 
 #[cfg(feature = "queries")]
 fn queries(provider: api::Provider) -> Result<(), String> {
-    let Some((bytes, dev)) = package(provider)? else {
+    let Some((bytes, dev, entry)) = package(provider)? else {
         return Ok(());
     };
     let file = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(api::live::FILE);
     let (app, plan) = api::live::decode(&bytes, &file, provider)?;
+    entry.check(&plan)?;
     if dev && !app.dev {
         return Err("wrong Linux query launch mode".into());
     }
     let catalogue = vector::decode(&app)?;
     let (calls, supervisor) = crate::live::Queries::start(file)?;
-    let result = facts::resource_window(app, plan, dev, catalogue, calls);
+    let result = facts::resource_window(app, plan, entry, dev, catalogue, calls);
     supervisor
         .join()
         .map_err(|_| "Linux query supervisor failed")?;
@@ -856,10 +810,11 @@ pub fn run_providers(
     factories: &[views::Bindings],
 ) -> Result<(), String> {
     let provider = api::Provider::Providers;
-    let Some((bytes, dev)) = package(provider)? else {
+    let Some((bytes, dev, entry)) = package(provider)? else {
         return Ok(());
     };
     let (app, plan) = api::providers::decode(&bytes, identity)?;
+    entry.check(&plan)?;
     if dev && !app.dev {
         return Err("wrong Linux module launch mode".into());
     }
@@ -888,6 +843,7 @@ pub fn run_providers(
     let options = Options {
         views,
         editors,
+        entry,
         dev,
         ..Default::default()
     };
@@ -927,7 +883,7 @@ pub fn run<const MOTION: bool, H: Http + 'static>(
     provider: api::Provider,
     open: impl FnOnce(&api::App) -> Result<H, String> + Send + 'static,
 ) -> Result<(), String> {
-    let Some((bytes, dev)) = package(provider)? else {
+    let Some((bytes, dev, entry)) = package(provider)? else {
         return Ok(());
     };
     let (app, plan) =
@@ -935,16 +891,17 @@ pub fn run<const MOTION: bool, H: Http + 'static>(
     if provider != app.provider(&plan) || (dev && !app.dev) {
         return Err("wrong Linux host or launch mode".into());
     }
+    entry.check(&plan)?;
     #[cfg(feature = "commands")]
     if provider == api::Provider::Commands {
-        return windows::run(app, plan, dev, |_| Ok(()));
+        return windows::run(app, plan, entry, dev, |_| Ok(()));
     }
     let gesture = if MOTION {
         Some(gesture::attach as Gesture)
     } else {
         None
     };
-    show::<MOTION, H>(app, plan, dev, open, gesture)
+    show::<MOTION, H>(app, plan, entry, dev, open, gesture)
 }
 
 /// Embed the presenter around an in-process application and its own
@@ -955,12 +912,13 @@ pub fn present<H: Http + 'static>(
     dev: bool,
     open: impl FnOnce(&api::App) -> Result<H, String> + Send + 'static,
 ) -> Result<(), String> {
-    show::<false, H>(app, plan, dev, open, None)
+    show::<false, H>(app, plan, LaunchUrl::default(), dev, open, None)
 }
 
 fn show<const MOTION: bool, H: Http + 'static>(
     app: api::App,
     plan: exact_plan::Plan,
+    entry: LaunchUrl,
     dev: bool,
     open: impl FnOnce(&api::App) -> Result<H, String> + Send + 'static,
     gesture: Option<Gesture>,
@@ -974,6 +932,7 @@ fn show<const MOTION: bool, H: Http + 'static>(
     window(
         app.name.clone(),
         Options {
+            entry,
             dev,
             gesture,
             reorder,
@@ -999,10 +958,15 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
+    entry: LaunchUrl,
     #[cfg(feature = "signed-updates")]
     witness: Option<updates::Witness>,
+    #[cfg(feature = "signed-live")]
+    live: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     canvas_exit: Option<Rc<Cell<canvas::Exit>>>,
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    follow_canvas_scale: bool,
     #[cfg(feature = "activities")]
     activities: Option<activity::Display>,
     #[cfg(feature = "providers")]
@@ -1047,10 +1011,15 @@ fn new_window(name: &str) -> Window {
 async fn session(
     name: String,
     Options {
+        entry,
         #[cfg(feature = "signed-updates")]
         witness,
+        #[cfg(feature = "signed-live")]
+        live,
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
         canvas_exit,
+        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+        follow_canvas_scale,
         #[cfg(feature = "activities")]
         activities,
         #[cfg(feature = "providers")]
@@ -1183,22 +1152,21 @@ async fn session(
         glib::Propagation::Proceed
     });
     window.add_controller(keys);
-    // The ground can be as wide as an overflowing image. Feeding its
-    // allocation back into layout prevents the next page from shrinking.
-    for axis in [scroll.hadjustment(), scroll.vadjustment()] {
-        let viewport = scroll.downgrade();
+    #[cfg(not(all(feature = "canvas-trial", exact_canvas_draw)))]
+    let follow_canvas_scale = false;
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    if follow_canvas_scale {
+        canvas::watch_window(&window, &scroll, input.clone());
+    }
+    if !follow_canvas_scale {
         let tx = input.clone();
-        axis.connect_page_size_notify(move |_| {
-            if let Some(port) = viewport.upgrade() {
-                let w = port.hadjustment().page_size() as i32;
-                let h = port.vadjustment().page_size() as i32;
-                if w > 0 && h > 0 {
-                    let _ = tx.send(Action::Size(w, h));
-                }
-            }
+        scroll::watch_size(&scroll, move |w, h| {
+            let _ = tx.send(Action::Size(w, h));
         });
     }
     let (close, mut closed) = unbounded();
+    #[cfg(feature = "signed-live")]
+    let display = live.map(|cancelled| updates::live::Display::new(cancelled, close.clone()));
     #[cfg(feature = "signed-updates")]
     let first = Cell::new(witness.map(|w| (w, close.clone())));
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -1207,13 +1175,11 @@ async fn session(
     let grouped = port.is_some();
     #[cfg(not(feature = "commands"))]
     let grouped = false;
-    if dev && !grouped {
-        let quit = close.clone();
-        thread::spawn(move || {
-            let _ = std::io::stdin().read(&mut [0]);
-            let _ = quit.unbounded_send(Ok(()));
-        });
-    }
+    let parent = (dev && !grouped).then(|| {
+        let source = worker::watch_parent(0, close.clone());
+        source.attach(None);
+        source
+    });
     #[cfg(feature = "commands")]
     if port.as_ref().is_some_and(|p| p.page) {
         let tx = input.clone();
@@ -1246,6 +1212,7 @@ async fn session(
         activities.map(|display| glib::spawn_future_local(display.serve(input.clone())));
     let (send, mut frames) = unbounded();
     let channels = worker::Channels {
+        entry,
         #[cfg(feature = "commands")]
         commands: commands.is_some(),
         #[cfg(feature = "commands")]
@@ -1335,6 +1302,8 @@ async fn session(
     let mut presentation = Box::pin(editor::serve(presentations, &window, state.card.clone()));
     window.present();
     let receipt_tx = state.input.clone();
+    #[cfg(feature = "signed-live")]
+    let clock_display = display.clone();
     window.frame_clock().unwrap().connect_after_paint(move |_| {
         let Some(ground) = mounted.upgrade() else {
             return;
@@ -1345,7 +1314,15 @@ async fn session(
             for (widget, focus) in clock.aim.take() {
                 scroll::reveal(&widget, focus);
             }
+            #[cfg(feature = "signed-live")]
+            if clock_display.is_some() && !ground.is_mapped() {
+                return;
+            }
             if let Some(receipt) = clock.pending.take() {
+                #[cfg(feature = "signed-live")]
+                if let Some(display) = &clock_display {
+                    display.painted(&ground, &receipt_tx, receipt);
+                }
                 #[cfg(feature = "signed-updates")]
                 if ground.is_mapped() {
                     if let Some((witness, close)) = first.take() {
@@ -1377,6 +1354,12 @@ async fn session(
                 }
                 break Ok(());
             }
+            #[cfg(feature = "signed-live")]
+            Either::Right((Some(Ok(frame)), _)) if display.is_some() => {
+                if let Some(display) = &display {
+                    display.present(frame, &mut state);
+                }
+            }
             Either::Right((Some(page), _)) => {
                 if let Err(error) = page.and_then(|frame| state.present(frame)) {
                     break Err(error);
@@ -1385,6 +1368,9 @@ async fn session(
             Either::Right((None, _)) => break Err("desktop worker closed".to_string()),
         }
     };
+    if let Some(parent) = parent {
+        parent.destroy();
+    }
     #[cfg(feature = "providers")]
     drop(presentation);
     let _ = state.input.send(Action::End);
@@ -1429,6 +1415,10 @@ async fn session(
     }
     window.destroy();
     drop(frames);
+    #[cfg(feature = "signed-live")]
+    if display.as_ref().is_some_and(|d| d.expired()) {
+        return result;
+    }
     worker.join().map_err(|_| "desktop worker failed")?;
     result
 }
