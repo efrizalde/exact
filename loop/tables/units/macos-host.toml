@@ -8,6 +8,7 @@ package = "exact-macos"
 paths = [
     "host/macos",
     "apple/clipboard/ClipboardCommands.swift",
+    "apple/selection/TextReplacement.swift",
     "apple/gradient/NativeGradient.swift",
     "apple/transform/TransitionTiming.swift",
     "apple/motion/KeyframeTracks.swift",
@@ -28,7 +29,6 @@ paths = [
     "apple/swift/LinkOffer.swift",
     "apple/swift/LocalDrop.swift",
     "apple/swift/ShareRequest.swift",
-    "apple/selection/TextReplacement.swift",
     "apple/swift/SnapAreas.swift",
     "apple/swift/Clock.c",
     "apple/tool/src/build/core_product.rs",
