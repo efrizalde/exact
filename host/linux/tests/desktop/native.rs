@@ -66,3 +66,33 @@ fn seeded_activation_only_advances_a_pending_frame_source() {
         );
     }
 }
+
+#[test]
+fn seeded_activation_accepts_one_idle_period_after_a_fast_refresh() {
+    use glib::{source::timeout_source_new, ControlFlow, Priority};
+    use std::time::Duration;
+    for (interval, remaining, advance) in [
+        (8333, 21428, true),
+        (8333, 25000, true),
+        (8333, 25001, false),
+        (4167, 20835, false),
+        (16667, 33335, false),
+        (20000, 40000, true),
+        (0, 1, false),
+        (-1, 1, false),
+    ] {
+        let source = timeout_source_new(
+            Duration::from_secs(1),
+            Some("[gtk] gdk_frame_clock_paint_idle"),
+            Priority::from(120),
+            || ControlFlow::Break,
+        );
+        let old = source.ready_time();
+        advance_frame(&source, old - remaining, interval);
+        assert_eq!(
+            source.ready_time(),
+            if advance { 0 } else { old },
+            "{interval} {remaining}"
+        );
+    }
+}

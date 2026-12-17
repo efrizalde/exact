@@ -171,6 +171,7 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
     let mut painted = paint_with::<HARDWARE>(
         view,
         navigation,
+        Palette::default(),
         None,
         pixels,
         &mut |_, _, _| false,
@@ -205,6 +206,7 @@ pub struct View<'a> {
 /// What a subtree inherits from above it.
 #[derive(Clone, Copy)]
 struct Inherited {
+    palette: Palette,
     moving: bool,
     origin: (f32, f32),
     clip: Clip,
@@ -216,6 +218,7 @@ pub fn paint(view: &View<'_>) -> Painted {
     paint_with::<false>(
         view,
         &Navigation::read(view.snapshot, view.companion, None),
+        Palette::default(),
         None,
         Vec::new(),
         &mut |_, _, _| false,
@@ -360,6 +363,7 @@ pub struct Effect {
 pub(crate) fn paint_with<const HARDWARE: bool>(
     view: &View<'_>,
     navigation: &Navigation,
+    palette: Palette,
     base: Option<Frame>,
     pixels: Vec<u32>,
     native: &mut impl Native,
@@ -380,6 +384,16 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     };
     if let Some(quads) = &mut batch {
         quads.clear();
+        // A fallback to pixels replays this ground before the other fills.
+        if palette.dark {
+            quads.push(Quad {
+                rect: surface,
+                clip: surface,
+                radius: 0,
+                glyph: None,
+                rgba: palette.role(exact_scene::ColourRole::Canvas).unwrap(),
+            });
+        }
     } else if let Some(base) = base {
         frame = base;
     } else {
@@ -393,10 +407,13 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         rows: None,
     };
     let whole = Inherited {
+        palette,
         moving: false,
         origin: (0.0, 0.0),
         clip: Clip::to(bounds),
-        ink: INK,
+        ink: palette
+            .role(exact_scene::ColourRole::CanvasText)
+            .unwrap_or(INK),
         alpha: 255,
     };
     for &root in view.snapshot.roots() {
@@ -530,7 +547,7 @@ fn node<const HARDWARE: bool>(
     let alpha =
         (from.alpha as f32 * meta.map_or(1.0, |m| m.opacity.clamp(0.0, 1.0))).round() as u32;
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
-    let own_ink = text_ink(snapshot, id);
+    let own_ink = from.palette.text_ink(snapshot, id);
     let ink = own_ink.unwrap_or(from.ink);
     let delegated = native.delegate(id, kind, rect);
     let grid = native.grid();
@@ -543,8 +560,10 @@ fn node<const HARDWARE: bool>(
                 || meta.is_some_and(|m| m.has_gesture || m.height_owner)));
     // The corners of the node's own shape, and its padding edge if it has a border.
     let (mut radii, mut padding) = (SQUARE, (rect, SQUARE));
-    if let Some(mut paint) =
-        box_paint(snapshot, id).filter(|_| !moving && !navigation.transparent(id))
+    if let Some(mut paint) = from
+        .palette
+        .box_paint(snapshot, id)
+        .filter(|_| !moving && !navigation.transparent(id))
     {
         radii = corners(&paint);
         if let Some(background) = sample.background {
@@ -688,29 +707,51 @@ fn node<const HARDWARE: bool>(
     }
 }
 
-// Scene role indices are one-based. A literal colour has no role.
-fn neutral(role: exact_scene::ColourRole) -> Option<u32> {
-    let id = (role as u8).checked_sub(1)?;
-    Some(exact_schema::metrics::role_of(id)?.neutral_light)
+/// The worker selects colors before handing a frame to the display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Palette {
+    pub dark: bool,
+    pub styled: bool,
 }
 
-pub(crate) fn text_ink(scene: &Snapshot, id: u32) -> Option<u32> {
-    scene
-        .row::<exact_scene::ColourRoles>(id)
-        .and_then(|(r, _)| neutral(r.text))
-        .or_else(|| scene.row::<TextColour>(id).map(|(r, _)| r.light))
-}
-
-pub(crate) fn box_paint(scene: &Snapshot, id: u32) -> Option<Paint> {
-    let mut paint = scene.row::<Paint>(id)?.0;
-    if let Some((roles, _)) = scene.row::<exact_scene::ColourRoles>(id) {
-        paint.background_light = neutral(roles.background).unwrap_or(paint.background_light);
-        paint.top_light = neutral(roles.top).unwrap_or(paint.top_light);
-        paint.right_light = neutral(roles.right).unwrap_or(paint.right_light);
-        paint.bottom_light = neutral(roles.bottom).unwrap_or(paint.bottom_light);
-        paint.left_light = neutral(roles.left).unwrap_or(paint.left_light);
+impl Palette {
+    pub fn pick(self, pair: [u32; 2]) -> u32 {
+        pair[usize::from(self.dark)]
     }
-    Some(paint)
+
+    // Scene role indices are one-based. A literal color has no role.
+    pub fn role(self, role: exact_scene::ColourRole) -> Option<u32> {
+        let id = (role as u8).checked_sub(1)?;
+        let r = exact_schema::metrics::role_of(id)?;
+        Some(self.pick([r.neutral_light, r.neutral_dark]))
+    }
+
+    pub fn text_ink(self, scene: &Snapshot, id: u32) -> Option<u32> {
+        scene
+            .row::<exact_scene::ColourRoles>(id)
+            .and_then(|(r, _)| self.role(r.text))
+            .or_else(|| {
+                scene
+                    .row::<TextColour>(id)
+                    .map(|(r, _)| self.pick([r.light, r.dark]))
+            })
+    }
+
+    pub fn box_paint(self, scene: &Snapshot, id: u32) -> Option<Paint> {
+        let mut p = scene.row::<Paint>(id)?.0;
+        let roles = scene
+            .row::<exact_scene::ColourRoles>(id)
+            .map(|(r, _)| *r)
+            .unwrap_or_default();
+        let color = |light, dark, role| self.role(role).unwrap_or_else(|| self.pick([light, dark]));
+        // The rasterizer and the GTK box both read the light slots of this local copy.
+        p.background_light = color(p.background_light, p.background_dark, roles.background);
+        p.top_light = color(p.top_light, p.top_dark, roles.top);
+        p.right_light = color(p.right_light, p.right_dark, roles.right);
+        p.bottom_light = color(p.bottom_light, p.bottom_dark, roles.bottom);
+        p.left_light = color(p.left_light, p.left_dark, roles.left);
+        Some(p)
+    }
 }
 
 fn corners(paint: &Paint) -> Radii {

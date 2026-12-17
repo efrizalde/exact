@@ -1496,6 +1496,7 @@ dependencies = [
  "exact-toolchain",
  "exact-toolchain-api",
  "exact-trust",
+ "exact-vector",
  "getrandom 0.3.4",
  "ring",
  "rustix",

@@ -478,8 +478,11 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
     } else {
         ""
     };
+    // The session opens the initial URL before the slots and guard table exist.
+    // Hoist only the binding so routeMove's typeof check waits for this assignment.
+    // routeGuardEnforce checks the initial stack before the first view.
     js.push_str(&format!(
-        "function routeAdmit(d){{\
+        "var routeAdmit=d=>{{\
 const origFull=d.url+(d.fragment?'#'+d.fragment:'');\
 let cur=d,hop=0,red=false;\
 while(hop++<routeRows.length){{\
@@ -498,7 +501,7 @@ cur=routeURL(t,true);red=true;moved=true;break;\
 if(!moved)break;\
 }}\
 if(red){{cur.redirected=true;cur.status=302;}}\
-return cur;}}"
+return cur;}};"
     ));
     let set_hold_true = if has_settled {
         "routeSetHold(true);"

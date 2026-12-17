@@ -495,13 +495,13 @@ impl Comparison {
         }
     }
 
-    /// Parse the authored substitution for Core without interning a keyboard
-    /// operand in the kernel's persistent dimension trees.
+    /// Bind live operands for Core without changing the authored substitution
+    /// kept in the kernel's persistent dimension trees.
     pub fn owner_expression(&self) -> Option<Node> {
         let Entry::Text { text, .. } = &self.0.value else {
             return None;
         };
-        owner::expression(text, true)
+        parse::owner_tree(text, true)
     }
 
     /// Resolve document fallbacks for Core before binding the reading box.

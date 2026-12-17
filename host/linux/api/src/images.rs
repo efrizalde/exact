@@ -200,6 +200,16 @@ impl Images {
         Ok(images)
     }
 
+    /// A source drawing trial reads the same files as the packager.
+    pub fn bundled(root: &Path, plan: &Plan) -> Result<Self, String> {
+        let images = Self::collect(root, plan)?;
+        if images.remote() {
+            return Err("Use only bundled images in a Linux drawing.".into());
+        }
+        images.check(plan)?;
+        Ok(images)
+    }
+
     pub(super) fn collect(root: &Path, plan: &Plan) -> Result<Self, String> {
         let mut images = Self::baked(plan)?;
         if !images.files.is_empty() {

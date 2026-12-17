@@ -1,9 +1,10 @@
 //! A signed drawing target is one installed binary pair and its Contract interface.
 use super::*;
+use exact_core_plan::presentation::literals::interface;
 use exact_delivery::encode_hex;
-use exact_plan::{bytecode::instructions, Opcode, Operand};
 
 pub const PREFIX: &str = "linux-x86_64/drawing-next-v1/";
+pub const LIVE_PREFIX: &str = "linux-x86_64/drawing-live-v1/";
 
 /// Saved with the native release so a content build never needs a Rust compiler.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,85 +30,15 @@ pub fn measure(mut file: impl std::io::Read) -> Result<[u8; 32], String> {
     Ok(hash.finalize().into())
 }
 
-// Keep table rows and string ids fixed. Only literal text and
-// style operands private to presentation may change. A query or action can
-// share either a string or a bytecode range with a label.
-fn interface(plan: &Plan) -> Result<Plan, String> {
-    let mut fixed = plan.clone();
-    for b in fixed.bindings.to_mut().iter_mut() {
-        if b.kind != BindingKind::Style
-            && !(b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
-        {
-            continue;
-        }
-        let mut body = instructions(plan.code(b.expr));
-        if let Some(Ok(i)) = body.next() {
-            if matches!(i.op, Opcode::Str | Opcode::Number)
-                && body
-                    .next()
-                    .is_some_and(|v| v.is_ok_and(|v| v.op == Opcode::Return))
-                && body.next().is_none()
-            {
-                b.expr = Default::default();
-            }
-        }
-    }
-    let mut keep = vec![false; plan.strings.len()];
-    fixed.each_table_string(&mut |s| keep[s.0 as usize] = true);
-    // The compiler interns identical expressions. A label may stop sharing
-    // a literal with a query, shifting the offsets of all later programs.
-    let mut moved = std::collections::HashMap::new();
-    let mut code = Vec::new();
-    let mut valid = true;
-    fixed.each_code_mut(&mut |c| {
-        if !valid || c.len == 0 {
-            return;
-        }
-        if let Some(offset) = moved.get(c) {
-            c.offset = *offset;
-            return;
-        }
-        let body = plan.code(*c);
-        if code.len() + body.len() > plan.code.len() {
-            valid = false;
-            return;
-        }
-        let offset = code.len() as u32;
-        moved.insert(*c, offset);
-        c.offset = offset;
-        code.extend_from_slice(body);
-        for instruction in instructions(body) {
-            let Ok(i) = instruction else {
-                valid = false;
-                return;
-            };
-            for (kind, arg) in i.op.operands().iter().zip(i.args) {
-                if matches!(kind, Operand::Str) {
-                    let Some(used) = keep.get_mut(arg as usize) else {
-                        valid = false;
-                        return;
-                    };
-                    *used = true;
-                }
-            }
-        }
-    });
-    if !valid {
-        return Err("Invalid code in a Linux drawing plan.".into());
-    }
-    fixed.code = code.into();
-    for (index, used) in keep.into_iter().enumerate() {
-        if !used {
-            fixed.strings.set(index, "");
-        }
-    }
-    Ok(fixed)
-}
-
 fn target(app: &App, plan: &Plan) -> Result<String, String> {
     let bytes = crate::encode(app, &interface(plan)?)?;
+    let prefix = if live::receipt(app).is_some_and(|r| r.live_drawing()) {
+        LIVE_PREFIX
+    } else {
+        PREFIX
+    };
     Ok(format!(
-        "{PREFIX}{}",
+        "{prefix}{}",
         encode_hex(package::blob(&bytes).sha256)
     ))
 }

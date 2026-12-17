@@ -121,10 +121,10 @@ pub(super) fn refresh_assets(bundle: &Path, app_dir: &Path, copy: bool) -> Resul
 }
 
 /// The image consumer has the same C surface, selected by its generated host registry.
-pub(super) fn image_api() -> Result<(String, String)> {
-    image_api_from(include_str!("../../../include/Session.h"))
+pub(super) fn image_api(admission: bool) -> Result<(String, String)> {
+    image_api_from(include_str!("../../../include/Session.h"), admission)
 }
-fn image_api_from(source: &str) -> Result<(String, String)> {
+fn image_api_from(source: &str, admission: bool) -> Result<(String, String)> {
     for implementation in [
         include_str!("../../../src/snapshot.rs"),
         include_str!("../../../src/revision.rs"),
@@ -141,7 +141,17 @@ fn image_api_from(source: &str) -> Result<(String, String)> {
         }
     }
     let (mut header, mut swift) = (String::new(), String::new());
-    for line in source.lines().filter(|l| l.ends_with(';')) {
+    // The flat admission block in Session.h also guards the callback types.
+    let mut omit = false;
+    for line in source.lines() {
+        match line {
+            "#ifdef SCENE_ADMISSION" => omit = !admission,
+            "#endif" => omit = false,
+            _ => {}
+        }
+        if omit || !line.ends_with(';') {
+            continue;
+        }
         let Some(start) = line.find("exact_") else {
             continue;
         };
@@ -182,17 +192,30 @@ mod tests {
     #[test]
     fn seeded_image_api_hooks_refuse_missing_and_duplicate_declarations() {
         let source = include_str!("../../../include/Session.h");
-        image_api_from(source).unwrap();
+        image_api_from(source, true).unwrap();
         let anchor = "void *exact_snapshot_create(void);";
         assert_eq!(source.matches(anchor).count(), 1);
         for seed in [
             source.replace(anchor, ""),
             source.replace(anchor, &anchor.repeat(2)),
         ] {
-            assert!(image_api_from(&seed)
+            assert!(image_api_from(&seed, true)
                 .unwrap_err()
                 .to_string()
                 .contains("restore exactly one"));
+        }
+    }
+
+    #[test]
+    fn image_snapshot_exports_follow_scene_admission() {
+        for admission in [false, true] {
+            let (header, swift) = image_api(admission).unwrap();
+            for suffix in ["visit_titles", "title", "apply_measured"] {
+                let name = format!("exact_images_snapshot_{suffix}");
+                assert_eq!(header.contains(&name), admission);
+                assert_eq!(swift.contains(&name), admission);
+            }
+            assert!(header.contains("exact_images_snapshot_visit_reorders"));
         }
     }
 

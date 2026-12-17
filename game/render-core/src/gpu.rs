@@ -526,6 +526,11 @@ impl Gpu {
             for (b, mirror) in mirrors.iter_mut().enumerate() {
                 let have = self.made[i].buffers[b];
                 let stride = mirror.stride() as u64;
+                // Between frames a table can outgrow its buffer and shrink back
+                // before upload. Drop retired rows even when reusing the buffer.
+                if !self.fault(RenderFault::RetainedMirrorTails) {
+                    mirror.truncate(wants[b]);
+                }
                 let (buffer, capacity) = match have {
                     Some(pair) if pair.1 >= wants[b] => pair,
                     _ => {
@@ -535,9 +540,6 @@ impl Gpu {
                         let capacity = mirror::capacity(wants[b]);
                         let buffer = self.buffer(w, stride * capacity as u64, BufferUsage::STORAGE);
                         self.made[i].buffers[b] = Some((buffer, capacity));
-                        if !self.fault(RenderFault::RetainedMirrorTails) {
-                            mirror.truncate(wants[b]);
-                        }
                         mirror.mark_all();
                         grown = true;
                         (buffer, capacity)

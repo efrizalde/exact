@@ -448,3 +448,65 @@ fn duo_arrange_options_follow_the_visit_and_release_with_the_capability() {
     assert_eq!(payload(&scene, root), None);
     assert_eq!(payload(&scene, next), None);
 }
+
+/// A visit's first keyed child owns its fit detent. A sibling with the
+/// same key can receive a controller allocation without inheriting it.
+#[test]
+fn only_the_presented_owner_uses_the_fit_detent() {
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+    order "/order" modal detents="fit-content,large"
+component App
+  action dismiss
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="dismiss" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` position="absolute" inset=0
+        else
+          column navigationKey=`${e.id}` position="absolute" top=0 left=0 width="100%" testId="sheet"
+            column height=120
+          column navigationKey=`${e.id}` position="absolute" top=0 left=0 width="100%" testId="peer"
+            column height=120
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    engine.open("/order").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let sheet = mounted(&mut engine, &scene, "sheet");
+    let peer = mounted(&mut engine, &scene, "peer");
+    assert!(scene
+        .entries()
+        .iter()
+        .any(|(e, _)| e.node == sheet.node && e.modal_group != 0));
+    for top in [47., 22.] {
+        let sample = OwnerSample {
+            width: 400.,
+            height: 600.,
+            safe_area: SafeAreaInsets {
+                top,
+                ..Default::default()
+            },
+            cover: 0,
+        };
+        for id in [sheet, peer] {
+            assert_eq!(
+                engine.update_controller(id, sample, None, [16., 16.]),
+                Verdict::Accepted
+            );
+            sync_snapshot(&mut engine, &mut scene);
+        }
+        assert_eq!(
+            node_frame(&mut engine, &scene, "sheet"),
+            (0., top, 400., 120.)
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "peer"),
+            (0., top, 400., 600. - top)
+        );
+    }
+}

@@ -607,7 +607,7 @@ fn nested(
                 site["button_layout"] = serde_json::json!(layout);
             }
             if let Some(selection) =
-                crate::provenance::selection_expression(&census.selections, id, scope)?
+                crate::provenance::selection_expression(plan, &census.selections, id, scope)?
             {
                 if retained_modes {
                     choice = format!(",selection:()=>{selection}");

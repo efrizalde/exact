@@ -429,6 +429,29 @@ fn exercise_search(worker: bool) {
 }
 
 #[test]
+#[ignore = "checks region-only style reads in a split window"]
+fn header_search_regions() {
+    let source = include_str!("search.contract")
+        .replace(
+            "var(--exact-safe-area-inset-left)",
+            "var(--exact-layout-margins-inset-left, 9px)",
+        )
+        .replace(
+            "var(--exact-safe-area-inset-right)",
+            "env(-exact-readable-content-corners-inset-right, 9px)",
+        );
+    assert!(!source.contains("--exact-safe-area-inset-"));
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Regions",
+            &source,
+            include_str!("SearchWindow.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "grows a controlled editor on the worker"]
 fn growing_on_appkit() {
     exercise_growth(true);

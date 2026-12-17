@@ -1102,6 +1102,26 @@ fn inset_reads_select_appkit_samples_without_changing_window_style() {
             r#"padding-right="var(--exact-safe-area-inset-right)""#,
             true,
         ),
+        (
+            r#"height="var(--exact-layout-margins-inset-top, 1px)""#,
+            true,
+        ),
+        (
+            r#"padding-left="var(--exact-safe-area-corners-inset-left)""#,
+            true,
+        ),
+        (
+            r#"padding-right="env(-exact-readable-content-inset-right)""#,
+            true,
+        ),
+        (
+            r#"height=(opened == 0 ? "10px" : "env( -exact-layout-margins-corners-inset-top )")"#,
+            true,
+        ),
+        (
+            r#"padding-bottom="max(12px, var(--exact-readable-content-corners-inset-bottom))""#,
+            true,
+        ),
         (r#"height="env(safe-area-inset-top)""#, true),
         (
             r#"height=(opened == 0 ? "10px" : "env( safe-area-inset-bottom )")"#,

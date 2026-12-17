@@ -173,6 +173,7 @@ fn swift_files_are_formatted() {
         "native-views",
         "glass",
         "shadow",
+        "system-bars",
         "motion",
         "list-placement",
         "tabs",
@@ -570,11 +571,14 @@ fn apple_multi_window_and_split_host_w1_invariants_hold_1212_003() {
     assert!(!split.contains("defaultSidebarWidth"));
 
     // 3. Retired ModalOnCompact groups are dismissed & cleared before column sync.
-    let (_, present) = nav.split_once("func presentEntries(").unwrap();
+    let method = |signature: &str| {
+        let (_, body) = nav.split_once(signature).unwrap();
+        body.split_once("\n  }").unwrap().0
+    };
+    let present = method("func presentEntries(");
     let (before_sync, _) = present.split_once("syncSplitColumns(").unwrap();
     assert!(before_sync.contains("retireModals(keeping: desiredModalGroups,"));
-    let (_, helper) = nav.split_once("private func retireModals(").unwrap();
-    let (retire, _) = helper.split_once("\n  }").unwrap();
+    let retire = method("private func retireModals(");
     let (before_dismiss, arguments) = retire.split_once("modals.retire(").unwrap();
     assert!(before_dismiss.contains("clearModalInteractiveState(group, nav)"));
     assert!(arguments.trim_start().starts_with("keeping: keeping,"));
@@ -1052,7 +1056,18 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(tabs.contains("view.autoresizingMask = []"));
     assert!(tabs.contains("layer.removeFromSuperlayer()"));
     assert!(tabs.contains("multiColumn = session.splitColumnCount(outletNode) > 1"));
-    assert!(tabs.contains("if selectedTabIndex >= 0 && selectedTabIndex < slotControllers.count"));
+    let fallback = tabs
+        .split_once("private func activeContainerController(")
+        .unwrap()
+        .1
+        .split_once("\n  }")
+        .unwrap()
+        .0;
+    assert!(fallback.contains("if slotControllers.indices.contains(selectedTabIndex)"));
+    assert!(fallback.contains("return slotControllers[selectedTabIndex]"));
+    assert!(fallback
+        .trim_end()
+        .ends_with("return slotControllers.first"));
 
     // 4. SceneTextArea: FieldCompletion + FieldKeys support, UIScrollView exclusions, recycle reset.
     let area = include_str!("../swift/TextArea.swift");
@@ -1188,6 +1203,7 @@ class UIViewController {}
 FALLBACK
 SUPPORT
 struct UIWindowScene {}
+func makeWindowScreen(_ scene: UIWindowScene) -> ScreenController { ScreenController() }
 struct Context { let url: URL }
 struct Options { let userActivities: [NSUserActivity]; let urlContexts: [Context] }
 struct Session { let stateRestorationActivity: NSUserActivity? }

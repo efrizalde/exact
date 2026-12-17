@@ -156,7 +156,7 @@ fn ibex_carrier_hooks_are_empty_stubs_until_opted_in() {
     assert!(super::GESTURE_BRIDGE_C_HEADER.contains(
         "bool exact_gesture_reorder_sync_snapshot(void *, const void *, ExactReorderVisit, double, void *, ExactReorderListQuery, ExactReorderHandleEmit);"
     ));
-    let (image_header, image_swift) = crate::build::images::image_api().unwrap();
+    let (image_header, image_swift) = crate::build::images::image_api(false).unwrap();
     assert!(image_header.contains(
         "void exact_images_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);"
     ));
@@ -439,26 +439,24 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
     .unwrap();
     assert!(crate::selection::fold_env(&split_plan));
 
-    let plain_viewport_pointer = contract::compile(
-        "type Viewport = {\n  pointer: string,\n}\ncomponent App:\n  resource vp = exactViewport() as shape Viewport\n  view:\n    text vp.pointer\n",
-    )
-    .unwrap();
-    assert!(!crate::selection::fold_env(&plain_viewport_pointer));
-    assert!(!crate::selection::viewport_preferences(
-        &plain_viewport_pointer
-    ));
-    for (name, ty) in [
-        ("prefersReducedMotion", "bool"),
-        ("prefersReducedTransparency", "bool"),
-        ("prefersContrast", "string"),
-        ("prefersColorScheme", "string"),
+    for (name, ty, selected) in [
+        ("pointer", "string", false),
+        ("prefersReducedMotion", "bool", true),
+        ("prefersReducedTransparency", "bool", true),
+        ("prefersContrast", "string", true),
+        ("prefersColorScheme", "string", true),
+        ("screenReader", "string", true),
     ] {
         let source = format!(
             "type V = {{ {name}: {ty} }}\ncomponent App:\n  resource v = exactViewport() as shape V\n  view:\n    text `${{v.{name}}}`\n"
         );
         let plan = contract::compile(&source).unwrap();
-        assert!(crate::selection::viewport_preferences(&plan), "{name}");
-        assert!(crate::selection::fold_env(&plan), "{name}");
+        assert_eq!(
+            crate::selection::viewport_preferences(&plan),
+            selected,
+            "{name}"
+        );
+        assert_eq!(crate::selection::fold_env(&plan), selected, "{name}");
     }
 }
 

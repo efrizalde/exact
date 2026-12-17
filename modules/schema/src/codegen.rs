@@ -827,14 +827,12 @@ mod linux;
 
 /// Emit the worker and GTK bindings of a Linux package (LLP 1231.000 D29).
 pub fn generate_linux(schema: &ModuleSchema) -> Result<String, String> {
-    if !schema.streams.is_empty()
-        || !schema.published_values.is_empty()
-        || (schema.operations.is_empty() && schema.views.is_empty())
-    {
-        return Err(format!(
-            "{} requires an unsupported Linux module surface",
-            schema.package_id
-        ));
+    let id = &schema.package_id;
+    if !schema.streams.is_empty() || !schema.published_values.is_empty() {
+        return Err(format!("Linux has no streams or published values for {id}"));
+    }
+    if schema.operations.is_empty() && schema.views.is_empty() {
+        return Err(format!("{id} needs an operation or view on Linux"));
     }
     let mut out = rust_bindings(schema, "core", true)?.content;
     out.push_str("pub use exact_linux::providers::Context;\n");

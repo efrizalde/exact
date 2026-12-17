@@ -250,6 +250,7 @@ fn append(text: &mut String, raw: &str, space: u8) {
 pub(super) fn runs(
     scene: &exact_scene::Snapshot,
     companion: &exact_core_engine::TerminalCompanion,
+    palette: crate::paint::Palette,
     node: u32,
     title: &mut String,
 ) -> Vec<Run> {
@@ -268,7 +269,7 @@ pub(super) fn runs(
         runs.push(from_meta(
             m,
             title.len() as u32,
-            crate::paint::text_ink(scene, id),
+            palette.text_ink(scene, id),
         ));
     }
     if !companion

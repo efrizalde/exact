@@ -1,6 +1,13 @@
 //! Optional native scene readers selected from property and style declarations.
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, StrId};
 
+/// Asset paths must resolve inside the app bundle on every host.
+pub fn bundled_tab_icon(src: &str) -> bool {
+    src.starts_with("assets/")
+        && src.ends_with(".png")
+        && !src.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
 /// Native fields accept a password or a keyboard from the scene table.
 /// Live type changes use the field hint reader's fallback (LLP 1246.000).
 pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
@@ -655,6 +662,33 @@ mod rows {
             let cover = viewport_cover(&value)?;
             let row = exact_scene::ViewportFit::new(node, cover);
             exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
+        }
+        if let Some(set) = props.carried() {
+            let code = |key: PropId, choices: &[&str]| {
+                let Some(Value::Str(text)) = set.get(key as u16) else {
+                    return 0;
+                };
+                text.with_str(|s| {
+                    choices
+                        .iter()
+                        .position(|&v| s == v)
+                        .map_or(0, |i| i as u32 + 1)
+                })
+            };
+            let style = code(
+                PropId::StatusBarStyle,
+                &["auto", "light-content", "dark-content"],
+            );
+            let visibility = match set.get(PropId::SystemBarsHidden as u16) {
+                Some(Value::Bool(false)) => 1,
+                Some(Value::Bool(true)) => 2,
+                _ => 0,
+            };
+            if style != 0 || visibility != 0 {
+                let fade = code(PropId::StatusBarAnimation, &["fade"]);
+                let row = exact_scene::SystemBars::new(node, style, visibility, fade);
+                exact_scene::SystemBars::of_mut(sides).insert(row.key(), (row, String::new()));
+            }
         }
         Ok(())
     }

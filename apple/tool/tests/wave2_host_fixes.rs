@@ -1001,9 +1001,18 @@ const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
 
 #[test]
 fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
-    let chrome_path = repo_root().join("apple/swift/Chrome.swift");
-    let chrome_src = fs::read_to_string(&chrome_path).unwrap();
+    let swift = repo_root().join("apple/swift");
+    let navigation = fs::read_to_string(swift.join("Navigation.swift")).unwrap();
+    let start = navigation.find("  func layoutEntries()").unwrap();
+    let end = start + navigation[start..].find("\n  }").unwrap() + 4;
+    let chrome_src = format!(
+        "{}\nextension SessionView {{\n{}\n}}\n",
+        fs::read_to_string(swift.join("Chrome.swift")).unwrap(),
+        &navigation[start..end]
+    );
     let tmp = tempfile::tempdir().unwrap();
+    let chrome_path = tmp.path().join("Chrome.swift");
+    fs::write(&chrome_path, &chrome_src).unwrap();
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("chrome_bar_items");
 
@@ -1066,6 +1075,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let badge_src = fs::read_to_string(&badge_path).unwrap();
     for (from, to, failure) in [
         (
+            "orderParents.contains(ObjectIdentifier(parent))\n        {",
+            "true\n        {",
+            "navigation raised the document above native scroll chrome",
+        ),
+        (
             "barButton.applyTint(id, in: s, host: self)",
             "_ = id",
             "symbol item lost its authored foreground",
@@ -1074,6 +1088,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "guard next != foreground else { return }",
             "guard foreground == nil else { return }",
             "foreground change missed or replaced the symbol item",
+        ),
+        (
+            "s.role(id) == .group ? id : group",
+            "group",
+            "nested toolbar group lost its boundary",
         ),
         (
             "item is ProjectedBarButton ? replacements.next() : item",

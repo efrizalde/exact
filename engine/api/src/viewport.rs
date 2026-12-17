@@ -266,7 +266,8 @@ pub struct ViewportSample {
     pub regions: LayoutRegions,
     pub keyboard_height: f32,
     pub fold: ViewportFold,
-    /// System preferences in plan order. Bit 31 marks a linked, available pane controller.
+    /// System preferences in plan order. Bit 30 requests compact automatic splits.
+    /// Bit 31 marks a linked, available pane controller.
     pub preferences: u32,
 }
 

@@ -362,7 +362,7 @@ pub(crate) fn node_styles(
         let key = format!("style {site}:{}", id.name());
         census.want(key.clone());
         if part(id).is_some()
-            || census.pointer.style(site, id)
+            || census.pointer.supplies_default(site, id)
             || (node.node_type == exact_kernel_style::NodeType::SvgPattern && pattern_length(id))
         {
             census.record(key, "markup");

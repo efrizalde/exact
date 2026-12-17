@@ -3,6 +3,7 @@
 use exact_layout::*;
 use exact_text::{
     items::{Cell, Flow, Item, ItemKind, Items},
+    linebreak::{css_breaks, CssBreak},
     lines::{Prepared, Settings},
 };
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -12,14 +13,22 @@ const CAPTURES: &str = include_str!("breaks.txt");
 
 struct CountingAlloc;
 
+thread_local! {
+    static PEAK_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static LIVE_ALLOCS: AtomicUsize = AtomicUsize::new(0);
+
+fn allocated(bytes: usize) {
+    let live = LIVE_BYTES.fetch_add(bytes, Ordering::Relaxed) + bytes;
+    PEAK_BYTES.set(PEAK_BYTES.get().max(live));
+}
 
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
-            LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            allocated(layout.size());
             LIVE_ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
         ptr
@@ -35,7 +44,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let next = unsafe { System.realloc(ptr, layout, new_size) };
         if !next.is_null() {
             if new_size >= layout.size() {
-                LIVE_BYTES.fetch_add(new_size - layout.size(), Ordering::Relaxed);
+                allocated(new_size - layout.size());
             } else {
                 LIVE_BYTES.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
             }
@@ -222,4 +231,43 @@ fn prepared_rust_heap_footprint_on_corpus() {
         per_para + 1024.0 > CEILING_B_PER_PARA,
         "expected ceiling {CEILING_B_PER_PARA:.1} to catch a +1 KiB/para regression"
     );
+    let mut text = "Latin עברית كتب ".repeat(256);
+    check_editable_breaks(&text);
+    text.push('x');
+    check_editable_breaks(&text);
+}
+
+fn check_editable_breaks(text: &str) {
+    let items = Items::plain(text);
+    let style = TextStyle {
+        overflow_wrap: OverflowWrap::Anywhere,
+        white_space: WhiteSpace::PreWrap,
+        ..Default::default()
+    };
+    let mut shaper = DeterministicShaper::default();
+    let before = LIVE_BYTES.load(Ordering::Relaxed);
+    PEAK_BYTES.set(before);
+    let p = Prepared::new_editable(
+        &items,
+        std::slice::from_ref(&style),
+        Settings::default(),
+        &mut shaper,
+    )
+    .unwrap();
+    let peak = PEAK_BYTES.get() - before;
+    let count = text.chars().count();
+    assert_eq!(p.breaks.len(), count);
+    let states = &p.edit.as_ref().unwrap().break_states;
+    assert_eq!(states.len(), count);
+    let expected = css_breaks(text, (&style).into(), &mut shaper);
+    assert_eq!(expected.len(), count);
+    for ((point, &pair), b) in p.breaks.iter().zip(states).zip(expected) {
+        assert_eq!((point.byte(), point.kind), (b.byte, b.kind));
+        assert_eq!(pair, (b.state, b.after_lookahead));
+    }
+    // A second list of full break records would exceed the limit.
+    let duplicate = count * size_of::<CssBreak>();
+    eprintln!("editable breaks {count}, peak {peak}, extra list {duplicate}");
+    assert!(peak <= 216 * count);
+    assert!(peak + duplicate > 216 * count);
 }

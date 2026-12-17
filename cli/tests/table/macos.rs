@@ -70,7 +70,9 @@ fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
             fix.contains(repair) && issue.message.contains(fix),
             "{issue:?}"
         );
-        assert!(out.text.contains(fix), "{}", out.text);
+        let rendered = exact_cli::render::envelope(&out);
+        assert!(rendered.contains(&issue.message), "{rendered}");
+        assert_eq!(exact_diag::render(issue).matches(fix).count(), 1);
         assert!(!scratch.0.join(".exact/build/macos").exists());
     };
     let command = "exact check macos --strict";
