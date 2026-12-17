@@ -178,3 +178,83 @@ fn seeded_drag_walks_ancestors_once_and_closes_only_the_remaining_previews() {
         "Trail P/0:14C/0:5/0:7cpP/0:14C/0:7DpE"
     );
 }
+
+#[test]
+fn sheet_card_frames_use_the_receiving_viewport() {
+    use exact_engine_api::{ContentOwnerId, OwnerSample, SafeAreaInsets};
+    let plan = contract::compile(r#"
+routes nav:
+  home "/":
+    picker "/picker" modal
+component App:
+  state trace = ""
+  action open:
+    nav = push(nav, "/picker")
+  action locate(e: DragEvent):
+    let card = frame("tile")
+    trace = trace + `${e.items.length}:${e.clientX - card.x}/${e.clientY - card.y},`
+  view:
+    main navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            button "Show" press=open testId="show"
+        if e.name == "picker":
+          column navigationKey=`${e.id}` position="absolute" inset=0 testId="owner":
+            column padding-top="var(--exact-safe-area-inset-top, 0px)" padding-left="var(--exact-safe-area-inset-left, 0px)":
+              view id="tile" testId="tile" width=180 height=54 dropAccept="x-exact/card" dragover=locate drop=locate:
+                text "Destination"
+              link href="/" testId="card" draggable=true dataTransfer=DataTransfer(text="Peak", type="x-exact/card", data="42"):
+                text "Card"
+              text trace testId="result"
+"#).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    let present = |engine: &mut exact_core_engine::CoreEngine, scene: &mut Snapshot| {
+        let ack = received(engine, scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    };
+    engine.open("/").unwrap();
+    present(&mut engine, &mut scene);
+    let node = find(&mut engine, "show").unwrap();
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    present(&mut engine, &mut scene);
+    let node = find(&mut engine, "owner").unwrap();
+    let owner = ContentOwnerId {
+        node,
+        generation: scene.item(node).unwrap().node.generation,
+    };
+    let resize =
+        |engine: &mut exact_core_engine::CoreEngine, scene: &mut Snapshot, height, left, top| {
+            let sample = OwnerSample {
+                width: 290.,
+                height,
+                cover: 1,
+                safe_area: SafeAreaInsets {
+                    left,
+                    top,
+                    ..Default::default()
+                },
+            };
+            assert_eq!(engine.update_owner(owner, Some(sample)), Verdict::Accepted);
+            present(engine, scene);
+        };
+    resize(&mut engine, &mut scene, 280., 17., 29.);
+    let card = find(&mut engine, "card").unwrap();
+    let tile = find(&mut engine, "tile").unwrap();
+    let source = engine.drag_source(card).unwrap();
+    let mut drag = engine.begin_drag(&source).unwrap().unwrap();
+    let path = [(engine.drop_receiver(tile).unwrap(), [52., 47., 35., 18.])];
+    engine.preview_drag(&mut drag, &path).unwrap();
+    present(&mut engine, &mut scene);
+    resize(&mut engine, &mut scene, 452., 8., 61.);
+    let receiver = engine.drop_receiver(tile).unwrap();
+    assert!(engine
+        .drop_item(&mut drag, &receiver, [43., 79., 35., 18.])
+        .unwrap());
+    engine.end_drag(drag).unwrap();
+    present(&mut engine, &mut scene);
+    let label = find(&mut engine, "result").unwrap();
+    assert_eq!(scene.row::<Text>(label).unwrap().1, "0:35/18,1:35/18,");
+}

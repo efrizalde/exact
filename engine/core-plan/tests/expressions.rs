@@ -1225,6 +1225,10 @@ fn uikit_accepts_closed_rotation_choices_only() {
         );
         Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap()
     };
+    let tilt = plan(r#"(turned ? "-5deg" : "5deg") transition="rotate 250ms linear""#);
+    exact_core_link::admit_ios(&tilt, false).unwrap();
+    let spatial = plan(r#"(turned ? "x 5deg" : "5deg") transition="rotate 250ms linear""#);
+    assert!(exact_core_link::admit_ios(&spatial, false).is_err());
     let p = plan(r#"(turned ? "0.25turn 1 2 3" : "-45deg")"#);
     exact_core_link::admit_ios(&p, false).unwrap();
     assert!(uikit_with_controls(&p).missing.is_empty());
@@ -1490,3 +1494,6 @@ fn division_is_ieee_and_a_non_finite_quotient_refuses_the_turn() {
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(text(&s), "1.75");
 }
+
+#[path = "expressions/keyed.rs"]
+mod keyed;

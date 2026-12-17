@@ -285,6 +285,10 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
     }
     return ScrollPolicyPan(target: nil, action: nil)
 }
+@MainActor func outerShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] {
+    if CommandLine.arguments.contains("--omit-fade-shadow") { return [] }
+    return view.shadows[id] ?? []
+}
 func syncBoxShadowTransformHook(_: SessionView, _: UInt32, _: CATransform3D) {}
 func reapplyMotionTransformsHook(_: SessionView, _: SceneRevision) {}
 func presentsTransforms(_: SessionView) -> Bool { true }
@@ -380,6 +384,7 @@ func observeLaunchForeground(_ screen: ScreenController) {}
 typealias PlatformLabel = UILabel
 final class SessionView: UIView {
     var moves: [CGFloat] = []
+    var shadows: [UInt32: [CALayer]] = [:]
     let identity: UInt64
     var snapshot: Snapshot? = Snapshot()
     var views: [UInt32: UIView] = [:]
@@ -689,6 +694,17 @@ final class SessionView: UIView {
         check(box.layer.animation(forKey: "exact.transform.translation.x") == nil,
               "resizing started a second scale transition")
 
+        row.transitions = 128
+        row.axis_z = 1
+        row.rotate_timing.duration = 0.25
+        present(1)
+        row.angle = 90
+        present(1)
+        let turn = box.layer.animation(forKey: "exact.transform.rotation.z") as? CABasicAnimation
+        check((turn?.fromValue as? NSNumber)?.doubleValue == 0, "rotation missed the initial angle")
+        check((turn?.toValue as? NSNumber)?.doubleValue == Double.pi / 2, "rotation needs radians")
+        row.angle = 0
+
         let name = "exact.backgroundColor"
         let red = UIColor.red.cgColor
         let blue = UIColor.blue.cgColor
@@ -829,6 +845,39 @@ final class SessionView: UIView {
             s.paint = nil
             style(id)
         }
+
+        // The highlight is transparent until a drag enters. Its outer shadows are siblings.
+        let outer = [CALayer(), CALayer()]
+        shadows[id] = outer
+        let fadeKey = "exact.opacity"
+        row.transitions = 2
+        row.opacity_timing.duration = 0.15
+        s.transform = row
+        presenter.sync(id, on: self)
+        func highlight(_ opacity: Float) {
+            effect.opacity = opacity
+            s.effects[id] = effect
+            applyNativeAppearance(id)
+            presenter.finish(in: self)
+        }
+        highlight(0)
+        let hidden = outer.allSatisfy { $0.opacity == 0 }
+        highlight(0.75)
+        let shown = outer.allSatisfy { $0.opacity == 0.75 }
+        let clock = box.layer.animation(forKey: fadeKey) as? CABasicAnimation
+        presenter.finish(in: self)
+        let follows = outer.allSatisfy { l in
+            let fade = l.animation(forKey: fadeKey) as? CABasicAnimation
+            return fade != nil && fade?.beginTime == clock?.beginTime &&
+                fade?.duration == clock?.duration && (fade?.toValue as? NSNumber)?.doubleValue == 0.75
+        }
+        _ = presenter.release(id)
+        check(hidden && shown && follows && outer.allSatisfy { $0.animation(forKey: fadeKey) == nil },
+              "the outer shadows did not follow the highlight opacity")
+        shadows.removeValue(forKey: id)
+        s.effects.removeValue(forKey: id)
+        applyNativeAppearance(id)
+        row.transitions = 1
 
         // An action can remove a transition on its very first movement.
         row.touch_action = 4 | 8
@@ -1155,6 +1204,10 @@ final class SessionView: UIView {
             (
                 &["--flush-gesture"][..],
                 serde_json::json!(["gesture drew before the rest of the frame"]),
+            ),
+            (
+                &["--omit-fade-shadow"][..],
+                serde_json::json!(["the outer shadows did not follow the highlight opacity"]),
             ),
             (
                 &["--omit-gesture-shadow"][..],

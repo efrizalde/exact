@@ -184,7 +184,7 @@ unsafe fn check_resize(
         _ => panic!("expected one pending repaint"),
     };
     window.activate(0);
-    let name = &window.fields.get().unwrap()[0];
+    let name = &window.children().fields[0];
     let start = caret(name.hwnd)?;
     let type_char = |ch: char| name.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(0));
 
@@ -214,7 +214,7 @@ unsafe fn check_resize(
         let second = caret(name.hwnd)?;
         assert!(second.left > first.left);
         window.activate(1);
-        caret(window.fields.get().unwrap()[1].hwnd)?;
+        caret(window.children().fields[1].hwnd)?;
         assert_ne!(edge(), focused);
         window.activate(0);
         assert_eq!(edge(), focused);
@@ -295,6 +295,7 @@ unsafe fn check_resize(
 enum Trial<'a> {
     Services(&'a [InputScope]),
     Submit,
+    ReadOnly,
     Reflow,
 }
 
@@ -303,10 +304,13 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     let (send, received) = sync_channel(1);
     let window = Window {
         hwnd,
+        routed: plan.routed(),
         outbox: RefCell::new(queue),
         received,
-        fields: OnceCell::new(),
-        buttons: OnceCell::new(),
+        children: RefCell::default(),
+        installing: Cell::default(),
+        #[cfg(feature = "gpu-fields")]
+        device: Default::default(),
         last: Cell::default(),
         closing: Cell::new(false),
         redraw: Cell::new(Redraw::Idle),
@@ -316,7 +320,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::Services(_) => {
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         }
-        Trial::Reflow => {
+        Trial::Reflow | Trial::ReadOnly => {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         Trial::Submit => (),
@@ -341,6 +345,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     show(&mut form, page, view, false);
     let scopes = match trial {
         Trial::Submit => return actions::check_submit(&window, &mut form, &events),
+        Trial::ReadOnly => return reflow::check_read_only(&window, &events),
         Trial::Reflow => return reflow::check(&window, &mut form, &events),
         Trial::Services(scopes) => scopes,
     };
@@ -350,7 +355,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         let client = manager.Activate()?;
         for i in (0..scopes.len()).chain([0]) {
             window.activate(i);
-            assert_eq!(GetFocus(), window.fields.get().unwrap()[i].hwnd);
+            assert_eq!(GetFocus(), window.children().fields[i].hwnd);
             let context = manager.GetFocus()?.GetTop()?;
             let input: ITfEditSession = Input {
                 context: context.clone(),
@@ -366,7 +371,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     }
     check_resize(&window, &mut form, &events, reply)?;
     window.activate(2);
-    let notes = window.fields.get().unwrap()[2].hwnd;
+    let notes = window.children().fields[2].hwnd;
     assert_eq!(GetFocus(), notes);
     UpdateWindow(notes).ok()?;
     assert!(!GetUpdateRect(notes, None, false).as_bool());
@@ -445,7 +450,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     form.present(next.painted).unwrap();
 
     // A delayed renderer can move the caret or the focus before it replies.
-    let fields = window.fields.get().unwrap();
+    let fields = &window.children().fields;
     let note = &fields[2];
     let code = &fields[1];
     let next_edit = || {
@@ -1264,7 +1269,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
 
 unsafe fn check_drag(window: &Window, index: usize) -> Result<()> {
     use exact_windows_editor::tsf::Motion;
-    let field = &window.fields.get().unwrap()[index];
+    let field = &window.children().fields[index];
     let hwnd = field.hwnd;
     let mut area = RECT::default();
     GetClientRect(hwnd, &mut area)?;

@@ -150,6 +150,14 @@ pub fn prepare(
     Ok(bytes)
 }
 
+/// Only a fixed answer with a literal boolean guard can rule out an arm.
+pub fn excludes_arm(plan: &Plan, arm: exact_plan::ArmsId) -> bool {
+    let region = plan.region(plan.arm(arm).region);
+    region.kind == exact_plan::RegionKind::When
+        && crate::baked_arms::branch(plan, region.subject)
+            .is_some_and(|chosen| region.arms.iter().nth(chosen) != Some(arm))
+}
+
 pub fn apply(root: &Path, package: &str, plan: &Plan) -> Result<Plan, Refusal> {
     let root = root.canonicalize().map_err(|e| refuse(e.to_string()))?;
     let entry = Entry::new(plan)?;

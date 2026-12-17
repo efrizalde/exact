@@ -103,31 +103,31 @@ function copyButton(): string {
   return `<button type="button" class="ex-copy" aria-label="Copy" title="Copy" data-testid="copy">${iconSvg('copy', 'width:0.95rem;height:0.95rem;color:currentColor;')}</button>`;
 }
 
-function renderPermalink(slug: string): string {
-  return `<a href="#${esc(slug)}" aria-label="Link to this section" class="ex-anchor">${iconSvg('link', 'width:0.84em;height:0.84em;color:var(--color-icon-default);')}</a>`;
+function renderPermalink(pagePath: string, slug: string): string {
+  return `<a href="${esc(pagePath)}#${esc(slug)}" aria-label="Link to this section" class="ex-anchor">${iconSvg('link', 'width:0.84em;height:0.84em;color:var(--color-icon-default);')}</a>`;
 }
 
-function renderBlock(block: Block): string {
+function renderBlock(block: Block, pagePath: string): string {
   const indent = block.depth > 0 ? ` style="margin-left:${block.depth * 24}px"` : '';
   switch (block.kind) {
     case 'heading': {
       const slug = esc(block.href);
       const inner = renderRuns(block.runs, 600);
       if (block.depth === 2) {
-        return `<div class="ex-h2-row"><h2 id="${slug}" tabindex="-1" data-testid="h-${slug}" class="ex-h2">${inner}</h2>${renderPermalink(block.href)}</div>`;
+        return `<div class="ex-h2-row"><h2 id="${slug}" tabindex="-1" data-testid="h-${slug}" class="ex-h2">${inner}</h2>${renderPermalink(pagePath, block.href)}</div>`;
       }
       if (block.depth === 3) {
-        return `<div class="ex-h3-row"><h3 id="${slug}" data-testid="h-${slug}" class="ex-h3">${inner}</h3>${renderPermalink(block.href)}</div>`;
+        return `<div class="ex-h3-row"><h3 id="${slug}" data-testid="h-${slug}" class="ex-h3">${inner}</h3>${renderPermalink(pagePath, block.href)}</div>`;
       }
-      return `<div class="ex-h4-row"><h4 id="${slug}" data-testid="h-${slug}" class="ex-h4">${inner}</h4>${renderPermalink(block.href)}</div>`;
+      return `<div class="ex-h4-row"><h4 id="${slug}" data-testid="h-${slug}" class="ex-h4">${inner}</h4>${renderPermalink(pagePath, block.href)}</div>`;
     }
     case 'paragraph':
       return `<p class="ex-p"${indent}>${renderRuns(block.runs, 400)}</p>`;
     case 'item':
-      return `<div class="ex-item"${indent}><span class="ex-item-bullet">${esc(block.text)}</span><span class="ex-item-body">${renderRuns(block.runs, 400)}</span></div>`;
+      return `<div class="ex-item"${indent}><span class="ex-item-bullet" data-markdown-ignore="true" aria-hidden="true">${esc(block.text)}</span><span class="ex-item-body">${renderRuns(block.runs, 400)}</span></div>`;
     case 'code': {
       if (block.lang === 'prompt') {
-        return `<div class="ex-prompt-wrap"><div class="ex-prompt" data-testid="agent-prompt"><div class="ex-prompt-head"><div class="ex-prompt-info"><div class="ex-prompt-icon">${iconSvg('magicwand', 'width:1.05rem;height:1.05rem;color:var(--color-icon-default);')}</div><div class="ex-prompt-meta" data-markdown-ignore="true"><div class="ex-prompt-title">${esc(block.title)}</div><div class="ex-prompt-sub">Paste this into Claude, Cursor, Codex, or another agent.</div></div></div><button type="button" class="ex-prompt-copy" data-testid="agent-prompt-copy">${iconSvg('copy', 'width:0.95rem;height:0.95rem;color:var(--color-icon-default);')}<span>Copy prompt</span></button></div><div class="ex-prompt-foot"><button type="button" aria-expanded="false" class="ex-prompt-toggle" data-site-action="prompt-toggle" data-testid="agent-prompt-toggle">${iconSvg('chevronleft', 'width:0.9rem;height:0.9rem;color:var(--color-icon-tertiary);transition:rotate 200ms ease;rotate:270deg;')}<span>Show prompt</span></button><div class="ex-prompt-text" style="display:none" data-testid="agent-prompt-text">${esc(block.text)}</div></div></div></div>`;
+        return `<div class="ex-prompt-wrap"><div class="ex-prompt" data-testid="agent-prompt"><div class="ex-prompt-head"><div class="ex-prompt-info"><div class="ex-prompt-icon">${iconSvg('magicwand', 'width:1.05rem;height:1.05rem;color:var(--color-icon-default);')}</div><div class="ex-prompt-meta" data-markdown-ignore="true"><div class="ex-prompt-title">${esc(block.title)}</div><div class="ex-prompt-sub">Paste this prompt into your coding agent.</div></div></div><button type="button" class="ex-prompt-copy" data-testid="agent-prompt-copy">${iconSvg('copy', 'width:0.95rem;height:0.95rem;color:var(--color-icon-default);')}<span>Copy prompt</span></button></div><div class="ex-prompt-foot"><button type="button" aria-expanded="false" class="ex-prompt-toggle" data-site-action="prompt-toggle" data-testid="agent-prompt-toggle">${iconSvg('chevronleft', 'width:0.9rem;height:0.9rem;color:var(--color-icon-tertiary);transition:rotate 200ms ease;rotate:270deg;')}<span>Show prompt</span></button><div class="ex-prompt-text" style="display:none" data-testid="agent-prompt-text">${esc(block.text)}</div></div></div></div>`;
       }
       const label = esc(block.title || block.lang || 'text');
       return `<div class="ex-cb-wrap"${indent}><div class="ex-frame" data-testid="code-block"><div class="ex-bar"><span class="ex-bar-label" data-testid="code-title">${label}</span>${copyButton()}</div><div class="ex-body" data-testid="code-body">${renderLines(block.lines)}</div></div></div>`;
@@ -215,7 +215,7 @@ function renderBlock(block: Block): string {
   }
 }
 
-export function renderBlocksHtml(blocks: Block[]): string {
+export function renderBlocksHtml(blocks: Block[], pagePath = ''): string {
   return blocks
     .map(b => {
       const hidden = b.group !== '' && !b.group.endsWith('|0');
@@ -225,7 +225,7 @@ export function renderBlocksHtml(blocks: Block[]): string {
       if (hidden) styles.push('display:none');
       if (padLeft) styles.push('padding-left:16px');
       const styleAttr = styles.length ? ` style="${styles.join(';')}"` : '';
-      return `<div data-testid="${esc(tid)}"${styleAttr}>${renderBlock(b)}</div>`;
+      return `<div data-testid="${esc(tid)}"${styleAttr}>${renderBlock(b, pagePath)}</div>`;
     })
     .join('');
 }

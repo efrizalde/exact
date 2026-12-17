@@ -17,6 +17,12 @@ test = false
 bench = false
 
 [features]
+directwrite = [
+    "dep:windows-numerics",
+    "windows/Win32_Graphics_DirectWrite",
+    "windows/Win32_Graphics_Imaging",
+    "windows/Win32_System_Com",
+]
 warp = ["dep:windows"]
 quads = ["warp", "windows/Win32_Graphics_Direct3D_Fxc"]
 
@@ -31,6 +37,7 @@ exact-core-plan = { path = "../../engine/core-plan" }
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-numerics = { version = "0.3.1", optional = true }
 windows = { version = "0.62.2", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

@@ -1,10 +1,10 @@
-//! A stable field mount gets its initial text once. Delayed engine
-//! frames may change the geometry but never overwrite a live draft.
+//! A new mount starts with its Contract value. Retained controls keep
+//! their live drafts across delayed frames and changes in reading order.
 mod admit;
 #[cfg(test)]
 #[path = "../tests/edits/mod.rs"]
 mod edits;
-pub use admit::{FormPlan, Keyboard};
+pub use admit::{AppPlan, FormPlan, Keyboard};
 use display::{Host, Painted, Rect};
 use exact_scene::{flag, Font, Kind, Text, TextColour};
 use exact_windows_editor::{Edit, Field};
@@ -16,6 +16,7 @@ pub struct Face {
     pub area: Rect,
     pub label: String,
     pub placeholder: Option<(String, u32)>,
+    pub read_only: bool,
     pub secure: bool,
     pub multiline: bool,
     pub submit: bool,
@@ -54,6 +55,7 @@ pub struct Page {
 }
 
 struct Mount {
+    since: u64,
     field: Field,
     // End of the last accepted splice in UTF-16 units and UTF-8 bytes.
     // Admission guarantees that only this field writes its slot.
@@ -61,27 +63,63 @@ struct Mount {
     #[cfg(test)]
     visited: std::cell::Cell<usize>,
     accepted: u64,
+    read_only: bool,
     secure: bool,
     multiline: bool,
     keyboard: Option<Keyboard>,
     initial: Arc<str>,
 }
 
+type FormHost = Host<(), (), false, false, { cfg!(feature = "apps") }>;
+
 pub struct Form {
-    host: Host<(), (), false, false, false>,
+    host: FormHost,
     fields: Vec<Mount>,
-    buttons: Vec<(ButtonId, usize)>,
-    initial: u64,
+    buttons: Vec<(ButtonId, usize, u64)>,
+    conditional: bool,
+    mounted: Option<u64>,
     shown: Option<u64>,
     desired: (u32, u32),
 }
 
 impl FormPlan {
     pub fn open(self, size: (u32, u32)) -> Result<Form, String> {
-        let host: Host<(), (), false, false, false> =
-            Host::boot_product(self.plan, "/", (), (), size, admit::LINKS)?;
+        let url = self.url.as_deref().unwrap_or("/");
+        let conditional = !self.plan.regions.is_empty();
+        let host = FormHost::boot_product(self.plan, url, (), (), size, admit::LINKS)?;
+        // The engine has evaluated every root slot, even for fields in hidden branches.
+        for name in self.computed_inputs {
+            admit::check_input(host.root_string(&name).ok_or("expected a string state")?)?;
+        }
+        let mut form = Form {
+            host,
+            fields: Vec::new(),
+            buttons: Vec::new(),
+            conditional,
+            mounted: None,
+            shown: None,
+            desired: size,
+        };
+        form.refresh()?;
+        if !conditional && (form.fields.len() != self.fields || form.buttons.len() != self.buttons)
+        {
+            return Err("make every field and button visible at startup".into());
+        }
+        Ok(form)
+    }
+}
+
+impl Form {
+    fn refresh(&mut self) -> Result<(), String> {
+        let host = &self.host;
         let snap = host.snapshot();
         let header = &snap.header;
+        if self
+            .mounted
+            .is_some_and(|revision| !self.conditional || revision == header.revision)
+        {
+            return Ok(());
+        }
         let mut fields = Vec::new();
         let mut buttons = Vec::new();
         for node in snap.reading_order() {
@@ -89,16 +127,31 @@ impl FormPlan {
             if Kind::of(row.kind) == Some(Kind::Button) {
                 let id = ButtonId {
                     session: header.session,
-                    generation: header.generation,
+                    generation: row.generation,
                     node,
                 };
-                buttons.push((id, fields.len() + buttons.len()));
+                let since = self
+                    .buttons
+                    .iter()
+                    .find(|b| b.0 == id)
+                    .map_or(header.revision, |b| b.2);
+                buttons.push((id, fields.len() + buttons.len(), since));
             }
             if Kind::of(row.kind) != Some(Kind::Field) {
                 continue;
             }
+            let field = Field {
+                session: header.session,
+                generation: row.generation.into(),
+                node,
+            };
+            if let Some(i) = self.fields.iter().position(|old| old.field == field) {
+                fields.push(self.fields.swap_remove(i));
+                continue;
+            }
             let meta = &host.companion().nodes[&node];
             let secure = meta.secure;
+            let read_only = meta.preferences.as_ref().is_some_and(|p| p.read_only);
             let keyboard = meta
                 .preferences
                 .as_ref()
@@ -114,42 +167,33 @@ impl FormPlan {
             let multiline = row.flags & flag::FIELDMULTILINE != 0;
             let value = host.field_text(node);
             if row.flags & (flag::EDITABLE | flag::DISABLED) != flag::EDITABLE
-                || (secure && (!value.is_empty() || multiline))
-                || (!multiline && value.contains(['\r', '\n']))
+                || (secure && (read_only || !value.is_empty() || multiline))
             {
-                return Err("use editable fields with valid initial text".into());
+                return Err("use enabled fields with valid initial text".into());
+            }
+            if !multiline {
+                admit::check_input(value)?;
             }
             fields.push(Mount {
                 cursor: (0, 0),
                 #[cfg(test)]
                 visited: Default::default(),
-                field: Field {
-                    session: header.session,
-                    generation: header.generation.into(),
-                    node,
-                },
+                field,
+                since: header.revision,
                 accepted: 0,
+                read_only,
                 secure,
                 multiline,
                 keyboard,
                 initial: Arc::from(value),
             });
         }
-        if fields.len() != self.fields || buttons.len() != self.buttons {
-            return Err("make every field and button visible at startup".into());
-        }
-        Ok(Form {
-            initial: header.revision,
-            host,
-            fields,
-            buttons,
-            shown: None,
-            desired: size,
-        })
+        self.fields = fields;
+        self.buttons = buttons;
+        self.mounted = Some(header.revision);
+        Ok(())
     }
-}
 
-impl Form {
     pub fn open(size: (u32, u32)) -> Result<Self, String> {
         FormPlan::profile()?.open(size)
     }
@@ -160,26 +204,49 @@ impl Form {
         if size != self.host.size() && self.shown == Some(self.host.snapshot().header.revision) {
             self.host.resize(size)?;
         }
-        Ok(())
+        self.refresh()
     }
 
     pub fn size(&self) -> (u32, u32) {
         self.host.size()
     }
 
-    fn displayed(&self, revision: u64) -> bool {
-        revision >= self.initial && self.shown.is_some_and(|shown| revision <= shown)
+    pub fn accepts_field(&self, field: Field, displayed: u64) -> bool {
+        self.shown.is_some_and(|shown| displayed <= shown)
+            && self
+                .fields
+                .iter()
+                .any(|m| m.field == field && m.since <= displayed)
+            && (!self.conditional
+                || self.host.live_generation(field.node).map(u64::from) == Some(field.generation))
+    }
+
+    pub fn accepts_button(&self, id: ButtonId, displayed: u64) -> bool {
+        self.shown.is_some_and(|shown| displayed <= shown)
+            && self
+                .buttons
+                .iter()
+                .any(|&(button, _, since)| button == id && since <= displayed)
+            && (!self.conditional || self.host.live_generation(id.node) == Some(id.generation))
+    }
+
+    pub fn back(&mut self) -> Result<(), String> {
+        if cfg!(feature = "apps") {
+            self.host.key(display::Key::Back)?;
+        }
+        self.refresh()
     }
 
     pub fn press(&mut self, id: ButtonId, displayed: u64) -> Result<(), String> {
-        if !self.displayed(displayed) || !self.buttons.iter().any(|&(button, _)| button == id) {
+        if !self.accepts_button(id, displayed) {
             return Err("press requires a displayed button".into());
         }
-        self.host.press(id.node)
+        self.host.press(id.node)?;
+        self.refresh()
     }
 
     pub fn submit(&mut self, field: Field, displayed: u64, revision: u64) -> Result<(), String> {
-        if !self.displayed(displayed)
+        if !self.accepts_field(field, displayed)
             || !self
                 .fields
                 .iter()
@@ -188,11 +255,12 @@ impl Form {
         {
             return Err("submit requires the current single-line draft".into());
         }
-        self.host.submit(field.node)
+        self.host.submit(field.node)?;
+        self.refresh()
     }
 
     pub fn edit(&mut self, edit: Edit) -> Result<(), String> {
-        if !self.displayed(edit.displayed) {
+        if !self.accepts_field(edit.field, edit.displayed) {
             return Err("unseen field edit".into());
         }
         let mount = self
@@ -200,6 +268,9 @@ impl Form {
             .iter_mut()
             .find(|m| m.field == edit.field)
             .ok_or("wrong field mount")?;
+        if mount.read_only {
+            return Err("cannot edit a read-only field".into());
+        }
         if edit.revision != mount.accepted + 1 {
             return Err("out of order field edit".into());
         }
@@ -242,7 +313,7 @@ impl Form {
             start + edit.inserted.len(),
         );
         mount.accepted = edit.revision;
-        Ok(())
+        self.refresh()
     }
 
     pub fn stage(&self) -> Result<Page, String> {
@@ -256,7 +327,7 @@ impl Form {
                 Kind::Button => buttons.push(Button {
                     id: ButtonId {
                         session: snap.header.session,
-                        generation: snap.header.generation,
+                        generation: snap.item(node).unwrap().node.generation,
                         node,
                     },
                     index: fields.len() + buttons.len(),
@@ -266,7 +337,7 @@ impl Form {
                 Kind::Field => {
                     let field = Field {
                         session: snap.header.session,
-                        generation: snap.header.generation.into(),
+                        generation: snap.item(node).unwrap().node.generation.into(),
                         node,
                     };
                     let mount = mounts.next();
@@ -290,6 +361,7 @@ impl Form {
                                     .map_or(0x58697aff, |pair| pair[0]);
                                 (hint.clone(), color)
                             }),
+                        read_only: meta.preferences.as_ref().is_some_and(|p| p.read_only),
                         secure: meta.secure,
                         submit: meta.has_submit,
                         max_length: meta.preferences.as_ref().and_then(|prefs| prefs.max_length),
@@ -322,7 +394,10 @@ impl Form {
         });
         if fields.len() != self.fields.len()
             || fields.iter().zip(&self.fields).any(|(f, m)| {
-                f.field != m.field || f.secure != m.secure || f.multiline != m.multiline
+                f.field != m.field
+                    || f.secure != m.secure
+                    || f.read_only != m.read_only
+                    || f.multiline != m.multiline
             })
         {
             return Err("the form changed its field mounts".into());
@@ -330,7 +405,7 @@ impl Form {
         if buttons
             .iter()
             .map(|b| (b.id, b.index))
-            .ne(self.buttons.iter().copied())
+            .ne(self.buttons.iter().map(|&(id, index, _)| (id, index)))
             || buttons.iter().any(|b| b.caption.is_empty())
             || painted.controls.len() != fields.len() + buttons.len()
         {

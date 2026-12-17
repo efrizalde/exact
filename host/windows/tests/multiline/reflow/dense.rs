@@ -1,7 +1,5 @@
 //! Compare interactive font fallback and native layout through selection and undo.
 use super::*;
-#[path = "../../desktop/isolated.rs"]
-mod isolated;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 
 #[test]
@@ -16,12 +14,20 @@ fn seeded_dense_paragraph_keeps_an_edit_while_shaping() -> Result<()> {
         assert_eq!(GetFocus(), hwnd);
         UpdateWindow(hwnd).ok()?;
     }
+    cross_worker_threshold(hwnd)?;
     dense_typing(
         hwnd,
         &"我在帮助打磨一个应用程序。希望它能帮助每个人。".repeat(212),
         96,
     )?;
     for dpi in [96, 120, 144, 192] {
+        dense_typing(hwnd, &"Latin עברית كتب ".repeat(256), dpi)?;
+        dense_typing(hwnd, &"ไทย 1 คน 2 เรา 3 ".repeat(420), dpi)?;
+        dense_typing(
+            hwnd,
+            &"한국어 입력 테스트 가나다라마바사 아이오 ".repeat(310),
+            dpi,
+        )?;
         dense_typing(hwnd, &"👍👍🏾👍🏻❤️🎶🤝".repeat(80), dpi)?;
         dense_typing(hwnd, &"✈️❤️☝🏻☘️".repeat(120), dpi)?;
         dense_typing(hwnd, &"A 東京駅 B 新宿駅 C 品川駅 ".repeat(460), dpi)?;
@@ -46,6 +52,50 @@ fn seeded_dense_paragraph_keeps_an_edit_while_shaping() -> Result<()> {
             typing(hwnd, &phrase.repeat(count), dpi, true)?;
         }
     }
+    Ok(())
+}
+
+fn cross_worker_threshold(hwnd: HWND) -> Result<()> {
+    let text = "W".repeat(4093) + "🦊";
+    let mut doc = Document::new(FIELD, 1, &text).unwrap();
+    doc.select(4095..4095).unwrap();
+    let store = Store::multiline(hwnd, doc);
+    store.enable_history();
+    let binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    line.paint(&store, RECTANGLE, 96)?;
+    let before = store.owned_caret()?.unwrap();
+    let fox = store.track(Some(4093..4095))?;
+    let bounds = store.span_rects(fox.range())?;
+    assert!(!bounds.is_empty());
+    binding.character(u16::from(b'X'))?;
+    assert_eq!(
+        line.paint(&store, RECTANGLE, 96).unwrap_err().code(),
+        TS_E_NOLAYOUT
+    );
+    assert!(store.owned_caret()?.is_none());
+    assert!(store.span_rects(fox.range())?.is_empty());
+    let visible = store.visible_spans()?;
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0], 4096..4096);
+    assert_eq!(store.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
+    assert!(store.undo()?);
+    line.paint(&store, RECTANGLE, 96)?;
+    assert_eq!(store.owned_caret()?, Some(before));
+    assert_eq!(store.span_rects(fox.range())?, bounds);
+    assert_eq!(store.value()?, text);
+    assert!(store.redo()?);
+    draw(hwnd, &line, &store)?;
+    assert_eq!(store.selection(), 4096..4096);
+    assert_eq!(store.value()?, text + "X");
+    let after = store.owned_caret()?.unwrap();
+    let restored = store.span_rects(fox.range())?;
+    assert!(!restored.is_empty());
+    assert!(store.visible_spans()?.iter().any(|r| r.end == 4096));
+    store.invalidate_layout();
+    Line::new()?.paint(&store, RECTANGLE, 96)?;
+    assert_eq!(store.owned_caret()?, Some(after));
+    assert_eq!(store.span_rects(fox.range())?, restored);
     Ok(())
 }
 

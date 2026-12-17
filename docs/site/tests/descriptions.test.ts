@@ -191,7 +191,7 @@ test('Markdown section boundaries include setext headings and skip fenced code',
 test('Sound lists its opening sentences when the next sentence starts with code', () => {
   const sound = [
     '- **A local speech recognizer may still need a language download.**',
-    '  `speechRecognitionStatus.local` describes the engine, not its installed languages.',
+    '  The `local` field of `speechRecognitionStatus` describes the engine.',
     '- **An audio player is silent in iPhone Silent mode.** The default audio session is `ambient`.',
     '- **A scheduled sound plays after Stop.** A sequencer can schedule each step ahead.',
     '- **The first sound on the web is silent.** A sound a page plays on load is dropped.',

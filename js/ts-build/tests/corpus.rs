@@ -859,3 +859,22 @@ export async function countLetters(text:string) { return forwarded(text) }
         },
     );
 }
+
+#[test]
+fn corpus_public_fields_and_standard_methods_compile_to_ibex() {
+    let Some(tools) = resolve_tools_or_skip("public_fields_and_standard_methods") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"
+class Title { label = "Today"; }
+export function countLetters(text: string): number {
+    const parent = new Title();
+    const words = text.replaceAll("-", " ").split(" ");
+    return Object.hasOwn(parent, "label") ? words.findLast(word => word.length > 0)?.length ?? 0 : 0;
+}"#;
+    with_source(dir.path(), source, |req| {
+        let built = build(&tools, &req).unwrap();
+        exact_js_ts_build::compile_to_ibc(&built).unwrap();
+    });
+}

@@ -3,6 +3,7 @@ import UIKit
 final class Snapshot {
   var select = ExactSceneNode()
   var style = ExactSceneTextStyle()
+  var insets: ExactSceneFieldInsets?
   var ink: ExactSceneTextColour?
   var size: Float?
   var value = "p"
@@ -18,6 +19,7 @@ final class Snapshot {
     return option
   }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    if table == .fieldinsets { return insets as? T }
     if table == .textstyle { return style as? T }
     return table == .textcolour ? ink as? T : nil
   }
@@ -63,6 +65,13 @@ struct Probe {
     precondition(host.choices == ["p"])
     precondition(button.titleLabel!.frame.minX > button.bounds.midX)
     precondition(button.titleLabel!.textAlignment == .right)
+    let initialX = button.titleLabel!.frame.maxX
+    scene.insets = ExactSceneFieldInsets(node: 1, top: 3, right: 7, bottom: 5, left: 19)
+    sync()
+    precondition(abs(initialX - button.titleLabel!.frame.maxX - 7) <= 1)
+    precondition(
+      button.configuration?.contentInsets
+        == NSDirectionalEdgeInsets(top: 3, leading: 19, bottom: 5, trailing: 7))
     // Accessibility can apply the direction before the face is updated.
     button.semanticContentAttribute = .forceRightToLeft
     scene.select.flags = SceneFlag.layoutRtl
@@ -71,11 +80,16 @@ struct Probe {
     precondition(button.effectiveUserInterfaceLayoutDirection == .rightToLeft)
     precondition(button.titleLabel!.frame.maxX < button.bounds.midX)
     precondition(button.titleLabel!.textAlignment == .left)
+    precondition(
+      button.configuration?.contentInsets
+        == NSDirectionalEdgeInsets(top: 3, leading: 7, bottom: 5, trailing: 19))
+    scene.insets = nil
     scene.select.flags = SceneFlag.disabled
     scene.style.alignment = SceneKernelTextAlign.center.rawValue + 1
     scene.size = 23
     scene.ink = ExactSceneTextColour()
     sync()
+    precondition(button.configuration?.contentInsets == .zero)
     precondition(!button.isEnabled && button.contentHorizontalAlignment == .center)
     precondition(button.titleLabel!.textAlignment == .center)
     precondition(button.configuration?.baseForegroundColor == .purple)

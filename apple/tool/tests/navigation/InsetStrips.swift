@@ -178,6 +178,45 @@ extension FoldHostProbeMain {
     strip.contentOffset.x = 21 - left
     apply()
     check(strip.contentOffset.x == 21 - left, "a repeated pass moved the reader")
+    func checkTravel(_ end: Double) {
+      let axis = mainAxis(strip)
+      check(
+        axis.across && axis.offset == 21 && axis.maximum == end && axis.inset == left,
+        "the wider backing hid horizontal travel")
+    }
+    checkTravel(40)
+    strip.contentSize.width = parent.bounds.width + 40
+    apply()
+    checkTravel(Double(strip.contentSize.width - width))
+    strip.contentSize.width = width + 40
+    apply()
+    checkTravel(40)
+    // A split can withdraw its side bands before the new window width arrives.
+    func crossWindow(_ move: CGFloat? = nil, resize: Bool = false) {
+      let credit = host.sideCredit
+      host.sideCredit = nil
+      apply()
+      strip.frame.size.width = strip.contentSize.width - 1
+      apply()
+      check(strip.contentOffset.x == 1, "the interim width did not clamp the reader")
+      strip.frame = group.bounds
+      if resize { strip.contentSize.width += 8 }
+      if let move { strip.contentOffset.x = move }
+      host.sideCredit = credit
+      apply()
+    }
+    crossWindow()
+    check(strip.contentOffset.x == 21 - left, "the interim strip width became the reading position")
+    crossWindow(12)
+    check(strip.contentOffset.x == 12 - left, "a new scroll lost to an earlier position")
+    strip.contentOffset.x = 40 - left
+    crossWindow()
+    check(strip.contentOffset.x == 40 - left, "a clamped strip lost its last card")
+    strip.contentOffset.x = 21 - left
+    crossWindow(resize: true)
+    check(strip.contentOffset.x == 1 - left, "a replacement extent inherited the old position")
+    strip.contentSize.width = width + 40
+    strip.contentOffset.x = 21 - left
     group.clipsToBounds = true
     apply()
     check(strip.frame == group.bounds && strip.contentOffset.x == 21, "a group clip was ignored")
@@ -204,6 +243,7 @@ extension FoldHostProbeMain {
     strip.contentSize.width = width
     apply()
     check(strip.frame == group.bounds, "an exact fit gained a scrolling axis")
+    check(!mainAxis(strip).across, "an exact fit reported a horizontal axis")
     parent.addSubview(strip)
     defer { strip.removeFromSuperview() }
     strip.frame = group.frame
@@ -245,7 +285,59 @@ extension SessionView {
 }
 
 extension FoldHostProbeMain {
+  private static func changedLeadingInsets() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+    host.snapshot?.header.revision = 9
+    let list = MovingList(frame: host.bounds)
+    list.contentSize = CGSize(width: 1200, height: 1800)
+    host.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: host)
+    host.applyReportedInsets()
+    list.contentInset.top = 24
+    list.contentOffset = CGPoint(x: 90, y: 206)
+    for top: CGFloat in [82, 24, 0, 24] {
+      let saved = ViewportScrollInsets.Position(list)
+      // Model UIKit moving the reader with the bar before the new extent arrives.
+      list.contentInset.top = top
+      list.contentInset.left = top / 2
+      let expected = CGPoint(x: 90 - top / 2, y: 230 - top)
+      list.contentOffset = expected
+      list.originChanges = 0
+      host.terms.overlap.bottom = Float(top + 8)
+      host.applyReportedInsets([11: saved])
+      check(
+        list.contentOffset == expected && list.originChanges == 0,
+        "trailing clearance undid the native adjustment")
+      check(list.contentInset.bottom == top + 8, "trailing clearance was skipped")
+    }
+    // A detached list loses its native band. The last owner can still
+    // report it until the next controller mounts and supplies its own.
+    let saved = ViewportScrollInsets.Position(list)
+    list.contentInset.top = 0
+    list.contentInset.left = 0
+    list.contentOffset = CGPoint(x: 90, y: 230)
+    list.originChanges = 0
+    host.terms.overlap.top = 24
+    host.terms.overlap.left = 12
+    host.applyReportedInsets([11: saved])
+    check(
+      list.contentInset.top == 24 && list.contentInset.left == 12 && list.originChanges == 0
+        && list.contentOffset == CGPoint(x: 90, y: 230),
+      "an interim owner band undid UIKit's move")
+    list.contentInset.top += 24
+    list.contentInset.left += 12
+    list.contentOffset = saved.offset
+    host.terms.overlap = ExactSafeAreaInsets()
+    host.applyReportedInsets()
+    check(
+      list.contentOffset == saved.offset && list.contentInset.top == 24
+        && list.contentInset.left == 12,
+      "returning the band to UIKit moved the list")
+  }
+
   static func movingScrollGroup() {
+    changedLeadingInsets()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     host.snapshot?.header.revision = 9
     host.terms.overlap.top = 64

@@ -15,8 +15,15 @@ use windows_core::{w, Result};
 
 #[path = "desktop/conversion.rs"]
 mod conversion;
+#[path = "desktop/device.rs"]
+mod device;
+#[path = "../../tests/desktop/isolated.rs"]
+mod isolated;
 #[path = "desktop/ranges.rs"]
 mod ranges;
+#[cfg(feature = "apps")]
+#[path = "desktop/runner.rs"]
+mod runner;
 
 struct App(Child);
 
@@ -502,7 +509,7 @@ unsafe fn check_supplied_plan() -> Result<()> {
     let len = GetWindowTextW(dialog, &mut title);
     assert_eq!(
         String::from_utf16_lossy(&title[..len as usize]),
-        "Exact form error"
+        "Exact preview error"
     );
     PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0))?;
     assert!(!until("invalid plan exit", || bad.0.try_wait().unwrap()).success());

@@ -13,8 +13,9 @@ use exact_windows_editor::Edit;
 use exact_windows_form::{Button, Face, FormPlan, Page};
 use field::Control;
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     ffi::c_void,
+    rc::Rc,
     sync::mpsc::{sync_channel, Receiver, SyncSender},
     thread,
 };
@@ -92,14 +93,25 @@ fn engine(
             if pending.is_none() {
                 let available = next.take().into_iter().chain(incoming.try_iter());
                 for event in available.take(TURN) {
+                    // A turn can retire a target while its old frame still accepts input.
                     match event {
-                        Event::Edit(edit) => form.edit(edit)?,
+                        Event::Edit(edit) if form.accepts_field(edit.field, edit.displayed) => {
+                            form.edit(edit)?
+                        }
                         Event::Submit {
                             field,
                             displayed,
                             revision,
-                        } => form.submit(field, displayed, revision)?,
-                        Event::Press { button, displayed } => form.press(button, displayed)?,
+                        } if form.accepts_field(field, displayed) => {
+                            form.submit(field, displayed, revision)?
+                        }
+                        Event::Press { button, displayed }
+                            if form.accepts_button(button, displayed) =>
+                        {
+                            form.press(button, displayed)?
+                        }
+                        Event::Edit(_) | Event::Press { .. } | Event::Submit { .. } => (),
+                        Event::Back => form.back()?,
                         Event::Paint(size) => pending = Some(size),
                         Event::Close => break 'running,
                     }
@@ -152,12 +164,22 @@ fn engine(
     })
 }
 
+#[derive(Default)]
+struct Children {
+    fields: Vec<Rc<Control>>,
+    buttons: Vec<Rc<PushButton>>,
+    order: Vec<HWND>,
+}
+
 struct Window {
     hwnd: HWND,
+    routed: bool,
     outbox: RefCell<Queue>,
     received: Receiver<PaintReply>,
-    fields: OnceCell<Vec<Control>>,
-    buttons: OnceCell<Vec<PushButton>>,
+    children: RefCell<Rc<Children>>,
+    installing: Cell<bool>,
+    #[cfg(feature = "gpu-fields")]
+    device: exact_windows_editor::tsf::FieldDevice,
     last: Cell<HWND>,
     closing: Cell<bool>,
     redraw: Cell<Redraw>,
@@ -186,6 +208,28 @@ impl Window {
         Ok(())
     }
 
+    unsafe fn back_key(&self, msg: &MSG) -> Result<bool> {
+        if !self.routed {
+            return Ok(false);
+        }
+        match (msg.message, VIRTUAL_KEY(msg.wParam.0 as u16)) {
+            (WM_SYSKEYDOWN, VK_LEFT) if msg.lParam.0 & (1 << 29) != 0 => (),
+            (WM_KEYDOWN, VK_BROWSER_BACK) => (),
+            _ => return Ok(false),
+        }
+        if msg.hwnd == GetFocus() && msg.lParam.0 & (1 << 30) == 0 {
+            if let Some(field) = self.field(msg.hwnd) {
+                if !field.prepare_back(self)? {
+                    return Ok(true);
+                }
+            } else if msg.hwnd != self.hwnd && self.button(msg.hwnd).is_none() {
+                return Ok(false);
+            }
+            self.post(Event::Back)?;
+        }
+        Ok(true)
+    }
+
     unsafe fn request_paint(&self) -> Result<()> {
         match self.redraw.get() {
             Redraw::Idle if !IsIconic(self.hwnd).as_bool() => {
@@ -198,8 +242,18 @@ impl Window {
         Ok(())
     }
 
-    fn field(&self, hwnd: HWND) -> Option<&Control> {
-        self.fields.get()?.iter().find(|c| c.hwnd == hwnd)
+    // Window calls may synchronously dispatch another message.
+    fn children(&self) -> Rc<Children> {
+        self.children.borrow().clone()
+    }
+
+    fn field(&self, hwnd: HWND) -> Option<Rc<Control>> {
+        self.children
+            .borrow()
+            .fields
+            .iter()
+            .find(|c| c.hwnd == hwnd)
+            .cloned()
     }
 
     unsafe fn tab(&self, from: Option<HWND>, back: bool) -> Result<()> {
@@ -210,15 +264,23 @@ impl Window {
 
     #[cfg(test)]
     unsafe fn activate(&self, index: usize) {
-        if let Some(control) = self.fields.get().and_then(|v| v.get(index)) {
+        if let Some(control) = self.children().fields.get(index) {
             let _ = SetFocus(Some(control.hwnd));
         }
     }
 
     unsafe fn install(&self) -> Result<()> {
-        let Ok(page) = self.received.try_recv() else {
+        if self.installing.replace(true) {
             return Ok(());
-        };
+        }
+        while let Ok(page) = self.received.try_recv() {
+            self.apply(page)?;
+        }
+        self.installing.set(false);
+        Ok(())
+    }
+
+    unsafe fn apply(&self, page: PaintReply) -> Result<()> {
         self.outbox
             .borrow_mut()
             .ready()
@@ -235,27 +297,53 @@ impl Window {
         if !current {
             return Ok(());
         }
-        let first = self.fields.get().is_none();
-        if first {
-            // Tab and the native accessibility tree follow child creation order.
-            let mut fields = Vec::new();
-            let mut buttons = Vec::new();
-            let mut actions = page.buttons.iter().peekable();
-            for index in 0..page.fields.len() + page.buttons.len() {
-                if let Some(button) = actions.next_if(|b| b.index == index) {
-                    buttons.push(PushButton::new(self.hwnd, button)?);
-                } else {
-                    fields.push(Control::new(
-                        self.hwnd,
-                        &page.fields[fields.len()],
-                        page.revision,
-                    )?);
-                }
+        let old = self.children();
+        let changed = old
+            .fields
+            .iter()
+            .map(|f| f.id)
+            .ne(page.fields.iter().map(|f| f.field))
+            || old
+                .buttons
+                .iter()
+                .map(|b| b.id)
+                .ne(page.buttons.iter().map(|b| b.id));
+        let mut focus = None;
+        if changed {
+            let next = self.reconcile(&old, &page)?;
+            let active = GetFocus();
+            let retired: Vec<_> = old
+                .order
+                .iter()
+                .copied()
+                .filter(|h| !next.order.contains(h))
+                .collect();
+            if retired.contains(&active) {
+                // Finish the old binding while its window still receives focus messages.
+                let _ = SetFocus(None);
+                let index = old.order.iter().position(|&hwnd| hwnd == active).unwrap();
+                focus = Some(
+                    next.order
+                        .get(index)
+                        .or(next.order.last())
+                        .copied()
+                        .unwrap_or(self.hwnd),
+                );
             }
-            self.fields.set(fields).map_err(|_| E_UNEXPECTED)?;
-            self.buttons.set(buttons).map_err(|_| E_UNEXPECTED)?;
+            if retired.contains(&self.last.get()) {
+                self.last.set(HWND::default());
+            }
+            self.children.replace(Rc::new(next));
+            for &hwnd in &retired {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            drop(old);
+            for hwnd in retired {
+                DestroyWindow(hwnd)?;
+            }
         }
-        for (field, face) in self.fields.get().unwrap().iter().zip(page.fields) {
+        let children = self.children();
+        for (field, face) in children.fields.iter().zip(page.fields) {
             let r = view.physical(face.area);
             field.set_width(face.area.w)?;
             field.set_limit(face.max_length);
@@ -265,18 +353,66 @@ impl Window {
                 place(field.hwnd, r)?;
             }
         }
-        for (button, face) in self.buttons.get().unwrap().iter().zip(page.buttons) {
+        for (button, face) in children.buttons.iter().zip(page.buttons) {
             button.install(view, face.area, page.revision)?;
         }
-        if first && GetFocus() == self.hwnd {
-            self.tab(None, false)?;
+        if changed {
+            // Tab and accessibility follow sibling order, including an insertion
+            // between two controls that kept their original windows.
+            for &hwnd in children.order.iter().rev() {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+                )?;
+            }
+            if let Some(target) = focus {
+                let _ = SetFocus(Some(target));
+            } else if GetFocus() == self.hwnd && !children.order.is_empty() {
+                self.tab(None, false)?;
+            }
         }
         Ok(())
+    }
+
+    unsafe fn reconcile(&self, old: &Children, page: &PaintReply) -> Result<Children> {
+        let mut next = Children::default();
+        let mut actions = page.buttons.iter().peekable();
+        for index in 0..page.fields.len() + page.buttons.len() {
+            if let Some(button) = actions.next_if(|b| b.index == index) {
+                let child = match old.buttons.iter().find(|b| b.id == button.id) {
+                    Some(b) => b.clone(),
+                    None => Rc::new(PushButton::new(self.hwnd, button)?),
+                };
+                next.order.push(child.hwnd);
+                next.buttons.push(child);
+            } else {
+                let face = &page.fields[next.fields.len()];
+                let child = match old.fields.iter().find(|f| f.id == face.field) {
+                    Some(f) => f.clone(),
+                    None => Rc::new(Control::new(
+                        self.hwnd,
+                        face,
+                        page.revision,
+                        #[cfg(feature = "gpu-fields")]
+                        &self.device,
+                    )?),
+                };
+                next.order.push(child.hwnd);
+                next.fields.push(child);
+            }
+        }
+        Ok(next)
     }
 
     unsafe fn handle(&self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<LRESULT> {
         if let Some(control) = self.field(hwnd) {
             let result = control.handle(self, msg, w, l)?;
+            drop(control);
             // A burst can leave READY behind hundreds of character messages.
             // Take an available reply after applying this input at its original revision.
             if matches!(msg, WM_CHAR | WM_UNICHAR) && result.0 == 0 {
@@ -298,7 +434,7 @@ impl Window {
             WM_SETFOCUS if !self.last.get().is_invalid() => {
                 let _ = SetFocus(Some(self.last.get()));
             }
-            WM_SETFOCUS if self.fields.get().is_some() => self.tab(None, false)?,
+            WM_SETFOCUS if !self.children().order.is_empty() => self.tab(None, false)?,
             WM_GETMINMAXINFO => {
                 let view = Viewport::read(hwnd)?;
                 let mut r = view.physical(Rect {
@@ -321,16 +457,16 @@ impl Window {
             }
             WM_MOVE | WM_FONTCHANGE | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
                 if matches!(msg, WM_FONTCHANGE | WM_SETTINGCHANGE) {
-                    for button in self.buttons.get().into_iter().flatten() {
+                    for button in &self.children().buttons {
                         button.set_font(GetDpiForWindow(hwnd))?;
                     }
                 }
-                for field in self.fields.get().into_iter().flatten() {
+                for field in &self.children().fields {
                     field.invalidate(msg)?;
                 }
             }
             WM_DPICHANGED => {
-                for field in self.fields.get().into_iter().flatten() {
+                for field in &self.children().fields {
                     field.invalidate(msg)?;
                 }
                 let r = *(l.0 as *const RECT);
@@ -360,7 +496,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
-            for field in self.fields.get().into_iter().flatten() {
+            for field in &self.children().fields {
                 SetWindowLongPtrW(field.hwnd, GWLP_USERDATA, 0);
             }
         }
@@ -453,6 +589,9 @@ unsafe fn pump(window: &Window) -> Result<()> {
         } else if window.button_key(&msg)? {
             continue;
         }
+        if window.back_key(&msg)? {
+            continue;
+        }
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -465,10 +604,13 @@ pub(super) unsafe fn run(hwnd: HWND, plan: FormPlan) -> std::result::Result<(), 
     let (publish, received) = sync_channel(1);
     let window = Box::new(Window {
         hwnd,
+        routed: plan.routed(),
         outbox: RefCell::new(queue),
         received,
-        fields: OnceCell::new(),
-        buttons: OnceCell::new(),
+        children: RefCell::default(),
+        installing: Cell::default(),
+        #[cfg(feature = "gpu-fields")]
+        device: Default::default(),
         last: Cell::default(),
         closing: Cell::new(false),
         redraw: Cell::new(Redraw::Idle),

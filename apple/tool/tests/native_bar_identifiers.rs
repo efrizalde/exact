@@ -631,6 +631,27 @@ enum Main {
       )
     }
 
+    if #available(iOS 26.0, *), let controller = clearedTbc {
+      let host = TabBarHost.attached(to: session)!
+      check(!host.tabBarController(controller, shouldSelectTab: controller.tabs[1]),
+            "UIKit must wait for the committed tab")
+      check(session.pressed.last?.0 == 42 && controller.selectedIndex == 0,
+            "a press alone must not select the destination")
+      var animated: Bool?
+      let selection = controller.observe(\.selectedTab, options: [.prior]) { _, change in
+        if change.isPrior { animated = UIView.areAnimationsEnabled }
+      }
+      snap.tabBars[40]?.selected_index = 1
+      snap.tabBarItems[41]?.flags = 0
+      snap.tabBarItems[42]?.flags = 1
+      session.syncTabBarHost()
+      selection.invalidate()
+      check(controller.selectedIndex == 1 && nav.view.window === window,
+            "the committed tab must immediately host the navigation stack")
+      check(animated == !UIAccessibility.isReduceMotionEnabled,
+            "a visible tab change must respect the system motion preference")
+    }
+
     // 5. Hiding navigation bar restores authored identifier onto body button.
     session.testIdentifiers.names[30] = (slot: 1, value: "authored-back")
     session.updateTestIdentifier(30)

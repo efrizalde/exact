@@ -8,6 +8,20 @@
   const MARK_END = '\u0002';
   const SECTION_LEVELS = ['lvl2', 'lvl3', 'lvl4', 'lvl5', 'lvl6'];
   const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const PAGE_ICON_PATH = 'M21 7.2002C21 6.62365 20.9987 6.25112 20.9756 5.96778C20.9534 5.69619 20.9158 5.59534 20.8906 5.5459C20.7948 5.35793 20.6421 5.20522 20.4541 5.10938C20.4047 5.08419 20.3038 5.04662 20.0322 5.02442C19.7489 5.00127 19.3764 5 18.7998 5H18.4004C17.264 5 16.4713 5.00041 15.8545 5.05079C15.2493 5.10023 14.9011 5.19297 14.6377 5.32715C14.0735 5.61473 13.6147 6.07348 13.3272 6.6377C13.193 6.90106 13.1002 7.24933 13.0508 7.8545C13.0004 8.4713 13 9.26396 13 10.4004V19H18.7998C19.3764 19 19.7489 18.9987 20.0322 18.9756C20.3038 18.9534 20.4047 18.9158 20.4541 18.8906C20.6421 18.7948 20.7948 18.6421 20.8906 18.4541C20.9158 18.4047 20.9534 18.3038 20.9756 18.0322C20.9987 17.7489 21 17.3764 21 16.7998V7.2002ZM3 16.7998C3 17.3764 3.00127 17.7489 3.02442 18.0322C3.04662 18.3038 3.08419 18.4047 3.10938 18.4541C3.20522 18.6421 3.35793 18.7948 3.5459 18.8906C3.59534 18.9158 3.69619 18.9534 3.96778 18.9756C4.25112 18.9987 4.62365 19 5.2002 19H11V10.4004L10.9932 8.93262C10.9867 8.51531 10.9744 8.16295 10.9492 7.8545C10.8998 7.24933 10.807 6.90106 10.6729 6.6377C10.3853 6.07348 9.92653 5.61473 9.36231 5.32715C9.09895 5.19297 8.75068 5.10023 8.14551 5.05079C7.52871 5.00041 6.73605 5 5.59961 5H5.2002C4.62365 5 4.25112 5.00127 3.96778 5.02442C3.69619 5.04662 3.59534 5.08419 3.5459 5.10938C3.35793 5.20522 3.20522 5.35793 3.10938 5.5459C3.08419 5.59534 3.04662 5.69619 3.02442 5.96778C3.00127 6.25112 3 6.62365 3 7.2002V16.7998ZM23 16.7998C23 17.3434 23.0011 17.8116 22.9697 18.1953C22.9374 18.5906 22.8656 18.984 22.6729 19.3623C22.3853 19.9265 21.9265 20.3853 21.3623 20.6729C20.984 20.8656 20.5906 20.9374 20.1953 20.9697C19.8116 21.0011 19.3434 21 18.7998 21H5.2002C4.65665 21 4.18836 21.0011 3.80469 20.9697C3.40943 20.9374 3.016 20.8656 2.6377 20.6729C2.07348 20.3853 1.61473 19.9265 1.32715 19.3623C1.1344 18.984 1.06259 18.5906 1.03028 18.1953C0.998931 17.8116 1 17.3434 1 16.7998V7.2002C1 6.65665 0.998931 6.18836 1.03028 5.80469C1.06259 5.40943 1.1344 5.016 1.32715 4.6377C1.61473 4.07348 2.07348 3.61473 2.6377 3.32715C3.016 3.1344 3.40943 3.06259 3.80469 3.03028C4.18836 2.99893 4.65665 3 5.2002 3H5.59961C6.70319 3 7.59143 2.99903 8.3086 3.05762C9.0373 3.11716 9.67734 3.24327 10.2695 3.54493C10.9533 3.89334 11.5442 4.39299 12 5.00098C12.4559 4.39299 13.0467 3.89334 13.7305 3.54493C14.3227 3.24327 14.9627 3.11716 15.6914 3.05762C16.4086 2.99903 17.2968 3 18.4004 3H18.7998C19.3434 3 19.8116 2.99893 20.1953 3.03028C20.5906 3.06259 20.984 3.1344 21.3623 3.32715C21.9265 3.61473 22.3853 4.07348 22.6729 4.6377C22.8656 5.016 22.9374 5.40943 22.9697 5.80469C23.0011 6.18836 23 6.65665 23 7.2002V16.7998Z';
+
+  const createPageIcon = () => {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'exact-search-hit-icon');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', PAGE_ICON_PATH);
+    svg.appendChild(path);
+    return svg;
+  };
 
   let siteDataPromise = null;
   const loadSiteData = () => (siteDataPromise ??= fetch('/assets/content/site-data.json').then(r => (r.ok ? r.json() : null)).catch(() => null));
@@ -58,6 +72,8 @@
   try {
     applyTheme(localStorage.getItem(`${STATE_PREFIX}theme`) ?? 'system');
   } catch {}
+
+  let copySeq = 0;
 
   const copyText = async text => {
     if (navigator.clipboard?.writeText) {
@@ -145,16 +161,20 @@
         a.role = 'option';
         a.dataset.testid = `search-hit-${hit.id ?? idx}`;
         if (hit.nested) a.dataset.nested = 'true';
+        else a.appendChild(createPageIcon());
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'exact-search-hit-body';
         const titleEl = document.createElement('div');
         titleEl.style.cssText = 'font-size:var(--text-sm);font-weight:500;line-height:1.4;color:var(--color-text-default);';
         appendMarked(titleEl, hit.title);
-        a.appendChild(titleEl);
+        bodyEl.appendChild(titleEl);
         if (hit.description) {
           const descEl = document.createElement('div');
           descEl.style.cssText = 'font-size:var(--text-xs);line-height:1.4;color:var(--color-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
           appendMarked(descEl, hit.description);
-          a.appendChild(descEl);
+          bodyEl.appendChild(descEl);
         }
+        a.appendChild(bodyEl);
         const myIndex = idx;
         a.addEventListener('pointerenter', () => { searchChosen = myIndex; updateSelectedHit(); });
         searchHits.appendChild(a);
@@ -286,7 +306,21 @@
       e.preventDefault();
       if (dialog?.open) dialog.close();
       else openSearch();
+      return;
     }
+    const tab = e.target instanceof Element ? e.target.closest('[role="tab"]') : null;
+    if (!tab || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    const list = tab.closest('[role="tablist"]');
+    const tabs = Array.from(list?.querySelectorAll('[role="tab"]') ?? []);
+    const index = tabs.indexOf(tab);
+    if (index < 0 || tabs.length < 2) return;
+    e.preventDefault();
+    const nextIndex = e.key === 'ArrowRight' ? (index + 1) % tabs.length
+      : e.key === 'ArrowLeft' ? (index - 1 + tabs.length) % tabs.length
+      : e.key === 'Home' ? 0 : tabs.length - 1;
+    const next = tabs[nextIndex];
+    next.focus();
+    next.click();
   });
 
   const selectSetupTab = (setupEl, tabName) => {
@@ -347,17 +381,19 @@
         return;
       }
       if (act === 'copy-link') {
+        copySeq++;
         await copyText(location.href).catch(() => {});
         flashButton(actionEl, 'Copied');
         return;
       }
       if (act === 'copy-markdown') {
+        const seq = ++copySeq;
         const mdHref = document.querySelector('[data-testid="view-markdown"]')?.getAttribute('href')
           || document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href');
         if (mdHref) {
           const url = mdHref.startsWith('http') ? new URL(mdHref).pathname : mdHref;
           const text = await fetch(url).then(r => (r.ok ? r.text() : '')).catch(() => '');
-          if (text) {
+          if (text && seq === copySeq) {
             await copyText(text).catch(() => {});
             flashButton(actionEl, 'Copied');
           }
@@ -411,8 +447,9 @@
 
     const agentPill = target.closest('[data-testid="agent-pill"]');
     if (agentPill) {
+      const seq = ++copySeq;
       const data = await loadSiteData().catch(() => null);
-      if (data?.startPrompt) {
+      if (data?.startPrompt && seq === copySeq) {
         await copyText(data.startPrompt).catch(() => {});
         flashButton(agentPill);
       }
@@ -421,6 +458,7 @@
 
     const promptCopyBtn = target.closest('[data-testid="agent-prompt-copy"]');
     if (promptCopyBtn) {
+      copySeq++;
       const box = promptCopyBtn.closest('[data-testid="agent-prompt"]');
       const src = box?.querySelector('[data-testid="agent-prompt-text"]')?.textContent ?? '';
       await copyText(src).catch(() => {});
@@ -430,6 +468,7 @@
 
     const copyBtn = target.closest('[data-testid="copy"]');
     if (copyBtn) {
+      copySeq++;
       const setup = copyBtn.closest('[data-testid="setup"]');
       let src = '';
       if (setup) {
@@ -438,10 +477,10 @@
           src = setup.querySelector('[data-testid="setup-prompt-full"]')?.textContent ?? '';
         } else {
           const panel = setup.querySelector(tab === 'cli' ? '[data-testid="setup-cli-panel"]' : '[data-testid="setup-platforms-panel"]');
-          src = Array.from(panel?.querySelectorAll('a') ?? []).map(a => {
-            const spans = Array.from(a.querySelectorAll('div, span')).filter(el => el.children.length === 0 && el.textContent.trim());
-            return spans[0]?.textContent?.trim() ?? '';
-          }).filter(Boolean).join('\n');
+          src = Array.from(panel?.querySelectorAll('a') ?? [])
+            .map(a => a.previousElementSibling?.textContent?.trim().replace(/^\$\s*/, '') ?? '')
+            .filter(Boolean)
+            .join('\n');
         }
       } else {
         const frame = copyBtn.closest('[data-testid="code-block"], [data-testid="terminal"]');
@@ -581,6 +620,16 @@
       if (!data) return;
       const raw = location.pathname;
       const clean = raw.replace(/^\/+/, '/').replace(/\/index\.html$/, '/').replace(/\.(html|md)$/, '').replace(/\/+$/, '') || '/';
+      const latest = clean === '/docs/latest' ? '/docs' : clean.startsWith('/docs/latest/') ? `/docs/${clean.slice('/docs/latest/'.length)}` : null;
+      if (latest) {
+        location.replace(latest + location.search + location.hash);
+        return;
+      }
+      const archived = (data.archived ?? []).find(v => clean === v.prefix);
+      if (archived) {
+        location.replace(archived.fallback + location.search + location.hash);
+        return;
+      }
       if (data.redirects[clean]) {
         location.replace(`${data.redirects[clean]}?from=${encodeURIComponent(clean)}`);
         return;
@@ -612,14 +661,29 @@
     });
   }
 
+  const hashOf = a => {
+    const href = a.getAttribute('href') ?? '';
+    const at = href.indexOf('#');
+    return at >= 0 ? href.slice(at + 1) : '';
+  };
+
+  if (location.search) {
+    for (const a of document.querySelectorAll('#toc-list a[href*="#"], a.ex-anchor[href*="#"]')) {
+      const id = hashOf(a);
+      if (id) a.setAttribute('href', `${location.pathname}${location.search}#${id}`);
+    }
+  }
+
   const tocList = document.getElementById('toc-list');
   const tocBar = document.querySelector('[data-testid="toc-bar"]');
   if (tocList) {
-    const links = Array.from(tocList.querySelectorAll('a[href^="#"]'));
-    const headings = links.map(a => document.getElementById(a.getAttribute('href').slice(1))).filter(Boolean);
+    const links = Array.from(tocList.querySelectorAll('a[href*="#"]'));
+    links.forEach((a, i) => { a.dataset.tocId = a.dataset.testid === 'toc-active' ? `toc-${i}` : (a.dataset.testid ?? `toc-${i}`); });
+    const headings = links.map(a => document.getElementById(hashOf(a))).filter(Boolean);
     const setActive = id => {
       for (const a of links) {
-        const active = a.getAttribute('href') === `#${id}`;
+        const active = hashOf(a) === id;
+        a.dataset.testid = active ? 'toc-active' : a.dataset.tocId;
         a.style.color = active ? 'var(--color-text-default)' : 'var(--color-text-secondary)';
         const label = a.querySelector('div, span');
         if (label) label.style.fontWeight = active ? '500' : '400';
@@ -631,18 +695,49 @@
       }
     };
     if (headings.length) {
-      setActive(headings[0].id);
-      const visible = new Set();
-      const io = new IntersectionObserver(entries => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) visible.add(entry.target.id);
-          else visible.delete(entry.target.id);
+      let pinned = '';
+      const fromScroll = () => {
+        if (pinned) return;
+        let current = headings[0].id;
+        for (const h of headings) {
+          if (h.getBoundingClientRect().top <= 120) current = h.id;
+          else break;
         }
-        const first = headings.find(h => visible.has(h.id));
-        if (first) setActive(first.id);
-      }, { rootMargin: '-10% 0px -70% 0px' });
-      for (const h of headings) io.observe(h);
+        setActive(current);
+      };
+      const unpin = () => { pinned = ''; };
+      addEventListener('wheel', unpin, { passive: true });
+      addEventListener('touchstart', unpin, { passive: true });
+      addEventListener('keydown', unpin, { passive: true });
+      addEventListener('scroll', fromScroll, { passive: true });
+      for (const a of links) {
+        a.addEventListener('click', () => {
+          const id = hashOf(a);
+          if (id) {
+            pinned = id;
+            setActive(id);
+          }
+        });
+      }
+      fromScroll();
     }
+  }
+
+  const sidebarList = document.querySelector('[data-testid="sidebar-list"]');
+  if (sidebarList) {
+    const tabsBox = document.querySelector('[data-testid="tab-reference"]')?.parentElement;
+    const syncShadow = () => {
+      if (tabsBox) tabsBox.style.boxShadow = sidebarList.scrollTop > 0 ? '0 4px 12px rgba(0, 0, 0, 0.06)' : 'none';
+    };
+    const currentItem = sidebarList.querySelector('[aria-current="page"]');
+    if (currentItem) {
+      const listRect = sidebarList.getBoundingClientRect();
+      const itemRect = currentItem.getBoundingClientRect();
+      const target = sidebarList.scrollTop + (itemRect.top + itemRect.height / 2) - (listRect.top + listRect.height / 2);
+      sidebarList.scrollTop = Math.max(0, Math.min(target, sidebarList.scrollHeight - sidebarList.clientHeight));
+    }
+    syncShadow();
+    sidebarList.addEventListener('scroll', syncShadow, { passive: true });
   }
 
   document.documentElement.dataset.bootMs = String(Math.round(performance.now()));

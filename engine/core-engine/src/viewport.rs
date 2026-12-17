@@ -307,7 +307,11 @@ where
             .snapshot()
             .rows::<exact_scene::Entry>()
             .values()
-            .find(|(entry, _)| entry.node == owner.node && entry.modal_group != 0)
+            .find(|(entry, _)| {
+                entry.node == owner.node
+                    && entry.modal_group != 0
+                    && entry.presentation != exact_scene::Presentation::FullScreen as u32
+            })
             .map(|(entry, _)| entry.route);
         match session.update_owner(slot, next, modal_route, resize_content) {
             Ok(true) if session.reader().epoch() != epoch => {
@@ -319,17 +323,24 @@ where
         }
     }
 
+    /// The plan fixes the keyboard policy. Each owner supplies its own geometry.
     pub fn keyboard_policy(&self) -> Option<KeyboardPolicy> {
-        let binding = self.plan.bindings.iter().find(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_core_plan::vocab::PropId::InteractiveWidget as u16
-        })?;
-        match exact_core_plan::literal_value(&self.plan, &binding)?.as_str()? {
-            "resizes-content" => Some(KeyboardPolicy::ResizeContent),
-            "resizes-visual" => Some(KeyboardPolicy::ResizeVisual),
-            "overlays-content" => Some(KeyboardPolicy::Overlay),
-            _ => None,
-        }
+        *self.view.sites.keyboard_policy.get_or_init(|| {
+            #[cfg(test)]
+            self.tests
+                .policy_scans
+                .set(self.tests.policy_scans.get() + 1);
+            let binding = self.plan.bindings.iter().find(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_core_plan::vocab::PropId::InteractiveWidget as u16
+            })?;
+            match exact_core_plan::literal_value(&self.plan, &binding)?.as_str()? {
+                "resizes-content" => Some(KeyboardPolicy::ResizeContent),
+                "resizes-visual" => Some(KeyboardPolicy::ResizeVisual),
+                "overlays-content" => Some(KeyboardPolicy::Overlay),
+                _ => None,
+            }
+        })
     }
 
     fn published_scroll(&self, revision: u64, node: u32) -> Option<exact_core::SlotId> {
@@ -1392,6 +1403,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     clips: bool,
     extended: Option<exact_core::layout_seam::Extended>,
     item: &exact_scene::Node,
+    style: Option<&exact_core::style_ir::ComputedStyle>,
 ) -> Result<(), &'static str> {
     use super::publication::side;
     use exact_core::scene_delta::columns::Value;
@@ -1464,15 +1476,23 @@ pub(super) fn publish_overflow<const SELECT: u32>(
             0.
         }
     };
-    if dismissal != 0 || p.horizontal_maximum > 0. || p.maximum > 0. {
+    let clipped = |axis: usize| style.is_some_and(|s| matches!(s.overflow[axis], 1 | 4));
+    // Zero lets the host infer horizontal travel from clipped descendants.
+    let content_width = if clipped(0) {
+        width
+    } else {
+        span(width, p.horizontal_maximum)
+    };
+    // Bound hidden overflow without stretching short content under native insets.
+    let content_height = if p.maximum > 0. && clipped(1) {
+        height
+    } else {
+        span(height, p.maximum)
+    };
+    if dismissal != 0 || content_width > 0. || content_height > 0. {
         side(
             sides,
-            exact_scene::ScrollExtent::new(
-                node,
-                span(width, p.horizontal_maximum),
-                span(height, p.maximum),
-                dismissal,
-            ),
+            exact_scene::ScrollExtent::new(node, content_width, content_height, dismissal),
         );
     }
     Ok(())

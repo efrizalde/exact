@@ -72,6 +72,9 @@ impl Binding {
     /// or return success without a range. Neither authorizes a replacement.
     /// Recheck focus and selection before invoking the result immediately.
     pub fn reconversion(&self) -> Option<impl FnOnce() -> Result<()> + '_> {
+        if self.store.is_read_only() {
+            return None;
+        }
         let selection = self.store.edit_target()?.selection;
         if selection.is_empty() {
             return None;
@@ -121,6 +124,9 @@ impl Binding {
     }
 
     pub fn repeated_character(&self, unit: u16, count: u16) -> Result<bool> {
+        if self.store.is_read_only() {
+            return Ok(false);
+        }
         let Some(ch) = character(&self.high, unit) else {
             return Ok(false);
         };
@@ -130,6 +136,9 @@ impl Binding {
 
     /// Offer WM_KEYDOWN and WM_KEYUP to TSF before TranslateMessage.
     pub fn key(&self, down: bool, w: WPARAM, l: LPARAM) -> Result<bool> {
+        if self.store.is_read_only() {
+            return Ok(false);
+        }
         unsafe {
             Ok(if down {
                 self.keys.TestKeyDown(w, l)?.as_bool() && self.keys.KeyDown(w, l)?.as_bool()

@@ -70,6 +70,12 @@ final class BoxShadowHost {
     while entry.outer.count < outerSpecs.count {
       let l = CALayer()
       suppressLayerActions(l)
+      if let owner = session.layers[id] ?? session.views[id]?.layer {
+        l.opacity = owner.opacity
+        if let fade = owner.animation(forKey: "exact.opacity") {
+          l.add(fade, forKey: "exact.opacity")
+        }
+      }
       entry.outer.append(l)
     }
     while entry.inset.count > insetSpecs.count {

@@ -2,11 +2,10 @@
 //! line and is closed before its UTF-16 buffer can move or be dropped.
 use super::{position, Document, Store};
 use std::{ffi::c_void, ops::Range, rc::Rc};
-use windows::{
-    Data::Text::WordsSegmenter,
-    Win32::{Foundation::E_FAIL, UI::TextServices::TS_E_SYNCHRONOUS},
-};
-use windows_core::{link, Result, HSTRING};
+use windows::Win32::{Foundation::E_FAIL, UI::TextServices::TS_E_SYNCHRONOUS};
+use windows_core::{link, Result};
+
+mod japanese;
 
 const UBRK_WORD: i32 = 1;
 link!("icu.dll" "C" fn ubrk_open(kind: i32, locale: *const u8, text: *const u16, len: i32, status: *mut i32) -> *mut c_void);
@@ -99,28 +98,6 @@ impl Document {
     }
 }
 
-fn kana(u: &u16) -> bool {
-    matches!(*u, 0x3041..=0x3096 | 0x30a1..=0x30fa | 0xff66..=0xff9d)
-}
-
-// Windows' Japanese dictionary can keep spans together that ICU divides.
-// Only merge within a token containing kana, never across punctuation or
-// between adjacent words in a different script.
-fn japanese(text: &[u16]) -> Result<Vec<Range<usize>>> {
-    let segmenter = WordsSegmenter::CreateWithLanguage(&HSTRING::from("ja-JP"))?;
-    let tokens = segmenter.GetTokens(&HSTRING::from_wide(text))?;
-    let mut spans = Vec::new();
-    for i in 0..tokens.Size()? {
-        let token = tokens.GetAt(i)?.SourceTextSegment()?;
-        let start = token.StartPosition as usize;
-        let end = start + token.Length as usize;
-        if text.get(start..end).is_some_and(|s| s.iter().any(kana)) {
-            spans.push(start..end);
-        }
-    }
-    Ok(spans)
-}
-
 pub(super) struct Words {
     revision: u64,
     stops: Rc<[usize]>,
@@ -138,10 +115,11 @@ impl Store {
         }
         self.words.take();
         let (mut stops, text) = doc.icu(point)?;
-        if text.iter().any(kana) {
+        if text.iter().any(japanese::kana) {
             let before = (revision, doc.selection(), self.style.get());
             drop(doc);
-            let result = japanese(&text);
+            let result = japanese::segmenter("ja-JP")
+                .and_then(|segmenter| japanese::spans(&segmenter, &text));
             let doc = self.document.borrow();
             if before != (doc.revision(), doc.selection(), self.style.get()) || self.lock.get() != 0
             {

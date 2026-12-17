@@ -106,7 +106,7 @@ component AgentPrompt:
               font-weight=600
               line-height=1.35
               color="var(--color-text-default)"
-            text "Paste this into Claude, Cursor, Codex, or another agent." font-size="var(--text-sm)"
+            text "Paste this prompt into your coding agent." font-size="var(--text-sm)"
               line-height=1.4
               color="var(--color-text-secondary)"
         button appearance="none" class=PromptCopyBtn testId="agent-prompt-copy":

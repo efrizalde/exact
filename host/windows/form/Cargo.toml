@@ -14,6 +14,10 @@ name = "exact-windows-form"
 path = "src/main.rs"
 bench = false
 
+[features]
+apps = []
+gpu-fields = ["exact-windows-editor/gpu-fields"]
+
 [build-dependencies]
 contract = { path = "../../../contract/cli" }
 
@@ -28,9 +32,9 @@ display = { package = "exact-linux", path = "../../linux" }
 exact-scene = { path = "../../../scene" }
 exact-schema = { path = "../../../kernel/schema" }
 exact-windows-editor = { path = "../editor" }
+exact-windows = { path = ".." }
 
 [target.'cfg(windows)'.dependencies]
-exact-windows = { path = ".." }
 exact-windows-password = { path = "../password" }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [

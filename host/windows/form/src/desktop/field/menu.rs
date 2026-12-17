@@ -13,16 +13,21 @@ unsafe fn build(store: &Store, private: bool, reconvert: bool) -> Result<Owned<H
     };
     let separator = || AppendMenuW(*menu, MF_SEPARATOR, 0, None);
     let selected = !store.selection().is_empty();
+    let writable = !store.is_read_only();
     if !private {
         let (undo, redo) = store.history_steps();
         add(WM_UNDO, w!("&Undo\tCtrl+Z"), undo)?;
         add(REDO, w!("&Redo\tCtrl+Y"), redo)?;
         separator()?;
-        add(WM_CUT, w!("Cu&t\tCtrl+X"), selected)?;
+        add(WM_CUT, w!("Cu&t\tCtrl+X"), writable && selected)?;
         add(WM_COPY, w!("&Copy\tCtrl+C"), selected)?;
     }
-    add(WM_PASTE, w!("&Paste\tCtrl+V"), clipboard::has_text())?;
-    add(WM_CLEAR, w!("&Delete\tDel"), selected)?;
+    add(
+        WM_PASTE,
+        w!("&Paste\tCtrl+V"),
+        writable && clipboard::has_text(),
+    )?;
+    add(WM_CLEAR, w!("&Delete\tDel"), writable && selected)?;
     separator()?;
     add(
         SELECT_ALL,

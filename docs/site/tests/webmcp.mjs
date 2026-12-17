@@ -47,9 +47,9 @@ export function registerWebMcpTests({ dist, withPage, withProduction, visitProdu
   test('the built site emits static registerTool literals for all six docs tools in a dedicated webmcp chunk', () => {
     const routes = JSON.parse(readFileSync(resolve(dist, 'routes.json'), 'utf8'));
     const webmcpFile = Object.values(routes.files).find(file => /^webmcp-[^/]+\.js$/.test(file));
-    const runtimeFile = Object.values(routes.files).find(file => /^runtime-[^/]+\.js$/.test(file));
+    const siteFile = Object.values(routes.files).find(file => /^assets\/site\.[^/]+\.js$/.test(file));
     expect(webmcpFile).toBeDefined();
-    expect(runtimeFile).toBeDefined();
+    expect(siteFile).toBeDefined();
     for (const htmlFile of ['index.html', 'docs/start/index.html']) {
       expect(readFileSync(resolve(dist, htmlFile), 'utf8')).toContain(`./${webmcpFile}`);
     }
@@ -70,7 +70,7 @@ export function registerWebMcpTests({ dist, withPage, withProduction, visitProdu
       expect(call.hasLiteralAnnotations).toBe(true);
       expect(call.hasExecute).toBe(true);
     }
-    expect(readFileSync(resolve(dist, runtimeFile), 'utf8')).not.toMatch(/registerTool\s*\(/);
+    expect(readFileSync(resolve(dist, siteFile), 'utf8')).not.toMatch(/registerTool\s*\(/);
   });
 
   test('analytics posts each WebMCP tool call with its tool, its outcome and the page it started on', () => withPage({}, async page => {
@@ -113,7 +113,7 @@ export function registerWebMcpTests({ dist, withPage, withProduction, visitProdu
     };
     expect(await waits(2)).toEqual([[
       { readyState: 'loading', offered: 0, registered: 0, settled: 6 },
-      { readyState: 'complete', offered: 6, registered: 0, settled: 6 },
+      { readyState: 'interactive', offered: 6, registered: 0, settled: 6 },
     ], false]);
 
     await page.keyboard.press('ControlOrMeta+k');

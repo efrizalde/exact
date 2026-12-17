@@ -1,5 +1,4 @@
 surfaces: web
-agent: Claude Code, Opus 5.5
 task: make the symbol masks on each served page smaller
 
 ### Rough

@@ -7,6 +7,45 @@ import UIKit
     // The document keeps the safe width. Only the native window on it widens.
     fileprivate(set) var stripInsets = UIEdgeInsets.zero
 
+    // A split can withdraw its side bands before the window narrows. UIKit
+    // clamps to the wider interim clip. Follow that clamp only while the
+    // document and the reader's position agree with it.
+    fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
+
+    fileprivate func stripPosition(
+      _ sides: UIEdgeInsets, _ previous: inout ViewportScrollInsets.Position?
+    ) {
+      guard !isTracking, !isDragging, !isDecelerating, contentInsetAdjustmentBehavior == .automatic
+      else {
+        stripReader = nil
+        return
+      }
+      if stripInsets != .zero && sides == .zero, let position = previous, !position.left {
+        let x = position.offset.x + position.leading.x
+        stripReader = (contentSize, x, position.right, x)
+      } else if var saved = stripReader {
+        let inset = adjustedContentInset
+        let limit = max(0, contentSize.width + inset.left + inset.right - bounds.width)
+        saved.expected = min(saved.expected, limit)
+        guard saved.size == contentSize, abs(contentOffset.x + inset.left - saved.expected) <= 0.5
+        else {
+          stripReader = nil
+          return
+        }
+        if sides == .zero {
+          stripReader = saved
+        } else {
+          stripReader = nil
+          if var position = previous {
+            position.offset.x = saved.x - position.leading.x
+            position.left = false
+            position.right = saved.end
+            previous = position
+          }
+        }
+      }
+    }
+
     func stripFrame(_ rect: CGRect) -> CGRect {
       CGRect(
         x: rect.minX - stripInsets.left, y: rect.minY,
@@ -67,8 +106,10 @@ import UIKit
     // UIKit can clamp the offset as soon as the document shrinks. Record
     // edge attachment against the old extent, before assigning contentSize.
     struct Position {
-      let offset, leading: CGPoint
-      let top, bottom, left, right: Bool
+      var offset: CGPoint
+      let leading: CGPoint
+      let top, bottom: Bool
+      var left, right: Bool
       @MainActor init(_ scroll: UIScrollView) {
         offset = scroll.contentOffset
         let inset = scroll.adjustedContentInset
@@ -167,7 +208,10 @@ import UIKit
       return saved.y
     }
     func retireScrollInset(_ id: UInt32, _ view: UIView?, keepingDisplay: Bool) {
-      (view as? ViewportScroll)?.insetOwner = nil
+      if let port = view as? ViewportScroll {
+        port.insetOwner = nil
+        port.stripReader = nil
+      }
       let old = scrollInsets.remove(id)
       guard !keepingDisplay, let scroll = view as? UIScrollView else { return }
       if let port = scroll as? ViewportScroll, port.stripInsets != .zero { port.extendStrip(.zero) }
@@ -190,6 +234,8 @@ import UIKit
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? {
         var ancestor = parent
         while let view = ancestor, view !== self {
+          // A result controller keeps its source route when it moves over another page.
+          if let route = searchScrollRoute(view) { return route }
           if let content = view as? SceneContent {
             return UInt32(exactly: content.tag)
           }
@@ -286,12 +332,16 @@ import UIKit
         if usesScrollPadding(self) && measured == nil { continue }
         if let paid = measured?.credit, let port = scroll as? ViewportScroll {
           let sides = stripSides(port, revision, paid)
-          if sides != port.stripInsets {
+          let changing = sides != port.stripInsets
+          if changing {
             returning =
               scrollInsets.beforeWindowChange.removeValue(forKey: id)
               ?? returning ?? positions[id] ?? .init(scroll)
-            port.extendStrip(sides)
           }
+          if changing || port.stripReader != nil {
+            port.stripPosition(sides, &returning)
+          }
+          if changing { port.extendStrip(sides) }
           // A plain group can stop UIKit's propagation. Use the same
           // remainder as a controller, including the indicator allowance.
           overlap.left = max(overlap.left, Float(sides.left))
@@ -373,10 +423,23 @@ import UIKit
         let searchY =
           terms.keyboard.bottom > 0 && content.bottom > old.content.bottom
           ? takeSearchOrigin(self, id, scroll) ?? floatingY : nil
-        restoreScrollOrigin(
-          scroll, position, rebase: rebase,
-          shift: CGPoint(x: padding.left - old.padding.left, y: padding.top - old.padding.top),
-          searchY: searchY)
+        var shift = CGPoint(x: padding.left - old.padding.left, y: padding.top - old.padding.top)
+        // UIKit may have moved the reader with a bar since the extent was sampled.
+        // An owner's positive remainder can briefly replace the missing native
+        // band during a move. Only a padding or bar credit changes which
+        // surface pays for the leading edge.
+        func followsNative(_ prior: CGFloat, _ next: CGFloat, _ paid: CGFloat) -> Bool {
+          prior == next || (paid == 0 && prior >= 0 && next >= 0)
+        }
+        if !rebase {
+          if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
+            shift.x = position.leading.x - before.left
+          }
+          if shift.y == 0 && followsNative(old.content.top, content.top, padding.top) {
+            shift.y = position.leading.y - before.top
+          }
+        }
+        restoreScrollOrigin(scroll, position, rebase: rebase, shift: shift, searchY: searchY)
       }
       if owner == nil { scrollInsets.mounted.removeAll(keepingCapacity: true) }
     }
@@ -625,3 +688,5 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func scrollPaddingHook<T: UIView>(
   _: T, _: UInt64, _: UInt32
 ) -> ExactScrollClearance? { nil }
+
+@inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }

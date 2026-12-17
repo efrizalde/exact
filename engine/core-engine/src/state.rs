@@ -16,6 +16,18 @@ pub(super) struct BoxedEnv {
     pub(super) font: f32,
 }
 
+/// A stale receipt leaves the in-flight batch for its own presenter.
+#[cfg(not(exact_core_no_std))]
+pub(super) fn take_commands<T>(
+    flight: &mut Option<(exact_scene::Acknowledgement, Vec<T>)>,
+    shown: exact_scene::Acknowledgement,
+) -> Vec<T> {
+    flight
+        .take_if(|(ack, _)| *ack == shown)
+        .map(|(_, commands)| commands)
+        .unwrap_or_default()
+}
+
 /// Ordered host command delivered after revision apply (`LLP 1258.001` D3).
 /// A field name becomes a node only after the turn has projected its scene.
 #[cfg(not(exact_core_no_std))]
@@ -636,6 +648,7 @@ pub(super) struct InspectionState {
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct TestState {
+    pub(super) policy_scans: core::cell::Cell<u32>,
     pub(super) seed: Seed,
     pub(super) check: Option<(usize, Vec<String>)>,
     /// The entries that coverage has been read from.

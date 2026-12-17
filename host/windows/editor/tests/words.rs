@@ -8,7 +8,7 @@ use windows::Win32::{
     System::{LibraryLoader::*, Ole::*},
     UI::{Controls::RichEdit::*, WindowsAndMessaging::*},
 };
-use windows_core::{w, ComObject, Result, PCWSTR};
+use windows_core::{w, ComObject, Owned, Result, PCWSTR};
 
 fn document(text: &str) -> Document {
     Document::new(
@@ -41,79 +41,167 @@ fn seeded_one_grapheme_is_not_one_word() -> Result<()> {
     Ok(())
 }
 
+struct Ole;
+
+impl Ole {
+    fn enter() -> Result<Self> {
+        unsafe { OleInitialize(None)? };
+        Ok(Self)
+    }
+}
+
+impl Drop for Ole {
+    fn drop(&mut self) {
+        unsafe { OleUninitialize() }
+    }
+}
+
+#[test]
+fn seeded_word_movement_survives_reopening_the_editor() {
+    for _ in 0..2 {
+        std::thread::spawn(|| -> Result<()> {
+            let _ole = Ole::enter()?;
+            let store = at("東京です", 0);
+            store.navigate(Motion::WordRight, false)?;
+            assert_eq!(store.selection(), 2..2);
+            Ok(())
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+    }
+}
+
+#[path = "../src/tsf/word/japanese.rs"]
+mod japanese;
+
+fn rich_edit_moves(text: &str, doc: &Document) -> Result<Vec<(usize, u32, usize)>> {
+    let mut moves = Vec::new();
+    unsafe {
+        let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
+        let edit = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            MSFTEDIT_CLASS,
+            PCWSTR(wide.as_ptr()),
+            WINDOW_STYLE::default(),
+            0,
+            0,
+            400,
+            80,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let mut read = [0u16; 128];
+        let count = GetWindowTextW(edit, &mut read);
+        for offset in doc.grapheme_starts().chain([doc.units()]) {
+            for op in [WB_MOVEWORDPREV, WB_MOVEWORDNEXT] {
+                let native = SendMessageW(
+                    edit,
+                    EM_FINDWORDBREAK,
+                    Some(WPARAM(op as usize)),
+                    Some(LPARAM(offset as isize)),
+                );
+                // Rich Edit includes a final paragraph mark beyond the line.
+                moves.push((offset, op, (native.0 as usize).min(doc.units())));
+            }
+        }
+        DestroyWindow(edit)?;
+        assert_eq!(String::from_utf16(&read[..count as usize]).unwrap(), text);
+    }
+    Ok(moves)
+}
+
+// Some Windows installations have no Chinese or Japanese word dictionary.
+// In that case check the control's single-character moves and the editor's
+// ICU words independently. Each bar marks a word boundary in the fixture.
 #[test]
 fn seeded_word_steps_match_rich_edit_at_grapheme_stops() -> Result<()> {
-    unsafe {
-        OleInitialize(None)?;
-        let module = LoadLibraryExW(w!("msftedit.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
-        let mut compared = 0;
-        for text in [
-            "  one   two ",
-            "don't stop",
-            "ab_cd 3.14",
-            "hello, world!",
-            "a... b",
-            "e\u{301}cole",
-            "a👩‍💻! x",
-            "🦊🦊",
-            "中文输入法",
-            "ภาษาไทย",
-            "東京です",
-            "今日は東京です",
-            "本日は東京です",
-            "こんにちは世界",
-            "お元気ですか",
-            "明日は行く",
-            "国際空港に到着",
-        ] {
-            let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
-            let edit = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                MSFTEDIT_CLASS,
-                PCWSTR(wide.as_ptr()),
-                WINDOW_STYLE::default(),
-                0,
-                0,
-                400,
-                80,
-                None,
-                None,
-                None,
-                None,
-            )?;
-            let mut read = [0u16; 128];
-            let count = GetWindowTextW(edit, &mut read);
-            assert_eq!(String::from_utf16(&read[..count as usize]).unwrap(), text);
-            let doc = document(text);
-            for offset in doc.grapheme_starts().chain([doc.units()]) {
-                for (key, op) in [
-                    (Motion::WordLeft, WB_MOVEWORDPREV),
-                    (Motion::WordRight, WB_MOVEWORDNEXT),
-                ] {
-                    let native = SendMessageW(
-                        edit,
-                        EM_FINDWORDBREAK,
-                        Some(WPARAM(op as usize)),
-                        Some(LPARAM(offset as isize)),
-                    );
-                    // Rich Edit includes a final paragraph mark beyond the line.
-                    let target = (native.0 as usize).min(doc.units());
-                    let store = at(text, offset);
-                    store.navigate(key, false)?;
-                    assert_eq!(
-                        store.selection(),
-                        target..target,
-                        "{text:?} at {offset}, action {op}"
-                    );
-                    compared += 1;
-                }
-            }
-            DestroyWindow(edit)?;
+    let _ole = Ole::enter()?;
+    let _module = unsafe {
+        Owned::new(LoadLibraryExW(
+            w!("msftedit.dll"),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )?)
+    };
+    let text = "今日は東京です".encode_utf16().collect::<Vec<_>>();
+    let segmenter = japanese::segmenter("und")?;
+    assert!(japanese::spans(&segmenter, &text)?.is_empty());
+    let neutral = |language: &str| -> Result<bool> {
+        let segmenter = japanese::segmenter(language)?;
+        Ok(segmenter.ResolvedLanguage()? == "und")
+    };
+    let chinese = neutral("zh-CN")?;
+    let japanese = neutral("ja-JP")?;
+    let mut compared = 0;
+    let mut different = 0;
+    for (sample, fallback) in [
+        ("  one   two ", false),
+        ("don't stop", false),
+        ("ab_cd 3.14", false),
+        ("hello, world!", false),
+        ("a... b", false),
+        ("e\u{301}cole", false),
+        ("a👩‍💻! x", false),
+        ("🦊🦊", false),
+        ("中文|输入|法", chinese),
+        ("ภาษาไทย", false),
+        ("東京|です", japanese),
+        ("今日|は|東京|です", japanese),
+        ("本日|は|東京|です", japanese),
+        ("こんにちは|世界", japanese),
+        ("お|元気|です|か", japanese),
+        ("明日|は|行く", japanese),
+        ("国際|空港|に|到着", japanese),
+    ] {
+        let text = sample.replace('|', "");
+        let doc = document(&text);
+        let mut stops = vec![0];
+        for word in sample.split('|') {
+            stops.push(stops.last().unwrap() + word.encode_utf16().count());
         }
-        FreeLibrary(module)?;
-        OleUninitialize();
-        println!("Compared {compared} word moves against Rich Edit");
+        for (offset, op, native) in rich_edit_moves(&text, &doc)? {
+            let right = op == WB_MOVEWORDNEXT;
+            let store = at(&text, offset);
+            let key = if right {
+                Motion::WordRight
+            } else {
+                Motion::WordLeft
+            };
+            store.navigate(key, false)?;
+            let target = if fallback {
+                assert_eq!(
+                    native,
+                    doc.adjacent(offset, right).unwrap(),
+                    "{text:?} at {offset}, action {op}"
+                );
+                if right {
+                    stops
+                        .iter()
+                        .copied()
+                        .find(|&n| n > offset)
+                        .unwrap_or(doc.units())
+                } else {
+                    stops.iter().copied().rfind(|&n| n < offset).unwrap_or(0)
+                }
+            } else {
+                native
+            };
+            assert_eq!(
+                store.selection(),
+                target..target,
+                "{text:?} at {offset}, action {op}"
+            );
+            compared += 1;
+            different += usize::from(target != native);
+        }
     }
+    assert_eq!(compared, 270);
+    println!(
+        "Compared {compared} word moves against Rich Edit, {different} dictionary differences"
+    );
     Ok(())
 }
 
@@ -233,7 +321,7 @@ fn seeded_word_stops_track_same_length_edits_and_undo() -> Result<()> {
 #[ignore = "measure word movement on Windows with optimizations"]
 fn repeated_word_movement_cost() -> Result<()> {
     use std::time::Instant;
-    unsafe { OleInitialize(None)? };
+    let _ole = Ole::enter()?;
     let mut repeated = false;
     for (sample, copies) in [("Latin עברית كتب ", 4096), ("本日は東京です ", 512)] {
         let text = sample.repeat(copies) + "oak ash";
@@ -266,7 +354,6 @@ fn repeated_word_movement_cost() -> Result<()> {
         );
         repeated |= warm[94] >= first[4] / 4;
     }
-    unsafe { OleUninitialize() };
     assert!(!repeated, "repeated the whole line walk");
     Ok(())
 }

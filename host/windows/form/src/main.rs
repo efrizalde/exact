@@ -7,16 +7,28 @@ mod desktop;
 
 #[cfg(windows)]
 fn launch() -> Result<(), String> {
-    use exact_windows_form::FormPlan;
+    use exact_windows_form::{AppPlan, FormPlan};
 
+    const APPS: bool = cfg!(feature = "apps");
     let mut args = std::env::args_os().skip(1);
     let plan = match args.next() {
         None => FormPlan::profile()?,
-        Some(path) if args.len() == 0 => {
+        Some(path) => {
+            if args.len() > usize::from(APPS) {
+                return Err("unexpected argument after the Windows plan or URL".into());
+            }
             let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {path:?}: {e}"))?;
-            FormPlan::decode(&bytes)?
+            if APPS {
+                let url = args.next().unwrap_or_else(|| "/".into());
+                let url = url.to_str().ok_or("expected a Unicode URL")?;
+                match AppPlan::decode(&bytes, url).map_err(|e| format!("{path:?}: {e}"))? {
+                    AppPlan::Display(program) => return exact_windows::run_program(program),
+                    AppPlan::Form(form) => *form,
+                }
+            } else {
+                FormPlan::decode(&bytes)?
+            }
         }
-        _ => return Err("usage: exact-windows-form [form.plan]".into()),
     };
     unsafe {
         exact_windows::with_window(Some(desktop::root), |hwnd| {
@@ -36,7 +48,7 @@ fn main() -> Result<(), String> {
             MessageBoxW(
                 None,
                 PCWSTR(message.as_ptr()),
-                w!("Exact form error"),
+                w!("Exact preview error"),
                 MB_ICONERROR,
             );
         }

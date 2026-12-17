@@ -287,6 +287,14 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
         let mut max_y = 0.0f32;
         for &id in ids {
             let Some(item) = scene.item(id) else { continue };
+            // UIKit mounts a commanded dialog in its own controller or storage, outside this scroll view.
+            #[cfg(exact_native)]
+            if scene
+                .row::<exact_scene::Dialog>(id)
+                .is_some_and(|(dialog, _)| dialog.commanded != 0)
+            {
+                continue;
+            }
             let x = ox + item.node.x;
             let y = oy + item.node.y;
             let w = item.node.width;

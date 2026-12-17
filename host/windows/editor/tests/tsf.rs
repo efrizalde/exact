@@ -62,6 +62,17 @@ fn seeded_edge_requires_a_direction_inside_the_search_limit() {
     assert_eq!(edge::rtl((bound + ")").chars(), 1, true), None);
 }
 
+#[test]
+fn seeded_paragraph_edge_distinguishes_neutral_emoji_from_digits_and_marks() {
+    for cluster in [" ", "e\u{301}", "𠀀", "🦊", "👩‍🚒", "🇬🇧", "❤️", "👍🏾"]
+    {
+        assert!(edge::outer_grapheme(cluster.chars()), "{cluster:?}");
+    }
+    for cluster in ["", "\t", " \u{301}", "א\u{301}", "1️⃣", "!", "\u{301}"] {
+        assert!(!edge::outer_grapheme(cluster.chars()), "{cluster:?}");
+    }
+}
+
 fn field() -> Document {
     Document::new(
         Field {
@@ -189,6 +200,7 @@ enum Reply {
     Read,
     FailedRead,
     Reject,
+    ReadOnly,
 }
 
 #[implement(ITextStoreACPSink)]
@@ -203,6 +215,36 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
         unsafe {
             let end = self.text.GetEndACP()?;
             self.calls.borrow_mut().push(Call::Grant(flags.0, end));
+            if self.reply.get() == Reply::ReadOnly {
+                let text = &self.text;
+                text.SetSelection(&[TS_SELECTION_ACP {
+                    acpStart: 0,
+                    acpEnd: end,
+                    style: TS_SELECTIONSTYLE {
+                        ase: TS_AE_END,
+                        ..Default::default()
+                    },
+                }])?;
+                let mut start = 0;
+                let mut last = 0;
+                check(
+                    text.QueryInsert(0, end, 1, &mut start, &mut last)
+                        .err()
+                        .map(|e| e.code())
+                        == Some(TS_E_READONLY),
+                )?;
+                for flags in [TS_IAS_QUERYONLY, 0] {
+                    let result = text.InsertTextAtSelection(
+                        flags,
+                        &[33],
+                        &mut start,
+                        &mut last,
+                        &mut TS_TEXTCHANGE::default(),
+                    );
+                    check(result.err().map(|e| e.code()) == Some(TS_E_READONLY))?;
+                }
+                return text.SetText(0, 0, end, &[33]).map(|_| ());
+            }
             if flags == TS_LF_READWRITE {
                 self.text.SetText(0, end, end, &[33])?;
             }
@@ -225,7 +267,7 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
                     let result = self.text.RequestLock(TS_LF_READ.0 | TS_LF_SYNC)?;
                     check(result.is_ok() == (self.reply.get() == Reply::Read))
                 }
-                Reply::Reject => Err(E_FAIL.into()),
+                Reply::Reject | Reply::ReadOnly => Err(E_FAIL.into()),
                 Reply::Normal => Ok(()),
             }
         }
@@ -266,6 +308,32 @@ fn listen(text: &ITextStoreACP) -> Result<ComObject<Listener>> {
         )?;
     }
     Ok(sink)
+}
+
+#[test]
+fn seeded_read_only_text_store_keeps_selection_under_a_write_lock() -> Result<()> {
+    let store = Store::read_only(HWND::default(), field(), false);
+    let text = store.to_interface::<ITextStoreACP>();
+    let sink = listen(&text)?;
+    sink.reply.set(Reply::ReadOnly);
+    unsafe {
+        assert_eq!(
+            text.GetStatus()?.dwDynamicFlags & TS_SD_READONLY,
+            TS_SD_READONLY
+        );
+        assert_eq!(text.RequestLock(TS_LF_READWRITE.0)?, TS_E_READONLY);
+        text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>())?;
+        let composition = store.to_interface::<ITfContextOwnerCompositionSink>();
+        assert!(!composition.OnStartComposition(None)?.as_bool());
+    }
+    assert!(store.submit_target().is_none());
+    assert_eq!(store.insert("X").unwrap_err().code(), TS_E_READONLY);
+    assert_eq!(store.delete(true).unwrap_err().code(), TS_E_READONLY);
+    assert_eq!(store.set_value("wrong").unwrap_err().code(), TS_E_READONLY);
+    assert_eq!(store.selected_text()?, "ab");
+    assert!(store.take_edits().is_empty());
+    assert_eq!(store.history_steps(), (false, false));
+    Ok(())
 }
 
 #[test]

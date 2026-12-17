@@ -5,7 +5,7 @@ serves on that port; a held port is refused. Otherwise each picks a free port wi
 prints its URL. A native client starts a second loop on `n+1`. A storage store
 keeps its data per port, so drive one store on one port.
 
-- **Bun and Chrome.** Launchers prefer `$BUN`, then `~/.bun-1.4.2/bin/bun`,
+- **Bun and Chrome.** Launchers prefer `$BUN`, then `$HOME/.bun-1.4.2/bin/bun`,
   independently of a login shell’s PATH. Generated commands and child scripts
   inherit that binary. `./exact.mjs` also works when PATH has no Bun. Set `CHROME=/absolute/path/to/chrome` to select Chromium.
 - **Named Chrome stores.** `agent web --storage s1` starts empty each run.

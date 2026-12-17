@@ -23,6 +23,16 @@ struct Provider {
 }
 
 impl Provider {
+    fn has_keyboard_focus(&self) -> bool {
+        // The window thread can retain focus on an inactive desktop.
+        unsafe {
+            let foreground = GetForegroundWindow();
+            !foreground.is_invalid()
+                && GetFocus() == self.hwnd
+                && GetAncestor(self.hwnd, GA_ROOT) == foreground
+        }
+    }
+
     fn live(&self) -> Result<ComObject<Store>> {
         self.store
             .borrow()
@@ -56,9 +66,9 @@ impl IRawElementProviderSimple_Impl for Provider_Impl {
             UIA_IsKeyboardFocusablePropertyId
             | UIA_IsControlElementPropertyId
             | UIA_IsContentElementPropertyId => true.into(),
-            UIA_HasKeyboardFocusPropertyId => (unsafe { GetFocus() } == self.hwnd).into(),
+            UIA_HasKeyboardFocusPropertyId => self.has_keyboard_focus().into(),
             UIA_IsPasswordPropertyId => false.into(),
-            UIA_ValueIsReadOnlyPropertyId if !self.multiline => false.into(),
+            UIA_ValueIsReadOnlyPropertyId if !self.multiline => self.live()?.is_read_only().into(),
             UIA_NamePropertyId => self.label.as_str().into(),
             UIA_HelpTextPropertyId => self.help.as_deref().unwrap_or_default().into(),
             UIA_AutomationIdPropertyId => self.node.to_string().as_str().into(),
@@ -85,6 +95,9 @@ impl IValueProvider_Impl for Provider_Impl {
             return Err(E_NOINTERFACE.into());
         }
         let store = self.live()?;
+        if store.is_read_only() {
+            return Err(HRESULT(UIA_E_INVALIDOPERATION as i32).into());
+        }
         if value.is_null() {
             return Err(E_INVALIDARG.into());
         }
@@ -100,7 +113,7 @@ impl IValueProvider_Impl for Provider_Impl {
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
-        Ok(false.into())
+        Ok(self.live()?.is_read_only().into())
     }
 }
 
@@ -109,6 +122,13 @@ pub(super) struct Access {
     previous: Cell<VARIANT>,
     selection: Cell<(usize, usize, usize)>,
     target: RefCell<Option<std::ops::Range<usize>>>,
+}
+
+#[cfg(test)]
+impl Control {
+    pub(in crate::desktop) fn automation(&self) -> IRawElementProviderSimple {
+        self.access.as_ref().unwrap().provider.to_interface()
+    }
 }
 
 impl Access {

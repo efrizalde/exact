@@ -174,8 +174,8 @@ main code,
 }
 
 [data-testid="page-shell"] {
-  margin: 16px 16px 16px 0;
-  padding-top: 0;
+  padding: 16px 16px 16px 0;
+  box-sizing: border-box;
 }
 
 [data-testid="page-layout"] {
@@ -238,8 +238,7 @@ html[data-sidebar="hidden"] [data-testid="page-layout"] {
   }
 
   [data-testid="page-shell"] {
-    margin: 0 !important;
-    padding-top: 57px !important;
+    padding: 57px 0 0 0 !important;
   }
 
   [data-testid="page-layout"] {
@@ -342,8 +341,8 @@ dialog#search::backdrop {
 
 .exact-search-hit {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 12px;
   padding: 9px 10px;
   border-radius: var(--radius-lg);
   text-decoration: none;
@@ -351,7 +350,23 @@ dialog#search::backdrop {
 }
 
 .exact-search-hit[data-nested="true"] {
-  padding: 6px 10px 6px 26px;
+  padding: 6px 10px 6px 40px;
+}
+
+.exact-search-hit-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--color-icon-secondary);
+}
+
+.exact-search-hit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
 }
 
 .exact-search-hit:hover,

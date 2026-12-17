@@ -172,6 +172,15 @@ fn node_scope(plan: &Plan, node: NodesId) -> Option<TargetScope> {
     None
 }
 
+/// A site under a fixed, unselected arm cannot request a UIKit presentation.
+/// Keep the full plan for the engine, including original diagnostic sites.
+pub(crate) fn inactive_site(plan: &Plan, node: NodesId) -> bool {
+    node_scope(plan, node).is_some_and(|(_, arms)| {
+        arms.into_iter()
+            .any(|arm| exact_static_web::rust_snapshot::excludes_arm(plan, arm))
+    })
+}
+
 type TargetScope = (NodesId, Vec<ArmsId>);
 
 fn collect_alertdialog_popover_targets(plan: &Plan) -> Vec<(String, TargetScope)> {
@@ -837,7 +846,16 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
             if NodeType::from_wire(plan.node(id).node_type).is_some_and(NodeType::is_metadata) {
                 continue;
             }
-            if plan.node(id).arm != node.arm
+            // A single optional search field has its own native slot. Showing it
+            // does not move the menu button or change the heading.
+            let optional_search = shape.search == Some(id)
+                && plan.node(id).arm.is_some_and(|arm| {
+                    let region = plan.region(plan.arm(arm).region);
+                    region.kind == exact_plan::RegionKind::When
+                        && region.parent == Some(shape.header)
+                        && region.arm == node.arm
+                });
+            if (plan.node(id).arm != node.arm && !optional_search)
                 || !visible(id)
                 || [
                     Type,
@@ -945,6 +963,9 @@ fn check_uikit_nodes(
         let node_id = NodesId(idx as u32);
         let role_binding = last_prop(plan, &node, PropId::AccessibilityRole);
         let mut refuse = |key: String, message: String, guidance: &str| {
+            if inactive_site(plan, node_id) {
+                return;
+            }
             if let Some(r) = refusals.iter_mut().find(|r| r.key.as_ref() == Some(&key)) {
                 if r.nodes.last() != Some(&node_id) {
                     r.nodes.push(node_id);

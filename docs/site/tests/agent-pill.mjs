@@ -22,8 +22,8 @@ export function registerAgentPillTests({ visit, withPage }) {
           border: cs.borderColor,
           color: cs.color,
           opacity: cs.opacity,
-          scale: cs.scale,
-          pressed: el.hasAttribute('data-pressed'),
+          transform: cs.transform,
+          active: el.matches(':active'),
           ariaLabel: el.getAttribute('aria-label'),
           title: el.getAttribute('title'),
         };
@@ -34,7 +34,7 @@ export function registerAgentPillTests({ visit, withPage }) {
       expect([colorScheme, rest.tag, rest.nestedButtons, rest.cursor, rest.opacity, rest.title]).toEqual([
         colorScheme, 'BUTTON', 0, 'pointer', '1', 'Copy prompt',
       ]);
-      expect(rest.ariaLabel).toContain('Teach your agent how to use Exact: docs/start-here.md');
+      expect(rest.ariaLabel).toContain('Teach your agent how to use Exact: /docs/start.md');
 
       const box = await pill.boundingBox();
       await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
@@ -43,13 +43,13 @@ export function registerAgentPillTests({ visit, withPage }) {
         return cs.backgroundColor !== base.bg && cs.borderColor !== base.border && cs.color !== base.color;
       }, rest);
       const hover = await read();
-      expect([colorScheme, hover.opacity, hover.pressed]).toEqual([colorScheme, '1', false]);
+      expect([colorScheme, hover.opacity, hover.active]).toEqual([colorScheme, '1', false]);
 
       await page.mouse.down();
       await page.waitForFunction(prev => {
         const el = document.querySelector('[data-testid="agent-pill"]');
         const cs = getComputedStyle(el);
-        return el.hasAttribute('data-pressed') && cs.backgroundColor !== prev.bg && parseFloat(cs.scale) < 1;
+        return el.matches(':active') && cs.backgroundColor !== prev.bg && cs.transform !== 'none';
       }, hover);
       const pressed = await read();
       expect([colorScheme, pressed.opacity, pressed.bg !== rest.bg, pressed.bg !== hover.bg]).toEqual([
@@ -75,14 +75,14 @@ export function registerAgentPillTests({ visit, withPage }) {
       await page.waitForFunction(base => {
         const el = document.querySelector('[data-testid="agent-pill"]');
         const cs = getComputedStyle(el);
-        return el.hasAttribute('data-pressed') && cs.backgroundColor !== base.bg && parseFloat(cs.scale) < 1;
+        return el.matches(':active') && cs.backgroundColor !== base.bg && cs.transform !== 'none';
       }, rest);
       await page.keyboard.up('Space');
       await page.waitForFunction(() => window.clipboardWrites.length === 2);
     });
   });
 
-  test('the home page agent pill keeps docs/start-here.md wholly visible across viewports without overflow', async () => {
+  test('the home page agent pill keeps /docs/start.md wholly visible across viewports without overflow', async () => {
     for (const [width, height, radius] of [
       [1440, 900, '9999px'],
       [840, 900, '9999px'],
@@ -117,7 +117,7 @@ export function registerAgentPillTests({ visit, withPage }) {
         };
       });
       expect([width, layout.overflowX, layout.radius, layout.pathText, layout.pathVisible, layout.unclipped, layout.withinMain, layout.kidsWithinPill]).toEqual([
-        width, false, radius, 'docs/start-here.md', true, true, true, true,
+        width, false, radius, '/docs/start.md', true, true, true, true,
       ]);
     });
   });

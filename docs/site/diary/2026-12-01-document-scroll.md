@@ -1,5 +1,4 @@
 surfaces: web
-agent: Claude Code, Claude Opus 5.5
 task: make the page's own scroll the article's, and keep content clear of the safe areas
 
 ### Rough
@@ -41,7 +40,7 @@ task: make the page's own scroll the article's, and keep content clear of the sa
   shell gives a route `min-height: 100%` to fill the window, and under `box-sizing: content-box` the route's top
   padding, the room for the fixed bar, came again below its content. The route now writes `box-sizing="border-box"`,
   and the article's bottom padding is at least 24 points or the home indicator's inset, not both added. Every other
-  app's padded route still adds its padding (`QUEUE.md`).
+  app's padded route still adds its padding.
 - The width at which the sidebar shows was written into each `clamp()` of the layout, a `derive` and the pre-paint rule. It is
   now `wideFrom()` in `components/widths.contract`, with "On this page"'s `roomyFrom()` and the `below` and `atLeast`
   helpers; `tools/postbuild.ts` reads it for the pre-paint rule, which cannot call Contract. The sidebar now shows from

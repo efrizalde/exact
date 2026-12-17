@@ -1,7 +1,13 @@
 use windows::Win32::System::{StationsAndDesktops::*, Threading::*};
 use windows_core::{Owned, Result, HSTRING, PCWSTR};
 
-struct Restore(HDESK, Owned<HDESK>);
+struct Restore(HDESK, Owned<HDESK>, HSTRING);
+
+impl AsRef<HSTRING> for Restore {
+    fn as_ref(&self) -> &HSTRING {
+        &self.2
+    }
+}
 
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -11,7 +17,7 @@ impl Drop for Restore {
     }
 }
 
-pub fn enter() -> Result<impl Drop> {
+pub fn enter() -> Result<impl Drop + AsRef<HSTRING>> {
     // Keep the focus and pixel checks on a desktop the user never sees.
     let thread = unsafe { GetCurrentThreadId() };
     let prior = unsafe { GetThreadDesktop(thread)? };
@@ -29,7 +35,7 @@ pub fn enter() -> Result<impl Drop> {
             None,
         )?)
     };
-    let restore = Restore(prior, desktop);
+    let restore = Restore(prior, desktop, name);
     unsafe {
         SetThreadDesktop(*restore.1)?;
         assert_ne!(*restore.1, prior);

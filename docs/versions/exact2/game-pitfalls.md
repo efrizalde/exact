@@ -131,13 +131,9 @@ diagnose it. **Candidate diagnostic** marks one that could become a check cheapl
   variant when it is first drawn; which start-up work dominates was not measured.
   Fix: let the world run 20 s before resetting `perf` and measuring
   (`state … perf_reset`, then `perf frames`). (LLP 1139.003 profile, 2026-10-19.)
-- **`exact setup` keeps reporting `MISSING wasm-bindgen` after installing it, and `test web`
-  fails with "wasm-bindgen not on PATH".** Cause: setup installs it with `cargo install`,
-  whose binaries land in `~/.cargo/bin`, and then looks for it on PATH; a rustup from
-  Homebrew puts only `/opt/homebrew/opt/rustup/bin` there, so the install succeeds and the
-  check never sees it. Fix: put `~/.cargo/bin` on PATH (`.zprofile`), or symlink
-  `~/.cargo/bin/wasm-bindgen` beside `cargo`. **Candidate diagnostic:** setup could check
-  `~/.cargo/bin` and say the PATH is the problem. (Fishslop bench setup, 2026-10-17.)
+- **`exact setup` still reports `MISSING wasm-bindgen` after installing it.**
+  `cargo install` puts the binary in `$HOME/.cargo/bin`. Homebrew's rustup can leave
+  that directory off `PATH`. Add it in `.zprofile` or symlink the binary beside `cargo`.
 - **A proof reports `no matching rustc unit dep-info` after changing directory spelling.**
   Cargo's cached dep-info records absolute output paths. On macOS, alternating
   `/tmp/game` and `/private/tmp/game` can reuse a unit whose recorded spelling the

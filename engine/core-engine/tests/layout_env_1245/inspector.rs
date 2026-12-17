@@ -579,3 +579,57 @@ fn split_defaults_follow_the_primary_list_without_an_inspector() {
         );
     }
 }
+
+#[test]
+fn mounted_presentation_controls_both_the_scene_and_the_pane_bounds() {
+    use exact_scene::Presentation::{FullScreen, Push, Sheet};
+    let source = r#"
+routes nav:
+  home "/":
+    checkout "/checkout" ROUTE detents="STOPS"
+component App:
+  view:
+    main navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` testId="storefront":
+            text "Store"
+        if e.name == "checkout":
+          column navigationKey=`${e.id}` navigationPresentation="REQUEST" position="absolute" inset=0 testId="checkout":
+            text "Checkout"
+"#;
+    for (route, stops, request, width, expected) in [
+        ("modal", "large", "fullscreen", 402., FullScreen),
+        ("modal-on-compact", "large", "push", 402., Push),
+        ("modal-on-compact", "large", "modal", 980., Sheet),
+        ("modal", "fit-content,large", "fullscreen", 402., FullScreen),
+    ] {
+        let plan = compile(
+            &source
+                .replace("ROUTE", route)
+                .replace("STOPS", stops)
+                .replace("REQUEST", request),
+        );
+        let mut engine =
+            CoreEngine::new(&plan, 1, host(sample_at(width, 874.).viewport())).unwrap();
+        engine.open("/checkout").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let id = node_id(&mut engine, "checkout");
+        let entry = scene
+            .entries()
+            .into_iter()
+            .find(|(e, _)| e.node == id)
+            .unwrap()
+            .0;
+        assert_eq!(entry.presentation, expected as u32);
+        assert_eq!(entry.modal_group == 0, request == "push");
+        assert!(scene.inert(node_id(&mut engine, "storefront")));
+        if entry.modal_group != 0 {
+            engine.set_modal_container_bounds(entry.modal_group, 320., 600.);
+            sync_snapshot(&mut engine, &mut scene);
+            let (_, _, w, h) = node_frame(&mut engine, &scene, "checkout");
+            assert_eq!((w, h), (320., 600.), "{route} {request} {stops}");
+        }
+    }
+}

@@ -84,7 +84,7 @@ Paths are relative to the config file.
 
 ## Deploying it
 
-`relay/deploy/deploy.sh <host> provision <domain>`, then `release`, run from a checkout over SSH: one Ubuntu or Debian host, firewalled to 22 and 443, the relay under a sandboxed systemd unit, released as one compiled file with a health check that switches back on failure; `rollback`, `install-cert`, `accounts-add`, `accounts-revoke`, `health`, `status` and `check` beside them (the script's header says each). The relay is outward-facing: it is deployed only to a host Charlie provides for it. `bun scripts/forma-relay-gate.mjs` with `RELAY_GATE_DOMAIN` set runs R4's lines against the deployed relay (the file's header names the rest).
+`relay/deploy/deploy.sh <host> provision <domain>`, then `release`, run from a checkout over SSH: one Ubuntu or Debian host, firewalled to 22 and 443, the relay under a sandboxed systemd unit, released as one compiled file with a health check that switches back on failure; `rollback`, `install-cert`, `accounts-add`, `accounts-revoke`, `health`, `status` and `check` beside them (the script's header says each). The relay is outward-facing: it is deployed only to a designated relay host. `bun scripts/forma-relay-gate.mjs` with `RELAY_GATE_DOMAIN` set runs R4's lines against the deployed relay (the file's header names the rest).
 
 ## What waits on hosting (the seams)
 

@@ -506,7 +506,39 @@ mod local {
         Ok(())
     }
 
+    #[test]
+    fn seeded_busy_mixed_worker_can_retire_a_measurement() -> Result<()> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let collect = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        let text = collect(&"Latin עברית كتب ".repeat(1024));
+        assert_eq!(text.len(), 16_384);
+        let table = Table::for_text(&text, Some(&stop)).unwrap();
+        assert!(table.reuse);
+        assert!(Arc::ptr_eq(table.stop.as_ref().unwrap(), &stop));
+        assert!(Table::for_text(&text, None).is_none());
+        assert!(Table::for_text(&text[..16_383], Some(&stop)).is_none());
+        for s in [
+            "עברית كتب ".repeat(2048),
+            "Notes on the platform ".repeat(1024),
+            (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
+            (0..4096)
+                .map(|n| format!("L {} ", char::from_u32(0x05d0 + n % 17).unwrap()))
+                .collect(),
+            "A very long marker עברית ".repeat(1024),
+        ] {
+            assert!(Table::for_text(&collect(&s), Some(&stop)).is_none());
+        }
+        compare_measured(&text, Some(&stop))?;
+        let arabic = collect(&"Visit بيروت  ".repeat(1500));
+        assert!(Table::for_text(&arabic, Some(&stop)).is_some_and(|t| t.reuse));
+        compare_measured(&arabic, Some(&stop))
+    }
+
     fn compare_layout(text: &[u16]) -> Result<()> {
+        compare_measured(text, None)
+    }
+
+    fn compare_measured(text: &[u16], stop: Option<&Arc<AtomicBool>>) -> Result<()> {
         unsafe {
             let f: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let format = super::field_format(&f)?;
@@ -516,7 +548,7 @@ mod local {
             let fast = f.CreateTextLayout(text, &format, 406., f32::MAX)?;
             let mut metrics = DWRITE_TEXT_METRICS::default();
             native.GetMetrics(&mut metrics)?;
-            assert_eq!(metrics, measure(&f, &fast, text, None)?);
+            assert_eq!(metrics, measure(&f, &fast, text, stop)?);
             fast.cast::<IDWriteTextLayout2>()?.GetFontFallback()?;
             for at in 0..=text.len() as u32 {
                 for trailing in [false, true] {

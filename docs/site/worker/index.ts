@@ -4,9 +4,9 @@ import { ask, ASK_PATH } from './ask.ts';
 import { MCP_PATH, SERVER_CARD_PATH, serveMcp, serveServerCard } from './mcp.ts';
 
 // The Pages worker (dist.pages/_worker.js, which tools/pages.ts bundles from this file with the build's page
-// paths). It serves a page's Markdown when requested, as `bun exact.mjs serve` does, and also offers it at
-// the page's own path to a chat fetcher. A missing page or file can return 404.md or a JSON 404. It forwards the
-// events assets/analytics.js posts (analytics.ts). _routes.json keeps the site's other files away from it.
+// paths). It serves a page's Markdown when requested, and also offers it at the page's own path to a chat
+// fetcher. A missing page or file can return 404.md or a JSON 404. It forwards the events assets/analytics.js
+// posts (analytics.ts). _routes.json keeps the site's other files away from it.
 
 export type Env = AnalyticsEnv & { ASSETS: { fetch(request: Request): Promise<Response> } };
 
@@ -19,7 +19,7 @@ const UTF8 = 'charset=utf-8';
 const AI_USER_AGENTS = /(?<![\w!#$%&'*+.^`|~/-])(?:ChatGPT-User|Claude-User|Perplexity-User)(?![\w!#$%&'*+.^`|~-])/i;
 
 function preferences(accept: string) {
-  // As in scripts/origin.mjs, quoted parameters can contain escaped quotes and delimiters.
+  // As in tools/browser/origin.mjs, quoted parameters can contain escaped quotes and delimiters.
   const ranges: string[][][] = [[[]]];
   let quoted = false;
   for (let i = 0; i < accept.length; i++) {

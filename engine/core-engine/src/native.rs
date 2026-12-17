@@ -1137,7 +1137,13 @@ pub(super) fn field(
             node,
             capitalization: field_capitalization(if special { "none" } else { "sentences" })?,
             keyboard: keyboard_id,
-            returnkey: field_returnkey(if ty == "search" { "search" } else { "done" })?,
+            returnkey: field_returnkey(if is_textarea {
+                "enter"
+            } else if ty == "search" {
+                "search"
+            } else {
+                "done"
+            })?,
             content: field_content(content)?,
             correction_off: special.into(),
             secure: u32::from(ty == "password"),

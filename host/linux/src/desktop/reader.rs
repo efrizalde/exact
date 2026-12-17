@@ -26,6 +26,7 @@ enum Page {
 }
 
 /// Only admission can add bundled documents. A computed source has no file key.
+#[cfg_attr(test, derive(Default))]
 pub struct Documents(Vec<(usize, Page)>);
 
 impl crate::Http for Documents {
@@ -172,14 +173,12 @@ impl Grant {
 
     pub(super) fn current(&self, host: &Surface<'_>, visit: u64) -> bool {
         let scene = host.view.snapshot;
-        let node = self.target.node;
         self.visit == visit
             && self.session == scene.header.session
             && host.engine.webview_policy(self.session, self.target) == Some(self.resource)
             && host
                 .engine
-                .webview_grant(node)
-                .is_some_and(|(_, _, source)| self.source == source)
+                .webview_source_matches(self.session, self.target, &self.source)
     }
 }
 
@@ -648,6 +647,7 @@ fn seeded_reader_sources_accept_only_inline_html() {
 
 #[test]
 fn seeded_reader_reports_load_once_after_the_first_accepted_measurement() {
+    use super::backend::Backend as _;
     let plan = contract::compile(
         r#"component App:
   state loads = 0
@@ -691,12 +691,18 @@ fn seeded_reader_reports_load_once_after_the_first_accepted_measurement() {
     host.size_document(detached).unwrap();
     host.size_document(measure(&mount, 180.)).unwrap();
     check(&host, "Loads 0");
+    let staged = host.stage();
+    host.hold_presentation();
     host.size_document(measure(&mount, 240.)).unwrap();
+    assert!(grant.current(&host.surface(), 1));
+    assert!(!grant.current(&host.surface(), 2));
+    host.present(staged).unwrap();
     check(&host, "Loads 1");
     host.size_document(measure(&mount, 240.)).unwrap();
     check(&host, "Loads 1");
     let pending = Arc::default();
     host.press(host.find("replace").unwrap()).unwrap();
+    assert!(!grant.current(&host.surface(), 1));
     host.size_document(measure(&pending, 240.)).unwrap();
     check(&host, "Loads 1");
 }

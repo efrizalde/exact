@@ -1227,14 +1227,34 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     );
     for (from, to, failure) in [
         (
-            "page = secondary?.topViewController",
-            "page = nil",
-            "results kept the proposed sidebar width",
+            "return [pane] + pages.dropFirst(index + 1)",
+            "return [pane] + pages",
+            "Back lost its native search destination",
         ),
         (
-            "[.flexibleWidth, .flexibleHeight]",
-            "[]",
-            "results missed a native column resize",
+            "if base == 0 { return [pane] + pages }",
+            "if base == 0 { return pages }",
+            "an empty detail became a Back step",
+        ),
+        (
+            "nav.viewControllers.first as? ResultPane\n}",
+            "nav.topViewController as? ResultPane\n}",
+            "a push lost the large-title root",
+        ),
+        (
+            "return pane.route",
+            "return nil",
+            "results lost their search route",
+        ),
+        (
+            "navigationItem.largeTitleDisplayMode = .always",
+            "navigationItem.largeTitleDisplayMode = .never",
+            "missing native results title",
+        ),
+        (
+            "nav.setNavigationBarHidden(priorBar.hidden, animated: false)",
+            "nav.setNavigationBarHidden(false, animated: false)",
+            "dismissal changed the covered page",
         ),
         (
             "nav.navigationBar.window != nil && ",
@@ -1270,7 +1290,13 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("spring_link");
-    compile_swift(&[&source, &hit, &offer, &lift, &probe], &[], &bin);
+    let path = root.join("apple/swift/LocalDrop.swift");
+    let drop = root.join("apple/swift/DropLinks.swift");
+    compile_swift(
+        &[&source, &hit, &offer, &lift, &path, &drop, &probe],
+        &["REPORTS"],
+        &bin,
+    );
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime, verified compilation only");
         return;

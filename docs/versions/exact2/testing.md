@@ -482,18 +482,10 @@ change the native state inside that pair, then wait for the runner to apply it
   exit outside Bun's test runner. A test about the browser process (it kills
   the browser, or needs a kept profile, a headed window or flags of its own)
   launches its own.
-- **A persistent WebKit context takes `webkitHome(directory)` in its launch
-  options** (`scripts/agent-launch.mjs`), with a directory the test removes:
-  its profile is one. On macOS, Playwright's WebKit keeps part of a persistent
-  context outside the profile it is given: origin-private files go to
-  `~/Library/WebKit/org.webkit.Playwright`, which every such context of the
-  user shares and nothing empties. The first time an origin is granted quota
-  (a Cache Storage write is enough), WebKit adds up every file in that store
-  on the one queue its storage runs on. Until that ends, `localStorage` blocks
-  and a new page does not navigate: about 41 s on a Mac where tests had left
-  53 GB there in 618,610 files and directories (2026-12-04). The options name
-  the directory as WebKit's home (`CFFIXED_USER_HOME`), so its whole store is
-  under it.
+- **Use `webkitHome(directory)` for persistent WebKit contexts** (`scripts/agent-launch.mjs`).
+  Pass a disposable directory. The helper sets `CFFIXED_USER_HOME` on macOS.
+  Otherwise WebKit scans `$HOME/Library/WebKit/org.webkit.Playwright` on its first quota
+  check and blocks navigation and `localStorage`. One 53 GB store took 41 s to scan.
 - **A test's Chromium lays out no scrollbar.** `cdpBrowser()` and the agent's
   web host pass `--hide-scrollbars` (`NO_SCROLLBARS`), as Playwright's headless
   launch does. A Mac draws its scrollbars over the content or, with a mouse
@@ -515,13 +507,10 @@ change the native state inside that pair, then wait for the runner to apply it
   file drives (`engineTests(['chromium', 'webkit'])`). A test that drives
   several engines in one setup loops over `await drivable([…])`, which leaves
   a missing one out the same way and runs the rest.
-- **On macOS 27, Playwright's Firefox needs Mozilla's.** macOS lets only
-  Mozilla's signed Firefox create `~/Library/Application Support/Firefox`, and
-  Playwright's Firefox exits with "Could not find profile folder" while it is
-  missing, so install Firefox from mozilla.org and open it once. The folder
-  stays unreadable to other programs; Firefox 158 and later start without
-  reading it ([bug 2069536](https://bugzilla.mozilla.org/show_bug.cgi?id=2069536)),
-  after a wait of about 7 s per launch on an M5 Pro (2026-11-17).
+- **On macOS 27, install Firefox from mozilla.org and open it once.** Only Mozilla's
+  signed app can create `$HOME/Library/Application Support/Firefox`. Without it, Playwright
+  exits with "Could not find profile folder". Firefox 158 and later can start without reading
+  it ([bug 2069536](https://bugzilla.mozilla.org/show_bug.cgi?id=2069536)), after about 7 s on an M5 Pro.
 - **Wait for the event, not for its first sign.** The shell is faster than the
   full build, so a test that reads a state while the browser still changes it
   fails there first. `document.fullscreenElement` is set before the

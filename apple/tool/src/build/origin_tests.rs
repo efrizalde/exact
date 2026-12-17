@@ -655,3 +655,103 @@ fn origin_registry_selects_only_the_envelope_and_order_the_product_uses() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn duo_lab_keeps_live_viewports_after_loading_fixed_answers() {
+    let dir = root().join("apps/duo-lab");
+    let source = dir.join("app.contract");
+    let (plan, map) = origin::compile(&source, origin::Target::Standalone(&dir, false), |errors| {
+        contract::format_compile_errors(&errors).into()
+    })
+    .unwrap();
+    let names = exact_core_plan::app_sources(&plan);
+    assert!(names.is_empty(), "still needs app sources: {names:?}");
+    assert!(plan
+        .resources
+        .iter()
+        .any(|r| plan.str(r.source) == "exactViewport"));
+    for name in [
+        "paneSupport",
+        "items",
+        "rows",
+        "doc",
+        "feed",
+        "keyboardRows",
+    ] {
+        assert!(
+            plan.derives.iter().any(|row| plan.str(row.name) == name),
+            "{name}"
+        );
+    }
+    assert!(
+        app_bytecode::resolve(&dir, &plan, &map, false, false, false)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn ios_rejects_stale_or_competing_duo_lab_answers() {
+    let dir = root().join("apps/duo-lab");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&dir.join("app.contract"), "ios").unwrap()
+    else {
+        panic!("expected ordinary Duo Lab plan");
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    fs::create_dir_all(app.join("rust/src")).unwrap();
+    for file in ["app.json", "rust/Cargo.toml", "rust/src/lib.rs"] {
+        fs::copy(dir.join(file), app.join(file)).unwrap();
+    }
+    let refusal = |why: &str| {
+        let error = origin::fixed_answers(app, plan.clone()).err().unwrap();
+        assert!(error.contains(why), "{error}");
+    };
+    refusal("rust/answers.json");
+    let answers = "rust/answers.json";
+    fs::copy(dir.join(answers), app.join(answers)).unwrap();
+    assert!(origin::fixed_answers(app, plan.clone()).is_ok());
+    for (name, message) in [("app.ibc", "app.ibc"), ("app.ts", "script")] {
+        fs::write(app.join(name), "").unwrap();
+        refusal(message);
+        fs::remove_file(app.join(name)).unwrap();
+    }
+    fs::create_dir(app.join("logic")).unwrap();
+    refusal("live logic");
+    fs::remove_dir(app.join("logic")).unwrap();
+    fs::write(app.join("rust/src/lib.rs"), "").unwrap();
+    refusal("Rust inputs changed");
+}
+
+#[test]
+fn duo_lab_only_omits_menu_requirements_for_proven_inactive_arms() {
+    let dir = root().join("apps/duo-lab");
+    let contract::PortCompiled::Ordinary(live, _) =
+        contract::compile_path_ported_for_target(&dir.join("app.contract"), "ios").unwrap()
+    else {
+        panic!("expected ordinary Duo Lab plan");
+    };
+    let check = |plan: &exact_plan::Plan| {
+        let errors = crate::admit::admit_ios_plan(plan, &dir, false).unwrap_err();
+        for expected in ["position_area", "menuitemradio", "popover"] {
+            assert!(
+                errors.iter().any(|error| error.message.contains(expected)),
+                "missing {expected}: {errors:?}"
+            );
+        }
+    };
+    check(&live);
+    let mut fixed = origin::fixed_answers(&dir, live).unwrap();
+    crate::admit::admit_ios_plan(&fixed, &dir, false).unwrap();
+    let guard = fixed
+        .derives
+        .iter()
+        .find(|row| fixed.str(row.name) == "#app-data-guard-false")
+        .unwrap();
+    let offset = guard.body.offset as usize;
+    assert_eq!(fixed.code[offset], exact_plan::Opcode::Bool as u8);
+    fixed.code.to_mut()[offset + 1] = 1;
+    fixed.validate().unwrap();
+    check(&fixed);
+}

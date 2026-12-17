@@ -1,6 +1,6 @@
 //! The window thread owns the STA and posts input, including during native
 //! move and resize loops. It neither calls the engine nor borrows its state.
-use crate::{Animation, Display, Frame, Held, Input, Message, Program, Quad, Targets};
+use crate::{Animation, Display, Frame, Held, Input, Message, Program, Quad, Targets, TextLayer};
 use exact_plan::Plan;
 use std::{
     ptr::{null, null_mut},
@@ -49,6 +49,8 @@ pub fn run(plan: Plan) -> Result<(), String> {
 }
 
 pub fn run_program(program: Program) -> Result<(), String> {
+    #[cfg(feature = "directwrite")]
+    let program = program.with_directwrite();
     launch(App {
         program,
         animation: None,
@@ -380,7 +382,7 @@ fn engine(
         && retained::input_driven(&mut display.host, app.animation.as_ref());
 
     // One frame in flight. Only the engine thread waits for the result.
-    let (frames, incoming) = mpsc::sync_channel::<(Frame, Vec<Quad>, (u32, u32))>(0);
+    let (frames, incoming) = mpsc::sync_channel::<(Frame, Vec<Quad>, (u32, u32), TextLayer)>(0);
     let (results, done) = mpsc::sync_channel(0);
     thread::scope(|scope| {
         scope.spawn(move || {
@@ -396,19 +398,21 @@ fn engine(
             #[cfg(feature = "warp")]
             let mut present = composition::presenter(handle, premultiplied);
             #[cfg(not(feature = "warp"))]
-            let present = |frame: &Frame, _: &[Quad], pixels| blit(handle as HWND, frame, pixels);
-            for (frame, batch, pixels) in incoming {
+            let present = |frame: &Frame, _: &[Quad], pixels, _: &TextLayer| {
+                blit(handle as HWND, frame, pixels)
+            };
+            for (frame, batch, pixels, text) in incoming {
                 if results
-                    .send(present(&frame, &batch, pixels).map(|_| (frame, batch)))
+                    .send(present(&frame, &batch, pixels, &text).map(|_| (frame, batch)))
                     .is_err()
                 {
                     break;
                 }
             }
         });
-        let show = move |frame: Frame, batch: Vec<Quad>, pixels| {
+        let show = move |frame: Frame, batch: Vec<Quad>, pixels, text| {
             frames
-                .send((frame, batch, pixels))
+                .send((frame, batch, pixels, text))
                 .map_err(|_| "presenter stopped")?;
             done.recv().map_err(|_| "presenter stopped")?
         };
@@ -425,10 +429,10 @@ fn engine(
             }
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
-                display.composed(input, animation, &show)?
+                display.composed_text(input, animation, &show)?
             } else {
                 display.deliver(input, |frame, pixels| {
-                    show(frame, Vec::new(), pixels).map(|(f, _)| f)
+                    show(frame, Vec::new(), pixels, TextLayer::default()).map(|(f, _)| f)
                 })?
             };
             if !running {

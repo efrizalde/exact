@@ -500,6 +500,19 @@ fn mac_continuous_scroll_keeps_a_bounded_return_window() {
             assert!(rows.len() <= 101);
         }
     }
+    for direction in [-1., 1.] {
+        // A reversal or two more forward steps can precede the next reply.
+        for distance in [316., 246., 168., 86., 0.] {
+            settle(&mut s, id, 452. + direction * distance);
+        }
+        let rows = mounted_rows(&s, id);
+        for start in [452 - 2 * 86_usize, 452 + 2 * 86] {
+            for i in start / 5..(start + 96).div_ceil(5) {
+                assert!(rows.contains(&i), "missing row {i} on the way to {start}");
+            }
+        }
+        assert!(rows.len() <= 101);
+    }
 }
 
 #[cfg(exact_host_appkit)]

@@ -26,6 +26,19 @@ unsafe extern "C" fn measure_fixed(
     };
 }
 
+unsafe fn grid_worker(plan: &[u8], id: u64, font: f32) -> *mut c_void {
+    exact_worker_create_inputs(
+        plan.as_ptr(),
+        plan.len(),
+        id,
+        390.,
+        700.,
+        font,
+        Some(measure_fixed),
+        ptr::null_mut(),
+    )
+}
+
 #[test]
 fn quiet_key_completion_only_wakes_a_registered_waiter() {
     let mut keys = mac::KeyCompletion::default();
@@ -43,6 +56,26 @@ fn quiet_key_completion_only_wakes_a_registered_waiter() {
     assert!(keys.finish(3));
     assert!(!keys.finish(4));
     assert!(!keys.needs_wake(4));
+}
+
+#[test]
+fn only_the_matching_shown_frame_releases_its_reveal_once() {
+    let mut view = mac::Projection::default();
+    let a = Acknowledgement::new(4, 9, 1);
+    let b = Acknowledgement::new(4, 10, 1);
+    view.stage_reveals(a, vec![(48, 7), (16, 8)]);
+    assert!(view.take_reveals(a).is_empty());
+    view.take();
+    // The worker can prepare a later frame before AppKit runs its commands.
+    view.stage_reveals(b, vec![(16, 12)]);
+    assert!(view.take_reveals(b).is_empty());
+    assert!(view.take_reveals(Acknowledgement::new(4, 9, 2)).is_empty());
+    assert_eq!(view.take_reveals(a), [(48, 7), (16, 8)]);
+    assert!(view.take_reveals(a).is_empty());
+    view.take();
+    // Refusal skips the drain. A replacement frame discards those effects.
+    view.take();
+    assert!(view.take_reveals(b).is_empty());
 }
 
 struct WakeFlag {
@@ -127,16 +160,7 @@ fn refusing_a_whole_frame_waits_for_new_input_and_recovers() {
         .unwrap()
         .encode();
     unsafe {
-        let s = exact_worker_create_inputs(
-            bytes.as_ptr(),
-            bytes.len(),
-            10,
-            390.,
-            700.,
-            16.,
-            Some(measure_fixed),
-            ptr::null_mut(),
-        );
+        let s = grid_worker(&bytes, 10, 16.);
         let wake = attach_wake(s);
         let rev = take_unsettled(s, &wake);
         assert_ne!(rev.header.whole, 0);
@@ -224,16 +248,7 @@ fn check_haptic_wake(redraw: bool) {
     .unwrap()
     .encode();
     unsafe {
-        let session = exact_worker_create_inputs(
-            plan.as_ptr(),
-            plan.len(),
-            104,
-            390.0,
-            700.0,
-            17.0,
-            Some(measure_fixed),
-            ptr::null_mut(),
-        );
+        let session = grid_worker(&plan, 104, 17.0);
         let wake = attach_wake(session);
         let first = wait_revision(session, &wake);
         let button = first
@@ -300,16 +315,7 @@ fn worker_delivers_press_and_text_inputs_with_shown_identity() {
     .unwrap()
     .encode();
     unsafe {
-        let session = exact_worker_create_inputs(
-            plan.as_ptr(),
-            plan.len(),
-            101,
-            390.0,
-            700.0,
-            17.0,
-            Some(measure_fixed),
-            ptr::null_mut(),
-        );
+        let session = grid_worker(&plan, 101, 17.0);
         let wake = attach_wake(session);
         let rev1 = wait_revision(session, &wake);
         let id_ptr = exact_worker_shown_identity(session);
@@ -361,7 +367,8 @@ fn worker_delivers_press_and_text_inputs_with_shown_identity() {
             &mut text_queued,
         ));
         assert!(text_queued);
-        assert!(!exact_worker_draft_ready(session));
+        assert!(!exact_worker_settled(session, true));
+        assert!(!exact_worker_settled(session, false));
         assert!(!exact_worker_field_settled(
             session,
             field.node,
@@ -445,16 +452,7 @@ component App:
     }
 
     unsafe {
-        let session = exact_worker_create_inputs(
-            plan.as_ptr(),
-            plan.len(),
-            102,
-            390.0,
-            700.0,
-            17.0,
-            Some(measure_fixed),
-            ptr::null_mut(),
-        );
+        let session = grid_worker(&plan, 102, 17.0);
         let wake = attach_wake(session);
         let _rev1 = wait_revision(session, &wake);
 
@@ -613,16 +611,7 @@ fn worker_timer_wake_survives_epoch_alignment_and_concurrent_events() {
     }
 
     unsafe {
-        let session = exact_worker_create_inputs(
-            plan.as_ptr(),
-            plan.len(),
-            104,
-            390.0,
-            700.0,
-            17.0,
-            Some(measure_fixed),
-            ptr::null_mut(),
-        );
+        let session = grid_worker(&plan, 104, 17.0);
         let wake = attach_wake(session);
         let rev1 = wait_revision(session, &wake);
         assert!(exact_worker_live_clock(session, host_clock_ms));
@@ -644,16 +633,24 @@ fn worker_timer_wake_survives_epoch_alignment_and_concurrent_events() {
             node: arm_btn.node,
             generation: arm_btn.generation,
         };
-        let before = *wake.count.lock().unwrap();
+        // Hold the worker inside the no-scene wake so the tap and timer
+        // remain queued while main asks what to schedule next.
+        let meta = (*session.cast::<WorkerSession>()).meta.clone();
+        let hold = wake.count.lock().unwrap();
+        let before = *hold;
         assert!(exact_worker_press(
             session,
             &arm_target,
             id_ptr,
             &mut queued
         ));
-        // Arming does not change the scene. Main must still learn that
-        // a deadline is available without polling the worker.
-        assert!(wake.wait_for_increment(before, Duration::from_secs(5)) > before);
+        let (guard, _) = meta
+            .1
+            .wait_timeout_while(meta.0.lock().unwrap(), Duration::from_secs(5), |m| {
+                m.armed_deadline.is_none()
+            })
+            .unwrap();
+        drop(guard);
         let (mut when, mut leeway) = (0.0, 0.0);
         let mut arm_ptr: *mut ArmedDeadline = ptr::null_mut();
         assert!(exact_worker_deadline(
@@ -694,6 +691,19 @@ fn worker_timer_wake_survives_epoch_alignment_and_concurrent_events() {
             assert!(queued);
         };
         fire(arm_ptr);
+        let duplicate = exact_worker_deadline(
+            session,
+            wake_at,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        drop(hold);
+        assert!(
+            !duplicate,
+            "an admitted timer must not be armed again behind the tap"
+        );
+        assert!(wake.wait_for_increment(before, Duration::from_secs(5)) > before);
 
         let rev = wait_revision(session, &wake);
         let texts = revision_texts(&rev);
@@ -988,16 +998,7 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
         .unwrap()
         .encode();
     unsafe {
-        let s = exact_worker_create_inputs(
-            bytes.as_ptr(),
-            bytes.len(),
-            10,
-            390.,
-            700.,
-            16.,
-            Some(measure_fixed),
-            ptr::null_mut(),
-        );
+        let s = grid_worker(&bytes, 10, 16.);
         let wake = attach_wake(s);
         let rev = wait_revision(s, &wake);
         {
@@ -1047,16 +1048,7 @@ fn published_identifiers_follow_names_across_display_updates() {
     .unwrap()
     .encode();
     unsafe {
-        let s = exact_worker_create_inputs(
-            plan.as_ptr(),
-            plan.len(),
-            10,
-            390.,
-            700.,
-            16.,
-            Some(measure_fixed),
-            ptr::null_mut(),
-        );
+        let s = grid_worker(&plan, 10, 16.);
         let wake = attach_wake(s);
         let session = &*s.cast::<WorkerSession>();
         let mut revision = wait_revision(s, &wake);
@@ -1174,16 +1166,7 @@ fn held_scroll(fill_queue: bool) {
     .unwrap()
     .encode();
     unsafe {
-        let raw = exact_worker_create_inputs(
-            bytes.as_ptr(),
-            bytes.len(),
-            7,
-            390.,
-            700.,
-            16.,
-            Some(measure_fixed),
-            ptr::null_mut(),
-        );
+        let raw = grid_worker(&bytes, 7, 16.);
         let wake = attach_wake(raw);
         let first = wait_revision(raw, &wake);
         let node = first

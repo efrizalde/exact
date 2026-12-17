@@ -1,11 +1,52 @@
 use exact_windows_editor::Document;
-use exact_windows_form::{Form, FormPlan, Keyboard};
+use exact_windows_form::{AppPlan, Form, FormPlan, Keyboard};
 
 const LETTER: &str = include_str!("../letter.contract");
 
 fn load(src: &str) -> Result<Form, String> {
     let bytes = contract::compile(src).unwrap().encode();
     FormPlan::decode(&bytes)?.open((640, 480))
+}
+
+#[test]
+fn seeded_read_only_fields_keep_their_value_without_an_input_action() {
+    let src = LETTER.replace("input=rename", "readonly=true").replace(
+        "value=body input=edit",
+        r#"readonly=true value="Take 🦊 home""#,
+    );
+    let mut form = load(&src).unwrap();
+    let page = form.stage().unwrap();
+    let [title, body] = &page.fields[..] else {
+        panic!("both fields must be mounted");
+    };
+    assert_eq!(&*title.initial, "Weekend plans");
+    assert_eq!(&*body.initial, "Take 🦊 home");
+    assert!(title.read_only && body.read_only);
+    form.present(page.painted).unwrap();
+    for face in [title, body] {
+        let mut draft = Document::new(face.field, page.revision, &face.initial).unwrap();
+        let edit = draft.replace(0..1, "X").unwrap().unwrap();
+        assert!(form.edit(edit).is_err_and(|e| e.contains("read-only")));
+    }
+    let plan = contract::compile(include_str!("../pickup.contract")).unwrap();
+    let mut mixed = FormPlan::decode(&plan.encode())
+        .unwrap()
+        .open((420, 446))
+        .unwrap();
+    let page = mixed.stage().unwrap();
+    let [code, directions, note] = &page.fields[..] else {
+        panic!("missing pickup fields");
+    };
+    assert!(code.read_only && directions.read_only && !note.read_only);
+    assert_eq!(&*code.initial, "FERN-204");
+    let mut draft = Document::new(note.field, page.revision, "").unwrap();
+    mixed.present(page.painted).unwrap();
+    mixed
+        .edit(draft.replace(0..0, &code.initial).unwrap().unwrap())
+        .unwrap();
+    assert_eq!(&*mixed.stage().unwrap().fields[0].initial, "FERN-204");
+    let editable = LETTER.replace("input value=", "input readonly=false value=");
+    assert!(!load(&editable).unwrap().stage().unwrap().fields[0].read_only);
 }
 
 #[test]
@@ -79,7 +120,11 @@ fn keyboard_hints_apply_only_to_the_named_field() {
 
 #[test]
 fn seeded_compiled_form_mounts_its_own_fields_and_initial_text() {
-    let mut form = load(LETTER).unwrap();
+    let bytes = contract::compile(LETTER).unwrap().encode();
+    let AppPlan::Form(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
+        panic!("expected native editing");
+    };
+    let mut form = plan.open((640, 480)).unwrap();
     let page = form.stage().unwrap();
     let [title, body] = &page.fields[..] else {
         panic!("the supplied plan has two fields");
@@ -168,7 +213,23 @@ fn seeded_plans_that_can_diverge_from_a_live_control_are_refused() {
             "input type=\"password\" value=",
             "plain text",
         ),
-        ("input value=", "input readonly=true value=", "Editable"),
+        ("input value=", "input readonly=true value=", "read-only"),
+        (
+            "input=rename",
+            r#"readonly=(body == "")"#,
+            "constant readonly",
+        ),
+        (
+            "value=subject input=rename",
+            "readonly=true value=body",
+            "distinct",
+        ),
+        (
+            "value=subject input=rename",
+            r#"readonly=true value=(body + "!")"#,
+            "state slot",
+        ),
+        ("value=subject", r#"value="literal""#, "state slot"),
         ("input value=", "input disabled=true value=", "Disabled"),
         (
             "textarea value",
@@ -201,6 +262,10 @@ fn seeded_plans_that_can_diverge_from_a_live_control_are_refused() {
 fn seeded_submit_cannot_overwrite_an_editor_even_on_a_later_field() {
     let source = include_str!("../contact.contract");
     load(source).expect("a review can read the draft");
+    let readonly = source.replace("input=address", "readonly=true");
+    load(&readonly).unwrap();
+    let changed = readonly.replace("reviewed = guests", "email = guests");
+    assert!(load(&changed).is_err_and(|err| err.contains("submit")));
     for write in ["guests = \"\"", "amount = guests", "email = guests"] {
         let bad = source.replace(
             "reviewed = guests",
@@ -338,4 +403,328 @@ fn seeded_same_caption_buttons_before_and_after_fields_keep_distinct_actions() {
         "amount = \"\"\n  action review"
     ))
     .is_err_and(|err| err.contains("live field")));
+}
+
+#[test]
+fn seeded_one_runner_checks_every_plan_before_launch() {
+    use exact_windows::{Display, Input};
+
+    let compile = |s: &str| contract::compile(s).unwrap().encode();
+    let reading = compile(include_str!("../../tests/reading-list.contract"));
+    let AppPlan::Display(plan) = AppPlan::decode(&reading, "/read/navigation").unwrap() else {
+        panic!("expected the routed display")
+    };
+    let mut display = Display::open(&plan, (640, 480), 96, || {}).unwrap();
+    display.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+    assert_eq!(
+        display.host.text("heading").as_deref(),
+        Some("Navigate by keyboard")
+    );
+
+    let letter = compile(LETTER);
+    assert!(AppPlan::decode(&letter, "/read/navigation").is_err());
+    assert!(AppPlan::decode(&letter[..letter.len() / 2], "/").is_err());
+    let profile = compile(include_str!("../app.contract"));
+    assert!(AppPlan::decode(&profile, "/").is_err_and(|e| e.contains("plain text")));
+    let image = compile("component Cover:\n  view:\n    image \"book.png\" aria-label=\"Book\"\n");
+    assert!(AppPlan::decode(&image, "/").is_err_and(|e| e.contains("Image")));
+    let inactive = compile(
+        r#"routes nav:
+  home "/":
+    edit "/edit"
+component Draft:
+  state name = ""
+  action rename(v: string):
+    name = v
+  view:
+    column:
+      text "Home"
+      if top(nav).name == "edit":
+        input value=name input=rename aria-label="Name"
+"#,
+    );
+    #[cfg(not(feature = "apps"))]
+    assert!(AppPlan::decode(&inactive, "/").is_err_and(|e| e.contains("fixed form")));
+    #[cfg(feature = "apps")]
+    {
+        let AppPlan::Form(plan) = AppPlan::decode(&inactive, "/").unwrap() else {
+            panic!("an inactive editor still selects the form")
+        };
+        let home = plan.open((640, 480)).unwrap().stage().unwrap();
+        assert!(home.fields.is_empty());
+    }
+}
+
+#[test]
+fn seeded_route_requires_the_app_runner_and_stable_fields() {
+    let src = include_str!("../journal.contract");
+    let bytes = contract::compile(src).unwrap().encode();
+    assert!(FormPlan::decode(&bytes).is_err());
+    #[cfg(not(feature = "apps"))]
+    assert!(AppPlan::decode(&bytes, "/").is_err());
+    #[cfg(feature = "apps")]
+    {
+        let bad = src.replace("nav = push", "notes = place\n    nav = push");
+        let bad = contract::compile(&bad).unwrap().encode();
+        assert!(AppPlan::decode(&bad, "/stop/Bay").is_err_and(|e| e.contains("live field")));
+    }
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_route_keeps_the_draft_through_submit_press_and_back() {
+    let bytes = contract::compile(include_str!("../journal.contract"))
+        .unwrap()
+        .encode();
+    let AppPlan::Form(plan) = AppPlan::decode(&bytes, "/stop/Bay").unwrap() else {
+        panic!("a routed editor needs a form")
+    };
+    let mut form = plan.open((640, 480)).unwrap();
+    let page = form.stage().unwrap();
+    assert!(page.labels.iter().any(|l| l.text == "Bay"));
+    let field = page.fields[0].field;
+    let button = page.buttons[0].id;
+    let shown = page.revision;
+    let mut draft = Document::new(field, shown, "").unwrap();
+    form.present(page.painted).unwrap();
+    form.edit(draft.replace(0..0, "Lake 🦊").unwrap().unwrap())
+        .unwrap();
+    let pending = form.stage().unwrap();
+    form.submit(field, shown, 1).unwrap();
+    form.edit(draft.replace(5..7, "view").unwrap().unwrap())
+        .unwrap();
+    assert!(form.present(pending.painted).unwrap());
+    let check = |form: &mut Form, heading: &str| {
+        let page = form.stage().unwrap();
+        assert_eq!(page.fields[0].field, field);
+        assert_eq!(page.buttons[0].id, button);
+        assert_eq!(page.labels[1].text, heading);
+        assert!(!form.present(page.painted).unwrap());
+    };
+    check(&mut form, "Lake 🦊");
+    form.press(button, shown).unwrap();
+    check(&mut form, "Lake view");
+    form.back().unwrap();
+    check(&mut form, "Lake 🦊");
+    form.back().unwrap();
+    check(&mut form, "Bay");
+    form.edit(draft.replace(4..9, "side").unwrap().unwrap())
+        .unwrap();
+    let pending = form.stage().unwrap();
+    form.submit(field, shown, 3).unwrap();
+    assert!(form.present(pending.painted).unwrap());
+    check(&mut form, "Lakeside");
+
+    // Slashes and dot segments have special meaning in a path.
+    for name in ["A/B & C+#4", "..", ""] {
+        form.edit(draft.replace(0..draft.units(), name).unwrap().unwrap())
+            .unwrap();
+        let pending = form.stage().unwrap();
+        form.submit(field, shown, draft.revision()).unwrap();
+        assert!(form.present(pending.painted).unwrap());
+        let expected = if name.is_empty() {
+            "Trip overview"
+        } else {
+            name
+        };
+        check(&mut form, expected);
+    }
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_conditional_fields_keep_only_the_current_mount() {
+    let bytes = contract::compile(include_str!("../packing.contract"))
+        .unwrap()
+        .encode();
+    assert!(FormPlan::decode(&bytes).is_err());
+    let AppPlan::Form(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
+        panic!("expected a form")
+    };
+    let mut form = plan.open((420, 446)).unwrap();
+    let page = form.stage().unwrap();
+    let [destination, notes] = &page.fields[..] else {
+        panic!("expected two fields")
+    };
+    let first = page.revision;
+    let mut draft = Document::new(notes.field, first, "").unwrap();
+    let show = page.buttons[0].id;
+    assert_eq!(page.buttons[0].index, 1);
+    form.present(page.painted).unwrap();
+
+    form.edit(draft.replace(0..0, "🦊").unwrap().unwrap())
+        .unwrap();
+    let pending = form.stage().unwrap();
+    form.press(show, first).unwrap();
+    assert!(form.press(show, first).is_err());
+    assert!(form.present(pending.painted).unwrap());
+    let page = form.stage().unwrap();
+    let [before, reminder, after] = &page.fields[..] else {
+        panic!("missing reminder")
+    };
+    assert_eq!(before.field, destination.field);
+    assert_eq!(after.field, notes.field);
+    assert_eq!(page.buttons[0].index, 2);
+    assert_eq!(&*reminder.initial, "Bring water");
+    let detail = page.revision;
+    let hide = page.buttons[0].id;
+    let mut extra = Document::new(reminder.field, detail, &reminder.initial).unwrap();
+    form.present(page.painted).unwrap();
+    assert!(form.press(hide, first).is_err());
+    form.edit(extra.replace(6..11, "tea").unwrap().unwrap())
+        .unwrap();
+    let held = form.stage().unwrap();
+    form.submit(reminder.field, detail, 1).unwrap();
+    let late = extra.replace(0..0, "!").unwrap().unwrap();
+    assert!(form.edit(late.clone()).is_err());
+    assert!(form.press(hide, detail).is_err());
+    assert!(form.present(held.painted).unwrap());
+
+    let page = form.stage().unwrap();
+    assert_eq!(page.fields.len(), 2);
+    assert_ne!(page.buttons[0].id, show);
+    assert_eq!(page.fields[1].field, notes.field);
+    form.present(page.painted).unwrap();
+    form.edit(draft.replace(2..2, " map").unwrap().unwrap())
+        .unwrap();
+    let pending = form.stage().unwrap();
+    form.submit(destination.field, first, 0).unwrap();
+    assert!(form.present(pending.painted).unwrap());
+    let page = form.stage().unwrap();
+    let fresh = &page.fields[1];
+    assert_ne!(fresh.field, reminder.field);
+    assert_eq!(&*fresh.initial, "Bring tea");
+    assert_eq!(page.fields[2].field, notes.field);
+    assert!(form.submit(fresh.field, page.revision, 0).is_err());
+    form.present(page.painted).unwrap();
+    assert!(form.edit(late).is_err());
+    assert!(form.submit(fresh.field, detail, 0).is_err());
+    let mut input = Document::new(fresh.field, page.revision, &fresh.initial).unwrap();
+    form.edit(input.replace(6..9, "juice").unwrap().unwrap())
+        .unwrap();
+    form.back().unwrap();
+    assert!(form.submit(fresh.field, page.revision, 1).is_err());
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_conditional_admission_checks_inactive_controls() {
+    let src = include_str!("../packing.contract");
+    for (from, to, reason) in [
+        (
+            "value=reminder",
+            "type=\"password\" value=reminder",
+            "plain text",
+        ),
+        (
+            "value=reminder input=edit",
+            "value=notes input=write",
+            "distinct",
+        ),
+        ("nav = back(nav)", "reminder = destination", "live field"),
+        (
+            "button \"Hide reminder\"",
+            "for name in [\"one\", \"two\"] key=name:\n          button \"Hide reminder\"",
+            "region",
+        ),
+    ] {
+        let bytes = contract::compile(&src.replace(from, to)).unwrap().encode();
+        assert!(
+            AppPlan::decode(&bytes, "/").is_err_and(|e| e.contains(reason)),
+            "{to}"
+        );
+    }
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_conditional_mount_follows_input_while_a_frame_is_held() {
+    let src = LETTER.replace(
+        "      textarea",
+        "      if subject != \"\":\n        textarea",
+    );
+    let bytes = contract::compile(&src).unwrap().encode();
+    let AppPlan::Form(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
+        panic!("expected fields")
+    };
+    let mut form = plan.open((640, 480)).unwrap();
+    let first = form.stage().unwrap();
+    let title = &first.fields[0];
+    let body = &first.fields[1];
+    let mut input = Document::new(title.field, first.revision, &title.initial).unwrap();
+    let mut message = Document::new(body.field, first.revision, &body.initial).unwrap();
+    form.present(first.painted).unwrap();
+    form.edit(
+        message
+            .replace(0..message.units(), "Saved ✉")
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let held = form.stage().unwrap();
+    form.edit(input.replace(0..input.units(), "").unwrap().unwrap())
+        .unwrap();
+    assert!(form
+        .edit(message.replace(0..0, "stale").unwrap().unwrap())
+        .is_err());
+    form.edit(input.replace(0..0, "New title").unwrap().unwrap())
+        .unwrap();
+    assert!(form.present(held.painted).unwrap());
+    let new = form.stage().unwrap();
+    assert_eq!(title.field, new.fields[0].field);
+    assert_ne!(body.field, new.fields[1].field);
+    assert_eq!(&*new.fields[1].initial, "Saved ✉");
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_conditional_deep_link_visits_the_reminder_once() {
+    let plan = contract::compile(include_str!("../packing.contract")).unwrap();
+    let AppPlan::Form(plan) = AppPlan::decode(&plan.encode(), "/details").unwrap() else {
+        panic!("expected fields")
+    };
+    let mut form = plan.open((640, 480)).unwrap();
+    let page = form.stage().unwrap();
+    assert_eq!(page.buttons[0].caption, "Hide reminder");
+    let shown = page.revision;
+    form.present(page.painted).unwrap();
+    form.submit(page.fields[0].field, shown, 0).unwrap();
+    let detail = form.stage().unwrap();
+    form.present(detail.painted).unwrap();
+    form.press(detail.buttons[0].id, detail.revision).unwrap();
+    assert_eq!(form.stage().unwrap().buttons[0].caption, "Show reminder");
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_inactive_input_rejects_line_breaks_before_the_first_edit() {
+    let src = include_str!("../packing.contract");
+    let open = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let AppPlan::Form(plan) = AppPlan::decode(&plan.encode(), "/")? else {
+            panic!("expected fields")
+        };
+        plan.open((420, 446))
+    };
+    for bad in [
+        src.replace("Bring water", r"Bring\nwater"),
+        src.replace(r#""Bring water""#, r#""Bring" + "\nwater""#),
+        src.replace(
+            "value=reminder input=edit submit=hide",
+            r#"readonly=true value="Bring\u{000d}water""#,
+        ),
+    ] {
+        assert!(open(&bad).is_err_and(|e| e.contains("single-line")));
+    }
+    let valid = src
+        .replace(r#""Bring water""#, r#""Bring " + "water""#)
+        .replace(r#"notes = """#, r#"notes = "Tea\nCoffee""#);
+    let mut form = open(&valid).unwrap();
+    let page = form.stage().unwrap();
+    assert_eq!(&*page.fields[1].initial, "Tea\nCoffee");
+    let show = page.buttons[0].id;
+    let shown = page.revision;
+    form.present(page.painted).unwrap();
+    form.press(show, shown).unwrap();
+    assert_eq!(&*form.stage().unwrap().fields[1].initial, "Bring water");
 }

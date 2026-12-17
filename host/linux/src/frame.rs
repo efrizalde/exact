@@ -58,6 +58,103 @@ impl Rect {
     }
 }
 
+/// Each painted edge and its inverse use the same whole-pixel rounding.
+/// Staging and input can refer to different grids until presentation succeeds.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    layout: (u32, u32),
+    pixels: (u32, u32),
+}
+
+impl Grid {
+    pub const ONE: Self = Self {
+        layout: (1, 1),
+        pixels: (1, 1),
+    };
+
+    pub fn new(layout: (u32, u32), pixels: (u32, u32)) -> Self {
+        assert!(layout.0 != 0 && layout.1 != 0 && pixels.0 != 0 && pixels.1 != 0);
+        Self { layout, pixels }
+    }
+
+    pub fn scale(self) -> (f32, f32) {
+        (
+            self.pixels.0 as f32 / self.layout.0 as f32,
+            self.pixels.1 as f32 / self.layout.1 as f32,
+        )
+    }
+
+    pub fn logical(self, x: i32, y: i32) -> (f32, f32) {
+        // Pick the last layout edge that rounds to this pixel or earlier.
+        // A centre exactly on an edge belongs to the preceding cell.
+        let cell = |p: i32, layout: u32, pixels: u32| {
+            let n = (2 * i128::from(p) + 1) * i128::from(layout) - 1;
+            n.div_euclid(2 * i128::from(pixels)) as f32
+        };
+        (
+            cell(x, self.layout.0, self.pixels.0),
+            cell(y, self.layout.1, self.pixels.1),
+        )
+    }
+
+    fn x(self, n: i32) -> i32 {
+        edge(n, self.layout.0, self.pixels.0)
+    }
+
+    fn y(self, n: i32) -> i32 {
+        edge(n, self.layout.1, self.pixels.1)
+    }
+
+    pub fn rect(self, r: Rect) -> Rect {
+        if self.layout == self.pixels {
+            return r;
+        }
+        let x = self.x(r.x);
+        let y = self.y(r.y);
+        Rect {
+            x,
+            y,
+            w: self.x(r.x + r.w) - x,
+            h: self.y(r.y + r.h) - y,
+        }
+    }
+
+    pub(crate) fn radii(self, radii: Radii) -> Radii {
+        if self.layout == self.pixels {
+            return radii;
+        }
+        radii.map(|(x, y)| (self.x(x), self.y(y)))
+    }
+
+    pub(crate) fn widths(self, rect: Rect, [top, right, bottom, left]: [i32; 4]) -> [i32; 4] {
+        if self.layout == self.pixels {
+            return [top, right, bottom, left];
+        }
+        let x = rect.x + rect.w;
+        let y = rect.y + rect.h;
+        [
+            self.y(rect.y + top) - self.y(rect.y),
+            self.x(x) - self.x(x - right),
+            self.y(y) - self.y(y - bottom),
+            self.x(rect.x + left) - self.x(rect.x),
+        ]
+    }
+
+    pub fn clip(self, clip: Clip) -> Clip {
+        Clip {
+            rect: self.rect(clip.rect),
+            round: clip
+                .round
+                .map(|(rect, radii)| (self.rect(rect), self.radii(radii))),
+        }
+    }
+}
+
+fn edge(n: i32, logical: u32, pixels: u32) -> i32 {
+    let logical = i64::from(logical);
+    (i64::from(n) * i64::from(pixels) + logical / 2).div_euclid(logical) as i32
+}
+
 /// A scene colour, `0xRRGGBBAA`, as the frame stores an opaque one: `0xFFRRGGBB`.
 pub fn opaque(rgba: u32) -> u32 {
     0xff00_0000 | rgba >> 8
@@ -168,7 +265,7 @@ impl Clip {
     }
 
     /// The part of columns `from..to` of row `y` that shows.
-    fn columns(self, y: i32, from: i32, to: i32) -> (i32, i32) {
+    pub fn columns(self, y: i32, from: i32, to: i32) -> (i32, i32) {
         if y < self.rect.y || y >= self.rect.y + self.rect.h {
             return (0, 0);
         }

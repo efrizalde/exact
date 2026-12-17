@@ -1,5 +1,4 @@
 surfaces: web
-agent: Claude Code, Claude Fable 5.2, with Codex GPT-6.2 Sol
 task: close the search dialog when Enter opens a hit
 
 ### Rough
