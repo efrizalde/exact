@@ -664,7 +664,7 @@ final class Tier2StressLabView: UIView, UIScrollViewDelegate {
         let exglLen = Int(buf.loadUnaligned(fromByteOffset: at + 16, as: UInt32.self))
         at += 20
         guard at + exglLen <= len else { break }
-        let decoded = GlyphTextView.decodeRawEXGL(buf, start: at, length: exglLen)
+        let decoded = ExglWire.decodeRaw(buf, start: at, length: exglLen)?.lines ?? []
         at += exglLen
         visible.append(VisibleExactPara(index: idx, y: y, height: h, lines: decoded))
       }

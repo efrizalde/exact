@@ -6,6 +6,7 @@ pub struct CapturedInputs {
     pub shown: bool,
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct LinkSelection {
     pub native: bool,
     pub reports: bool,
@@ -1327,10 +1328,7 @@ mod turn_record_selection {
                 inspect,
                 companion,
                 accessible: companion,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         (header, swift)
@@ -1415,15 +1413,7 @@ mod turn_record_selection {
             &mut plain_s,
             LinkSelection {
                 native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         assert!(!plain_h.contains("take_window_intent"));
@@ -1436,15 +1426,9 @@ mod turn_record_selection {
             &mut nav_s,
             LinkSelection {
                 native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
                 navigation: true,
                 core_in_app: true,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         for sym in [
@@ -1475,15 +1459,10 @@ mod turn_record_selection {
             &mut styled_s,
             LinkSelection {
                 native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
                 navigation: true,
                 core_in_app: true,
                 styled: true,
-                worker: false,
+                ..Default::default()
             },
         );
         assert!(styled_s.contains("exact_session_create_styled_in_app"));
