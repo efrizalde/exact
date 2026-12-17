@@ -72,7 +72,10 @@ impl LengthReads {
                             None
                         }
                         Ok(name) => {
-                            if let Some((region, edge)) = name.strip_prefix('-').and_then(Region::from_name) {
+                            if exact_kernel_style::style::env::window_inset(&name).is_some() {
+                                // A browser has neither AppKit coordinate space. Leave the fallback intact.
+                                None
+                            } else if let Some((region, edge)) = name.strip_prefix('-').and_then(Region::from_name) {
                                 self.local_inset |= region_bit(region, edge);
                                 None
                             } else {
@@ -362,7 +365,7 @@ pub(crate) fn node_styles(
         let key = format!("style {site}:{}", id.name());
         census.want(key.clone());
         if part(id).is_some()
-            || census.pointer.style(site, id)
+            || census.pointer.supplies_default(site, id)
             || (node.node_type == exact_kernel_style::NodeType::SvgPattern && pattern_length(id))
         {
             census.record(key, "markup");
@@ -844,6 +847,9 @@ pub(crate) fn value(
         (Printer::Clamp, RowValue::Number(0.)) => "none".into(),
         (Printer::Clamp, RowValue::Number(n)) => crate::css_sheet::fmt_css_num(n),
         (Printer::Length, RowValue::Dimension(dimension)) => {
+            if let (StyleId::MaxWidth | StyleId::MaxHeight, Dimension::Auto) = (id, &dimension) {
+                return Ok("none".into());
+            }
             let mut css = String::new();
             exact_kernel_style::style::css::dimension_into(&mut css, &dimension);
             if matches!(dimension, Dimension::Compare(_)) {

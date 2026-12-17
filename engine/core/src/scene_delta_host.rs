@@ -42,12 +42,20 @@ impl HostPublication {
     pub fn in_flight(&self) -> bool {
         self.flight.is_some()
     }
+    /// Preparation may inspect the scene before geometry readers have settled.
+    /// Only the publication step can discard a change with no visible delta.
+    pub fn has_scene(&self, core: &CoreSession) -> bool {
+        self.flight.is_none()
+            && self.dirty
+            && (self.route || self.recovering() || core.has_revision())
+    }
+
     pub fn ready(&mut self, core: &CoreSession) -> bool {
-        if self.flight.is_some() || !self.dirty {
-            return false;
+        let ready = self.has_scene(core);
+        if self.flight.is_none() {
+            self.dirty = ready;
         }
-        self.dirty = self.route || self.recovering() || core.has_revision();
-        self.dirty
+        ready
     }
     pub fn taken(
         &mut self,

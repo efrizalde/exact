@@ -57,6 +57,10 @@ fn methods(source: &str, namespace: &str) -> BTreeSet<String> {
             "synchronous viewport update with safe-area insets",
         ),
         (
+            "InsetViewport::resize_with_window_insets",
+            "synchronous viewport update with view, window and display insets",
+        ),
+        (
             "EnvViewport::resize_with_sample",
             "synchronous atomic viewport, regions, keyboard, and fold update",
         ),

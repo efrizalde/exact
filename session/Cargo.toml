@@ -7,6 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
+exact-origin-state = { path = "../engine/origin-state" }
 exact-style = { path = "../engine/style" }
 exact-style-api = { path = "../engine/style/api" }
 contract = { path = "../contract/cli" }

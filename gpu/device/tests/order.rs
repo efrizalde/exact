@@ -14,12 +14,18 @@ fn at<K>(index: u32) -> Handle<K> {
 
 const MISMATCH: &str = "bind group layout mismatch; fix: use pipeline's layout";
 const REVERSED: &str = "draw range reversed; fix: order each span";
-const BOUNDS: &str =
-    "buffer usage or bounds; fix: declare usage and keep the range inside the buffer";
 const ORDERING: &str =
     "pass ordering; fix: place pass commands between BeginRenderPass and EndRenderPass";
 const UNGRANTED: &str =
     "ungranted IndirectFirstInstance; fix: request capability for unchecked indirect arguments";
+
+fn bounds(usage: BufferUsage, offset: u64, length: u64) -> String {
+    format!(
+        "buffer usage or bounds for handle 0 in generation 1: requested usage {:#x}, declared usage 0x7f, \
+         offset {offset}, length {length}, capacity 64; fix: declare usage and keep the range inside the buffer",
+        usage.0
+    )
+}
 
 /// Pipeline 0 draws a list with a uniform group of layout 0 in slot 0. Pipeline 1 has every
 /// fault a draw can have in a pass of one colour attachment: an indexed strip of 16-bit
@@ -264,10 +270,11 @@ fn an_indirect_draw_reports_its_bound_state_then_its_buffer_its_offset_and_its_g
     type Indirect = fn(Handle<Buffer>, u64) -> Command;
     // The arguments are 16 bytes, or 20 with an index: the last offset inside the 64-byte
     // buffer for the one is outside it for the other.
-    for (indirect, outside) in [
-        (DrawIndirect as Indirect, 50),
-        (DrawIndexedIndirect as Indirect, 46),
+    for (indirect, outside, length) in [
+        (DrawIndirect as Indirect, 50, 16),
+        (DrawIndexedIndirect as Indirect, 46, 20),
     ] {
+        let reason = bounds(BufferUsage::INDIRECT, outside, length);
         for pass in [after_a_run, at_a_first_draw] {
             let wrong = indirect(at(0), outside);
             refused(
@@ -277,8 +284,8 @@ fn an_indirect_draw_reports_its_bound_state_then_its_buffer_its_offset_and_its_g
                 MISMATCH,
             );
             let alone = pass(std::slice::from_ref(&wrong));
-            refused(&ungranted, &alone, 1, BOUNDS);
-            refused(&granted, &alone, 1, BOUNDS);
+            refused(&ungranted, &alone, 1, &reason);
+            refused(&granted, &alone, 1, &reason);
             refused(&ungranted, &pass(&[indirect(at(0), 2)]), 1, alignment);
             refused(&granted, &pass(&[indirect(at(0), 2)]), 1, alignment);
             refused(&ungranted, &pass(&[indirect(at(0), 0)]), 1, UNGRANTED);
@@ -287,7 +294,12 @@ fn an_indirect_draw_reports_its_bound_state_then_its_buffer_its_offset_and_its_g
     }
     accepted(&granted, &after_a_run(&[DrawIndirect(at(0), 48)]));
     let longer = [DrawIndexedIndirect(at(0), 48)];
-    refused(&granted, &after_a_run(&longer), 1, BOUNDS);
+    refused(
+        &granted,
+        &after_a_run(&longer),
+        1,
+        &bounds(BufferUsage::INDIRECT, 48, 20),
+    );
 }
 
 #[test]
@@ -315,13 +327,21 @@ fn a_bound_buffer_reports_its_range_in_the_buffer_before_its_alignment() {
     let table = scene(Capabilities(0));
     for format in [IndexFormat::Uint16, IndexFormat::Uint32] {
         let bind = |offset, size| after_a_run(&[SetIndexBuffer(at(0), format, offset, size)]);
-        refused(&table, &bind(63, 3), 1, BOUNDS);
+        refused(&table, &bind(63, 3), 1, &bounds(BufferUsage::INDEX, 63, 3));
         let alignment = "index alignment; fix: align to index format";
         refused(&table, &bind(1, 3), 1, alignment);
         refused(&table, &bind(0, 0), 1, alignment);
     }
     let bind = |offset, size| after_a_run(&[SetVertexBuffer(0, at(0), offset, size)]);
-    refused(&table, &bind(62, 8), 1, BOUNDS);
+    for offset in [62, u64::MAX - 3] {
+        refused(
+            &table,
+            &bind(offset, 8),
+            1,
+            &bounds(BufferUsage::VERTEX, offset, 8),
+        );
+    }
+    accepted(&table, &bind(56, 8));
     let range = "vertex buffer range; fix: supply aligned nonempty range";
     refused(&table, &bind(2, 8), 1, range);
     refused(&table, &bind(0, 0), 1, range);

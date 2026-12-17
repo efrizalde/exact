@@ -679,6 +679,85 @@ pub(super) unsafe fn check(
     };
     let long = "Latin עברית كتب ".repeat(4096);
     let expected = long.encode_utf16().count();
+    // Type before the paste is drawn. Backspace should restore WX
+    // immediately and report just the deletion to the app.
+    paste(form, &long)?;
+    assert!(note.store().preparing());
+    let mut carets = Vec::new();
+    for (i, &ch) in b"WXY".iter().enumerate() {
+        let at = expected + i;
+        note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1))?;
+        assert_eq!(drain(form, None), [(at..at, char::from(ch).to_string())]);
+        carets.push(settle(hwnd)?);
+    }
+    press(VK_BACK, false, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, carets[1]);
+    assert_eq!(
+        drain(form, None),
+        [(expected + 2..expected + 3, String::new())]
+    );
+    assert_eq!(note.store().value()?, format!("{long}WX"));
+
+    // Leave room for both the pre-edit layout and the last paragraph.
+    // Ctrl+End should restore the edited caret before another paint.
+    note.store().invalidate_layout();
+    let draft = "Latin עברית كتب ".repeat(512);
+    let first = format!("A{draft}\n{}", "row\n".repeat(40));
+    let text = format!("{first}B{draft}\n{draft}Z");
+    let end = text.encode_utf16().count();
+    paste(form, &text)?;
+    let before = settle(hwnd)?;
+    note.handle(window, WM_CHAR, WPARAM(b'W' as usize), LPARAM(1))?;
+    assert_eq!(drain(form, None), [(end..end, "W".into())]);
+    let edited = settle(hwnd)?;
+    // Reverse the jump before submission, then before the reply is painted.
+    for (submit, shift) in [(false, false), (true, true)] {
+        press_key(window, note, VK_HOME, true, shift, 1)?;
+        if submit {
+            paint(hwnd)?;
+        }
+        assert!(note.store().preparing());
+        assert_eq!(note.store().selection(), 0..if shift { end + 1 } else { 0 });
+        press_key(window, note, VK_END, true, shift, 1)?;
+        assert!(
+            !note.store().preparing(),
+            "return waited, submitted={submit}"
+        );
+        assert_eq!(caret(hwnd)?, edited);
+        assert_eq!(
+            note.store().painted_selection().unwrap().0,
+            end + 1..end + 1
+        );
+        assert!(drain(form, None).is_empty());
+    }
+    // A jump to a different cold paragraph must request its own paint.
+    press(VK_HOME, true, 1)?;
+    paint(hwnd)?;
+    ValidateRect(Some(hwnd), None).ok()?;
+    press(VK_DOWN, true, 41)?;
+    assert!(
+        GetUpdateRect(hwnd, None, false).as_bool(),
+        "missing redirect"
+    );
+    let middle = first.encode_utf16().count();
+    assert_eq!(note.store().selection(), middle..middle);
+    settle(hwnd)?;
+    assert_eq!(note.store().painted_selection().unwrap().0, middle..middle);
+    press(VK_END, true, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, edited);
+    press(VK_HOME, true, 1)?;
+    settle(hwnd)?;
+    press(VK_END, true, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, edited);
+    assert!(drain(form, None).is_empty());
+    press(VK_Z, true, 1)?;
+    assert_eq!(caret(hwnd)?, before);
+    assert_eq!(drain(form, None), [(end..end + 1, String::new())]);
+    assert_eq!(note.store().value()?, text);
+
     let mut late = Vec::new();
     for tail in [" ", "🦊", "👩‍🚒", "e\u{301}", "🇬🇧"] {
         let text = format!("{long}{tail}");

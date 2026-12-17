@@ -236,17 +236,16 @@ impl TableView<'_> {
         if self.skip_bounds {
             return Ok(());
         }
-        match self.get(Kind::Buffer, h)? {
-            Live::Buffer(d)
-                if d.usage.contains(usage)
-                    && offset.checked_add(size).is_some_and(|end| end <= d.size) =>
-            {
-                Ok(())
-            }
-            _ => Err(
-                "buffer usage or bounds; fix: declare usage and keep the range inside the buffer"
-                    .into(),
-            ),
+        let Live::Buffer(d) = self.get(Kind::Buffer, h)? else {
+            unreachable!()
+        };
+        if d.usage.contains(usage) && offset.checked_add(size).is_some_and(|end| end <= d.size) {
+            return Ok(());
         }
+        Err(format!(
+            "buffer usage or bounds for handle {} in generation {}: requested usage {:#x}, declared usage {:#x}, \
+             offset {offset}, length {size}, capacity {}; fix: declare usage and keep the range inside the buffer",
+            h.index, h.generation, usage.0, d.usage.0, d.size
+        ))
     }
 }

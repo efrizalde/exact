@@ -7,6 +7,13 @@ gate = true
 
 package = "exact-android"
 
-paths = ["android/hybrid", "apps/hello", "apps/notes", "apps/shop"]
+paths = [
+    "android/hybrid",
+    "apple/glass/ButtonConfiguration.swift",
+    "apple/glass/GlassHost.swift",
+    "apps/hello",
+    "apps/notes",
+    "apps/shop",
+]
 
 reason = "The Android hybrid host crate checks session lifecycle, layout, scene deltas, and scroll feedback on the host."

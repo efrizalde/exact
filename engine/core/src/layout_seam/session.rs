@@ -654,6 +654,15 @@ impl Turn<'_> {
             Ok(())
         })
     }
+    /// The source stays available for bindings when a label switches markup.
+    pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            if let Some(driver) = s.layout_links.driver.as_mut() {
+                s.layout.needs_flush |= driver.set_markdown(id, enabled)?;
+            }
+            Ok(())
+        })
+    }
     /// Attach or clear multi-run styled spans on a Tier-1 text leaf (LLP 1186.005 D1).
     pub fn set_text_runs(
         &mut self,

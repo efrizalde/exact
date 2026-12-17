@@ -49,6 +49,42 @@ component App:
     }
   });
   for (const dev of [false,true]) {
+    test(`changing zoom in a stale tab preserves another tab's draft (dev=${dev})`, async () => {
+      const source = `component App:
+  state draft = "" persist
+  state large = false persist
+  action edit(value: string):
+    draft = value
+  action zoom:
+    large = !large
+  view:
+    column:
+      input value=draft input=edit aria-label="Draft" font-size=(large ? 20 : 16)
+      button (large ? "Shrink" : "Enlarge") press=zoom
+`;
+      for (const web_settings of [undefined, { version: 1, slots: { large: {} } }]) {
+        const manifest = { app: { id: 'dev.exact.notes', name: 'Notes' }, web_settings };
+        const { result, out } = build(`draft-${dev}-${web_settings ? 'mixed' : 'plain'}`, source, dev, {
+          'app.json': JSON.stringify(manifest),
+        });
+        expect(result.exitCode, result.stdout.toString()).toBe(0);
+        await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+          await page.goto(url.href);
+          const draft = page.getByLabel('Draft');
+          await draft.fill('First draft');
+          const stale = await page.context().newPage();
+          await stale.goto(url.href);
+          expect(await stale.getByLabel('Draft').inputValue()).toBe('First draft');
+          await draft.fill('New revision');
+          await page.reload();
+          expect(await draft.inputValue()).toBe('New revision');
+          await stale.getByRole('button', { name: 'Enlarge' }).click();
+          await page.reload();
+          expect(await draft.inputValue()).toBe('New revision');
+          expect(await page.getByRole('button', { name: 'Shrink' }).count()).toBe(1);
+        });
+      }
+    });
     test(`declared settings survive publication and import each typed value once (${dev ? 'development' : 'release'})`, async () => {
       const source = `component App:
   state maximum = 2 persist

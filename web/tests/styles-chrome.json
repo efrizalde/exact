@@ -157,7 +157,7 @@
    "inherited": false
   },
   "max_width=\"auto\"": {
-   "generated": "max-width:auto;position:relative;display:flex;",
+   "generated": "max-width:none;position:relative;display:flex;",
    "same": true,
    "absent": false,
    "inherited": false
@@ -193,7 +193,7 @@
    "inherited": false
   },
   "max_height=\"auto\"": {
-   "generated": "max-height:auto;position:relative;display:flex;",
+   "generated": "max-height:none;position:relative;display:flex;",
    "same": true,
    "absent": false,
    "inherited": false
@@ -2545,7 +2545,7 @@
    "inherited": true
   },
   "text_color=\"currentcolor\"": {
-   "generated": "position:relative;display:flex;",
+   "generated": "position:relative;display:flex;color:unset;",
    "same": true,
    "absent": false,
    "inherited": true

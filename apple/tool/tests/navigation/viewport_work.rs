@@ -173,6 +173,24 @@ fn system_bars_follow_the_visible_route_and_presentation() -> Result<()> {
     result
 }
 
+fn follows_guide(tops: &[[f64; 2]], end: f64) -> bool {
+    tops.last()
+        .is_some_and(|[guide, _]| (guide - end).abs() < 0.5)
+        && tops
+            .iter()
+            .all(|[guide, button]| (guide - button).abs() < 0.5)
+}
+
+#[test]
+fn status_bar_samples_refuse_a_late_or_missing_move() {
+    assert!(follows_guide(&[[20., 20.], [0., 0.]], 0.));
+    assert!(follows_guide(&[[62., 62.]], 62.));
+    assert!(!follows_guide(&[[20., 20.], [0., 20.], [0., 0.]], 0.));
+    assert!(!follows_guide(&[[0., 0.], [20., 0.], [20., 20.]], 20.));
+    assert!(!follows_guide(&[[20., 20.]], 0.));
+    assert!(!follows_guide(&[], 20.));
+}
+
 fn check_bars(device: &mut Simulator, app: &str, contract: &str) -> Result<()> {
     let dir = root().join("target/navigation-phase").join(app);
     fs::create_dir_all(&dir).unwrap();
@@ -188,8 +206,15 @@ fn check_bars(device: &mut Simulator, app: &str, contract: &str) -> Result<()> {
         app,
         &source,
     )?;
-    let steps =
-        ["Toggle", "Toggle", "Detail", "Sheet", "Close", "Home"].map(|name| json!({"press":name}));
+    let toggle = json!({"press":"Toggle","check-safe-top":"Detail","wait-for-clock":"yes"});
+    let steps = [
+        toggle.clone(),
+        toggle,
+        json!({"press":"Detail"}),
+        json!({"press":"Sheet"}),
+        json!({"press":"Close"}),
+        json!({"press":"Home"}),
+    ];
     let record = walk_with_capture(device, &product, "/", &steps, "", &[], |_, _, _, _, _| {
         Ok(None)
     })?;
@@ -198,19 +223,53 @@ fn check_bars(device: &mut Simulator, app: &str, contract: &str) -> Result<()> {
     let (dark, light) = (3, 1);
     let expected = [dark, light, dark, light, light, light, dark];
     assert_eq!(states.len(), expected.len());
-    let toggle_frame = |index: usize| {
-        states[index]["labels"]
+    let visible = |index: usize, name: &str| -> [f64; 4] {
+        let frame = &states[index]["labels"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|item| item["text"] == "Toggle" && item["shown"] == true)
-            .expect("visible toggle")["frame"]
-            .clone()
+            .find(|item| item["text"] == name && item["shown"] == true)
+            .unwrap_or_else(|| panic!("{app} step {index}: {name} not visible"))["frame"];
+        serde_json::from_value(frame.clone()).unwrap()
     };
-    let home = toggle_frame(0);
-    assert!(home.is_array());
-    assert_eq!(toggle_frame(2), home, "restoring the bars moved the toggle");
-    assert_eq!(toggle_frame(6), home, "returning home moved the toggle");
+    let check = |i, guide: &super::Value, top, bottom| {
+        let [x, y, w, h]: [f64; 4] = serde_json::from_value(guide.clone()).unwrap();
+        let first = visible(i, top);
+        let last = visible(i, bottom);
+        assert!(w > 0. && h > 0.);
+        for [left, _, width, _] in [first, last] {
+            assert!(
+                (left - x).abs() < 0.5 && (left + width - x - w).abs() < 0.5,
+                "{app} step {i}: {top}/{bottom} sides {first:?} {last:?} vs {guide}"
+            );
+        }
+        assert!(
+            (first[1] - y).abs() < 0.5 && (last[1] + last[3] - y - h).abs() < 0.5,
+            "{app} step {i}: {top}/{bottom} edges {first:?} {last:?} vs {guide}"
+        );
+    };
+    for i in [0, 1, 2, 6] {
+        check(i, &states[i]["stack"]["contentFrame"], "Detail", "Toggle");
+    }
+    for i in [3, 4, 5] {
+        check(i, &states[i]["stack"]["contentFrame"], "Sheet", "Home");
+    }
+    check(4, &states[4]["sheetContentFrame"], "In sheet", "Close");
+    // The walk records the transition on the checkpoint before the tap.
+    for i in 0..2 {
+        let tops: Vec<[f64; 2]> = serde_json::from_value(states[i]["safeTops"].clone()).unwrap();
+        let stack = &states[i + 1]["stack"];
+        let end = stack["contentFrame"][1].as_f64().unwrap() - stack["frame"][1].as_f64().unwrap();
+        assert!(
+            follows_guide(&tops, end),
+            "{app} toggle {i}: guide and button {tops:?}, final guide {end}"
+        );
+    }
+    for label in ["Detail", "Toggle"] {
+        let home = visible(0, label);
+        assert_eq!(visible(2, label), home, "restoring the bars moved {label}");
+        assert_eq!(visible(6, label), home, "returning home moved {label}");
+    }
     for (i, (state, style)) in states.iter().zip(expected).enumerate() {
         assert_eq!(state["refusal"], "", "step {i}");
         assert_eq!(state["statusStyle"], style, "step {i}");

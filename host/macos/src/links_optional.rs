@@ -100,6 +100,34 @@ pub(crate) fn emit_optional_host_links(
         swift.push_str(&format!(
             "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool {{ {opening} }}\n"
         ));
+        if selected.window_content_insets || selected.screen_insets {
+            let prefix = if selected.worker_engine {
+                "exact_worker_"
+            } else {
+                selected.captured.map_or("exact_session_", |c| c.prefix())
+            };
+            header.push_str(
+                "typedef struct { float x, y, width, height; } ExactWindowRect;\n\
+                 typedef struct { ExactWindowRect session, content, display; ExactSafeAreaInsets content_safe; } ExactWindowFrames;\n"
+            );
+            header.push_str(&format!(
+                "int32_t {prefix}resize_with_window_insets(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, const ExactWindowFrames *);\n"
+            ));
+            swift.push_str(&format!(
+                "private let reportWindowInsets = {prefix}resize_with_window_insets\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
+                selected.window_content_insets, selected.screen_insets, selected.native_chain
+            ));
+            if selected.native_chain && selected.route_sheets && selected.captured.is_some() {
+                header.push_str(&format!(
+                    "typedef struct {{ ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets presenter_safe, session_safe, content, screen; uint32_t has_screen; }} ExactSheetGeometry;\n\
+                     int32_t {prefix}update_sheet(void *, ExactContentOwnerId, const ExactOwnerSample *, const ExactSheetGeometry *);\n"
+                ));
+                swift.push_str(&format!("private let reportSheet = {prefix}update_sheet\n"));
+            }
+            swift.push_str(include_str!("../swift/WindowInsets.swift"));
+        } else {
+            swift.push_str(include_str!("../swift/ViewInsets.swift"));
+        }
         swift.push_str(include_str!("../swift/Viewport.swift"));
     } else {
         swift.push_str(
@@ -479,7 +507,26 @@ func macScrollDocumentNode(_ view: NSView) -> UInt32? {
 func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool {
   guard let scroll = view as? SceneScrollView else { return false }
   scroll.host = host
-  if macosHasScrollIndicators, let node = snapshot.node(id) {
+"#,
+        );
+        if selected.scroll_policy {
+            swift.push_str(
+                r#"  let policy: ExactSceneScrollPolicy? = snapshot.row(id, .scrollpolicy)
+  scroll.setScrollPolicy(policy.map { row in
+    MacScrollPolicy(
+      manual: row.mode == 4, automaticIndicators: row.indicators != 2,
+      content: NSEdgeInsets(
+        top: CGFloat(row.content_top), left: CGFloat(row.content_left),
+        bottom: CGFloat(row.content_bottom), right: CGFloat(row.content_right)),
+      track: NSEdgeInsets(
+        top: CGFloat(row.vertical_top), left: CGFloat(row.horizontal_left),
+        bottom: CGFloat(row.vertical_bottom), right: CGFloat(row.horizontal_right)))
+  })
+"#,
+            );
+        }
+        swift.push_str(
+            r#"  if macosHasScrollIndicators, let node = snapshot.node(id) {
     scroll.setIndicators(
       hidden: node.flags & SceneFlag.scrollbarHidden != 0,
       thin: node.flags & SceneFlag.scrollbarThin != 0)
@@ -605,6 +652,11 @@ fn emit_router_and_href_links(selected: &SelectedPlan, swift: &mut String) {
         );
     }
     if selected.route_sheets && selected.captured.is_some() && !selected.origin {
+        swift.push_str(if selected.native_chain {
+            include_str!("../swift/SheetChain.swift")
+        } else {
+            include_str!("../swift/PlainSheet.swift")
+        });
         swift.push_str(include_str!("../swift/RouteOwners.swift"));
         swift.push_str(include_str!("../swift/RoutePlacement.swift"));
         swift.push_str(include_str!("../swift/RouteSheets.swift"));

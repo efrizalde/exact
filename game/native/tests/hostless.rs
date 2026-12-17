@@ -269,7 +269,7 @@ fn grouped_inspect_refuses_ambiguous_targets_and_input_past_the_first_capture() 
     ] {
         assert!(parse(bad).unwrap_err().contains("--capture-at"));
     }
-    let mut command = parse("1,5,9").unwrap();
+    let command = parse("1,5,9").unwrap();
     assert_eq!(command.ticks, 9);
     assert_eq!(command.capture_at, [1, 5, 9]);
     let (_send, events) = mpsc::channel();
@@ -290,11 +290,24 @@ fn grouped_inspect_refuses_ambiguous_targets_and_input_past_the_first_capture() 
     assert!(!store.exists());
     let script = scratch("later.script");
     std::fs::write(&script, "1 key KeyD down\n2 key KeyD up\n").unwrap();
-    command.input = Some(script);
-    refused(
-        run(&drift(DriftArgs::default()), &command),
-        "script tick 2 is past the run's end at 1",
+    let options = drift(DriftArgs::default());
+    let check = |mut command: exact_game_native::Command| {
+        command.screenshot = None;
+        command.input = Some(script.clone());
+        run(&options, &command)
+    };
+    for grouped in [parse("1").unwrap(), command] {
+        assert_eq!(
+            check(grouped).unwrap_err(),
+            "script tick 2 is past the earliest shot at 1; fix: move the earliest shot to the last script event or give later shots their own script"
+        );
+    }
+    check(parse("2,5,9").unwrap()).unwrap();
+    assert_eq!(
+        check(held(1)).unwrap_err(),
+        "script tick 2 is past the run's end at 1; fix: raise --ticks"
     );
+    check(held(2)).unwrap();
 }
 
 #[cfg(debug_assertions)]

@@ -2097,8 +2097,8 @@
         "skips-order"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    if let snapshot = snapshot {\n      for id in mountOrder(snapshot.all) {\n",
-      "replace": "    #endif\n    if !seeded(\"skips-order\"), let snapshot = snapshot {\n      for id in mountOrder(snapshot.all) {\n"
+      "find": "    if let snapshot, !orderParents.isEmpty {\n      for id in mountOrder(snapshot.all) {\n",
+      "replace": "    if !seeded(\"skips-order\"), let snapshot, !orderParents.isEmpty {\n      for id in mountOrder(snapshot.all) {\n"
     },
     {
       "file": "Navigation.swift",

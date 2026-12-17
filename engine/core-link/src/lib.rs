@@ -684,9 +684,7 @@ fn emit_for_with_sites(
         if !p.resource_pages.is_empty() {
             selectors.push_str(".with_pages()");
         }
-        if admission.used.contains_key("resource.exactViewport") {
-            selectors.push_str(".with_viewport()");
-        }
+        development::layout_readers(&mut selectors, &admission);
         if terminal_surface && admission.used.contains_key("resource.exactSurface") {
             selectors.push_str(".with_terminal_surface()");
         }

@@ -128,6 +128,9 @@ pub enum Provider {
     Local,
     Reads,
     Sends,
+    LocalCommands,
+    ReadsCommands,
+    SendsCommands,
 }
 
 pub fn reads_page(plan: &Plan) -> bool {
@@ -217,9 +220,11 @@ impl App {
         }
         let (motion, commands) = interactions(plan);
         if motion {
-            Provider::Motion
-        } else if self.binding.is_some() {
-            Provider::Local
+            return Provider::Motion;
+        }
+        let select = |base, interactive| if commands { interactive } else { base };
+        if self.binding.is_some() {
+            select(Provider::Local, Provider::LocalCommands)
         } else if !self.images.remote()
             && plan.fetches.is_empty()
             && plan
@@ -227,15 +232,11 @@ impl App {
                 .iter()
                 .all(|s| matches!(plan.str(s.name), "exactPage" | "exactViewport"))
         {
-            if commands {
-                Provider::Commands
-            } else {
-                Provider::Plain
-            }
+            select(Provider::Plain, Provider::Commands)
         } else if plan.fetches.iter().any(|f| plan.str(f.method) != "GET") {
-            Provider::Sends
+            select(Provider::Sends, Provider::SendsCommands)
         } else {
-            Provider::Reads
+            select(Provider::Reads, Provider::ReadsCommands)
         }
     }
 }
@@ -345,7 +346,7 @@ fn describe_inner(
         payload,
         dev,
     };
-    if app.provider(plan) == Provider::Sends && declared.is_none() {
+    if app.provider(plan).submits() && declared.is_none() {
         return Err("set app.id for a Linux submission history".into());
     }
     if let Some(profile) = app.regions {
@@ -405,7 +406,7 @@ pub fn web_link(value: &str) -> bool {
 }
 
 fn network(app: &App, plan: &Plan) -> Result<(), String> {
-    if app.provider(plan) == Provider::Sends && plan.app_id != app.id {
+    if app.provider(plan).submits() && plan.app_id != app.id {
         return Err("use the declared app id for Linux submissions".into());
     }
     let mut sources = std::collections::BTreeSet::new();
@@ -612,22 +613,39 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("use a lowercase dotted app id and a single-line app name".into());
     }
     app.images.check(p)?;
+    let presenter = app.provider(p);
     #[cfg(feature = "drawing-activities")]
-    let drawing = app.provider(p).has_drawing();
+    let drawing = presenter.has_drawing();
     #[cfg(not(feature = "drawing-activities"))]
     let drawing = false;
     let (motion, commands) = presenter_interactions(p, drawing);
-    if let Some(workspace) = &app.workspace {
-        workspace.validate(p)?;
+    if !MOTION && motion {
+        return Err("wrong Linux host or launch mode".into());
+    }
+    if (motion || !DATA)
+        && presenter != Provider::Commands
+        && app.payload.is_none()
+        && (app.binding.is_some() || !viewport_only(p) || app.images.remote())
+    {
+        return Err("Linux application requires a data provider".into());
     }
     if commands || app.workspace.is_some() {
-        match app.provider(p) {
+        let opens = exact_core_link::plan_uses_open_window(p);
+        match presenter {
             Provider::Commands => {}
+            provider if DATA && provider.data_commands() => {
+                if opens || reads_page(p) || app.workspace.is_some() {
+                    return Err("Linux data apps need a single window without openWindow, exactPage or a workspace".into());
+                }
+            }
             #[cfg(feature = "script")]
             Provider::Script | Provider::Documents => {}
             _ => return Err("Linux commands require a command or TypeScript presenter".into()),
         }
-        if exact_core_link::plan_uses_open_window(p) && !p.route_guards.is_empty() {
+        if let Some(workspace) = &app.workspace {
+            workspace.validate(p)?;
+        }
+        if opens && !p.route_guards.is_empty() {
             return Err("Linux cannot share guarded routes across windows yet".into());
         }
     }
@@ -664,16 +682,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             "Linux bundled providers require the declared app identity and no other provider"
                 .into(),
         );
-    }
-    if !MOTION && motion {
-        return Err("wrong Linux host or launch mode".into());
-    }
-    if (motion || !DATA)
-        && app.provider(p) != Provider::Commands
-        && app.payload.is_none()
-        && (app.binding.is_some() || !viewport_only(p) || app.images.remote())
-    {
-        return Err("Linux application requires a data provider".into());
     }
     if app.images.remote() && app.binding.is_some() {
         return Err("a Linux local binding cannot open a network image".into());
@@ -745,11 +753,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             let opener = kind == NodeType::Pressable
                 || (kind == NodeType::Control && literal(PropId::Type, "button"));
             #[cfg(feature = "account")]
-            let account = matches!(app.provider(p), Provider::Account);
+            let account = matches!(presenter, Provider::Account);
             #[cfg(not(feature = "account"))]
             let account = false;
             if account
-                || matches!(app.provider(p), Provider::Origin | Provider::Regions)
+                || matches!(presenter, Provider::Origin | Provider::Regions)
                 || (root
                     && (kind != NodeType::View
                         || !literal(PropId::Popover, "auto")
@@ -946,6 +954,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | ObjectFit
                         | GlassTint
                         | TintColor
+                        | ColorScheme
+                        | AccentColor
+                        | CaretColor
                         | PositionType
                         | Top
                         | Right
@@ -1096,6 +1107,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | SemanticTag
                         | ViewportFit
                         | RetainFocus
+                        | FocusGuide
                         | NavigationScroll
                         | NavigationBar
                         | NavigationKey
@@ -1205,7 +1217,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     }
     #[cfg(feature = "facts")]
     if let Some(Payload::Facts(installed)) = &app.payload {
-        let presenter = app.provider(p);
         if !DATA || !presenter.is_facts() {
             return Err("wrong Linux facts presenter".into());
         }
@@ -1231,7 +1242,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         _ => {}
     }
     match &app.binding {
-        None if app.provider(p) == Provider::Commands
+        None if presenter == Provider::Commands
             || app.regions.is_some()
             || app.world.is_some()
             || app.payload.is_some()

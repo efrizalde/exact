@@ -3,7 +3,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if ! cargo build --offline --quiet --manifest-path "$root/loop/Cargo.toml" \
     --target-dir "$root/target" --bin exact-loop >&2; then
-    printf '%s\n' '{"schema":1,"passed":false,"failures":[{"unit":"bootstrap","command":"cargo build --offline -p exact-loop --bin exact-loop","reason":"check-failed: build failed; see stderr, resolve the diagnostic and retry scripts/gate."}]}'
+    printf '%s\n' '{"schema":1,"passed":false,"failures":[{"unit":"bootstrap","command":"cargo build --offline -p exact-loop --bin exact-loop","reason":"check-failed: build failed; see stderr, resolve the diagnostic and retry scripts/gate. The build runs offline: on a fresh clone, or after Cargo.lock gains a crate, run cargo fetch --locked first."}]}'
     exit 1
 fi
 cd "$root"

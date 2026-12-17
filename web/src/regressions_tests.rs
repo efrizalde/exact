@@ -665,3 +665,21 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
     assert!(!lm_html.contains("keyboardDismissMode"), "{lm_html}");
     assert!(!lm_html.contains("...{}"), "{lm_html}");
 }
+
+#[test]
+fn native_scroll_adjustments_emit_no_web_attributes_or_effects() {
+    let page = |attrs: &str| {
+        let (_dir, mut req) = fixture(&format!(
+            "component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n"
+        ));
+        req.development = false;
+        let result = build(&req);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+        std::fs::read_to_string(req.out.join("index.html")).unwrap()
+    };
+    let plain = page("");
+    let declared = page(
+        r#"-exact-scroll-inset-adjustment=mode -exact-scroll-content-inset="12px 0" -exact-scroll-indicator-adjustment="none" -exact-scroll-horizontal-indicator-insets="1px" -exact-scroll-vertical-indicator-insets="2px""#,
+    );
+    assert_eq!(plain, declared);
+}

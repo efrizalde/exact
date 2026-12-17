@@ -1,0 +1,540 @@
+//! Project committed border boxes into explicitly requested resource fields.
+use super::*;
+use exact_core::scene_delta::{ReaderProjection, StringProperty};
+use exact_plan::{ResourcesRow, TypeKind, TypesId};
+
+mod chain;
+pub use chain::NativeBand;
+
+pub(crate) type Project = fn(&Plan, &ResourcesRow, Option<&Reading>) -> Option<Value>;
+
+#[derive(Default, Clone, PartialEq)]
+pub(crate) struct Reading {
+    chain: Option<alloc::rc::Rc<[NativeBand]>>,
+    frame: Option<[f64; 4]>,
+    safe: Option<[i32; 4]>,
+    regions: Option<[[i32; 4]; 5]>,
+    minimum: Option<[i32; 4]>,
+    keyboard: Option<Keyboard>,
+    adjusted: Option<[f32; 4]>,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Keyboard {
+    occupancy: [i32; 4],
+    bottom: i32,
+}
+
+/// A keyboard read can be the only reason to sample a mounted controller.
+pub fn geometry_keyboard(plan: &Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactGeometry"
+            && plan.type_(row.ty).fields.iter().any(|id| {
+                let f = plan.field(id);
+                match plan.str(f.name) {
+                    "keyboard" => true,
+                    "observations" => plan.type_(f.ty).elem.is_some_and(|ty| {
+                        plan.type_(ty)
+                            .fields
+                            .iter()
+                            .any(|i| plan.str(plan.field(i).name) == "keyboard")
+                    }),
+                    _ => false,
+                }
+            })
+    })
+}
+
+fn record(
+    plan: &Plan,
+    ty: TypesId,
+    mut field: impl FnMut(&str, TypesId) -> Option<Value>,
+) -> Option<Value> {
+    let row = plan.type_(ty);
+    if row.kind != TypeKind::Record {
+        return None;
+    }
+    let mut fields = Vec::new();
+    for id in row.fields.iter() {
+        let f = plan.field(id);
+        let value = field(plan.str(f.name), f.ty)?;
+        if !value.conforms(plan, f.ty) {
+            return None;
+        }
+        fields.push(value);
+    }
+    Some(Value::record(fields))
+}
+
+// Admission checks all nested types once. During publication an unavailable
+// family needs no temporary record, even for a large requested shape.
+#[derive(Clone, Copy)]
+struct Projection<'a> {
+    plan: &'a Plan,
+    checking: bool,
+}
+
+impl Projection<'_> {
+    fn optional(
+        self,
+        ty: TypesId,
+        available: bool,
+        read: impl FnOnce(TypesId) -> Option<Value>,
+    ) -> Option<Value> {
+        if !available && !self.checking {
+            return Some(Value::NONE);
+        }
+        let plan = self.plan;
+        let row = plan.type_(ty);
+        if row.kind != TypeKind::Option {
+            return None;
+        }
+        let inner = row.elem?;
+        let value = read(inner)?;
+        if !available && !value.conforms(plan, inner) {
+            return None;
+        }
+        Some(if available {
+            Value::some(value)
+        } else {
+            Value::NONE
+        })
+    }
+}
+
+fn lengths(plan: &Plan, ty: TypesId, names: [&str; 4], units: [i32; 4]) -> Option<Value> {
+    record(plan, ty, |name, _| {
+        let i = names.iter().position(|key| *key == name)?;
+        Some(Value::Number(f64::from(units[i]) / 64.))
+    })
+}
+
+const EDGES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+fn keyboard(fields: Projection<'_>, ty: TypesId, keys: Option<Keyboard>) -> Option<Value> {
+    let plan = fields.plan;
+    fields.optional(ty, keys.is_some(), |inner| {
+        let rect = keys.map_or([0; 4], |k| k.occupancy);
+        record(plan, inner, |name, field| match name {
+            "docked" => fields.optional(field, true, |_| Some(Value::Bool(rect[3] > 0))),
+            "occupancy" | "guide" => fields.optional(field, name == "occupancy", |ty| {
+                lengths(plan, ty, ["x", "y", "width", "height"], rect)
+            }),
+            "near" | "away" => fields.optional(field, false, |ty| {
+                record(plan, ty, |edge, _| {
+                    EDGES.contains(&edge).then_some(Value::Bool(false))
+                })
+            }),
+            _ => None,
+        })
+    })
+}
+
+pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>) -> Option<Value> {
+    let fields = Projection {
+        plan,
+        checking: reading.is_none(),
+    };
+    let empty = Reading::default();
+    let reading = reading.unwrap_or(&empty);
+    let ty = row.ty;
+    if plan.str(row.source) == "exactNativeChain" {
+        return chain::project(fields, ty, reading);
+    }
+    let available = reading.frame.is_some();
+    let [x, y, width, height] = reading.frame.unwrap_or_default();
+    record(plan, ty, |name, ty| match name {
+        "available" => Some(Value::Bool(available)),
+        "generation" => Some(Value::Number(reading.generation as f64)),
+        "frame" | "size" => fields.optional(ty, available, |inner| {
+            record(plan, inner, |axis, _| {
+                Some(Value::Number(match axis {
+                    "x" if name == "frame" => x,
+                    "y" if name == "frame" => y,
+                    "width" => width,
+                    "height" => height,
+                    _ => return None,
+                }))
+            })
+        }),
+        "observations" => fields.optional(ty, available, |inner| {
+            record(plan, inner, |family, edges| {
+                let band = match family {
+                    "safeArea" => reading.safe,
+                    "safeAreaCorners" => reading.regions.map(|r| r[0]),
+                    "layoutMargins" => reading.regions.map(|r| r[1]),
+                    "layoutMarginsCorners" => reading.regions.map(|r| r[2]),
+                    "readableContent" => reading.regions.map(|r| r[3]),
+                    "readableContentCorners" => reading.regions.map(|r| r[4]),
+                    "systemMinimumLayoutMargins" => reading.minimum,
+                    "keyboard" => reading.keyboard.map(|k| [0, 0, k.bottom, 0]),
+                    "readableContentGuide" | "keyboardUndocked" | "bar" => None,
+                    _ => return None,
+                };
+                fields.optional(edges, band.is_some(), |ty| {
+                    lengths(plan, ty, EDGES, band.unwrap_or_default())
+                })
+            })
+        }),
+        "keyboard" => keyboard(fields, ty, reading.keyboard),
+        // Validate the requested schema even for capabilities without a report.
+        // An absent native adjustment is distinct from a measured zero.
+        "scroll" => fields.optional(ty, reading.adjusted.is_some(), |ty| {
+            record(plan, ty, |field, ty| match field {
+                "adjustedContentInset" => record(plan, ty, |edge, _| {
+                    let index = EDGES.iter().position(|key| *key == edge)?;
+                    Some(Value::Number(f64::from(
+                        reading.adjusted.unwrap_or_default()[index],
+                    )))
+                }),
+                _ => None,
+            })
+        }),
+        "chrome" => fields.optional(ty, false, |ty| {
+            record(plan, ty, |field, ty| match field {
+                "verticalBarEdge" | "overscan" => {
+                    fields.optional(ty, false, |_| Some(Value::str("")))
+                }
+                "sidebarAvailable" => fields.optional(ty, false, |_| Some(Value::Bool(false))),
+                _ => None,
+            })
+        }),
+        _ => None,
+    })
+}
+
+pub(crate) fn valid(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -> bool {
+    row.each.is_empty()
+        && !row.keep
+        && row.initial.len == 0
+        && row.placeholder_value.len == 0
+        && exact_core_data::host_facts::literal_target(plan, row).is_some_and(|s| !s.is_empty())
+        && project.and_then(|f| f(plan, row, None)).is_some()
+}
+
+struct Entry {
+    target: Option<SlotId>,
+    wants_scroll: bool,
+    adjustment: Option<(u32, [f32; 4])>,
+    reading: Reading,
+    answer: Value,
+}
+
+pub(super) struct Samples {
+    project: Project,
+    safe: bool,
+    keyboard: bool,
+    chain: bool,
+    entries: BTreeMap<usize, Entry>,
+    generation: u64,
+}
+
+impl Samples {
+    pub(super) fn new(plan: &Plan, project: Option<Project>) -> Result<Option<Box<Self>>, String> {
+        let Some(project) = project else {
+            return Ok(None);
+        };
+        let mut entries = BTreeMap::new();
+        let mut safe = false;
+        let mut chain = false;
+        for (index, row) in plan.resources.iter().enumerate() {
+            if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
+                chain |= plan.str(row.source) == "exactNativeChain";
+                safe |= plan
+                    .type_(row.ty)
+                    .fields
+                    .iter()
+                    .any(|i| plan.str(plan.field(i).name) == "observations");
+                let answer = project(plan, row, Some(&Reading::default()))
+                    .ok_or("invalid geometry shape")?;
+                entries.insert(
+                    index,
+                    Entry {
+                        target: None,
+                        wants_scroll: plan.str(row.source) == "exactGeometry"
+                            && plan
+                                .type_(row.ty)
+                                .fields
+                                .iter()
+                                .any(|i| plan.str(plan.field(i).name) == "scroll"),
+                        adjustment: None,
+                        reading: Reading::default(),
+                        answer,
+                    },
+                );
+            }
+        }
+        Ok((!entries.is_empty()).then(|| {
+            Box::new(Self {
+                project,
+                entries,
+                safe,
+                keyboard: geometry_keyboard(plan),
+                chain,
+                generation: 0,
+            })
+        }))
+    }
+
+    pub(super) fn answer(&self, index: usize) -> Option<Value> {
+        self.entries.get(&index).map(|entry| entry.answer.clone())
+    }
+}
+
+// Reuse mounted slots only while their generation and element id still match.
+// Resolve all missing targets in one pass, including two shapes reading the same box.
+fn targets<'a>(
+    plan: &'a Plan,
+    reader: &ReaderProjection,
+    samples: &Samples,
+) -> BTreeMap<&'a str, Option<SlotId>> {
+    let mut ids = BTreeMap::new();
+    let mut missing = 0;
+    for (&index, entry) in &samples.entries {
+        let name =
+            exact_core_data::host_facts::literal_target(plan, &plan.resources[index]).unwrap();
+        ids.entry(name).or_insert_with(|| {
+            let slot = entry.target.filter(|id| {
+                reader
+                    .get(*id)
+                    .and_then(|row| row.properties.string(StringProperty::Id))
+                    .is_some_and(|text| text.with_str(|value| value == name))
+            });
+            missing += usize::from(slot.is_none());
+            slot
+        });
+    }
+    for index in 0..reader.len() {
+        if missing == 0 {
+            break;
+        }
+        let Some(row) = reader.node_at(index) else {
+            continue;
+        };
+        if let Some(id) = row.properties.string(StringProperty::Id) {
+            id.with_str(|name| {
+                if let Some(slot @ None) = ids.get_mut(name) {
+                    *slot = Some(row.id);
+                    missing -= 1;
+                }
+            });
+        }
+    }
+    ids
+}
+
+impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
+    pub fn reads_geometry(&self) -> bool {
+        DATA && self.state.as_ref().is_some_and(|s| s.geometry.is_some())
+    }
+
+    pub fn reads_native_chain(&self) -> bool {
+        DATA && self
+            .state
+            .as_ref()
+            .and_then(|s| s.geometry.as_ref())
+            .is_some_and(|g| g.chain)
+    }
+
+    pub fn reads_keyboard_geometry(&self) -> bool {
+        DATA && self
+            .state
+            .as_ref()
+            .and_then(|s| s.geometry.as_ref())
+            .is_some_and(|g| g.keyboard)
+    }
+
+    pub fn reads_safe_geometry(&self) -> bool {
+        DATA && self
+            .state
+            .as_ref()
+            .and_then(|s| s.geometry.as_ref())
+            .is_some_and(|g| g.safe)
+    }
+
+    /// Walk only requested boxes. A reader may name an unmounted or non-scroll node.
+    pub fn next_scroll_target(&self, cursor: &mut usize) -> Option<SlotId> {
+        let samples = self.state.as_ref()?.geometry.as_ref()?;
+        let (&index, entry) = samples
+            .entries
+            .range(*cursor..)
+            .find(|(_, entry)| entry.wants_scroll && entry.target.is_some())?;
+        *cursor = index + 1;
+        entry.target
+    }
+
+    pub fn set_scroll_adjustment(
+        &mut self,
+        slot: SlotId,
+        generation: u32,
+        edges: Option<[f32; 4]>,
+    ) -> bool {
+        let Some(samples) = self.state.as_mut().and_then(|s| s.geometry.as_mut()) else {
+            return false;
+        };
+        let adjustment = edges.map(|v| (generation, v));
+        let mut changed = false;
+        for entry in samples.entries.values_mut() {
+            if entry.wants_scroll && entry.target == Some(slot) && entry.adjustment != adjustment {
+                entry.adjustment = adjustment;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn read_box(&self, slot: SlotId, document: Option<OwnerBlock>) -> Option<Reading> {
+        let frame = self.owner_frame(slot, document)?;
+        let [x, y, width, height] = frame.rect;
+        let clip = |owner: OwnerBlock, band| {
+            if frame.consumed {
+                [0; 4]
+            } else {
+                owner.overlap_with(band, x, y, width, height)
+            }
+        };
+        Some(Reading {
+            chain: None,
+            adjusted: None,
+            frame: Some(frame.rect.map(|v| v as f64 / 64.)),
+            safe: frame.owner.map(|owner| clip(owner, owner.band)),
+            minimum: frame.owner.and_then(|owner| {
+                let [left, right] = owner.minimum_margins?;
+                Some(clip(owner, [0, right, 0, left]))
+            }),
+            keyboard: frame.owner.and_then(|owner| {
+                let depth = owner.keyboard?;
+                Some(Keyboard {
+                    occupancy: [0, owner.size.height - depth, owner.size.width, depth],
+                    bottom: clip(owner, [0, 0, depth, 0])[2],
+                })
+            }),
+            regions: frame
+                .owner
+                .and_then(|owner| owner.regions.map(|bands| bands.map(|b| clip(owner, b)))),
+            generation: 0,
+        })
+    }
+
+    /// Settle geometry after the producing commit, before freezing the next scene.
+    /// Changes to the generation alone never demand a new answer.
+    pub fn prepare_geometry(
+        &mut self,
+        host: &mut exact_core::HostPublication,
+        environment: impl FnOnce() -> (
+            exact_core::layout_seam::LayoutEnv,
+            Option<alloc::rc::Rc<[NativeBand]>>,
+            bool,
+        ),
+    ) -> Result<(), String> {
+        if !DATA || !host.dirty() || host.in_flight() || !self.reads_geometry() {
+            return Ok(());
+        }
+        let (env, bands, measured_keyboard) = environment();
+        let mut document =
+            OwnerBlock::from_points(env.viewport[0], env.viewport[1], env.safe_area, true);
+        if let Some(owner) = &mut document {
+            owner.regions = env.regions.units();
+            if measured_keyboard {
+                let depth = f64::from(env.keyboard_height - env.keyboard_gap) * 64.;
+                owner.keyboard = Some(((depth + 0.5) as i32).clamp(0, owner.size.height));
+            }
+        }
+        for turn in 0..=8 {
+            let state = self.state.as_ref().unwrap();
+            let samples = state.geometry.as_ref().unwrap();
+            let reader = self.reader();
+            let ids = targets(&self.plan, &reader, samples);
+            let generation = reader.epoch().max(samples.generation + 1);
+            let mut updates = BTreeMap::new();
+            for (&index, entry) in &samples.entries {
+                let row = &self.plan.resources[index];
+                let name = exact_core_data::host_facts::literal_target(&self.plan, row).unwrap();
+                let target = ids[name];
+                let mut reading = if self.plan.str(row.source) == "exactNativeChain" {
+                    Reading {
+                        chain: target.and_then(|id| self.native_chain(id, bands.as_ref())),
+                        ..Reading::default()
+                    }
+                } else {
+                    target
+                        .and_then(|id| self.read_box(id, document))
+                        .unwrap_or_default()
+                };
+                // A recycled row can retain its slot while changing mount generation.
+                let adjustment = entry.adjustment.filter(|(generation, _)| {
+                    let Some(slot) = target else { return false };
+                    if entry.target != target || reading.frame.is_none() {
+                        return false;
+                    }
+                    let stamp = if const { SELECT & crate::WINDOWS != 0 } {
+                        self.style_reader().list_generation(slot)
+                    } else {
+                        None
+                    };
+                    stamp.or_else(|| reader.get(slot).map(|node| node.mount_generation))
+                        == Some(*generation)
+                });
+                reading.adjusted = adjustment.map(|(_, edges)| edges);
+                reading.generation = entry.reading.generation;
+                let project = |reading: &Reading| {
+                    (samples.project)(&self.plan, row, Some(reading)).expect("admitted geometry")
+                };
+                if entry.target == target
+                    && (reading == entry.reading || project(&reading) == entry.answer)
+                {
+                    continue;
+                }
+                reading.generation = generation;
+                updates.insert(
+                    index,
+                    Entry {
+                        target,
+                        wants_scroll: entry.wants_scroll,
+                        adjustment,
+                        answer: project(&reading),
+                        reading,
+                    },
+                );
+            }
+            if updates.is_empty() {
+                break;
+            }
+            if turn == 8 {
+                #[cfg(debug_assertions)]
+                self.journal.push("geometry-feedback".into());
+                break;
+            }
+            let demands = updates.keys().map(|&i| (i, Demand::Refresh)).collect();
+            let install = |state: &mut State, updates: &mut BTreeMap<usize, Entry>| {
+                let entries = &mut state.geometry.as_mut().unwrap().entries;
+                for (i, entry) in updates {
+                    core::mem::swap(entries.get_mut(i).unwrap(), entry);
+                }
+            };
+            install(self.state.as_mut().unwrap(), &mut updates);
+            if let Err(error) = self.settle(
+                &Default::default(),
+                |_, _| {
+                    Ok(ActionIntents {
+                        demands,
+                        ..Default::default()
+                    })
+                },
+                |_, _| Ok(()),
+            ) {
+                install(self.state.as_mut().unwrap(), &mut updates);
+                return Err(format!("geometry commit refused: {error:?}"));
+            }
+            self.state
+                .as_mut()
+                .unwrap()
+                .geometry
+                .as_mut()
+                .unwrap()
+                .generation = generation;
+        }
+        Ok(())
+    }
+}

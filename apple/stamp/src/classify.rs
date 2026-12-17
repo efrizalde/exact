@@ -651,6 +651,20 @@ fn classify_plan(
             push(reasons, kind, message, Some("app.contract"), None);
         }
     }
+    if plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && exact_schema::safe_area::SCROLL_PROPERTIES
+                .iter()
+                .any(|&prop| prop as u16 == b.id)
+    }) {
+        push(
+            reasons,
+            "scroll_policy_unlinked",
+            "Authored scroll insets require a per-app UIKit link.",
+            Some("app.contract"),
+            None,
+        );
+    }
     if system_bars(plan) {
         push(
             reasons,

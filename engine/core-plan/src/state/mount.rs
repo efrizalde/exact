@@ -206,6 +206,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         graph: Bindings::new(p.slots.len() + p.derives.len() + resource_slots + mutations * 2),
         order_members: !dependent_joins.is_empty(),
         schedule: DATA && SELECT & crate::SCHEDULED != 0 && links.data.is_some_and(|d| d.schedule),
+        geometry: geometry::Samples::new(p, links.data.and_then(|d| d.geometry))?,
         data: if !DATA || !crate::uses_data(p, used) {
             None
         } else {

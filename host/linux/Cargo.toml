@@ -263,6 +263,24 @@ required-features = ["desktop"]
 test = false
 
 [[bin]]
+name = "exact-linux-local-commands"
+path = "src/local_commands_main.rs"
+required-features = ["local", "commands"]
+test = false
+
+[[bin]]
+name = "exact-linux-reads-commands"
+path = "src/reads_commands_main.rs"
+required-features = ["reads", "commands"]
+test = false
+
+[[bin]]
+name = "exact-linux-sends-commands"
+path = "src/sends_commands_main.rs"
+required-features = ["sends", "commands"]
+test = false
+
+[[bin]]
 name = "exact-linux-local"
 path = "src/local_main.rs"
 required-features = ["local"]

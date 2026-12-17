@@ -59,17 +59,22 @@ impl Sheet {
         self.styles.contains(&(site, id))
     }
 
-    fn style_rules(&mut self, site: u32, values: [String; 3]) {
-        if values[1] == values[0] && values[2] == values[0] {
-            return;
-        }
+    pub fn supplies_default(&self, site: u32, style: StyleId) -> bool {
+        style != StyleId::Display && self.style(site, style)
+    }
+
+    fn style_rules(&mut self, site: u32, binding: u32, style: StyleId, values: [String; 3]) {
         use std::fmt::Write;
         self.nodes.insert(site, "data-exact-pointer");
         let selector = format!("[data-exact-pointer=\"{site}\"]");
         let values = values.map(|value| value.replace('<', "\\3c "));
-        // This is the authored value. The inline box and control defaults
-        // still apply to properties outside this binding.
-        write!(self.css, "{selector}{{{}!important}}", values[0]).unwrap();
+        self.styles.insert((site, style));
+        // Keep the box's literal display in its normal layout rule. It can share
+        // that rule with other boxes until a media query overrides it.
+        if self.supplies_default(site, style) {
+            self.bindings.insert(binding);
+            write!(self.css, "{selector}{{{}!important}}", values[0]).unwrap();
+        }
         for (pointer, value) in POINTERS.iter().skip(1).zip(&values[1..]) {
             if *value != values[0] {
                 write!(
@@ -408,7 +413,7 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan) -> Sheet {
         }
     }
 
-    let mut replacements = Vec::new();
+    let mut lowered = BTreeMap::new();
     for (site, node) in plan.nodes.iter().enumerate() {
         for id in node.bindings.iter() {
             let binding = plan.binding(id);
@@ -432,11 +437,9 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan) -> Sheet {
             };
             let site = site as u32;
             if fine != coarse || fine != none {
-                sheet.style_rules(site, [fine, coarse, none]);
-                sheet.bindings.insert(id.0);
-                sheet.styles.insert((site, style));
+                sheet.style_rules(site, id.0, style, [fine, coarse, none]);
             }
-            replacements.push((id, values[0].clone()));
+            lowered.insert(id.0, values[0].clone());
         }
     }
 
@@ -456,7 +459,7 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan) -> Sheet {
         };
         let branches = [a, b].map(|arm| {
             let mut roots = Vec::new();
-            passive(&view, &inputs, &sheet, arm, None, Some(&mut roots)).then_some(roots)
+            passive(&view, &inputs, &lowered, arm, None, Some(&mut roots)).then_some(roots)
         });
         if let [Some(then), Some(otherwise)] = branches {
             let move_else = (!otherwise.is_empty()).then_some(b);
@@ -477,12 +480,12 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan) -> Sheet {
     }
 
     let [baked, ..] = inputs.derives;
-    if replacements.is_empty() && visibility.is_empty() {
+    if lowered.is_empty() && visibility.is_empty() {
         return sheet;
     }
-    for (binding, value) in replacements {
+    for (binding, value) in lowered {
         let code = literal(plan, &value);
-        plan.bindings.to_mut()[binding.0 as usize].expr = code;
+        plan.bindings.to_mut()[binding as usize].expr = code;
     }
     if !visibility.is_empty() {
         mount_visible_arms(plan, visibility);
@@ -496,7 +499,7 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan) -> Sheet {
 fn passive(
     plan: &Plan,
     inputs: &Inputs,
-    sheet: &Sheet,
+    lowered: &BTreeMap<u32, Value>,
     arm: ArmsId,
     parent: Option<NodesId>,
     mut roots: Option<&mut Vec<u32>>,
@@ -517,11 +520,11 @@ fn passive(
             && node.bindings.iter().all(|id| {
                 let binding = plan.binding(id);
                 (binding.kind != BindingKind::Prop || binding.id != PropId::Id as u16)
-                    && (sheet.binding(id.0)
+                    && (lowered.contains_key(&id.0)
                         || exact_plan::bytecode::is_literal(plan, plan.code(binding.expr)))
             });
         let site = NodesId(site as u32);
-        if !safe || !passive(plan, inputs, sheet, arm, Some(site), None) {
+        if !safe || !passive(plan, inputs, lowered, arm, Some(site), None) {
             return false;
         }
         if let Some(roots) = roots.as_deref_mut() {
@@ -534,7 +537,7 @@ fn passive(
             return false;
         }
         for child in region.arms.iter() {
-            if !passive(plan, inputs, sheet, child, None, roots.as_deref_mut()) {
+            if !passive(plan, inputs, lowered, child, None, roots.as_deref_mut()) {
                 return false;
             }
         }

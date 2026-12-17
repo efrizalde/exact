@@ -252,6 +252,7 @@ export function resolveTimestamps(game, development, argv = []) {
   const on = argv.lastIndexOf('--timestamps'), off = argv.lastIndexOf('--no-timestamps');
   return on !== off ? on > off : typeof game.timestamps === 'boolean' ? game.timestamps : development;
 }
+export const withoutWarmup = source => withoutFlag(source, null, 'WARMUP');
 export function withoutTimestamps(source) {
   const out = withoutFlag(source, 'gpuTimestamps', 'TIMESTAMPS');
   assert(!/timestamp-query|createQuerySet|resolveQuerySet|timestampWrites/.test(out), 'a timestamps gate was not removed; fix: guard timestamp code behind gpuTimestamps');
@@ -267,7 +268,7 @@ export function withoutCompute(source, checkRing = true) {
 export function gateSeams(sources, game, sound, assets, bridge = false, warmup = false) {
   if (!warmup) {
     for (const id of ['./worker.mjs', './ring/ring.mjs']) {
-      if (sources[id]) sources[id] = withoutFlag(sources[id], null, 'WARMUP');
+      if (sources[id]) sources[id] = withoutWarmup(sources[id]);
     }
   }
   const bare = { sound: {}, assets: {}, embed: {}, gamepad: {}, osText: {}, timestamps: {} }, names = ['./host.mjs', './worker.mjs'], osText = !!game.osText;

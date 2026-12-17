@@ -218,6 +218,18 @@ label from the incoming receipt while scene and layout take their
 copies. A position renderer owns its result. A label read from a held
 row must outlive any intervening edit to the collection.
 
+When a list keeps its membership and order, match mounted rows by
+logical index and spacers by ordinal. Each sequence advances in order
+even when a spacer changes size. Two forward cursors do this without
+allocating a key table. When the membership changes, including a push
+or pop at either end, match by key. Reserve room for every departing
+and rendered child in the edit list. Moves may require more room.
+
+Check that matching across two gaps takes zero allocations, that
+forcing a key table takes at least one, and that a swap or prepend
+keeps each surviving key with its original mount
+(`seeded_scrolling_matches_rows_and_spaces_without_a_key_table`).
+
 A list window shares one pending stack across its subtree walks. Visit
 children in preorder and assign their mount generations before the
 wrapper's. Assign spacers after the rows. Retire the departed slots

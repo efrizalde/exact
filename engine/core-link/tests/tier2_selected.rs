@@ -342,6 +342,8 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             fold: ViewportFold::continuous(),
             keyboard_height: 0.0,
             keyboard_gap: 0.0,
+            window_content: None,
+            screen: None,
         },
         // 2x1 folded duo with fractional segments and explicit regions.
         LayoutEnv {
@@ -351,6 +353,8 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             fold: duo_fold,
             keyboard_height: 0.0,
             keyboard_gap: 0.0,
+            window_content: None,
+            screen: None,
         },
     ];
 
@@ -420,6 +424,72 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
     assert_eq!(
         eval_table(&table, 4, &envs[1], false, &mut intern),
         Some(LengthValue::Px(51.0))
+    );
+}
+
+#[test]
+fn window_and_screen_operands_keep_their_source_and_edge() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view height="var(--exact-window-content-safe-area-inset-top, 1px)" width="calc(2px + var(--exact-screen-safe-area-inset-left, 9px))"
+"#,
+    )
+    .unwrap();
+    let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    let emitted = exact_core_link::emit(&decoded).unwrap();
+    assert!(emitted.contains("Op::WindowInset(false, 0, Some("));
+    assert!(emitted.contains("Op::WindowInset(true, 3, Some("));
+    assert!(emitted.contains("enable_insets"));
+    assert!(!emitted.contains("Op::LocalInset("));
+}
+
+#[test]
+fn defined_document_insets_keep_live_operands_with_fallbacks() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view padding-right="env(-exact-readable-content-corners-inset-right, 9px)" padding-top="max(2px, env(safe-area-inset-top, 7px))"
+      text "Insets"
+"#,
+    )
+    .unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    assert!(emitted.contains("Op::Region(4, 1)"));
+    assert!(emitted.contains("Op::EnvInset(0)"));
+    assert!(emitted.contains("enable_insets"));
+}
+
+#[test]
+fn absent_segment_still_substitutes_its_own_fallback() {
+    use exact_core::layout_seam::LayoutEnv;
+    use exact_core_layout::math::LengthValue;
+    use exact_core_plan::{Declaration, StyleValue};
+
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view width="calc(env(safe-area-inset-left, 9px) + env(viewport-segment-width 1 0, 17px))"
+"#,
+    )
+    .unwrap();
+    let id = plan
+        .bindings
+        .iter()
+        .find_map(|b| {
+            let value = exact_core_plan::literal_value(&plan, &b)?;
+            match exact_core_link::parse_style(&plan, &b, &value)? {
+                Declaration::Set(StyleValue::Math(id)) => Some(id),
+                _ => None,
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        exact_core_link::resolve_math(id, &LayoutEnv::default(), false, &mut |_| unreachable!()),
+        Some(LengthValue::Px(17.0))
     );
 }
 

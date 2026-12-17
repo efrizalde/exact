@@ -779,6 +779,8 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         let activities = if let Some(make) = service {
             let mut service = make();
             service.origin = origin;
+            #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+            service.subscribe(channels.input.clone());
             if core.set_activities(true, None) != Verdict::Accepted {
                 return Err("cannot link the activity display".into());
             }
@@ -1292,6 +1294,13 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
     fn settle(&mut self) -> Result<(), String> {
         self.pump()
     }
+    fn appearance(&mut self, dark: bool, accent: Option<u32>) -> Result<(), String> {
+        if self.engine.set_platform_appearance(dark, accent)? {
+            self.pump()?;
+        }
+        Ok(())
+    }
+
     fn picture(&mut self, _: f64) -> Result<Option<crate::Frame>, String> {
         // Take the scene after any waiting input. A later turn can invalidate
         // document grants before the worker collects the frame's controls.

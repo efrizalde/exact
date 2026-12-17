@@ -863,3 +863,45 @@ fn paragraph_constructors_return_the_unresolved_property() {
         );
     }
 }
+#[test]
+fn conditionally_hanging_spaces_count_toward_max_content() {
+    use WhiteSpace::*;
+    let sizes = |text: &str, mode| {
+        let style = TextStyle {
+            white_space: mode,
+            ..Default::default()
+        };
+        let p = prepare(text, style, 100.);
+        let s = &mut DeterministicShaper { em: 1. };
+        (p.min_content_width(s), p.max_content_width(s))
+    };
+    // Spaces that hang before a forced break or the paragraph end count
+    // toward max-content and not toward min-content (CSS Text 3 §4.1.3).
+    for (text, min, max) in [
+        ("The ", 3., 4.),
+        (" ", 0., 1.),
+        ("  ", 0., 2.),
+        ("a   ", 1., 4.),
+        ("a \nb ", 1., 2.),
+        ("\ta ", 1., 10.),
+    ] {
+        assert_eq!(sizes(text, PreWrap), (px(min), px(max)), "{text:?}");
+    }
+    for mode in [Normal, Nowrap, PreLine] {
+        assert_eq!(sizes("The ", mode), (px(3.), px(3.)), "{mode:?}");
+        assert_eq!(sizes(" ", mode), (px(0.), px(0.)), "{mode:?}");
+    }
+    assert_eq!(sizes("The ", Pre), (px(4.), px(4.)));
+    assert_eq!(sizes("The ", BreakSpaces).1, px(4.));
+    let line = &simple("a  ", PreWrap, 100.)[0];
+    assert_eq!(
+        (line.used, line.max_content_used, line.hanging.is_some()),
+        (px(1.), px(3.), true)
+    );
+    // A space that hangs at a soft wrap hangs unconditionally.
+    let soft = &simple("aa bb", PreWrap, 2.)[0];
+    assert_eq!(
+        (soft.used, soft.max_content_used, soft.hanging.is_some()),
+        (px(2.), px(2.), true)
+    );
+}

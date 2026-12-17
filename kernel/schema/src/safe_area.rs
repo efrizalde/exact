@@ -80,3 +80,64 @@ impl Ignore {
         }
     }
 }
+
+/// The per-port properties that share the native inset writer (LLP 1123 D14).
+pub const SCROLL_PROPERTIES: [crate::PropId; 5] = [
+    crate::PropId::ScrollInsetAdjustment,
+    crate::PropId::ScrollIndicatorAdjustment,
+    crate::PropId::ScrollContentInset,
+    crate::PropId::ScrollVerticalIndicatorInsets,
+    crate::PropId::ScrollHorizontalIndicatorInsets,
+];
+
+/// A native adjustment choice or signed physical insets, in top, right, bottom, left order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollValue {
+    /// Restore the port default. Withdrawing all properties removes the row.
+    Unset,
+    /// Host policy ordinal, starting at one.
+    Policy(u32),
+    /// Extra space added to the host contribution.
+    Edges([f32; 4]),
+}
+
+/// Parse the same language for literal declarations and reactive updates.
+pub fn scroll_value(prop: crate::PropId, value: &str) -> Option<ScrollValue> {
+    use crate::PropId::*;
+    let value = value.trim();
+    if value == "unset" && SCROLL_PROPERTIES.contains(&prop) {
+        return Some(ScrollValue::Unset);
+    }
+    let policy = |names: &[&str]| {
+        names
+            .iter()
+            .position(|name| *name == value)
+            .map(|i| ScrollValue::Policy(i as u32 + 1))
+    };
+    match prop {
+        ScrollInsetAdjustment => policy(&["automatic", "scrollable-axes", "always", "never"]),
+        ScrollIndicatorAdjustment => policy(&["auto", "none"]),
+        ScrollContentInset | ScrollVerticalIndicatorInsets | ScrollHorizontalIndicatorInsets => {
+            let mut edges = [0.; 4];
+            let mut count = 0;
+            for token in value.split_ascii_whitespace() {
+                let number = token.strip_suffix("px").unwrap_or(token);
+                let length = number.parse::<f32>().ok()?;
+                if !length.is_finite() || (length != 0. && number == token) {
+                    return None;
+                }
+                *edges.get_mut(count)? = length;
+                count += 1;
+            }
+            let [t, r, b, l] = edges;
+            Some(ScrollValue::Edges(match count {
+                1 => [t; 4],
+                2 => [t, r, t, r],
+                3 => [t, r, b, r],
+                4 => [t, r, b, l],
+                _ => return None,
+            }))
+        }
+        _ => None,
+    }
+}

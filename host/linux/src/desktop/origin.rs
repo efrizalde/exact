@@ -194,9 +194,6 @@ struct Device {
 }
 
 impl Backend for Device {
-    fn durable(&self) -> bool {
-        true
-    }
     fn surface(&self) -> Surface<'_> {
         self.view.surface(&self.session.engine.0, self.size)
     }

@@ -3,7 +3,7 @@
 use exact_core_plan::AdmissionSite;
 use exact_diag::{ids, Diagnostic, Range};
 use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
-use exact_schema::StyleId;
+use exact_schema::{NodeType, PropId, StyleId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -52,18 +52,13 @@ pub(super) fn push_admission_missing(
         } else {
             guidance_for(key).or_else(|| binding_repair(key).map(String::from))
         };
-        let msg = match &hint {
-            Some(h) => format!(
-                "{} host does not admit `{key}` ({count} occurrence{}); fix: {h}",
-                ctx.host,
-                if count == 1 { "" } else { "s" }
-            ),
-            None => format!(
-                "{} host does not admit `{key}` ({count} occurrence{})",
-                ctx.host,
-                if count == 1 { "" } else { "s" }
-            ),
-        };
+        let host = ctx.host;
+        let plural = if count == 1 { "" } else { "s" };
+        let mut msg = format!("{host} host does not admit `{key}` ({count} occurrence{plural})");
+        if let Some(h) = &hint {
+            msg.push_str("; fix: ");
+            msg.push_str(h);
+        }
         findings.push(host_finding(msg, Some(key.clone()), hint, ranges));
     }
 }
@@ -93,6 +88,26 @@ pub(super) fn host_finding(
 
 pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
     name == "scrollIntoView" && argc == 4
+}
+
+// The Android catalogue can update paint, but only UIKit can replace the outline.
+pub(super) fn bound_path_sites(plan: &Plan) -> BTreeSet<AdmissionSite> {
+    let mut sites = BTreeSet::new();
+    for (i, node) in plan.nodes.iter().enumerate() {
+        let site = exact_plan::NodesId(i as u32);
+        if node.node_type != NodeType::SvgPath as u8
+            || !exact_vector::lower::has_bound_path(plan, site.0)
+        {
+            continue;
+        }
+        for id in node.bindings.iter() {
+            let b = plan.binding(id);
+            if b.kind == BindingKind::Prop && b.id == PropId::D as u16 {
+                sites.insert(AdmissionSite::NodeBinding(site, id));
+            }
+        }
+    }
+    sites
 }
 
 pub(super) fn refusal_ranges(
@@ -156,19 +171,12 @@ fn ranges_for_key(
     sources: &BTreeMap<&Path, &str>,
     key: &str,
 ) -> Vec<Range> {
+    let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
     if key == "table.tools" {
-        return ctx
-            .map
-            .tool_names()
-            .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-            .collect();
+        return ctx.map.tool_names().filter_map(to_range).collect();
     }
     if matches!(key, "stdlib.t" | "table.texts") {
-        return ctx
-            .map
-            .translation_calls()
-            .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-            .collect();
+        return ctx.map.translation_calls().filter_map(to_range).collect();
     }
     if matches!(key, "header.locale" | "table.locales") {
         let directory = ctx.map.compiled_app_root().join("strings");
@@ -211,10 +219,7 @@ fn ranges_for_key(
             } else {
                 call_sites(ctx, all_actions(ctx.plan), command)
             };
-        return sites
-            .into_iter()
-            .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-            .collect();
+        return sites.into_iter().filter_map(to_range).collect();
     }
     let style = key
         .strip_prefix("style.")
@@ -252,7 +257,7 @@ fn ranges_for_key(
                 let region = ctx.plan.region(ctx.plan.arm(node.arm?).region);
                 return (node.parent.is_none()
                     && region.parent.is_none()
-                    && node.node_type == exact_schema::NodeType::Svg as u8)
+                    && node.node_type == NodeType::Svg as u8)
                     .then(start)
                     .flatten();
             }
@@ -265,16 +270,13 @@ fn ranges_for_key(
                 ctx.map.handler_source(idx, event).or_else(start)
             } else {
                 let name = node_name?;
-                exact_schema::NodeType::from_wire(node.node_type)
+                NodeType::from_wire(node.node_type)
                     .filter(|ty| ty.name().eq_ignore_ascii_case(name))?;
                 start()
             }
         })
         .collect::<BTreeSet<_>>();
-    sites
-        .into_iter()
-        .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-        .collect()
+    sites.into_iter().filter_map(to_range).collect()
 }
 
 fn all_actions(plan: &Plan) -> impl Iterator<Item = ActionsId> {
@@ -408,7 +410,7 @@ fn span_to_range(
 }
 
 fn prop_id_by_key(name: &str) -> Option<u16> {
-    exact_schema::PropId::ALL
+    PropId::ALL
         .iter()
         .find(|id| id.name().eq_ignore_ascii_case(name))
         .map(|&id| id as u16)

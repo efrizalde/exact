@@ -103,6 +103,11 @@ struct ExactViewportSample {
   var preferences: UInt32 = 0
 }
 struct ExactColumnRect { var column: UInt32 = 0; var x_px: Float = 0; var width_px: Float = 0; var visible: Bool = false }
+struct ExactNativeBand {}
+func exact_session_resize_placed_chain(
+  _ session: UnsafeMutableRawPointer?, _ sample: UnsafePointer<ExactViewportSample>?, _ gap: Float,
+  _ bands: UnsafePointer<ExactNativeBand>?, _ count: Int
+) -> Int32 { fatalError("keyboard-only plan sent a native hierarchy") }
 func exact_session_resize_placed(
   _ session: UnsafeMutableRawPointer?, _ sample: UnsafePointer<ExactViewportSample>?, _ gap: Float
 ) -> Int32 {

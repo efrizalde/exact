@@ -2,6 +2,7 @@
 //! before its UTF-16 buffer can move or be dropped.
 use super::{position, Document, Store};
 use std::{ffi::c_void, ops::Range, rc::Rc};
+use windows::Data::Text::WordsSegmenter;
 use windows::Win32::{Foundation::E_FAIL, UI::TextServices::TS_E_SYNCHRONOUS};
 use windows_core::{link, Result};
 
@@ -160,7 +161,26 @@ pub(super) struct Words {
 }
 
 impl Store {
-    fn stops(&self, point: usize, count: usize, forward: bool) -> Result<Rc<[usize]>> {
+    fn word_state(&self) -> Option<impl PartialEq> {
+        let doc = self.document.try_borrow().ok()?;
+        (self.lock.get() == 0).then(|| {
+            (
+                doc.revision(),
+                doc.selection(),
+                doc.composition(),
+                self.style.get(),
+                self.trailing.get(),
+            )
+        })
+    }
+
+    fn stops(
+        &self,
+        point: usize,
+        count: usize,
+        forward: bool,
+        dictionary: &mut Option<WordsSegmenter>,
+    ) -> Result<Rc<[usize]>> {
         let doc = self.document.borrow();
         let revision = doc.revision();
         let cached = self
@@ -191,15 +211,17 @@ impl Store {
             stops = doc.icu(base, &text, point, false)?;
         }
         if kana {
-            let before = (revision, doc.selection(), self.style.get());
             drop(doc);
-            let result = japanese::segmenter("ja-JP")
-                .and_then(|segmenter| japanese::spans(&segmenter, &text));
-            let doc = self.document.borrow();
-            if before != (doc.revision(), doc.selection(), self.style.get()) || self.lock.get() != 0
-            {
-                return Err(TS_E_SYNCHRONOUS.into());
-            }
+            let result = japanese::checked(
+                || self.word_state(),
+                || {
+                    japanese::lookup(
+                        dictionary,
+                        || japanese::segmenter("ja-JP"),
+                        |tokenizer| japanese::spans(tokenizer, &text),
+                    )
+                },
+            )?;
             let Ok(spans) = result else {
                 return Ok(stops.into());
             };
@@ -244,9 +266,10 @@ impl Store {
         let forward = count > 0;
         let total = count.unsigned_abs() as usize;
         let mut remaining = total;
+        let mut dictionary = None;
         let edge = if forward { limit } else { 0 };
         while remaining > 0 && point != edge {
-            let stops = self.stops(point, remaining, forward)?;
+            let stops = self.stops(point, remaining, forward, &mut dictionary)?;
             let (start, available) = if forward {
                 let first = stops.partition_point(|&x| x <= point);
                 let mut end = stops.len();
@@ -282,11 +305,14 @@ impl Store {
                 remaining -= steps;
             }
         }
+        japanese::release(dictionary, || self.word_state())?;
         Ok((point, (total - remaining) as i32 * count.signum()))
     }
 
     pub(super) fn word_at(&self, point: usize) -> Result<Range<usize>> {
-        let stops = self.stops(point, 1, true)?;
+        let mut dictionary = None;
+        let stops = self.stops(point, 1, true, &mut dictionary)?;
+        japanese::release(dictionary, || self.word_state())?;
         let end = stops
             .partition_point(|&at| at <= point)
             .min(stops.len() - 1);

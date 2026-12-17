@@ -56,7 +56,7 @@ pub(super) fn editor_flags(row: &TextNode) -> u32 {
     }
     // The low two bits hold the computed appearance, including an implied
     // none when an authored background or border resolves to transparent.
-    if cfg!(exact_host_appkit) && row.layout.is_some_and(|layout| layout.appearance & 3 == 2) {
+    if row.layout.is_some_and(|layout| layout.appearance & 3 == 2) {
         flags |= exact_scene::flag::FIELDBARE;
     }
     flags

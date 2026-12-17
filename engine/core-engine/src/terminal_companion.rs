@@ -226,9 +226,59 @@ pub struct TerminalCompanion {
     pub revision: u64,
     pub open_modals: Vec<String>,
     pub nodes: BTreeMap<u32, TerminalNodeMeta>,
+    pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
+}
+
+// Choose the higher-contrast ink after compositing translucent accents on the canvas.
+#[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
+fn contrast_ink(accent: u32, dark: bool) -> u32 {
+    let [r, g, b, a] = accent.to_be_bytes();
+    let alpha = f32::from(a) / 255.;
+    let linear = |v: u8| {
+        let c = f32::from(v) / 255. * alpha + if dark { 0. } else { 1. - alpha };
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let y = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    if (y + 0.05) / 0.05 >= 1.05 / (y + 0.05) {
+        0x0000_00ff
+    } else {
+        0xffff_ffff
+    }
 }
 
 impl TerminalCompanion {
+    /// Resolve neutral scene roles identically for a host and its drawing requests.
+    #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
+    pub fn neutral_role(
+        role: exact_scene::ColourRole,
+        dark: bool,
+        accent: Option<u32>,
+    ) -> Option<u32> {
+        let id = (role as u8).checked_sub(1)?;
+        let r = exact_schema::metrics::role_of(id)?;
+        let neutral = if dark {
+            r.neutral_dark
+        } else {
+            r.neutral_light
+        };
+        if let Some(accent) = accent {
+            use exact_scene::ColourRole::*;
+            match role {
+                AccentColor | LinkText | Link | Symbol | ButtonText => return Some(accent),
+                Highlight => {
+                    return Some((accent & !255) | ((accent & 255) * (neutral & 255) + 127) / 255)
+                }
+                AccentColorText => return Some(contrast_ink(accent, dark)),
+                _ => {}
+            }
+        }
+        Some(neutral)
+    }
+
     pub fn retains_focus(&self, scene: &exact_scene::Snapshot, node: u32) -> bool {
         core::iter::successors(Some(node), |&n| scene.parent(n))
             .any(|n| self.nodes.get(&n).is_some_and(|meta| meta.retain_focus))
@@ -446,6 +496,7 @@ where
                 || carried_str(row, PropId::BackgroundMaterial) != prev.background_material
                 || paint.as_ref().and_then(|p| p.glass_tint) != prev.glass_tint
                 || paint.as_ref().and_then(tint) != prev.tint
+                || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
             {
                 return true;
@@ -904,6 +955,7 @@ where
         let reader = session.style_reader();
         let raw_reader = session.reader();
         let mut nodes = BTreeMap::new();
+        let mut scopes = BTreeMap::new();
         let mut sheets = Vec::new();
         let plain = TerminalNodeMeta::plain();
         for item in self.view.last.iter().flat_map(|p| p.tables.items.iter()) {
@@ -1006,6 +1058,9 @@ where
             }
             let paint =
                 site_info.and_then(|(_, site)| reader.paint(site.declaration, &row, box_size));
+            if let Some(scope) = paint.as_ref().and_then(|p| p.colour_scope()) {
+                scopes.insert(node_num, scope);
+            }
             meta.navigation = navigation(&row);
             if meta.has_gesture {
                 meta.scale = paint.as_ref().and_then(|p| p.scale);
@@ -1066,6 +1121,7 @@ where
             revision,
             open_modals,
             nodes,
+            scopes,
         }
     }
 }

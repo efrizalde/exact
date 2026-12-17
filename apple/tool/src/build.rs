@@ -559,7 +559,7 @@ fn build_at(
         let mut owner = swift_hooks::owner_policy(&plan);
         owner.element_scroll = (owner.element_scroll || reloadable) && !canvas && origin.is_none();
         let fold_env = owner.enabled || resident.is_some() || crate::selection::fold_env(&plan);
-        viewport |= crate::selection::viewport(&plan) || fold_env;
+        viewport |= crate::selection::viewport(&plan) || fold_env || owner.scroll_geometry;
         let search = reloadable || crate::selection::header_search(&plan);
         let bar_menus = reloadable || !crate::admit::bar_menu_nodes(&plan).is_empty();
         own.bar_menus = bar_menus;
@@ -657,6 +657,7 @@ fn build_at(
             sources.push(root().join("apple/swift/Separator.swift"));
         }
         let keys = field_keys || separator_keys;
+        let input_controls = slider || switch_control || file_picker || date_picker;
         let native_interactions =
             alerts || hrefs || keys || hover || gesture_commits || search || refresh;
         captured_inputs::add_event_sources(
@@ -670,10 +671,7 @@ fn build_at(
                 || canvas_field_events
                 || native_views
                 || image_events.any()
-                || slider
-                || switch_control
-                || file_picker
-                || date_picker,
+                || input_controls,
         );
         native_hints |= crate::selection::native_hints(&plan)
             || padded_fields
@@ -690,10 +688,7 @@ fn build_at(
             || video
             || native_views
             || select_control
-            || slider
-            || switch_control
-            || file_picker
-            || date_picker
+            || input_controls
             || material
             || box_shadow
             || transform
@@ -721,8 +716,14 @@ fn build_at(
             prebuilt::registry(every_row, lists, &bytes)?
         };
         navigation = router || dynamic_core;
+        if owner.chain {
+            sources.push(root().join("apple/swift/SessionChain.swift"));
+        }
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
+            if owner.chain {
+                sources.push(root().join("apple/swift/NativeChain.swift"));
+            }
         }
         own.register(
             &plan,
@@ -756,7 +757,10 @@ fn build_at(
             || typography;
         typography |= canvas;
         swift_link::text_sources(&mut sources, text_styles, typography, &plan, reloadable);
-        swift_link::view_hooks(&mut registry, &plan, paragraphs, reloadable && native_hints);
+        if paragraphs {
+            registry += include_str!("../../swift/InlineParagraph.swift");
+        }
+        swift_link::select_system_bars(&mut sources, &plan, reloadable && native_hints);
         request_catalogue = resident.is_some() || {
             let links = crate::selection::required_links(&bytes)?;
             links.requests.is_some() || links.transport.is_some()
@@ -783,7 +787,7 @@ fn build_at(
                 clock,
                 scroll || reports,
                 companion,
-                dialogs.is_some(),
+                hosts.needs_shown_input(dialogs.is_some()),
             )
         };
         let worker_native_hints = native_hints && !uses_transform && !own.button_metrics;
@@ -816,10 +820,7 @@ fn build_at(
             && !own.wakelock
             && !image_events.any()
             && !select_control
-            && !slider
-            && !switch_control
-            && !file_picker
-            && !date_picker
+            && !input_controls
             && !share
             && !open_url
             && (!material || own.button_metrics)

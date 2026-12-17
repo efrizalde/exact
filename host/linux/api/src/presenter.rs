@@ -1,6 +1,17 @@
 use super::Provider;
 
 impl Provider {
+    pub fn data_commands(self) -> bool {
+        matches!(
+            self,
+            Self::LocalCommands | Self::ReadsCommands | Self::SendsCommands
+        )
+    }
+
+    pub(super) fn submits(self) -> bool {
+        matches!(self, Self::Sends | Self::SendsCommands)
+    }
+
     #[cfg(feature = "facts")]
     pub fn is_facts(self) -> bool {
         match self {
@@ -60,6 +71,9 @@ impl Provider {
             Self::Local => "local-v1",
             Self::Reads => "reads-v1",
             Self::Sends => "sends-v1",
+            Self::LocalCommands => "local-commands-v1",
+            Self::ReadsCommands => "reads-commands-v1",
+            Self::SendsCommands => "sends-commands-v1",
         };
         format!(
             "linux-x86_64/gtk4-v12/{}/{:016x}/{:016x}/{flavor}",
@@ -104,6 +118,9 @@ impl Provider {
             Self::Local => "exact-linux-local",
             Self::Reads => "exact-linux-reads",
             Self::Sends => "exact-linux-sends",
+            Self::LocalCommands => "exact-linux-local-commands",
+            Self::ReadsCommands => "exact-linux-reads-commands",
+            Self::SendsCommands => "exact-linux-sends-commands",
         }
     }
 }
