@@ -371,6 +371,74 @@ pub(super) unsafe fn check_text_size(window: &Window) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gpu-fields")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with hardware Direct2D"]
+fn seeded_display_change_recovers_the_field_device() -> Result<()> {
+    run(include_str!("../../letter.contract"), Trial::Recovery)
+}
+
+#[cfg(feature = "gpu-fields")]
+pub(super) unsafe fn check_recovery(window: &Window) -> Result<()> {
+    assert!(window.session_events, "missing session subscription");
+    let fields = &window.children().fields;
+    let (subject, message) = (&fields[0], &fields[1]);
+    window.activate(1);
+    let store = message.store();
+    let start = store.value()?;
+    store.select_span(0..0)?;
+    store.insert("Hi ")?;
+    store.select_span(0..3)?;
+    let pixels = || -> Result<_> {
+        UpdateWindow(message.hwnd).ok()?;
+        let mut area = RECT::default();
+        GetClientRect(message.hwnd, &mut area)?;
+        readback::pixels_across(message.hwnd, area, area.right)
+    };
+    UpdateWindow(subject.hwnd).ok()?;
+    let selected = pixels()?;
+    assert!(selected.contains(&GetSysColor(COLOR_HIGHLIGHT)));
+    let bounds = store.selection_bounds()?;
+    assert!(window.device.active());
+    SendMessageW(
+        window.hwnd,
+        WM_WTSSESSION_CHANGE,
+        Some(WPARAM(WTS_SESSION_LOCK as usize)),
+        None,
+    );
+    assert!(window.device.active());
+    for (event, connected) in [
+        (0, true),
+        (WTS_CONSOLE_DISCONNECT, false),
+        (0, false),
+        (WTS_REMOTE_CONNECT, true),
+        (WTS_REMOTE_DISCONNECT, false),
+        (WTS_CONSOLE_CONNECT, true),
+    ] {
+        let msg = if event == 0 {
+            WM_DISPLAYCHANGE
+        } else {
+            WM_WTSSESSION_CHANGE
+        };
+        SendMessageW(window.hwnd, msg, Some(WPARAM(event as usize)), None);
+        assert!(!window.device.active(), "retained target after {event}");
+        assert!(store.selection_bounds().is_err(), "stale geometry");
+        let after = pixels()?;
+        assert_eq!(window.device.active(), connected);
+        if connected {
+            assert!(after == selected);
+        }
+        assert!(after.contains(&GetSysColor(COLOR_HIGHLIGHT)));
+        assert_eq!(store.selection_bounds()?, bounds);
+        assert_eq!(store.selection(), 0..3);
+        assert_eq!(GetFocus(), message.hwnd);
+        assert_eq!(store.value()?, format!("Hi {start}"));
+    }
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, start);
+    Ok(())
+}
+
 pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
     let mut stale = Viewport::read(window.hwnd)?;
     stale.contrast = if stale.contrast.is_some() {

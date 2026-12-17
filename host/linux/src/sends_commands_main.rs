@@ -1,6 +1,6 @@
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
-    exact_linux::desktop::run_sends_commands()
+    exact_linux::desktop::data::sends::<false>()
 }
 #[cfg(not(target_os = "linux"))]
 fn main() -> Result<(), String> {

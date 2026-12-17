@@ -298,6 +298,52 @@ reuse line layouts at the same width and scale. Publish the new TSF
 bounds after painting. The system caret moves independently. A change
 of height can require more paragraphs.
 
+When scrolling or an automation request takes the active end of the
+selection out of view, remember the document revision and the UTF-16
+position of the cluster at the upper left of the field. If wrapping,
+scale or fonts change, put the row containing that position at the
+top when space permits. Keep the original position through successive
+resizes to avoid drifting backward by part of a row each time.
+
+Keep wheel turns in order while waiting for new rows, including across
+a font change. Apply each turn once at the new line height. Limit each
+turn to one page and stop at the document edges before applying the
+next turn. A turn toward the start when already there must leave the
+next downward turn intact. Retain only the view and its row margins
+between steps. Paint and publish only the final view.
+
+Group equal turns in runs of up to eight. For equal step sizes a
+forward run, a retreat and another forward run can collapse into one
+when each forward run covers the retreat. This holds even at an edge
+and in either direction. Keep up to 64 runs so a repaint replays at
+most 512 pending turns. If another turn arrives with all 64 slots in
+use, finish synchronously. A repaint alone can still wait for the worker.
+
+On Windows 11 x64, change the width before each of 64 turns over
+65,536 UTF-16 units of mixed Latin, Hebrew and Arabic. With no layout
+ready, the median time to return from the last turn fell from 91.87 ms
+to 3.5 µs. Completing the paint still took 93.48 ms with the worker.
+These are ten warm trials after two practice runs at 96 DPI.
+
+Resolve pending scrolling before a pointer hit. A keyboard movement
+or edit needs the caret's rows and takes precedence over pending scroll.
+Leave the selection unchanged until the user or a service moves it.
+
+[Scroll twelve rows](../host/windows/tests/multiline/reflow/jumps.rs)
+and resize at 96, 144 and 120 DPI. Check the same text service hit
+on the first row. Return to the original dimensions and require the
+same pixels without measuring again. Invalidate fonts, type and check
+the original insertion point. At 150% text size keep an empty row
+after emoji and CRLF. Compare a wheel turn during reflow with one
+afterward, including visible ranges, pixels and a click in mixed text.
+Repeat with three turns spanning more than a page, full pages and
+reversals at each document edge. Compare bursts of 64 and 144 turns
+with separate paints. Force the bound with 65 distinct turns. Check
+[every six-turn sequence of one or two lines in either direction](../host/windows/editor/tests/document.rs)
+from each possible starting position in three small views.
+Click during reflow, type and undo at that hit.
+Without the click, typing must return to the original insertion point.
+
 In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
 Draw the existing layouts once more in those colors for a visible
 selection. Copy only the selected rectangles. Bound the temporary
@@ -1239,8 +1285,21 @@ among ordinary fields of a form. Create it on the first draw that needs
 it. Bind the field's own bitmap, draw text and selection with the same
 layout and finish the GDI copy before publishing geometry. Keep password
 fields, placeholders and decorated layouts on software. If initialization
-or drawing fails, discard the device resources and repaint in software.
-Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
+or drawing fails, discard the [target and its brush](https://learn.microsoft.com/en-us/windows/win32/direct2d/render-targets-overview)
+and repaint the whole field in software before publishing geometry.
+A field holds only a weak reference to the target that painted its
+pixels. Reuse neither pixels nor selection layers across targets.
+If the target had completed a draw, allow one fresh attempt on the
+next paint. If creation or the first draw fails, stay on software.
+
+In the trial, [subscribe](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)
+to connection changes for the window's session and unsubscribe before
+destroying the window. On a [console or remote disconnect](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change),
+release the target and suspend hardware draws. On either connection
+or a [display change](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange)
+while connected, retry hardware on demand. Invalidate screen geometry
+until repaint. Preserve the document, selection, Undo and reading
+position. Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
 still copies the result back to the window.
 
 [Compare](../host/windows/form/tests/desktop/device.rs) caret, selection,

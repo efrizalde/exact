@@ -773,6 +773,47 @@ impl ITfEditSession_Impl for Session_Impl {
     }
 }
 
+#[path = "../src/tsf/line/device.rs"]
+mod device;
+
+#[test]
+fn seeded_failed_field_draw_retries_only_after_a_good_frame() {
+    let mut device = device::Device::default();
+    let first = device.acquire(|| Some(1));
+    let other_field = device.acquire(|| panic!("duplicate target"));
+    assert!(first.ptr_eq(&other_field));
+    assert!(device.finish(&first, true));
+    assert!(!device.finish(&first, false));
+    assert!(other_field.upgrade().is_none());
+    let replacement = device.acquire(|| Some(2));
+    assert_eq!(device.current(), Some(&2));
+    assert!(!device.finish(&replacement, false));
+    assert!(replacement.upgrade().is_none());
+    assert!(device.acquire(|| panic!("retry loop")).upgrade().is_none());
+
+    device.display_changed();
+    assert!(device.acquire(|| None).upgrade().is_none());
+    assert!(device.acquire(|| panic!("retry loop")).upgrade().is_none());
+    device.session_changed(true);
+    let retired = device.acquire(|| Some(3));
+    let drawing = retired.upgrade().unwrap();
+    device.session_changed(false);
+    device.display_changed();
+    assert!(device
+        .acquire(|| panic!("disconnected"))
+        .upgrade()
+        .is_none());
+    device.session_changed(true);
+    let live = device.acquire(|| Some(4));
+    assert!(!device.finish(&retired, true));
+    assert!(!device.finish(&retired, false));
+    assert!(device.finish(&live, true));
+    drop(drawing);
+    assert!(retired.upgrade().is_none());
+    device.display_changed();
+    assert!(live.upgrade().is_none());
+}
+
 #[path = "../src/tsf/line/caret.rs"]
 mod caret;
 

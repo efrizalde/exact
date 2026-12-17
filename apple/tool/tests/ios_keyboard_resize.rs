@@ -41,13 +41,6 @@ fn sim_target() -> String {
     format!("{swift_arch}-apple-ios16.0-simulator")
 }
 
-fn run_on_sim(sim: &Simulator, bin: &Path) -> std::process::Output {
-    Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.id, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn")
-}
-
 const KEYBOARD_LINKS_SWIFT: &str = r#"
 import UIKit
 
@@ -1195,7 +1188,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     assert_ne!(selection, kb_src);
     let selection_bin = compile_full(tmp.path(), &selection, "keyboard_selection");
     let sim = Simulator::fresh_named("keyboard-resize").expect("owned simulator");
-    let res = run_on_sim(&sim, &bin);
+    let res = sim.run_probe(&bin).expect("run keyboard probe");
     let stdout = String::from_utf8_lossy(&res.stdout);
     let stderr = String::from_utf8_lossy(&res.stderr);
     assert!(
@@ -1235,72 +1228,33 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             &focus_bin,
             "presented editor must receive focus and local dismissal",
         ),
+        (
+            &refocus_bin,
+            "retained and unmarked fields cannot recapture focus",
+        ),
+        (&forced_bin, "command-only order and local dismissal"),
+        (&stale_end_bin, "stale completion must be ignored"),
+        (
+            &partial_bin,
+            "partial-width keyboard must leave the viewport and fold sample unchanged",
+        ),
+        (
+            &no_observers_bin,
+            "first-open keyboardWillChangeFrameNotification must shrink",
+        ),
+        (
+            &race_seed_bin,
+            "first-open keyboardWillChangeFrameNotification must shrink",
+        ),
+        (&stale_hide_bin, "keyboardWillHideNotification must restore"),
     ] {
-        let result = run_on_sim(&sim, binary);
+        let result = sim.run_probe(binary).expect("run keyboard mutation");
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
             !result.status.success() && error.contains(failure),
-            "{failure}: {error}"
+            "{}: expected {failure}, got {}: {error}",
+            binary.display(),
+            result.status
         );
     }
-
-    let refocused = run_on_sim(&sim, &refocus_bin);
-    assert!(!refocused.status.success());
-    assert!(String::from_utf8_lossy(&refocused.stderr)
-        .contains("retained and unmarked fields cannot recapture focus"));
-
-    let forced = run_on_sim(&sim, &forced_bin);
-    assert!(!forced.status.success());
-    assert!(
-        String::from_utf8_lossy(&forced.stderr).contains("command-only order and local dismissal")
-    );
-
-    let stale = run_on_sim(&sim, &stale_end_bin);
-    assert!(!stale.status.success());
-    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale completion must be ignored"));
-
-    let partial_res = run_on_sim(&sim, &partial_bin);
-    assert!(!partial_res.status.success());
-    assert!(
-        String::from_utf8_lossy(&partial_res.stderr)
-            .contains("partial-width keyboard must leave the viewport and fold sample unchanged"),
-        "unexpected partial-width seed stderr: {}",
-        String::from_utf8_lossy(&partial_res.stderr)
-    );
-
-    let no_obs_res = run_on_sim(&sim, &no_observers_bin);
-    assert!(
-        !no_obs_res.status.success(),
-        "W1 seeded KeyboardHost.swift without keyboard observers MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&no_obs_res.stderr)
-            .contains("first-open keyboardWillChangeFrameNotification must shrink"),
-        "unexpected no-observers stderr: {}",
-        String::from_utf8_lossy(&no_obs_res.stderr)
-    );
-
-    let race_res = run_on_sim(&sim, &race_seed_bin);
-    assert!(
-        !race_res.status.success(),
-        "W1 seeded KeyboardHost.swift ignoring laidOutMinY MUST fail the first-open race"
-    );
-    assert!(
-        String::from_utf8_lossy(&race_res.stderr)
-            .contains("first-open keyboardWillChangeFrameNotification must shrink"),
-        "unexpected race seed stderr: {}",
-        String::from_utf8_lossy(&race_res.stderr)
-    );
-
-    let stale_hide_res = run_on_sim(&sim, &stale_hide_bin);
-    assert!(
-        !stale_hide_res.status.success(),
-        "W1 seeded KeyboardHost.swift falling back to stale keyboardLayoutGuide on hide MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&stale_hide_res.stderr)
-            .contains("keyboardWillHideNotification must restore"),
-        "unexpected stale-hide stderr: {}",
-        String::from_utf8_lossy(&stale_hide_res.stderr)
-    );
 }

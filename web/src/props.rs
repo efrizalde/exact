@@ -278,6 +278,8 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ReorderGroup => Attribute("data-reordergroup", Printer::String, Target::Any),
         P::NavigationDetent => Attribute("navigationdetent", Printer::String, Target::Any),
         P::NavigationPresentation => Attribute("navigationpresentation", Printer::String, Target::Any),
+        P::LayoutMargins | P::DirectionalLayoutMargins | P::PreservesSuperviewLayoutMargins |
+        P::InsetsLayoutMarginsFromSafeArea => Inert("native view margins have no browser counterpart"),
         P::ScrollInsetAdjustment | P::ScrollIndicatorAdjustment | P::ScrollContentInset |
         P::ScrollVerticalIndicatorInsets | P::ScrollHorizontalIndicatorInsets =>
             Inert("the browser owns native scroll and indicator adjustment"),
@@ -330,6 +332,7 @@ pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
                 || binding.id == PropId::KeyboardDismissMode as u16
                 || exact_kernel_style::safe_area::SCROLL_PROPERTIES
                     .iter()
+                    .chain(&exact_kernel_style::safe_area::MARGIN_PROPERTIES)
                     .any(|&prop| binding.id == prop as u16)))
 }
 

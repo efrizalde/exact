@@ -376,13 +376,13 @@ const checks = {
     await click(page, 'alternate');
     assertFrame('second toolbar setup accepts its push', await read(page), {url:'/alternate', view:'/alternate'});
     await toolbar(page, -1);
-    const first = await read(page);
+    assertFrame('first Back returns to detail', await read(page), {url:'/detail', view:'/detail'});
     await toolbar(page, -1);
-    const second = await read(page);
-    const events = await page.evaluate("matrix.navigates.filter(row => row[0] === 'traverse')");
-    assert.deepEqual(events.at(-1), ['traverse', false, '/'], 'second toolbar traversal is non-cancelable');
-    assert.deepEqual([first.url, first.view, second.url, second.view],
-      ['/detail','/detail','/','/'], 'both toolbar receipts reconcile their screens');
+    assertFrame('second Back returns to the list', await read(page), {url:'/', view:'/'});
+    assert.deepEqual(await page.evaluate("matrix.navigates.findLast(([type])=>type==='traverse')"), ['traverse', false, '/'], 'second toolbar traversal is non-cancelable');
+    await page.evaluate("void Object.assign(matrix.node('scroll'),{scrollTop:480,title:'Updated'})");
+    await frame(page);
+    assert.equal((await read(page)).scroll,480,'a closed dialog at the origin leaves no pending restore');
   },
 
   async 'back-and-input'({page, open}) {
@@ -1093,7 +1093,7 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
 }
 
 const specs = [
-  ['toolbar-back-twice'],
+  ['toolbar-back-twice', {fixture:'closed'}],
   ['back-and-input'],
   ['retained-back-write'],
   ['throwing-blur'],

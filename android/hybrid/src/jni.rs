@@ -22,8 +22,6 @@ mod wake;
 use raw::{find_class, new_byte_array, read_byte_array, throw_refusal};
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub(crate) mod tier2;
-// A module preview also receives external URLs on launch and on reuse.
-#[cfg(any(exact_core_product, feature = "app-modules"))]
 mod window;
 
 pub use gestures::*;

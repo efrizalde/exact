@@ -54,6 +54,8 @@ pub enum WindowEvent {
     #[cfg(any(exact_host_appkit, test))]
     Owner(ContentOwnerId, Option<OwnerSample>),
     #[cfg(any(exact_host_appkit, test))]
+    ScrollGeometry(u64, ContentOwnerId, Option<SafeAreaInsets>),
+    #[cfg(any(exact_host_appkit, test))]
     Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
     #[cfg(exact_host_appkit)]
     TextScale(f32),
@@ -610,6 +612,19 @@ where
     ) -> Result<Sequence, Verdict> {
         self.enqueue(
             Call::Window(WindowEvent::Owner(owner, sample)),
+            Admission::ReserveOrWake,
+        )
+    }
+
+    #[cfg(any(exact_host_appkit, test))]
+    pub fn update_scroll_geometry(
+        &self,
+        revision: u64,
+        owner: ContentOwnerId,
+        adjusted: Option<SafeAreaInsets>,
+    ) -> Result<Sequence, Verdict> {
+        self.enqueue(
+            Call::Window(WindowEvent::ScrollGeometry(revision, owner, adjusted)),
             Admission::ReserveOrWake,
         )
     }

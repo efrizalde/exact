@@ -12,6 +12,7 @@ mod scope;
 mod span;
 pub use span::{Span, SpanUnit};
 mod viewport;
+mod wheel;
 mod word;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
@@ -64,6 +65,10 @@ pub enum Motion {
 enum Reveal {
     #[default]
     Pinned,
+    Reading {
+        revision: u64,
+        at: usize,
+    },
     Caret,
     Page(f32),
     Text(usize, bool),
@@ -122,7 +127,8 @@ mod object {
         pub(super) column: Cell<Option<f32>>,
         pub(super) trailing: Cell<bool>,
         pub(super) reveal: Cell<Reveal>,
-        pub(super) waiting: Cell<Option<i32>>,
+        pub(super) waiting: Cell<bool>,
+        pub(super) wheel: Cell<wheel::Wheel>,
         pub(super) ready_rows: RefCell<Option<Rc<viewport::Layout>>>,
         pub(super) moved: Cell<bool>,
         pub(super) font_epoch: Cell<u64>,
@@ -230,6 +236,7 @@ impl Store {
             words: RefCell::default(),
             implicit_direction: Cell::default(),
             waiting: Cell::default(),
+            wheel: Cell::default(),
             ready_rows: RefCell::default(),
             moved: Cell::default(),
             font_epoch: Cell::default(),

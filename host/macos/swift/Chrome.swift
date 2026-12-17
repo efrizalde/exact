@@ -14,12 +14,12 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     let symbolName: String?
     let nodeId: UInt32
     let enabled: Bool
+    let leading: Bool
   }
 
   struct Action: Equatable {
     let route: UInt32
     let ordinal: UInt32
-    let trailing: Bool
     let item: ItemSpec
     var field = false
   }
@@ -85,24 +85,15 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     items = newItems
     showBackButton = showBack
     // Leave the live field and its shared editor in the toolbar as actions change.
-    let keepSearch = search != nil && search === searchItem
-    let keepBack = showBack && toolbar.items.first?.itemIdentifier == Self.backId
-    var insertAt = keepBack ? 1 : 0
-    while toolbar.items.count > insertAt + (keepSearch ? 1 : 0) {
-      toolbar.removeItem(at: insertAt)
+    let start = showBack && toolbar.items.first?.itemIdentifier == Self.backId ? 1 : 0
+    let keptSearch = search != nil && search === searchItem ? 1 : 0
+    while toolbar.items.count > start + keptSearch {
+      toolbar.removeItem(at: start)
     }
     searchItem = search
-    if showBack && !keepBack {
-      toolbar.insertItem(withItemIdentifier: Self.backId, at: insertAt)
-      insertAt += 1
-    }
-    for spec in items {
-      toolbar.insertItem(
-        withItemIdentifier: NSToolbarItem.Identifier(spec.identifier), at: insertAt)
-      insertAt += 1
-    }
-    if let search, !keepSearch {
-      toolbar.insertItem(withItemIdentifier: search.itemIdentifier, at: insertAt)
+    let next = toolbarDefaultItemIdentifiers(toolbar)
+    for index in start..<(next.count - keptSearch) {
+      toolbar.insertItem(withItemIdentifier: next[index], at: index)
     }
   }
 
@@ -129,6 +120,7 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     if itemIdentifier == Self.backId {
       let item = NSToolbarItem(itemIdentifier: itemIdentifier)
       item.label = "Back"
+      item.isNavigational = true
       item.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")
       item.target = self
       item.action = #selector(handleBack(_:))
@@ -141,6 +133,7 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     // Always mint a fresh `NSToolbarItem` per toolbar (`Exact2 Trap 29`).
     let item = NSToolbarItem(itemIdentifier: itemIdentifier)
     item.label = spec.title
+    item.isNavigational = spec.leading
     item.toolTip = spec.toolTip ?? spec.title
     item.isEnabled = spec.enabled
     item.tag = Int(spec.nodeId)

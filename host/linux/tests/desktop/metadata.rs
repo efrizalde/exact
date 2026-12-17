@@ -2,6 +2,9 @@ use super::*;
 
 #[test]
 fn seeded_metadata_cannot_claim_a_gesture_or_a_native_view() {
+    let swipe = r#"{"exact-gesture":"swipe(left)"}"#;
+    assert!(exact_linux_api::check_dataset_for::<true>(swipe, true).is_ok());
+    assert!(exact_linux_api::check_dataset_for::<false>(swipe, true).is_err());
     let source = r#"component App:
   state changed = false
   action change:

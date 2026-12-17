@@ -225,6 +225,22 @@ pub(super) fn attach(
         let Some(parent) = widget.parent().and_downcast::<Fixed>() else {
             return Proceed;
         };
+        if phase == Phase::Down {
+            let Some(window) = widget.native().and_downcast::<Window>() else {
+                return Proceed;
+            };
+            let Some((x, y)) = event.position() else {
+                return Proceed;
+            };
+            let (dx, dy) = window.surface_transform();
+            let point = Point::new((x - dx) as f32, (y - dy) as f32);
+            if window
+                .compute_point(&widget, &point)
+                .is_none_or(|p| gesture::native_control(&widget, p.x().into(), p.y().into()))
+            {
+                return Proceed;
+            }
+        }
         let mut state = tracker.borrow_mut();
         let frame = receipt.get().id;
         if state.as_ref().is_some_and(|s| s.frame != frame) {

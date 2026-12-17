@@ -413,3 +413,59 @@ component App
         );
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn authored_view_margins_keep_direction_and_defaults_without_layout_work() {
+    use exact_scene::ViewMargins;
+    let plan = compile(
+        r#"
+component App
+  state changed = false
+  action toggle
+    changed = !changed
+  view
+    column
+      column testId="logical" -exact-directional-layout-margins=(changed ? "unset" : "0 30 0 5") -exact-preserves-superview-layout-margins=(changed ? "false" : "true") -exact-insets-layout-margins-from-safe-area=(changed ? "unset" : "false")
+        text "Body" testId="child"
+      column testId="physical" -exact-layout-margins=(changed ? "2.5px 0 8" : "unset")
+      column testId="plain"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let logical = node_id(&mut engine, "logical");
+    let physical = node_id(&mut engine, "physical");
+    let child = node_id(&mut engine, "child");
+    let plain = node_id(&mut engine, "plain");
+    assert!(scene.row::<ViewMargins>(child).is_none());
+    assert!(scene.row::<ViewMargins>(plain).is_none());
+    let edges = |r: &ViewMargins| [r.top, r.right_or_leading, r.bottom, r.left_or_trailing];
+    let row = scene.row::<ViewMargins>(logical).unwrap().0;
+    assert_eq!((row.mode, row.preserve, row.from_safe_area), (2, 1, 2));
+    assert_eq!(edges(&row), [0., 30., 0., 5.]);
+    assert_eq!(scene.row::<ViewMargins>(physical).unwrap().0.mode, 0);
+    let frame = node_frame(&mut engine, &scene, "child");
+    let node = node_id(&mut engine, "toggle");
+    engine.post(exact_engine_api::Event::Press { node });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let row = scene.row::<ViewMargins>(logical).unwrap().0;
+    assert_eq!((row.mode, row.preserve, row.from_safe_area), (0, 2, 0));
+    let row = scene.row::<ViewMargins>(physical).unwrap().0;
+    assert_eq!(row.mode, 1);
+    assert_eq!(edges(&row), [2.5, 0., 8., 0.]);
+    let work = engine.work().unwrap().1;
+    assert_eq!(
+        (
+            work.child_visits,
+            work.nodes_measured,
+            work.containers_laid_out
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
+}

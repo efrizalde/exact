@@ -205,6 +205,13 @@ impl Board {
         } else {
             Vec::new()
         };
+        let phase = if phase == Contact::Up
+            && (x < 0. || y < 0. || x >= self.root.width() as f64 || y >= self.root.height() as f64)
+        {
+            Contact::Cancel
+        } else {
+            phase
+        };
         let now = self.now();
         let (claimed, events) = self.session.step_pointer_root(
             1,
@@ -516,6 +523,14 @@ pub(super) fn install(root: &Overlay, tx: Sender<Action>) -> Update {
     root.add_controller(keys);
     Box::new(move |mounts, order, receipt| {
         let mut board = state.borrow_mut();
+        if board.receipt.deliveries != receipt.deliveries {
+            let board = &mut *board;
+            if board.session.phase() == Phase::KeyActive {
+                board.session.key_cancel(board.now(), &mut board.engine);
+            } else {
+                board.pointer(Contact::Cancel, 0., 0.);
+            }
+        }
         board.receipt = receipt;
         board.dirty = true;
         let mut buttons = std::mem::take(&mut board.buttons);

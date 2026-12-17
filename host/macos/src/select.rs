@@ -24,6 +24,7 @@ pub struct SelectedPlan {
     pub snap: bool,
     pub scroll_indicators: bool,
     pub scroll_policy: bool,
+    pub scroll_geometry: bool,
     pub scroll: bool,
     pub virtual_lists: bool,
     pub pinned_headers: bool,
@@ -462,7 +463,9 @@ pub(crate) fn select_with_modules(
     let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
         .iter()
         .any(|&key| plan_uses_prop(plan, key));
+    let scroll_geometry = selection::geometry_scroll(plan);
     let native_hints = native_views
+        || scroll_geometry
         || scroll_policy
         || image_events.any()
         || growing_textarea
@@ -632,6 +635,7 @@ pub(crate) fn select_with_modules(
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
         scroll_policy,
+        scroll_geometry,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
             .bindings
@@ -820,6 +824,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         snap: true,
         scroll_indicators: true,
         scroll_policy: true,
+        scroll_geometry: true,
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,

@@ -337,6 +337,9 @@ pub(super) fn populate_all_sides_for_node(
         sides
             .scroll_policies
             .insert(key, (ScrollPolicy { node, mode: 1, ..Default::default() }, String::new()));
+        sides
+            .view_margins
+            .insert(key, (ViewMargins { node, mode: 1, ..Default::default() }, String::new()));
         let mut ramp = GradientRamp { count: 2, ..Default::default() };
         ramp.stops[0] = GradientStop::new(0., 0xff000000);
         ramp.stops[1] = GradientStop::new(1., 0xffffffff);

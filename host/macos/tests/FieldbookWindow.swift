@@ -360,7 +360,7 @@ extension ExactMacAppDelegate {
     let toolbar = MacToolbarHost(identifier: "Actions", host: host)
     let createSpec = MacToolbarHost.ItemSpec(
       identifier: "create", title: create.title, toolTip: add.toolTip, symbolName: nil,
-      nodeId: find("new-note-btn")!, enabled: true)
+      nodeId: find("new-note-btn")!, enabled: true, leading: false)
     toolbar.sync(items: [createSpec], showBack: false)
     guard let action = toolbar.toolbar.items.first, action.label == "New Note",
       action.toolTip == create.toolTip, action.view?.toolTip == create.toolTip

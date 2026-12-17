@@ -1,7 +1,15 @@
 import UIKit
 
-// Selected only by a native chain resource. Snapshot the hierarchy at the
-// same point as the allocation, without loading offscreen controllers.
+@MainActor
+func watchOwnerEdge(_ content: SceneContent) {
+  guard readsVerticalBarEdge else { return }
+  // The registration ends with this view. Resolve the current mount on delivery.
+  _ = FoldHost.observeBarEdge(content) { [weak content] in
+    if let content { content.host?.scheduleOwnerReport(content) }
+  }
+}
+
+// Snapshot the hierarchy with the allocation, without loading offscreen controllers.
 @MainActor
 func reportController(
   _ host: SessionView, _ controller: UIViewController, _ session: UnsafeMutableRawPointer,
@@ -9,11 +17,16 @@ func reportController(
   _ right: Float,
   _ keyboard: UnsafePointer<Float>?, _ regions: UnsafePointer<ExactLayoutRegions>?
 ) -> Int32 {
+  guard readsNativeHierarchy else {
+    var owner = ownerBand(controller.viewIfLoaded)
+    return exact_session_update_controller_chain(
+      session, id, sample, left, right, keyboard, regions, &owner, 1)
+  }
   var entries: [ExactNativeBand] = []
   var current: UIViewController? = controller
   var tab: UITabBarController?
   while let owner = current {
-    var kinds: UInt32 = 0
+    var kinds: UInt16 = 0
     if owner is UINavigationController { kinds |= 1 }
     if let tabs = owner as? UITabBarController {
       kinds |= 2
@@ -21,7 +34,10 @@ func reportController(
     }
     if owner is UISplitViewController { kinds |= 4 }
     if owner.parent is UISplitViewController { kinds |= 8 }
-    entries.append(nativeBand(owner.viewIfLoaded, kinds: kinds))
+    entries.append(
+      owner === controller
+        ? ownerBand(owner.viewIfLoaded, kinds: kinds)
+        : nativeBand(owner.viewIfLoaded, kinds: kinds))
     current = owner.parent
   }
   if let presenter = controller.presentingViewController {

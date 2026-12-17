@@ -670,6 +670,15 @@ fn duo_lab_keeps_live_viewports_after_loading_fixed_answers() {
         .resources
         .iter()
         .any(|r| plan.str(r.source) == "exactViewport"));
+    for source in ["exactGeometry", "exactNativeChain"] {
+        let reading = plan
+            .resources
+            .iter()
+            .find(|r| plan.str(r.source) == source)
+            .unwrap();
+        assert_eq!(reading.initial.len, 0, "{source}");
+        assert_eq!(reading.initial_args.len, 0, "{source}");
+    }
     for name in ["items", "rows", "doc", "feed", "keyboardRows"] {
         assert!(
             plan.derives.iter().any(|row| plan.str(row.name) == name),

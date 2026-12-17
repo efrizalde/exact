@@ -297,6 +297,8 @@ enum Trial<'a> {
     Submit,
     ReadOnly,
     Contrast,
+    #[cfg(feature = "gpu-fields")]
+    Recovery,
     TextSize,
     Scroll,
     Spelling,
@@ -318,6 +320,8 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         installing: Cell::default(),
         #[cfg(feature = "gpu-fields")]
         device: Default::default(),
+        #[cfg(feature = "gpu-fields")]
+        session_events: watch_session(hwnd),
         last: Cell::default(),
         shutdown: Cell::new(Shutdown::Open),
         redraw: Cell::new(Redraw::Idle),
@@ -327,15 +331,10 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::Services(_) => {
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         }
-        Trial::Reflow
-        | Trial::ReadOnly
-        | Trial::Contrast
-        | Trial::TextSize
-        | Trial::Scroll
-        | Trial::Spelling => {
+        Trial::Submit => (),
+        _ => {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
-        Trial::Submit => (),
     }
     let view = Viewport::read(hwnd)?;
     let mut form = plan.open(view.size()).unwrap();
@@ -360,6 +359,8 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::Submit => return actions::check_submit(&window, &mut form, &events),
         Trial::Spelling => return reflow::check_spelling(&window, &events),
         Trial::Scroll => return reflow::check_scroll(&window, &mut form, &events, reply),
+        #[cfg(feature = "gpu-fields")]
+        Trial::Recovery => return reflow::check_recovery(&window),
         Trial::TextSize => return reflow::check_text_size(&window),
         Trial::Contrast => return reflow::check_contrast(&window, form.stage().unwrap()),
         Trial::ReadOnly => return reflow::check_read_only(&window, &events),

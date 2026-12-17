@@ -240,6 +240,7 @@ pub struct Host<
     closed: bool,
     /// What is presented no longer shows the session: a new frame is due.
     stale: bool,
+    pub(crate) deliveries: u64,
     /// The focus search an arrow runs.
     search: Search,
     /// The app's pictures, and the one it last gave for each image source.
@@ -475,6 +476,7 @@ where
             }
             // What a function answered at once is here already; the rest arrives later.
             let mail = self.mailbox.take();
+            self.deliveries += mail.len() as u64;
             let quiet =
                 calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
             for arrived in mail {

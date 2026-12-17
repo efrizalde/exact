@@ -34,7 +34,7 @@ fn seeded_button_owns_its_swatch_and_leaves_the_canvas_clear() {
     .unwrap();
     let mut host: Host = Host::boot(plan, "/", (), (), (200, 64)).unwrap();
     host.frame().unwrap();
-    let (base, controls, _) = project(
+    let (base, controls, _) = project::<false>(
         &mut Vec::new(),
         &host.surface(),
         None,
@@ -101,7 +101,7 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
             photos: HashMap::from([(map, raster::Photo::canvas(bitmap))]),
             ..Default::default()
         };
-        let (_, controls, _) = project(
+        let (_, controls, _) = project::<false>(
             &mut Vec::new(),
             &host.surface(),
             None,
@@ -628,7 +628,7 @@ fn seeded_data_commands_save_before_close_with_a_paint_pending() {
     .unwrap();
     let field = target(&host, "title");
     let save = target(&host, "save");
-    replies_with(
+    replies_with::<false>(
         host,
         [
             Action::Presented(1),
@@ -651,10 +651,10 @@ fn seeded_data_commands_save_before_close_with_a_paint_pending() {
 }
 
 fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>) -> Vec<Frame> {
-    replies_with(host, actions, Options::default())
+    replies_with::<false>(host, actions, Options::default())
 }
 
-fn replies_with(
+fn replies_with<const MOTION: bool>(
     host: Host<(), impl Http>,
     actions: impl IntoIterator<Item = Action>,
     options: Options,
@@ -664,7 +664,7 @@ fn replies_with(
     for action in actions {
         input.send(action).unwrap();
     }
-    drive::<false>(
+    drive::<MOTION>(
         host,
         Interactions::default(),
         HashMap::new(),
@@ -800,7 +800,7 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
         marker.id = Some("probe".into());
         surface.view.companion = &companion;
         let mut fills = Vec::new();
-        let (staged, controls, _) = project(
+        let (staged, controls, _) = project::<false>(
             &mut fills,
             &surface,
             None,
@@ -978,7 +978,7 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
     host.frame().unwrap();
     let list = host.find("list").unwrap();
     let project_list = |host: &Host| {
-        let (_, controls, _) = project(
+        let (_, controls, _) = project::<false>(
             &mut Vec::new(),
             &host.surface(),
             None,
@@ -1216,7 +1216,7 @@ fn seeded_local_accent_resolves_in_the_readers_scheme_and_auto_stops_inheritance
     let mut host: Host =
         Host::boot_product(plan, "/", (), (), (300, 200), api::desktop_links()).unwrap();
     host.frame().unwrap();
-    let (_, controls, _) = project(
+    let (_, controls, _) = project::<false>(
         &mut Vec::new(),
         &host.surface(),
         None,
@@ -1344,4 +1344,121 @@ fn seeded_local_caret_repaints_the_retained_editor_and_resets() {
         assert_eq!(pixels(), initial);
         window.close();
     }
+}
+
+#[test]
+fn seeded_interactive_motion_rejects_the_row_replaced_before_paint() {
+    use crate::HttpAnswer;
+    use exact_engine_api::{Reply, Work};
+    use exact_motion::gesture::GestureCommitKind::SwipeLeft;
+
+    #[derive(Default, Clone)]
+    struct Service(Rc<RefCell<Vec<HttpAnswer>>>);
+    impl Http for Service {
+        fn submit(&mut self, _: &Work<exact_core_engine::Capability>, reply: HttpAnswer) {
+            self.0.borrow_mut().push(reply);
+        }
+    }
+    let plan = contract::compile(
+        r#"source load() -> number:
+  url "https://example.org/selection"
+source archive(id: number) -> number:
+  url "https://example.org/archive"
+  method "POST"
+  body json
+component Inbox:
+  resource selected = load() as shape number
+  mutation saved as shape number
+  action remove:
+    send saved = archive(selected)
+  view:
+    column testId="row" gesture="swipe(left, knee=56, commit=110, resistance=0.2)" swipeleft=remove:
+      text `Row ${selected}`
+"#,
+    )
+    .unwrap();
+    for (frame, expected) in [(2, 1), (1, 0)] {
+        let service = Service::default();
+        let host = Host::boot(plan.clone(), "/", (), service.clone(), (320, 96)).unwrap();
+        let row = target(&host, "row");
+        service.0.borrow_mut().pop().unwrap().give(Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: b"42".to_vec(),
+        });
+        let mut actions = vec![Action::Wake];
+        if frame == 2 {
+            actions.extend([Action::Presented(1), Action::Presented(2)]);
+        }
+        actions.push(Action::Gesture(row, frame, SwipeLeft));
+        if frame == 1 {
+            actions.extend([Action::Presented(1), Action::Presented(2)]);
+        }
+        actions.push(Action::End);
+        replies_with::<true>(host, actions, Options::default());
+        assert_eq!(
+            service.0.borrow().len(),
+            expected,
+            "release on frame {frame}"
+        );
+    }
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_interactive_motion_preserves_a_range_until_release() {
+    use exact_core_engine::forms::ControlEdit::Adjust;
+    let plan = contract::compile(
+        r#"component Editor:
+  state size = 25
+  state changes = 0
+  action resize(next: number):
+    size = next
+    changes = changes + 1
+  view:
+    column:
+      input type="range" min=5 max=50 step=5 value=size change=resize aria-label="Size" testId="slider"
+      text `Size ${size}, edits ${changes}`
+"#,
+    )
+    .unwrap();
+    let policy = commands::Policy::read(&plan);
+    let host: Host = Host::boot(plan, "/", (), (), (320, 100)).unwrap();
+    let slider = target(&host, "slider");
+    let frames = replies_with::<true>(
+        host,
+        [
+            Action::Presented(1),
+            Action::Control(
+                slider,
+                Adjust {
+                    value: 10.,
+                    commit: false,
+                },
+            ),
+            Action::Presented(2),
+            Action::Control(
+                slider,
+                Adjust {
+                    value: 10.,
+                    commit: true,
+                },
+            ),
+            Action::Presented(3),
+            Action::End,
+        ],
+        Options {
+            commands: Some(policy),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        frames.len(),
+        2,
+        "a change-only slider must not snap back during drag"
+    );
+    assert!(frames[1]
+        .controls
+        .iter()
+        .any(|c| c.title == "Size 10, edits 1"));
 }

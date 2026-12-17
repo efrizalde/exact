@@ -5,22 +5,18 @@ fn scroll_edge_hooks_are_emitted_only_when_selected() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);
     assert!(!plain.contains("scrollEdgeFaceHook"));
-    assert!(!plain.contains("retireScrollEdgeHook"));
-    assert!(!plain.contains("resetRecycledScrollEdge"));
-    assert!(!plain.contains("closeScrollEdgeHost"));
     assert!(!plain.contains("ScrollEdge"));
+    assert!(!plain.contains("restoreBarEdge"));
 
     let mut wired = String::new();
     SwiftHooks {
+        appearance: true,
         scroll_edge: true,
         ..SwiftHooks::default()
     }
     .emit(&mut wired);
-    assert!(wired.contains("func scrollEdgeFaceHook(_ view: SessionView, _ id: UInt32) { view.syncScrollEdgeFace(id) }"));
-    assert!(wired.contains("func retireScrollEdgeHook(_ view: SessionView, _ id: UInt32, _ child: UIView?, _ departing: Bool) { view.retireScrollEdge(id, child, keepingDisplay: departing) }"));
-    assert!(wired.contains("func resetRecycledScrollEdge(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledScrollEdgeView(id, child) }"));
-    assert!(wired
-        .contains("func closeScrollEdgeHost(_ view: SessionView) { view.detachScrollEdgeHost() }"));
+    assert!(wired.contains("func restoreBarEdge"));
+    assert!(wired.contains(crate::build::SCROLL_EDGE_HOOKS));
 }
 
 #[test]

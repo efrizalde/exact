@@ -53,12 +53,11 @@ mod settings;
 mod snapshot;
 #[cfg(not(exact_core_no_std))]
 pub mod window;
-#[cfg(not(exact_core_no_std))]
-pub use drive::*;
+pub use exact_core_plan::NativeBand;
 pub use revision::*;
 pub use snapshot::*;
 #[cfg(not(exact_core_no_std))]
-pub use window::*;
+pub use {drive::*, window::*};
 pub const BODY_CEILING: usize = 1_048_576;
 pub type SessionLoader<E> = Loaded<E, fn(&E) -> usize>;
 #[derive(Clone, Copy)]

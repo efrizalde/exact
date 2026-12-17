@@ -152,8 +152,20 @@ required-features = ["documents"]
 test = false
 
 [[bin]]
+name = "exact-linux-documents-motion"
+path = "src/documents_motion_main.rs"
+required-features = ["documents"]
+test = false
+
+[[bin]]
 name = "exact-linux-script"
 path = "src/script_main.rs"
+required-features = ["script"]
+test = false
+
+[[bin]]
+name = "exact-linux-script-motion"
+path = "src/script_motion_main.rs"
 required-features = ["script"]
 test = false
 
@@ -257,6 +269,12 @@ required-features = ["commands"]
 test = false
 
 [[bin]]
+name = "exact-linux-commands-motion"
+path = "src/commands_motion_main.rs"
+required-features = ["commands"]
+test = false
+
+[[bin]]
 name = "exact-linux-desktop"
 path = "src/desktop_main.rs"
 required-features = ["desktop"]
@@ -269,14 +287,32 @@ required-features = ["local", "commands"]
 test = false
 
 [[bin]]
+name = "exact-linux-local-motion"
+path = "src/local_motion_main.rs"
+required-features = ["local", "commands"]
+test = false
+
+[[bin]]
 name = "exact-linux-reads-commands"
 path = "src/reads_commands_main.rs"
 required-features = ["reads", "commands"]
 test = false
 
 [[bin]]
+name = "exact-linux-reads-motion"
+path = "src/reads_motion_main.rs"
+required-features = ["reads", "commands"]
+test = false
+
+[[bin]]
 name = "exact-linux-sends-commands"
 path = "src/sends_commands_main.rs"
+required-features = ["sends", "commands"]
+test = false
+
+[[bin]]
+name = "exact-linux-sends-motion"
+path = "src/sends_motion_main.rs"
 required-features = ["sends", "commands"]
 test = false
 

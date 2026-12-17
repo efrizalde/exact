@@ -679,7 +679,32 @@ fn native_scroll_adjustments_emit_no_web_attributes_or_effects() {
     };
     let plain = page("");
     let declared = page(
-        r#"-exact-scroll-inset-adjustment=mode -exact-scroll-content-inset="12px 0" -exact-scroll-indicator-adjustment="none" -exact-scroll-horizontal-indicator-insets="1px" -exact-scroll-vertical-indicator-insets="2px""#,
+        r#"-exact-layout-margins="1 2 3 4" -exact-preserves-superview-layout-margins="true" -exact-scroll-inset-adjustment=mode -exact-scroll-content-inset="12px 0" -exact-scroll-indicator-adjustment="none" -exact-scroll-horizontal-indicator-insets="1px" -exact-scroll-vertical-indicator-insets="2px" -exact-scroll-edge-effect-style="top bottom soft" -exact-scroll-edge-effect-hidden="top""#,
     );
     assert_eq!(plain, declared);
+}
+
+#[test]
+fn native_geometry_stays_absent_in_a_document() {
+    let source = r#"type Edges = { top: number }
+type Reading = { adjustedContentInset: Edges }
+type PortReading = { generation: number, available: bool, scroll: Reading? }
+type Controller = { insets: Edges? }
+type Chain = { entries: Controller[]? }
+component App:
+  resource port = exactGeometry("list") as shape PortReading
+  resource owner = exactNativeChain("list") as shape Chain
+  view:
+    scroll id="list" height=120:
+      text (match port.scroll { case some(x) => "Measured", case none => "No measurement" })
+      text (match owner.entries { case some(x) => "Mounted", case none => "No controller" })
+"#;
+    let (_dir, mut req) = fixture(source);
+    req.development = false;
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let published = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    assert!(published.contains("No measurement") && published.contains("No controller"));
+    let (_dir, bad) = fixture(&source.replace("top: number", "top: string"));
+    assert_ne!(build(&bad).verdict, Verdict::Pass);
 }

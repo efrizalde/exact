@@ -569,34 +569,46 @@ extension SessionView {
     guard let s = snapshot else { return }
     for modalGroup in modalEntryGroups() {
       guard let nav = modals.navigation[modalGroup.group] else { continue }
-      applyPanelChrome(nav, modalGroup.entries, s, group: modalGroup.group)
+      applyBar(nav, modalGroup.entries, s) {
+        deferPendingModalBarHidden(self, group: modalGroup.group, hidden: $0)
+      }
     }
     if let (nav, entry) = inspectorChrome(self) {
       refreshInspectorPaint(self, nav, entry)
-      applyPanelChrome(nav, [entry], s)
+      applyBar(nav, [entry], s)
     }
     scheduleModalBoundsSyncHook(self)
   }
-  private func applyPanelChrome(
+  private func applyBar(
     _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot,
-    group: UInt32? = nil
+    column: Bool = false, deferHidden: (Bool) -> Bool = { _ in false }
   ) {
-    let hidden = syncChromeBackBindings(for: entries)
-    let pending = group.map { deferPendingModalBarHidden(self, group: $0, hidden: hidden) } ?? false
+    // A pushed page can hide its bar without changing the result root's title style.
+    let results = column ? searchDetailRoot(nav) : nil
+    let hidden =
+      syncChromeBackBindings(for: entries)
+      && !(results != nil && nav.topViewController === results)
+    // Hide before clearing a large title so UIKit can expand it again on Back.
+    let pending = deferHidden(hidden)
     if hidden && !pending { nav.setNavigationBarHidden(true, animated: false) }
     nav.navigationBar.prefersLargeTitles =
-      entries.contains { chrome($0.node)?.large == 1 }
+      results != nil || entries.contains { chrome($0.node)?.large == 1 }
       || (nav.navigationBar.prefersLargeTitles && arrangementOwnsBar(self, nav))
+    let zeroIsView = column && allowZeroScrollSeed()
     for entry in entries {
       guard let c = controllers[entry.visit] else { continue }
+      if column { worked("chrome", entry.node) }
       let r = projectChromeTitle(c, entry.node, in: s, on: nav.navigationBar)
-      let scroll = r.flatMap { $0.scroll != 0 ? views[$0.scroll] as? UIScrollView : nil }
+      let scroll = r.flatMap {
+        $0.scroll != 0 || zeroIsView ? views[$0.scroll] as? UIScrollView : nil
+      }
       if !arrangementOwnsBar(self, c) { c.setContentScrollView(scroll, for: .top) }
       applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
     }
     if pending { return }
     if !hidden { nav.setNavigationBarHidden(false, animated: false) }
     nav.view.layoutIfNeeded()
+    restoreBarEdge(nav)
   }
   func applyNavigationChrome(
     changed: Bool, coverage: Set<UInt32>, itemRoutes: Set<UInt32> = [], gates: Set<UInt32> = [],
@@ -619,33 +631,8 @@ extension SessionView {
         guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
           continue
         }
-        // A pushed page can hide its bar without changing the result root's title style.
-        let results = searchDetailRoot(nav)
-        let hidden =
-          syncChromeBackBindings(for: colGroup)
-          && !(results != nil && nav.topViewController === results)
-        // Clearing the visible item's large title collapses the bar. UIKit
-        // keeps that collapse on return, even for a list at its origin.
-        let pending =
-          col == 0 && deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden)
-        if hidden && !pending { nav.setNavigationBarHidden(true, animated: false) }
-        nav.navigationBar.prefersLargeTitles =
-          results != nil || colGroup.contains { chrome($0.node)?.large == 1 }
-          || (nav.navigationBar.prefersLargeTitles && arrangementOwnsBar(self, nav))
-        for entry in colGroup {
-          guard let c = controllers[entry.visit] else { continue }
-          worked("chrome", entry.node)
-          let r = projectChromeTitle(c, entry.node, in: s, on: nav.navigationBar)
-          let zeroIsView = allowZeroScrollSeed()
-          let scroll = r.flatMap {
-            $0.scroll != 0 || zeroIsView ? views[$0.scroll] as? UIScrollView : nil
-          }
-          if !arrangementOwnsBar(self, c) { c.setContentScrollView(scroll, for: .top) }
-          applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
-        }
-        if !pending {
-          if !hidden { nav.setNavigationBarHidden(false, animated: false) }
-          nav.view.layoutIfNeeded()
+        applyBar(nav, colGroup, s, column: true) {
+          col == 0 && deferPendingNavigationBarHidden(self, outlet: outlet, hidden: $0)
         }
       }
     }
@@ -680,6 +667,8 @@ extension SessionView {
     }
   }
 }
+@inline(__always)
+private func restoreBarEdge<T: UIViewController>(_: T) {}
 @inline(__always)
 private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
 @inline(__always)

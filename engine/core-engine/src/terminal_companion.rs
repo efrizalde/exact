@@ -6,7 +6,7 @@
 
 use super::*;
 use alloc::collections::BTreeMap;
-use exact_core::scene_delta::StringProperty;
+use exact_core::scene_delta::{StringProperty, TextNode};
 pub use exact_core_plan::terminal_surface::Sample as TerminalSurfaceSample;
 use exact_core_plan::vocab::PropId;
 
@@ -27,10 +27,7 @@ pub struct FieldPreferences {
     pub placeholder_colour: Option<[u32; 2]>,
 }
 
-fn preferences(
-    row: &exact_core::scene_delta::TextNode,
-    colour: Option<[u32; 2]>,
-) -> Option<Box<FieldPreferences>> {
+fn preferences(row: &TextNode, colour: Option<[u32; 2]>) -> Option<Box<FieldPreferences>> {
     let prefs = FieldPreferences {
         autofocus: carried_bool(row, PropId::Autofocus),
         autocorrect: carried_str(row, PropId::Autocorrect),
@@ -73,24 +70,21 @@ pub struct NavigationFacts {
     pub scroll: Option<String>,
 }
 
-fn navigation(row: &exact_core::scene_delta::TextNode) -> Option<Box<NavigationFacts>> {
-    let bar = row
-        .properties
-        .owned(StringProperty::NavigationBar)
-        .ok()
-        .flatten()?;
-    let scroll = row
-        .properties
-        .owned(StringProperty::NavigationScroll)
-        .ok()
-        .flatten();
+fn navigation(row: &TextNode) -> Option<Box<NavigationFacts>> {
+    let bar = string(row, StringProperty::NavigationBar)?;
+    let scroll = string(row, StringProperty::NavigationScroll);
     Some(Box::new(NavigationFacts { bar, scroll }))
 }
 
-fn tint(paint: &exact_core_plan::paint::PaintInputs<'_>) -> Option<[u32; 2]> {
-    match paint.tint {
-        Some(exact_core_plan::paint::Tint::Pair(pair)) => Some(pair),
-        _ => None,
+fn tint(row: &TextNode, paint: &exact_core_plan::paint::PaintInputs<'_>) -> Option<[u32; 2]> {
+    use exact_core_plan::paint::Tint;
+    match paint.tint? {
+        Tint::Pair(pair) => Some(pair),
+        Tint::Current => {
+            let l = row.layout?;
+            (l.text.colour() && !l.text.role_ink()).then(|| l.text.ink(l.color, l.dark))
+        }
+        Tint::Role(_) => None,
     }
 }
 
@@ -104,7 +98,7 @@ pub struct SnapFacts {
 
 fn presentation<const SPARSE: bool>(
     core: &exact_core::CoreSession,
-    row: &exact_core::scene_delta::TextNode,
+    row: &TextNode,
     style: &exact_core::style_ir::ComputedStyle,
     meta: &mut TerminalNodeMeta,
 ) {
@@ -285,15 +279,15 @@ impl TerminalCompanion {
     }
 }
 
-fn href(row: &exact_core::scene_delta::TextNode) -> Option<String> {
-    row.properties
-        .owned(StringProperty::Href)
-        .ok()
-        .flatten()
-        .filter(|s| !s.is_empty())
+fn string(row: &TextNode, field: StringProperty) -> Option<String> {
+    row.properties.owned(field).ok().flatten()
 }
 
-fn carried_str(row: &exact_core::scene_delta::TextNode, prop: PropId) -> Option<String> {
+fn href(row: &TextNode) -> Option<String> {
+    string(row, StringProperty::Href).filter(|s| !s.is_empty())
+}
+
+fn carried_str(row: &TextNode, prop: PropId) -> Option<String> {
     let set = row.properties.carried()?;
     match set.get(prop as u16)? {
         exact_core::scene_delta::columns::Value::Str(s) => s.try_string().ok(),
@@ -301,14 +295,14 @@ fn carried_str(row: &exact_core::scene_delta::TextNode, prop: PropId) -> Option<
     }
 }
 
-fn negative_tab_index(row: &exact_core::scene_delta::TextNode) -> bool {
+fn negative_tab_index(row: &TextNode) -> bool {
     row.properties.carried().is_some_and(|set| {
         matches!(set.get(PropId::TabIndex as u16),
             Some(exact_core::scene_delta::columns::Value::Int(index)) if *index < 0)
     })
 }
 
-fn carried_bool(row: &exact_core::scene_delta::TextNode, prop: PropId) -> bool {
+fn carried_bool(row: &TextNode, prop: PropId) -> bool {
     let Some(set) = row.properties.carried() else {
         return false;
     };
@@ -467,7 +461,7 @@ where
                 || carried_str(row, PropId::Dataset) != prev.dataset
                 || carried_str(row, PropId::Popovertarget).as_deref()
                     != prev.popover.as_ref().and_then(|p| p.target.as_deref())
-                || row.properties.owned(StringProperty::Id).ok().flatten() != prev.id
+                || string(row, StringProperty::Id) != prev.id
             {
                 return true;
             }
@@ -486,16 +480,12 @@ where
                 || carried_str(row, PropId::AccessibilityLive) != prev.live
                 || carried_str(row, PropId::AccessibilityControls) != prev.controls
                 || href(row) != prev.href
-                || row
-                    .properties
-                    .owned(StringProperty::ImageSource)
-                    .ok()
-                    .flatten()
+                || string(row, StringProperty::ImageSource)
                     != prev.image_source
                 || paint.as_ref().map_or(0, |p| p.object_fit) != prev.object_fit
                 || carried_str(row, PropId::BackgroundMaterial) != prev.background_material
                 || paint.as_ref().and_then(|p| p.glass_tint) != prev.glass_tint
-                || paint.as_ref().and_then(tint) != prev.tint
+                || paint.as_ref().and_then(|p| tint(row, p)) != prev.tint
                 || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
             {
@@ -969,50 +959,29 @@ where
             };
             let site_info = self.view.sites.site(session.core(), slot_id);
             let mut meta = TerminalNodeMeta::plain();
-            meta.id = row.properties.owned(StringProperty::Id).ok().flatten();
-            meta.test_id = row
-                .properties
-                .owned(StringProperty::TestId)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    session
-                        .role(slot_id)
-                        .and_then(|(_, name)| name.map(str::to_owned))
-                });
+            meta.id = string(&row, StringProperty::Id);
+            meta.test_id = string(&row, StringProperty::TestId).or_else(|| {
+                session
+                    .role(slot_id)
+                    .and_then(|(_, name)| name.map(str::to_owned))
+            });
             meta.href = href(&row);
             meta.controls = carried_str(&row, PropId::AccessibilityControls);
             meta.live = carried_str(&row, PropId::AccessibilityLive);
             meta.dataset = carried_str(&row, PropId::Dataset);
             meta.height_drag = carried_str(&row, PropId::HeightDragFor).is_some();
             meta.head_title = carried_str(&row, PropId::HeadTitle);
-            meta.placeholder = row
-                .properties
-                .owned(StringProperty::Placeholder)
-                .ok()
-                .flatten();
-            meta.value = row.properties.owned(StringProperty::Value).ok().flatten();
-            meta.image_source = row
-                .properties
-                .owned(StringProperty::ImageSource)
-                .ok()
-                .flatten();
-            meta.semantic_tag = row
-                .properties
-                .owned(StringProperty::SemanticTag)
-                .ok()
-                .flatten();
+            meta.placeholder = string(&row, StringProperty::Placeholder);
+            meta.value = string(&row, StringProperty::Value);
+            meta.image_source = string(&row, StringProperty::ImageSource);
+            meta.semantic_tag = string(&row, StringProperty::SemanticTag);
             meta.aria_keyshortcuts = carried_str(&row, PropId::AccessibilityKeyShortcuts);
             meta.negative_tab_index = negative_tab_index(&row);
             meta.retain_focus = carried_bool(&row, PropId::RetainFocus);
             meta.aria_busy = carried_bool(&row, PropId::AccessibilityBusy);
             meta.markup_markdown = carried_str(&row, PropId::Markup)
                 .is_some_and(|m| m.eq_ignore_ascii_case("markdown"));
-            let role_tokens = row
-                .properties
-                .owned(StringProperty::RoleTokens)
-                .ok()
-                .flatten();
+            let role_tokens = string(&row, StringProperty::RoleTokens);
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
                 || role_tokens
                     .as_deref()
@@ -1076,7 +1045,7 @@ where
             meta.object_fit = paint.as_ref().map_or(0, |p| p.object_fit);
             meta.background_material = carried_str(&row, PropId::BackgroundMaterial);
             meta.glass_tint = paint.as_ref().and_then(|p| p.glass_tint);
-            meta.tint = paint.as_ref().and_then(tint);
+            meta.tint = paint.as_ref().and_then(|p| tint(&row, p));
             meta.preferences = preferences(&row, paint.as_ref().and_then(|p| p.placeholder));
             meta.dialog_command =
                 carried_str(&row, PropId::Command).zip(carried_str(&row, PropId::Commandfor));
