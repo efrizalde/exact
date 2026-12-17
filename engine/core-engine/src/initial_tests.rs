@@ -258,27 +258,24 @@ fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
 }
 
 #[cfg(any(exact_host_appkit, target_os = "ios"))]
-#[test]
-fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
+fn mounted_editor_commands(actions: &str) -> (u32, Vec<super::HostCommand>) {
     use super::*;
     use crate::failure_tests::{Host, Op};
-    let plan = contract::compile(
+    let plan = contract::compile(&format!(
         r#"component App:
   state visible = false
   state draft = "a🌊z"
   action show:
     visible = true
     focus("note")
-    setRangeText("note", "x", 1, 3, "end")
-    setRangeText("missing", "skip")
-    setRangeText("note", "backwards", 2, 1)
+    {actions}
   view:
     column:
       button "Show" press=show testId="show"
       if visible:
         textarea id="note" testId="editor" bind=draft aria-label="Note"
-"#,
-    )
+"#
+    ))
     .unwrap();
     let mut host = Host::new(&plan);
     host.engine.open("/").unwrap();
@@ -289,6 +286,20 @@ fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
     let ack = host.last.take().unwrap();
     assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
     let id = host.node("editor");
+    let commands = host.engine.take_acknowledged_host_commands(ack);
+    assert!(host.engine.take_host_commands().is_empty());
+    (id, commands)
+}
+
+#[cfg(any(exact_host_appkit, target_os = "ios"))]
+#[test]
+fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
+    use super::*;
+    let (id, commands) = mounted_editor_commands(
+        r#"setRangeText("note", "x", 1, 3, "end")
+    setRangeText("missing", "skip")
+    setRangeText("note", "backwards", 2, 1)"#,
+    );
     let expected = [
         HostCommand::Focus(id),
         HostCommand::ReplaceText(
@@ -300,48 +311,22 @@ fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
             }),
         ),
     ];
-    assert_eq!(host.engine.take_acknowledged_host_commands(ack), expected);
-    assert!(host.engine.take_host_commands().is_empty());
+    assert_eq!(commands, expected);
 }
 
 #[cfg(any(exact_host_appkit, target_os = "ios"))]
 #[test]
 fn selection_follows_focus_when_the_editor_mounts() {
-    use super::*;
-    use crate::failure_tests::{Host, Op};
-
-    let plan = contract::compile(
-        r#"component App:
-  state visible = false
-  state value = "a🍎b"
-  action show:
-    visible = true
-    focus("fruit")
-    setSelectionRange("missing", 0, 1)
-    setSelectionRange("fruit", 1, 3)
-  view:
-    column:
-      button "Show" press=show testId="show"
-      if visible:
-        textarea id="fruit" testId="editor" bind=value aria-label="Fruit"
-"#,
-    )
-    .unwrap();
-    let mut host = Host::new(&plan);
-    host.engine.open("/").unwrap();
-    host.apply(&Op::Present);
-    host.apply(&Op::Press("show"));
-    assert!(host.apply(&Op::Take).starts_with("taken"));
-    assert!(host.engine.take_host_commands().is_empty());
-    let ack = host.last.take().unwrap();
-    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
-    let id = host.node("editor");
+    use super::HostCommand;
+    let (id, commands) = mounted_editor_commands(
+        r#"setSelectionRange("missing", 0, 1)
+    setSelectionRange("note", 1, 3)"#,
+    );
     assert_eq!(
-        host.engine.take_acknowledged_host_commands(ack),
+        commands,
         [
             HostCommand::Focus(id),
             HostCommand::SelectionRange(id, [1, 3])
         ]
     );
-    assert!(host.engine.take_host_commands().is_empty());
 }
