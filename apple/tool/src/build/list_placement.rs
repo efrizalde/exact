@@ -113,7 +113,7 @@ mod tests {
         let (header, swift) = super::scene_headers(false, false, native, true, companion, false);
         assert!(header.contains("ExactSceneScrollPlacement"));
         assert!(swift.contains("case `scrollplacement`"));
-        let (mut header, mut swift) = super::images::image_api().unwrap();
+        let (mut header, mut swift) = super::images::image_api(false).unwrap();
         super::emit(inputs.unwrap(), companion, &mut header, &mut swift);
         assert!(header.contains("bool exact_images_clock_shown_placed("));
         assert!(swift.contains("let exact_snapshot_row = exact_images_snapshot_row\n"));
