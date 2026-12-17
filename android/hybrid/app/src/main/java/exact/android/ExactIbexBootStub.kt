@@ -37,6 +37,7 @@ internal object ExactIbexBoot {
             0L
         }
         if (created != 0L) return created
+        if (ROOT_SETTINGS) error("Persisted state requires a shared Android app session")
         if (keptBytes != null) {
             return try {
                 Native.createWithKept(

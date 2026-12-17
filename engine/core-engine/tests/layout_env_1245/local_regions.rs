@@ -596,3 +596,112 @@ component App
         assert_eq!(local("container").bottom, if keys == 0. { 34. } else { 0. });
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
+    use exact_core_plan::NativeBand;
+    use exact_engine_api::Event;
+    use exact_scene::ScrollPolicy;
+
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    engine.open("/safe-areas/scroll-policies").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "screen-sa-scroll-policies");
+    let port = mounted(&mut engine, &scene, "sa-scroll-list");
+    let edge = |engine: &mut CoreEngine, scene: &Snapshot| {
+        node_text(engine, scene, "sa-scroll-vertical-bar-edge")
+    };
+    assert_eq!(
+        edge(&mut engine, &scene),
+        "Preferred vertical bar edge  unavailable"
+    );
+    let top = 82.;
+    let bottom = 34.;
+    let safe_area = SafeAreaInsets {
+        top,
+        bottom,
+        right: 84.,
+        left: 0.,
+    };
+    let band = NativeBand {
+        frame: [0., 0., 466., 678.],
+        insets: [top, 84., bottom, 0.],
+        vertical_bar_edge: 2,
+        available: 1,
+        ..Default::default()
+    };
+    let allocation = OwnerSample {
+        width: 466.,
+        height: 678.,
+        cover: 1,
+        safe_area,
+    };
+    assert_eq!(
+        engine.update_controller_chain(
+            owner,
+            allocation,
+            None,
+            [0.; 2],
+            Default::default(),
+            &[band]
+        ),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    // The system preference need not agree with the wider physical inset.
+    assert_eq!(
+        edge(&mut engine, &scene),
+        "Preferred vertical bar edge  leading"
+    );
+    let read = |engine: &mut CoreEngine, scene: &Snapshot| {
+        node_text(engine, scene, "sa-scroll-adjusted-verdict")
+    };
+    assert_ne!(read(&mut engine, &scene), "as expected");
+    let supply = |engine: &mut CoreEngine, scene: &mut Snapshot, t, b| {
+        let inset = SafeAreaInsets {
+            top: t,
+            bottom: b,
+            ..Default::default()
+        };
+        assert_eq!(
+            engine.update_scroll_geometry(scene.header.revision, port, Some(inset)),
+            Verdict::Accepted
+        );
+        sync_snapshot(engine, scene);
+    };
+    supply(&mut engine, &mut scene, top, bottom);
+    assert_eq!(read(&mut engine, &scene), "as expected");
+    for (name, mode, extra) in [
+        ("sa-scroll-mode-scrollable-axes", 2, 0.),
+        ("sa-scroll-mode-always", 3, 0.),
+        ("sa-scroll-mode-never", 4, 0.),
+        ("sa-scroll-authored", 4, 20.),
+        ("sa-scroll-indicators", 4, 20.),
+        ("sa-scroll-mode-automatic", 1, 20.),
+    ] {
+        let node = node_id(&mut engine, name);
+        engine.post(Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        let policy = scene.row::<ScrollPolicy>(port.node).unwrap().0;
+        assert_eq!(
+            (policy.mode, policy.content_top, policy.content_bottom),
+            (mode, extra, extra)
+        );
+        if name == "sa-scroll-authored" {
+            assert_ne!(read(&mut engine, &scene), "as expected");
+            supply(&mut engine, &mut scene, top + extra, bottom);
+            assert_ne!(read(&mut engine, &scene), "as expected");
+            supply(&mut engine, &mut scene, top + extra, bottom + extra);
+        }
+        if name == "sa-scroll-indicators" {
+            assert_eq!(policy.indicators, 2);
+        }
+        assert_eq!(read(&mut engine, &scene), "as expected");
+    }
+}

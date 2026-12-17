@@ -694,7 +694,11 @@ extension SessionView {
       #if RESIDENT
         guard self.hostStarted, self.snapshot?.header.revision != 0 else { return }
       #endif
-      if let error = self.reportViewport(publish: true) { self.refuse(error) }
+      if let error = self.reportViewport(publish: true) {
+        self.refuse(error)
+      } else if sampleViewGeometry(self) {
+        self.take()
+      }
     }
   }
 
@@ -788,3 +792,5 @@ private func sendViewportSample<T: UIView>(
 ) -> ExactScrollClearance? { nil }
 
 @inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
+
+@inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }

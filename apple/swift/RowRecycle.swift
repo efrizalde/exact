@@ -25,6 +25,7 @@ extension SessionView {
     (view.isAccessibilityElement, view.accessibilityTraits, view.semanticContentAttribute) = (
       isLabel, isLabel ? .staticText : [], .unspecified
     )
+    resetViewMargins(self, view)
     resetRecycledLabel(self, view)
     resetRecycledParagraph(self, view)
     if let label = view as? UILabel {
@@ -227,3 +228,5 @@ private func resetPooledLayerScope<T>(_ layer: T) {}
 @inline(__always) private func resetGradient<T: UIView>(_: T) {}
 
 @inline(__always) private func resetRecycledParagraph<T: UIView>(_: T, _: UIView) {}
+
+@inline(__always) private func resetViewMargins<T: UIView>(_: T, _: UIView) {}

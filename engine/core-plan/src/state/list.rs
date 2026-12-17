@@ -1123,6 +1123,53 @@ impl List {
         Ok(bytes)
     }
 
+    fn prior_mounts<'a>(&'a self, old: &'a List) -> impl FnMut(Child) -> Option<usize> + 'a {
+        // Rows and spacers each arrive in increasing order. A change in
+        // gap size preserves its ordinal even when the adjacent rows change.
+        let stable = Rc::ptr_eq(&self.items, &old.items)
+            && Rc::ptr_eq(&self.prefix, &old.prefix)
+            && Rc::ptr_eq(&self.suffix, &old.suffix)
+            && self.staged_prefix.is_empty()
+            && self.staged_suffix.is_empty()
+            && self.staged_pop_front == 0
+            && self.staged_pop_back == 0;
+        let kept = (!stable).then(|| {
+            old.mounted
+                .iter()
+                .enumerate()
+                .map(|(index, m)| (old.mount_key(m.child), index))
+                .collect::<BTreeMap<_, _>>()
+        });
+        let mounts = |rows| {
+            old.mounted
+                .iter()
+                .enumerate()
+                .filter_map(move |(at, m)| match m.child {
+                    Child::Row(i) if rows => Some((i, at)),
+                    Child::Space(i, _) if !rows => Some((i, at)),
+                    _ => None,
+                })
+                .peekable()
+        };
+        let mut rows = mounts(true);
+        let mut spaces = mounts(false);
+        move |child| {
+            if let Some(kept) = &kept {
+                return kept.get(&self.mount_key(child)).copied();
+            }
+            let (cursor, index) = match child {
+                Child::Row(i) => (&mut rows, i),
+                Child::Space(i, _) => (&mut spaces, i),
+            };
+            while let Some((i, at)) = cursor.next_if(|(i, _)| *i <= index) {
+                if i == index {
+                    return Some(at);
+                }
+            }
+            None
+        }
+    }
+
     fn realize(
         &self,
         old: &List,
@@ -1135,20 +1182,16 @@ impl List {
         enclosing_changed: bool,
         limit: usize,
     ) -> Result<Realized, Trap> {
-        let kept: BTreeMap<_, _> = old
-            .mounted
-            .iter()
-            .enumerate()
-            .map(|(index, m)| (old.mount_key(m.child), index))
-            .collect();
+        let mut prior_mount = self.prior_mounts(old);
         let mut live = Instances::default();
         let mut bytes = 0;
         let replaced_order = !Rc::ptr_eq(&self.items, &old.items);
         #[cfg(debug_assertions)]
         let mut item_comparisons = 0;
-        let mut children = Vec::new();
-        for child in self.children()? {
-            let prior = kept.get(&self.mount_key(child)).copied();
+        let window = self.children()?;
+        let mut children = Vec::with_capacity(window.len());
+        for child in window {
+            let prior = prior_mount(child);
             let held = prior.map(|at| &old.mounted[at]);
             let update = match (held.map(|m| m.child), child) {
                 (Some(Child::Row(a)), Child::Row(b)) => {
@@ -1222,15 +1265,21 @@ impl List {
             .count(|count| count.window_item_comparisons += item_comparisons);
         self.bytes = bytes;
         let mut retained = vec![false; old.mounted.len()];
-        for (_, prior, _) in &children {
+        let mut survivors = 0;
+        let mut rendered_rows = 0;
+        for (_, prior, fresh) in &children {
             if let Some(at) = prior {
                 retained[*at] = true;
+                survivors += 1;
             }
+            rendered_rows += usize::from(fresh.is_some());
         }
-        let mut order = Vec::with_capacity(children.len());
-        let mut removed = vec![];
-        let mut dropped = vec![];
-        let mut edits = vec![];
+        let departed = old.mounted.len() - survivors;
+        let mut order = Vec::with_capacity(survivors);
+        let mut removed = Vec::with_capacity(departed);
+        let mut dropped = Vec::with_capacity(departed);
+        // Every departure and rendered child needs an edit. Moves can add more.
+        let mut edits = Vec::with_capacity(departed + rendered_rows);
         let mut walk = generations::Walk::default();
         let mut updated = Vec::new();
         for (at, m) in old.mounted.iter().enumerate() {
@@ -1247,6 +1296,7 @@ impl List {
             }
         }
         self.mounted.clear();
+        self.mounted.reserve_exact(children.len());
         self.body_reads.clear();
         // Newly inserted rows affect the edit destination, but never the order of survivors.
         let mut rank = 0;

@@ -982,6 +982,7 @@ dependencies = [
  "exact-motion",
  "exact-pkg-clipboard",
  "exact-plan",
+ "exact-plan-observe",
  "exact-route",
  "exact-scene",
  "exact-schema",

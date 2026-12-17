@@ -75,7 +75,7 @@ struct MacReveal {
       // Logical zero already includes the clip's leading inset. The
       // remaining obstruction is the part paid by document padding.
       let inset = clip.contentInsets
-      let credit = scroll.scrollerInsets
+      let credit = scroll.documentCredit
       let port = CGSize(
         width: max(0, clip.bounds.width - inset.left - inset.right - credit.left - credit.right),
         height: max(0, clip.bounds.height - inset.top - inset.bottom - credit.top - credit.bottom))

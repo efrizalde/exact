@@ -318,6 +318,8 @@ pub(crate) struct OwnerPolicy {
     pub keep_height: bool,
     pub owner_keyboard: bool,
     pub chain: bool,
+    pub vertical_bar: bool,
+    pub view_geometry: bool,
     pub regions: bool,
     pub inspector: bool,
     pub search_detail: bool,
@@ -327,6 +329,7 @@ pub(crate) struct OwnerPolicy {
     pub reorder_credit: bool,
     pub element_scroll: bool,
     pub scroll_policy: bool,
+    pub view_margins: bool,
     pub scroll_geometry: bool,
     pub scroll_indicators: bool,
     pub scroll_completion: bool,
@@ -409,13 +412,21 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
+    let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
     let scroll_policy =
         crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
+        vertical_bar,
+        view_geometry: exact_core_plan::geometry_view(plan),
         arrangement,
         scroll_policy,
+        view_margins: crate::selection::native_property(
+            plan,
+            &exact_schema::safe_area::MARGIN_PROPERTIES,
+        ),
         enabled: chain
+            || vertical_bar
             || scroll_policy
             || arrangement
             || widget.is_some()
@@ -451,6 +462,18 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
 }
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
+    if hooks.owner.view_margins || hooks.resident || hooks.development {
+        out.push_str(include_str!("../../../swift/ViewMargins.swift"));
+    }
+    if hooks.owner.view_geometry && !hooks.canvas {
+        out.push_str(include_str!("../../../swift/ViewGeometry.swift"));
+    }
+    if hooks.owner.chain || hooks.owner.vertical_bar {
+        out.push_str(&format!(
+            "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
+            hooks.owner.chain, hooks.owner.vertical_bar
+        ));
+    }
     if !hooks.chrome_badges {
         no_chrome_badges(out);
     }
@@ -781,10 +804,10 @@ impl super::SwiftHooks {
 }
 
 pub const SCROLL_EDGE_HOOKS: &str = "\
-@MainActor @inline(__always) func scrollEdgeFaceHook(_ view: SessionView, _ id: UInt32) { view.syncScrollEdgeFace(id) }\n\
-@MainActor @inline(__always) func retireScrollEdgeHook(_ view: SessionView, _ id: UInt32, _ child: UIView?, _ departing: Bool) { view.retireScrollEdge(id, child, keepingDisplay: departing) }\n\
-@MainActor @inline(__always) func resetRecycledScrollEdge(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledScrollEdgeView(id, child) }\n\
-@MainActor @inline(__always) func closeScrollEdgeHost(_ view: SessionView) { view.detachScrollEdgeHost() }\n";
+@MainActor @inline(__always) func scrollEdgeFaceHook(_ view: SessionView, _ id: UInt32) { ScrollEdgeHost.sync(id, on: view) }\n\
+@MainActor @inline(__always) func retireScrollEdgeHook(_ view: SessionView, _ id: UInt32, _ child: UIView?, _ departing: Bool) { ScrollEdgeHost.attached(to: view)?.retire(id, child, keepingDisplay: departing) }\n\
+@MainActor @inline(__always) func resetRecycledScrollEdge(_ view: SessionView, _ id: UInt32, _ child: UIView) { ScrollEdgeHost.attached(to: view)?.resetRecycled(id, child) }\n\
+@MainActor @inline(__always) func closeScrollEdgeHost(_ view: SessionView) { ScrollEdgeHost.detach(from: view) }\n";
 
 pub(crate) fn attach_effect_hosts(
     plan: &exact_plan::Plan,

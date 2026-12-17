@@ -175,7 +175,7 @@ fn scale(target: Target, tx: Sender<Action>, applying: Rc<Cell<bool>>) -> gtk4::
         c.set_propagation_phase(gtk4::PropagationPhase::None);
     }
     let moving = Rc::new(Cell::new(false));
-    let changed = Rc::new(Cell::new(false));
+    let pending = Rc::new(Cell::new(None));
     let send = move |value, commit| {
         let _ = tx.send(Action::Control(
             target,
@@ -184,31 +184,31 @@ fn scale(target: Target, tx: Sender<Action>, applying: Rc<Cell<bool>>) -> gtk4::
     };
     {
         let moving = moving.clone();
-        let changed = changed.clone();
+        let pending = pending.clone();
         let send = send.clone();
         slider.connect_value_changed(move |scale| {
             if !applying.get() {
                 let commit = !moving.get();
-                changed.set(!commit);
+                pending.set((!commit).then(|| scale.value()));
                 send(scale.value(), commit);
             }
         });
     }
     let events = gtk4::EventControllerLegacy::new();
     events.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    events.connect_event(move |controller, event| {
+    events.connect_event(move |_, event| {
         use gdk::EventType::*;
         match event.event_type() {
             ButtonPress | TouchBegin => {
                 moving.set(true);
-                changed.set(false);
+                pending.set(None);
             }
             ButtonRelease | TouchEnd | TouchCancel | GrabBroken => {
                 moving.set(false);
-                if changed.replace(false) && matches!(event.event_type(), ButtonRelease | TouchEnd)
-                {
-                    if let Some(scale) = controller.widget().and_downcast::<gtk4::Scale>() {
-                        send(scale.value(), true);
+                // A repaint can reconfigure the adjustment between motion and release.
+                if let Some(value) = pending.take() {
+                    if matches!(event.event_type(), ButtonRelease | TouchEnd) {
+                        send(value, true);
                     }
                 }
             }

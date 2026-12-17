@@ -87,12 +87,25 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, is_carryable_root_slot,
-    mouse_record, needs_session, types_compatible, ActionError, Admitted, CarryReport, NativeBand,
-    OwnerBlock, Session, TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
+    geometry_view, is_carryable_root_slot, mouse_record, needs_session, types_compatible,
+    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
+    TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
+
+/// Validate a geometry declaration and project it before a native view is mounted.
+pub fn unmounted_geometry(
+    plan: &exact_plan::Plan,
+    row: &exact_plan::ResourcesRow,
+) -> Option<exact_plan::Value> {
+    use state::geometry;
+    if !matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
+        return None;
+    }
+    geometry::checked(plan, row, Some(geometry::project))
+}
 
 /// Maximum number of due items a single clock advance may fire.
 pub const TIMER_FIRE_LIMIT: usize = 4096;

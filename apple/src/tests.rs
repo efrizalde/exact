@@ -650,6 +650,65 @@ fn pressed(session: &mut Session, test_id: &str) -> Verdict {
     engine.run()
 }
 
+#[test]
+fn ordinary_session_delivers_window_intents_and_restores_the_route() {
+    let plan = contract::compile(
+        r#"
+routes nav:
+  home "/"
+  note "/note" window=reuse
+
+component App:
+  action popOut:
+    openWindow(path("note"))
+  view:
+    button press=popOut testId="pop":
+      text "Open Note"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut s =
+        Session::boot_inputs::<true, false>(&plan, 4, 390., 700., 17., Box::new(Measured)).unwrap();
+    assert!(s.open("/note"), "{}", s.error);
+    assert_eq!(pressed(&mut s, "pop"), Verdict::Accepted);
+    let raw = (&mut s as *mut Session).cast();
+    unsafe {
+        let mut len = 0;
+        let take = || {
+            let (mut url, mut length, mut reuse) = (ptr::null(), 0, false);
+            let kind = exact_session_take_window_intent(
+                raw,
+                &mut url,
+                &mut length,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut reuse,
+                ptr::null_mut(),
+            );
+            let path = (!url.is_null()).then(|| slice::from_raw_parts(url, length).to_vec());
+            (kind, path, reuse)
+        };
+        assert_eq!(take(), (1, Some(b"/note".to_vec()), true));
+        assert_eq!(take(), (0, None, false));
+        let data = exact_session_export_nav(raw, &mut len);
+        assert!(!data.is_null() && len > 0);
+        let snapshot = slice::from_raw_parts(data, len).to_vec();
+        assert!(exact_session_open(raw, b"/".as_ptr(), 1));
+        assert!(exact_session_target_id(raw, &mut len).is_null());
+        assert!(exact_session_restore_nav(
+            raw,
+            snapshot.as_ptr(),
+            snapshot.len()
+        ));
+        let site = b"https://example.org";
+        exact_session_set_webpage_origin(raw, site.as_ptr(), site.len());
+        let id = exact_session_target_id(raw, &mut len);
+        assert!(!id.is_null());
+        assert_eq!(slice::from_raw_parts(id, len), b"https://example.org/note");
+    }
+}
+
 /// The walk's shortest panicking sequence on the routed fixture, on the engine a device host
 /// builds: `open /items/1; press refused` pushes `/items/b?unread=1`, whose query parameter no
 /// route declares. The turn is refused by name, and the next input runs.

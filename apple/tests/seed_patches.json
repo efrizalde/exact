@@ -907,8 +907,8 @@
         "chrome-large"
       ],
       "infrastructure": false,
-      "find": "        nav.navigationBar.prefersLargeTitles =\n          results != nil || colGroup.contains { chrome($0.node)?.large == 1 }\n",
-      "replace": "        nav.navigationBar.prefersLargeTitles =\n          !seeded(\"chrome-large\") && (results != nil || colGroup.contains { chrome($0.node)?.large == 1 })\n"
+      "find": "results != nil || entries.contains { chrome($0.node)?.large == 1 }",
+      "replace": "(!column || !seeded(\"chrome-large\")) && (results != nil || entries.contains { chrome($0.node)?.large == 1 })"
     },
     {
       "file": "Chrome.swift",
@@ -916,8 +916,8 @@
         "chrome-large"
       ],
       "infrastructure": false,
-      "find": "    c.navigationItem.largeTitleDisplayMode = row?.large == 1 ? .always : .never\n",
-      "replace": "    c.navigationItem.largeTitleDisplayMode = row?.large == 1 && !seeded(\"chrome-large\") ? .always : .never\n"
+      "find": "c.navigationItem.largeTitleDisplayMode = row?.large == 1 ? .always : .never",
+      "replace": "c.navigationItem.largeTitleDisplayMode = row?.large == 1 && !seeded(\"chrome-large\") ? .always : .never"
     },
     {
       "file": "Chrome.swift",
@@ -925,8 +925,8 @@
         "chrome-scroll"
       ],
       "infrastructure": false,
-      "find": "          if !arrangementOwnsBar(self, c) { c.setContentScrollView(scroll, for: .top) }\n",
-      "replace": "          if !arrangementOwnsBar(self, c) { c.setContentScrollView(seeded(\"chrome-scroll\") ? nil : scroll, for: .top) }\n"
+      "find": "$0.scroll != 0 || zeroIsView",
+      "replace": "($0.scroll != 0 || zeroIsView) && (!column || !seeded(\"chrome-scroll\"))"
     },
     {
       "file": "Chrome.swift",
@@ -934,8 +934,8 @@
         "chrome-bar"
       ],
       "infrastructure": false,
-      "find": "        let hidden =\n          syncChromeBackBindings(for: colGroup)\n          && !(results != nil && nav.topViewController === results)\n",
-      "replace": "        let hidden = (\n          syncChromeBackBindings(for: colGroup)\n          && !(results != nil && nav.topViewController === results)) != seeded(\"chrome-bar\")\n"
+      "find": "    let hidden =\n      syncChromeBackBindings(for: entries)\n      && !(results != nil && nav.topViewController === results)\n",
+      "replace": "    let hidden = (\n      syncChromeBackBindings(for: entries)\n      && !(results != nil && nav.topViewController === results)) != (column && seeded(\"chrome-bar\"))\n"
     },
     {
       "file": "Chrome.swift",
@@ -2396,8 +2396,8 @@
         "viewport-never-insets"
       ],
       "infrastructure": false,
-      "find": "      let never = cover && !hasScrollInsetBar(route)\n      let policy: UIScrollView.ContentInsetAdjustmentBehavior = never ? .never : .automatic\n",
-      "replace": "      let never =\n        (cover && !hasScrollInsetBar(route) && !seeded(\"measure-caltrain-home-automatic-insets\"))\n        || seeded(\"viewport-never-insets\")\n      let policy: UIScrollView.ContentInsetAdjustmentBehavior = never ? .never : .automatic\n"
+      "find": "      let never = cover && !hasScrollInsetBar(route)\n",
+      "replace": "      let never =\n        (cover && !hasScrollInsetBar(route) && !seeded(\"measure-caltrain-home-automatic-insets\"))\n        || seeded(\"viewport-never-insets\")\n"
     },
     {
       "file": "Viewport.swift",
@@ -2405,8 +2405,8 @@
         "viewport-loses-scroll-origin"
       ],
       "infrastructure": false,
-      "find": "      let rebase = moved || (write && !created && policy == .automatic)\n",
-      "replace": "      let rebase = (moved || (write && !created && policy == .automatic)) && !seeded(\"viewport-loses-scroll-origin\")\n"
+      "find": "let previous = rebase ?",
+      "replace": "let previous = rebase && !seeded(\"viewport-loses-scroll-origin\") ?"
     },
     {
       "file": "Viewport.swift",

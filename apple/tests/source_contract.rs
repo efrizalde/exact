@@ -462,20 +462,35 @@ fn retired_swift_seeds_have_full_out_of_band_parity() {
 }
 
 #[test]
-fn startup_and_input_count_toward_total_swift_and_presenters_count_toward_both_limits() {
-    for reader in ["OriginStartup.swift", "LaunchMark.swift", "LinkOffer.swift"] {
+fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits() {
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
+    for reader in [
+        "OriginStartup.swift",
+        "LaunchMark.swift",
+        "LinkOffer.swift",
+        "SessionChain.swift",
+        "NativeChain.swift",
+        "ViewGeometry.swift",
+    ] {
         assert!(
-            NON_APPLIER.contains(&reader),
-            "{reader} only reads the scene"
+            host.join(reader).is_file(),
+            "{reader} belongs to the Swift host"
         );
+        assert!(NON_APPLIER.contains(&reader), "{reader} observes the host");
     }
     for presenter in [
+        "Chrome.swift",
+        "Style.swift",
         "DragLinks.swift",
         "TextArea.swift",
         "HeaderSearch.swift",
         "SearchResults.swift",
         "Inspector.swift",
     ] {
+        assert!(
+            host.join(presenter).is_file(),
+            "{presenter} belongs to the Swift host"
+        );
         assert!(
             !NON_APPLIER.contains(&presenter),
             "{presenter} applies revisions"
@@ -1052,7 +1067,12 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     let tabs = include_str!("../tabs/TabBarHost.swift");
     assert!(tabs.contains("var searchAssigned = false"));
     assert!(tabs.contains("if spec.isSearch && !searchAssigned"));
-    assert!(tabs.contains("if #unavailable(iOS 18.4), let barItems = tbc.tabBar.items"));
+    // On iOS 18.0–18.3, disabling the last authored tab must leave UIKit’s More item enabled.
+    assert!(tabs.contains("items.count < slotControllers.count ? items.dropLast() : items[...]"));
+    let (_, legacy_tabs) = tabs
+        .split_once("if #unavailable(iOS 18.4), let barItems = authoredItems(in: tbc)")
+        .unwrap();
+    assert!(legacy_tabs.contains("barItems[idx].isEnabled = !spec.disabled"));
     assert!(tabs.contains("view.autoresizingMask = []"));
     assert!(tabs.contains("layer.removeFromSuperlayer()"));
     assert!(tabs.contains("multiColumn = session.splitColumnCount(outletNode) > 1"));

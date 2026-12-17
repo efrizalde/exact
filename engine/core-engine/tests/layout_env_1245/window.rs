@@ -205,6 +205,10 @@ component App
         );
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
+        assert_eq!(
+            engine.next_projected_scroll_geometry(&mut 0),
+            Some((port, value))
+        );
         assert_eq!(node_text(&mut engine, &scene, "inside"), "absent");
         let pass = engine.viewport_layout_pass();
         assert_eq!(
@@ -977,4 +981,220 @@ fn native_chain_document_precedes_open_and_yields_to_the_mounted_owner() {
     );
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(node_text(&mut engine, &scene, "answer"), "false -3");
+}
+
+#[test]
+fn vertical_bar_edge_uses_the_nearest_mounted_trait_even_at_fixed_insets() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+type Chrome = { verticalBarEdge: string?, sidebarAvailable: bool? }
+type Box = { chrome: Chrome? }
+fn edge(b: Box) -> string = match b.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unknown" }, case none => "absent" }
+routes nav
+  home "/"
+component App
+  resource box = exactGeometry("target") as shape Box
+  view
+    main width="100%" height="100%"
+      for page in stack(nav) key=page.id
+        column position="absolute" inset=0 testId="owner" navigationKey=`${page.id}`
+          column id="target" height=12 width=20
+          text edge(box) testId="answer"
+"#,
+    );
+    let sample = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    let band = |vertical_bar_edge| NativeBand {
+        available: 1,
+        vertical_bar_edge,
+        ..Default::default()
+    };
+    assert_eq!(
+        engine.resize_placed_chain(sample, 0., &[band(2)]),
+        Verdict::Accepted
+    );
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "leading");
+    let owner = mounted(&mut engine, &scene, "owner");
+    let allocation = OwnerSample {
+        width: 402.,
+        height: 874.,
+        cover: 1,
+        safe_area: insets(27.),
+    };
+    for (edge, expected) in [
+        (0, "absent"),
+        (1, "unspecified"),
+        (3, "trailing"),
+        (2, "leading"),
+    ] {
+        let pass = engine.viewport_layout_pass();
+        assert_eq!(
+            engine.update_controller_chain(
+                owner,
+                allocation,
+                None,
+                [0.; 2],
+                Default::default(),
+                &[band(edge)]
+            ),
+            Verdict::Accepted
+        );
+        if edge != 0 {
+            assert_eq!(engine.viewport_layout_pass(), pass);
+        }
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "answer"), expected);
+        assert_eq!(
+            engine.update_controller_chain(
+                owner,
+                allocation,
+                None,
+                [0.; 2],
+                Default::default(),
+                &[band(edge)]
+            ),
+            Verdict::Idle
+        );
+    }
+    for invalid in [
+        vec![band(4)],
+        vec![band(0), band(1)],
+        vec![NativeBand {
+            available: 0,
+            ..band(2)
+        }],
+    ] {
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &invalid),
+            Verdict::AppRefused
+        );
+    }
+    assert_eq!(
+        engine.resize_placed_chain(sample, 0., &[band(3)]),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "leading");
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "trailing");
+}
+
+#[test]
+fn mounted_view_distinguishes_readable_region_guide_and_controller_margins() {
+    use exact_engine_api::LayoutRegions;
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Regions = { layoutMargins: Insets?, readableContent: Insets?, readableContentCorners: Insets? }
+type Guide = { readableContentGuide: Insets? }
+type First = { observations: Regions? }
+type Second = { observations: Guide? }
+fn right(e: Insets?) -> number = match e { case some(i) => i.right, case none => -1 }
+fn describe(b: First) -> string = match b.observations { case some(o) => `${right(o.layoutMargins)} ${right(o.readableContent)} ${right(o.readableContentCorners)}`, case none => "missing" }
+fn guide(b: Second) -> string = match b.observations { case some(o) => match o.readableContentGuide { case some(i) => `${i.top} ${i.right} ${i.bottom} ${i.left}`, case none => "absent" }, case none => "missing" }
+component App
+  state visible = true
+  action toggle
+    visible = !visible
+  resource card = exactGeometry("card") as shape First
+  resource line = exactGeometry("card") as shape Second
+  view
+    column
+      if visible
+        column id="card" width=320 height=80 testId="mounted"
+      text describe(card) testId="regions"
+      text guide(line) testId="guide"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut sample = sample_at(402., 874.);
+    sample.regions = LayoutRegions::some([[0., 102., 0., 0.]; 5]);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.resize_with_sample(sample);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let id = mounted(&mut engine, &scene, "mounted");
+    let mut cursor = 0;
+    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 3)));
+    assert_eq!(engine.next_view_geometry(&mut cursor), None);
+    let projected = node_text(&mut engine, &scene, "regions");
+    assert_eq!(projected, "20 20 20");
+    assert_eq!(node_text(&mut engine, &scene, "guide"), "absent");
+    let mut actual = LayoutRegions::some([[8., 5., 5., 30.]; 5]);
+    actual.edges[3][1] = 17.5;
+    actual.edges[4][1] = 24.25;
+    let guide = Some(SafeAreaInsets {
+        top: 8.,
+        right: 5.,
+        bottom: 5.,
+        left: 30.,
+    });
+    let rev = scene.header.revision;
+    let stale = ContentOwnerId {
+        generation: id.generation + 1,
+        ..id
+    };
+    for (revision, target) in [(rev + 1, id), (rev, stale)] {
+        assert_eq!(
+            engine.update_view_geometry(revision, target, actual, guide),
+            Verdict::StaleGeneration
+        );
+    }
+    let mut bad = actual;
+    bad.edges[3][1] = f32::NAN;
+    assert_eq!(
+        engine.update_view_geometry(rev, id, bad, guide),
+        Verdict::AppRefused
+    );
+    for invalid in [-1., f32::INFINITY, f32::MAX] {
+        assert_eq!(
+            engine.update_view_geometry(rev, id, actual, Some(insets(invalid))),
+            Verdict::AppRefused
+        );
+    }
+    assert!(engine.take_revision().unwrap().is_none());
+    assert_eq!(
+        engine.update_view_geometry(rev, id, actual, guide),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "regions"), "5 17.5 24.25");
+    assert_eq!(node_text(&mut engine, &scene, "guide"), "8 5 5 30");
+    let pass = engine.viewport_layout_pass();
+    assert_eq!(
+        engine.update_view_geometry(scene.header.revision, id, actual, guide),
+        Verdict::Idle
+    );
+    assert!(engine.take_revision().unwrap().is_none());
+    assert_eq!(pass, engine.viewport_layout_pass());
+    assert_eq!(
+        engine.update_view_geometry(scene.header.revision, id, Default::default(), None),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "regions"), projected);
+    assert_eq!(node_text(&mut engine, &scene, "guide"), "absent");
+    assert_eq!(
+        engine.update_view_geometry(scene.header.revision, id, actual, Some(insets(0.))),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "guide"), "0 0 0 0");
+    for expected in ["missing", "absent"] {
+        let node = node_id(&mut engine, "toggle");
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "guide"), expected);
+        assert_eq!(
+            engine.update_view_geometry(scene.header.revision, id, actual, guide),
+            Verdict::StaleGeneration
+        );
+    }
 }

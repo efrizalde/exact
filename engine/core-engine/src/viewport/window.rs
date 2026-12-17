@@ -88,6 +88,7 @@ pub(super) fn band(
     exact_core_plan::NativeBand {
         relation,
         kinds: 0,
+        vertical_bar_edge: 0,
         available: u32::from(insets.is_some()),
         frame: [rect.x, rect.y, rect.width, rect.height],
         insets: insets.unwrap_or_default(),

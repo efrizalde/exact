@@ -346,6 +346,8 @@ fn white_space_is_collapsed_kept_and_hung_around_the_typesetter() {
     let [start, end] = pre_wrap[0].hanging.unwrap();
     assert_eq!(start, pre_wrap[0].origin.add(pre_wrap[0].used));
     assert!(end > start && px(pre_wrap[0].used) <= 40. && pre_wrap[2].hanging.is_none());
+    // Spaces at a soft wrap hang unconditionally and take no part in max-content.
+    assert_eq!(pre_wrap[0].max_content_used, pre_wrap[0].used);
     assert_eq!(pre_wrap[0].glyphs.len(), 5);
     assert_eq!(
         platform(text, &with(WhiteSpace::BreakSpaces), &settings(40.)),
@@ -1029,7 +1031,10 @@ fn preserved_spaces_before_a_forced_break_are_placed_as_the_engine_places_them()
             let at = format!("{text:?} {text_align:?} at {width}");
             assert_eq!(placed(&ours), placed(&theirs), "{at}");
             for (a, b) in ours.iter().zip(&theirs) {
-                let fields = |l: &Line| (l.origin, l.used, l.scrollable_width, l.hanging);
+                let fields = |l: &Line| {
+                    let width = (l.used, l.scrollable_width, l.max_content_used);
+                    (l.origin, width, l.hanging)
+                };
                 assert_eq!(fields(a), fields(b), "{at}");
             }
         }

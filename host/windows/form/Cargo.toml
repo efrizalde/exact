@@ -16,7 +16,7 @@ bench = false
 
 [features]
 apps = []
-gpu-fields = ["exact-windows-editor/gpu-fields"]
+gpu-fields = ["exact-windows-editor/gpu-fields", "windows/Win32_System_RemoteDesktop"]
 
 [build-dependencies]
 contract = { path = "../../../contract/cli" }

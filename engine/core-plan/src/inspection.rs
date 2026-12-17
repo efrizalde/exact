@@ -96,7 +96,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && host_facts.is_some()
                 && exact_core_data::host_facts::is_host_resource(p.str(r.source));
             let geometry = matches!(p.str(r.source), "exactGeometry" | "exactNativeChain");
-            if geometry && !state::geometry::valid(p, r, links.data.and_then(|d| d.geometry)) {
+            if geometry
+                && state::geometry::checked(p, r, links.data.and_then(|d| d.geometry)).is_none()
+            {
                 missing_resource("resources.geometry-fields");
             }
             let sampled = geometry || sampled_viewport || sampled_surface || sampled_host;

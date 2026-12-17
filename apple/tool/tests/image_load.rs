@@ -656,7 +656,7 @@ struct ImageLoadMain {
         UIColor.red.setFill()
         ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 100))
       }
-      hero.image = bitmap
+      hero.displayedImage = bitmap
       snap.styles[12] = ExactSceneImageStyle(fit: 3, extend: 9)
       host.imageFace(12)
       let bg = hero.subviews.compactMap { $0 as? UIBackgroundExtensionView }.first!

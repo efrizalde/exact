@@ -14,6 +14,7 @@ paths = [
     "apps/hello",
     "apps/notes",
     "apps/shop",
+    "contract/reference/docs/recipes/long-lists.md",
 ]
 
 reason = "The Android hybrid host crate checks session lifecycle, layout, scene deltas, and scroll feedback on the host."

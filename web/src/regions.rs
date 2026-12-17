@@ -182,14 +182,14 @@ fn continuation(
     let view = Edit::at(start, definition, Some(view.into()));
     edits.push(&view);
     // A control can enlarge the row writer after the transaction template is assembled.
-    // Locate the commit in the final script, outside the authored view.
+    // Locate the patch in the final script, outside the authored view.
     let install = Edit::template(
         document.view.end,
         script
             .get(document.view.end..end)
             .ok_or("Continuation turn")?,
-        "patch(r,prepared);routeCommit();",
-        "if(traversing!=='install')patch(r,prepared);routeCommit();",
+        "patch(r,prepared);",
+        "if(traversing!=='install')patch(r,prepared);",
     )?;
     edits.push(&install);
     edits.sort_by_key(|edit| edit.range.start);

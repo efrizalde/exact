@@ -1,0 +1,241 @@
+use crate::Session;
+use exact_core_plan::RootSettings;
+use exact_engine_api::Viewport;
+use exact_plan::Value;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+#[test]
+fn keyboard_policy_keeps_ime_separate_and_counts_safe_placement_once() {
+    let window = Viewport {
+        width: 402.,
+        height: 874.,
+        font: 16.,
+    };
+    let bars = exact_engine_api::SafeAreaInsets {
+        top: 62.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    for (widget, shrinks) in [
+        ("resizes-content", true),
+        ("resizes-visual", false),
+        ("overlays-content", false),
+    ] {
+        let source = format!("component App\n  view\n    main interactive-widget=\"{widget}\" width=\"100%\" height=\"100%\"\n      text \"Keys\"\n");
+        let plan = contract::compile(&source).unwrap().encode();
+        for safe in [true, false] {
+            let mut host =
+                crate::Session::boot(&plan, 1, window, bars, crate::FixedMeasure).unwrap();
+            for keyboard in [0., 328., 328., 0.] {
+                let padding = host.resize_window(window, bars, keyboard, safe, 0).unwrap();
+                assert_eq!(padding, if shrinks { keyboard.max(34.) } else { 34. });
+                let sample = host.engine().viewport_sample();
+                let keyboard_up = shrinks && keyboard > 0.;
+                assert_eq!(sample.keyboard_height, keyboard, "{widget}");
+                let expected = match (safe, keyboard_up) {
+                    (true, true) => 484.,
+                    (true, false) => 778.,
+                    (false, true) => 546.,
+                    (false, false) => 874.,
+                };
+                assert_eq!(sample.height, expected, "{widget} safe={safe}");
+                assert_eq!(
+                    sample.safe_area.bottom,
+                    if safe || keyboard_up { 0. } else { 34. }
+                );
+                assert_eq!(sample.safe_area.top, if safe { 0. } else { 62. });
+            }
+            let before = host.engine().viewport_sample();
+            assert_eq!(host.resize_window(window, bars, -1., safe, 0), None);
+            assert_eq!(host.engine().viewport_sample(), before);
+        }
+    }
+}
+
+const COUNTER: &str = r#"component App
+  state count = 0 persist
+  state next = count + 1
+  state label = "" persist
+  state enabled = false persist
+  state choice: option<number> = none persist
+  state items: string[2] = [] persist
+  action add
+    count = count + 1
+    label = "🌱"
+    enabled = true
+    choice = some(7)
+    items = ["one", "two"]
+  view
+    button press=add
+      text `Count: ${count}`
+"#;
+
+type Store = Arc<Mutex<BTreeMap<String, String>>>;
+
+fn preferences(store: &Store) -> Arc<dyn RootSettings> {
+    let store = store.clone();
+    Arc::new(super::settings::Preferences(
+        move |key: &str, value: Option<&str>| {
+            let mut entries = store.lock().unwrap();
+            if let Some(value) = value {
+                entries.insert(key.to_owned(), value.to_owned());
+                return None;
+            }
+            entries.get(key).cloned()
+        },
+    ))
+}
+
+fn open(store: &Store) -> Session {
+    open_with_kept(store, &contract::compile(COUNTER).unwrap(), None)
+}
+
+fn open_with_kept(store: &Store, plan: &exact_plan::Plan, kept: Option<&[u8]>) -> Session {
+    let mut app = super::AndroidApp::from_bytes(&plan.encode()).unwrap();
+    app.settings = Some(preferences(store));
+    Session::new_in_app_with_kept(
+        &app,
+        1,
+        true,
+        false,
+        "/",
+        None,
+        kept,
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+        Default::default(),
+        crate::FixedMeasure,
+        || {},
+    )
+    .unwrap()
+}
+
+fn press(session: &mut Session, time: u64) {
+    fn button(snap: &exact_scene::Snapshot, id: u32) -> Option<(u32, u32)> {
+        let item = snap.item(id)?;
+        if item.node.flags & exact_scene::flag::PRESSABLE != 0 {
+            return Some((id, item.node.generation));
+        }
+        item.children.iter().find_map(|&child| button(snap, child))
+    }
+    session.take_and_acknowledge_delta().unwrap();
+    let snapshot = session.snapshot();
+    let (id, generation) = session
+        .roots()
+        .iter()
+        .find_map(|&root| button(snapshot, root))
+        .unwrap();
+    assert!(session.press(snapshot.header.revision, id, generation, time));
+}
+
+#[test]
+fn root_settings_survive_a_cold_start_before_dependent_initializers() {
+    let store = Store::default();
+    let mut first = open(&store);
+    assert_eq!(
+        first.engine().slot_by_name("count"),
+        Some(&Value::Number(0.))
+    );
+    assert!(store.lock().unwrap().is_empty());
+    press(&mut first, 1);
+    assert_eq!(store.lock().unwrap()["count"], "1");
+    press(&mut first, 2);
+    assert_eq!(store.lock().unwrap()["count"], "2");
+    drop(first);
+
+    let second = open(&store);
+    for (name, value) in [
+        ("count", Value::Number(2.)),
+        ("next", Value::Number(3.)),
+        ("label", Value::str("🌱")),
+        ("enabled", Value::Bool(true)),
+        ("choice", Value::some(Value::Number(7.))),
+        (
+            "items",
+            Value::list(vec![Value::str("one"), Value::str("two")]),
+        ),
+    ] {
+        assert_eq!(second.engine().slot_by_name(name), Some(&value), "{name}");
+    }
+    assert_eq!(store.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn root_settings_and_kept_answers_both_appear_on_the_first_frame() {
+    use exact_core_plan::kept::{request_key, KeptImage};
+    let plan = contract::compile(
+        r#"type Note = {
+  title: string,
+}
+
+source loadNote() -> Note:
+  url "https://notes.example/note"
+
+component App:
+  state count = 0 persist
+  resource note = loadNote() as shape Note else empty(title="loading") keep
+  view:
+    text `${note.title} ${count}`
+"#,
+    )
+    .unwrap();
+    let store = Store::default();
+    store.lock().unwrap().insert("count".into(), "2".into());
+    let mut image = KeptImage::default();
+    let key = request_key(&plan, 0, &[]).unwrap();
+    assert!(image.record(&plan, 0, key, Value::record(vec![Value::str("Note")])));
+    let mut session = open_with_kept(&store, &plan, Some(&image.encode()));
+    session.take_and_acknowledge_delta().unwrap();
+    let texts = session.snapshot().tables().sides.texts;
+    assert!(
+        texts.values().any(|(_, text)| text == "Note 2"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn root_settings_ignore_a_damaged_slot_and_replace_it_on_the_next_edit() {
+    let store = Store::default();
+    store
+        .lock()
+        .unwrap()
+        .insert("enabled".into(), "true".into());
+    let oversized = format!("{}1", " ".repeat(exact_plan_observe::PERSIST_LIMIT));
+    for data in ["", "garbage", "false", &oversized] {
+        store
+            .lock()
+            .unwrap()
+            .insert("count".into(), data.to_owned());
+        let mut session = open(&store);
+        assert_eq!(
+            session.engine().slot_by_name("count"),
+            Some(&Value::Number(0.))
+        );
+        assert_eq!(
+            session.engine().slot_by_name("enabled"),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(store.lock().unwrap()["count"], data);
+        press(&mut session, 1);
+        assert_eq!(store.lock().unwrap()["count"], "1");
+    }
+}
+
+#[test]
+fn root_settings_keep_the_last_bounded_value_after_an_oversized_write() {
+    use exact_plan_observe::PERSIST_LIMIT;
+
+    let store = preferences(&Store::default());
+    let plan =
+        contract::compile("component App\n  state label = \"\" persist\n  view\n    text label\n")
+            .unwrap();
+    let id = exact_plan::SlotsId(0);
+    let limit = Value::str(&"ø".repeat((PERSIST_LIMIT - 2) / 2));
+    store.save(&plan, id, &limit);
+    store.save(&plan, id, &Value::str(&"ø".repeat(PERSIST_LIMIT / 2)));
+    assert_eq!(store.load(&plan, id), Some(limit));
+}

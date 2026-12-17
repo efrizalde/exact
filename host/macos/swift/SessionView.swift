@@ -14,6 +14,8 @@ final class SessionView: NSView {
   var testIds: [UInt32: String] = [:]
   var identifierCursor: OpaquePointer?
   var keyViewLoopDirty = true
+  weak var firstContentStop: NSView?
+  weak var lastContentStop: NSView?
   var fieldFocus: (node: UInt32, generation: UInt32, ending: Bool)?
   var hoveredNode: UInt32?
   var currentCursor: NSCursor = .arrow
@@ -36,6 +38,7 @@ final class SessionView: NSView {
   var glassBackdrops = MacGlassBackdrops()
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
+  let scrollGeometry = MacScrollGeometry()
   let routeSheets = AppRouteSheets()
   var windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys()
@@ -415,7 +418,10 @@ final class SessionView: NSView {
     pumpMacCalls(self)
     defer {
       if macCoreOffMain {
-        if !retired, self.session == session { routeOwners.retry(self) }
+        if !retired, self.session == session {
+          routeOwners.retry(self)
+          scrollGeometry.retry(self)
+        }
         pumpAppTransport(self)
         openingKeys.resume(self)
       }
@@ -469,7 +475,10 @@ final class SessionView: NSView {
         viewport.applied(self, session, revision)
         routeSheets.settle(self)
         pointerInput.revalidate(self)
-        if accepted { acknowledgeAppHostCommands(self, session, &ack) }
+        if accepted {
+          scrollGeometry.schedule(self)
+          acknowledgeAppHostCommands(self, session, &ack)
+        }
       }
       drainClipboardWrites(self)
       drainAppWindowIntents(self)

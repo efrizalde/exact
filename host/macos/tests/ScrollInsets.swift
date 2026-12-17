@@ -104,6 +104,8 @@ final class SessionView {
   var editorIdle = AppEditorIdle()
   var rowRecycleAllowed = false
   var scrollReportsStorage: AnyObject?
+  var scrollGeometry: SessionView { self }
+  func schedule(_ host: SessionView, node: UInt32) {}
   var hoveredNode: UInt32?
   var snapshot: Snapshot? = Snapshot()
   var window: NSWindow?
@@ -215,11 +217,6 @@ func snapMacScrollTarget(_ host: SessionView, _ id: UInt32, _ view: NSView, _ po
 
 extension MacWheelState {
   fileprivate var latchedToSelf: Bool { dragging && !momentumChained }
-}
-
-class RecordingScrollView: NSScrollView {
-  var wheels: [NSEvent] = []
-  override func scrollWheel(with event: NSEvent) { wheels.append(event) }
 }
 
 @MainActor private func checkRoundedScrollClip(_ root: NSView) {

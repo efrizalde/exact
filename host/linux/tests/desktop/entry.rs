@@ -90,3 +90,19 @@ component App:
         assert_eq!(host.text("route").as_deref(), Some(screen));
     }
 }
+
+#[test]
+fn seeded_package_releases_the_input_when_decode_returns() {
+    use std::rc::Rc;
+    for result in [Ok(42), Err(String::from("invalid package"))] {
+        let bytes: Rc<[u8]> = Rc::from([42]);
+        let input = Rc::downgrade(&bytes);
+        let package = Package(bytes);
+        let decoded = package.decode(|data| {
+            assert_eq!(data, &[42]);
+            result.clone()
+        });
+        assert_eq!(decoded, result);
+        assert!(input.upgrade().is_none());
+    }
+}

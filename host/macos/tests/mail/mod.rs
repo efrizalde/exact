@@ -453,13 +453,20 @@ fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case n
 fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
 fn relationTop(c: Chain, kind: string) -> number = match entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0) { case some(e) => raw(e), case none => -2 }
 fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
+type ScrollReading = { adjustedContentInset: Insets }
+type ScrollBox = { scroll: ScrollReading? }
+fn describe(e: Insets) -> string = `${e.top},${e.right},${e.bottom},${e.left}`
 type Box = { available: bool, generation: number, frame: Rect? }
 fn heightOf(b: Box) -> number = match b.frame { case some(r) => r.height, case none => -1 }
 component App
+  resource port = exactGeometry("measured") as shape ScrollBox
   resource chain = exactNativeChain("sa-mac-content") as shape Chain
   resource content = exactGeometry("sa-mac-content") as shape Box
   resource screen = exactGeometry("sa-mac-screen") as shape Box
   state covered = false
+  state margins = false
+  action adjust
+    margins = !margins
   state rows = range(80)
   state answer = ""
   action sample
@@ -479,7 +486,13 @@ component App
       text answer testId="answer"
       button "Sample" press=sample testId="sample"
       button "Toggle" press=toggle testId="toggle"
-      list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40
+      button "Adjust" press=adjust testId="adjust"
+      text (match port.scroll { case some(s) => describe(s.adjustedContentInset), case none => "absent" }) testId="adjusted"
+      list id="measured" virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40 testId="port"
+        -exact-scroll-content-inset=(margins ? "12px 4px 14px 6px" : "unset")
+        -exact-scroll-indicator-adjustment=(margins ? "none" : "unset")
+        -exact-scroll-vertical-indicator-insets=(margins ? "18px 90px 17px" : "unset")
+        -exact-scroll-horizontal-indicator-insets=(margins ? "80px 11px 70px 8px" : "unset")
         for i in rows key=`r${i}`
           row height=40
             text `Message ${i}`
@@ -729,7 +742,7 @@ fn exercise_list_fixture(
         dir.join("app.json"),
         serde_json::json!({
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
-            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows"}}}
+            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":case == "Search" && worker}}}
         })
         .to_string(),
     )

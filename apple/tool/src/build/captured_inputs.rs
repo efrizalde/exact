@@ -277,6 +277,10 @@ impl CapturedInputs {
             ("resize_with_sample", "void *, const ExactViewportSample *"),
             ("keyboard_settled", "void *, float"),
             (
+                "update_view_geometry",
+                "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *",
+            ),
+            (
                 "update_scroll_geometry",
                 "void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *",
             ),
@@ -296,6 +300,12 @@ impl CapturedInputs {
             "column_rects",
             "size_t",
             "void *, ExactColumnRect *, size_t",
+        );
+        emit(
+            native,
+            "next_view_geometry",
+            "uint8_t",
+            "void *, size_t *, ExactContentOwnerId *",
         );
         emit(
             native,
@@ -1443,6 +1453,8 @@ mod turn_record_selection {
             "exact_session_update_controller",
             "exact_session_update_controller_regions",
             "exact_session_update_controller_chain",
+            "exact_session_next_view_geometry",
+            "exact_session_update_view_geometry",
             "exact_session_next_scroll_geometry",
             "exact_session_update_scroll_geometry",
             "exact_session_scroll_terms",

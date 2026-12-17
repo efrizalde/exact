@@ -322,3 +322,45 @@ fn seeded_late_limit_preserves_mark_until_commit_and_restores_selection() {
     doc.replace(1..3, "京").unwrap();
     assert_eq!(doc.units(), 2);
 }
+
+#[path = "../src/tsf/wheel.rs"]
+mod wheel;
+
+#[test]
+fn seeded_wheel_runs_match_each_clipped_turn() {
+    // Include pages shorter than one step and a last page that starts
+    // between rows. Compare every possible start in these small documents.
+    for code in 0..4_usize.pow(6) {
+        let turns: [i32; 6] = std::array::from_fn(|i| [-2, -1, 1, 2][(code >> (2 * i)) & 3]);
+        let mut pending = wheel::Wheel::default();
+        assert!(pending.is_empty());
+        for turn in turns {
+            assert!(!pending.full());
+            pending.push(turn);
+        }
+        for (pitch, page, end) in [(1, 3, 8), (3, 2, 7), (2, 3, 5)] {
+            let move_by =
+                |at: i32, lines: i32| (at + (lines * pitch).clamp(-page, page)).clamp(0, end);
+            for start in 0..=end {
+                assert_eq!(
+                    pending.steps().fold(start, move_by),
+                    turns.into_iter().fold(start, move_by),
+                    "turns {turns:?} from {start} at pitch {pitch}, page {page}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_wheel_runs_bound_replay_even_at_extreme_distances() {
+    for step in [i32::MIN, i32::MAX, 1] {
+        let mut pending = wheel::Wheel::default();
+        for _ in 0..505 {
+            assert!(!pending.full());
+            pending.push(step);
+        }
+        assert!(pending.full());
+        assert!(pending.steps().eq(std::iter::repeat_n(step, 505)));
+    }
+}

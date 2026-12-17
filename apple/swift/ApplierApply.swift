@@ -1049,6 +1049,7 @@ extension SessionView {
         if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
         (views[id], view.tag) = (view, Int(id))
       }
+      applyViewMargins(self, view, id)
       updateHover(view, n)
       bindSpringLink(self, view, n)
       bindDragLink(self, view, n)
@@ -1462,3 +1463,5 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 @inline(__always) private func arrangedParent<T: UIView>(_: T, _: UInt32) -> UIView? { nil }
 
 @inline(__always) private func applySystemBars<T: UIView>(_: T, _: Revision) {}
+
+@inline(__always) private func applyViewMargins<T: UIView>(_: T, _: UIView, _: UInt32) {}

@@ -665,6 +665,20 @@ fn classify_plan(
             None,
         );
     }
+    if plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && exact_schema::safe_area::MARGIN_PROPERTIES
+                .iter()
+                .any(|&p| p as u16 == b.id)
+    }) {
+        push(
+            reasons,
+            "view_margins_unlinked",
+            "View margins require a per-app UIKit link.",
+            Some("app.contract"),
+            None,
+        );
+    }
     if system_bars(plan) {
         push(
             reasons,

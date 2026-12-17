@@ -324,24 +324,6 @@ mod launch;
 pub use launch::*;
 
 /// # Safety
-/// `raw` is a live exclusive `Session` pointer; `bytes` is readable for `len`.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_set_webpage_origin(
-    raw: *mut c_void,
-    bytes: *const u8,
-    len: usize,
-) {
-    let s = &mut *raw.cast::<Session>();
-    let origin = read_optional_utf8(bytes, len);
-    #[cfg(exact_core_product)]
-    if let Ok(loaded) = s.engine() {
-        loaded.engine.set_webpage_origin(origin);
-    }
-    #[cfg(not(exact_core_product))]
-    let _ = (s, origin);
-}
-
-/// # Safety
 /// `raw` is a live exclusive `Session` pointer.
 /// Delegates to `exact_session_set_fold_geometry(raw, dual_screen, 0, 0)` (normalizing to `hinge: None`).
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
@@ -472,23 +454,6 @@ pub unsafe extern "C" fn exact_session_update_owner_with_keyboard(
 }
 
 /// # Safety
-/// `raw` is a live exclusive `Session` pointer; `len` is writable.
-/// Returns the canonical `targetContentIdentifier` borrowed until the next session output,
-/// or null with `*len = 0` when the active route has no entity key.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_target_id(raw: *mut c_void, len: *mut usize) -> *const u8 {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(exact_core_product)]
-    let target = s
-        .engine()
-        .ok()
-        .and_then(|loaded| loaded.engine.target_content_identifier());
-    #[cfg(not(exact_core_product))]
-    let target = None;
-    write_target_id_out(s, target, len)
-}
-
-/// # Safety
 /// `raw` is a live exclusive `Session` pointer.
 /// Returns `true` if a cross-window auth-fence reset was applied to this session.
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
@@ -501,81 +466,6 @@ pub unsafe extern "C" fn exact_session_sync_auth_fence(raw: *mut c_void) -> bool
     #[cfg(not(exact_core_product))]
     let _ = s;
     false
-}
-
-/// # Safety
-/// `raw` is a live exclusive `Session` pointer; out pointers are writable when non-null.
-/// Drains one pending `WindowIntent`: returns `0` if empty, `1` for `Open`, `2` for `Close`.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_take_window_intent(
-    raw: *mut c_void,
-    url_out: *mut *const u8,
-    url_len_out: *mut usize,
-    target_out: *mut *const u8,
-    target_len_out: *mut usize,
-    flag_out: *mut bool,
-    epoch_out: *mut u64,
-) -> u32 {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(exact_core_product)]
-    let intent = s
-        .engine()
-        .ok()
-        .and_then(|loaded| loaded.engine.pop_window_intent());
-    #[cfg(not(exact_core_product))]
-    let intent = None;
-    write_window_intent_out(
-        s.window_io(),
-        intent,
-        url_out,
-        url_len_out,
-        target_out,
-        target_len_out,
-        flag_out,
-        epoch_out,
-    )
-}
-
-/// # Safety
-/// `raw` is a live exclusive `Session` pointer; `len` is writable.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_export_nav(raw: *mut c_void, len: *mut usize) -> *const u8 {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(exact_core_product)]
-    let exported = s
-        .engine()
-        .ok()
-        .and_then(|loaded| loaded.engine.export_nav_snapshot());
-    #[cfg(not(exact_core_product))]
-    let exported = None;
-    write_export_nav_out(s, exported, len)
-}
-
-/// # Safety
-/// `raw` is a live exclusive `Session` pointer; `bytes` is readable for `len`.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_restore_nav(
-    raw: *mut c_void,
-    bytes: *const u8,
-    len: usize,
-) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    if bytes.is_null() || len == 0 {
-        return false;
-    }
-    let raw_bytes = slice::from_raw_parts(bytes, len);
-    #[cfg(exact_core_product)]
-    {
-        let r = s
-            .engine()
-            .and_then(|loaded| loaded.engine.restore_nav_snapshot(raw_bytes));
-        return s.record(r);
-    }
-    #[cfg(not(exact_core_product))]
-    {
-        let _ = (s, raw_bytes);
-        false
-    }
 }
 
 #[cfg(not(exact_core_product))]
@@ -1134,22 +1024,14 @@ pub use exact_core_plan::NativeBand;
 #[macro_export]
 macro_rules! window_entries {
     ($prefix:literal, $engine:ty) => {
-        #[export_name = concat!($prefix, "set_webpage_origin")]
-        pub unsafe extern "C" fn exact_session_set_webpage_origin(
-            raw: *mut c_void,
-            bytes: *const u8,
-            len: usize,
-        ) {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
-            let origin = $crate::window::read_optional_utf8(bytes, len);
-            #[cfg(exact_core_product)]
-            if let Ok(loaded) = s.engine() {
-                loaded.engine.set_webpage_origin(origin);
-            }
-            #[cfg(not(exact_core_product))]
-            let _ = (s, origin);
-        }
-
+        $crate::window_entries!(
+            @navigation $crate::captured_session::Session<$engine>,
+            export_name = concat!($prefix, "set_webpage_origin"),
+            export_name = concat!($prefix, "target_id"),
+            export_name = concat!($prefix, "take_window_intent"),
+            export_name = concat!($prefix, "export_nav"),
+            export_name = concat!($prefix, "restore_nav"),
+        );
         #[export_name = concat!($prefix, "set_dual_screen")]
         pub unsafe extern "C" fn exact_session_set_dual_screen(
             raw: *mut c_void,
@@ -1282,22 +1164,6 @@ macro_rules! window_entries {
             export_name = concat!($prefix, "update_controller_chain")
         );
 
-        #[export_name = concat!($prefix, "target_id")]
-        pub unsafe extern "C" fn exact_session_target_id(
-            raw: *mut c_void,
-            len: *mut usize,
-        ) -> *const u8 {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
-            #[cfg(exact_core_product)]
-            let target = s
-                .engine()
-                .ok()
-                .and_then(|loaded| loaded.engine.target_content_identifier());
-            #[cfg(not(exact_core_product))]
-            let target = None;
-            $crate::window::write_target_id_out(s, target, len)
-        }
-
         #[export_name = concat!($prefix, "sync_auth_fence")]
         pub unsafe extern "C" fn exact_session_sync_auth_fence(raw: *mut c_void) -> bool {
             let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
@@ -1423,7 +1289,41 @@ macro_rules! window_entries {
             }
         }
 
-        #[export_name = concat!($prefix, "take_window_intent")]
+    };
+    (@navigation $session:ty, $origin:meta, $target:meta, $intent:meta, $export:meta, $restore:meta,) => {
+        /// # Safety
+        /// `raw` is a live exclusive `Session` pointer; `bytes` is readable for `len`.
+        #[$origin]
+        pub unsafe extern "C" fn exact_session_set_webpage_origin(
+            raw: *mut c_void,
+            bytes: *const u8,
+            len: usize,
+        ) {
+            let s = &mut *raw.cast::<$session>();
+            let origin = $crate::window::read_optional_utf8(bytes, len);
+            if let Ok(loaded) = s.engine() {
+                loaded.engine.set_webpage_origin(origin);
+            }
+        }
+
+        /// # Safety
+        /// `raw` is a live exclusive `Session` pointer; `len` is writable.
+        /// Returns the canonical `targetContentIdentifier` borrowed until the next session output,
+        /// or null with `*len = 0` when the active route has no entity key.
+        #[$target]
+        pub unsafe extern "C" fn exact_session_target_id(raw: *mut c_void, len: *mut usize) -> *const u8 {
+            let s = &mut *raw.cast::<$session>();
+            let target = s
+                .engine()
+                .ok()
+                .and_then(|loaded| loaded.engine.target_content_identifier());
+            $crate::window::write_target_id_out(s, target, len)
+        }
+
+        /// # Safety
+        /// `raw` is a live exclusive `Session` pointer; out pointers are writable when non-null.
+        /// Drains one pending `WindowIntent`: returns `0` if empty, `1` for `Open`, `2` for `Close`.
+        #[$intent]
         pub unsafe extern "C" fn exact_session_take_window_intent(
             raw: *mut c_void,
             url_out: *mut *const u8,
@@ -1433,14 +1333,11 @@ macro_rules! window_entries {
             flag_out: *mut bool,
             epoch_out: *mut u64,
         ) -> u32 {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
-            #[cfg(exact_core_product)]
+            let s = &mut *raw.cast::<$session>();
             let intent = s
                 .engine()
                 .ok()
                 .and_then(|loaded| loaded.engine.pop_window_intent());
-            #[cfg(not(exact_core_product))]
-            let intent = None;
             $crate::window::write_window_intent_out(
                 s.window_io(),
                 intent,
@@ -1453,45 +1350,44 @@ macro_rules! window_entries {
             )
         }
 
-        #[export_name = concat!($prefix, "export_nav")]
-        pub unsafe extern "C" fn exact_session_export_nav(
-            raw: *mut c_void,
-            len: *mut usize,
-        ) -> *const u8 {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
-            #[cfg(exact_core_product)]
+        /// # Safety
+        /// `raw` is a live exclusive `Session` pointer; `len` is writable.
+        #[$export]
+        pub unsafe extern "C" fn exact_session_export_nav(raw: *mut c_void, len: *mut usize) -> *const u8 {
+            let s = &mut *raw.cast::<$session>();
             let exported = s
                 .engine()
                 .ok()
                 .and_then(|loaded| loaded.engine.export_nav_snapshot());
-            #[cfg(not(exact_core_product))]
-            let exported = None;
             $crate::window::write_export_nav_out(s, exported, len)
         }
 
-        #[export_name = concat!($prefix, "restore_nav")]
+        /// # Safety
+        /// `raw` is a live exclusive `Session` pointer; `bytes` is readable for `len`.
+        #[$restore]
         pub unsafe extern "C" fn exact_session_restore_nav(
             raw: *mut c_void,
             bytes: *const u8,
             len: usize,
         ) -> bool {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             if bytes.is_null() || len == 0 {
                 return false;
             }
-            let raw_bytes = slice::from_raw_parts(bytes, len);
-            #[cfg(exact_core_product)]
-            {
-                let result = s
-                    .engine()
-                    .and_then(|loaded| loaded.engine.restore_nav_snapshot(raw_bytes));
-                return s.record(result);
-            }
-            #[cfg(not(exact_core_product))]
-            {
-                let _ = (s, raw_bytes);
-                false
-            }
+            let bytes = ::core::slice::from_raw_parts(bytes, len);
+            let result = s
+                .engine()
+                .and_then(|loaded| loaded.engine.restore_nav_snapshot(bytes));
+            s.record(result)
         }
     };
 }
+
+window_entries!(
+    @navigation Session,
+    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
+    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
+    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
+    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
+    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
+);

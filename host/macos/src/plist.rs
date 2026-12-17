@@ -100,21 +100,25 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
     let build = xml_escape(&config.build_number);
     let min_os = xml_escape(&config.minimum_os);
     let start_url = xml_escape(&config.start_url);
-    let accessory = if config.accessory {
-        "  <key>LSUIElement</key>\n  <true/>\n"
-    } else {
-        ""
+    let flag = |key: &str, enabled, pad: &str| {
+        if enabled {
+            format!("{pad}<key>{key}</key>\n{pad}<true/>\n")
+        } else {
+            String::new()
+        }
     };
-    let keep_running = if config.window.keep_running {
-        "    <key>keepRunning</key>\n    <true/>\n"
-    } else {
-        ""
-    };
-    let otp = if config.explicit_otp_autofill {
-        "  <key>NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac</key>\n  <true/>\n"
-    } else {
-        ""
-    };
+    let accessory = flag("LSUIElement", config.accessory, "  ");
+    let otp = flag(
+        "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac",
+        config.explicit_otp_autofill,
+        "  ",
+    );
+    let keep = flag("keepRunning", config.window.keep_running, "    ");
+    let compact = flag("compactToolbar", config.window.compact_toolbar, "    ");
+    let mut sizes = String::new();
+    for (key, value) in config.window.dimensions() {
+        sizes.push_str(&format!("    <key>{key}</key>\n    <real>{value}</real>\n"));
+    }
     let fonts = if has_bundled_fonts {
         "  <key>ATSApplicationFontsPath</key>\n  <string>assets/fonts</string>\n"
     } else {
@@ -194,22 +198,10 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
   <string>{start_url}</string>
   <key>ExactWindow</key>
   <dict>
-{keep_running}    <key>width</key>
-    <real>{}</real>
-    <key>height</key>
-    <real>{}</real>
-    <key>minWidth</key>
-    <real>{}</real>
-    <key>minHeight</key>
-    <real>{}</real>
-  </dict>
+{keep}{compact}{sizes}  </dict>
 </dict>
 </plist>
-"#,
-        config.window.width,
-        config.window.height,
-        config.window.min_width,
-        config.window.min_height,
+"#
     ))
 }
 
