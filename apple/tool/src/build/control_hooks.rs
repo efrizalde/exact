@@ -70,6 +70,7 @@ pub(crate) fn link_markdown(
     header: &mut String,
 ) {
     if markdown {
+        sources.push(crate::root().join("apple/selection/MarkdownEdit.swift"));
         sources.push(crate::root().join("apple/swift/MarkdownMenu.swift"));
         header.push_str(include_str!("../../../include/Markdown.h"));
     }

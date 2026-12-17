@@ -95,6 +95,7 @@ func workerTextFrame(
         header.push_str(include_str!("../../../apple/include/Markdown.h"));
         use contract_types::url::{allowed_schemes, UrlSink};
         let schemes = allowed_schemes(UrlSink::Href, &[]).join(r#"", ""#);
+        swift.push_str(include_str!("../../../apple/selection/MarkdownEdit.swift"));
         swift.push_str(&include_str!("../swift/Markdown.swift").replace("$schemes", &schemes));
         swift.push_str(include_str!("../swift/MarkdownImages.swift"));
         swift.push_str(include_str!("../swift/MarkdownPaste.swift"));

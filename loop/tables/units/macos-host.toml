@@ -21,6 +21,7 @@ paths = [
     "scene/build.rs",
     "scene/tables/scene.json",
     "apple/include",
+    "apple/selection/MarkdownEdit.swift",
     "apple/image-pipeline/ImageEdges.swift",
     "apple/image-pipeline/ImagePixels.swift",
     "apple/image-pipeline/SymbolPaint.swift",

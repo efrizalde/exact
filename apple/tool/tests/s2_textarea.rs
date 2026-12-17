@@ -702,7 +702,10 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "{}\n{insets}\n{growing}",
         fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
     );
-    let menu = fs::read_to_string(root.join("apple/swift/MarkdownMenu.swift")).unwrap();
+    let menu = concat!(
+        include_str!("../../selection/MarkdownEdit.swift"),
+        include_str!("../../swift/MarkdownMenu.swift")
+    );
     let area_src = format!("{area_src}\n{menu}");
 
     let tmp = tempfile::tempdir().unwrap();
