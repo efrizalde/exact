@@ -71,7 +71,8 @@ pub fn growing_textarea(plan: &exact_plan::Plan) -> bool {
 
 /// A field with a value and only an input handler already uses the ordinary editor.
 pub(crate) fn field_policy(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::EventKind;
+    use exact_plan::{BindingKind, EventKind};
+    use exact_schema::{NodeType, PropId};
     plan.nodes
         .iter()
         .filter(|node| node.node_type == NodeType::TextInput as u8)
@@ -108,7 +109,7 @@ pub(crate) fn secure_field_text(plan: &exact_plan::Plan) -> bool {
 /// Apple installs readers only for the compiled handlers they can receive.
 pub(crate) fn field_handles(plan: &exact_plan::Plan, event: exact_plan::EventKind) -> bool {
     plan.nodes.iter().any(|node| {
-        node.node_type == NodeType::TextInput as u8
+        node.node_type == exact_schema::NodeType::TextInput as u8
             && node
                 .handlers
                 .iter()
@@ -123,7 +124,7 @@ pub(crate) fn field_submit(plan: &exact_plan::Plan) -> bool {
 pub(crate) fn field_completion(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Change, Input};
     plan.nodes.iter().any(|node| {
-        node.node_type == NodeType::TextInput as u8
+        node.node_type == exact_schema::NodeType::TextInput as u8
             && [Input, Change].into_iter().all(|event| {
                 node.handlers
                     .iter()
