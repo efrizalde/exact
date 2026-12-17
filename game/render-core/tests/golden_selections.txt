@@ -2,7 +2,7 @@
 2d-screen-hud[0]	screen_hud	1,1,1
 2d-screen-hud-atlas[0]	screen_hud	1,1,1
 scaled-scene[0]	scaled-scene	1,1,1
-3d-env-post-full[0]	solids	1,3,3,1,1,17,1,1,19,1,1,11,1,1,12,2,1,1,15,1,1,17,2,1,2,13,2,1,3,4294967295,0
+3d-env-post-full[0]	solids	1,3,3,1,1,17,1,1,19,1,1,11,1,1,12,2,1,1,22,1,0,15,1,1,17,2,1,2,13,2,1,3,4294967295,0
 3d-env-post-full[1]	procedural-terrain	1,2,3,2685211055,4294967295,0
 3d-env-post-full[2]	foliage-field	1,2,3,2141869095,4294967295,0
 3d-env-post-full[3]	volumetric-sky	1,1,4201512916,4294967295,0

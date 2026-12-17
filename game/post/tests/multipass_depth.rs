@@ -480,6 +480,14 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
     let size = [64, 64];
     let mut gpu = Harness::new(full_post(), &[]);
     #[cfg(debug_assertions)]
+    let mut general = Harness::new(
+        full_post(),
+        &[(
+            "let fwd = normalize(ao_project(mid, m[3]) - ao_project(near, m[3]));",
+            "let fwd = normalize(ao_world(m, vec2f(0.5), 0.5) - ao_world(m, vec2f(0.5), 1.0));",
+        )],
+    );
+    #[cfg(debug_assertions)]
     let mut seeded_const_weight = Harness::new(
         full_post(),
         &[("return exp(-abs(z_s - z_0) / sigma);", "return 1.0;")],
@@ -496,15 +504,11 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
                 },
             )
             .unwrap();
-        let ao_on = gpu
-            .render(
-                size,
-                Args {
-                    scene,
-                    mode: EffectMode::AoOn,
-                },
-            )
-            .unwrap();
+        let args = Args {
+            scene,
+            mode: EffectMode::AoOn,
+        };
+        let ao_on = gpu.render(size, args).unwrap();
         let pillar_cols: Vec<usize> = (26..38)
             .filter(|&x| ao_off[32 * 64 + x][0] > ao_off[32 * 64 + 40][0] + 5)
             .collect();
@@ -529,15 +533,16 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
 
         #[cfg(debug_assertions)]
         {
-            let ao_seeded = seeded_const_weight
-                .render(
-                    size,
-                    Args {
-                        scene,
-                        mode: EffectMode::AoOn,
-                    },
-                )
-                .unwrap();
+            let reference = general.render(size, args).unwrap();
+            assert!(
+                ao_on
+                    .iter()
+                    .flatten()
+                    .zip(reference.iter().flatten())
+                    .all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{scene:?} AO: camera direction differs from general unprojection"
+            );
+            let ao_seeded = seeded_const_weight.render(size, args).unwrap();
             let fg_seeded = rect_mean(&ao_seeded, 64, p_lo..p_hi, 26..38);
             assert!(
                 fg_off - fg_seeded > 8.0,

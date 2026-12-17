@@ -177,7 +177,7 @@ fn added(
     let mut solids = crate::look::solids();
     solids.cull();
     solids.lamps();
-    solids.effects();
+    solids.effects_without_patterns();
     solids.models(assets.clone());
     solids.shadows(Shadows::new().cascades(2).size(2048).distance(40.0));
     renderer.add(solids);

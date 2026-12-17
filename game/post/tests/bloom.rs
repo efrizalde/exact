@@ -183,6 +183,45 @@ fn moving_source_and_resolution() {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn grade_keeps_overflowing_highlights_local_before_bloom() {
+    let scene = || patch::frame([64, 64], 65504., 9);
+    let reference = pixels(scene());
+    let at = |x: usize| reference[4 * (32 * 64 + x)];
+    assert!(at(32) > 180 && at(40) >= 12 && at(63) <= 1);
+    let difference = |actual: &[u8]| {
+        actual
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap()
+    };
+    // Some devices saturate the half-float write. Reproduce the other
+    // outcome at the texture read, before exposure can change the value.
+    let overflow = || {
+        mutated(
+            scene(),
+            "let sampled = textureLoad(post_colour, pixel, 0);",
+            r#"let raw = textureLoad(post_colour, pixel, 0);
+    let bits = select(bitcast<vec3u>(raw.rgb), vec3u(0x7f800000u), raw.rgb == vec3f(65504.0));
+    let sampled = vec4f(bitcast<vec3f>(bits), raw.a);"#,
+        )
+    };
+    let error = difference(&pixels(overflow()));
+    assert!(
+        error <= 1,
+        "overflow changed the graded picture by {error}/255"
+    );
+    let unbounded = mutated(
+        overflow(),
+        "clamp(colour.rgb, vec3f(-65504.0), vec3f(65504.0))",
+        "colour.rgb",
+    );
+    assert!(difference(&pixels(unbounded)) > 1);
+}
+
 #[test]
 fn missing_registration_names_the_fix() {
     let refusal = std::panic::catch_unwind(|| {

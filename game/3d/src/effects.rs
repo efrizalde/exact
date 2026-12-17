@@ -127,9 +127,9 @@ pub(crate) struct Effects {
     held: Option<(Owner, Atmosphere)>,
     deadlines: Vec<(Option<ViewId>, Owner, Tick)>,
     animated_records: Vec<(Option<ViewId>, Owner, u32)>,
-    translucency: bool,
-    pub(crate) timber: bool,
-    no_dither_discard: bool,
+    pub(super) translucency: bool,
+    patterns: u32,
+    pub(super) no_dither_discard: bool,
 }
 
 pub(crate) struct Hooks {
@@ -142,15 +142,17 @@ pub(crate) struct Hooks {
     pub until: fn(&Effects, ViewId) -> Option<Tick>,
 }
 
-pub(crate) static HOOKS: Hooks = Hooks {
-    register: Effects::register,
-    #[cfg(not(exact_baked_shaders))]
-    text: Effects::text,
-    sync: Effects::sync,
-    note_record: Effects::note_record,
-    forget_view: Effects::forget_view,
-    until: Effects::until,
-};
+pub(crate) fn hooks<const PATTERNS: bool>() -> &'static Hooks {
+    &Hooks {
+        register: Effects::register::<PATTERNS>,
+        #[cfg(not(exact_baked_shaders))]
+        text: Effects::text::<PATTERNS>,
+        sync: Effects::sync,
+        note_record: Effects::note_record,
+        forget_view: Effects::forget_view,
+        until: Effects::until,
+    }
+}
 
 #[cfg(not(exact_baked_shaders))]
 fn apply_translucency(text: &mut String) {
@@ -168,47 +170,30 @@ fn apply_translucency(text: &mut String) {
 }
 
 #[cfg(not(exact_baked_shaders))]
-const TRANSLUCENCY_WGSL: &str = r#"
-fn fx_translucency(
-    n: vec3f,
-    v: vec3f,
-    base: vec3f,
-    metallic: f32,
-    sun: f32,
-    translucency: f32,
-) -> vec3f {
-    if (translucency <= 0.001 || metallic >= 0.99) {
-        return vec3f(0.0);
-    }
-    let l = lit_payloads[LIT_LIGHTS].v;
-    let sun_dir = l[0].xyz;
-    let sun_lux = l[1].rgb * l[0].w;
-    let tint = base * mix(vec3f(1.0), min(base * 2.4, vec3f(1.35)), 0.45);
-    let back_ndotl = clamp(dot(-n, sun_dir) * 0.65 + 0.35, 0.0, 1.0);
-    let h_back = normalize(sun_dir + n * 0.35);
-    let forward = pow(clamp(dot(v, -h_back), 0.0, 1.0), 4.0);
-    let shadow_mix = mix(0.24, 1.0, sun);
-    let direct = (back_ndotl * 0.55 + forward * 0.85) * shadow_mix * (sun_lux / LIT_PI);
-    let indirect = lit_hemisphere(-n.y) * l[4].w * 0.28;
-    return (1.0 - metallic) * translucency * tint * (direct + indirect);
-}
-"#;
+const TRANSLUCENCY_WGSL: &str = include_str!("translucency.wgsl");
 
 impl Effects {
-    pub(crate) fn enable_translucency(&mut self) {
-        self.translucency = true;
+    // Overrides can change scale and strength, but never the registered pattern.
+    pub(crate) fn include(&mut self, pattern: SurfacePattern) {
+        use SurfacePattern::*;
+        let branch = match pattern {
+            None => return,
+            TimberY | TimberZ => TimberX,
+            other => other,
+        };
+        self.patterns |= 1 << branch as u32;
     }
 
-    pub(crate) fn set_dither_discard(&mut self, enabled: bool) {
-        self.no_dither_discard = !enabled;
-    }
-
-    pub(crate) fn register(
+    fn register<const PATTERNS: bool>(
         &mut self,
         r: &mut Registrar<'_>,
         light: &mut Option<PayloadId>,
         initial_light: &[u8; 128],
     ) {
+        assert!(
+            PATTERNS || self.patterns == 0,
+            "a patterned material needs Solids::effects(): replace effects_without_patterns()"
+        );
         r.look::<Atmosphere>();
         r.displayed_tick();
         r.deadline();
@@ -217,9 +202,7 @@ impl Effects {
         }
         let atmo = r.payload_record(&encode(&Atmosphere::default()));
         r.shader_part(12, &[1, atmo.index()]);
-        if self.timber {
-            r.shader_part(22, &[1]);
-        }
+        r.shader_part(22, &[self.patterns]);
         if self.translucency {
             r.shader_part(15, &[1]);
         }
@@ -230,15 +213,52 @@ impl Effects {
     }
 
     #[cfg(not(exact_baked_shaders))]
-    pub(crate) fn text(&self, has_models: bool, text: &mut String) {
+    fn write_patterns(&self, text: &mut String) {
+        use crate::text::shader;
+        use SurfacePattern::*;
+        let has = |kind: SurfacePattern| self.patterns & (1 << kind as u32) != 0;
+        let mut branches = String::new();
+        for (pattern, body) in [
+            (Stone, shader!("patterns/stone.wgsl")),
+            (Brick, shader!("patterns/brick.wgsl")),
+            (Planks, shader!("patterns/planks.wgsl")),
+            (Shingles, shader!("patterns/shingles.wgsl")),
+            (Stucco, shader!("patterns/stucco.wgsl")),
+            (Cobble, shader!("patterns/cobble.wgsl")),
+            (Grass, shader!("patterns/grass.wgsl")),
+        ] {
+            if has(pattern) {
+                let id = pattern as u32;
+                branches.push_str(&format!("if (pat == {id}u) {{\n{body}}}\n"));
+            }
+        }
+        let mut apply = String::from("let inv_s = 1.0 / pat_scale;\n");
+        if has(Water) {
+            apply.push_str(shader!("patterns/water.wgsl"));
+        }
+        if !branches.is_empty() {
+            branches.push_str("return out;");
+            text.push_str(&shader!("patterns/sample.wgsl").replaced("return out;", &branches));
+            apply.push_str(shader!("patterns/project.wgsl"));
+        }
+        if has(TimberX) {
+            text.push_str(shader!("timber.wgsl"));
+            *text = text.replaced(
+                "var s: FxSurface;",
+                "let footprint = fwidth(world);\nvar s: FxSurface;",
+            );
+            apply.push_str("if (pat >= 9u) {\ns = fx_timber(s, world * inv_s, footprint * inv_s, pat, pat_strength);\n}\n");
+        }
+        *text = text.replaced("let inv_s = 1.0 / pat_scale;", &apply);
+    }
+
+    #[cfg(not(exact_baked_shaders))]
+    fn text<const PATTERNS: bool>(&self, has_models: bool, text: &mut String) {
         let index = self.atmo.expect("effects registered").index();
-        let header = format!("\nconst LIT_ATMO: u32 = {index}u;\n");
-        text.push_str(&header);
+        text.push_str(&format!("\nconst LIT_ATMO: u32 = {index}u;\n"));
         text.push_str(WGSL);
-        if self.timber {
-            text.push_str(crate::text::shader!("timber.wgsl"));
-            *text = text.replaced("var s: FxSurface;", "let footprint = fwidth(world);\nvar s: FxSurface;")
-                .replaced("if (pat == 8u) {", "if (pat >= 9u) {\ns = fx_timber(s, world * inv_s, footprint * inv_s, pat, pat_strength);\n} else if (pat == 8u) {");
+        if PATTERNS && self.patterns != 0 {
+            self.write_patterns(text);
         }
 
         // Hook lit_vertex (Solid): GPU wind sway.

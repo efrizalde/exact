@@ -154,7 +154,7 @@ impl Effect for Vignette {
 impl Effect for Grade {
     const NAME: &'static str = "grade";
     const WGSL: &'static str = r#"fn effect(colour: vec4f, depth: vec4f, size: vec2f, point: vec2f, p: array<vec4f, 8>) -> vec4f {
-    var c = colour.rgb * exp2(p[0].x);
+    var c = clamp(colour.rgb, vec3f(-65504.0), vec3f(65504.0)) * exp2(p[0].x);
     c = (c - vec3f(0.5)) * p[1].x + vec3f(0.5);
     let luma = dot(c, vec3f(0.2126, 0.7152, 0.0722));
     c = mix(vec3f(luma), c, p[2].x);

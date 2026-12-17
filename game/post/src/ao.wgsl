@@ -37,24 +37,26 @@ fn ao_apply(colour: vec4f, factor: f32, id: u32) -> vec4f {
     return vec4f(c, colour.a);
 }
 
-fn ao_det(a: vec3f, b: vec3f, c: vec3f) -> f32 {
-    return dot(a, cross(b, c));
-}
-
+// Keep the entry point and its callees within four levels. Deeper calls
+// in these passes can crash a mobile Vulkan compiler (LLP 1232.003 D2).
 fn ao_cross4(a: vec4f, b: vec4f, c: vec4f) -> vec4f {
     return vec4f(
-        ao_det(a.yzw, b.yzw, c.yzw),
-        -ao_det(a.xzw, b.xzw, c.xzw),
-        ao_det(a.xyw, b.xyw, c.xyw),
-        -ao_det(a.xyz, b.xyz, c.xyz),
+        dot(a.yzw, cross(b.yzw, c.yzw)),
+        -dot(a.xzw, cross(b.xzw, c.xzw)),
+        dot(a.xyw, cross(b.xyw, c.xyw)),
+        -dot(a.xyz, cross(b.xyz, c.xyz)),
     );
+}
+
+fn ao_project(p: vec4f, row: vec4f) -> vec3f {
+    let q = select(p, -p, dot(row, p) < 0.0);
+    return q.xyz / max(abs(q.w), 1e-6) * select(1.0, -1.0, q.w < 0.0);
 }
 
 fn ao_world(m: mat4x4f, uv: vec2f, z: f32) -> vec3f {
     let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let p = ao_cross4(m[0] - ndc.x * m[3], m[1] - ndc.y * m[3], m[2] - z * m[3]);
-    let q = select(p, -p, dot(m[3], p) < 0.0);
-    return q.xyz / max(abs(q.w), 1e-6) * select(1.0, -1.0, q.w < 0.0);
+    return ao_project(p, m[3]);
 }
 
 fn ao_ign(px: vec2f) -> f32 {
@@ -65,7 +67,10 @@ fn ao_cam(m: mat4x4f) -> AoCam {
     let eye_h = ao_cross4(m[0], m[1], m[3]);
     let is_persp = abs(eye_h.w) > 1e-6;
     let eye = eye_h.xyz / select(1.0, eye_h.w, is_persp);
-    let fwd = normalize(ao_world(m, vec2f(0.5), 0.5) - ao_world(m, vec2f(0.5), 1.0));
+    // Both NDC coordinates vanish at screen centre.
+    let near = ao_cross4(m[0], m[1], m[2] - m[3]);
+    let mid = ao_cross4(m[0], m[1], m[2] - 0.5 * m[3]);
+    let fwd = normalize(ao_project(mid, m[3]) - ao_project(near, m[3]));
     let span = 1.0 / max(length(m[2].xyz), 1e-6);
     let ortho_h = 2.0 / max(length(m[1].xyz), 1e-6);
     return AoCam(eye, fwd, span, ortho_h, select(0u, 1u, is_persp));

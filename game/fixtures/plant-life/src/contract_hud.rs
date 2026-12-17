@@ -901,7 +901,7 @@ pub fn contract_producers(renderer: &mut exact_game_render_core::Renderer) {
     let mut solids = crate::look::solids();
     solids.cull();
     solids.lamps();
-    solids.effects();
+    solids.effects_without_patterns();
     solids.shadows(
         exact_game_3d::Shadows::new()
             .cascades(2)

@@ -185,8 +185,9 @@ impl $($generic)* Producer for Solids<$mode> {
             bounce.register(r, &mut self.light, &initial);
         }
         if let Some((mut effects, hooks)) = self.effects.take() {
-            use crate::SurfacePattern::{TimberX, TimberY, TimberZ};
-            effects.timber = self.materials.iter().any(|(m, _)| matches!(m.pattern, TimberX | TimberY | TimberZ));
+            for (material, _) in &self.materials {
+                effects.include(material.pattern);
+            }
             (hooks.register)(&mut effects, r, &mut self.light, &initial);
             self.effects = Some((effects, hooks));
         }

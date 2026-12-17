@@ -74,8 +74,25 @@ impl $($generic)* Solids<$mode> {
     /// world-space grid, clearcoat, Fresnel rim, linear fog, and dusk horizon glow.
     pub fn effects(&mut self) {
         self.unregistered("effects", 0);
-        self.effects
-            .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS));
+        self.select_effects(crate::effects::hooks::<true>());
+    }
+
+    /// Like [`Self::effects`], but leaves procedural pattern code out of the page.
+    /// Registration refuses a material with any [`SurfacePattern`] other than `None`.
+    pub fn effects_without_patterns(&mut self) {
+        self.unregistered("effects_without_patterns", 0);
+        self.select_effects(crate::effects::hooks::<false>());
+    }
+
+    fn select_effects(&mut self, hooks: &'static crate::effects::Hooks) {
+        let (_, current) = self.effects.get_or_insert_with(|| (Default::default(), hooks));
+        *current = hooks;
+    }
+
+    fn surface_effects(&mut self) -> &mut crate::effects::Effects {
+        &mut self.effects
+            .get_or_insert_with(|| (Default::default(), crate::effects::hooks::<true>()))
+            .0
     }
 
     /// Suppresses the far-plane procedural sky draw while keeping [`Environment`]
@@ -108,10 +125,7 @@ impl $($generic)* Solids<$mode> {
     /// automatically enabling [`Self::effects`] if not already enabled.
     pub fn translucency(&mut self) {
         self.unregistered("translucency", 0);
-        self.effects
-            .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS))
-            .0
-            .enable_translucency();
+        self.surface_effects().translucency = true;
     }
 
     /// Controls whether [`Self::effects`] emits per-fragment Bayer dither `discard`
@@ -123,10 +137,7 @@ impl $($generic)* Solids<$mode> {
     /// surface FX, clearcoat, rim lighting, translucency, and linear fog.
     pub fn dither_discard(&mut self, enabled: bool) {
         self.unregistered("dither_discard", 0);
-        self.effects
-            .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS))
-            .0
-            .set_dither_discard(enabled);
+        self.surface_effects().no_dither_discard = !enabled;
     }
 
     /// Enables image-based lighting from an HDRI [`crate::EnvironmentMap`].
