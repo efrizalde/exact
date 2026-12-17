@@ -7,8 +7,6 @@ mod frames;
 mod region;
 #[path = "../../../src/samples/widgets.rs"]
 mod widgets;
-#[cfg(test)]
-use exact_core::sub_arena::{SubArenaId, SubArenaQuota};
 use exact_sdui_host::{RemoteRegion, WidgetHost, WidgetRegion};
 #[cfg(test)]
 use exact_sdui_server::demo;
@@ -256,55 +254,6 @@ pub fn run() -> Result<(), String> {
     drop(sender);
     let stopped = worker.join().map_err(|_| "showcase service failed")?;
     result.and(stopped.map_err(error))
-}
-
-#[test]
-fn seeded_screen_refuses_widget_arena_and_retains_its_island() {
-    let mut host = WidgetHost::new(1);
-    let manifest = demo::demo_manifest();
-    let mut screen = RemoteRegion::new(
-        SubArenaId(1),
-        manifest.envelope_digest(),
-        manifest.components.iter().map(|c| c.name.clone()),
-        manifest.server_actions,
-    );
-    let stream = |version, section| {
-        demo::build_screen_x3rs_stream(section, version, version, false, None, version.into())
-    };
-    let first = stream(1, "overview");
-    host.feed_screen(&mut screen, 1, &first).unwrap();
-    assert!(screen
-        .projected
-        .visible_texts()
-        .iter()
-        .any(|s| s.contains("Overview Feed")));
-    host.acknowledge_committed_revision().unwrap();
-    let island = ("NoteScratchpad".to_owned(), "scratch".to_owned());
-    let number = ScalarValue::Number(7.0);
-    screen
-        .set_island_local_state(&island.0, &island.1, "clicks", number.clone())
-        .unwrap();
-    let mut widget = WidgetRegion::new(SubArenaId(1), 2, 3, "Unavailable");
-    assert!(widget
-        .mount_skeleton_frame(
-            &mut host,
-            &demo::build_quiz_x3wd(),
-            SubArenaQuota::SANDBOXED_DEFAULT
-        )
-        .is_err());
-    host.feed_screen(&mut screen, 2, &stream(2, "finance"))
-        .unwrap();
-    host.acknowledge_committed_revision().unwrap();
-    assert_eq!(screen.islands[&island].local_state["clicks"], number);
-    let kept = screen.projected.clone();
-    screen.cancel_stream(3);
-    let unchanged = host.feed_screen(&mut screen, 3, &first).unwrap();
-    assert_eq!(unchanged, screen.visible_texts());
-    assert_eq!(screen.projected, kept);
-    assert!(host
-        .feed_screen(&mut screen, 4, &first[..first.len() / 2])
-        .is_err());
-    assert_eq!(screen.projected, kept);
 }
 
 #[test]

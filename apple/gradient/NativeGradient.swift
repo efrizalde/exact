@@ -57,7 +57,7 @@ import QuartzCore
     if let owner = layer.superlayer, scheme != dark { paint(owner, dark: dark) }
   }
 
-  func paint(_ owner: CALayer, dark: Bool) {
+  func paint(_ owner: CALayer, dark: Bool, bounds: CGRect? = nil) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
@@ -81,7 +81,7 @@ import QuartzCore
       }
       scheme = dark
     }
-    layer.frame = owner.bounds
+    layer.frame = bounds ?? owner.bounds
     layer.contentsScale = owner.contentsScale
     layer.cornerRadius = owner.cornerRadius
     layer.maskedCorners = owner.maskedCorners

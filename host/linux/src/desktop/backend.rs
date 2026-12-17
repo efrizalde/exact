@@ -33,6 +33,10 @@ impl Surface<'_> {
 }
 
 pub(super) trait Backend {
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    fn take_reload(&mut self) -> bool {
+        false
+    }
     #[cfg(feature = "commands")]
     fn report(&mut self, _: &mut windows::Port) {}
     #[cfg(feature = "account")]
@@ -45,6 +49,12 @@ pub(super) trait Backend {
     }
     fn picture(&mut self, _now: f64) -> Result<Option<crate::Frame>, String> {
         Ok(None)
+    }
+    #[cfg(feature = "canvas-trial")]
+    fn canvases(&self, _: &mut HashMap<u32, raster::Photo>) {}
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    fn projections(&self, _: &[Control]) -> Result<Vec<canvas::Layer>, String> {
+        Ok(Vec::new())
     }
     fn durable(&self) -> bool {
         false
@@ -154,8 +164,20 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
+            #[cfg(feature = "activities")]
+            Action::Activity(event) => {
+                if let Some(service) = self.activities.as_mut() {
+                    service.event(event, &mut self.engine)?;
+                }
+                self.settle()
+            }
             #[cfg(feature = "reader-trial")]
             Action::Measured(value) => self.size_document(*value),
+            #[cfg(feature = "guest-trial")]
+            Action::Message(value) => {
+                value.apply(&mut self.engine)?;
+                self.settle()
+            }
             #[cfg(feature = "commands")]
             Action::Active(focused) => {
                 if self.engine.set_window_focus(focused) != exact_engine_api::Verdict::Accepted {
@@ -228,18 +250,25 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn deadline(&mut self) -> Option<f64> {
         let due = self.deadline();
-        #[cfg(feature = "query-clock")]
+        #[cfg(feature = "activities")]
+        let due = activity::next_deadline(self.activities.as_deref_mut(), due);
+        #[cfg(feature = "wall-clock")]
         if let Some(clock) = &self.wall {
             return Some(due.map_or(clock.next, |at| at.min(clock.next)));
         }
         due
     }
     fn wake(&mut self, now: f64) -> Result<(), String> {
-        #[cfg(feature = "query-clock")]
+        #[cfg(feature = "wall-clock")]
         if let Some(clock) = &mut self.wall {
             if clock.refresh(now, &mut self.engine)? {
                 self.settle()?;
             }
+        }
+        #[cfg(feature = "activities")]
+        if let Some(service) = self.activities.as_mut() {
+            service.advance(now)?;
+            self.settle()?;
         }
         self.wake(now)
     }

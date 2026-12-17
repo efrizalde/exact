@@ -1,7 +1,8 @@
-//! Session-scoped host delivery controller shared by Apple and Android hosts
+//! Session-scoped host delivery controller shared by native hosts
 //! (LLP 1172.014 E1, E3, E4, E5; LLP 1193 D1; P11, P12).
 #![forbid(unsafe_code)]
 
+pub use crate::boot::STABILITY_MS;
 use crate::{
     decode_hex, encode_hex, ActiveRelease, BinaryEnvelope, Blob, BlobDigest, BootId,
     BundleManifest, CrashMarker, Delivery, DeliveryBootstrap, EmbeddedBundle, Error, Generation,

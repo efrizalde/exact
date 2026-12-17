@@ -1,0 +1,56 @@
+style FooterItem:
+  display="flex" align-items="center" gap=6 padding="4px 8px" margin="-4px -8px" border-radius="var(--radius-md)" color="var(--color-icon-default)" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+style FooterLink:
+  font-size="var(--text-xs)" font-weight=500 line-height=1.6 color="var(--color-text-secondary)"
+
+style ThemeOption:
+  display="flex" align-items="center" justify-content="center" padding=6 border-radius="var(--radius-full)" color="var(--color-icon-tertiary)" cursor="pointer" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+style ThemeOptionActive:
+  display="flex" align-items="center" justify-content="center" padding=6 border-radius="var(--radius-full)" background-color="var(--color-background-element)" color="var(--color-text-default)" cursor="pointer" transition="background-color 120ms ease, color 120ms ease"
+  :hover:
+    background-color="var(--color-background-element)"
+    color="var(--color-text-default)"
+
+component ThemeButton:
+  props:
+    value: string
+    label: string
+    icon: string
+    active: bool
+  view:
+    button appearance="none" role="radio" aria-checked=active aria-label=label title=label class=(active ? ThemeOptionActive : ThemeOption) testId=`theme-${value}`:
+      image icon aria-hidden=true width=14 height=14
+
+component Footer:
+  props:
+    year: string
+  view:
+    footer appearance="none" display="flex" flex-wrap="wrap" align-items="center" justify-content="space-between" gap=16
+      padding-top=36 border-top="0.5px solid var(--color-border-secondary)" testId="footer"
+      row flex-wrap="wrap" gap=16 align-items="center":
+        text font-size="var(--text-xs)" font-weight=500 line-height=1.6 color="var(--color-text-secondary)" testId="copyright":
+          text `© ${year} `
+          text "Expo" href="https://expo.dev" color="var(--color-text-secondary)" testId="copyright-expo"
+        link href="https://github.com/expo/exact" class=FooterItem:
+          row align-items="center" gap=6:
+            image "symbol:icon.github" aria-hidden=true font-size="var(--text-sm)"
+            text "GitHub" class=FooterLink
+        link href="https://exact.expo.dev/llms.txt" target="_blank" class=FooterItem testId="footer-llms":
+          row align-items="center" gap=6:
+            image "symbol:icon.file" aria-hidden=true width="1.05rem" height="1.05rem"
+            text "View llms.txt" class=FooterLink
+        link href="https://expo.dev/privacy" class=FooterItem testId="footer-privacy":
+          row align-items="center":
+            text "Privacy policy" class=FooterLink
+      row role="radiogroup" aria-label="Theme" gap=4 padding=4 border="0.5px solid var(--color-border-default)" border-radius="var(--radius-full)" background-color="var(--color-background-default)":
+        ThemeButton(value="system", label="System theme", icon="symbol:icon.contrast", active=true)
+        ThemeButton(value="light", label="Light theme", icon="symbol:icon.sun", active=false)
+        ThemeButton(value="dark", label="Dark theme", icon="symbol:icon.moon", active=false)

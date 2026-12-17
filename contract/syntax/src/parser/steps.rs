@@ -1145,13 +1145,35 @@ impl Parser<'_> {
                         return self.err(
                             "syntax-expected-step",
                             format!(
-                                "`expect` reads `tree`, `text`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, or `no failures`, found {}",
+                                "`expect` reads `tree`, `text`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, or `no failures`, found {}",
                                 describe(&other)
                             ),
                         )
                     }
                 };
                 match what.as_str() {
+                    "drag" => {
+                        let target = self.str_lit("a drag source testId")?;
+                        let present = self.at_ident("has");
+                        let kind = if self.at_ident("none") {
+                            self.next();
+                            None
+                        } else if present || self.at_ident("missing") {
+                            self.next();
+                            Some(self.str_lit("a drag representation type")?)
+                        } else {
+                            return self.err("syntax-expected-step", "use `has`, `missing` or `none` after the drag source");
+                        };
+                        let mut name = None;
+                        let mut value = None;
+                        if present && self.eat_punct("==") {
+                            value = Some(self.str_lit("the exact offered value")?);
+                        } else if present && self.at_ident("name") {
+                            self.next();
+                            name = Some(self.str_lit("the exported file name")?);
+                        }
+                        Step::ExpectDrag { target, kind, present, value, name, span }
+                    }
                     "refusal" => Step::ExpectRefusal { target: self.str_lit("a mutation name")?, span },
                     "tree" => {
                         let present = if self.at_ident("has") {
@@ -1325,7 +1347,7 @@ impl Parser<'_> {
                         };
                         return self.err(
                             "syntax-expected-step",
-                            format!("`expect` reads `tree`, `text`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `request`, `no requests`, or `no failures`, not `{other}`{hint}"),
+                            format!("`expect` reads `tree`, `text`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `request`, `no requests`, or `no failures`, not `{other}`{hint}"),
                         );
                     }
                 }

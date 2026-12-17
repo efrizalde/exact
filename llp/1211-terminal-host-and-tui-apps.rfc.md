@@ -70,13 +70,16 @@ Under `rules/DEFERRED.md` and LLP 1207 D8, public beta targets Web, iOS, and And
 Instead, `host/terminal` follows `scene/focus`'s separate-crate companion pattern:
 
 - Leave `scene/tables/scene.json`'s default catalogue unchanged (`0 B` impact on Web, iOS, and Android).
-- At `CoreEngine` revision commit time, a terminal-only companion extractor (linked only by `host/terminal`) captures a `TerminalCompanion` record stamped with `revision: u64` containing:
+- At revision commit, the terminal and shared CPU display hosts use the same `TerminalCompanion` extractor. Its record carries the scene revision and these facts.
   - ordered `open_modals: Vec<String>` (preserving opening order, unlike a `BTreeSet`),
+  - the presence of a submit handler on a single-line field and field preferences for `inputmode`, `maxlength` in UTF-16 units and light and dark `::placeholder` colors (LLP 1197 D2). Publish a revision even when only a limit, hint or color changes.
   - per-node optional metadata (`id`, `test_id`, `href`, `aria_keyshortcuts`, `placeholder`, `secure`, `value`, `role_log`, `aria_busy`, `markup_markdown`, `image_source`),
   - per-node terminal visual decorations (`border_style`, `opacity`, `text_decoration`, `font_slant`, `white_space`, `text_overflow`, `z_index`),
   - per-scroller content bounds (`content_width`, `content_height`) for scroll clamping and scrollbar rendering.
 - The terminal keeps the complete node map. A pixel display can omit an opaque passive box with no other metadata (LLP 1231 D3). Compare a later metadata-only update to the omitted defaults so changing opacity alone can publish a revision.
 - `host/terminal` applies `(Revision, TerminalCompanion)` as one atomic pair, paints into `Grid` + `Painted`, flushes the ANSI bytes (or `vt100` stream), and only *after* flush activates the new `Painted` hit map and acknowledges `revision`.
+
+After resolving a live companion handler, refresh the frames its action can read from the current scene. Use the same geometry read as native action dispatch. Skip frame collection for plans without geometry reads. A drag that spans a viewport change must compare the release point to the newly displayed frame (LLP 1263.003 D1).
 
 ### D4. Rich text without an inline-layout engine rewrite
 

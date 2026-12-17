@@ -468,6 +468,17 @@ fn scroll_actions_follow_movement_and_keep_bound_arguments() {
     }
 }
 
+const VERTICAL_SCROLL: &str = r#"component App
+  state position = ""
+  action moved(x: number, y: number)
+    position = `${x}:${y}`
+  view
+    column width="100%" height="100%"
+      scroll width=240 height=100 testId="list" scroll=moved
+        column width=120 height=400 flex-shrink=0
+          text "Body"
+"#;
+
 #[test]
 fn scroll_actions_report_plain_horizontal_pages_and_vertical_offsets() {
     let src = r#"component App
@@ -493,17 +504,7 @@ fn scroll_actions_report_plain_horizontal_pages_and_vertical_offsets() {
             turn.writes
         );
     }
-    let src = r#"component App
-  state position = ""
-  action moved(x: number, y: number)
-    position = `${x}:${y}`
-  view
-    column width="100%" height="100%"
-      scroll width=240 height=100 testId="list" scroll=moved
-        column width=120 height=400 flex-shrink=0
-          text "Body"
-"#;
-    let (mut engine, node) = boot(src);
+    let (mut engine, node) = boot(VERTICAL_SCROLL);
     scroll_and_take(&mut engine, node, ScrollMotion::By(63.));
     let turn = engine.turns(0).pop().unwrap();
     assert!(
@@ -1305,4 +1306,31 @@ fn native_event_scroll_defers_scrollend_to_completed_observation() {
         Verdict::Accepted
     );
     assert_eq!(text_of(&mut engine, "summary"), "200:1");
+}
+
+#[test]
+fn pull_to_zoom_observes_native_overscroll_and_release_without_moving_the_document() {
+    let (mut engine, list) = boot_report(VERTICAL_SCROLL);
+    for (offset, expected) in [
+        ("-42/300", Some("0:-42")),
+        ("-42/300", None),
+        ("0/300", Some("0:0")),
+        ("-20/300", Some("0:-20")),
+    ] {
+        assert_eq!(
+            report(&mut engine, list, offset, exact_scene::Phase::Changed),
+            Verdict::Accepted
+        );
+        let writes = engine.turns(0).pop().unwrap().writes;
+        match expected {
+            Some(value) => assert!(writes.iter().any(|w| w.value.contains(value)), "{writes:?}"),
+            None => assert!(writes.is_empty(), "{writes:?}"),
+        }
+    }
+    scroll_and_take(&mut engine, list.node, ScrollMotion::By(12.));
+    let writes = engine.turns(0).pop().unwrap().writes;
+    assert!(
+        writes.iter().any(|w| w.value.contains("0:12")),
+        "{writes:?}"
+    );
 }

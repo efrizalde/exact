@@ -30,7 +30,11 @@ pub struct Count {
 
 pub(super) const FILE: &str = "loop/tables/privacy-exemptions.toml";
 
-pub(super) fn apply(inputs: &Inputs, report: &mut CheckReport) -> Result<(), String> {
+pub(super) fn apply(
+    inputs: &Inputs,
+    report: &mut CheckReport,
+    categories: &[String],
+) -> Result<(), String> {
     let path = FILE;
     let text = inputs
         .get(path)
@@ -84,8 +88,15 @@ pub(super) fn apply(inputs: &Inputs, report: &mut CheckReport) -> Result<(), Str
         *report.by_directory.entry(finding.file.split('/').next().unwrap().into()).or_default() +=
             1;
     }
-    let stale: Vec<_> =
-        report.exemptions.iter().filter(|row| row.exempted_lines == 0).map(|row| row.row).collect();
+    // A local run without the external list cannot establish that an
+    // external rule went unused. The queue still requires the full list.
+    let stale: Vec<_> = report
+        .exemptions
+        .iter()
+        .filter(|row| row.exempted_lines == 0)
+        .filter(|row| report.unchecked.is_empty() || categories.contains(&row.category))
+        .map(|row| row.row)
+        .collect();
     // A row is reported at its own `[[exemption]]` header.
     let headers: Vec<usize> = text
         .lines()

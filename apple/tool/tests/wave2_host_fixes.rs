@@ -736,6 +736,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 
@@ -908,6 +909,23 @@ struct StyleCornerClipMain {
       box.hitTest(CGPoint(x: 60, y: 40), with: nil) === childBtn,
       "hitTest inside rounded SceneBox interior must hit child control"
     )
+
+    // A link around an image also receives its clip before its frame.
+    host.views[3] = childBtn
+    for width: CGFloat in [120, 196] {
+      let size = CGSize(width: width, height: 80)
+      let rect = CGRect(origin: .zero, size: size)
+      s.nodes[3] = ExactSceneNode(node: 3, flags: SceneFlag.pressable, frame: rect)
+      s.clips[3] = ExactSceneClipRect(width: Float(width), height: 80)
+      s.paints[3] = uniformPaint
+      if width == 120 { childBtn.frame = .zero }
+      host.style(3)
+      childBtn.frame = rect
+      let mask = childBtn.layer.mask as? CAShapeLayer
+      check(mask?.frame == rect, "control clip retained its previous bounds")
+      check(mask?.path?.contains(CGPoint(x: 1, y: 1)) == false, "control lost its corner")
+      check(mask?.path?.contains(CGPoint(x: width - 1, y: 40)) == true, "control lost its edge")
+    }
 
     // 4. Plain SceneScroll with ClipRect and NO border-radius keeps zero masks & zero cornerRadius!
     let plainScroll = SceneScroll(frame: CGRect(x: 150, y: 0, width: 100, height: 48))
@@ -1209,14 +1227,34 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     );
     for (from, to, failure) in [
         (
-            "page = secondary?.topViewController",
-            "page = nil",
-            "results kept the proposed sidebar width",
+            "return [pane] + pages.dropFirst(index + 1)",
+            "return [pane] + pages",
+            "Back lost its native search destination",
         ),
         (
-            "[.flexibleWidth, .flexibleHeight]",
-            "[]",
-            "results missed a native column resize",
+            "if base == 0 { return [pane] + pages }",
+            "if base == 0 { return pages }",
+            "an empty detail became a Back step",
+        ),
+        (
+            "nav.viewControllers.first as? ResultPane\n}",
+            "nav.topViewController as? ResultPane\n}",
+            "a push lost the large-title root",
+        ),
+        (
+            "return pane.route",
+            "return nil",
+            "results lost their search route",
+        ),
+        (
+            "navigationItem.largeTitleDisplayMode = .always",
+            "navigationItem.largeTitleDisplayMode = .never",
+            "missing native results title",
+        ),
+        (
+            "nav.setNavigationBarHidden(priorBar.hidden, animated: false)",
+            "nav.setNavigationBarHidden(false, animated: false)",
+            "dismissal changed the covered page",
         ),
         (
             "nav.navigationBar.window != nil && ",
@@ -1252,7 +1290,13 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("spring_link");
-    compile_swift(&[&source, &hit, &offer, &lift, &probe], &[], &bin);
+    let path = root.join("apple/swift/LocalDrop.swift");
+    let drop = root.join("apple/swift/DropLinks.swift");
+    compile_swift(
+        &[&source, &hit, &offer, &lift, &path, &drop, &probe],
+        &["REPORTS"],
+        &bin,
+    );
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime, verified compilation only");
         return;
@@ -1269,6 +1313,9 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
     let source = fs::read_to_string(repo_root().join("apple/swift/GroupedLines.swift")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let harness = repo_root().join("apple/tool/tests/appearance/GroupedLineProbe.swift");
+    let source = source
+        + "\n"
+        + &fs::read_to_string(repo_root().join("apple/swift/SidebarList.swift")).unwrap();
     let file = tmp.path().join("Lines.swift");
     let sim = acquire_simulator();
     for (name, before, after) in [
@@ -1278,6 +1325,14 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
         ("top", "site.grouped_edges & 2 == 0", "true"),
         ("bottom", "site.grouped_edges & 4 == 0", "true"),
         ("retire", "old?.removeFromSuperlayer()", "_ = old"),
+        ("offset", "force: descendants", "force: true"),
+        ("ambiguous", "matches.count == 1", "!matches.isEmpty"),
+        (
+            "restore",
+            "content?.isOpaque = saved.1",
+            "content?.isOpaque = false",
+        ),
+        ("card", "if sidebarCard(host, card)", "if false"),
     ] {
         let changed = source.replacen(before, after, 1);
         assert_eq!(changed == source, name == "positive", "{name}");
@@ -1297,5 +1352,57 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
+    let root = repo_root();
+    let source = root.join("apple/swift/ArrangementBar.swift");
+    let probe = root.join("apple/tool/tests/navigation/ArrangementChecks.swift");
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("arrangement");
+    compile_swift(&[&source, &probe], &[], &bin);
+    let Some(sim) = acquire_simulator() else {
+        eprintln!("no simulator runtime; verified compilation only");
+        return;
+    };
+    let result = run_on_sim(&sim, &bin);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{result:?}");
+    if stdout.contains("Requires iOS 27.1") {
+        eprintln!("arrangement controllers require iOS 27.1");
+        return;
+    }
+    assert!(stdout.contains("Arrangement settings passed"), "{result:?}");
+    let text = fs::read_to_string(source).unwrap();
+    let seed = tmp.path().join("ArrangementBar.swift");
+    for (from, to, failure) in [
+        (
+            "prefersLargeTitles = true",
+            "prefersLargeTitles = false",
+            "large title",
+        ),
+        (
+            "minimizationBehavior = .onScrollDown",
+            "minimizationBehavior = .never",
+            "minimization",
+        ),
+        (
+            "safeAreaAdjustment = .disabled",
+            "safeAreaAdjustment = .automatic",
+            "safe area",
+        ),
+        ("scroll = secondary", "scroll = primary", "secondary scroll"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        fs::write(&seed, text.replace(from, to)).unwrap();
+        let mutant = tmp.path().join("mutant");
+        compile_swift(&[&seed, &probe], &[], &mutant);
+        let result = run_on_sim(&sim, &mutant);
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stderr).contains(failure),
+            "{from}: {result:?}"
+        );
     }
 }

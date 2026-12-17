@@ -76,6 +76,19 @@ extension Observe {
               && abs(motion.travel - stock.travel) <= 0.10,
             "pop-animation", "Slide \(motion) differs from stock \(stock)")
         }
+        try press(app, "Open hidden", "hidden-setup")
+        try visible(app.staticTexts["Hidden detail"], "hidden-setup", "Hidden detail did not mount")
+        try require(
+          !app.navigationBars.firstMatch.isHittable, "hidden-setup", "Bar remained visible")
+        swipeNativeBack(app)
+        try visible(
+          app.staticTexts["Home calls 2"], "hidden-back", "Hidden bar blocked the edge swipe")
+        if #available(iOS 26.0, *) {
+          try press(app, "Open hidden", "retry-setup")
+          try checkHiddenRetry(app)
+          try visible(
+            app.staticTexts["Home calls 2"], "hidden-retry", "The second swipe did not pop")
+        }
         try require(seed.isEmpty, "escaped-seed", seed)
         print(
           "NAVIGATION FORMS GUARD ONLY \(profile.name): GuardedNavigationController, edge swipe stayed, refused Back stayed for \(refused.count) frames, allowed \(allowed), cleared \(cleared), stock \(stock)"
@@ -90,5 +103,25 @@ extension Observe {
         XCTFail("\(profile.name): \(error)")
       }
     }
+  }
+
+  @MainActor
+  private func checkHiddenRetry(_ app: XCUIApplication) throws {
+    let detail = app.staticTexts["Hidden detail"]
+    try visible(detail, "retry-setup", "Hidden detail did not mount")
+    // The application and the open window can have different orientations.
+    let window = app.windows.firstMatch
+    func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+      window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+    }
+    point(0.26, 0.48).press(
+      forDuration: 0.05, thenDragTo: point(0.38, 0.48), withVelocity: 180, thenHoldForDuration: 0.5)
+    try visible(detail, "hidden-cancel", "A short swipe closed the page")
+    point(0.4, 0.72).press(forDuration: 0.05, thenDragTo: point(0.4, 0.2))
+    point(0.7, 0.4).press(forDuration: 0.05, thenDragTo: point(0.25, 0.4))
+    app.buttons["Check tap"].tap()
+    try visible(app.staticTexts["Tap received"], "hidden-tap", "The page lost the next tap")
+    point(0.2, 0.48).press(
+      forDuration: 0.05, thenDragTo: point(0.86, 0.48), withVelocity: 1340, thenHoldForDuration: 0)
   }
 }

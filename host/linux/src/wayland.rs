@@ -249,11 +249,18 @@ where
     }
 }
 
-impl Surface {
-    fn size(&self) -> Option<(u32, u32)> {
-        self.buffers.as_ref().map(|buffers| buffers.size)
-    }
+#[cfg(test)]
+mod tests;
 
+/// The shared buffer uses little-endian XRGB words. Borrow them when the frame already matches.
+fn xrgb(pixels: &[u32]) -> std::borrow::Cow<'_, [u8]> {
+    if cfg!(target_endian = "little") {
+        return bytemuck::cast_slice(pixels).into();
+    }
+    std::borrow::Cow::Owned(pixels.iter().flat_map(|p| p.to_le_bytes()).collect())
+}
+
+impl Surface {
     /// Paint the session into a buffer the compositor is not reading and commit it. With
     /// both buffers held, the frame waits for one to come back.
     fn show<
@@ -277,7 +284,7 @@ impl Surface {
         let frame = dense.as_ref().unwrap_or(&painted.frame);
         let size = (frame.width, frame.height);
         let bytes = (size.0 * size.1 * 4) as usize;
-        if self.size() != Some(size) {
+        if self.buffers.as_ref().map(|b| b.size) != Some(size) {
             let fd: OwnedFd =
                 rustix::fs::memfd_create("exact-frame", rustix::fs::MemfdFlags::CLOEXEC)
                     .map_err(|e| format!("no memory for the frame: {e}"))?;
@@ -295,22 +302,17 @@ impl Surface {
             };
             let each = [(buffer(0), false), (buffer(1), false)];
             pool.destroy();
-            for (old, _) in self
-                .buffers
-                .take()
-                .map(|old| old.each)
-                .into_iter()
-                .flatten()
-            {
-                old.destroy();
+            if let Some(old) = self.buffers.replace(Buffers { file, size, each }) {
+                for (buffer, _) in old.each {
+                    buffer.destroy();
+                }
             }
-            self.buffers = Some(Buffers { file, size, each });
         }
         let buffers = self.buffers.as_mut().expect("the buffers were just made");
         let Some(free) = buffers.each.iter().position(|(_, held)| !held) else {
             return Ok(());
         };
-        let pixels: Vec<u8> = frame.pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+        let pixels = xrgb(&frame.pixels);
         let written = buffers.file.write_all_at(&pixels, (free * bytes) as u64);
         written.map_err(|e| format!("the frame could not be written: {e}"))?;
         buffers.each[free].1 = true;

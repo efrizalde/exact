@@ -476,7 +476,7 @@ fn inspect_inner(
         }
     }
     inputs::prefetch(report.findings.iter().filter_map(|f| inputs.get(&f.file)))?;
-    exemptions::apply(inputs, &mut report)?;
+    exemptions::apply(inputs, &mut report, &patterns.categories)?;
     if let Some(input) = inputs.get("owners.toml") {
         let owners = crate::owners::Owners::parse(
             std::str::from_utf8(input.bytes()?).map_err(|e| e.to_string())?,

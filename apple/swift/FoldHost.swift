@@ -235,7 +235,7 @@ final class FoldHost {
     let kb = Self.sampleKeyboardHeight(of: view)
     let gap = Self.keyboardGap(of: view, height: kb)
     let barEdge = Self.verticalBarEdgeRaw(of: view)
-    return viewportPreferences(view) != last.sample.preferences
+    return (viewportPreferences(view) | arrangementCapability(view)) != last.sample.preferences
       || !Self.sameRegions(regions, last.sample.regions) || !Self.sameFold(fold, last.sample.fold)
       || kb != last.sample.keyboard_height || gap != last.keyboardGap || barEdge != last.barEdge
   }
@@ -260,7 +260,7 @@ final class FoldHost {
       regions: regions,
       keyboard_height: kb,
       fold: fold,
-      preferences: viewportPreferences(view)
+      preferences: viewportPreferences(view) | arrangementCapability(view)
     )
     let result = exact_session_resize_placed(session, &sample, gap)
     if result >= 0 {
@@ -299,3 +299,5 @@ final class FoldHost {
 // Products with no preference reads omit the observers and UIKit queries.
 @inline(__always) private func viewportPreferences<T: UIView>(_: T) -> UInt32 { 0 }
 @inline(__always) private func observeViewportPreferences<T: UIView>(_: T, active: Bool) {}
+
+@inline(__always) private func arrangementCapability<T: UIView>(_: T) -> UInt32 { 0 }

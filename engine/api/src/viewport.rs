@@ -266,7 +266,7 @@ pub struct ViewportSample {
     pub regions: LayoutRegions,
     pub keyboard_height: f32,
     pub fold: ViewportFold,
-    /// System preferences in the bit order of plan analysis's viewport Preferences.
+    /// System preferences in plan order. Bit 31 marks a linked, available pane controller.
     pub preferences: u32,
 }
 

@@ -73,6 +73,10 @@ fn verification_replay_opens_the_origin_notes_collection() {
         call(&client, Op::TestValue("draft".into())).unwrap(),
         Answer::TestValue(Err(_))
     ));
+    assert!(matches!(
+        call(&client, Op::DragOffer("add".into())).unwrap(),
+        Answer::DragOffer(Err(_))
+    ));
     let sources = crate::authored::Sources::read(&app).unwrap();
     let source_revision = sources.publication_contract_revision().unwrap();
     let refusal = client
@@ -1337,4 +1341,70 @@ fn date_input_commit_survives_checkpoint_reopen_when_change_refuses() {
         },
     )
     .unwrap();
+}
+
+#[test]
+fn authored_drag_reads_the_live_offer_without_lifting_the_link() {
+    let app = r#"component App:
+  state active = true
+  state lifted = false
+  action switchOff:
+    active = false
+  action lift:
+    lifted = true
+  view:
+    column:
+      link href="/one" testId="card" draggable=active dataTransfer=DataTransfer(text="Café", html="<b>Café</b>", pictures=["assets/a.jpg"], type="x-exact/place", data="É1") dragstart=lift:
+        text "A different caption"
+      link href="/two" testId="photos" draggable=true dataTransfer=DataTransfer(files=["assets/a.jpg", "assets/b b.png"], names=["A", "B"]):
+        text "Photos"
+      button "Hide" testId="off" press=switchOff
+"#;
+    let script = r#"test "live"
+  clock settle
+  expect drag "card" has "text/plain" == "Café"
+  expect drag "card" has "text/html" == "<b>Café</b>"
+  expect drag "card" has "x-exact/place" == "É1"
+  expect drag "card" missing "image/jpeg"
+  expect drag "photos" has "image/jpeg" name "A.jpg"
+  expect drag "photos" has "image/png" name "B.png"
+  expect drag "photos" missing "text/plain"
+  expect state lifted == false
+  tap "off"
+  clock settle
+  expect drag "card" none
+"#;
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"), app).unwrap();
+    std::fs::create_dir(dir.0.join("assets")).unwrap();
+    for file in ["a.jpg", "b b.png"] {
+        std::fs::write(dir.0.join("assets").join(file), [1]).unwrap();
+    }
+    let run = |src: &str| {
+        std::fs::write(dir.0.join("app.test.contract"), src).unwrap();
+        exact_test(&dir.0, "app.test.contract")
+    };
+    let result = run(script);
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    for (before, after) in [
+        ("Café", "Cafe"),
+        ("É1", "É2"),
+        (r#"missing "image/jpeg""#, r#"has "image/jpeg""#),
+        ("B.png", "A.jpg"),
+        (r#""card" none"#, r#""gone" none"#),
+        (r#""card" none"#, r#""photos" none"#),
+    ] {
+        let changed = script.replacen(before, after, 1);
+        let failed = run(&changed);
+        assert!(!failed.findings.is_empty(), "{after}");
+    }
+    std::fs::remove_file(dir.0.join("assets/b b.png")).unwrap();
+    let bad = run(script);
+    assert!(
+        bad.findings
+            .iter()
+            .any(|f| f.message.contains("invalid bundled drag file")),
+        "{:?}",
+        bad.findings
+    );
 }

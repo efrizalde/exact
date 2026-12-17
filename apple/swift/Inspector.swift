@@ -29,9 +29,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   private weak var sidebar: UINavigationController?
 
   func share(_ primary: UINavigationController, frames: [CGRect]) -> Bool {
-    guard frames.count == 2, !frames[0].isEmpty, !frames[1].isEmpty,
-      frames[0].maxX == frames[1].minX || frames[1].maxX == frames[0].minX,
-      let parent, let host,
+    guard adjacentSplitColumns(frames), let parent, let host,
       sidebar === primary || (primary.parent === parent && primary.view.superview === host)
     else {
       releaseSidebar()
@@ -55,6 +53,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
     }
     if sidebar !== primary {
       releaseSidebar()
+      preserveSidebarEdit(primary)
       primary.willMove(toParent: nil)
       primary.view.removeFromSuperview()
       primary.removeFromParent()
@@ -70,6 +69,8 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
 
   private func releaseSidebar() {
     guard let primary = sidebar, let parent, let host else { return }
+    preserveSidebarEdit(primary)
+    refreshSidebar(host, primary, nil, force: false)
     sidebar = nil
     setViewController(nil, for: .primary)
     preferredDisplayMode = .secondaryOnly
@@ -238,14 +239,42 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   }
 }
 
+private func adjacentSplitColumns(_ frames: [CGRect]) -> Bool {
+  guard frames.count == 2,
+    !frames[0].isEmpty, !frames[1].isEmpty
+  else { return false }
+  return frames[0].maxX == frames[1].minX || frames[1].maxX == frames[0].minX
+}
+
+@MainActor func emptyDetailFrames(
+  _ host: SessionView, outlet: UInt32, projected: () -> [CGRect]
+) -> [CGRect]? {
+  guard #available(iOS 26.0, *), host.traitCollection.horizontalSizeClass == .regular,
+    let primary = host.navigation[outlet], primary.viewControllers.count == 1,
+    let tag = primary.topViewController?.viewIfLoaded?.tag, let id = UInt32(exactly: tag),
+    let entry = host.entryByNode[id], entry.outlet == outlet,
+    host.routeSplitWidths()[entry.route] != nil
+  else { return nil }
+  let frames = projected()
+  return adjacentSplitColumns(frames) ? frames : nil
+}
+
 @MainActor func shareSplitColumns(
   _ primary: UINavigationController, _ secondary: UINavigationController, _ frames: [CGRect]
 ) -> Bool {
   guard #available(iOS 26.0, *), let split = secondary.splitViewController as? DetailSplit else {
     return false
   }
-  return split.share(primary, frames: frames)
+  let shared = split.share(primary, frames: frames)
+  if shared, let host = split.host { refreshSidebar(host, primary, secondary, force: false) }
+  return shared
 }
+
+@inline(__always) private func preserveSidebarEdit<T: UIViewController>(_ primary: T) {}
+
+@inline(__always) private func refreshSidebar<T: UIView>(
+  _: T, _: UINavigationController, _: UINavigationController?, force: Bool
+) {}
 
 @MainActor func makeColumnContainer(_ host: SessionView, _ nav: UINavigationController)
   -> UIViewController

@@ -45,6 +45,18 @@ extension SessionView {
 
   func presentColourScopes(_ revision: Revision, mounted: [UInt32]) {
     guard let snapshot else { return }
+    func accent(_ scope: ExactSceneColourScope?) -> UIColor? {
+      let tint: UIColor?
+      switch SceneScopeAccent(rawValue: scope?.accent ?? 0)! {
+      case .inherit: tint = nil
+      case .auto:
+        tint = UIColor { [weak self] traits in
+          (self?.window?.tintColor ?? .systemBlue).resolvedColor(with: traits)
+        }
+      case .rgba: tint = packedControlColour(scope!.light, scope!.dark)
+      }
+      return tint
+    }
     var removed = Set(
       revision.removals.filter { $0.table == SceneTable.colourscope.rawValue }
         .map { UInt32(truncatingIfNeeded: $0.key) })
@@ -84,15 +96,7 @@ extension SessionView {
         if #available(iOS 17, *) { view.updateTraitsIfNeeded() }
         appearanceChanges.append(id)
       }
-      let tint: UIColor?
-      switch SceneScopeAccent(rawValue: scope?.accent ?? 0)! {
-      case .inherit: tint = nil
-      case .auto:
-        tint = UIColor { [weak self] traits in
-          (self?.window?.tintColor ?? .systemBlue).resolvedColor(with: traits)
-        }
-      case .rgba: tint = packedControlColour(scope!.light, scope!.dark)
-      }
+      let tint = accent(scope)
       #if IMAGES
         if let image = view as? SceneImageView {
           image.scopeTint = tint
@@ -100,6 +104,27 @@ extension SessionView {
         }
       #endif
       view.tintColor = tint
+    }
+    // A navigation controller can mount a route outside its logical ancestors.
+    // Bridge the nearest accent once at that boundary. UIKit handles descendants.
+    if !ids.isEmpty {
+      for entry in entryByNode.values {
+        var changed = ids.contains(entry.node)
+        var parent = snapshot.parent(entry.node)
+        var inherited: ExactSceneColourScope?
+        while let id = UInt32(exactly: parent) {
+          changed = changed || ids.contains(id)
+          if installedColourScopes.contains(id),
+            let scope: ExactSceneColourScope = snapshot.row(id, .colourscope),
+            SceneScopeAccent(rawValue: scope.accent) != .inherit
+          {
+            inherited = scope
+            break
+          }
+          parent = snapshot.parent(id)
+        }
+        if changed { routeScopeRoot(self, entry.visit)?.tintColor = accent(inherited) }
+      }
     }
     // UIKit resolves dynamic colours on views. A CALayer stores resolved CGColors.
     for id in snapshot.subtree(appearanceChanges) {

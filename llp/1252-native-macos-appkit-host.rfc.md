@@ -40,6 +40,7 @@
 | `1252/mac-worker-replies` | Only the window's engine owner can deliver a reply to Core. Bad bytecode signals launch failure. | `cargo test -p exact-apple-session --features ibex-carrier --test ibex_carrier mac_worker_wakes_the_owner_and_delivers_a_typed_reply` | holds |
 | `1252/mac-list-worker` | Eligible release lists route input, publication and HTTP, Ibex3 or native store replies through one engine worker by default (§8). | `cargo test -p exact-macos --test worker` | holds |
 | `1252/mac-row-images` | Repeated list labels can share pixels while each view retains its own accessibility and selection state (§9). | `cargo test -p exact-macos --test appkit_hardware mail::ibex_mail_on_appkit -- --ignored` | holds |
+| `1252/worker-scroll-turn` | A worker window posts the latest scroll position once before the next batch of input sources even when the run loop skips sleep (§10). | `cargo test -p exact-macos --test navigation_insets appkit_navigation_scroll_keeps_native_range_and_indicator_clearance` | holds |
 | `1252/mac-list-refill` | A vertical worker list reports early to avoid repeated jumps, even inside a widened quiet interval, unless that interval covers the rest of the list in the direction of travel (§10). | `cargo test -p exact-macos --test appkit_hardware mail::ibex_mail_on_appkit -- --ignored` | holds |
 | `1252/mac-scroll-order` | Only disjoint static rows can defer sorting during live worker scrolling. Settlement and accessibility queries restore document order (§11). | `cargo test -p exact-macos --test appkit_hardware mail::ibex_mail_on_appkit -- --ignored` | holds |
 
@@ -283,7 +284,7 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      or the view is recycled. The navigation window checks three sizes,
      corner hits and reuse. Both `scroll_actions` windows inspect the
      rounded strip before and after scrolling.
-   - **Responsive scrolling + `scroll_quiet` safety (Slice 1b):** `SceneScrollView: NSScrollView` sets `isCompatibleWithResponsiveScrolling = true` and **never** reads `exact_snapshot_*` FFI from any `draw(_:)` or `prepareContent(in:)` background tile call (every text/shape view snapshots immutable Swift/CoreText data on the main thread during `apply`). Wheel routing latches on the first movement with a per-event fallback for phase-less mice; scroll reports coalesce once per `CFRunLoopActivity.beforeWaiting`, cache `(revision, bounds, lo, hi)` from `exact_session_scroll_quiet` (unmasked by D1.3!), clamp rubber-band overscroll offsets, and flush final settled offsets on `NSScrollView.didEndLiveScrollNotification` and scrollbar knob-drag end. A mounted list reports its first nonempty viewport and subsequent viewport size changes even at offset zero, so the initial item count cannot leave a tall window partly empty.
+   - **Responsive scrolling + `scroll_quiet` safety (Slice 1b):** `SceneScrollView: NSScrollView` sets `isCompatibleWithResponsiveScrolling = true` and **never** reads `exact_snapshot_*` FFI from any `draw(_:)` or `prepareContent(in:)` background tile call (every text/shape view snapshots immutable Swift/CoreText data on the main thread during `apply`). Wheel routing latches on the first movement with a per-event fallback for phase-less mice; scroll reports coalesce at the run-loop boundary in §10, cache `(revision, bounds, lo, hi)` from `exact_session_scroll_quiet` (unmasked by D1.3!), clamp rubber-band overscroll offsets, and flush final settled offsets on `NSScrollView.didEndLiveScrollNotification` and scrollbar knob-drag end. A mounted list reports its first nonempty viewport and subsequent viewport size changes even at offset zero, so the initial item count cannot leave a tall window partly empty.
    - **AppKit defaults (`plist.rs` & `App.swift`):** Default `window.isRestorable = false` unless restoration is requested, and support `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac` (setting explicit `NSTextContentType` when authored; treated as a hypothesis to verify on hardware during Slice 1b focus benchmarks).
 
 #### Linear backgrounds
@@ -573,6 +574,8 @@ When the window loses key status, end the drag and the hover independently. Send
 
 The document and its route sheets share one primary pointer capture. Only the foreground input window can begin one. Its viewport is the session view in a document and the flipped content pane in a route sheet. Accept only hits inside that viewport. Leave unclaimed events and separate native dialog windows to AppKit.
 
+Use the same viewport for local and text drops. A sheet registers the document’s accepted types on its own pane. Check the destination window before using a drag location. For a text drop, ask the field’s window to install the editor and check the hit again after reading the pasteboard and after changing focus. A covered window cannot supply a point for the front pane.
+
 Link mouse delivery when a press action can accept an argument after
 its bound values. Follow action properties through component uses and
 count the arguments bound at each use. Only the selected mouse binding
@@ -621,6 +624,16 @@ delivery. Compare the pending position and maximum with the
 clip even while its origin is negative inside the leading inset.
 Settle the drag when the gesture ends. Growing the document below
 a stationary row preserves its hover target.
+
+When a horizontal strip and its pane widen together, give AppKit
+the new document size before widening the pane. Otherwise the new
+clip can consume all the travel in the old document. On contraction
+narrow the pane first. Let the native clip enforce the final limit.
+In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`,
+a reader 91 points into an 868-point strip keeps that position as
+the pane grows from 580 to 930 and the document grows to 1159.
+At a document width of 986 only 56 points remain. Report the final
+position and range once without ending a gesture.
 
 Apply `scrollIntoView` after the scene that contains the target. Walk the
 scene from the target out through each enclosing scroll view, including
@@ -852,6 +865,12 @@ Keep the same inset policy while an edge reads zero. AppKit can otherwise adjust
 A change from fixed padding to the same length read from a safe edge can change the credit without publishing a scene. On a successful take with no revision, read the clearance of each mounted primary scroll view again. Use the existing navigation binding and skip unchanged contributions. Apply the same rule on the main thread and on a worker (LLP 1250.001 D3). When a direct session accepts changed window insets without a scene, refresh the binding immediately. For a sheet measurement or withdrawal accepted without a scene, refresh the binding for that route alone. Do so after recording the measurement and before an unrelated scroll report can take another turn. Skip duplicate, refused and queued samples. The worker delivers changed sources and amounts together.
 
 The clip view owns the legal bounds. Its resting origin includes negative leading insets. Report and snap in distances from that origin. Translate back on scripted scrolls and snap settlement. Preserve native elastic scrolling and use the clip view’s own constraint when the document shrinks. Read the used padding and its credit together (LLP 1245.000 S3). Preserve the reading position across a document or credit change. While the document pays for clearance, keep the same row through both AppKit layout and the settled credit update. Before resizing the document, save the clip view’s native origin and which edges it touches. AppKit can lay out a new inset before the final clearance arrives. In the middle of the document, shift the saved origin only by the change in leading padding. Resolve attached edges against the new clip range. Check both axes with full and partial credit in `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`. An indicator change alone must leave the clip position untouched. Preserve a pinned end when the document grows alongside a change in credit. Let AppKit control the position during live scrolling. Clamp within the final range.
+
+Moving a mounted page between a document window and a sheet can change all four safe edges without a new scene. If the document already reads the safe area, apply the same position correction on attachment as on layout. Preserve the document point in the interior and follow the clip limits at either end. With automatic adjustment, let AppKit keep the distance from rest.
+
+During repeated arrow navigation, keep the selected row and its instant reveal in one Core Animation transaction (LLP 1258.001 D3). The transaction spans application, acknowledgement and delivery of the accepted commands. Keep implicit actions disabled only while applying the scene. A commit before the reveal can expose a one-row jump even within one main-thread turn.
+
+Check the displayed window during key repeat. Sample the selection at a fixed column away from text and images. Once the list scrolls, the selected row must stay at its scroll margin until the direction changes or the document reaches an edge. A fresh render of the view hierarchy only shows the final state. On a 728 pt viewport with 36 pt rows, 72 pt scroll padding and a 1 pt inset, the highlight must stay 34 pt tall and its top must stay at 621 pt going down and 73 pt going up while scrolling away from the ends. Reject an intervening frame at 657 or 37 pt.
 
 A burst of scripted reveals inside the quiet range reports the final offset once. Check the report after the 100 ms timer has had a turn to run. A busy turn can pass both the timer’s due date and the end of a single test wait. Reusing the view must cancel any pending report.
 
@@ -2042,6 +2061,15 @@ the list reuse rows leaving the opposite edge. The mail test pins an
 interval of 0.36 viewports ahead. Four steps of 0.08 trigger a report
 at either end and stay quiet in the middle.
 
+A busy main loop can process several batches of input without reaching
+`beforeWaiting`. A worker window uses a single one-shot observer at
+`beforeSources` and `beforeWaiting`. The first of these boundaries posts
+the latest offsets so the worker can refill the list during the next
+batch. No extra wake is needed. A window running Core on the main thread
+keeps the `beforeWaiting` boundary. The AppKit test moves the clip from
+120 back to 110 points and runs one turn with no time to sleep. Only 110
+reaches the worker.
+
 Later movement in the same turn replaces any queued offset, including
 on reversal. Record the reported offset only when the engine accepts
 the post. Recycling the scroll view clears both offsets. Core still
@@ -2116,8 +2144,12 @@ steps and release it as movement slows (LLP 1190 C10).
 A scroll handler receives each position. For a dense list reporting those
 movements, grow the reserve gradually toward two viewports ahead. Allow
 more during acceleration and keep the far row on a turn. Use the remaining
-space inside the fast window for rows already mounted behind the clip
-(LLP 1190 C10). This keeps the opening cost unchanged.
+space inside the fast window for rows already mounted behind the clip.
+When the step fits in one viewport, reserve up to two such steps of
+those rows before filling the forward buffer (LLP 1190 C10). A worker
+reply for the previous direction can then cover a pair of movements
+back through the list without another refill. This leaves the opening
+cost and the 5.2-viewport window limit unchanged.
 
 The mail test holds the quiet interval fixed near the end of the list.
 Small steps and a reversal stay quiet. Two successive movements of 0.17

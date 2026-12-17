@@ -102,11 +102,13 @@ final class SceneImageView: UIImageView {
     }
     if Thread.isMainThread { cancel() } else { DispatchQueue.main.async(execute: cancel) }
   }
+  var listSymbol = false
   var recycledImage = false
   /// The view goes to another item: it returns to what a newly made view holds, whatever its
   /// previous source, so the entering item asks as a new view asks. The leaving item's request
   /// and natural-size callback are dropped by identity.
   func resetRecycledImage() {
+    listSymbol = false
     preferredSymbolConfiguration = nil
     imageEdges = 0
     recycledImage = true
@@ -259,6 +261,8 @@ final class SceneImageView: UIImageView {
   private func updateMode() {
     let mode: UIView.ContentMode
     switch fit {
+    // The slot aligns titles. UIKit draws its configured symbol at its own size.
+    case 2 where listSymbol && displayedImage?.isSymbolImage == true: mode = .center
     case 2: mode = .scaleAspectFit
     case 3: mode = .scaleAspectFill
     case 4: mode = .center

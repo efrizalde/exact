@@ -1,0 +1,17 @@
+component Pickup:
+  state code = "FERN-204"
+  state note = ""
+  action edit(value: string):
+    note = value
+  view:
+    column height="100%" box-sizing="border-box" padding=22 gap=8 background-color="light-dark(#eef4f1, #11241e)":
+      text "RIVER MARKET   /   SATURDAY" color="light-dark(#276150, #93d9bc)" font-size=13 height=18
+      text "Seedling pickup" color="light-dark(#163e34, #f0faf6)" font-size=28 height=38
+      column gap=8 padding=14 background-color="light-dark(#ffffff, #1d332b)" border-radius=12:
+        text "Pickup code" color="light-dark(#26483f, #d4efe3)" font-size=15 height=20
+        input readonly=true value=code aria-label="Pickup code" height=40
+        text "Directions" color="light-dark(#26483f, #d4efe3)" font-size=15 height=20
+        textarea readonly=true value="Meet at the east gate by the river. Look for the green tent and show your pickup code." aria-label="Directions" height=90
+      text "Your note" color="light-dark(#163e34, #f0faf6)" font-size=16 height=22
+      textarea value=note input=edit aria-label="Your note" placeholder="Paste the pickup code here" flex=1 min-height=58
+      text "Closing the window clears your note." color="light-dark(#416459, #bfd9cc)" font-size=14 height=22

@@ -17,6 +17,8 @@ final class Observe: XCTestCase {
     let rows = collect(try app.snapshot())
     let page = rows.filter { $0.node.identifier == "catalogue-page" }
     XCTAssertEqual(page.count, 1)
+    let title = rows.filter { $0.node.identifier == "catalogue-heading" }
+    XCTAssertEqual(title.map { $0.node.elementType }, [.staticText])
     let inset = app.descendants(matching: .any)["catalogue-inset"].firstMatch
     XCTAssertTrue(inset.exists && inset.isHittable)
     let paths = Dictionary(

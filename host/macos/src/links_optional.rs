@@ -476,9 +476,6 @@ func macScrollDocumentNode(_ view: NSView) -> UInt32? {
 @MainActor func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {
   (host.scrollReportsStorage as? MacScrollReports)?.revisitOrder(&parents)
 }
-func updateAppScrollExtent(_ view: NSView, _ extent: @autoclosure () -> CGSize) {
-  (view as? SceneScrollView)?.updateExtent(extent())
-}
 func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool {
   guard let scroll = view as? SceneScrollView else { return false }
   scroll.host = host
@@ -569,11 +566,14 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
 @inline(__always) func macScrollDocumentNode(_ view: NSView) -> UInt32? { nil }
 @inline(__always) func deferAppScrollOrder(_ parent: NSView, _ desired: [NSView]) -> Bool { false }
 @inline(__always) func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {}
-@inline(__always) func updateAppScrollExtent(_ view: NSView, _ extent: @autoclosure () -> CGSize) {}
+@inline(__always) func updateAppScrollExtent(
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, width: CGFloat = 0,
+  place: () -> Void = {}
+) { place() }
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }
 @inline(__always) func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {}
 @inline(__always) func forwardBoxWheelToScrollOwner(_ box: NSView, _ event: NSEvent) -> Bool { false }
-@inline(__always) func flushAppScrollReports(_ host: SessionView) {}
+@discardableResult @inline(__always) func flushAppScrollReports(_ host: SessionView, beforeDrop: Bool = false) -> Bool { true }
 @inline(__always) func cancelAppScrollReports(_ host: SessionView) {}
 @inline(__always) func appScrollQuietHits(_ host: SessionView) -> Int { 0 }
 @inline(__always) func appScrollPostedCount(_ host: SessionView) -> Int { 0 }
@@ -608,6 +608,9 @@ fn emit_router_and_href_links(selected: &SelectedPlan, swift: &mut String) {
         swift.push_str(include_str!("../swift/RouteOwners.swift"));
         swift.push_str(include_str!("../swift/RoutePlacement.swift"));
         swift.push_str(include_str!("../swift/RouteSheets.swift"));
+        if selected.field || selected.local_drops {
+            swift.push_str(include_str!("../swift/SheetDrops.swift"));
+        }
         if !(selected.nav_chrome && selected.native_hints) {
             swift.push_str("@inline(__always) func syncRouteToolbars(_ host: SessionView, _ snapshot: Snapshot) {}\n");
         }

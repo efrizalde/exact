@@ -21,6 +21,7 @@ const NON_APPLIER: &[&str] = &[
     "LinkOffer.swift",
     "WindowHost.swift",
     "SplitHost.swift",
+    "ArrangementHost.swift",
     "FoldHost.swift",
     "FoldHinge.swift",
     "FoldContinuous.swift",

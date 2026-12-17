@@ -71,8 +71,9 @@ extension ExactMacAppDelegate {
       let board = drag.draggingPasteboard
       defer { board.releaseGlobally() }
       if board.clearContents() > 0 {
-        guard board.setString(value, forType: .string), host.draggingUpdated(drag) == .copy,
-          host.performDragOperation(drag)
+        guard let root = drag.draggingDestinationWindow?.contentView,
+          board.setString(value, forType: .string), root.draggingUpdated(drag) == .copy,
+          root.performDragOperation(drag)
         else { fatalError("pasteboard drop failed for \(value)") }
       } else {
         // Background sessions can lack a pasteboard server. Supply the item locally.
@@ -102,6 +103,7 @@ extension ExactMacAppDelegate {
     until("one drag start") { find("lift").flatMap { host.snapshot?.text($0) } == "0S" }
     let tile = host.views[find("tile")!]!
     let center = tile.convert(NSPoint(x: tile.bounds.midX, y: tile.bounds.midY), to: nil)
+    let sheetSource = lift.source(at: point)!
     let transfer = HeldDrag(window, at: center)
     transfer.draggingSource = lift.source(at: point)
     defer { transfer.draggingPasteboard.releaseGlobally() }
@@ -220,10 +222,13 @@ extension ExactMacAppDelegate {
     host.draggingExited(inner)
     host.draggingExited(inner)
     preview("EO0LEO0L/")
-    guard host.draggingUpdated(inner) == .copy, host.performDragOperation(inner) else {
-      fatalError("scroll receiver missed its item")
-    }
-    preview("EO0LEO0LEO0DB/B")
+    guard host.draggingUpdated(inner) == .copy else { fatalError("lost scroll receiver") }
+    preview("EO0LEO0LEO0/B")
+    // Release before the run loop flushes the final movement under the held point.
+    nest.contentView.scroll(to: .zero)
+    nest.reflectScrolledClipView(nest.contentView)
+    guard host.performDragOperation(inner) else { fatalError("scroll receiver missed its item") }
+    preview("EO0LEO0LEO0DA/A")
     guard !host.performDragOperation(inner) else { fatalError("accepted a second release") }
     until("nested scroll receiver") {
       guard let text = find("nested").flatMap({ host.snapshot?.text($0) }),
@@ -372,5 +377,54 @@ extension ExactMacAppDelegate {
     guard supplied, !accepted, drops.dropCount == 3, result() == "1/3/notes" else {
       fatalError("accepted a stale drop")
     }
+
+    guard host.performAccessiblePress(find("pick")!) else { fatalError("picker refused") }
+    until("picker sheet") {
+      find("sheet-tile").flatMap { host.views[$0]?.window?.sheetParent } === window
+        && !host.routeSheets.transitioning
+    }
+    let pane = host.pointerRoot
+    let picker = pane.window!
+    picker.setContentSize(NSSize(width: 380, height: 280))
+    pane.additionalSafeAreaInsets = NSEdgeInsets(top: 29, left: 17, bottom: 0, right: 0)
+    let receiver = host.views[find("sheet-tile")!]!
+    until("local safe corner") {
+      picker.layoutIfNeeded()
+      return receiver.convert(receiver.bounds, to: pane).origin == pane.safeAreaRect.origin
+        && pane.bounds.height != host.bounds.height
+    }
+    let landing = receiver.convert(NSPoint(x: 35, y: 18), to: nil)
+    let covered = HeldDrag(window, at: landing)
+    let proposal = HeldDrag(picker, at: landing)
+    covered.draggingSource = sheetSource
+    proposal.draggingSource = sheetSource
+    defer {
+      covered.draggingPasteboard.releaseGlobally()
+      proposal.draggingPasteboard.releaseGlobally()
+    }
+    guard host.draggingUpdated(covered).isEmpty else {
+      fatalError("covered window claimed sheet hit")
+    }
+    guard pane.registeredDraggedTypes.contains(.html), pane.draggingEntered(proposal) == .copy
+    else {
+      fatalError("sheet cannot receive the card")
+    }
+    until("preview in sheet coordinates") {
+      find("delivery").flatMap { host.snapshot?.text($0) } == "0/52/47/35/18"
+    }
+    host.draggingExited(covered)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    guard (sheetSource.localTransfer?.preview as? LinkPreview)?.root === pane,
+      pane.performDragOperation(proposal)
+    else { fatalError("stale exit lost the sheet preview or drop") }
+    until("drop at sheet edge") {
+      find("delivery").flatMap { host.snapshot?.text($0) } == "1/52/47/35/18"
+    }
+    let title = host.views[find("sheet-field")!]!
+    let fieldPoint = title.convert(NSPoint(x: title.bounds.midX, y: title.bounds.midY), to: nil)
+    deliver(HeldDrag(picker, at: fieldPoint), "Sheet")
+    until("sheet text") { find("title").flatMap { host.snapshot?.text($0) } == "notesSheet" }
+    guard picker.firstResponder === (title as? NSTextField)?.currentEditor(), drops.dropCount == 4
+    else { fatalError("sheet did not keep the field editor") }
   }
 }

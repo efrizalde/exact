@@ -65,9 +65,9 @@ Thirteen original hostless scenarios reached the migrated app’s data module. T
 
 Remove the earned badge from the first landmark in a copy of the data. Opening the badge list must fail the check for `badge-1001`. Restore the data and run the same check again. This distinguishes live fixture data from a constant answer. It does not measure home indicator clearance on a device.
 
-Running the 31 original tests individually on the migrated app gives fourteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
+Running the 31 original tests individually on the migrated app gives eighteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
 
-The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. Five tests require a named host. Twelve require transfer operations. The complete file stops at the first `expect drag` assertion.
+The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. All thirteen remaining tests name hosts. Five parse and require a host to run. Eight stop earlier at a transfer action or a state read during a drag. The complete file stops at the first `dragenter` action.
 
 ### R8. A visible label can outlive a wrong edit
 
@@ -158,6 +158,191 @@ Typing in Name left the field and grid at the same coordinates in both hosts. Af
 On the 402 by 874 point iPhone simulator, the collection editor reached the same last row in both builds. The grid ended at 520 points with the keyboard up and 814 after Return. Yet the scroll view reported the entire 874 point window to accessibility even while the keyboard covered its lower portion.
 
 Read the scroll frame, the Name field and the grid at rest, on focus, at the end, after Return and back at the top. With the visible area from LLP 1245.000 S3, the frame began at 116 points throughout. Its five heights were 724, 430, 430, 724 and 724 points, matching the reference. The two content frames kept their positions at each checkpoint. On the Duo simulator, changing just the share of an inset paid by document padding left the accessible edge aligned with the reorder target.
+
+### R22. The accent can stop at a navigation boundary
+
+The grouped list supplied a tint while the symbol renderer read the label colour. Giving the symbol its platform colour exposed a second loss. Resolving the default accent to a literal produced blue even inside a purple view. Keeping the accent live repaired an ordinary list. In a split route both the image and its parent still reported blue. The route content view sits outside the ancestor that supplied the accent. LLP 1263.004 D7 carries that accent across the controller boundary.
+
+On the Duo simulator with iOS 27.1, the most frequent saturated icon colour in Landmarks was RGB (97, 85, 245) in the reference and the repaired build, folded, expanded and folded again. The intermediate literal colour was (0, 136, 255). The glyphs still cover less area in the repaired build. The expanded primary column also retains a grouped card, separators and disclosures. Compare those independently of colour.
+
+### R23. A correctly measured row can shrink the leading symbol
+
+On the Duo simulator with iOS 27.1 a standard UIKit cell and a sidebar cell both supplied a large body symbol configuration. The compact title started at 80 points and the sidebar title at 74. The images had different intrinsic widths but shared a center within each layout. Fitting each image to the reserved layout slot shrank all three symbols.
+
+With LLP 1263.004 D8, the visible building, map and book in the compact list measured 23⅓ by 22⅔, 22 by 21 and 18 by 23 points. The reference measured 24 by 22⅔, 22 by 21 and 18 by 23. The open sidebar retained those dimensions but centered the symbols two points left of the reference. The app’s explicit 12-point gap adds four points to the grouped default. Treat alignment and the expanded presentation as separate checks.
+
+### R24. A sidebar can precede the first detail
+
+On the Duo simulator with iOS 27.1 the home route expanded from 466 to 951 points with a 320-point primary column. Its navigation controller remained a direct child of the screen. Selecting a detail at the same width installed the split controller and made the sidebar button appear. The reference offered that button before selection.
+
+With LLP 1263.001 D1 the expanded root and selected detail use the same native split arrangement. The primary page reported 82 points of top and bottom clearance. The secondary stack reported 320 points on the left and 84 on the right. Folding returned the primary page to the screen with 24 points above and 34 below. Check controller identity across selection and clearing, a one-point gap and disappearance of the second frame. A secondary stack with zero pages exposed Hide Sidebar but lost Show Sidebar after the first tap. A blank native page gave UIKit the missing navigation item. In both the reference and the revised host the two controls measured 40 by 40 points at (256, 28) and (24, 28). After reopening and selecting the first destination, the Asia strip began at (320, 377⅔) in both. The section name had the same frame but appeared as static text in the reference and a generic element in the revised host. Check accessibility and sidebar row style separately.
+
+### R25. A heading can have the right frame and lose its text role
+
+The Asia section label in R24 had the header trait. A query for static text returned zero matches in the port and one in the reference. On iOS 26.5 the same difference affected both the mounted and synthesized text fixtures. A bare label did not supply the missing trait to a direct traits read. Use the two explicit traits in LLP 1263.004 D9. Keep the heading role on grouped content and verify the replacement control on reuse.
+
+### R26. A picture link can lose its corners on first display
+
+The first card in the Asia strip measured 196 by 140 points. Its control had a mask of zero width and height. Styling runs before mounting assigns the new bounds. This also leaves a resized link with its old mask. Use the frame from the publication that supplies the paint, as for a plain box in LLP 1263.003. Check that the mask excludes the corner and keeps the far edge on first display and after widening the link. Scrollers still need the live bounds origin.
+
+### R27. Equal travel can hide a clipped card
+
+On the open Duo simulator the vertical list occupied 951 points. It reserved 320 on the left and 84 on the right. The Asia strip’s 658 points of content travelled 111 points inside a 547 point reading area in both builds. The port stopped drawing at x = 867. The reference showed the next photograph to the screen edge.
+
+A wider native viewport alone lost the start of the strip. UIKit supplied both insets for a wide scrollable child placed directly in the list. A plain group filling only the safe width yielded zero on both sides. The list’s own measured padding credit distinguishes that group from a fixed gutter. Reuse the scroll adjustment in LLP 1245.000 S3 for any remainder. The first card still starts at x = 348 and the last ends at x = 853 after a swipe. The accessible width stays 547. No card needs a new layout.
+
+### R28. A button can lose its foreground without losing its tint
+
+On a folded Duo simulator the prominent glass button over the photograph had black text on all five launches. It turned white after opening the device. A UIKit button in the same parent had white text, the same indigo tint and no explicit foreground. Clearing the configured label’s attributed text in a plain title update reproduced the loss. Leave the label to the configuration under LLP 1258.003 D1. All five launches then showed white text, as did four launches of the reference. The test on iOS 26.5 also checks that recycling releases the configuration.
+
+### R29. A compact card can cover the native sidebar
+
+The Duo simulator on iOS 27.1 placed the first row at (20, 82) in a 320-point primary column. The reference and the port agreed on the 280 by 52 point hit area. The port retained a grouped card, separators and three disclosure symbols over the column material. Clearing only the generated fills and the content backing exposed UIKit’s material without changing the scroll’s 82-point top and bottom insets.
+
+With LLP 1263.001 D1, a fresh expanded root had no selection. The selected trait followed Landmarks, a nested landmark, Collections, Map and Landmarks again. All three link frames stayed fixed. Hiding and showing the sidebar preserved the search field and the detail strip’s position in both builds. Folding the home page brought back the card, separators and arrows. The probe checks duplicate links, a full-width visit key and a change of background ownership while attached. The check covers a grouped list in the shared native split. It leaves other split presentations and desktop sidebars open.
+
+### R30. A gradient with the right stops can still draw nothing
+
+On the Duo simulator with iOS 27.1 the first three photo overlays measured 196 by 140 points. Their gradient layers measured zero by zero. The UIKit style pass saw the view’s previous bounds. The route and sheet probe on iOS 26.5 reproduced the failure on first display and resize. Sharing the clip’s published size fixed both. Giving the probe a stale initial frame still fails the first check.
+
+Compare the central 496 pixels of each of the first two Asia cards in the expanded view. Across the lower 210 rows the mean absolute channel difference from the reference fell from 28.76 to 2.56 on a scale of 0 to 255. Across the upper 210 rows it stayed at 1.33. The measurement includes the captions and does not establish exact text or image sampling parity. See LLP 1263.001 D2.
+
+### R31. An inline photo and a promised file serve different receivers
+
+Four unchanged scenarios read the migrated app’s drag offers. A card and a tile each provide a name and literal HTML containing a photo. Neither offers a standalone JPEG. A collection with landmarks offers JPEG files and an empty collection offers nothing. The card also supplies its ID under the app’s own type. All four passed in the authored runner and count toward the eighteen in R7.
+
+Read the mounted source through LLP 1263.003 D1. This checks the formats before a lift. A receiver still needs a host test to prove the promised data arrives or a drop changes the collection.
+
+### R32. The insertion can trail the clip by one turn
+
+With a stationary drag over a horizontal AppKit strip, scroll to B, return to A and release before the run loop delivers the last scroll action. The worker window inserted at B and then displayed A. The direct window inserted at B and kept displaying B. The same window hit and the same 32-point safe edge accompanied both failures.
+
+The scroll view already knows the new position. Send its queued report before resolving the drop (LLP 1263.003 D2). Keep the viewport offset in native coordinates. The app’s existing scroll action chooses the gap. This requires no second measurement of the cards or new display callback.
+
+### R33. A scroll action can change the final UIKit hit
+
+A simulator probe supplied the local drag session and a queued action on a real scroll view. Moving the content by 120 points carried a receiver out from under the pointer. Taking the hit before the action delivered to that old receiver. Sending reports first left it untouched. Returning the content to its origin at release delivered once. A repeated release and an item replacement delivered nothing more.
+
+Keep the scroll view and window as the geometry owners (LLP 1263.003 D2). This probe isolates event ordering. It supplies the action directly and does not measure physical drag timing.
+
+### R34. The keyboard moves more often than its policy changes
+
+An owner report can include the keyboard even when its depth is zero. Every affected scroll view can also ask whether the keyboard changes its usable height. Looking up `interactive-widget` on each query made the default case walk the entire binding table. A 64-read check observed 64 scans. Keep the policy with the plan and each overlap with its own content view (LLP 1263.002 D2).
+
+In a focused test with the engine crate optimized, nine batches of 100,000 lookups on 1, 128 and 512 authored rows took median times of 4.5, 188 and 760 ns per default lookup. Reading once brought each median below 1 ns, with one scan across all nine batches. An explicit `resizes-visual` also needed one scan. These figures measure policy lookup alone. Frame time includes host and layout work.
+
+### R35. Highlighting a match must preserve the result’s name
+
+The same result on the open dual display exposed “Alps E urope” for a search for “e” and “A lps Europe” for “a”. Each match starts a new font run. The title and continent are separate paragraphs. The scene supplies “Alps Europe” for either match to both Apple presenters (LLP 1172.023.000 R8).
+
+The scene tests move a boundary between two letters, change the enclosing paragraph into a box, and replace a nested picture’s text with its authored label. They check hidden decoration, punctuation, a label on the whole result and the difference between live and inspected inert content.
+
+### R36. A search can outlive its toolbar field
+
+A sidebar search retained “e” across a fold but lost the keyboard. At the handoff the field had focus. On the next turn the same controller held another field with the same text. The old field could no longer receive input. Keeping the split mounted did not prevent UIKit from ending the edit.
+
+Resolve the editor through the search controller after the sidebar moves (LLP 1263.002 D1). On the simulator, typing “e”, “u” and “r” across the open, folded and reopened displays produced “eur” without refocusing. The visible list measured 547 by 381, 382 by 284 and 547 by 381 points. The first row started 40⅓ points below its top each time. After a scroll dismissed the keyboard it stayed dismissed across both moves. That second run also exposed a separate change in reading position.
+
+### R37. A second offset write can move a resting list on every fold
+
+After typing “e” and scrolling 230 points to dismiss the keyboard, the first result moved by 116 points over three round trips. Keeping the search route fixed was insufficient. In a trace the top inset grew from 24 to 82 points. UIKit changed the offset from 206 to 148, keeping their sum at 230. A later change at another edge restored 206. When the bar shrank, UIKit added 58 again.
+
+Keep the search route for policy and sample the result controller for geometry (LLP 1263.002 D1). Account for UIKit’s leading adjustment once when the extent changes (LLP 1245.000 S3). The simulator probe changes both leading insets while applying bottom clearance. It rejects even a temporary extra offset write. Two runs of three round trips on the foldable simulator kept the reference row 189⅔ points above the visible list origin at all twelve stops, with the keyboard dismissed.
+
+### R38. Search is a destination in the detail column
+
+Covering an empty detail with results left a newly opened landmark at the root of its stack. The first button in the side strip then opened Share. Place the results controller at the root instead (LLP 1263.002 D1). A landmark opened from that list has a native Back destination, even when the router has no earlier detail visit. The router retains any selection under search.
+
+On the open foldable simulator the large title measured 196 by 34 points before the push and after Back. The list started at 82 points, fell to 24 as the title collapsed and returned to 82 for a new query. A 240-point drag moved a row 230 points on screen and 172 relative to the visible list. The first 58 points of the difference belong to the title. On a search over a selected page, closing the field restored the selection and retained the query. The probe also checks that dismissal leaves the result controller detached.
+
+### R39. Follow a visible row through a controller change
+
+When a list leaves its window, UIKit can withdraw 24 points of safe area or 82 points including a title. A pending owner report can supply the entire amount before the receiving controller reports. Undoing UIKit’s offset change at that instant moves the reader by the same amount. Keep the native movement through the interim contribution (LLP 1245.000 S3).
+
+After the drag in R38, track the top of result 1011 relative to the visible list through three close and open cycles. Its top stayed at 414⅓ points at all seven readings. The native title returned on expansion, moving the list and row together. The first result stayed 131⅔ points above the list. The comparison uses settled frames. It does not measure animation smoothness.
+
+### R40. Moving an AppKit page between windows
+
+Moving a page from a full-size document window into a titled window changed the clip origin from (176, 320) to (204, 362). The document and its padding stayed the same. The difference matched the change in the two leading safe edges. The window callback installed the new insets without the position correction used during layout.
+
+Use the existing correction for a primary scroll whose padding reads a safe edge (LLP 1252 D3). In the AppKit navigation inset test, the original point and a point near the trailing edges survive the round trip. Both limits follow the native range. The clip and scroller together clear each edge once, with partial credit and with zero credit. Removing the reads returns the adjustment to AppKit.
+
+### R41. A drop belongs to the receiving window
+
+A document behind a sheet accepted a local drag aimed at a point in the document. The hit test found a receiver at the same coordinates in the sheet. The drop code then converted the point using the document’s height. A text drop also asked the document to install the sheet’s field editor.
+
+Use the pointer input window for both checks (LLP 1252 D3). Register its accepted types on the sheet pane. In the spring window test, a card held across navigation reaches a sheet with 17 points of left clearance and 29 points at the top. A hit 35 points across and 18 down inside the receiver reports (52, 47) in the sheet before and during the drop. An exit from the document leaves this preview alone. AppKit inserts a text drop after the existing draft in the sheet’s editor. The test supplies drag callbacks to real windows. It does not exercise system drag recognition.
+
+### R42. A UIKit sheet moves independently of the card inside it
+
+The simulator reported (201, 408) for a point at (52, 121) in a nested sheet. The receiver offsets were correct. Converting the window point through the presenting session included the sheet’s position in the window. Card frames begin in the sheet’s own viewport. Use that viewport for the client point and keep the shared viewport for columns mounted inside the session (LLP 1263.003 D1).
+
+On the foldable simulator, place a receiver at the safe corner of a navigation page in a medium sheet. Sample a preview, increase the top inset and expand to large before release. Repeat in a second sheet above it. With a fixed receiver offset of (35, 18), the first sheet reported (52, 121) and (43, 161). The second reported (52, 121) and (43, 153). The same values matched UIKit with the device open and closed. Previously all eight client points differed. The probe supplied local drag callbacks and used UIKit for presentation, layout and hit testing.
+
+### R43. Compare the drag with the current card frame
+
+A press read the new card position after a resize, but the in-process drag handler read a zero origin. Subtracting the frame from the client point gave (52, 47) at preview and (43, 79) at release. With the same geometry refresh as native actions, the handler recovered (35, 18) both times. The receiver moved from (17, 29) to (8, 61) between the two samples (LLP 1263.003 D1).
+
+### R44. Drag inside a presented page
+
+In a release build on the foldable simulator, open a sheet and use XCTest to lift a link and drop it 35% across a card, halfway down. The card began at the navigation bar’s bottom edge. Compare the client point minus the card origin with the receiver offset. Both builds delivered the item once and ended the drag. Counting items alone missed the error.
+
+| Posture | Card width | Previous error (x, y) | Corrected error (x, y) |
+| --- | ---: | ---: | ---: |
+| Open | 653 | (149, 276) | (0, 0) |
+| Closed | 450 | (8, 280) | (0, 0) |
+
+All measurements are in points. Each result held at hover and release with the same compiled app plan. The corrected offsets were (228⅔, 70) and (157⅔, 70). This checks recognition and delivery in a stationary sheet. R42 checks changes in presentation between callbacks.
+
+### R45. The insertion follows the visible gap
+
+On the open foldable simulator the first two Favorites cards began at 348 and 558 points in both builds. Lifting the first card and moving past the second card’s midpoint opened the second slot. Releasing exchanged the cards. Moving out of the strip before release closed the gap and left the original order intact.
+
+For an item outside Favorites, add a source link for landmark 1018 to the sidebar in a test copy. Keep the row and handlers unchanged. Entering from the left opens a gap at the start. The first card moves to 558 and its midpoint moves to 656. Releasing at 593 placed the new card first. Crossing that midpoint and releasing at 685 put it between 1001 and 1021. In each case the gap predicted the resulting order. This tests a continuous native drag. The authored scenario enters directly at the destination.
+
+### R46. An invisible collection highlight still casts a shadow
+
+Each collection paints a highlight behind its preview while a drag is over it. The outer shadow sits beside the highlight to escape clipping. Its opacity stayed at one after the highlight disappeared. The two shadows overlapped in the space between adjacent previews.
+
+Compare the strip from x = 594 to 606 and y = 355 to 551 points on the open foldable simulator at three pixels per point. With identical app plans, the mean red channel at rest rose from 209.88 to 255 out of 255, matching the reference. During a drop the empty collection showed its highlight and shadow, accepted one item and returned to a white margin. The same Core Animation fade now drives the face and its outer shadows (LLP 1258.003 D2).
+
+### R47. A strip can scroll inside a wider native view
+
+On the open foldable simulator, Favorites had a 547-point clip and 868 points of content. The native view was 951 points wide with 320 and 84 points of side clearance. Comparing the content width with 951 reported a vertical axis with zero travel. Opening an insertion gap widened the content to 1078 and changed the reporting axis. Both states scroll horizontally. Their ranges are 321 and 531 points. Use the same clip width for reporting and painting (LLP 1245.000 S3).
+
+Scroll Favorites by 91 points and fold the device. Removing the sidebar inset before narrowing the window leaves a temporary clip of 867 points. UIKit can then limit the offset to one point. With the idle offset preserved across that change, the second card began 147 points inside the clip on both displays.
+
+Drag a card across the bottom edge of the strip. The one-point insertion marker extended below the row, increasing the measured height from 140 to 140.65625 points. The native view narrowed from 951 to 547 points. In one diagnostic run the offset moved from 91 to 111 while the pointer was still down.
+
+Use the row height as the upper bound on the reported document height when vertical overflow is hidden or clipped (LLP 1172.023.000 §9). With the same app plan and a test drag source in the sidebar, the view stayed 951 points wide and the offset held through 14 cancellations. Four started at zero, six at 91 and four at 321. In the release app, compare the visible strip before dragging the first card and after cancellation at offset 91. Each color channel differed by at most one level out of 255.
+
+### R48. Landmarks in an AppKit window
+
+At 390 by 844 points the compact route opened on Landmarks. The featured photo began at y = 52, the top of the window’s content layout area. At 900 by 700, enter “fuji” in the toolbar search field on Home. The result and Map row both received hits at their centers. Opening Map kept the editor and query. The map filled the 580-point detail pane and the badges ended 16 points above the bottom. The offscreen capture establishes map bounds only.
+
+Scroll the gallery by 435 points, resize to 390 by 550 and return to 900 by 700. Repeat with search results scrolled by 323 points. Each content capture matched its own starting image byte for byte.
+
+Scroll Favorites by 91 points at 900 by 700. Resize the window and return. Compare with a separate `NSScrollView` using the same document and viewport sizes. Growing the viewport first reset the offset to zero at 1250 by 960. Growing the document first preserved 91 points on five of six round trips. At 1250 by 805, only 55.5625 points of travel remained. Both views returned at 56 after display (LLP 1252 D3).
+
+For the drop cases, supply window points and local items through AppKit’s destination callbacks. In the compact window, the center of Favorites placed 1018 between 1001 and 1021. Moving onto a collection closed the gap. Dropping 1012 at that same center moved it to the second slot. Collection 1003 gained a photo offer after receiving 1016 and refused the duplicate and an unrelated type. Dropping 1016 on the collection page also produced its tile.
+
+At 900 by 700, keep the pointer at x = 610 over the open gap. Scroll the strip by 105 points and release. The new card takes the second slot. At 285 points it takes the third. In each case releasing in the same turn as the scroll and waiting for a displayed update gave identical images. Returning to zero just before release restored the second slot. At 900 by 420, scrolling the outer page by 160 points put the strip’s center under the toolbar at y = 4. The drop was refused and the gap closed. These observations exercise the mounted app with a test double for `NSDraggingInfo` (LLP 1263.003 D2). Physical gestures require a separate check.
+
+### R49. The map and its controls follow different edges
+
+On the foldable simulator, launch Map expanded, close the device and reopen it. Compare settled captures with the reference at three pixels per point. Below y = 490 pixels on the cover and below y = 270 pixels to the right of the 320-point sidebar on reopening, the mean absolute difference in each color channel was under 0.004 on a scale of 0 to 255. The sidebar differed by up to 4.04 on the same measure. These captures check framing after the transition. They cannot detect a jump during it.
+
+Measure the active window. The default screenshot API returned the cover size rotated while the app occupied the expanded display. In the 951 by 669 window the badge button ended 50 points above the bottom, and in the 466 by 678 window it ended 48 points above it. Its right edge stayed 113 points from the window edge. Showing and hiding the badges changed the accessible label and preserved the button frame. With the badges visible, drag 108 points to the right across the exposed map. Two markers moved 98 points while the button and first badge stayed fixed (LLP 1263.000 D1).
+
+In a 900 by 700 AppKit window, hiding and restoring the toolbar changed the map’s top safe inset from 52 to 32 points and back. The map retained its 580 by 700 frame. Its center and span changed and returned to their original values. The badge group stayed 16 points from the bottom and right. MapKit resolved 21 places. In the separate Info sheet, resizing from 900 by 700 to 390 by 620 and back changed the map width from 820 to 310 points and back. The sheet’s top inset stayed zero and the map stayed centered on the selected place. The measurements cover native geometry and annotations. Tile rendering on macOS remains unverified.
+
+### R50. Back and Clear on the expanded display
+
+Replay the two open-device scenarios with XCUITest in a 951 by 669 window on the iOS 27.1 simulator. The Contract runner stops at the coordinate tap syntax. Check the visible results in the release app. For the state checks, observe the exported navigation stack and the bound field value in diagnostic builds with identical app plans and bytecode.
+
+Open Landmarks, tap card 1016 and open Info. The selected stack grew from two visits to three and then four. Tap the side strip at (903, 148) once. Info disappeared and the featured image returned. The next exported stack contained just the original Home and Landmarks visits.
+
+On Home, type “e” in Search. Drag up 240 points from (600, 315). Result 1011 ended 105⅓ points above the list top, satisfying the upper bound of 340 points below it. Tap Clear at (227, 621). The list disappeared and the bound value became empty. Type “a”. Result 1015 began 40⅓ points below the list top for both queries, within the specified half point of 40.
 
 ## Confidence and exit criteria
 

@@ -150,6 +150,7 @@ pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
                 } else {
                     "browser"
                 }),
+                "arrangementAvailable" => Value::Bool(sample.preferences & (1 << 31) != 0),
                 "devicePosture" => Value::str(posture),
                 "horizontalViewportSegments" => Value::Number(f64::from(sample.fold.cols.max(1))),
                 "verticalViewportSegments" => Value::Number(f64::from(sample.fold.rows.max(1))),
