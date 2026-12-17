@@ -98,11 +98,13 @@ impl Loader<'_, '_> {
                 .file_name()
                 .is_some_and(|name| name == "app.contract")
             {
-                if let Ok((manifest, _)) =
+                if let Ok((manifest, bytes)) =
                     crate::Manifest::read_with_source_in(self.app_root, self.cx.policy.as_mut())
                 {
                     self.link_locals(&manifest)?;
                     clipboard = crate::preflight::lists_package(&manifest, "@exact/clipboard");
+                    self.sources.manifest = Some(manifest);
+                    self.sources.manifest_bytes = bytes;
                 }
                 if let Some(module) = ts_file(&self.app_root.join("app")) {
                     self.load_data_packages(&module)?;

@@ -442,6 +442,31 @@ fn nested_sheet_chain() {
 }
 
 #[test]
+#[ignore = "compares a viewport-only resource with a fixed-size AppKit content view"]
+fn viewport_edges_without_fit_or_style_reads() {
+    let source = r#"type Viewport = { safeAreaTop: number, safeAreaRight: number, safeAreaBottom: number, safeAreaLeft: number }
+component App:
+  resource vp = exactViewport() as shape Viewport
+  state rows = range(80)
+  view:
+    column:
+      text `${vp.safeAreaTop},${vp.safeAreaRight},${vp.safeAreaBottom},${vp.safeAreaLeft}` testId="edges"
+      list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40:
+        for i in rows key=`r${i}`:
+          row height=40:
+            text `Message ${i}`
+"#;
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "ViewportEdges",
+            source,
+            include_str!("ViewportEdges.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "compares view, window and screen edges with AppKit"]
 fn window_content_and_screen_insets() {
     let source = r#"

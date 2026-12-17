@@ -234,7 +234,7 @@ pub(super) struct Native {
     role: Role,
     pressed_state: bool,
     applying: Rc<Cell<bool>>,
-    pending: Rc<Cell<u64>>,
+    edit: Option<Rc<FieldEdit>>,
     tint: Option<gtk4::CssProvider>,
     advance: Rc<Cell<bool>>,
 }
@@ -413,6 +413,29 @@ fn field_hints(meta: &exact_core_engine::TerminalNodeMeta) -> (InputPurpose, Inp
     (purpose, hints)
 }
 
+// Input methods can use the surface's unmap notification to dismiss their
+// popups. Keep the editor realized until those handlers have returned.
+pub(super) async fn destroy(window: &Window) {
+    if let Some(surface) = window.surface() {
+        let (send, unmapped) = futures_channel::oneshot::channel();
+        let send = Cell::new(Some(send));
+        let handler = surface.connect_mapped_notify(move |surface| {
+            if !surface.is_mapped() {
+                if let Some(send) = send.take() {
+                    let _ = send.send(());
+                }
+            }
+        });
+        // Closing before the first map can cancel both notifications.
+        let limit = if surface.is_mapped() { 250 } else { 0 };
+        window.set_visible(false);
+        let timeout = glib::timeout_future(std::time::Duration::from_millis(limit));
+        let _ = select(unmapped, timeout).await;
+        surface.disconnect(handler);
+    }
+    window.destroy();
+}
+
 pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
@@ -445,16 +468,143 @@ pub(super) fn restack<'a>(
     }
 }
 
+// Clearing a selection releases PRIMARY on X11. A delayed loss of
+// ownership can then erase the restored selection. Move both ends to
+// the replacement before removing the original text.
+fn replace_entry(field: &Entry, source: &str) {
+    let Some(text) = field.delegate().filter(|text| text.is_focus()) else {
+        field.set_text(source);
+        return;
+    };
+    let cursor = text.position();
+    let anchor = text.selection_bound();
+    if anchor != cursor {
+        let buffer = field.buffer();
+        let old = buffer.length();
+        // The two strings may exceed GTK's entry buffer limit together.
+        let inserted = buffer.insert_text(old, source);
+        if usize::from(inserted) == source.chars().count() {
+            let shift = |i: i32| i32::from(old) + i.min(i32::from(inserted));
+            field.select_region(shift(anchor), shift(cursor));
+            buffer.delete_text(0, Some(old));
+            return;
+        }
+    }
+    field.set_text(source);
+    let end = i32::from(field.text_length());
+    field.select_region(anchor.min(end), cursor.min(end));
+}
+
+pub(super) fn replace_text(field: &TextView, source: &str) {
+    let buffer = field.buffer();
+    if !field.is_focus() || !field.is_editable() {
+        buffer.set_text(source);
+        return;
+    }
+    let cursor = buffer.cursor_position();
+    let anchor = buffer.iter_at_mark(&buffer.selection_bound()).offset();
+    if cursor == anchor {
+        buffer.set_text(source);
+        buffer.place_cursor(&buffer.iter_at_offset(cursor.min(buffer.char_count())));
+        return;
+    }
+    let old = buffer.char_count();
+    buffer.begin_irreversible_action();
+    buffer.insert(&mut buffer.end_iter(), source);
+    let length = buffer.char_count() - old;
+    let shift = |i: i32| buffer.iter_at_offset(old + i.min(length));
+    buffer.select_range(&shift(cursor), &shift(anchor));
+    buffer.delete(&mut buffer.start_iter(), &mut buffer.iter_at_offset(old));
+    buffer.end_irreversible_action();
+}
+
+struct FieldEdit {
+    target: Target,
+    sent: Cell<u64>,
+    marked: Cell<bool>,
+    settling: Cell<bool>,
+    deferred: Cell<bool>,
+}
+
+impl FieldEdit {
+    fn new(target: Target) -> Rc<Self> {
+        Rc::new(Self {
+            target,
+            sent: Cell::default(),
+            marked: Cell::default(),
+            settling: Cell::default(),
+            deferred: Cell::default(),
+        })
+    }
+
+    fn observe(self: &Rc<Self>, input: Sender<Action>) -> impl Fn(&str) + 'static {
+        let weak = Rc::downgrade(self);
+        move |text| {
+            let Some(edit) = weak.upgrade() else { return };
+            let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
+            if !ended || edit.settling.replace(true) {
+                return;
+            }
+            // GTK can clear the preedit before delivering the committed text.
+            // Let that edit enter the queue first. Never replay a saved string.
+            let weak = weak.clone();
+            let input = input.clone();
+            glib::idle_add_local_once(move || {
+                let Some(edit) = weak.upgrade() else { return };
+                edit.settling.set(false);
+                if !edit.marked.get() && edit.deferred.take() {
+                    let _ = input.send(Action::RefreshField(edit.target));
+                }
+            });
+        }
+    }
+
+    fn ready(&self, ack: u64, differs: impl FnOnce() -> bool) -> bool {
+        if self.sent.get() > ack {
+            return false;
+        }
+        if self.marked.get() || self.settling.get() {
+            self.deferred.set(differs());
+            return false;
+        }
+        true
+    }
+}
+
 // A compositor can replace its keyboard without changing the focused
 // editor. Only changes to the window's logical focus end an edit.
 #[derive(Default)]
 pub(super) struct Editors {
-    pub fields: RefCell<HashMap<Widget, Target>>,
+    fields: RefCell<HashMap<Widget, std::rc::Weak<FieldEdit>>>,
     active: Cell<Option<(Target, u64)>>,
     serial: Cell<u64>,
 }
 
 impl Editors {
+    pub fn register(&self, native: &Native) {
+        if let Some(edit) = &native.edit {
+            self.fields
+                .borrow_mut()
+                .insert(native.widget.clone(), Rc::downgrade(edit));
+        }
+    }
+
+    fn focused(&self, window: &Window) -> Option<Rc<FieldEdit>> {
+        let mut widget = gtk4::prelude::GtkWindowExt::focus(window)?;
+        let fields = self.fields.borrow();
+        loop {
+            if let Some(field) = fields.get(&widget) {
+                return field.upgrade();
+            }
+            widget = widget.parent()?;
+        }
+    }
+
+    pub fn composing(&self, window: &Window) -> bool {
+        self.focused(window)
+            .is_some_and(|edit| edit.marked.get() || edit.settling.get())
+    }
+
     pub fn watch(window: &Window, input: Sender<Action>) -> Rc<Self> {
         let editors = Rc::new(Self::default());
         let weak = Rc::downgrade(&editors);
@@ -462,14 +612,7 @@ impl Editors {
             let Some(editors) = weak.upgrade() else {
                 return;
             };
-            let mut focus = gtk4::prelude::GtkWindowExt::focus(window);
-            let next = loop {
-                let Some(widget) = focus else { break None };
-                if let Some(t) = editors.fields.borrow().get(&widget) {
-                    break Some(*t);
-                }
-                focus = widget.parent();
-            };
+            let next = editors.focused(window).map(|edit| edit.target);
             if editors.active.get().map(|(t, _)| t) == next {
                 return;
             }
@@ -539,19 +682,23 @@ impl Native {
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
         let applying = Rc::new(Cell::new(false));
-        let pending = Rc::new(Cell::new(0));
+        let edit = (c.kind == Kind::Field).then(|| FieldEdit::new(c.target));
         let target = c.target;
         let motion = tx.clone();
         let advance = Rc::new(Cell::new(false));
         let guard = applying.clone();
-        let edit = pending.clone();
+        let weak = edit.as_ref().map(Rc::downgrade);
         let input = tx.clone();
         let drag = (tx.clone(), serial.clone());
         let changed = move |text| {
             if !guard.get() {
+                let Some(edit) = weak.as_ref().and_then(std::rc::Weak::upgrade) else {
+                    return;
+                };
                 let n = serial.get() + 1;
                 serial.set(n);
-                edit.set(n);
+                edit.sent.set(n);
+                edit.deferred.set(false);
                 let _ = input.send(Action::Edit(target, n, text));
             }
         };
@@ -612,6 +759,8 @@ impl Native {
                     .left_margin(8)
                     .right_margin(8)
                     .build();
+                let observe = edit.as_ref().unwrap().observe(tx.clone());
+                field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
                     changed(b.text(&start, &end, true).into());
@@ -625,6 +774,12 @@ impl Native {
             Kind::Field => {
                 let field = Entry::new();
                 field.set_width_chars(1);
+                let observe = edit.as_ref().unwrap().observe(tx.clone());
+                let text = field
+                    .delegate()
+                    .and_downcast::<gtk4::Text>()
+                    .ok_or("GTK entry needs its text delegate")?;
+                text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
                 let should_advance = advance.clone();
@@ -748,7 +903,7 @@ impl Native {
             role: c.role,
             pressed_state: false,
             applying,
-            pending,
+            edit,
             tint: None,
             advance,
         })
@@ -925,7 +1080,7 @@ impl Native {
         } else if let Some(photo) = &c.photo {
             // A button can replace its child. Only a direct drawing area keeps its callback.
             if !w.is::<DrawingArea>() || self.drawing.changed(photo) {
-                photo.apply(w, c.palette.dark, sources);
+                photo.apply(w, c, sources);
             }
         } else if let Some(graphic) = &c.graphic {
             self.drawing = raster::Drawing::default();
@@ -944,9 +1099,11 @@ impl Native {
                     .and_then(|p| p.enter_key.as_deref())
                     == Some("next"),
             );
-            if self.pending.get() <= ack && field.text().as_str() != c.title {
+            let edit = self.edit.as_ref().unwrap();
+            let differs = || field.text().as_str() != c.title;
+            if edit.ready(ack, differs) && differs() {
                 self.applying.set(true);
-                field.set_text(&c.title);
+                replace_entry(field, &c.title);
                 self.applying.set(false);
             }
             if let Some(text) = field
@@ -977,23 +1134,29 @@ impl Native {
             field.set_input_purpose(purpose);
             field.set_input_hints(hints);
             field.update_property(&[Property::Label(name), Property::MultiLine(true)]);
-            if self.pending.get() <= ack {
+            let buffer = field.buffer();
+            let differs = || {
+                let (a, b) = buffer.bounds();
+                buffer.text(&a, &b, true).as_str() != c.title
+            };
+            #[cfg(feature = "commands")]
+            let markdown = c.meta.markup_markdown || self.markdown.is_some();
+            #[cfg(not(feature = "commands"))]
+            let markdown = false;
+            if self
+                .edit
+                .as_ref()
+                .unwrap()
+                .ready(ack, || markdown || differs())
+            {
                 self.applying.set(true);
-                #[cfg(feature = "commands")]
-                if c.meta.markup_markdown || self.markdown.is_some() {
+                if markdown {
+                    #[cfg(feature = "commands")]
                     self.markdown
                         .get_or_insert_with(|| markdown::Editor::new(&field))
                         .show(&field, c.meta.markup_markdown, &c.title);
-                    self.applying.set(false);
-                    return;
-                }
-                let buffer = field.buffer();
-                if buffer
-                    .text(&buffer.start_iter(), &buffer.end_iter(), true)
-                    .as_str()
-                    != c.title
-                {
-                    buffer.set_text(&c.title);
+                } else if differs() {
+                    replace_text(&field, &c.title);
                 }
                 self.applying.set(false);
             }

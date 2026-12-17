@@ -243,6 +243,19 @@ pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
         && literal_none(p, b)
 }
 
+/// AppKit selects text only in a read-only paragraph, so a literal `none` on a node
+/// that is neither a field nor a foreign view keeps what the host already does.
+pub(super) fn appkit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
+    use crate::vocab::NodeType as N;
+    outline_none(p, b)
+        || b.id == crate::vocab::StyleId::UserSelect as u16
+            && literal_none(p, b)
+            && matches!(
+                N::from_wire(node.node_type),
+                Some(N::View | N::Text | N::Image | N::ScrollView | N::List | N::Pressable)
+            )
+}
+
 /// AppKit needs a scene flag only when a plain label cannot already honour the declaration.
 pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     support::unread_style::<SELECT>(crate::vocab::StyleId::OutlineStyle as u16)

@@ -69,5 +69,6 @@ pub(in crate::desktop) enum Action {
     FieldKey(Target, String),
     Editor(Target, u64, bool),
     Edit(Target, u64, String),
+    RefreshField(Target),
     End,
 }

@@ -83,6 +83,45 @@ fn seeded_whole_document_publication_exceeds_a_local_edit() {
 }
 
 #[test]
+fn seeded_adjacent_replacements_keep_the_composition_anchored() {
+    let mut doc = Document::new(FIELD, 1, "🦊東京X").unwrap();
+    doc.mark(Some(2..4)).unwrap();
+    doc.replace(0..2, "A").unwrap();
+    assert_eq!(doc.composition(), Some(1..3));
+    doc.replace(3..4, "🎨").unwrap();
+    assert_eq!(doc.composition(), Some(1..3));
+
+    // Input at either edge can extend the current reading.
+    doc.replace(1..1, "旧").unwrap();
+    doc.replace(4..4, "駅").unwrap();
+    assert_eq!(doc.composition(), Some(1..5));
+    doc.replace(1..5, "").unwrap();
+    assert_eq!(doc.composition(), Some(1..1));
+    doc.replace(1..1, "新宿").unwrap();
+    assert_eq!(doc.composition(), Some(1..3));
+}
+
+#[test]
+fn seeded_composition_projects_only_whole_scalars_inside_the_windows_range() {
+    let mut doc = Document::new(FIELD, 1, "東京").unwrap();
+    doc.mark(Some(1..2)).unwrap();
+    doc.replace(0..2, "🎨駅").unwrap();
+    assert_eq!(doc.composition(), Some(2..3));
+    doc.replace(0..3, "西京").unwrap();
+    assert_eq!(doc.composition(), Some(1..2));
+
+    doc.mark(Some(0..1)).unwrap();
+    doc.replace(0..2, "🎨").unwrap();
+    assert_eq!(doc.composition(), Some(0..0));
+    doc.replace(0..2, "京都").unwrap();
+    assert_eq!(doc.composition(), Some(0..1));
+    doc.mark(Some(1..1)).unwrap();
+    doc.replace(0..2, "🎨").unwrap();
+    assert_eq!(doc.composition(), Some(2..2));
+    assert!(doc.mark(Some(1..2)).is_err());
+}
+
+#[test]
 fn seeded_composition_cannot_be_truncated_or_overwritten() {
     let mut doc = Document::new(FIELD, 1, "a").unwrap().with_limit(2);
     assert!(matches!(doc.replace(1..1, "🦊"), Err(Refused::TooLong)));

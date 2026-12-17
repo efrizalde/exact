@@ -346,3 +346,17 @@ fn matches_in_ternary_arms_keep_their_braces() {
     let slate = format_slate(source).unwrap();
     assert_eq!(format_slate(&slate).unwrap(), slate);
 }
+
+#[test]
+fn element_header_keeps_its_colon_before_continued_attributes() {
+    let source = r#"component App:
+  view:
+    scroll id="items" flex=1 min-height=0:
+      -exact-scroll-inset-adjustment="automatic"
+      -exact-scroll-content-inset=(true ? "20px" : "0px")
+      text "Row"
+"#;
+    let slate = format_slate(source).unwrap();
+    assert!(slate.contains("min-height=0:\n"), "{slate}");
+    assert_eq!(format_slate(&slate).unwrap(), slate);
+}

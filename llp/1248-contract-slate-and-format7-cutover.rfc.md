@@ -52,6 +52,8 @@ Migration reads each template interpolation as an expression. A state named `ope
 
 Migration and the lexer share the test for an attribute assignment. Preserve a custom property such as `--window-top="var(--exact-safe-area-inset-top, 0px)"` on its original element, including on continuation lines. The first character after `--` must be an ASCII letter. Equality and arithmetic expressions keep their existing grammar. Parsing the declaration grants no new binding at lowering (LLP 1245.000 S3).
 
+A block colon ends the element header, even when indented attributes follow it. Keep the colon on the header line. An attribute continuation cannot open a block.
+
 1. **Block & indentation rules:**
    - Strictly `+2` ASCII spaces per indent level; trailing `:` opens an indented block (`component App:`, `view:`, `style Card:`, `routes nav:`, `if cond:`, `elif cond:`, `else:`, `for x in xs key=k:`, `row(...):`).
    - Inside `(...)`, `[...]`, and `{...}`, newlines and indentation are insignificant.

@@ -701,7 +701,7 @@ extension SessionView {
         linkText.hitSlop = NSEdgeInsets()
       }
       linkText.applyClip(snapshot.row(id, .cliprect))
-      let role = mapAppKitRole(snapshot.role(id), pressable: true)
+      let role = mapAppKitRole(snapshot.role(id), pressable: true).0
       let name = snapshot.name(id).isEmpty ? snapshot.text(id) : snapshot.name(id)
       linkText.syncAccessibility(
         role: role, label: name, identifier: testIds[id] ?? "", enabled: !disabled && !inert,
@@ -793,7 +793,8 @@ extension SessionView {
       }
       applyAppBoxShadow(box, id, snapshot, self)
 
-      let role: NSAccessibility.Role
+      var (role, subrole) = mapAppKitRole(
+        snapshot.role(id), pressable: pressable, named: !snapshot.name(id).isEmpty)
       if let progress = box as? SceneProgressView {
         let authored: ExactSceneAuthored? = snapshot.row(id, .authored)
         if let authored, authored.state & macValuedMask != 0 {
@@ -803,8 +804,7 @@ extension SessionView {
           progress.configureProgress(nil)
           role = .busyIndicator
         }
-      } else {
-        role = mapAppKitRole(snapshot.role(id), pressable: pressable)
+        subrole = nil
       }
       let caption = node.kind == SceneKind.button.rawValue ? buttonCaption(id, in: snapshot) : nil
       let label: String
@@ -814,7 +814,7 @@ extension SessionView {
         label = snapshot.name(id)
       }
       box.syncAccessibility(
-        role: role, label: label, identifier: testIds[id] ?? "",
+        role: role, subrole: subrole, label: label, identifier: testIds[id] ?? "",
         enabled: !disabled && !inert, hidden: axHidden)
 
       if let control = box as? SceneControlView {
@@ -1028,21 +1028,39 @@ func macTextAlignment(_ style: ExactSceneTextStyle?) -> NSTextAlignment {
   return textAlignment(raw - 1)
 }
 
-private func mapAppKitRole(_ role: SceneRole, pressable: Bool) -> NSAccessibility.Role {
+/// The AX API mapping of https://www.w3.org/TR/core-aam-1.2/; an unnamed region is no landmark.
+private func mapAppKitRole(_ role: SceneRole, pressable: Bool, named: Bool = true) -> MacAXRole {
   switch role {
-  case .button: return .button
-  case .heading: return .staticText
-  case .text: return .staticText
-  case .textbox: return .textField
-  case .list, .listbox: return .list
-  case .listitem: return .row
-  case .checkbox: return .checkBox
-  case .radio: return .radioButton
-  case .link: return .link
-  case .main, .region, .group, .dialog: return .group
-  default: return pressable ? .button : .group
+  case .button: return (.button, nil)
+  case .heading, .text: return (.staticText, nil)
+  case .textbox: return (.textField, nil)
+  case .searchbox: return (.textField, .searchField)
+  case .list, .listbox: return (.list, nil)
+  case .listitem, .row: return (.row, nil)
+  case .treeitem: return (.row, .outlineRow)
+  case .tree: return (.outline, nil)
+  case .table, .grid: return (.table, nil)
+  case .cell, .gridcell, .columnheader, .rowheader: return (.cell, nil)
+  case .checkbox: return (.checkBox, nil)
+  case .radio: return (.radioButton, nil)
+  case .link: return (.link, nil)
+  case .slider: return (.slider, nil)
+  case .meter: return (.levelIndicator, NSAccessibility.Subrole(rawValue: "AXMeter"))
+  case .toolbar: return (.toolbar, nil)
+  case .region where named: return (.group, .init(rawValue: "AXLandmarkRegion"))
+  default:
+    if let subrole = groupSubroles[role] { return (.group, .init(rawValue: subrole)) }
+    return (pressable && ![.region, .group, .dialog].contains(role) ? .button : .group, nil)
   }
 }
+
+typealias MacAXRole = (NSAccessibility.Role, NSAccessibility.Subrole?)
+private let groupSubroles: [SceneRole: String] = [
+  .main: "AXLandmarkMain", .navigation: "AXLandmarkNavigation",
+  .complementary: "AXLandmarkComplementary", .search: "AXLandmarkSearch",
+  .article: "AXDocumentArticle", .note: "AXDocumentNote", .tooltip: "AXUserInterfaceTooltip",
+  .application: "AXWebApplication", .code: "AXCodeStyleGroup",
+]
 
 // Keep only the first few system faces for this update. Custom faces belong to the window.
 struct MacUpdateFonts {

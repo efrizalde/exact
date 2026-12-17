@@ -541,6 +541,7 @@ impl WorldSession {
             };
             kept.open(&surface)
         };
+        const EMPTY_ARGS: &str = "{}";
         let body: Box<dyn FnOnce() + Send> = match window {
             #[cfg(any(feature = "fixture", not(target_vendor = "apple")))]
             AppleWindow::Headless => {
@@ -558,7 +559,7 @@ impl WorldSession {
                     let host = HeadlessHost::new(clocks, shared.clone(), wake.clone(), store);
                     let launch = Launch {
                         make: bind_caps(make, exact_gpu_device::Capabilities::default()),
-                        args: "",
+                        args: EMPTY_ARGS,
                         at: clocks.wall(),
                         kept: kept.as_deref(),
                         window: AppleWindow::Headless,
@@ -619,7 +620,7 @@ impl WorldSession {
                     );
                     let launch = Launch {
                         make: bind_caps(make, granted_caps),
-                        args: "",
+                        args: EMPTY_ARGS,
                         at: clocks.wall(),
                         kept: kept.as_deref(),
                         window,

@@ -153,6 +153,7 @@ For each reachable node, check every possible explicit role against the AppKit s
      - Because `emit_native` runs on the macOS/Linux build host (not under the target's `build.rustflags`), thread an explicit `literal_colours: bool` parameter through `emit_native_with_colours` -> `emit_for` -> `Links::admit` (`tree_gaps` `role_paint = !literal_colours`), `style::parse`, and `paint_values::parse` (including vector `ColorValue::Role` at `paint_values.rs:63`).
      - Keep `emit_native(...)` for archives that can read scene colour roles. Hello's iOS links stay byte-identical (P9).
      - iOS admission and Core product generation share `ios_links`. Both iOS tiers and literal-colour Mac products select `literal_colours = true`. The target archive omits the role table through `target_os = "ios"` or `exact_no_scene_colours`. Resolve roles to light and dark values at build time under LLP 1258.003 D3. Refuse an unresolved role before packaging (P13). UIKit chooses the appearance at display time. Explicit transparent ink stays transparent.
+     - An open border colour binding can supply a literal colour at runtime. On Apple products without scene colour roles, an empty string supplies a transparent border. Empty text and background colours clear the declaration. A closed border colour choice that depends on the current text colour still requires the appropriate host support.
 3. **AppKit `textDecoration` and `textAlignment` in `scene/build.rs:815,828,920`:**
    - Emit:
      ```swift
@@ -236,10 +237,12 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      other views without their own reset use the shared path. Boxes, text
      and images remember identifier assignments, including direct writes.
      Compare the assigned bytes without querying AppKit on every update.
-   - **Accessibility updates.** Install the initial role, label, identifier
-     and enabled state of a box. Write only the properties that change.
-     When recycling, immediately restore the native group role, empty
-     name and identifier and enabled state. Reset hidden state too.
+   - **Accessibility updates.** Install the initial role, subrole, label,
+     identifier and enabled state of a box. Use the subrole to distinguish
+     landmarks that share the group role. Only a named region gets the
+     region landmark subrole. Write only the properties that change.
+     When recycling, restore the native group role and clear the subrole,
+     name and identifier. Restore the enabled state and reset hidden state.
      Every button remembers native selection assignments and clears
      selection on reuse. Draw the bezel and restore focus when a strip
      wraps using that selection. In plans with choices, remember native
@@ -677,7 +680,13 @@ drag live across resizes even if the axis switches back before
 delivery. Compare the pending position and maximum with the
 clip even while its origin is negative inside the leading inset.
 Settle the drag when the gesture ends. Growing the document below
-a stationary row preserves its hover target.
+a stationary row preserves its hover target. When the nearest
+enclosing scene scroll view is live, a revision leaves hover
+and cursor alone under a resting pointer. A moving row can
+still send a leave before reuse. Pointer motion updates the
+target immediately. Scroll settlement checks it again. Select this
+deferral with the scroll host. A window without scene scroll views
+updates the pointer immediately, including over a local web reader.
 
 When the document and pane resize together, sample the reader and any
 list follow decision against the old clip. Away from the resting origin,
@@ -934,7 +943,7 @@ For the optional document edges in LLP 1263.000 D2, convert `NSWindow.contentLay
 
 The session view supplies all four edges from `NSView.safeAreaInsets`. Observe changes to schedule layout even when the bounds stay fixed. At startup and during layout, send size, font and edges together through the session’s `resize_with_insets` entry point. Skip a sample equal to the last accepted one. A refused sample remains eligible for retry. Open once the first report succeeds. Resample before leaving layout if opening first reveals cover. This lets content such as the shop header use `env(safe-area-inset-top)` without measuring a title bar or toolbar.
 
-Select this observer for a local or window read of the safe area or any of its five layout regions (LLP 1263.000 D2). A region can depend on the safe area even when the style has no explicit safe-area read. A window can have additional insets at a fixed size with its ordinary title bar. Leave the window style alone unless the fit requests cover. Inspect the style expression’s string operands, including conditional branches. Text labels and keyboard-only reads do not select the observer. A name supplied entirely at runtime requires an explicit fit to select reporting. Check selection in `inset_reads_select_appkit_samples_without_changing_window_style` and vary the insets in both `header_search` window tests.
+Select this observer for a local or window read of the safe area or any of its five layout regions (LLP 1263.000 D2). A region can depend on the safe area even when the style has no explicit safe-area read. Select the observer for any safe edge of `exactViewport()` even without a fit or style declaration. Check fixed-size changes with `mail::viewport_edges_without_fit_or_style_reads`. A window can have additional insets at a fixed size with its ordinary title bar. Leave the window style alone unless the fit requests cover. Inspect the style expression’s string operands, including conditional branches. Text labels and keyboard-only reads do not select the observer. A name supplied entirely at runtime requires an explicit fit to select reporting. Check selection in `inset_reads_select_appkit_samples_without_changing_window_style` and vary the insets in both `header_search` window tests.
 
 Plans without viewport support and the size-only local origin archive retain the size callback. They install no observer.
 
@@ -1632,7 +1641,8 @@ moves and scale changes (LLP 1253.000 D1).
 A virtualized inbox can display local HTML messages in a WebKit reader.
 The worker selects the document for the displayed frame and receives
 height observations. AppKit retains the guest across unrelated list
-updates and window resizes (LLP 1253.002 D2, D3).
+updates and window resizes. The reader supplies its own AppKit safe area to
+WebKit and measures the page at the resulting width (LLP 1253.002 D2, D3, D6).
 
 Native checkboxes, switches, pop-up buttons and sliders use the same
 worker input path (LLP 1258.001 D1). After the timing samples the hidden

@@ -108,8 +108,10 @@ extension SessionView {
 
   /// Resolves hover (`hover-enter = 7`, `hover-leave = 8`) and cursor from one root pointer
   /// coordinate without per-node `NSTrackingArea`s or `resetCursorRects()` overrides (`D3.2`).
-  func updatePointerTarget(windowPoint: NSPoint, motion: NSEvent? = nil) {
+  func updatePointerTarget(windowPoint: NSPoint, motion: NSEvent? = nil, resting: Bool = false) {
     let hit = contentHit(at: windowPoint)
+    // A list moving under a resting pointer hands hover to its row once it settles.
+    if resting, appDefersRestingPointer(hit) { return }
     if let motion { pointerInput.moved(self, motion, hit) }
     // A nested action owns the click and cursor. Its row can still own hover.
     updateHover(appHoverTarget(hit, self))
@@ -157,10 +159,8 @@ extension SessionView {
   }
 
   func refreshPointerTarget() {
-    guard let owner = pointerRoot.window, owner.isKeyWindow, !routeSheets.transitioning else {
-      return
-    }
-    updatePointerTarget(windowPoint: owner.mouseLocationOutsideOfEventStream)
+    guard let key = pointerRoot.window, key.isKeyWindow, !routeSheets.transitioning else { return }
+    updatePointerTarget(windowPoint: key.mouseLocationOutsideOfEventStream, resting: true)
   }
 
   private func tracksPointer(_ event: NSEvent) -> Bool {

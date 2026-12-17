@@ -298,6 +298,7 @@ impl Images {
         {
             return Err("image catalogue does not match the Linux plan".into());
         }
+        let mut checked = BTreeMap::new();
         let mut pixels = 8 * MIB;
         let mut remaining = 16 * MIB;
         for (name, data) in &self.files {
@@ -313,7 +314,17 @@ impl Images {
                 illustration(data).map_err(|e| format!("{name}: {e}"))?;
                 continue;
             }
-            let count = check_png(data).map_err(|e| format!("{name}: {e}"))?;
+            // Equal bytes prove the same rows, but every path spends its own pixel budget.
+            let key = (data.len(), data);
+            let count = if let Some(&count) = checked.get(&key) {
+                count
+            } else {
+                let count = check_png(data).map_err(|e| format!("{name}: {e}"))?;
+                if self.files.len() > 1 {
+                    checked.insert(key, count);
+                }
+                count
+            };
             pixels = pixels
                 .checked_sub(count)
                 .ok_or("bundled images exceed 8 megapixels")?;

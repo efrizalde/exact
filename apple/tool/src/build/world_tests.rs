@@ -765,6 +765,20 @@ return 0;
     assert!(stdout.contains("CONTAINED:"), "stdout={stdout:?}");
 }
 
+fn canvas_selector() -> String {
+    let plan = contract::compile(
+        r#"component App
+  view
+    column
+      canvas surface=world() aria-label="Five dice" width=100 height=100
+      canvas surface=arena() aria-label="world" width=100 height=100
+      canvas width=100 height=100
+"#,
+    )
+    .unwrap();
+    world_surface_selector(&plan, "garden")
+}
+
 #[test]
 fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     let mut sources = Vec::new();
@@ -780,7 +794,7 @@ fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     assert!(sources.is_empty() && bridge.is_empty());
 
     let mut hello = String::new();
-    emit_swift_hooks(&mut hello, false, None, &[]);
+    emit_swift_hooks(&mut hello, false, "", &[]);
     assert!(hello.contains("@inline(__always) func worldFace(_ id: UInt32) {}"));
     assert!(hello.contains("@inline(__always) func drainWorldCommands() {}"));
     assert!(!hello.contains("WorldView"));
@@ -788,19 +802,26 @@ fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     assert!(!hello.contains("exact_session_take_surface_message"));
 
     let mut plant = String::new();
-    emit_swift_hooks(&mut plant, true, Some("arena"), &[]);
+    emit_swift_hooks(&mut plant, true, &canvas_selector(), &[]);
     assert!(plant.contains("exact_session_set_surface_record"));
     assert!(plant.contains("exact_session_take_surface_message"));
     assert!(plant.contains("world.postMessage(text)"));
     assert!(plant.contains("world.onRecord"));
     assert!(plant.contains("world.surfaceName = surface"));
-    assert!(plant.contains("\"arena\""));
+    assert!(
+        include_str!("../../../world/swift/WorldView.swift").contains("guard !surfaceName.isEmpty")
+    );
+    assert!(!plant.contains("snapshot?.name(id)"));
+    assert!(plant.contains("worldSurface(snapshot?.row(id, .site))"));
+    assert!(plant.contains(r#"case 1: return "world""#));
+    assert!(plant.contains(r#"case 2: return "arena""#));
+    assert!(plant.contains(r#"case 3: return "garden""#));
 }
 
 #[test]
 fn seeded_world_hooks_without_record_or_command_bridge_are_refused() {
     let mut plant = String::new();
-    emit_swift_hooks(&mut plant, true, Some("arena"), &[]);
+    emit_swift_hooks(&mut plant, true, &canvas_selector(), &[]);
     let dropped_record = plant.replace("exact_session_set_surface_record", "noop");
     assert!(!dropped_record.contains("exact_session_set_surface_record"));
     let dropped_cmd = plant.replace("exact_session_take_surface_message", "noop");
@@ -842,7 +863,7 @@ fn only_declared_two_finger_worlds_select_the_contact_view_and_bridge() {
                 selected
             );
             let mut hooks = String::new();
-            emit_swift_hooks(&mut hooks, true, None, &surfaces);
+            emit_swift_hooks(&mut hooks, true, &canvas_selector(), &surfaces);
             assert_eq!(hooks.contains("twoContactInput"), selected);
             assert_eq!(hooks.contains("[97, 114, 101, 110, 97]"), selected);
         }

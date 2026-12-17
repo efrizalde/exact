@@ -13,7 +13,7 @@
 
 use crate::{
     census::Census,
-    expr::{lower, Scope},
+    expr::{self, Scope},
     plan::Plan,
     projection::styles::{css_name, disposition, Disposition, Printer},
 };
@@ -25,6 +25,7 @@ pub(crate) fn dynamic_numeric_style(
     plan: &Plan,
     b: &BindingsRow,
     scope: &Scope,
+    leaf: &mut impl FnMut(&exact_plan::Value) -> Result<String, String>,
 ) -> Result<Option<String>, String> {
     if scope.component_def.is_none() {
         return Ok(None);
@@ -35,16 +36,12 @@ pub(crate) fn dynamic_numeric_style(
     let Disposition::Print(printer) = disposition(style_id) else {
         return Ok(None);
     };
-    if !matches!(
-        printer,
-        Printer::Px | Printer::Length | Printer::Number | Printer::Percent
-    ) {
-        return Ok(None);
-    }
-    // A numeric prop can feed a string like `25%`. Let the checked length
-    // printer keep the expression's unit, just as it does for an inline use.
-    if matches!(printer, Printer::Length) && crate::bindings::styles::numeric(b).is_some() {
-        return Ok(None);
+    match printer {
+        // A numeric prop can feed a string like `25%`. Let the checked length
+        // printer keep the expression's unit, just as it does for an inline use.
+        Printer::Length if crate::bindings::styles::numeric(b).is_some() => return Ok(None),
+        Printer::Px | Printer::Length | Printer::Number | Printer::Percent => {}
+        _ => return Ok(None),
     }
     let ops = exact_plan::bytecode::instructions(plan.code(b.expr))
         .collect::<Result<Vec<_>, _>>()
@@ -59,7 +56,10 @@ pub(crate) fn dynamic_numeric_style(
     if !reads_numeric_prop {
         return Ok(None);
     }
-    let value = lower(plan, b.expr, scope)?;
+    let (value, literal_length_arms) = expr::lower_with_literal_length_arms(plan, b.expr, scope)?;
+    if matches!(printer, Printer::Px | Printer::Length) && literal_length_arms {
+        return expr::finite(plan, b.expr, scope, leaf).map(|(css, _)| Some(css));
+    }
     let prop = css_name(style_id);
     let expr = match printer {
         Printer::Px | Printer::Length => {
@@ -280,12 +280,16 @@ pub(crate) fn emit_use_call(
 }
 
 #[cfg(test)]
+#[path = "component_factories_tests.rs"]
+mod length_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use crate::chunk_api::{check_chunk_ratchets, FunctionSpan};
     use crate::{build, build_unmeasured, Build};
     use std::path::Path;
 
-    fn extract_scripts(html: &str) -> String {
+    pub(super) fn extract_scripts(html: &str) -> String {
         let mut out = String::new();
         let mut rest = html;
         while let Some(start) = rest.find("<script") {

@@ -1,6 +1,6 @@
 import AppKit
 
-private struct WindowSample: Equatable {
+struct WindowSample: Equatable {
   var content: SIMD4<Float>?
   var screen: SIMD4<Float>?
   var frames: Frames?
@@ -40,7 +40,7 @@ private struct WindowSample: Equatable {
 }
 
 @MainActor
-private final class WindowSource: NSObject {
+final class WindowSource: NSObject {
   private weak var window: NSWindow?
   private weak var view: NSView?
   private var observation: NSKeyValueObservation?
@@ -81,7 +81,7 @@ private final class WindowSource: NSObject {
       height: rect.height)
   }
 
-  func sample(_ host: NSView) -> WindowSample {
+  func sample(_ host: NSView, safe hostSafe: NSEdgeInsets) -> WindowSample {
     if window !== host.window { observe(host) }
     var result = WindowSample()
     guard let window else { return result }
@@ -95,10 +95,12 @@ private final class WindowSource: NSObject {
         Float(content.isFlipped ? high : low), Float(max(0, rect.minX - bounds.minX)))
     }
     if readsNativeChain, let content = window.contentView {
-      let safe = content.safeAreaInsets
+      let safe = content === host ? hostSafe : content.safeAreaInsets
+      let session = topDown(host.convert(host.bounds, to: nil), in: window)
       result.frames = WindowSample.Frames(
-        session: topDown(host.convert(host.bounds, to: nil), in: window),
-        content: topDown(content.convert(content.bounds, to: nil), in: window),
+        session: session,
+        content: content === host
+          ? session : topDown(content.convert(content.bounds, to: nil), in: window),
         display: window.screen.map { topDown(window.convertFromScreen($0.frame), in: window) }
           ?? .zero,
         safe: SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left)))

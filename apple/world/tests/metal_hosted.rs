@@ -334,8 +334,8 @@ fn metal_drift_and_greybox_bake_mount_and_present_real_frames() {
             make: if spec.name == "greybox" {
                 exact_game_greybox::apple_world
             } else {
-                |_, kept, at, sides| {
-                    let hosted = exact_game_drift::hosted_from_args("{}", sides.shaders)?;
+                |args, kept, at, sides| {
+                    let hosted = exact_game_drift::hosted_from_args(args, sides.shaders)?;
                     RenderedWorld::from_hosted(hosted, sides, kept, at)
                 }
             },

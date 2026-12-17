@@ -1,3 +1,5 @@
+#[path = "reflow/composition.rs"]
+mod composition;
 #[path = "reflow/dense.rs"]
 mod dense;
 #[path = "reflow/jumps.rs"]

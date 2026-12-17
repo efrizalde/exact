@@ -26,23 +26,22 @@ private final class SheetSource {
     }
   }
 
-  func sample(_ pane: AppRoutePane, _ host: SessionView) -> Sample? {
+  func sample(_ pane: AppRoutePane, _ host: SessionView, safe: NSEdgeInsets) -> Sample? {
     guard let sheet = pane.window, sheet.contentView === pane,
       let parent = sheet.sheetParent, let presenter = parent.contentView,
       let document = host.window
     else { return nil }
-    let window = source.sample(pane)
-    func frame(_ view: NSView, in owner: NSWindow) -> CGRect {
+    func measure(_ view: NSView, in owner: NSWindow) -> (frame: CGRect, safe: SIMD4<Float>) {
       let screen = owner.convertToScreen(view.convert(view.bounds, to: nil))
-      return source.topDown(sheet.convertFromScreen(screen), in: sheet)
-    }
-    func safe(_ view: NSView) -> SIMD4<Float> {
+      let frame = source.topDown(sheet.convertFromScreen(screen), in: sheet)
       let v = view.safeAreaInsets
-      return SIMD4(Float(v.top), Float(v.right), Float(v.bottom), Float(v.left))
+      return (frame, SIMD4(Float(v.top), Float(v.right), Float(v.bottom), Float(v.left)))
     }
+    let presenting = measure(presenter, in: parent)
+    let session = presenter === host ? presenting : measure(host, in: document)
     return Sample(
-      window: window, presenter: frame(presenter, in: parent),
-      session: frame(host, in: document), presenterSafe: safe(presenter), sessionSafe: safe(host))
+      window: source.sample(pane, safe: safe), presenter: presenting.frame,
+      session: session.frame, presenterSafe: presenting.safe, sessionSafe: session.safe)
   }
 
   func changed(_ pane: AppRoutePane, _ host: SessionView) {

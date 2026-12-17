@@ -323,7 +323,7 @@ impl Site<'_> {
             Ok(quote(&css))
         };
         let css = if let Some(dyn_css) =
-            crate::component_factories::dynamic_numeric_style(plan, b, scope)?
+            crate::component_factories::dynamic_numeric_style(plan, b, scope, &mut leaf)?
         {
             dyn_css
         } else if let Some(value) = (style == StyleId::Transition)

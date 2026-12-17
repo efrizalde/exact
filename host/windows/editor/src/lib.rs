@@ -95,7 +95,13 @@ impl Document {
     }
 
     pub fn composition(&self) -> Option<Range<usize>> {
-        self.marked.clone()
+        // A Windows anchor can stay inside a replacement, even between
+        // surrogate halves. Keep the anchor for the next edit but expose
+        // only complete scalars to painting and text clients.
+        let at = self.marked.as_ref()?;
+        let floor = |p| self.text.char_to_utf16_cu(self.text.utf16_cu_to_char(p));
+        let start = at.start + usize::from(floor(at.start) < at.start);
+        Some(start..floor(at.end).max(start))
     }
 
     pub fn adjacent(&self, caret: usize, forward: bool) -> Result<usize, Refused> {
@@ -342,12 +348,20 @@ impl Document {
         self.text.insert(chars.start, inserted);
         self.selection = end..end;
         if let Some(mark) = &mut self.marked {
-            let shift = |p: usize| p.saturating_sub(at.end) + end;
-            if at.end < mark.start {
-                *mark = shift(mark.start)..shift(mark.end);
-            } else if at.start <= mark.end {
-                *mark = mark.start.min(at.start)..shift(mark.end);
+            // Windows keeps an interior anchor at its offset until the
+            // replacement becomes shorter. An insertion at either end
+            // grows the composition, including an empty one.
+            let shift = |p: usize| {
+                if p >= at.end {
+                    end + (p - at.end)
+                } else {
+                    p.min(end)
+                }
+            };
+            if mark.start > at.start {
+                mark.start = shift(mark.start);
             }
+            mark.end = shift(mark.end);
         }
         self.revision += 1;
         Ok(Some(Edit {

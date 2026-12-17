@@ -50,8 +50,12 @@ fn present(engine: &mut CoreEngine) {
 fn boot_contract(rel: &str) -> CoreEngine {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
     let plan = Plan::decode(&contract::compile_path(&path).unwrap().encode()).unwrap();
+    boot_plan(plan)
+}
+
+fn boot_plan(plan: Plan) -> CoreEngine {
     let missing = exact_core_link::admit(&plan).unwrap().missing;
-    assert!(missing.is_empty(), "{rel} admit: {missing:?}");
+    assert!(missing.is_empty(), "admit: {missing:?}");
     let host = HostInputs {
         viewport: Viewport {
             width: 1280.0,
@@ -91,6 +95,102 @@ fn check_fifo_order(actual: &[SurfaceMessage], expected: &[(&str, &str)]) -> Res
     } else {
         Err(format!("surface messages {actual:?} != expected {want:?}"))
     }
+}
+
+#[test]
+fn a_timer_posts_to_the_world_without_another_input() {
+    for edit in ["", "    label = \"sent\"\n"] {
+        let source = format!(
+            r#"component App:
+  state label = "ready"
+  action measure:
+{edit}    postMessage("layout", "world")
+    postMessage("roll", "world")
+  task measureLayout mount:
+    after(16, measure)
+  view:
+    canvas surface=world() width=200 height=200:
+      text label
+"#
+        );
+        let mut engine = boot_plan(contract::compile(&source).unwrap());
+        assert_eq!(
+            engine.post(Event::Clock { by_ms: Some(16.) }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        present(&mut engine);
+        let first = engine
+            .pop_surface_message()
+            .expect("timer command before a tap");
+        check_fifo_order(&[first], &[("world", "layout")]).unwrap();
+        check_fifo_order(&engine.take_surface_messages(), &[("world", "roll")]).unwrap();
+        assert_eq!(engine.pop_surface_message(), None);
+    }
+}
+
+#[test]
+fn the_first_task_can_post_before_a_timer_changes_the_hud() {
+    let source = r#"component App:
+  state label = "ready"
+  action start:
+    postMessage("start", "world")
+  action resize:
+    label = "resized"
+    postMessage("layout", "world")
+  task startup when true key=1:
+    change(start)
+  task measureLayout mount:
+    after(16, resize)
+  view:
+    canvas surface=world() width=200 height=200:
+      text label
+"#;
+    let mut engine = boot_plan(contract::compile(source).unwrap());
+    for (by_ms, text) in [(0., "start"), (16., "layout")] {
+        assert_eq!(
+            engine.post(Event::Clock { by_ms: Some(by_ms) }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        present(&mut engine);
+        check_fifo_order(&engine.take_surface_messages(), &[("world", text)]).unwrap();
+    }
+}
+
+#[test]
+fn taps_and_a_timer_share_one_fifo() {
+    let source = r#"component App:
+  action tick:
+    postMessage("timer", "world")
+  action tapWorld:
+    postMessage("tap", "world")
+  task measureLayout mount:
+    after(16, tick)
+  view:
+    canvas surface=world() width=200 height=200:
+      button "Send" press=tapWorld testId="send"
+"#;
+    let mut engine = boot_plan(contract::compile(source).unwrap());
+    tap(&mut engine, "send");
+    assert_eq!(
+        engine.post(Event::Clock { by_ms: Some(16.) }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    present(&mut engine);
+    let first = engine.pop_surface_message().unwrap();
+    let second = engine
+        .pop_surface_message()
+        .expect("timer before the next tap");
+    tap(&mut engine, "send");
+    let third = engine.pop_surface_message().unwrap();
+    assert_eq!(engine.pop_surface_message(), None);
+    check_fifo_order(
+        &[first, second, third],
+        &[("world", "tap"), ("world", "timer"), ("world", "tap")],
+    )
+    .unwrap();
 }
 
 #[test]

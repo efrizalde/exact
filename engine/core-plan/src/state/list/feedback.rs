@@ -849,7 +849,13 @@ impl List {
         // Try a jump threshold on each side when both extensions can fit a row.
         let side = height * JUMP_THRESHOLD;
         if side - compact[1] >= self.options.estimate {
-            let mut wider = window(shifted([side; 2]))?;
+            // At the end of a jump, spare slots can cover a full step back.
+            let reach = if head == 0. || tail == 0. {
+                height / 2.
+            } else {
+                side
+            };
+            let mut wider = window(shifted([reach; 2]))?;
             let slots = self.mounted_row_indices().count();
             let needed = wider.segments.iter().map(|r| r.len()).sum::<usize>();
             if needed <= slots {
@@ -954,7 +960,10 @@ impl List {
             // through a turn and grow gradually. Three movements can follow
             // a report at three quarters of final speed before a reply.
             let target = (4. * distance).clamp(2., 3.2);
-            let reserve = (previous + distance.min(0.25)).min(target);
+            // Two more steps can arrive before the first refill catches up.
+            let reserve = (previous + distance.min(0.25))
+                .max(2. * distance.min(1.))
+                .min(target);
             lead[ahead] = lead[ahead].max(previous - distance).max(reserve);
             let behind = loaded(back) / h;
             // A report already in flight can land after a reversal. Keep
@@ -962,8 +971,11 @@ impl List {
             if !fast {
                 lead[ahead] = lead[ahead].min(4.2 - behind.min(2. * distance));
             }
-            let limit = (4.2 - lead[ahead].min(remaining)).clamp(1., 3.2);
-            lead[back] = behind.clamp(1., limit);
+            // Spend clipped space on mounted rows. An edit can move the
+            // anchor before another report, so also bound the saved pair.
+            let limit = 4.2 - lead[ahead].min(remaining);
+            lead[back] = behind.max(1.).min(limit);
+            lead[ahead] = lead[ahead].min(4.2 - lead[back]);
             return;
         }
         // Spend the clipped part of the buffer on rows already mounted

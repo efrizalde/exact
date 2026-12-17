@@ -1,0 +1,51 @@
+# LLP 1270: Coverage during desktop list reversals
+
+**Type:** Research
+**Status:** Draft
+**Systems:** macOS scroll reports, list virtualization
+**Related:** LLP 1190, LLP 1252, LLP 1253.000, LLP 1270.000
+
+## Question
+
+Can a worker-backed list leave a strip uncovered during an accelerating
+reversal even if it responds at every display interval? A missing
+mounted row, an unpainted view and a late frame require different fixes.
+
+## Mechanism
+
+The host can skip reports inside a range returned by the engine.
+It uses one projected step and a 0.45 viewport displacement rule.
+The separate early report for a projected exit applies when the range
+includes a document endpoint. For a 720 point viewport, a range from
+900 to 1,100 and a previous report at 1,000, a step to 940 predicts
+880. The projected displacement is only 120 points. A synthetic case
+can expose that decision. Whether this range occurs and matters in
+a real list must be measured.
+
+## Method
+
+Replay a fixed 170-row mailbox, 36 points per row, with a 728 point
+clip. Include sustained travel, acceleration and reversal in both
+directions. Compare hidden release windows on the same machine with
+identical movements and independent data directories. Sample mounted
+row intervals within the document after motion, layout and the next
+callback. Check the union for holes and record CPU, wall time and peak
+footprint. A fully covered interval says nothing about glyphs or
+physical display latency. Keep foreground and background results apart.
+
+## Results
+
+On a 60 Hz M5 laptop, three independent release runs used 12 sequences.
+Each recorded the initial position, 347 movements sampled three times
+each and 12 end notifications. Compute coverage from visible, 36 point
+row views at distinct row indices within the clipped data region.
+There were zero uncovered strips among all 3,162 observations, including
+1,041 immediately after layout and 1,041 one callback later. The same
+observer detected missing rows before layout in a control that mounts
+rows at layout. This validates the distinction between the three phases.
+
+The sequence took about 11.3 seconds per run. Process CPU including
+sampling was 2,761, 2,935 and 2,760 ms. Peak sampled physical footprint
+was 66.6, 66.1 and 67.2 decimal MB. There is no observed coverage loss
+for earlier reports to recover here. A visible run measuring painted
+rows under display load remains a separate experiment.

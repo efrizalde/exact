@@ -50,6 +50,7 @@ pub(super) fn deliver(
 pub(super) struct Cache {
     notified: HashMap<u32, Outcome>,
     inputs: api::Images,
+    aliases: HashMap<String, String>,
     current: HashMap<String, State>,
     displayed: HashMap<(u32, u32), String>,
     events: Sender<Action>,
@@ -63,9 +64,31 @@ pub(super) struct Photo {
     fit: u32,
 }
 
+// Alias only the stored pixels. Nodes and results keep the source from the plan.
+fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a str {
+    aliases.get(source).map_or(source, String::as_str)
+}
+
 impl Cache {
-    pub fn new(inputs: api::Images, events: Sender<Action>) -> Self {
+    pub fn new(mut inputs: api::Images, events: Sender<Action>) -> Self {
+        let mut aliases = HashMap::new();
+        if inputs.files.len() > 1 {
+            let mut originals = std::collections::BTreeMap::new();
+            for (path, bytes) in &inputs.files {
+                if path.starts_with("symbol:") || path.ends_with(".svg") {
+                    continue;
+                }
+                let first = originals.entry((bytes.len(), bytes)).or_insert(path);
+                if *first != path {
+                    aliases.insert(path.clone(), (*first).clone());
+                }
+            }
+            for path in aliases.keys() {
+                inputs.files.remove(path);
+            }
+        }
         Self {
+            aliases,
             inputs,
             notified: HashMap::new(),
             current: HashMap::new(),
@@ -100,7 +123,7 @@ impl Cache {
             let loaded = if row.kind == 2 {
                 drawings.contains_key(&row.node)
             } else {
-                match self.current.get(&row.source) {
+                match self.current.get(raster_key(&self.aliases, &row.source)) {
                     Some(State::Ready(_)) => true,
                     Some(State::Failed) => false,
                     _ => continue,
@@ -152,6 +175,7 @@ impl Cache {
     }
 
     fn start(&mut self, http: &impl Http, url: &str) {
+        let url = raster_key(&self.aliases, url);
         if self.current.contains_key(url) {
             return;
         }
@@ -201,7 +225,7 @@ impl Cache {
     ) -> (HashMap<u32, Photo>, Vec<ImageSize>) {
         let mut held = rows
             .iter()
-            .map(|r| r.source.as_str())
+            .map(|r| raster_key(&self.aliases, &r.source))
             .collect::<std::collections::HashSet<_>>();
         self.displayed.retain(|&(node, generation), _| {
             scene
@@ -221,18 +245,19 @@ impl Cache {
                 (symbol, symbol)
             } else {
                 self.start(http, &row.source);
-                let state = self.current.get(&row.source);
+                let source = raster_key(&self.aliases, &row.source);
+                let state = self.current.get(source);
                 let key = (row.node, item.node.generation);
                 // Keep the last good picture while its replacement is pending
                 // or failed. Never report its dimensions for a different URL.
                 let painted = if matches!(state, Some(State::Ready(_))) {
-                    Some(&row.source)
+                    Some(source)
                 } else {
-                    self.displayed.get(&key)
+                    self.displayed.get(&key).map(String::as_str)
                 };
                 let asset = painted.and_then(|url| match self.current.get(url) {
                     Some(State::Ready(image)) => {
-                        displayed.insert(key, url.clone());
+                        displayed.insert(key, url.to_owned());
                         Some(image.clone())
                     }
                     _ => None,
@@ -294,7 +319,11 @@ struct Decoded {
     rgba: Mutex<Option<Vec<u8>>>,
 }
 
-type Pattern = OnceCell<Result<cairo::SurfacePattern, cairo::Error>>;
+#[derive(Default)]
+struct Pattern {
+    original: OnceCell<Result<cairo::SurfacePattern, cairo::Error>>,
+    small: OnceCell<Result<cairo::ImageSurface, cairo::Error>>,
+}
 
 impl Decoded {
     fn new(p: api::Raster) -> Arc<Self> {
@@ -304,6 +333,46 @@ impl Decoded {
             bytes: p.rgba.len(),
             rgba: Mutex::new(Some(p.rgba)),
         })
+    }
+
+    fn thumbnail(
+        &self,
+        source: &Rc<Pattern>,
+        cr: &cairo::Context,
+        (w, h): (i32, i32),
+        bounds: [f64; 4],
+    ) -> bool {
+        // The window owns one reference. Two more mean the work can be shared.
+        if Rc::strong_count(source) < 3
+            || w <= 0
+            || h <= 0
+            || w as u32 > self.width / 4
+            || h as u32 > self.height / 4
+            || bounds != [0., 0., f64::from(w), f64::from(h)]
+            || cr.matrix() != cairo::Matrix::identity()
+            || cr.target().device_scale() != (1., 1.)
+        {
+            return false;
+        }
+        let Ok(small) = source.small.get_or_init(|| {
+            let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h)?;
+            let scaled = cairo::Context::new(&surface)?;
+            scaled.scale(
+                f64::from(w) / f64::from(self.width),
+                f64::from(h) / f64::from(self.height),
+            );
+            self.paint(&scaled, source)?;
+            Ok(surface)
+        }) else {
+            return false;
+        };
+        // A resize or a second size always samples the original.
+        small.width() == w
+            && small.height() == h
+            && cr
+                .set_source_surface(small, 0., 0.)
+                .and_then(|_| cr.paint())
+                .is_ok()
     }
 
     fn paint(&self, cr: &cairo::Context, source: &Pattern) -> Result<(), cairo::Error> {
@@ -343,7 +412,7 @@ fn paint_pixels(
     height: u32,
     take: impl FnOnce() -> Vec<u8>,
 ) -> Result<(), cairo::Error> {
-    let pattern = source.get_or_init(|| {
+    let pattern = source.original.get_or_init(|| {
         let mut data = take();
         prepare(data.as_chunks_mut::<4>().0);
         let surface = cairo::ImageSurface::create_for_data(
@@ -372,7 +441,9 @@ impl Photo {
         }
     }
 
-    pub fn apply(&self, widget: &Widget, dark: bool, sources: &mut Sources) {
+    pub fn apply(&self, widget: &Widget, control: &Control, sources: &mut Sources) {
+        let dark = control.palette.dark;
+        let can_zoom = control.meta.has_gesture;
         let area = super::drawing_area(widget);
         let asset = self.asset.clone();
         let source = match &asset {
@@ -395,7 +466,16 @@ impl Photo {
             };
             let (iw, ih) = image.dimensions();
             let (iw, ih) = (f64::from(iw), f64::from(ih));
-            let [left, top, width, height] = crate::frame::image_box(fit, w, h, iw, ih);
+            let bounds = crate::frame::image_box(fit, w, h, iw, ih);
+            if let Asset::Pixels(p) = image {
+                if !can_zoom
+                    && area.scale_factor() == 1
+                    && p.thumbnail(source.as_ref().unwrap(), cr, (w, h), bounds)
+                {
+                    return;
+                }
+            }
+            let [left, top, width, height] = bounds;
             cr.translate(left, top);
             cr.scale(width / iw, height / ih);
             cr.rectangle(0., 0., iw, ih);

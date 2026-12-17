@@ -1,11 +1,9 @@
-//! Hello on the incremental core through the Apple session, built as the tool builds a
-//! product on the core (`--cfg exact_core_product`, the plan's links in
-//! `EXACT_CORE_LINKS`), beside the current engine as the session constructs it for the
-//! default product: the same rows, applied scene and verdicts at boot, at a press and
-//! through a resize that breaks the label and back (LLP 1190 C8, C10).
+//! Check the first scene, press and resize through both Apple session
+//! constructors with the product's links (LLP 1190 C8, C10).
 #![cfg(exact_core_product)]
 use exact_apple_session::Session;
 use exact_engine_api::*;
+use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
 use exact_scene::Snapshot;
 
 /// A plain measurer whose answer depends on the size and the offered width: half the size
@@ -39,8 +37,8 @@ fn plan() -> Vec<u8> {
     contract::compile_path_mapped(&source).unwrap().0.encode()
 }
 
-/// Take, apply and acknowledge what the engine publishes: its rows with the document
-/// generation left out (each engine numbers its own) and the scene the host then holds.
+/// Each session has its own document generation. Compare the other rows
+/// and the scene the host holds after applying them.
 fn present<E: Engine>(e: &mut E, scene: &mut Snapshot, seen: &mut Vec<String>) -> Acknowledgement {
     let revision = e.take_revision().unwrap().expect("a revision");
     let h = revision.header;
@@ -117,11 +115,29 @@ impl Platform for Wide {
     }
 }
 
-/// The comparison reads the frame the session's measurer gave: a core session whose
-/// platform measures wider presents another first frame than the current engine's.
+struct StyledHello;
+
+impl StyledPlatform for StyledHello {
+    fn measure(&self, request: &Measurement<'_>) -> Metrics {
+        let [run] = request.runs else {
+            panic!("Hello has a single text run");
+        };
+        let width = match request.width {
+            AxisOffer::Definite(width) => width,
+            AxisOffer::MinContent => 0.,
+            AxisOffer::MaxContent => f32::INFINITY,
+        };
+        Measured.measure(&run.text, run.style.font_size, width)
+    }
+}
+
 #[test]
-fn a_session_measured_wider_presents_another_frame() {
-    assert_ne!(on_core(Box::new(Wide))[1], on_interim()[1]);
+fn hello_plain_and_styled_sessions_agree_and_use_the_supplied_measurement() {
+    let mut styled =
+        Session::boot_core_styled(&plan(), 1, viewport(390.), Box::new(StyledHello), true).unwrap();
+    let observed = script(styled.engine().unwrap());
+    assert_eq!(on_core(Box::new(Measured)), observed);
+    assert_ne!(on_core(Box::new(Wide))[1], observed[1]);
 }
 
 /// The stampable `dev-device` dynamic-core host (`exact_core_dynamic`, `StyleColumn::Web`)

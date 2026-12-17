@@ -1444,11 +1444,20 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                 Action::FieldKey(t, _) if shown(*t) == Some(Kind::Field) => {}
+                Action::RefreshField(t) if live(*t) => {
+                    changed = true;
+                    continue;
+                }
                 Action::Editor(t, _, true) | Action::Submit(t)
                     if shown(*t) == Some(Kind::Field) => {}
                 Action::Editor(t, _, false) if live(*t) => {}
-                Action::Edit(t, n, _) if shown(*t) == Some(Kind::Field) => {
+                Action::Edit(t, n, _) if t.visit == active || t.visit == visits.page => {
+                    // A field may have become disabled or covered since GTK sent the edit.
                     edit = *n;
+                    changed = true;
+                    if shown(*t) != Some(Kind::Field) {
+                        continue;
+                    }
                 }
                 _ => continue,
             }
