@@ -740,6 +740,16 @@ struct TextAreaProbeMain {
     check(!host.replaceTextCommand(live[...]), "inert editor accepted a replacement")
     s.inertIds.remove(2)
     check(!host.replaceTextCommand(live.dropLast()), "unfinished edit took focus")
+    let partial: [(UInt32, UInt32)] = [(61, 2), (62, 0), (65, 3)]
+    check(!host.replaceTextCommand(partial[...]), "partial range took focus")
+    var pending: TextReplacement?
+    for (kind, word) in live {
+      TextReplacement.consume(&pending, kind, word) { edit in
+        for invalid in [NSRange(location: -1, length: 1), NSRange(location: 0, length: -1)] {
+          check(edit.ranges(in: area.text, selected: invalid) == nil, "accepted negative range")
+        }
+      }
+    }
     check(host.replaceTextCommand(live[...]), "live replacement lost focus")
     check(area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
       "live replacement must preserve the selection over the new text")
@@ -778,7 +788,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         include_str!("../../swift/FieldCommands.swift"),
         include_str!("../../swift/SelectEditorText.swift"),
         include_str!("../../swift/FieldFocus.swift"),
-        include_str!("../../swift/TextReplacement.swift"),
+        include_str!("../../selection/TextReplacement.swift"),
         include_str!("../../swift/ReplaceText.swift"),
     ]
     .join("\n");

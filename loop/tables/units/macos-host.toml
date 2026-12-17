@@ -28,7 +28,7 @@ paths = [
     "apple/swift/LinkOffer.swift",
     "apple/swift/LocalDrop.swift",
     "apple/swift/ShareRequest.swift",
-    "apple/swift/TextReplacement.swift",
+    "apple/selection/TextReplacement.swift",
     "apple/swift/SnapAreas.swift",
     "apple/swift/Clock.c",
     "apple/tool/src/build/core_product.rs",
