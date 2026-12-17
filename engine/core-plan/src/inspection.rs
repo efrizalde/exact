@@ -37,7 +37,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let native_tables = links.native.map_or(0, |unit| unit.mask());
     let uikit = native_tables::uikit_scene(host, links.style_column);
     let apple = uikit || host == AdmissionHost::AppKit;
-    let apple_commands = apple && SELECT & HOST_COMMANDS != 0;
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
     let (shape, styles, clips) = (
         links.selected_regions::<SELECT>(p).map(|r| r.shape),
@@ -217,20 +216,22 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if i.op == exact_plan::Opcode::Command {
                 let name = p.str(i.string.unwrap());
+                let name = match (name, i.second, apple && SELECT & HOST_COMMANDS != 0) {
+                    ("setSelectionRange", 4, true) => "setSelectionRange.direction",
+                    _ => name,
+                };
                 // Named actions without a native host entry point contribute no host commands.
                 let copy = i.second == 1 && admits_clipboard(ClipboardSite::Command(name));
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // Apple supports the plain commands, but not replies or a selection direction.
-                    let key = match (apple_commands, name, i.second) {
-                        (true, "openURL", 2) => "command.openURL.reply".into(),
-                        (true, "setSelectionRange", 4) => {
-                            "command.setSelectionRange.direction".into()
-                        }
-                        _ => format!("command.{name}"),
-                    };
-                    mapped(key, 1);
+                    // Apple hosts can open a URL but cannot yet send `opened`
+                    // or `failed` back to a named element.
+                    if SELECT & HOST_COMMANDS != 0 && name == "openURL" && i.second == 2 && apple {
+                        mapped("command.openURL.reply".into(), 1);
+                    } else {
+                        mapped(format!("command.{name}"), 1);
+                    }
                 }
             }
             if DATA
