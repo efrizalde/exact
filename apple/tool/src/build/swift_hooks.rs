@@ -390,6 +390,8 @@ impl SwiftHooks {
             && (self.owner.scroll_completion || self.development || self.resident)
         {
             "CompletionScroll"
+        } else if self.row_recycle && self.owner.scroll_changes {
+            "ReportingScroll"
         } else {
             base
         };

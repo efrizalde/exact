@@ -549,6 +549,9 @@ extension SessionView {
       for id in scrolls {
         if let scroll = views[id] as? UIScrollView, !(scroll is UITextView) {
           let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
+          #if REPORTS
+            (scroll as? ReportingScroll)?.reportAxis = scrollRow?.report_axis ?? 0
+          #endif
           let dismissal =
             UIScrollView.KeyboardDismissMode(
               rawValue: Int(scrollRow?.keyboard_dismissal ?? 0)) ?? .none

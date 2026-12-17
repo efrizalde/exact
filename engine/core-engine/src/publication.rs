@@ -1,4 +1,3 @@
-use super::viewport::publish_overflow;
 use super::*;
 use crate::carried::remove_rows;
 #[cfg(exact_core_no_std)]
@@ -1155,7 +1154,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         crate::native::press_feedback(sides, node, flags, paint.as_ref());
         let item = Node::new(node, generation, kind as u32, flags, x, y, width, height);
         if site.clips || flags & exact_scene::flag::SCROLLS != 0 {
-            publish_overflow::<SELECT>(
+            super::viewport::publish_overflow::<SELECT>(
+                core,
                 sides,
                 &host,
                 site.clips,

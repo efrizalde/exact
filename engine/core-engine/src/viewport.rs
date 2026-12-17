@@ -1336,6 +1336,7 @@ mod tests {
 /// On each overflowing axis the document fills the owner. Only travel beyond the inner
 /// clip adds travel. The host adjusts its own safe area separately.
 pub(super) fn publish_overflow<const SELECT: u32>(
+    core: &exact_core_plan::paint::Reader<'_>,
     sides: &mut exact_scene::Sides,
     host: &exact_core::scene_names::HostRow,
     clips: bool,
@@ -1388,11 +1389,25 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     } else {
         0
     };
+    // A native offset is scalar. Send the same axis that will interpret it,
+    // even when all travel comes from insets and the layout has no overflow.
+    let report_axis = if SELECT & exact_core_plan::SCROLL_ACTIONS == 0
+        || item.flags & (exact_scene::flag::SCROLLCHANGES | exact_scene::flag::SCROLLCOMPLETION)
+            == 0
+    {
+        0
+    } else if extended.is_some_and(|e| e.horizontal_scroll())
+        && (SELECT & exact_core_plan::WINDOWS == 0 || core.list_total_count(row.id).is_none())
+    {
+        1
+    } else {
+        2
+    };
     if !clips || host.children.is_empty() {
-        if dismissal != 0 {
+        if dismissal != 0 || report_axis != 0 {
             side(
                 sides,
-                exact_scene::ScrollExtent::new(node, 0., 0., dismissal),
+                exact_scene::ScrollExtent::new(node, 0., 0., dismissal, report_axis),
             );
         }
         return Ok(());
@@ -1427,10 +1442,16 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     } else {
         span(height, p.maximum)
     };
-    if dismissal != 0 || content_width > 0. || content_height > 0. {
+    if dismissal != 0 || report_axis != 0 || content_width > 0. || content_height > 0. {
         side(
             sides,
-            exact_scene::ScrollExtent::new(node, content_width, content_height, dismissal),
+            exact_scene::ScrollExtent::new(
+                node,
+                content_width,
+                content_height,
+                dismissal,
+                report_axis,
+            ),
         );
     }
     Ok(())

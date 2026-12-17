@@ -388,6 +388,15 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView else { fatalError("no window") }
     window.layoutIfNeeded()
+    var reads = 0
+    func named() -> Bool {
+      reads += 1
+      return false
+    }
+    precondition(mapAppKitRole(.button, pressable: true, named: named).0 == .button)
+    precondition(reads == 0, "a button role must not request its caption")
+    precondition(mapAppKitRole(.region, pressable: false, named: named).1 == nil && reads == 1)
+    precondition(mapAppKitRole(.region, pressable: false).1?.rawValue == "AXLandmarkRegion")
     let expected: [(String, NSAccessibility.Role, String?)] = [
       ("main", .group, "AXLandmarkMain"), ("navigation", .group, "AXLandmarkNavigation"),
       ("complementary", .group, "AXLandmarkComplementary"), ("search", .group, "AXLandmarkSearch"),

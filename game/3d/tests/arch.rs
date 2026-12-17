@@ -120,6 +120,9 @@ fn boulder_is_closed_bounded_outward_and_deterministic() {
             a.vertices, other.vertices,
             "different seeds must vary rock shape"
         );
+        let scale = 4_usize.pow(detail);
+        assert_eq!(a.vertices.len(), 10 * scale + 2);
+        assert_eq!(a.indices.len(), 60 * scale);
         assert_valid_geometry("boulder", &a);
         assert_closed_manifold("boulder", &a);
         assert!(signed_volume(&a) > 0.1, "boulder must have positive volume");

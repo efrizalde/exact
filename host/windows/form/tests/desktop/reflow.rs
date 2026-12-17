@@ -508,6 +508,60 @@ pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_markdown_repaints_unchanged_text_after_a_fence_edit() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", r"``\n\n*future*");
+    run(&source, Trial::Markdown)
+}
+
+#[cfg(feature = "markdown")]
+pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
+    let note = &window.children().fields[1];
+    window.activate(1);
+    let store = note.store();
+    let text: ITextProvider2 = note
+        .automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()?;
+    let row = |ticks: &str| -> Result<_> {
+        InvalidateRect(Some(note.hwnd), None, false).ok()?;
+        UpdateWindow(note.hwnd).ok()?;
+        let expected = format!("{ticks}\n\n*future*");
+        assert_eq!(store.value()?, expected);
+        assert_eq!(text.DocumentRange()?.GetText(-1)?.to_string(), expected);
+        let offset = ticks.len() + 2;
+        let rows = store.span_rects(offset..offset + 8)?;
+        assert_eq!(rows.len(), 1);
+        let mut area = RECT::default();
+        GetClientRect(note.hwnd, &mut area)?;
+        let mut origin = POINT::default();
+        ClientToScreen(note.hwnd, &mut origin).ok()?;
+        area.top = rows[0].top - origin.y;
+        area.bottom = rows[0].bottom - origin.y;
+        assert!(area.top >= 0 && area.bottom > area.top);
+        let pixels = readback::pixels_across(note.hwnd, area, area.right)?;
+        let width = area.right as usize;
+        assert!(pixels
+            .chunks_exact(width)
+            .any(|row| row[3..width - 3].iter().any(|&p| p != row[3])));
+        Ok(pixels)
+    };
+    store.select_span(2..2)?;
+    let before = row("``")?;
+    store.insert("`")?;
+    let code = row("```")?;
+    assert!(code != before, "stale emphasis after opening a fence");
+    assert!(store.undo()?);
+    assert!(row("``")? == before);
+    assert!(store.redo()?);
+    assert!(row("```")? == code);
+    Ok(())
+}
+
 fn run(source: &str, trial: Trial<'_>) -> Result<()> {
     let _desktop = isolated::enter()?;
     let plan = contract::compile(source).unwrap();

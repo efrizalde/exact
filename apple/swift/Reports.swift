@@ -1,8 +1,12 @@
 import UIKit
 
+class ReportingScroll: ReportingScrollBase {
+  var reportAxis: UInt32 = 0
+}
+
 // Before iOS 17.4 UIKit exposes the animation's end but no in-progress query.
 // Observe the native requests without changing their timing or destination.
-class CompletionScroll: ReportingScrollBase {
+class CompletionScroll: ReportingScroll {
   var requestedAnimation = false
   override func setContentOffset(_ offset: CGPoint, animated: Bool) {
     requestedAnimation = animated && offset != contentOffset
@@ -75,7 +79,13 @@ func mainAxis(_ s: UIScrollView) -> (
   let size = s.contentSize
   let port = s.bounds.size
   let raw = s.contentOffset
-  let across = size.height <= port.height && size.width > stripClipWidth(s as UIView, port.width)
+  // Insets alone can make either axis scroll. Core interprets a listener’s
+  // scalar offset on the axis it published with this document.
+  let axis = (s as? ReportingScroll)?.reportAxis ?? 0
+  let across =
+    axis == 0
+    ? size.height <= port.height && size.width > stripClipWidth(s as UIView, port.width)
+    : axis == 1
   let x = raw.x + i.left
   let y = raw.y + i.top
   let w = size.width + i.left + i.right - port.width

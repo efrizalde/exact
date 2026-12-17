@@ -533,6 +533,8 @@ func macScrollDocumentNode(_ view: NSView) -> UInt32? {
 func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool {
   guard let scroll = view as? SceneScrollView else { return false }
   scroll.host = host
+  let extent: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
+  scroll.reportAxis = extent?.report_axis ?? 0
 "#,
         );
         if selected.scroll_policy {

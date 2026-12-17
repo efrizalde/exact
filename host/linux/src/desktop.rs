@@ -22,7 +22,7 @@ pub mod canvas;
 mod commands;
 #[cfg(all(feature = "commands", any(feature = "local", feature = "reads")))]
 pub mod data;
-#[cfg(feature = "drag-trial")]
+#[cfg(feature = "transfers")]
 mod drag;
 #[cfg(feature = "providers")]
 pub mod editor;
@@ -60,8 +60,8 @@ pub(crate) mod wall;
 #[cfg(feature = "commands")]
 mod windows;
 mod worker;
-use entry::package;
 pub use entry::LaunchUrl;
+use entry::{new_window, package};
 #[cfg(feature = "commands")]
 mod workspace;
 #[cfg(feature = "world-trial")]
@@ -156,7 +156,7 @@ type Gesture = fn(
 struct WindowState {
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     projected: canvas::Display,
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     transfers: drag::Controller,
     #[cfg(feature = "commands")]
     commands: Option<commands::Menus>,
@@ -387,7 +387,7 @@ impl WindowState {
         let mut extent = (320, 360);
         let mut mounts = Vec::new();
         let mut order = Vec::new();
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         self.transfers.reset(frame.receipt.id);
         let ordering = !frame.parts.is_empty();
         let mut parts = frame.parts;
@@ -483,7 +483,7 @@ impl WindowState {
             if let (Some(select), Some(choices)) = (&native.select, &c.choices) {
                 select.update(choices.clone(), frame.receipt.id, &c.name);
             }
-            #[cfg(feature = "drag-trial")]
+            #[cfg(feature = "transfers")]
             self.transfers.mount(&native.widget, &c);
             #[cfg(feature = "showcase")]
             if native.mount(&c) {
@@ -924,6 +924,8 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
+    #[cfg(feature = "transfers")]
+    photos: api::photos::Photos,
     entry: LaunchUrl,
     system_titlebar: bool,
     #[cfg(feature = "signed-updates")]
@@ -981,6 +983,8 @@ impl Options {
         Self {
             entry,
             dev,
+            #[cfg(feature = "transfers")]
+            photos: app.images.photos.clone(),
             system_titlebar: entry::system_titlebar(plan),
             drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
             #[cfg(feature = "commands")]
@@ -1000,11 +1004,11 @@ fn window(
     glib::MainContext::default().block_on(session(name, options, launch))
 }
 
-use entry::new_window;
-
 async fn session(
     name: String,
     Options {
+        #[cfg(feature = "transfers")]
+        photos,
         entry,
         system_titlebar,
         #[cfg(feature = "signed-updates")]
@@ -1243,8 +1247,8 @@ async fn session(
         projected,
         #[cfg(feature = "commands")]
         workspace,
-        #[cfg(feature = "drag-trial")]
-        transfers: drag::Controller::new(&root, input.clone()),
+        #[cfg(feature = "transfers")]
+        transfers: drag::Controller::new(&root, input.clone(), photos),
         #[cfg(feature = "commands")]
         commands,
         gesture,

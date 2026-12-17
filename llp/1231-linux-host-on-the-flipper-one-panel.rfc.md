@@ -72,6 +72,13 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - Timers use the engine's deadlines: the host lends its clock, sleeps until the armed deadline, and posts the wake.
 - **D3. The painter.**
   - One walk over the applied snapshot in paint order, holding no tree of its own (P12). It walks each node once (`1231/frame-work`).
+  - A leaf with no scrolling port needs no child clip or paint order.
+    Keep a scrolling port even when it has no children. Fit the padding
+    edge only at a clip. For an opaque fill with four equal circular
+    corners, the fitted radius is at most half the shorter side of the
+    original box, rounded down. Clipping cannot shrink that radius.
+    Compare the collected fills with software pixels at odd and even
+    sizes (`seeded_projected_circles_fit_before_clipping_and_preserve_empty_scrollers`).
   - Borrow the children when their paint ranks are nondecreasing. A missing rank is zero. On an inversion, sort a copy stably so ties keep source order. Check the fill sequence with and without an inversion.
   - Text below the clip needs no line breaking. Wrapped text can overflow the box above the clip. Each extra line consumes at least one byte. Skip wrapping when even one line per byte plus the first line, at the scaled cell height, cannot reach the clip. Otherwise test each scaled line against the clip. Stop looking up glyphs once the pen reaches the clip's right edge. Partially visible lines keep the same pixels as a full draw cropped to the clip.
   - For opaque text at scale one, a glyph cell that fits wholly inside a rectangular clip writes its ink bits directly. Compare the result with single-dot fills, including the fallback at clipped edges, rounded corners, and partial alpha.

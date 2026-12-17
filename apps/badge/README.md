@@ -1,7 +1,7 @@
 # Badge
 
 Badge turns an illustration into a round avatar on Linux and iOS.
-On iOS it presents the native editor from [TOCropViewController 3.3.0](https://api.github.com/repositories/36997653/releases/tags/3.3.0).
+On iOS it presents the native editor from [TOCropViewController 3.3.0](https://github.com/TimOliver/TOCropViewController/releases/tag/3.3.0).
 The image stays in memory. The app uses no network or photo library.
 
 [Contract](app.contract) opens the editor from a button, handles

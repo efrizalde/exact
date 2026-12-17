@@ -308,3 +308,25 @@ fn seeded_png_expansion_preserves_each_sample_and_alpha() {
         assert_eq!(image.rgba, expected, "{format:?}");
     }
 }
+
+#[test]
+fn seeded_png_expansion_keeps_row_and_pass_order() {
+    // Three by two grayscale pixels. The interlace passes deliver 1, 3, 2, 4, 5, 6.
+    let interlaced = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 0,
+        0, 0, 1, 207, 24, 9, 80, 0, 0, 0, 18, 73, 68, 65, 84, 120, 218, 99, 96, 100, 96, 102, 96,
+        98, 96, 97, 101, 3, 0, 0, 78, 0, 22, 203, 83, 2, 208, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+        96, 130,
+    ];
+    let mut plain = Vec::new();
+    let mut writer = png::Encoder::new(&mut plain, 3, 2).write_header().unwrap();
+    writer.write_image_data(&[1, 2, 3, 4, 5, 6]).unwrap();
+    writer.finish().unwrap();
+    for file in [&plain[..], &interlaced[..]] {
+        let image = exact_linux_api::png(file).unwrap();
+        assert_eq!((image.width, image.height), (3, 2));
+        let expected: Vec<_> = (1..=6).flat_map(|v| [v, v, v, 255]).collect();
+        assert_eq!(image.rgba, expected);
+        assert!(exact_linux_api::png(&file[..file.len() - 12]).is_err());
+    }
+}

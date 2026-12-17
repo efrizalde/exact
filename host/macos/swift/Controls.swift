@@ -485,7 +485,8 @@ class SceneControlView: MacChoiceBox {
   }
 
   func applyNativeButton(
-    title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool
+    title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool,
+    fonts: inout MacUpdateFonts
   ) -> MacButtonFace {
     let selected = drawBezel && choiceSelected
     let bordered = drawBezel && !selected
@@ -516,8 +517,17 @@ class SceneControlView: MacChoiceBox {
     } else {
       cell.title = title
     }
-    if cell.image == nil { view.fitBezel() }
     cell.isHighlighted = pressed
+    if bordered, cell.image == nil {
+      if ink == nil && !pressed {
+        cell.bezelStyle = fonts.bezel(title, font) {
+          view.fitBezel()
+          return cell.bezelStyle
+        }
+      } else {
+        view.fitBezel()
+      }
+    }
     view.needsDisplay = true
     return view
   }

@@ -252,7 +252,7 @@ fn a_clear_navigation_bar_tracks_the_scroll_even_without_inset_reads() {
 }
 
 #[test]
-fn a_clear_navigation_bar_preserves_clearance_for_scroll_consumers() {
+fn signed_margins_and_clear_bars_preserve_clearance_for_scroll_consumers() {
     let source = r#"routes nav:
   home "/"
 component App:
@@ -267,8 +267,20 @@ component App:
             for card in cards key=card:
               box reorderFor="places" height=40
 "#;
-    for mode in ["transparent", "auto"] {
-        let plan = contract::compile(&source.replace("transparent", mode)).unwrap();
+    for (mode, property, needed) in [
+        ("transparent", "padding=0", true),
+        ("auto", "padding=0", false),
+        ("auto", r#"-exact-scroll-content-inset="-14px""#, true),
+        (
+            "auto",
+            r#"-exact-scroll-vertical-indicator-insets="-14px""#,
+            false,
+        ),
+    ] {
+        let source = source
+            .replace("transparent", mode)
+            .replace("padding=0", property);
+        let plan = contract::compile(&source).unwrap();
         let owner = owner_policy(&plan);
         assert!(!owner.inset_padding);
         for (gestures, snap, reveal) in [
@@ -289,7 +301,7 @@ component App:
                 ..Default::default()
             }
             .emit(&mut out);
-            assert_eq!(out.contains("scrollInsets.applied["), mode == "transparent");
+            assert_eq!(out.contains("scrollInsets.applied["), needed, "{property}");
         }
     }
 }

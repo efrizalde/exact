@@ -187,6 +187,9 @@ impl super::LayoutRow {
         let mut flags = u8::from(present) << 1;
         if self.kind == LayoutKind::Scroll {
             use crate::style_ir::{StylePropId, StyleValue};
+            if self.style.get().horizontal_scroll() {
+                flags |= super::HORIZONTAL_SCROLL;
+            }
             if let Some(StyleValue::Keyword(width)) =
                 self.style.get().extension(StylePropId::SCROLLBAR_WIDTH)
             {
@@ -204,7 +207,11 @@ impl super::Extended {
     }
 
     pub fn scrollbar_width(&self) -> u8 {
-        self.scroll_flags >> 4
+        (self.scroll_flags >> 4) & 3
+    }
+
+    pub fn horizontal_scroll(&self) -> bool {
+        self.scroll_flags & super::HORIZONTAL_SCROLL != 0
     }
 
     #[cfg(test)]

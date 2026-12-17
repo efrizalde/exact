@@ -333,6 +333,7 @@ pub(crate) struct OwnerPolicy {
     pub controller_margins: bool,
     pub scroll_geometry: bool,
     pub scroll_indicators: bool,
+    pub scroll_changes: bool,
     pub scroll_completion: bool,
     pub routed: bool,
 }
@@ -401,7 +402,9 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             }
             clear && scroll
         });
-    let scroll_credit = clear_scroll || safe_padding;
+    let scroll_credit = clear_scroll
+        || safe_padding
+        || crate::selection::native_property(plan, &[exact_schema::PropId::ScrollContentInset]);
     let reorder_credit = scroll_credit
         && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor]);
     let arrangement = routed
@@ -461,6 +464,10 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             }),
         scroll_geometry: crate::selection::geometry_scroll(plan),
         scroll_indicators: crate::selection::scroll_indicators(plan),
+        scroll_changes: plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Scroll),
         scroll_completion: plan
             .handlers
             .iter()

@@ -1167,7 +1167,11 @@ fn scroll_indicator_settings_select_the_native_writer() {
 
 #[test]
 fn plain_scroll_selects_reports_only_with_a_listener() {
-    for attr in ["", " scroll=moved", " scrollend=settled"] {
+    for (attr, base) in [
+        ("", "UIScrollView"),
+        (" scroll=moved", "ReportingScroll"),
+        (" scrollend=settled", "CompletionScroll"),
+    ] {
         let plan = contract::compile(&format!(
             r#"component App
   state seen = 0
@@ -1189,10 +1193,8 @@ fn plain_scroll_selects_reports_only_with_a_listener() {
             ..Default::default()
         }
         .emit(&mut out);
-        assert_eq!(
-            out.contains("typealias PlatformScroll = CompletionScroll"),
-            attr.contains("scrollend")
-        );
+        let expected = format!("typealias PlatformScroll = {base}");
+        assert!(out.contains(&expected), "{attr}");
     }
 }
 

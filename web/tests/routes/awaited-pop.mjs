@@ -63,14 +63,20 @@ async function popHistoryWork(page, size, mode) {
     if(requested!==1)return {requested};
     if(${size}>1)await matrix.deliver();
     const intermediate={writes:matrix.recordWrites-writes,row:matrix.text('retained')};
-    while(matrix.pendingRequests())await matrix.deliver();
-    return {intermediate,requested,traversals:matrix.requestCount(),settled:matrix.observe(),row:matrix.text('retained'),
+    const read=NavigationHistoryEntry.prototype.getState;
+    let reads=0;
+    NavigationHistoryEntry.prototype.getState=function(){reads++;return read.call(this);};
+    try{
+      while(matrix.pendingRequests())await matrix.deliver();
+    }finally{NavigationHistoryEntry.prototype.getState=read;}
+    return {reads,intermediate,requested,traversals:matrix.requestCount(),settled:matrix.observe(),row:matrix.text('retained'),
       writes:matrix.recordWrites-writes,receipts:matrix.traversalTiming.length-receipts,
       historyWrites:matrix.calls.length-calls,
       ms:performance.now()-start,errors:matrix.errors};
   })()`);
   console.info('HISTORY_POP_WORK',JSON.stringify({mode,size,...work}));
-  const {ms,...effects} = work;
+  const {ms,reads,...effects} = work;
+  assert.equal(reads,1,'the final authored Back receipt decodes its destination once');
   assert.equal(effects.requested,1,'a burst submits one initial traversal');
   assert.deepEqual(effects,{intermediate:{writes:0,row:`0:${size}`},settled:['/','/','/'],
     row:`0:${size}`,requested:1,traversals:Math.min(2,size),writes:1,receipts:Math.min(2,size),historyWrites:0,errors:[]},'queued receipts publish once across the awaited window');
@@ -630,9 +636,14 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
     test(`history commits draft writes ${fixture}/${mode}`,()=>run(({page})=>keptHistoryWork(page,size,mode),mode,{fixture}),deadline);
   }
   test(`history commits draft writes seed/${mode}`,async()=>{
-    const seed = html => once(html,'if(!url&&published&&current().router===nav)return;','');
+    const seed = html => once(html,'if(!url&&published&&record?.router===nav)return;','');
     await assert.rejects(()=>run(({page})=>draftHistoryWork(page,24,mode),mode,{seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='unrelated draft turn writes no history');
+  },deadline);
+  test(`history commits authored Back decode seed/${mode}`,async()=>{
+    const seed = html => once(html,'record?.router===nav','current().router===nav');
+    await assert.rejects(()=>run(({page})=>popHistoryWork(page,1,mode),mode,{fixture:'ready',seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('the final authored Back receipt'));
   },deadline);
   for (const fixture of ['ready','window']) for (const size of [1,2,16]) {
     test(`history commits awaited pop law ${fixture}/${size}/${mode}`,

@@ -1,0 +1,159 @@
+use super::*;
+use exact_scene::state;
+use gtk4::AccessibleRole as Ar;
+
+fn directory() -> Vec<Control> {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column role="main" aria-label="Directory" padding=12:
+      column role="navigation" aria-label="Routes" padding=6:
+        text "Home"
+      column role="region" aria-label="Departures":
+        column role="table" aria-label="Trains":
+          row role="row" aria-label="Morning":
+            text "Platform" role="columnheader" width=120
+            text "Five" role="cell" width=100
+      column role="tree" aria-label="Lines":
+        box role="treeitem" aria-label="Express" aria-selected=true aria-expanded=false height=18
+        box role="treeitem" aria-label="Local" aria-expanded=true height=18
+        box role="treeitem" aria-label="Stop" height=18
+      input role="searchbox" aria-label="Station" height=38
+      progress role="meter" aria-label="Capacity" value="0.4" height=18
+      box role="searchbox" aria-label="Search summary" height=18
+      box role="meter" aria-label="Capacity summary" height=18
+      column role="complementary" aria-label="Extras" aria-hidden=true:
+        column role="article" aria-label="Details":
+          text "Private"
+"#,
+    )
+    .unwrap();
+    exact_linux_api::describe(tempfile::tempdir().unwrap().path(), &plan, false).unwrap();
+    let host = Host::boot(plan, "/", (), (), (360, 380)).unwrap();
+    replies(host, [Action::End]).remove(0).controls
+}
+
+#[test]
+fn seeded_desktop_roles_keep_unpainted_parents_and_hidden_ancestors() {
+    let controls = directory();
+    let find = |name: &str| {
+        controls
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    for (parent, child) in [
+        ("Directory", "Routes"),
+        ("Routes", "Home"),
+        ("Directory", "Departures"),
+        ("Departures", "Trains"),
+        ("Trains", "Morning"),
+        ("Morning", "Platform"),
+        ("Morning", "Five"),
+        ("Extras", "Details"),
+        ("Details", "Private"),
+    ] {
+        assert_eq!(find(child).parent, Some(find(parent).target), "{child}");
+    }
+    assert_eq!(find("Routes").rect.x, 12);
+    assert_eq!(find("Home").rect.x, 6);
+    assert_eq!(find("Five").rect.x, 120);
+    assert!(!find("Five").hidden);
+    assert!(find("Private").hidden);
+    let mask = state::SELECTED | state::EXPANDED | state::COLLAPSED;
+    assert_eq!(
+        find("Express").state & mask,
+        state::SELECTED | state::COLLAPSED
+    );
+    assert_eq!(find("Local").state & mask, state::EXPANDED);
+    assert_eq!(find("Stop").state & mask, 0);
+}
+
+fn mount(c: &Control) -> Native {
+    let mut native = Native::create(
+        c,
+        mpsc::channel().0,
+        Rc::default(),
+        &Default::default(),
+        #[cfg(feature = "providers")]
+        &Default::default(),
+    )
+    .unwrap();
+    native.apply(c, 0, &mut Default::default());
+    native
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_desktop_roles_keep_native_control_semantics() {
+    let controls = directory();
+    for (name, role) in [
+        ("Directory", Ar::Main),
+        ("Routes", Ar::Navigation),
+        ("Trains", Ar::Table),
+        ("Morning", Ar::Row),
+        ("Platform", Ar::ColumnHeader),
+        ("Five", Ar::Cell),
+        ("Details", Ar::Article),
+        ("Lines", Ar::Tree),
+        ("Express", Ar::TreeItem),
+        ("Station", Ar::SearchBox),
+        ("Capacity", Ar::Meter),
+        ("Search summary", Ar::Group),
+        ("Capacity summary", Ar::Group),
+    ] {
+        let c = controls.iter().find(|c| c.name == name).unwrap();
+        let widget = mount(c).widget;
+        assert_eq!(widget.accessible_role(), role, "{name}");
+        if c.kind == Kind::Box {
+            assert!(!widget.is_focusable());
+        }
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_desktop_roles_reuse_clears_stale_semantics() {
+    let mut controls = directory();
+    let region = controls
+        .iter_mut()
+        .find(|c| c.name == "Departures")
+        .unwrap();
+    let mut native = mount(region);
+    let window = gtk4::Window::new();
+    window.set_child(Some(&native.widget));
+    window.present();
+    native
+        .widget
+        .allocate(region.rect.w, region.rect.h, -1, None);
+    assert!(!native.widget.contains(1., 1.));
+    assert_eq!(native.widget.overflow(), gtk4::Overflow::Visible);
+    region.passive = false;
+    native.apply(region, 0, &mut Default::default());
+    assert!(native.widget.contains(1., 1.));
+    assert_eq!(native.widget.overflow(), gtk4::Overflow::Hidden);
+    region.passive = true;
+    let described = gtk4::AccessibleProperty::Description;
+    assert!(gtk4::test_accessible_has_property(
+        &native.widget,
+        described
+    ));
+    region.name.clear();
+    assert!(native.reusable(region));
+    native.apply(region, 0, &mut Default::default());
+    assert!(!gtk4::test_accessible_has_property(
+        &native.widget,
+        described
+    ));
+    assert!(!native.widget.contains(1., 1.));
+    assert_eq!(native.widget.overflow(), gtk4::Overflow::Visible);
+    window.destroy();
+
+    let item = controls.iter_mut().find(|c| c.name == "Express").unwrap();
+    let mut native = mount(item);
+    let expanded = gtk4::AccessibleState::Expanded;
+    assert!(gtk4::test_accessible_has_state(&native.widget, expanded));
+    item.state = 0;
+    native.apply(item, 0, &mut Default::default());
+    assert!(!gtk4::test_accessible_has_state(&native.widget, expanded));
+}

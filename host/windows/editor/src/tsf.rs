@@ -14,11 +14,12 @@ pub use span::{Span, SpanUnit};
 mod viewport;
 mod wheel;
 mod word;
+pub use crate::Decoration;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
 #[cfg(feature = "gpu-fields")]
 pub use line::FieldDevice;
-pub use line::{field_offscreen, Contrast, Decoration, Line};
+pub use line::{field_offscreen, Contrast, Line};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,

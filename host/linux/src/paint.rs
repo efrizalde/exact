@@ -530,10 +530,6 @@ fn open_dialogs(view: &View<'_>) -> Vec<u32> {
         .collect()
 }
 
-fn is_dialog(meta: Option<&TerminalNodeMeta>) -> bool {
-    meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn node<const HARDWARE: bool>(
     view: &View<'_>,
@@ -552,10 +548,9 @@ fn node<const HARDWARE: bool>(
         return;
     };
     let meta = view.companion.nodes.get(&id);
-    // A covered entry is under the one shown; a dialog is painted when open, above the rest.
-    if navigation.covered(snapshot, id)
-        || (!top_root && (is_dialog(meta) || view.companion.menu_root(id)))
-    {
+    let menu = meta.is_some_and(|m| m.popover.is_some()) && view.companion.menu_root(id);
+    let dialog = meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"));
+    if navigation.covered(snapshot, id) || (!top_root && (dialog || menu)) {
         return;
     }
     out.visited += 1;
@@ -578,11 +573,11 @@ fn node<const HARDWARE: bool>(
     // Baking the same backgrounds underneath would double their opacity.
     let moving = from.moving
         || (delegated
-            && (view.companion.menu_root(id)
+            && (menu
                 || matches!(kind, Kind::Canvas | Kind::Pressable)
                 || meta.is_some_and(|m| m.has_gesture || m.height_owner)));
     // The corners of the node's own shape, and its padding edge if it has a border.
-    let (mut radii, mut padding) = (SQUARE, (rect, SQUARE));
+    let (mut radii, mut widths) = (SQUARE, [0; 4]);
     if let Some(mut paint) = palette
         .box_paint(snapshot, id)
         .filter(|_| !moving && !navigation.transparent(id))
@@ -591,7 +586,7 @@ fn node<const HARDWARE: bool>(
         if let Some(background) = sample.background {
             paint.background_light = background;
         }
-        padding = boxed::<HARDWARE>(
+        widths = boxed::<HARDWARE>(
             &mut out.frame,
             &paint,
             (rect, radii),
@@ -643,7 +638,7 @@ fn node<const HARDWARE: bool>(
             clip: from.clip.rect,
         });
     }
-    if !kind.drawn_by_role() {
+    if !kind.drawn_by_role() && (!item.children.is_empty() || record.flags & flag::SCROLLS != 0) {
         let mut below = Inherited {
             palette,
             moving,
@@ -661,6 +656,7 @@ fn node<const HARDWARE: bool>(
             );
             below.clip = from.clip.within(port);
             // Rounded corners clip at the padding edge they round.
+            let padding = inner(rect, radii, widths);
             if padding.1 != SQUARE {
                 below.clip.round = Some(padding);
             }
@@ -844,7 +840,8 @@ fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32)
         clip: seen,
         rgba,
         glyph: None,
-        radius: crate::frame::fitted(rect, radii)[0].0 as u16,
+        // All eight radii are equal. The shorter side bounds their diameter.
+        radius: radii[0].0.clamp(0, rect.w.min(rect.h) / 2) as u16,
     });
     true
 }
@@ -940,7 +937,7 @@ fn control_inset(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rg
     true
 }
 
-/// An authored background and border. Returns the box's padding edge.
+/// Return border widths so only clipping parents have to fit their padding edge.
 fn boxed<const HARDWARE: bool>(
     frame: &mut Frame,
     paint: &Paint,
@@ -949,7 +946,7 @@ fn boxed<const HARDWARE: bool>(
     alpha: u32,
     batch: &mut Option<&mut Vec<Quad>>,
     native: &mut impl Native,
-) -> (Rect, Radii) {
+) -> [i32; 4] {
     let grid = native.grid();
     let area = grid.rect(rect);
     let corners = grid.radii(radii);
@@ -963,7 +960,7 @@ fn boxed<const HARDWARE: bool>(
             area.intersect(clip.rect).is_empty()
         };
         if handled {
-            return inner(rect, radii, widths);
+            return widths;
         }
         finish::<HARDWARE>(frame, batch, native);
     }
@@ -978,7 +975,7 @@ fn boxed<const HARDWARE: bool>(
         .map(|colour| faded(colour, alpha));
         frame.border(area, corners, grid.widths(rect, widths), colours, clip);
     }
-    inner(rect, radii, widths)
+    widths
 }
 
 /// A control the scene leaves to its host, drawn plainly (above). Returns the

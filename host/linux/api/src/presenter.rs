@@ -67,6 +67,8 @@ impl MotionWindow {
 impl Provider {
     pub fn base(self) -> Self {
         match self {
+            #[cfg(feature = "transfers")]
+            Self::Transfer => Self::Commands,
             Self::MotionWindow(window) => window.identity().0,
             provider => provider,
         }
@@ -138,6 +140,8 @@ impl Provider {
             Self::Documents => "documents-v3",
             Self::Motion => "motion-v3",
             Self::MotionWindow(window) => window.identity().1,
+            #[cfg(feature = "transfers")]
+            Self::Transfer => "transfer-v2",
             Self::Plain => "plain-v2",
             Self::Commands => "commands-v6",
             Self::Local => "local-v1",
@@ -186,6 +190,8 @@ impl Provider {
             Self::Documents => "exact-linux-documents",
             Self::Motion => "exact-linux-motion",
             Self::MotionWindow(window) => window.identity().2,
+            #[cfg(feature = "transfers")]
+            Self::Transfer => "exact-linux-transfer",
             Self::Plain => "exact-linux-desktop",
             Self::Commands => "exact-linux-commands",
             Self::Local => "exact-linux-local",
@@ -251,6 +257,10 @@ impl App {
             }
         }
         if self_contained {
+            #[cfg(feature = "transfers")]
+            if !motion && super::transfers::requested(plan) {
+                return Provider::Transfer;
+            }
             return if window {
                 MotionWindow::Commands.presenter(motion)
             } else if motion {

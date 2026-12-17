@@ -362,3 +362,35 @@ fn seeded_compact_fill_matches_full_pixels_on_read_and_partial_paint() {
     full.invert(sub, round, all);
     assert_eq!(compact, full);
 }
+
+#[test]
+fn seeded_projected_circles_fit_before_clipping_and_preserve_empty_scrollers() {
+    for (w, h, radius, fitted) in [(31, 18, 40, 9), (17, 30, 19, 8), (15, 19, 4, 4)] {
+        let source = format!(
+            r##"component App:
+  view:
+    column(width=32, height=56):
+      column(width=29, height=32, position="relative", overflow="hidden"):
+        box(position="absolute", left=-4, top=2, width={w}, height={h}, border-radius={radius}, background-color="#117799")
+      scroll(width=22, height=18)
+"##
+        );
+        let plan = contract::compile(&source).unwrap();
+        let host = Host::boot(plan, "/", (), (), (32, 56)).unwrap();
+        let expected = host.stage();
+        let mut batch = Vec::new();
+        let mut output = host.stage_static_layers::<true>(Vec::new(), &mut batch);
+        assert_eq!(expected.scrollers.len(), 1);
+        assert_eq!(output.scrollers, expected.scrollers);
+        assert_eq!(batch.len(), 1);
+        let mut fill = batch[0];
+        assert_eq!(fill.radius, fitted);
+        assert!(fill.clip.w < fill.rect.w);
+        let mut square = output.frame.clone();
+        fill.rasterize(&mut output.frame);
+        fill.radius = 0;
+        fill.rasterize(&mut square);
+        assert!(square != expected.frame);
+        assert!(output.frame == expected.frame);
+    }
+}
