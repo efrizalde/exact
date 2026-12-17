@@ -109,6 +109,7 @@ pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
     }
     let [width, height] = sample.points;
     let [safe_top, safe_right, safe_bottom, safe_left] = sample.safe_area;
+    let prefs = sample.preferences as usize;
     let posture = if sample.fold.posture == 1 {
         "folded"
     } else {
@@ -130,19 +131,15 @@ pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
                 "safeAreaLeft" => Value::Number(f64::from(safe_left)),
                 // Same wire bits as plan analysis's Preferences, without linking
                 // the compiler's viewport analysis into a generated product.
-                "prefersReducedMotion" => Value::Bool(sample.preferences & 1 != 0),
-                "prefersReducedTransparency" => Value::Bool(sample.preferences & 2 != 0),
-                "prefersContrast" => Value::str(match sample.preferences & 12 {
-                    4 => "more",
-                    8 => "less",
-                    12 => "custom",
-                    _ => "no-preference",
-                }),
-                "prefersColorScheme" => Value::str(if sample.preferences & 16 != 0 {
-                    "dark"
-                } else {
-                    "light"
-                }),
+                "screenReader" => {
+                    Value::str(["unknown", "off", "unknown", "on"][(prefs >> 17) & 3])
+                }
+                "prefersReducedMotion" => Value::Bool(prefs & 1 != 0),
+                "prefersReducedTransparency" => Value::Bool(prefs & 2 != 0),
+                "prefersContrast" => {
+                    Value::str(["no-preference", "more", "less", "custom"][(prefs >> 2) & 3])
+                }
+                "prefersColorScheme" => Value::str(if prefs & 16 != 0 { "dark" } else { "light" }),
                 "colorGamut" => Value::str("srgb"),
                 "dynamicRange" => Value::str("standard"),
                 "displayMode" => Value::str(if cfg!(target_os = "ios") {

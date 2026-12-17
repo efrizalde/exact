@@ -169,7 +169,7 @@ pub enum RenderFault {
     BreakSecondTraversal,
     /// Restored overlay instances keep their previous pose.
     OverlayKeepsHistory,
-    /// Rebuilt buffers upload retired mirror tails.
+    /// Reused or rebuilt buffers upload retired mirror tails.
     RetainedMirrorTails,
     /// Every view writes the first view's storage.
     FrameBufferShared,

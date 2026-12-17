@@ -153,16 +153,16 @@ impl Prepared {
             work,
         )
         .await;
-        // A shaper that holds runs of an equal text is asked by the text it holds them
-        // under, so no request of this paragraph compares the two again.
-        while work.can_wait_for_shaping {
-            match shaper.poll_text(&flow.text) {
-                Poll::Pending => crate::work::checkpoint().await,
-                Poll::Ready(known) => {
-                    flow.text = known.unwrap_or(flow.text);
-                    break;
+        // Reuse the shaper's copy so each run can compare text by identity.
+        let scheduled = work.can_wait_for_shaping;
+        if scheduled {
+            let known = loop {
+                match shaper.poll_text(&flow.text) {
+                    Poll::Ready(known) => break known,
+                    Poll::Pending => crate::work::checkpoint().await,
                 }
-            }
+            };
+            flow.text = known.unwrap_or(flow.text);
         }
         let default_base = u8::from(settings.direction == Direction::Rtl);
         let cells = flow.cells.len();
@@ -275,11 +275,23 @@ impl Prepared {
         let cluster_starts = crate::grapheme::boundary_steps(&flow.text, cells, work).await;
         let mut itemization =
             itemize::itemize_steps(&flow, styles, &merged, &cluster_starts, shaper, work).await?;
-        let (raw_breaks, word_segmentations) = for_flow(
-            &flow,
+        // Emergency wrapping can emit a break at every grapheme. Reserve
+        // once so one more keystroke cannot double the restart table.
+        let capacity = if !scheduled
+            && styles.len() == 1
+            && crate::linebreak::CssLineBreakConfig::from(&styles[0]).emergency()
+        {
+            cluster_starts.len().saturating_sub(1)
+        } else {
+            0
+        };
+        let mut break_states = editable.then(|| Vec::with_capacity(capacity));
+        let mut breaks = Vec::with_capacity(capacity);
+        let mut parts = crate::work::Parts::default();
+        let word_segmentations = for_flow(
+            (&flow, &cluster_starts),
             styles,
             shaper,
-            &cluster_starts,
             seed.map(|s| s.1).unwrap_or_default(),
             [
                 PlaceRule::Wrap,
@@ -290,12 +302,29 @@ impl Prepared {
             ]
             .map(|rule| settings.applies(rule)),
             work,
+            &mut |b| {
+                if let Some(states) = &mut break_states {
+                    states.push((b.state, b.after_lookahead));
+                }
+                let point = BreakPoint::new(b.byte, b.kind);
+                if scheduled {
+                    parts.push(point);
+                } else {
+                    breaks.push(point);
+                }
+            },
         )
         .await;
+        if scheduled {
+            breaks = parts.gather(work).await;
+        } else {
+            breaks.shrink_to_fit();
+        }
+        if let Some(states) = &mut break_states {
+            states.shrink_to_fit();
+        }
         let mut tab_face = None;
-        if work.can_wait_for_shaping
-            && (itemization.runs.len() > 1 || !flow.space_or_hyphen_shapes.is_empty())
-        {
+        if scheduled && (itemization.runs.len() > 1 || !flow.space_or_hyphen_shapes.is_empty()) {
             if let Some(collector) = shaper.collector() {
                 collector.reserve(itemization.runs.len());
                 for run in &itemization.runs {
@@ -789,50 +818,25 @@ impl Prepared {
             simple_header && (flow.cells.is_empty() || check_break_safe(0, &trim_end, &trim_start));
         let mut all_breaks_prefix_exact = start_safe && !has_joining_runs;
         let mut soft_breaks_prefix_exact = start_safe;
-        let mut breaks = Vec::with_capacity(raw_breaks.len());
-        let edit = if editable {
-            let mut break_states = Vec::with_capacity(raw_breaks.len());
-            for b in raw_breaks {
-                charge!(work);
-                if !flow.cells.is_empty() {
-                    if b.kind != BreakKind::Emergency {
-                        if soft_breaks_prefix_exact {
-                            let ok = check_break_safe(b.byte, &trim_end, &trim_start);
-                            soft_breaks_prefix_exact = ok;
-                            all_breaks_prefix_exact &= ok;
-                        }
-                    } else if all_breaks_prefix_exact {
-                        all_breaks_prefix_exact = check_break_safe(b.byte, &trim_end, &trim_start);
-                    }
-                }
-                breaks.push(BreakPoint::new(b.byte, b.kind));
-                break_states.push((b.state, b.after_lookahead));
+        for b in &breaks {
+            charge!(work);
+            if flow.cells.is_empty() || !soft_breaks_prefix_exact {
+                break;
             }
-            let checkpoints = core::mem::take(&mut merged.checkpoints);
-            let cluster_starts: Vec<u32> = cluster_starts.into_iter().map(|b| b as u32).collect();
-            Some(Box::new(EditState {
-                checkpoints,
+            if b.kind != BreakKind::Emergency {
+                soft_breaks_prefix_exact = check_break_safe(b.byte(), &trim_end, &trim_start);
+                all_breaks_prefix_exact &= soft_breaks_prefix_exact;
+            } else if all_breaks_prefix_exact {
+                all_breaks_prefix_exact = check_break_safe(b.byte(), &trim_end, &trim_start);
+            }
+        }
+        let edit = break_states.map(|break_states| {
+            Box::new(EditState {
+                checkpoints: core::mem::take(&mut merged.checkpoints),
                 break_states,
-                cluster_starts,
-            }))
-        } else {
-            for b in raw_breaks {
-                charge!(work);
-                if !flow.cells.is_empty() {
-                    if b.kind != BreakKind::Emergency {
-                        if soft_breaks_prefix_exact {
-                            let ok = check_break_safe(b.byte, &trim_end, &trim_start);
-                            soft_breaks_prefix_exact = ok;
-                            all_breaks_prefix_exact &= ok;
-                        }
-                    } else if all_breaks_prefix_exact {
-                        all_breaks_prefix_exact = check_break_safe(b.byte, &trim_end, &trim_start);
-                    }
-                }
-                breaks.push(BreakPoint::new(b.byte, b.kind));
-            }
-            None
-        };
+                cluster_starts: cluster_starts.into_iter().map(|b| b as u32).collect(),
+            })
+        });
         merged.compact(false, bases.is_empty() && resolved_default_base == 0);
         let vertical_calc = settings.vertical_calc.clone();
         let rare = if bases.is_empty()

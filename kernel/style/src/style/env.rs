@@ -721,6 +721,26 @@ pub const LOCAL_PREFIX: &str = "--exact-safe-area-inset-";
 /// The keyboard overlap remaining at the reading box's bottom edge.
 pub const KEYBOARD_BOTTOM: &str = "--exact-keyboard-inset-bottom";
 
+/// Physical edges of the window content layout rectangle and its display.
+pub const WINDOW_PREFIX: &str = "--exact-window-content-safe-area-inset-";
+/// Safe area of the whole display.
+pub const SCREEN_PREFIX: &str = "--exact-screen-safe-area-inset-";
+
+/// The source (true for the display) and physical edge of a document inset.
+pub fn window_inset(name: &str) -> Option<(bool, Edge)> {
+    for (screen, prefix) in [(false, WINDOW_PREFIX), (true, SCREEN_PREFIX)] {
+        if let Some(edge) = name.strip_prefix(prefix).and_then(Edge::from_name) {
+            return Some((screen, edge));
+        }
+    }
+    None
+}
+
+/// Does a style request a window or display inset?
+pub fn reads_window_insets(text: &str) -> bool {
+    text.contains(WINDOW_PREFIX) || text.contains(SCREEN_PREFIX)
+}
+
 /// A controller region has the document region's name with one extra dash.
 pub fn reads_local_region(text: &str) -> bool {
     text.match_indices("--exact-").any(|(start, _)| {

@@ -1098,7 +1098,7 @@ internal class ExactDialogHost(
             vectors = vectors,
             themeState = themeState,
             onPress = onPress,
-            onScrollReport = { nodeId, offsetY -> onScrollReport(sheetCanvas, nodeId, offsetY) },
+            onScrollReport = { nodeId, offset -> onScrollReport(sheetCanvas, nodeId, offset) },
             onGestureCommit = { rev, node, gen, wireKind, payload ->
                 onGestureCommit(sheetCanvas, rev, node, gen, wireKind, payload)
             },

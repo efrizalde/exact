@@ -10,7 +10,10 @@ Run with Python 3.9 or newer. Give the worker a fresh output location
 outside the app. Build from a known revision. Use the Android hybrid
 builder's prerequisites, a JDK, an installed stable platform and
 `ANDROID_HOME`. Supply a launcher PNG for your own app. The initial
-Android product is an arm64 core app without a world renderer.
+Android product is an arm64 core app without a world renderer. Its
+`image` decodes raster files only: the build fails with
+`android-svg-image` when a reachable `image` names a literal `.svg`
+path under `assets/`. Use an inline `svg` or a PNG asset instead.
 
 ```sh
 python3 -B toolchain/mobile_worker.py android apps/shop \

@@ -58,8 +58,14 @@ fn render_into(out: &mut String, d: &Diagnostic, depth: usize) {
     if let Some(r) = &d.range {
         line("at", &format!("{} (bytes {}..{})", at(r), r.start, r.end));
     }
-    if let Some(v) = &d.expected {
-        line("expected", v);
+    if let Some(expected) = &d.expected {
+        let already_shown = d
+            .message
+            .strip_suffix(expected.as_str())
+            .is_some_and(|before| before.ends_with(". "));
+        if !already_shown {
+            line("expected", expected);
+        }
     }
     if let Some(v) = &d.actual {
         line("actual", v);
@@ -104,6 +110,17 @@ fn render_into(out: &mut String, d: &Diagnostic, depth: usize) {
 mod tests {
     use super::*;
     use crate::Applicability;
+
+    #[test]
+    fn an_expected_value_can_also_end_the_message() {
+        let mut item = Diagnostic::new(crate::ids::CHECK_FINDING, "Width must be at least 24");
+        item.expected = Some("24".into());
+        assert!(render(&item).lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("expected")
+                .is_some_and(|v| v.trim() == "24")
+        }));
+    }
 
     #[test]
     fn arguments_with_spaces_or_quotes_are_quoted() {

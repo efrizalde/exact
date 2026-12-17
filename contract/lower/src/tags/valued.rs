@@ -1,6 +1,23 @@
 use super::{attr, AttrTarget};
 use exact_kernel_style::StyleId;
 
+pub(super) fn insets(name: &str) -> Option<exact_kernel_style::PropId> {
+    use exact_kernel_style::PropId::*;
+    Some(match name {
+        "-exact-respects-system-minimum-layout-margins" => RespectsSystemMinimumLayoutMargins,
+        "-exact-layout-margins" => LayoutMargins,
+        "-exact-directional-layout-margins" => DirectionalLayoutMargins,
+        "-exact-preserves-superview-layout-margins" => PreservesSuperviewLayoutMargins,
+        "-exact-insets-layout-margins-from-safe-area" => InsetsLayoutMarginsFromSafeArea,
+        "-exact-scroll-inset-adjustment" => ScrollInsetAdjustment,
+        "-exact-scroll-indicator-adjustment" => ScrollIndicatorAdjustment,
+        "-exact-scroll-content-inset" => ScrollContentInset,
+        "-exact-scroll-vertical-indicator-insets" => ScrollVerticalIndicatorInsets,
+        "-exact-scroll-horizontal-indicator-insets" => ScrollHorizontalIndicatorInsets,
+        _ => return None,
+    })
+}
+
 enum ValueAdmission {
     Outline,
     Resize,

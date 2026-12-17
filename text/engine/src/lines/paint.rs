@@ -1213,6 +1213,12 @@ impl PaintJob {
         let scrollable_width = self
             .justification_edges
             .map_or(typed, |[_, end]| unit(end - self.aligned, Rounding::Trunc));
+        let max_content_used = match self.hanging {
+            Some([a, b]) if matches!(self.b.kind, BreakKind::Forced | BreakKind::End) => {
+                unit(self.used + (b - a), Rounding::Ceil)
+            }
+            _ => typed,
+        };
         (
             Line {
                 bytes: p.flow.byte(self.start)..self.b.byte(),
@@ -1239,6 +1245,7 @@ impl PaintJob {
                 hanging: self
                     .hanging
                     .map(|[a, b]| [unit(a, Rounding::Trunc), unit(b, Rounding::Trunc)]),
+                max_content_used,
                 shifted_baselines: self.alignment.as_ref().is_some_and(|a| a.shifted),
                 glyphs: core::mem::take(&mut self.glyphs),
                 text_ranges: core::mem::take(&mut self.text_ranges),

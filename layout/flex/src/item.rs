@@ -134,7 +134,7 @@ impl Item {
             s.margin[2] == LengthValue::Auto,
             s.margin[3] == LengthValue::Auto,
         ];
-        let (align, stretch) = cross_alignment(parent, s, other);
+        let (align, stretch) = s.cross_alignment(parent, other);
         let cross_sides = c.sides(1 - c.main);
         let mut keywords = s.flex_item_keywords;
         for a in 0..2 {

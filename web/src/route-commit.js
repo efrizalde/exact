@@ -1,7 +1,10 @@
 /*continuation{*//*}else{*/navigation.addEventListener('navigate',routeCapture);/*}continuation*/
-/*native-pop{*/function routeTarget([id,,path]){
+/*native-pop{*//*owner-kept{*//*}else{*//*focus-only{*/let recentPush;
+/*}else{*//*}focus-only*//*}owner-kept*/function routeTarget([id,,path]){
   const at=historyEntry().index,url=location.origin+path;
-  return navigation.entries().findLast(e=>{
+/*owner-kept{*//*}else{*//*focus-only{*/  if(at>0&&recentPush?.visit===id&&recentPush.entry.index===at-1&&recentPush.entry.url?.split('#',1)[0]===url)
+    return recentPush.entry;
+/*}else{*//*}focus-only*//*}owner-kept*/  return navigation.entries().findLast(e=>{
     const state=e.index<at&&/*shell-travel{*/e.url?.split(/[?#]/,1)[0]===url.split('?',1)[0]/*}else{*/e.url?.split('#',1)[0]===url/*}shell-travel*/&&(e.getState());
     return state?.scope===routeScope&&state.router?.stack.at(-1)[0]===id;
   });

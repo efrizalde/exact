@@ -199,6 +199,7 @@ pub(crate) struct Facts {
     pub(crate) mode_tuples: RefCell<BTreeMap<u32, crate::mode::Tuples>>,
     pub(crate) window_pins: OnceCell<bool>,
     pub(crate) list_windows: OnceCell<BTreeMap<usize, crate::list_window::Window>>,
+    pub(crate) window_regions: OnceCell<BTreeSet<usize>>,
     pub(crate) outlet_key: OnceCell<Option<exact_plan::Code>>,
     pub(crate) ink_boundaries: OnceCell<Result<Vec<crate::mode::Ink>, String>>,
     pub(crate) live_style_choice: bool,

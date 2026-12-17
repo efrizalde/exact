@@ -82,7 +82,7 @@ function event(method,sessionId) {
   });
 }
 beforeAll(async()=>{
-  browser=await cdpBrowser();
+  browser=await cdpBrowser({args:['--disable-back-forward-cache']});
   receive=m=>{
     const net=network.get(m.sessionId);if(net){
       if(m.method==='Page.frameNavigated'&&!m.params.frame.parentId)net.loader=m.params.frame.loaderId;

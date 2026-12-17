@@ -9,10 +9,16 @@ license.workspace = true
 exact-game-audio.workspace = true
 exact-game-audio-player.workspace = true
 exact-game-core.workspace = true
-exact-game-native.workspace = true
 exact-game-session.workspace = true
 exact-game-sound.workspace = true
 cpal = "0.18.2"
+
+# An audio consumer leaves the graphics backend to the game.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+exact-game-native = { path = "..", default-features = false }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "linux")))'.dependencies]
+exact-game-native.workspace = true
 
 [dev-dependencies]
 exact-game-drift.workspace = true

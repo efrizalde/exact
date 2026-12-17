@@ -185,6 +185,68 @@ fn root_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
 }
 
+fn check_resource_after_viewport(provider: &str, check: impl Fn(&[exact_diag::Diagnostic])) {
+    let source = r#"type Window = { width: number }
+type Delivery = { seq: number }
+component App:
+  resource viewport = exactViewport() as shape Window
+  resource installed = exactDelivery() as shape Delivery
+  view:
+    text `Width ${viewport.width}, bundle ${installed.seq}`
+"#
+    .replace("exactDelivery", provider);
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("app.contract"), source).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"name":"Test","app":{"id":"exact.test","name":"Test"}}"#,
+    )
+    .unwrap();
+    for development in [false, true] {
+        let options = Build {
+            app: app.clone(),
+            out: temp.path().join("site"),
+            development,
+            fragment: None,
+        };
+        let result = build(&options);
+        check(&result.findings);
+        assert!(!options.out.exists());
+    }
+}
+
+#[test]
+fn live_web_refuses_exact_delivery_at_its_declaration() {
+    check_resource_after_viewport("exactDelivery", |findings| {
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let finding = &findings[0];
+        assert_eq!(finding.id, "web.static-required");
+        assert!(finding.message.contains("exactDelivery()"));
+        assert!(finding.message.contains("installed"));
+        assert!(finding.fixes[0].title.contains("Remove `installed`"));
+        let range = finding.range.as_ref().unwrap();
+        assert_eq!(range.file, "app/app.contract");
+        assert_eq!(range.line, 5);
+    });
+}
+
+#[test]
+fn a_missing_provider_names_its_own_resource_after_viewport() {
+    check_resource_after_viewport("exactActivities", |findings| {
+        let finding = findings
+            .iter()
+            .find(|f| f.message.contains("needs a resource answer or refresh"))
+            .unwrap_or_else(|| panic!("{findings:?}"));
+        assert!(
+            finding.message.contains("Declaration installed"),
+            "{finding:?}"
+        );
+        assert_eq!(finding.range.as_ref().unwrap().line, 5);
+    });
+}
+
 #[test]
 fn hello_without_delivery_config_emits_zero_delivery_bytes() {
     let tmp = tempfile::tempdir().unwrap();

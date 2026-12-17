@@ -842,11 +842,18 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
 fn scroll_action_reaches_adjusted_end() -> Result<()> {
     let source = include_str!("navigation/window_padding.contract")
         .replace("  action previous:", r#"  state reading = "-"
+  state across = "across:none"
+  action slid(x: number, y: number, e: ScrollEvent):
+    across = `across:${x}:${y}:${e.scrollWidth - e.clientWidth}`
   action moved(x: number, y: number, e: ScrollEvent):
     reading = `read:${y}:${e.scrollHeight - e.clientHeight}`
   action previous:"#)
         .replace(r#"padding-top="max(140px, env(safe-area-inset-top))" padding-bottom="max(90px, env(safe-area-inset-bottom))""#, "scroll=moved")
-        .replace(r#"text "Back to map""#, "text reading");
+        .replace(r#"text "Back to map""#, r#"text reading
+              scroll width=240 height=40 flex-shrink=0 overflow-x="auto" overflow-y="hidden" scroll=slid:
+                -exact-scroll-content-inset="0px 84px 0px 16px"
+                row width=220 height=40 flex-shrink=0:
+                  text across"#);
     check_scroll_clearance("scroll-range", &source, "--scroll-range", |row| {
         let end = &row["geometry"][0];
         let native = end["native"].as_f64().unwrap();

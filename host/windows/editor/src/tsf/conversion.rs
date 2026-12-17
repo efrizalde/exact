@@ -129,33 +129,46 @@ impl Store {
             .unwrap_or_default()
     }
 
-    // A service may replace the entire marked range to change a single syllable.
-    pub(super) fn composition_change(
+    // A splice can also replace text on either side of the composition.
+    pub(super) fn composed_part<'a>(
         &self,
-        doc: &crate::Document,
+        doc: &'a crate::Document,
         at: &Range<usize>,
-        text: &str,
-    ) -> Result<Option<String>> {
-        if doc.composition().is_none() || self.composition_events.borrow().is_none() {
-            return Ok(None);
+    ) -> Option<ropey::RopeSlice<'a>> {
+        let mark = doc.composition()?;
+        self.composition_events.borrow().as_ref()?;
+        let overlap = mark.start.max(at.start)..mark.end.min(at.end);
+        if overlap.is_empty() {
+            return None;
         }
-        let old = doc.text.slice(doc.chars(at).map_err(super::position)?);
+        Some(doc.text.slice(doc.chars(&overlap).ok()?))
+    }
+
+    // A service may replace the entire marked range to change a single syllable.
+    pub(super) fn report_change(&self, old: Option<String>, new: Option<ropey::RopeSlice<'_>>) {
+        if old.is_none() && new.is_none() {
+            return;
+        }
+        let old = old.as_deref().unwrap_or_default();
+        let new = new.unwrap_or_else(|| "".into());
         let prefix = old
             .chars()
-            .zip(text.chars())
+            .zip(new.chars())
             .take_while(|(a, b)| a == b)
             .count();
-        let remaining = text.chars().count() - prefix;
+        let length = old.chars().count();
+        if prefix == length && prefix == new.len_chars() {
+            return;
+        }
         let suffix = old
-            .chars_at(old.len_chars())
-            .reversed()
-            .zip(text.chars().rev())
-            .take(remaining.min(old.len_chars() - prefix))
+            .chars()
+            .rev()
+            .zip(new.chars_at(new.len_chars()).reversed())
+            .take(length.min(new.len_chars()) - prefix)
             .take_while(|(a, b)| a == b)
             .count();
-        Ok(Some(
-            text.chars().skip(prefix).take(remaining - suffix).collect(),
-        ))
+        let text = new.slice(prefix..new.len_chars() - suffix).to_string();
+        self.report(CompositionEvent::Changed(text));
     }
 
     pub(super) fn final_text(&self) -> Result<Option<String>> {

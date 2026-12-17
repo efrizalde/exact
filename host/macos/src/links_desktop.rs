@@ -245,6 +245,7 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     }
 
     if selected.worlds {
+        swift.push_str(&selected.world_selector);
         swift.push_str(
             r#"@inline(__always) func isWorldSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.canvas.rawValue }
 @MainActor func makeMacWorldView() -> NSView { MacWorldView(frame: .zero) }
@@ -252,8 +253,10 @@ func prepareMacVideoSnapshot(_ view: NSView) {
 @MainActor func configureMacWorldView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool {
   guard let wv = view as? MacWorldView else { return false }
   if wv.onRecord == nil {
-    let rawName = snapshot.name(id)
-    let surface = rawName.isEmpty ? "world" : rawName
+    guard let surface = worldSurface(snapshot.row(id, .site)) else {
+      NSLog("Exact world refusal: missing canvas surface for node %u", id)
+      return true
+    }
     wv.surfaceName = surface
     wv.onRecord = { [weak host] json in
       guard let host, let s = host.session else { return }
@@ -1140,13 +1143,9 @@ struct MacPointerInput {
 "#,
         );
     }
+    swift.push_str("extension ExactWindow {\n  override func sendEvent(_ event: NSEvent) {\n");
     if selected.opening_keys || selected.editor_keys || selected.pointer || selected.shortcuts {
-        swift.push_str(
-            r#"extension ExactWindow {
-  override func sendEvent(_ event: NSEvent) {
-    if let host = sessionView, let session = host.session {
-"#,
-        );
+        swift.push_str("    if let host = sessionView, let session = host.session {\n");
         if selected.opening_keys {
             swift.push_str("      if host.openingKeys.hold(event, host) { return }\n");
         }
@@ -1167,12 +1166,16 @@ struct MacPointerInput {
       if host.pointerInput.route(host, event) { return }
       if routeAppEditorKey(host, self, event) { return }
     }
+"#,
+        );
+    }
+    swift.push_str(
+        r#"    if let host = sessionView, handleContentTab(event, host, from: host) { return }
     super.sendEvent(event)
   }
 }
 "#,
-        );
-    }
+    );
     if selected.editor_keys {
         if selected.key_capture {
             swift.push_str(r#"@MainActor func macEditorHasKeyCapture(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> Bool {

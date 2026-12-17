@@ -660,14 +660,50 @@ impl Snapshot {
 }
 
 #[cfg(exact_scene_admission)]
+#[derive(Default)]
+struct TitleChoice {
+    depth: usize,
+    nodes: Ids,
+}
+
+#[cfg(exact_scene_admission)]
+impl TitleChoice {
+    fn consider(&mut self, node: u32, depth: usize) {
+        if depth > self.depth {
+            self.depth = depth;
+            self.nodes.clear();
+        }
+        if depth == self.depth {
+            self.nodes.insert(node);
+        }
+    }
+
+    fn resolve<'a, 's>(
+        &self,
+        scene: &'s Snapshot,
+        order: impl FnOnce() -> &'a [u32],
+    ) -> Option<&'s str> {
+        let id = match self.nodes.len() {
+            0 => return None,
+            1 => *self.nodes.first()?,
+            _ => *order().iter().rev().find(|id| self.nodes.contains(id))?,
+        };
+        scene.row::<DocumentTitle>(id).map(|(_, title)| title.as_str())
+    }
+}
+
+#[cfg(exact_scene_admission)]
 impl Snapshot {
-    fn title_depth(&self, node: u32) -> Option<usize> {
+    fn title_scope(&self, node: u32, at_root: impl Fn(u32) -> bool) -> Option<(u32, usize)> {
         if self.authored_inert(node) {
             return None;
         }
         let mut depth = 0;
         let mut id = node;
         loop {
+            if at_root(id) {
+                return Some((id, depth));
+            }
             if self.covered.contains(&id) {
                 return None;
             }
@@ -680,7 +716,7 @@ impl Snapshot {
                     return None;
                 }
             }
-            let Some(next) = parent else { return Some(depth) };
+            let Some(next) = parent else { return Some((id, depth)) };
             id = next;
             depth += 1;
         }
@@ -688,24 +724,41 @@ impl Snapshot {
 
     /// The deepest active title, with later structural document order winning a tie.
     pub fn document_title<'a>(&self, order: impl FnOnce() -> &'a [u32]) -> Option<&str> {
-        let mut deepest = 0;
-        let mut winners = Ids::new();
+        let mut choice = TitleChoice::default();
         for (row, _) in self.sides.titles.values() {
-            let Some(depth) = self.title_depth(row.node) else { continue };
-            if depth > deepest {
-                deepest = depth;
-                winners.clear();
-            }
-            if depth == deepest {
-                winners.insert(row.node);
+            if let Some((_, depth)) = self.title_scope(row.node, |_| false) {
+                choice.consider(row.node, depth);
             }
         }
-        let id = match winners.len() {
-            0 => return None,
-            1 => *winners.first()?,
-            _ => *order().iter().rev().find(|id| winners.contains(id))?,
-        };
-        self.row::<DocumentTitle>(id).map(|(_, title)| title.as_str())
+        choice.resolve(self, order)
+    }
+
+    /// Resolve metadata within each mounted visit, including pages below the top.
+    /// Emit an absent title too so a retained item can return to its native default.
+    pub fn visit_titles<'a, 's>(
+        &'s self,
+        order: impl Fn() -> &'a [u32],
+        mut emit: impl FnMut(u64, Option<&'s str>),
+    ) {
+        let mut visits: BTreeMap<_, _> = self
+            .sides
+            .entries
+            .values()
+            .filter(|(entry, _)| entry.node != 0)
+            .map(|(entry, _)| (entry.node, (entry.visit, TitleChoice::default())))
+            .collect();
+        for (row, _) in self.sides.titles.values() {
+            let Some((root, depth)) = self.title_scope(row.node, |id| visits.contains_key(&id))
+            else {
+                continue;
+            };
+            if let Some((_, choice)) = visits.get_mut(&root) {
+                choice.consider(row.node, depth);
+            }
+        }
+        for (visit, choice) in visits.values() {
+            emit(*visit, choice.resolve(self, &order));
+        }
     }
 }
 
@@ -726,8 +779,7 @@ mod authored_inert_tests {
     use super::*;
 
     #[cfg(exact_scene_admission)]
-    #[test]
-    fn a_projected_header_keeps_its_title_only_on_an_active_route() {
+    fn nested_titles() -> Snapshot {
         let mut scene = Snapshot::default();
         scene.roots.push(1);
         for (id, children) in
@@ -737,6 +789,45 @@ mod authored_inert_tests {
             scene.put_item(Item { node, children });
         }
         scene.parents.extend([(2, 1), (3, 1), (4, 3), (5, 3)]);
+        scene
+    }
+
+    #[cfg(exact_scene_admission)]
+    #[test]
+    fn history_titles_belong_to_the_nearest_visit_even_when_covered() {
+        let mut scene = nested_titles();
+        for (visit, node) in [(11, 1), (12, 3)] {
+            let entry = Entry { visit, node, ..Entry::default() };
+            scene.sides.entries.insert(visit, (entry, String::new()));
+        }
+        for (id, title) in [(2, "Root"), (4, "Detail"), (5, "Earlier")] {
+            scene.sides.titles.insert(id.into(), (DocumentTitle::new(id), title.into()));
+        }
+        let unique = || panic!("distinct visits do not need reading order");
+        scene.covered.insert(1);
+        assert_eq!(scene.document_title(unique), None);
+        let mut titles = BTreeMap::new();
+        scene.visit_titles(
+            || &[1, 2, 3, 5, 4],
+            |visit, title| {
+                titles.insert(visit, title);
+            },
+        );
+        assert_eq!(titles, BTreeMap::from([(11, Some("Root")), (12, Some("Detail"))]));
+        scene.sides.titles.remove(&2);
+        scene.sides.titles.remove(&5);
+        scene.sides.titles.get_mut(&4).unwrap().1 = "Renamed".into();
+        let mut titles = BTreeMap::new();
+        scene.visit_titles(unique, |visit, title| {
+            titles.insert(visit, title);
+        });
+        assert_eq!(titles, BTreeMap::from([(11, None), (12, Some("Renamed"))]));
+    }
+
+    #[cfg(exact_scene_admission)]
+    #[test]
+    fn a_projected_header_keeps_its_title_only_on_an_active_route() {
+        let mut scene = nested_titles();
         for (id, title) in [(2, "Fallback"), (4, "Earlier"), (5, "Document")] {
             scene.sides.titles.insert(id.into(), (DocumentTitle::new(id), title.into()));
         }

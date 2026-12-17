@@ -1255,8 +1255,13 @@ impl WorkerSession {
         };
         let mut identities = self.pending_shown.lock().unwrap();
         identities.push_back(identity);
-        match worker.post_reserving_slot(event) {
-            Ok(_sequence) => {
+        match worker.post_pointer_coalesced(event) {
+            Ok((_sequence, replaced)) => {
+                if replaced {
+                    // The replaced move's identity is the one before this.
+                    let replaced = identities.len() - 2;
+                    identities.remove(replaced);
+                }
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
                     self.edits

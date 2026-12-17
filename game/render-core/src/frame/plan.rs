@@ -7,17 +7,12 @@ use crate::schedule::validate_tile_rect;
 pub(super) fn depth_ops(
     passes: &[ScheduledPass],
     n: usize,
-    source: PassTarget,
-    depth_source: impl Fn(usize, &ScheduledPass) -> PassTarget,
+    depth_source: impl Fn(usize, &ScheduledPass) -> Option<PassTarget>,
     seeded: bool,
 ) -> Option<(DepthLoad, Keep)> {
     let pass = &passes[n];
-    if pass.color_only {
-        return None;
-    }
-    let same_depth = |(at, other): (usize, &ScheduledPass)| {
-        !other.color_only && depth_source(at, other) == source
-    };
+    let source = depth_source(n, pass)?;
+    let same_depth = |(at, other): (usize, &ScheduledPass)| depth_source(at, other) == Some(source);
     let load =
         if pass.clear_depth || (!seeded && !passes.iter().enumerate().take(n).any(same_depth)) {
             DepthLoad::Clear(Scalar::new(0.0))

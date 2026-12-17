@@ -426,32 +426,26 @@ pub(super) fn route_turn(
     visit: bool,
     local: bool,
 ) -> Checked<String> {
-    let gates = if crate::resource::sources::keyed(plan) {
+    let capture = if visit {
+        "const visit=routeState();"
+    } else {
+        ""
+    };
+    let gates = if local {
+        ""
+    } else if crate::resource::sources::keyed(plan) {
         "sync();gates();"
     } else {
         "sync();routeGates();"
     };
-    let prepare = if visit {
-        format!("const visit=routeState();{gates}")
-    } else {
-        gates.into()
-    };
-    let commit = crate::routes::commit_call(true, visit);
     let prepare_hook = if local {
         "/*route.prepare*/"
     } else {
         "sync();gates();"
     };
-    let prepare = if local {
-        if visit {
-            "const visit=routeState();"
-        } else {
-            ""
-        }
-    } else {
-        &prepare
-    };
-    runtime = crate::active::events::replace_once(&runtime, prepare_hook, prepare)?;
+    runtime =
+        crate::active::events::replace_once(&runtime, prepare_hook, &format!("{capture}{gates}"))?;
+    let commit = crate::routes::commit_call(plan, true);
     for (anchor, replacement) in [
         (
             "commitView();",

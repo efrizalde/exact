@@ -12,8 +12,9 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
-exact-linux-api = { path = "../host/linux/api", features = ["account","script","providers","query-clock","activity-compiler","signed-updates","signed-live","page-activities"] }
+exact-linux-api = { path = "../host/linux/api", features = ["transfers","account","script","providers","query-clock","activity-compiler","signed-updates","signed-live","page-activities"] }
 tempfile = "3"
+png = "0.18"
 exact-module-schema = { path = "../modules/schema" }
 contract = { path = "../contract/cli", default-features = false }
 contract-lower = { path = "../contract/lower" }
@@ -39,6 +40,7 @@ exact-js-ts-build = { path = "../js/ts-build" }
 exact-macos = { path = "../host/macos" }
 exact-plan = { path = "../plan" }
 exact-schema = { path = "../kernel/schema" }
+exact-vector = { path = "../vector" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.3"

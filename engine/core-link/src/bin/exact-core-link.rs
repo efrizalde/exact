@@ -4,7 +4,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-wakelock --has-app-sources --has-video --has-transforms --has-layout-motion --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-transforms --has-layout-motion --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs"
         );
         process::exit(2);
     }
@@ -15,6 +15,7 @@ fn main() {
             let flag = match query.as_str() {
                 "--has-images" => exact_core_link::plan_uses_images(&plan),
                 "--has-wakelock" => exact_core_plan::wakelock_required(&plan),
+                "--has-root-settings" => plan.root_settings_required(),
                 "--has-clock" => !exact_core_plan::never_wakes(&plan),
                 "--has-video" => exact_core_link::plan_uses_video(&plan),
                 "--has-transforms" => exact_core_link::plan_uses_android_transforms(&plan),
@@ -41,10 +42,9 @@ fn main() {
                 "--tier2-text" => {
                     let promotions = exact_core_link::plan_tier2_text_promotions(&plan);
                     if !promotions.is_empty() {
-                        eprintln!(
-                            "exact-core-link: {}",
-                            exact_core_link::format_tier2_promotion_diagnostic(&promotions)
-                        );
+                        let diagnostic =
+                            exact_core_link::format_tier2_promotion_diagnostic(&promotions);
+                        eprintln!("exact-core-link: {diagnostic}");
                     }
                     !promotions.is_empty()
                 }

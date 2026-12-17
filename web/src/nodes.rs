@@ -79,7 +79,15 @@ pub(crate) fn keep_style(tag: &str, id: u16, written: bool) -> bool {
     // Native material and safe-area ownership have no CSS effect. Web
     // insets still come from the authored env() and local inset lengths.
     use exact_kernel_style::StyleId;
-    if id == StyleId::GlassTint as u16 || id == StyleId::SafeArea as u16 {
+    if matches!(
+        StyleId::from_bit(id.into()),
+        Some(
+            StyleId::GlassTint
+                | StyleId::SafeArea
+                | StyleId::ScrollEdgeEffect
+                | StyleId::ScrollEdgeEffectHidden
+        )
+    ) {
         return false;
     }
     match (tag, written) {

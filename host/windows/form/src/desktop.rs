@@ -281,6 +281,8 @@ struct Window {
     installing: Cell<bool>,
     #[cfg(feature = "gpu-fields")]
     device: exact_windows_editor::tsf::FieldDevice,
+    #[cfg(feature = "gpu-fields")]
+    session_events: bool,
     last: Cell<HWND>,
     shutdown: Cell<Shutdown>,
     redraw: Cell<Redraw>,
@@ -717,6 +719,25 @@ impl Window {
                     y: r.bottom - r.top,
                 };
             }
+            #[cfg(feature = "gpu-fields")]
+            WM_DISPLAYCHANGE | WM_WTSSESSION_CHANGE => {
+                if msg == WM_DISPLAYCHANGE {
+                    self.device.display_changed();
+                } else {
+                    match w.0 as u32 {
+                        WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
+                            self.device.session_changed(true)
+                        }
+                        WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                            self.device.session_changed(false)
+                        }
+                        _ => return Ok(LRESULT(0)),
+                    }
+                }
+                for field in &self.children().fields {
+                    field.invalidate(msg)?;
+                }
+            }
             WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
                 if msg == WM_SYSCOLORCHANGE {
                     for button in &self.children().buttons {
@@ -769,9 +790,27 @@ impl Window {
     }
 }
 
+#[cfg(feature = "gpu-fields")]
+unsafe fn watch_session(hwnd: HWND) -> bool {
+    use windows::Win32::System::RemoteDesktop::{
+        WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+    };
+    if let Err(error) = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) {
+        eprintln!("Session notifications unavailable ({:?})", error.code());
+        return false;
+    }
+    true
+}
+
 impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
+            #[cfg(feature = "gpu-fields")]
+            if self.session_events {
+                let _ = windows::Win32::System::RemoteDesktop::WTSUnRegisterSessionNotification(
+                    self.hwnd,
+                );
+            }
             let _ = RemovePropW(self.hwnd, TEXT_SCALE);
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             for field in &self.children().fields {
@@ -919,6 +958,8 @@ pub(super) unsafe fn run(hwnd: HWND, plan: FormPlan) -> std::result::Result<(), 
         installing: Cell::default(),
         #[cfg(feature = "gpu-fields")]
         device: Default::default(),
+        #[cfg(feature = "gpu-fields")]
+        session_events: watch_session(hwnd),
         last: Cell::default(),
         shutdown: Cell::new(Shutdown::Open),
         redraw: Cell::new(Redraw::Idle),

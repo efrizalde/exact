@@ -111,6 +111,8 @@ pub struct Timed {
     pub ticks: [u64; 2],
     /// The phase the frame was drawn at.
     pub phase: f32,
+    /// Width and height of the drawable in pixels.
+    pub pixels: [u32; 2],
 }
 
 /// What a live world did, for a timing report. Only a timing run (`--seconds`)
@@ -911,6 +913,7 @@ impl World {
                 encode,
                 ticks,
                 phase,
+                pixels: self.session.view(VIEW)?.size_pixels(),
             });
         }
         self.summary.frames += u64::from(done);
@@ -1107,6 +1110,31 @@ impl World {
 mod tests {
     use super::next_deadline;
     use std::time::Duration;
+
+    #[test]
+    fn timings_show_the_first_frame_at_each_drawable_size() -> Result<(), String> {
+        use crate::{drawable_sizes, live_world, Event, Options, Start};
+        use exact_game_web_fixture::{Args, Drift, IDENTITY};
+
+        let options = Options {
+            title: "Drift",
+            start: Start::<Drift>::new(IDENTITY, Args::default()),
+            bindings: None,
+            size: [320.0, 180.0],
+        };
+        let mut world = live_world(&options, Box::new(()), options.size, 2.0, None)?;
+        world.timing = true;
+        world.turn(Duration::ZERO)?;
+        world.apply(Event::Size([640, 360], 1.0))?;
+        world.turn(Duration::from_millis(17))?;
+        world.apply(Event::Size([800, 600], 2.0))?;
+        world.turn(Duration::from_millis(34))?;
+        assert_eq!(
+            drawable_sizes(&world.summary.times),
+            "drawable 640x360 pixels from frame 1\ndrawable 800x600 pixels from frame 3\n"
+        );
+        Ok(())
+    }
 
     fn accepts_deadline(next: impl Fn(Option<Duration>, Duration, Duration) -> Duration) {
         let period = Duration::from_nanos(16_666_667);

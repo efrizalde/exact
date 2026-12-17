@@ -260,10 +260,7 @@ pub fn bind_scalar_style(
     if let Some(table) = alternatives::<{ crate::GUARD_CALLS }>(p, b, parse) {
         return Some(Box::new(table));
     }
-    let key = crate::binding_name(b);
-    let property = crate::support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))?
-        .style()?;
+    let property = crate::rule_of(b, None)?.style()?;
     let is_open = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none();
     (is_open && open_style_supported(property)).then(|| {
         Box::new(DynamicStyle {
@@ -276,7 +273,7 @@ pub fn bind_scalar_style(
 
 pub(crate) use exact_num::css_f64 as parse_css_number_open;
 
-fn parse_pixel_length_open(token: &str) -> Option<f32> {
+pub(crate) fn parse_pixel_length_open(token: &str) -> Option<f32> {
     let pixels = token
         .get(token.len().saturating_sub(2)..)
         .is_some_and(|unit| unit.eq_ignore_ascii_case("px"));
@@ -343,8 +340,15 @@ pub fn math_px(value: &Value, prefix: &str, suffix: &str, subtract: bool) -> Opt
     Some((offset + 0.).to_le_bytes())
 }
 
+fn open_colour(p: &Plan, raw: &str) -> Option<StyleValue> {
+    let resolved = crate::theme::colour(p, raw).unwrap_or(raw);
+    let lit = exact_core::style_ir::literal::Literal::Str(resolved);
+    exact_core::style_ir::literal::value_in(exact_core::style_ir::StylePropId::COLOR, lit, None)
+}
+
 /// Scalar-only parser for open style/paint bindings in generated products (`#![no_std]` safe).
 pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
+    use exact_core::style_ir::{literal, StylePropId as P};
     if let Some(id) = crate::vocab::StyleId::from_bit(u32::from(b.id)) {
         if let Some(field) = crate::paint::field(id.name()) {
             use crate::paint::{PaintField, PaintOp};
@@ -399,100 +403,147 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                     return (n.is_finite() && n >= 0.)
                         .then(|| Declaration::Paint(PaintOp::points(i, n.to_bits())));
                 }
-                PaintField::Opacity | PaintField::PressOpacity | PaintField::PressOpacityTo => {
+                PaintField::Opacity
+                | PaintField::PressOpacity
+                | PaintField::PressOpacityTo
+                | PaintField::Scale
+                | PaintField::PressScale => {
                     let n = match value {
                         Value::Number(n) => *n as f32,
                         v => v.as_str()?.trim().parse::<f32>().ok()?,
                     };
-                    let bits = n.clamp(0., 1.).to_bits();
-                    return n.is_finite().then(|| {
-                        Declaration::Paint(match field {
-                            PaintField::Opacity => PaintOp::opacity(bits),
-                            PaintField::PressOpacity => PaintOp::press_opacity(bits),
-                            PaintField::PressOpacityTo => PaintOp::press_opacity_to(bits),
-                            _ => unreachable!(),
-                        })
-                    });
-                }
-                PaintField::Scale | PaintField::PressScale => {
-                    let n = match value {
-                        Value::Number(n) => *n as f32,
-                        v => v.as_str()?.trim().parse::<f32>().ok()?,
+                    let unit = n.clamp(0., 1.).to_bits();
+                    let op = match field {
+                        PaintField::Scale => PaintOp::scale(n.to_bits()),
+                        PaintField::PressScale => PaintOp::press_scale(n.to_bits()),
+                        PaintField::Opacity => PaintOp::opacity(unit),
+                        PaintField::PressOpacity => PaintOp::press_opacity(unit),
+                        PaintField::PressOpacityTo => PaintOp::press_opacity_to(unit),
+                        _ => unreachable!(),
                     };
-                    return n.is_finite().then(|| {
-                        Declaration::Paint(match field {
-                            PaintField::Scale => PaintOp::scale(n.to_bits()),
-                            PaintField::PressScale => PaintOp::press_scale(n.to_bits()),
-                            _ => unreachable!(),
-                        })
-                    });
+                    return n.is_finite().then_some(Declaration::Paint(op));
                 }
                 PaintField::Translate | PaintField::TranslatePercent | PaintField::TranslateZ => {
                     let text = value.as_str()?;
-                    let trimmed = text.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
-                    if trimmed.eq_ignore_ascii_case("none") {
+                    if text
+                        .trim_matches(['\t', '\n', '\u{c}', '\r', ' '])
+                        .eq_ignore_ascii_case("none")
+                    {
                         return Some(Declaration::Clear);
                     }
                     let (px, pct, z) = parse_translate_parts_open(text)?;
-                    return Some(Declaration::Paint(match field {
-                        PaintField::Translate => {
-                            PaintOp::translate([px[0].to_bits(), px[1].to_bits()])
-                        }
+                    let op = match field {
+                        PaintField::Translate => PaintOp::translate(px.map(f32::to_bits)),
                         PaintField::TranslatePercent => {
-                            PaintOp::translate_percent([pct[0].to_bits(), pct[1].to_bits()])
+                            PaintOp::translate_percent(pct.map(f32::to_bits))
                         }
                         PaintField::TranslateZ => PaintOp::translate_z(z.to_bits()),
                         _ => unreachable!(),
-                    }));
+                    };
+                    return Some(Declaration::Paint(op));
+                }
+                PaintField::Shadows => {
+                    use crate::paint::{ShadowColour, ShadowLayer, ShadowList};
+                    let raw = value.as_str()?.trim();
+                    if raw.eq_ignore_ascii_case("none") {
+                        return Some(Declaration::EmptyShadow);
+                    }
+                    // The open form accepts up to eight outer shadows with fixed colors.
+                    let mut layers = alloc::vec::Vec::new();
+                    for layer in raw.split(',') {
+                        if layers.len() == 8 {
+                            return None;
+                        }
+                        let mut parts = layer.split_ascii_whitespace();
+                        let x = parse_pixel_length_open(parts.next()?)?;
+                        let y = parse_pixel_length_open(parts.next()?)?;
+                        let blur = parse_pixel_length_open(parts.next()?)?;
+                        let color = parts.next()?;
+                        if blur < 0. || parts.next().is_some() {
+                            return None;
+                        }
+                        let StyleValue::Color(c) =
+                            literal::value_in(P::COLOR, literal::Literal::Str(color), None)?
+                        else {
+                            return None;
+                        };
+                        layers.push(ShadowLayer {
+                            geometry: [x, y, blur, 0.].map(f32::to_bits),
+                            colour: ShadowColour::Fixed(c),
+                            inset: false,
+                        });
+                    }
+                    return Some(Declaration::Shadows(ShadowList::new(
+                        layers.into_boxed_slice(),
+                    )));
                 }
                 PaintField::Background
+                | PaintField::AccentColor
+                | PaintField::GlassTint
+                | PaintField::Tint
                 | PaintField::PressBackgroundColor
                 | PaintField::Border(_) => {
                     let raw = value.as_str()?.trim();
-                    let resolved = crate::theme::colour(_p, raw).unwrap_or(raw);
-                    let lit = exact_core::style_ir::literal::Literal::Str(resolved);
-                    let pair = match exact_core::style_ir::literal::value_in(
-                        exact_core::style_ir::StylePropId::COLOR,
-                        lit,
-                        None,
-                    )? {
+                    if raw.is_empty() {
+                        return Some(match field {
+                            PaintField::Border(i)
+                                if cfg!(any(target_os = "ios", exact_no_scene_colours)) =>
+                            {
+                                Declaration::Paint(PaintOp::border(i, [0, 0]))
+                            }
+                            _ => Declaration::Clear,
+                        });
+                    }
+                    use crate::paint::{ScopeColor, Tint};
+                    if matches!(
+                        field,
+                        PaintField::AccentColor | PaintField::GlassTint | PaintField::Tint
+                    ) && raw.eq_ignore_ascii_case("unset")
+                    {
+                        return Some(Declaration::Clear);
+                    }
+                    if field == PaintField::AccentColor && raw.eq_ignore_ascii_case("auto") {
+                        return Some(Declaration::Paint(PaintOp::accent_color(ScopeColor::Auto)));
+                    }
+                    if field == PaintField::Tint && raw.eq_ignore_ascii_case("currentcolor") {
+                        return Some(Declaration::Paint(PaintOp::tint(Tint::Current)));
+                    }
+                    let pair = match open_colour(_p, raw)? {
                         StyleValue::Color(c) => [c, c],
                         StyleValue::ColorPair(p) => p,
                         _ => return None,
                     };
                     return Some(Declaration::Paint(match field {
                         PaintField::Background => PaintOp::background(pair),
+                        PaintField::AccentColor => PaintOp::accent_color(ScopeColor::Pair(pair)),
+                        PaintField::GlassTint => PaintOp::glass_tint(pair),
+                        PaintField::Tint => PaintOp::tint(Tint::Pair(pair)),
                         PaintField::PressBackgroundColor => PaintOp::press_background_color(pair),
                         PaintField::Border(i) => PaintOp::border(i, pair),
                         _ => unreachable!(),
                     }));
                 }
                 PaintField::ScrollEdgeEffect | PaintField::ScrollEdgeHidden => {
-                    let raw = value.as_str()?;
-                    let trimmed = raw.trim();
+                    let trimmed = value.as_str()?.trim();
                     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unset") {
                         return Some(Declaration::Clear);
                     }
-                    return Some(Declaration::Paint(
-                        if field == PaintField::ScrollEdgeHidden {
-                            PaintOp::scroll_edge_hidden(
-                                exact_schema::SafeAreaEdges::bits(trimmed)?.into(),
-                            )
-                        } else {
-                            PaintOp::scroll_edge_effect(
-                                crate::vocab::ScrollEdgeEffect::parse_style(trimmed)?.into(),
-                            )
-                        },
-                    ));
+                    let op = if field == PaintField::ScrollEdgeHidden {
+                        PaintOp::scroll_edge_hidden(
+                            exact_schema::SafeAreaEdges::bits(trimmed)?.into(),
+                        )
+                    } else {
+                        PaintOp::scroll_edge_effect(
+                            crate::vocab::ScrollEdgeEffect::parse_style(trimmed)?.into(),
+                        )
+                    };
+                    return Some(Declaration::Paint(op));
                 }
                 _ => {}
             }
         }
     }
-    let key = crate::binding_name(b);
-    let property = crate::support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))?
-        .style()?;
+    let property = crate::rule_of(b, None)?.style()?;
     if !open_style_supported(property) {
         return None;
     }
@@ -504,7 +555,6 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
         })
         .filter(|_| crate::binding_closed_values(_p, b, |_| Some(())).is_none());
     if let Some(number) = percentage {
-        use exact_core::style_ir::StylePropId as P;
         let id = crate::vocab::StyleId::from_bit(u32::from(b.id))?;
         if id.codec() != exact_schema::StyleCodec::Dimension || id.refuses_percent() {
             return None;
@@ -520,32 +570,40 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
             .contains(&points)
             .then_some(Declaration::Set(StyleValue::Percent(points as i32)));
     }
-    if property == exact_core::style_ir::StylePropId::FONT_FAMILY {
-        match value {
+    if property == P::COLOR {
+        let raw = value.as_str()?.trim();
+        if ["", "currentcolor", "inherit", "unset"]
+            .iter()
+            .any(|kw| raw.eq_ignore_ascii_case(kw))
+        {
+            return Some(Declaration::Clear);
+        }
+        return open_colour(_p, raw).map(Declaration::Set);
+    }
+    if property == P::FONT_FAMILY {
+        let idx = match value {
             Value::Number(n)
                 if n.is_finite()
                     && crate::vocab::f64_fract_is_zero(*n)
                     && *n >= 0.0
                     && (*n as usize) < _p.stacks.len() =>
             {
-                return Some(Declaration::Set(StyleValue::Keyword(*n as u16)));
+                Some(*n as u16)
             }
-            v => {
-                if let Some(s) = v.as_str() {
-                    let resolved = crate::theme::family(_p, s).unwrap_or(s);
-                    if let Some(idx) = crate::theme::font_family_stack(_p, resolved) {
-                        return Some(Declaration::Set(StyleValue::Keyword(idx)));
-                    }
-                }
-            }
+            v => v.as_str().and_then(|s| {
+                crate::theme::font_family_stack(_p, crate::theme::family(_p, s).unwrap_or(s))
+            }),
+        };
+        if let Some(idx) = idx {
+            return Some(Declaration::Set(StyleValue::Keyword(idx)));
         }
     }
     let lit = match value {
-        Value::Bool(b) => exact_core::style_ir::literal::Literal::Bool(*b),
-        Value::Number(n) => exact_core::style_ir::literal::Literal::Number(*n),
-        v => exact_core::style_ir::literal::Literal::Str(v.as_str()?),
+        Value::Bool(b) => literal::Literal::Bool(*b),
+        Value::Number(n) => literal::Literal::Number(*n),
+        v => literal::Literal::Str(v.as_str()?),
     };
-    exact_core::style_ir::literal::value_in(property, lit, None).map(Declaration::Set)
+    literal::value_in(property, lit, None).map(Declaration::Set)
 }
 
 /// A changed border (or gesture-target height) can leave the frame unchanged. Its
@@ -556,10 +614,7 @@ pub fn bind_painted_style(
     b: &BindingsRow,
     parse: StyleLink,
 ) -> Option<Box<dyn BoundStyle>> {
-    let key = crate::binding_name(b);
-    let property = crate::support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))?
-        .style()?;
+    let property = crate::rule_of(b, None)?.style()?;
     let is_border =
         property.border_width_side().is_some() || property.border_style_side().is_some();
     let is_gesture_height = property == exact_core::style_ir::StylePropId::HEIGHT

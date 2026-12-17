@@ -92,6 +92,33 @@ pub(super) fn payload(
     ]))
 }
 
+#[cfg(any(exact_native, feature = "typed-drag"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LiftStyle {
+    pub shape: Option<(f32, f32)>,
+    pub background: exact_core_plan::native_tables::LiftBackground,
+}
+
+#[cfg(any(exact_native, feature = "typed-drag"))]
+pub(super) fn lift(props: &Properties) -> Option<LiftStyle> {
+    use exact_core_plan::native_tables::LiftBackground;
+    let columns = props.carried()?;
+    let pixels = |key: PropId| match columns.get(key as u16) {
+        Some(Value::Float(bits)) => Some(f64::from_bits(*bits) as f32),
+        Some(Value::Int(value)) => Some(*value as f32),
+        _ => None,
+    };
+    let shape = match (pixels(PropId::LiftInset), pixels(PropId::LiftRadius)) {
+        (Some(i), Some(r)) if i.is_finite() && r.is_finite() && r >= 0. => Some((i, r)),
+        _ => None,
+    };
+    let background = match columns.get(PropId::LiftBackground as u16) {
+        Some(Value::Str(text)) => text.with_str(LiftBackground::parse).unwrap_or_default(),
+        _ => LiftBackground::Auto,
+    };
+    Some(LiftStyle { shape, background })
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Offer {
     pub payload: String,

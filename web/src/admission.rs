@@ -298,6 +298,27 @@ pub(crate) fn admit(
         .then_some(id)
     });
     let standalone = !snapshot && census.fragment.is_none() && census.embed.is_none();
+    let mut missing_resource = None;
+    let mut delivery = None;
+    if live {
+        for row in &plan.resources {
+            let source = plan.str(row.source);
+            if crate::resource::sources::platform(plan, row)
+                || crate::world::resource(plan, row)
+                || crate::modules::resource(plan, row)
+                || crate::app_data::esm::resource(plan, row)
+                || plan.fetch_named(source).is_some()
+            {
+                continue;
+            }
+            let name = plan.str(row.name);
+            if source == exact_plan_analysis::delivery::SOURCE {
+                delivery.get_or_insert(name);
+                continue;
+            }
+            missing_resource.get_or_insert(name);
+        }
+    }
     let requirements = [
         (
             !standalone && crate::commands::selected(plan).root_font,
@@ -310,19 +331,9 @@ pub(crate) fn admit(
             None,
         ),
         (
-            live && plan.resources.iter().any(|r| {
-                !crate::resource::sources::platform(plan, r)
-                    && !crate::world::resource(plan, r)
-                    && !crate::modules::resource(plan, r)
-                    && !crate::app_data::esm::resource(plan, r)
-                    && !plan.fetches.iter().any(|f| {
-                        plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source)
-                    })
-            }),
+            missing_resource.is_some(),
             "a resource answer or refresh",
-            plan.resources
-                .first()
-                .map(|r| Source::Declaration(plan.str(r.name))),
+            missing_resource.map(Source::Declaration),
         ),
         (
             clock::requirement(plan, snapshot).is_some(),
@@ -358,6 +369,18 @@ pub(crate) fn admit(
                 .refusals
                 .insert(("plan:requirement".into(), d.message.clone(), None), d);
         }
+    }
+    if let Some(name) = delivery {
+        let mut diagnostic = refusal(
+            STATIC,
+            format!("The web target does not support `exactDelivery()` for resource `{name}`"),
+            format!("Remove `{name}` and its reads from the web app, or build for a native host"),
+        );
+        match provenance::declared(map, name, app) {
+            Ok(range) => diagnostic.range = range,
+            Err(error) => diagnostic.message.push_str(&format!(". {error}")),
+        }
+        return Err(diagnostic.into());
     }
     if crate::routes::enabled(plan) && !snapshot {
         crate::routes::admit(plan)

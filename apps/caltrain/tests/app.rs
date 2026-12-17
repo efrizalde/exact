@@ -115,8 +115,8 @@ fn the_app_compiles_deterministically_and_bakes_its_first_frame() {
     assert_eq!(a.encode(), b.encode(), "compiling twice is byte-identical");
     assert_eq!(a.slots.len(), 22);
     assert_eq!(a.resources.len(), 11);
-    assert_eq!(a.actions.len(), 25);
-    assert_eq!(a.timers.len(), 1);
+    assert_eq!(a.actions.len(), 26);
+    assert_eq!(a.timers.len(), 3);
     assert!(
         a.resources.iter().all(|r| r.initial.len == 0),
         "unbaked: no compiled data yet"
@@ -428,4 +428,30 @@ fn service_alert_controls_end_their_own_activity_after_recovery() {
     let payload = format!("{:?}", Value::from_bytes(&end.args).unwrap());
     assert!(payload.contains("recovered-alert"), "{payload}");
     assert!(!payload.contains("train-id"), "{payload}");
+}
+
+#[test]
+fn seeded_activity_bulletin_dismissal_retires_the_start_receipt() {
+    let mut app = caltrain::boot(caltrain::build().unwrap()).unwrap();
+    assert_eq!(app.set_activities(true, None), Verdict::Accepted);
+    assert_eq!(app.set_time(LAUNCHED, 0.), Verdict::Accepted);
+    caltrain::present(&mut app);
+    for (kind, start, end) in [
+        ("service-alert", "start-alert", "end-alert"),
+        ("departure", "start-activity", "end-activity"),
+    ] {
+        press_raw(&mut app, start);
+        let call = take_activity_call(&mut app);
+        let listed = format!(
+            r#"{{"activities":[{{"id":"id","kind":"{kind}","state":"{{}}","activityState":"active","token":null}}],"frequentPushesEnabled":false}}"#
+        );
+        assert_eq!(app.set_activities(true, Some(&listed)), Verdict::Accepted);
+        reply_activity_id(&mut app, &call, "id");
+        advance(&mut app, &mut caltrain_data::Caltrain, 0.);
+        assert!(find_node(&mut app, end).is_some());
+        assert_eq!(app.set_activities(true, None), Verdict::Accepted);
+        caltrain::present(&mut app);
+        assert!(find_node(&mut app, start).is_some(), "{kind}");
+        assert!(find_node(&mut app, end).is_none());
+    }
 }

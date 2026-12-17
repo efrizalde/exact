@@ -18,14 +18,16 @@ pub(crate) fn pads_rows(p: &Plan, parent: NodesId) -> bool {
     })
 }
 
-fn defaults(p: &Plan, id: NodesId, column: StyleColumn) -> Vec<(P, Value)> {
+fn defaults(
+    p: &Plan,
+    id: NodesId,
+    column: StyleColumn,
+    parent: Option<NodesId>,
+) -> Vec<(P, Value)> {
     let n = p.node(id);
-    let Some(parent) = exact_core_regions::template::layout_parent(p, &n) else {
+    let Some(parent) = parent.filter(|&id| p.node(id).node_type == NodeType::List as u8) else {
         return Vec::new();
     };
-    if p.node(parent).node_type != NodeType::List as u8 {
-        return Vec::new();
-    }
     let written = |style| {
         bindings(p, id).any(|b| b.written && b.kind == BindingKind::Style && b.id == style as u16)
     };
@@ -43,17 +45,10 @@ fn defaults(p: &Plan, id: NodesId, column: StyleColumn) -> Vec<(P, Value)> {
     let Some(inset) = crate::vocab::list_row_inset(column) else {
         return out;
     };
+    let padding = Value::Number(f64::from(inset));
     for (style, prop, v) in [
-        (
-            StyleId::PaddingLeft,
-            P::PAD_LEFT,
-            Value::Number(f64::from(inset)),
-        ),
-        (
-            StyleId::PaddingRight,
-            P::PAD_RIGHT,
-            Value::Number(f64::from(inset)),
-        ),
+        (StyleId::PaddingLeft, P::PAD_LEFT, padding.clone()),
+        (StyleId::PaddingRight, P::PAD_RIGHT, padding),
         (StyleId::BoxSizing, P::BOX_SIZING, Value::str("border-box")),
     ] {
         if !written(style) {
@@ -64,7 +59,7 @@ fn defaults(p: &Plan, id: NodesId, column: StyleColumn) -> Vec<(P, Value)> {
 }
 
 pub(crate) fn rules(p: &Plan, id: NodesId, column: StyleColumn, out: &mut Vec<StyleRule>) {
-    for (property, value) in defaults(p, id, column) {
+    for (property, value) in defaults(p, id, column, p.layout_parent(&p.node(id))) {
         let v = match value {
             Value::Number(n) if property == P::SHRINK => StyleValue::Factor((n as f32).to_bits()),
             Value::Number(n) => StyleValue::Length((n * 64.) as i32),
@@ -117,13 +112,14 @@ pub(crate) fn select(
     mut links: RegionLinks,
     program: Program,
 ) -> (RegionLinks, Program) {
+    let parent = p.layout_parents();
     let fields = p
         .nodes
         .iter()
         .enumerate()
         .filter(|(_, n)| n.arm.is_some())
-        .filter_map(|(i, _)| {
-            let values = defaults(p, NodesId(i as u32), column);
+        .filter_map(|(i, node)| {
+            let values = defaults(p, NodesId(i as u32), column, parent(&node));
             (!values.is_empty()).then_some((i as u32, values))
         })
         .collect::<BTreeMap<_, _>>();

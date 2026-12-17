@@ -1,0 +1,29 @@
+routes nav:
+  home "/"
+  note "/note" window=reuse:
+    when signedIn else redirect login
+  login "/login"
+
+component App:
+  state signedIn = true
+  state count = 0
+  action fresh:
+    openWindow(path("note"), reuse=false)
+  action reuse:
+    openWindow(path("note"), reuse=true)
+  action edit:
+    count = count + 1
+  action leave:
+    signedIn = false
+    nav = reset(nav, "/login")
+    openWindow(path("note"), reuse=false)
+  view:
+    column padding=24 gap=14:
+      text (top(nav).name == "login" ? "Signed out" : top(nav).name == "note" ? "Private note" : "Notebook") testId="page"
+      text (signedIn ? "Editing" : "Locked") testId="status"
+      text `Edits ${count}` testId="count"
+      if signedIn:
+        button "New note window" press=fresh aria-keyshortcuts="Control+n" testId="fresh"
+        button "Show note" press=reuse aria-keyshortcuts="Control+r" testId="reuse"
+        button "Edit" press=edit aria-keyshortcuts="Control+e" testId="edit"
+        button "Sign out" press=leave aria-keyshortcuts="Control+l" testId="leave"

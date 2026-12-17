@@ -1,6 +1,8 @@
 //! Apple timings are resolved once per plan and gated per mounted row. Rotation, scale,
 //! opacity and dimensions come from the mounted row, including in keyed lists.
 pub use crate::paint::rotates;
+
+pub mod literals;
 use crate::sites::{enclosing, literal_prop};
 use crate::AdmissionHost;
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
@@ -23,6 +25,8 @@ pub struct Presentation {
     /// The declaration owns edge overrides. The mounted order decides adjacency.
     pub grouped_edges: u32,
     pub continuous: bool,
+    /// Fixed control hit extensions in top, right, bottom, left order.
+    pub slop: [f32; 4],
     /// A local selection boundary. Unspecified children inherit from their owner.
     pub selection: Option<bool>,
     /// Low two bits select auto, none, pan-x or pan-y. Bits 2 and 3
@@ -62,11 +66,7 @@ impl crate::paint::PaintUnit {
             &const {
                 RotationChecks {
                     binding: |p, b, host| {
-                        if host == AdmissionHost::AppKit {
-                            planar_rotation(p, b).is_some()
-                        } else {
-                            rotation_choices::<CHOICES>(p, b, false).is_some()
-                        }
+                        rotation_choices::<CHOICES>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
                     node: |p, node, host| match host {
                         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas => {
@@ -147,6 +147,10 @@ pub fn resolves_policy(b: &BindingsRow) -> bool {
             Some(
                 StyleId::CornerShape
                     | StyleId::TouchAction
+                    | StyleId::HitSlopTop
+                    | StyleId::HitSlopRight
+                    | StyleId::HitSlopBottom
+                    | StyleId::HitSlopLeft
                     | StyleId::Transition
                     | StyleId::LayoutTransition
                     | StyleId::TransformOrigin
@@ -266,26 +270,53 @@ impl Presentation {
 
     fn style(&mut self, plan: &Plan, b: &BindingsRow) -> Option<()> {
         let id = StyleId::from_bit(b.id.into())?;
+        if let Some(edge) = [
+            StyleId::HitSlopTop,
+            StyleId::HitSlopRight,
+            StyleId::HitSlopBottom,
+            StyleId::HitSlopLeft,
+        ]
+        .iter()
+        .position(|side| *side == id)
+        {
+            let value = crate::literal_value(plan, b)?;
+            let length = match value {
+                exact_plan::Value::Number(n) => n as f32,
+                _ => crate::computed::parse_pixel_length_open(value.as_str()?)?,
+            };
+            if !length.is_finite() {
+                return None;
+            }
+            self.slop[edge] = length.max(0.);
+            return Some(());
+        }
         if matches!(id, StyleId::Transition | StyleId::LayoutTransition)
             && crate::direct(plan.code(b.expr), Opcode::Str).is_none()
         {
             // Compile one timing list per declaration. Each mounted instance
             // chooses between the list and none without parsing on a drag.
-            let mut list = None;
+            // Layout choices may differ in duration alone, which the mount carries.
+            let layout = id == StyleId::LayoutTransition;
+            let mut list: Option<(String, Presentation)> = None;
             crate::code::guarded_values::<{ u32::MAX }>(plan, b, |value| {
                 let text = value.as_str()?.trim();
-                if text != "none" {
-                    if list.as_deref().is_some_and(|old| old != text) {
+                if text == "none" || list.as_ref().is_some_and(|(old, _)| old == text) {
+                    return Some(());
+                }
+                let mut arm = Presentation::default();
+                arm.transition(text, layout)?;
+                if let Some((_, first)) = &list {
+                    arm.layout.duration = first.layout.duration;
+                    if !layout || arm.transitions != first.transitions || arm.layout != first.layout
+                    {
                         return None;
                     }
-                    list = Some(text.to_owned());
+                } else {
+                    list = Some((text.to_owned(), arm));
                 }
                 Some(())
             })?;
-            return self.transition(
-                list.as_deref().unwrap_or("none"),
-                id == StyleId::LayoutTransition,
-            );
+            return self.transition(list.as_ref().map_or("none", |(text, _)| text), layout);
         }
         let text = plan.str(StrId(crate::direct(plan.code(b.expr), Opcode::Str)?));
         match id {
@@ -353,6 +384,13 @@ pub fn carries(plan: &Plan, binding: &BindingsRow) -> bool {
     binding.kind == BindingKind::Style
         && (binding.id == StyleId::Scale as u16
             || (resolves_policy(binding) && Presentation::default().style(plan, binding).is_some()))
+}
+
+/// The duration in seconds that a mount's layout timing text selects.
+pub fn layout_duration(text: &str) -> Option<f32> {
+    let mut policy = Presentation::default();
+    policy.transition(text, true)?;
+    (policy.transitions & 16 != 0).then_some(policy.layout.duration)
 }
 
 fn layout_policy(plan: &Plan, binding: &BindingsRow) -> Option<Presentation> {
@@ -599,7 +637,12 @@ pub fn resolve(plan: &Plan) -> Policies {
         if selection {
             row.selection = crate::style_selection::selection_boundary(plan, &node);
         }
-        if row.styled() || row.depth != 0 || row.selection.is_some() || row.grouped_edges != 0 {
+        if row.styled()
+            || row.slop != [0.; 4]
+            || row.depth != 0
+            || row.selection.is_some()
+            || row.grouped_edges != 0
+        {
             let entry = rows.entry(i as u32).or_default();
             row.target = entry.target;
             *entry = row;

@@ -115,6 +115,8 @@ Transitions:
 
 ### 2.5 Format-7 Plan & Host Lowering (`P9`, `P11`, `P18`)
 
+Hello uses no page table. Its encoded plan stays at 257 bytes. The wire image test checks the format and kernel digests against their respective tables, then zeros those two fields before comparing the remaining bytes with the pinned image.
+
 - **Format-7 (`plan/tables/format.json`):** Add one sparse optional extension table `resource_pages` (`format_extension: true`, omitted when empty -> `0 B` on `apps/hello`):
   - `resource: idx:resources`
   - `cursor_ty: idx:types`

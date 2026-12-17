@@ -59,7 +59,7 @@ impl Restart {
     }
 }
 /// A strong successor commits the script tail and resolves intervening spaces.
-/// The retained bidi checkpoint must precede those spaces with every nested stack closed.
+/// A bidi checkpoint requires every nested stack to be closed.
 fn restart(p: &Prepared, byte: usize) -> Option<Restart> {
     if byte == 0 || byte >= p.flow.text.len() || p.styles[0].unicode_bidi != UnicodeBidi::Normal {
         return None;
@@ -76,7 +76,16 @@ fn restart(p: &Prepared, byte: usize) -> Option<Restart> {
     let edit = p.edit.as_ref()?;
     let cps = &edit.checkpoints;
     let cp = cps.get(cps.partition_point(|c| c.byte <= byte).checked_sub(1)?)?;
-    if !p.flow.text[cp.byte..byte].chars().all(|c| c == ' ') {
+    let gap = &p.flow.text[cp.byte..byte];
+    // After L, adjacent ASCII digits also resolve to L (UAX #9 W7).
+    // Require a separating space. Scan from this boundary so a distant
+    // checkpoint cannot make every line rescan the same numeric prefix.
+    let digits = gap.trim_end_matches(' ');
+    if !digits.is_empty()
+        && (cp.strong != BidiClass::L
+            || !gap.ends_with(' ')
+            || !digits.as_bytes().iter().rev().all(u8::is_ascii_digit))
+    {
         return None;
     }
     let j = p.runs.partition_point(|r| r.run.bytes.end <= byte);
@@ -441,8 +450,9 @@ impl ParagraphState {
         let new_end = edit.range.start + edit.new_text.len();
         let suffix = self.lines.partition_point(|l| l.source.start <= dirty_end);
         let mut window = if rebuild { n } else { (suffix + 3).min(n) };
-        // Charge partial attempts at most one pass over the edited tail.
-        let mut remaining = text.len() - source;
+        let tail = text.len() - source;
+        let mut used = 0;
+        let mut attempts = 0;
         loop {
             while window < n
                 && (self.cache[window].restart.is_none()
@@ -455,7 +465,10 @@ impl ParagraphState {
             } else {
                 shifted(self.lines[window].source.start, delta)
             };
-            if limit - source > remaining {
+            // Allow one retry for nearby wraps. Each further attempt
+            // must fit all partial passes into a smaller share of the tail.
+            let budget = tail / attempts.max(1);
+            if limit - source > budget.saturating_sub(used) {
                 window = n;
                 limit = text.len();
             }
@@ -567,10 +580,15 @@ impl ParagraphState {
             }
             metrics.runs_reshaped += counted.calls;
             if window < n && convergence.is_none() {
-                // Old line counts miss newly pasted text. At least quadruple
-                // the byte span, rounding up to a certified line boundary.
-                remaining -= slice.len();
-                let extra = slice.len().saturating_mul(3);
+                // Count pasted bytes too. After three failed attempts,
+                // double the span to leave room for a late recovery.
+                used += slice.len();
+                attempts += 1;
+                let extra = if attempts < 3 {
+                    slice.len().saturating_mul(3)
+                } else {
+                    slice.len()
+                };
                 let minimum = self.lines[window].source.start.saturating_add(extra);
                 window += 1;
                 window += self.lines[window..].partition_point(|l| l.source.start < minimum);
@@ -636,34 +654,5 @@ impl<S: Shaper + ?Sized> Shaper for CountShapes<'_, S> {
     }
 }
 
-#[test]
-fn edits_at_wraps_include_joining_letters_and_whole_graphemes() {
-    let cluster = "e\u{301}";
-    let word = "كتَب";
-    let text = format!("{cluster}{word}  z");
-    let state = ParagraphState::new(
-        text,
-        TextStyle {
-            overflow_wrap: OverflowWrap::Anywhere,
-            ..Default::default()
-        },
-        Settings {
-            width: LayoutUnit::from_raw(64),
-            ..Default::default()
-        },
-        Epoch(0),
-        &mut DeterministicShaper { em: 1. },
-        None,
-    )
-    .unwrap();
-    let first = cluster.len();
-    let inside = first + "ك".len();
-    let end = first + word.len();
-    assert!(state.lines().iter().any(|l| l.source.start == inside));
-    assert_eq!(state.expanded_edge(1, false), first);
-    assert_eq!(state.expanded_edge(first, true), 0);
-    assert_eq!(state.expanded_edge(inside, true), first);
-    assert_eq!(state.expanded_edge(inside, false), end);
-    assert_eq!(state.expanded_edge(end + 1, true), end);
-    assert_eq!(state.expanded_edge(end + 1, false), end + 2);
-}
+#[cfg(test)]
+mod tests;

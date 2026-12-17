@@ -749,6 +749,9 @@ pub(super) fn transform_row(
             policy.background = Default::default();
             policy.rotate = Default::default();
         }
+        if let Some(duration) = paint.layout_duration {
+            policy.layout.duration = duration;
+        }
         if paint.skip_transition[1] {
             policy.layout = Default::default();
         }

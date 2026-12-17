@@ -523,8 +523,26 @@ impl Calc {
     /// wins over the fallback. The plain kernel has no keyboard obstruction.
     fn var<'i>(&mut self, p: &mut Parser<'i, '_>) -> Parsed<'i, (Node, Ty)> {
         self.count(p)?;
-        let Ok(name) = p.expect_ident() else {
+        let Ok(name) = p.expect_ident_cloned() else {
             return why(p, refusal::VAR);
+        };
+        let fallback = if p.is_exhausted() {
+            None
+        } else {
+            if !matches!(self.mode, Mode::Owner | Mode::WithoutKeyboard) {
+                return why(p, refusal::VAR_FALLBACK);
+            }
+            p.expect_comma()?;
+            self.owner_read = true;
+            Some(match p.next()? {
+                Token::Number { value: 0., .. } => 0.,
+                Token::Dimension { value, unit, .. }
+                    if value.is_finite() && unit.eq_ignore_ascii_case("px") =>
+                {
+                    *value
+                }
+                _ => return why(p, refusal::VAR_FALLBACK),
+            })
         };
         let node = if let Some(edge) = name
             .strip_prefix(env::LOCAL_PREFIX)
@@ -539,6 +557,20 @@ impl Calc {
                 Mode::WithoutKeyboard => Node::Env(EnvTerm::Local(edge)),
                 _ => return why(p, refusal::VAR),
             }
+        } else if let Some((screen, edge)) = env::window_inset(&name) {
+            self.owner_read = true;
+            match self.mode {
+                Mode::Owner => Node::Env(EnvTerm::WindowInset(
+                    screen,
+                    edge,
+                    fallback.map(f32::to_bits),
+                )),
+                Mode::WithoutKeyboard => match fallback {
+                    Some(v) => Node::Value(f64::from(v), Unit::Px),
+                    None => return why(p, refusal::VAR),
+                },
+                _ => return why(p, refusal::VAR),
+            }
         } else if name.as_ref() == env::KEYBOARD_BOTTOM {
             self.owner_read = true;
             match self.mode {
@@ -549,19 +581,6 @@ impl Calc {
         } else {
             return why(p, refusal::VAR);
         };
-        if !p.is_exhausted() {
-            if !matches!(self.mode, Mode::Owner | Mode::WithoutKeyboard) {
-                return why(p, refusal::VAR_FALLBACK);
-            }
-            p.expect_comma()?;
-            match p.next()? {
-                Token::Number { value: 0., .. } => {}
-                Token::Dimension { value, unit, .. }
-                    if value.is_finite() && unit.eq_ignore_ascii_case("px") => {}
-                _ => return why(p, refusal::VAR_FALLBACK),
-            }
-            self.owner_read = true;
-        }
         Ok((node, Ty::Length))
     }
 
@@ -578,7 +597,13 @@ impl Calc {
             fail => p.new_custom_error(fail),
         })?;
         if fallback.is_some() {
-            return why(p, refusal::FALLBACK);
+            // Core always supplies the safe area. A missing region inherits
+            // that edge. Segments and title-bar areas can be undefined.
+            if self.mode != Mode::Owner || !matches!(term, EnvTerm::Inset(_) | EnvTerm::Region(..))
+            {
+                return why(p, refusal::FALLBACK);
+            }
+            self.owner_read = true;
         }
         Ok((Node::Env(term), Ty::Length))
     }

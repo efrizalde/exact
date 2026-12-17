@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {siteFor} from './routes-browser.mjs';
 import {compareFrame,comparisons} from './comparison.mjs';
-import {documentOf,rows,listed,dimensions} from './keyboard-hostless.mjs';
+import {documentOf,rows,listed,checkSeeds} from './keyboard-hostless.mjs';
 const escape=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
 // The reference: each node as the element a hand-built page would use, an inert one inside `inert`.
 export function plain(c){
@@ -70,11 +70,7 @@ export function keyboardTests({test,tab}){
   test('keyboard comparison in Chrome',async()=>{
     const input=JSON.parse(readFileSync(process.env.EXACT_KEYBOARD)),start=performance.now();
     const checks=await comparisons(rows(input,'chrome'),r=>compareChrome(r.c,r.c.site,r.d,tab),listed('chrome'));
-    for(const [seed,{case:name,site}]of Object.entries(input.seeds)){
-      const c=input.cases.find(c=>c.name===name),refused=[];
-      for(const d of dimensions.chrome)try{await compareChrome(c,site,d,tab);}catch(e){if(!e.comparison)throw e;refused.push(d);}
-      assert.ok(refused.length,`Chrome seed ${seed} was not refused`);console.info(`Chrome seed refused: ${seed} (${refused.join(', ')})`);
-    }
+    await checkSeeds(input, 'chrome', (c, site, d) => compareChrome(c, site, d, tab));
     console.info(JSON.stringify({keyboard:'chrome',cases:input.cases.length,checks,ms:Math.round(performance.now()-start)}));
   },600000);
 }

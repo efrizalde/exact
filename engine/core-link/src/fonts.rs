@@ -13,27 +13,22 @@ pub fn plan_uses_custom_fonts(p: &Plan) -> bool {
 /// Whether `p` binds `font-family` (including built-in generic families like `monospace`/`serif`)
 /// or `font-style` (`italic`), used by Apple builds to enable `exact_typography` projection.
 pub fn plan_uses_font_typography(p: &Plan) -> bool {
-    if plan_uses_custom_fonts(p) {
-        return true;
-    }
-    let font_family_id = exact_kernel_style::StyleId::FontFamily as u16;
-    let font_style_id = exact_kernel_style::StyleId::FontStyle as u16;
+    use exact_kernel_style::StyleId::{FontFamily, FontStyle};
+    plan_uses_custom_fonts(p) || binds_style(p, &[FontFamily, FontStyle])
+}
+
+fn binds_style(p: &Plan, styles: &[exact_kernel_style::StyleId]) -> bool {
     p.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && (b.id == font_family_id || b.id == font_style_id)
+        b.kind == exact_plan::BindingKind::Style && styles.iter().any(|&id| b.id == id as u16)
     })
 }
 
-/// Whether an Android build of `p` needs `exact_typography`: without it the host is never sent
-/// `font-family`, `font-style`, `font-variant-numeric` or `line-height`.
+/// The canvas needs the paragraph's line limit and white space even with the default font.
 pub fn plan_uses_android_typography(p: &Plan) -> bool {
-    use exact_kernel_style::StyleId::{FontVariantNumeric, LineHeight};
+    use exact_kernel_style::StyleId::{FontVariantNumeric, LineClamp, LineHeight, WhiteSpace};
     plan_uses_font_typography(p)
         || crate::plan_uses_paragraphs(p)
-        || p.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && [FontVariantNumeric as u16, LineHeight as u16].contains(&b.id)
-        })
+        || binds_style(p, &[FontVariantNumeric, LineHeight, LineClamp, WhiteSpace])
 }
 
 /// Serialize custom font stacks (`index >= 8`) and declared family face records from `plan`

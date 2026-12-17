@@ -18,6 +18,9 @@ component App:
   state deliveries = ""
   state activations = ""
   state activate = true
+  state escapes = ""
+  action escape:
+    escapes = escapes + "E"
   action activateButton:
     activations = activations + "P"
   action listen(k: string):
@@ -179,6 +182,10 @@ component App:
         button press=useSpace testId="use-space":
           text (activate ? "Both" : "Space") testId="mode"
         text(activations, testId="activations")
+      row height=28:
+        button press=escape aria-keyshortcuts="Escape" testId="escape":
+          text "Dismiss"
+        text(escapes, testId="escapes")
       row:
         column aria-hidden=paused:
           list virtualized=true listStyle="none" width=320 height=180 estimated-item-height=40 testId="messages" aria-label=(reversed ? "Search results" : "Inbox"):

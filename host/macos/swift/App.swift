@@ -51,7 +51,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       planData = Data()
     } else {
       guard let planURL = Bundle.main.url(forResource: "plan", withExtension: "bin"),
-        let loaded = try? Data(contentsOf: planURL)
+        let loaded = try? Data(contentsOf: planURL, options: .mappedIfSafe)
       else {
         fputs("exact-macos: missing Resources/plan.bin\n", stderr)
         NSApp.terminate(nil)

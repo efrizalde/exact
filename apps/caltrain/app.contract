@@ -110,9 +110,8 @@ component Caltrain:
   state deckMessage = ""
 
   state trainDelay = 0
-  // The start's reply names the activity until the source lists it; after an
-  // end it names nothing, so a later tap sends no id it no longer owns. While
-  // a start is out nothing names one, and Follow, Delay and End wait for it.
+  // A reply can arrive before the activity list. Once listed, the activity
+  // may disappear without an end action here, including a publisher end.
   state following = false
   mutation started as shape ActivityHandle
   mutation activitySend as shape ActivityHandle
@@ -124,6 +123,7 @@ component Caltrain:
   resource clock = exactTime() as shape Clock
   derive realOffset = clock.epochAtZero - seededEpoch
   derive tracked = first(activities.activities.filter(a => a.kind == "departure" && (a.activityState == "active" || a.activityState == "stale")))
+  derive departureListed = match tracked { case some(a) => true, case none => false }
   derive trackedId = match tracked { case some(a) => a.id, case none => following && !pending(started) ? match started { case some(a) => a.id, case none => "" } : "" }
   derive canFollow = trackedId == "" && !pending(started)
   derive departureState = DepartureState(station=station.name, headsign="San Francisco", train=101, at=seededEpoch + 600000 + trainDelay + realOffset, status=(trainDelay > 0 ? "Delayed by 10 minutes" : "On time"))
@@ -142,6 +142,7 @@ component Caltrain:
       following = false
 
   derive trackedAlert = first(activities.activities.filter(a => a.kind == "service-alert" && (a.activityState == "active" || a.activityState == "stale")))
+  derive alertListed = match trackedAlert { case some(a) => true, case none => false }
   derive alertId = match trackedAlert { case some(a) => a.id, case none => alertStarted && !pending(alertSend) ? match alertSend { case some(a) => a.id, case none => "" } : "" }
   derive alertFollowing = alertId != ""
   derive canStartAlert = !alertFollowing && !pending(alertSend)
@@ -153,6 +154,16 @@ component Caltrain:
     if alertId != "":
       send alertSend = endActivity(alertId, ServiceAlertState(title="Service restored", message="Trains are running normally.", updatedAt=nowMs + realOffset), "immediate")
       alertStarted = false
+
+  action retireReceipts:
+    if departureListed:
+      following = false
+    if alertListed:
+      alertStarted = false
+  task departureSeen when departureListed key=1:
+    change(retireReceipts)
+  task alertSeen when alertListed key=1:
+    change(retireReceipts)
 
   resource location = defaultLocation() as shape Location
   derive selectedId = match stationId { case some(id) => id, case none => "mv" }

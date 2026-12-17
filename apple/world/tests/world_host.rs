@@ -689,16 +689,21 @@ impl WorldSurface for Named {
 }
 
 fn make_second(
-    _args: &str,
+    args: &str,
     kept: Option<&[u8]>,
     at: WallTime,
     sides: Sides,
 ) -> Result<Made<AppleDeviceEvent>, Refusal> {
+    if args != "{}" {
+        return Err(Refusal(format!(
+            "expected an empty argument object, got {args:?}"
+        )));
+    }
     HostedWorld::make::<CounterWorld>((), 1, TEST_IDENTITY, Named, sides, kept, at)
 }
 
 #[test]
-fn a_world_table_mounts_the_row_it_names() {
+fn a_world_table_mounts_the_named_row_with_an_empty_argument_object() {
     let table = [
         WorldRow {
             surface: "first",
@@ -724,11 +729,13 @@ fn a_world_table_mounts_the_row_it_names() {
         )
     };
     assert!(!handle.is_null());
-    assert_eq!(
-        until(|| take_record(handle)).as_deref(),
-        Some(r#"{"second":true}"#)
-    );
+    let result = until(|| {
+        take_record(handle)
+            .map(Ok)
+            .or_else(|| take_refusal_str(handle).map(Err))
+    });
     unsafe { exact_world_close(handle) };
+    assert_eq!(result, Some(Ok(r#"{"second":true}"#.into())));
     assert!(counters.released());
 }
 

@@ -128,16 +128,30 @@ fn box_face_pts(g: &Geometry, h: V, face: usize) -> [V; 4] {
 
 pub(super) fn faces(a: &Geometry, face: usize, b: &Geometry, n: V, s: &mut GeoScratch) -> Patch {
     let inc = b.incident(n);
+    s.points.clear();
+    for i in a.facets(face) {
+        for j in b.facets(inc) {
+            clip_pair(a, i, b, j, n, s);
+        }
+    }
+    if s.points.is_empty() {
+        let i = a.support(n);
+        let j = b.support(-n);
+        return Patch::single(n, a.point(i), b.point(j), [i, j]);
+    }
+    reduce(n, &mut s.points)
+}
+
+fn clip_pair(a: &Geometry, face: usize, b: &Geometry, inc: usize, n: V, s: &mut GeoScratch) {
     s.clip.clear();
     if let Kind::Box(hb) = &b.kind {
         s.clip.extend_from_slice(&box_face_pts(b, *hb, inc));
     } else {
         s.clip.extend(b.face(inc).iter().map(|&id| b.point(id)));
     }
-    let a_box = if let Kind::Box(ha) = &a.kind {
-        Some(box_face_pts(a, *ha, face))
-    } else {
-        None
+    let a_box = match a.kind {
+        Kind::Box(ha) => Some(box_face_pts(a, ha, face)),
+        _ => None,
     };
     let ids = a.face(face);
     let len = ids.len();
@@ -154,37 +168,27 @@ pub(super) fn faces(a: &Geometry, face: usize, b: &Geometry, n: V, s: &mut GeoSc
             n.cross(corner((j + 1) % len) - p),
         );
     }
-    if s.clip.is_empty() {
-        let i = a.support(n);
-        let j = b.support(-n);
-        return Patch::single(n, a.point(i), b.point(j), [i, j]);
-    }
     let origin = corner(0);
-    s.points.clear();
-    if let (Kind::Box(ha), Kind::Box(hb)) = (&a.kind, &b.kind) {
-        let first = BoxFace::new(a, *ha, face);
-        let second = BoxFace::new(b, *hb, inc);
-        for &q in &s.clip {
-            let p = q - n * n.dot(q - origin);
-            s.points.push(Witness {
-                a: p,
-                b: q,
-                feature: [first.feature(p), second.feature(q)],
-            });
+    let boxes = match (&a.kind, &b.kind) {
+        (Kind::Box(ha), Kind::Box(hb)) => {
+            Some((BoxFace::new(a, *ha, face), BoxFace::new(b, *hb, inc)))
         }
-    } else {
-        for &q in &s.clip {
-            let p = q - n * n.dot(q - origin);
-            s.points.push(Witness {
-                a: p,
-                b: q,
-                feature: [feature(a, face, p), feature(b, inc, q)],
-            });
-        }
+        _ => None,
+    };
+    for &q in &s.clip {
+        let p = q - n * n.dot(q - origin);
+        let feature = match &boxes {
+            Some((first, second)) => [first.feature(p), second.feature(q)],
+            None => [feature(a, face, p), feature(b, inc, q)],
+        };
+        s.points.push(Witness {
+            a: p,
+            b: q,
+            feature,
+        });
     }
-    reduce(n, &mut s.points)
 }
-pub(super) fn reduce(n: V, v: &mut [Witness]) -> Patch {
+pub(super) fn reduce(n: V, v: &mut Vec<Witness>) -> Patch {
     let convex_quad = v.len() == 4 && {
         let turns = std::array::from_fn::<_, 4, _>(|i| {
             let [a, b, c] = [i, (i + 1) % 4, (i + 2) % 4].map(|j| v[j].a);
@@ -202,19 +206,12 @@ pub(super) fn reduce(n: V, v: &mut [Witness]) -> Patch {
             .then_with(|| norm_zero(a.a.z).total_cmp(&norm_zero(b.a.z)))
             .is_lt()
     });
-    let mut count = 0;
-    for i in 0..v.len() {
-        if count == 0 || v[count - 1].feature != v[i].feature {
-            v[count] = v[i];
-            count += 1
-        }
-    }
-    let v = &v[..count];
+    v.dedup_by_key(|p| p.feature);
     let mut p = Patch {
         n,
         ..Default::default()
     };
-    if convex_quad && count == 4 {
+    if convex_quad && v.len() == 4 {
         p.points.copy_from_slice(v);
         p.count = 4;
         return p;

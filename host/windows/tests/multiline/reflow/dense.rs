@@ -15,6 +15,10 @@ fn seeded_dense_paragraph_keeps_an_edit_while_shaping() -> Result<()> {
         UpdateWindow(hwnd).ok()?;
     }
     cross_worker_threshold(hwnd)?;
+    typing(hwnd, &"Αθήνα תל אביב ".repeat(1800), 96, true)?;
+    typing(hwnd, &"Київ بيروت ".repeat(1800), 192, true)?;
+    dense_typing(hwnd, &"محطة 東京 مدينة 新宿 عاصمة 品川 ".repeat(280), 96)?;
+    dense_typing(hwnd, &"東京역 서울駅 南京駅 경로道 北駅 ".repeat(400), 192)?;
     dense_typing(
         hwnd,
         &"我在帮助打磨一个应用程序。希望它能帮助每个人。".repeat(212),
@@ -34,6 +38,15 @@ fn seeded_dense_paragraph_keeps_an_edit_while_shaping() -> Result<()> {
         dense_typing(hwnd, &"GPU 렌더링 CPU 테스트 16 ms ".repeat(400), dpi)?;
         dense_typing(hwnd, &"A 東京駅 B 新宿駅 C 品川駅 ".repeat(90), dpi)?;
         dense_typing(hwnd, &"第1区 第2区 第3区 第4区 ".repeat(420), dpi)?;
+        for phrase in [
+            "1\u{200b}東京 2\u{200b}新宿 3\u{200b}品川 ",
+            "1\u{2028}東京 2\u{2029}新宿 ",
+            "Name 𠀀𠀁 City 𠀂𠀃 ",
+            "Station ﾄｳｷｮｳ City ｼﾝｼﾞｭｸ ",
+            "ከተማ City መንገድ Street ስም Name ",
+        ] {
+            dense_typing(hwnd, &phrase.repeat(400), dpi)?;
+        }
         dense_typing(
             hwnd,
             &"नाम Name पता Address शहर City ईमेल Email ".repeat(160),

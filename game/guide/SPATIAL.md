@@ -111,7 +111,9 @@ Use the same ids in each entity's `Solid::new(deck, teal)` look. A fixed palette
 
 ## Cull static scenery per view
 
-This viaduct has 129 piers over a kilometre. The portrait view below needs nine. Keep the total for the HUD in `present.global` and choose which piers to draw in `Game::view`. The session calls it when a view attaches or changes size, even while paused. Key each pier by its permanent position in the row so it keeps its identity as neighbours enter and leave.
+For a moving camera or irregular terrain, try `Solids::cull()` before `renderer.add(solids)` to skip chunks outside the view. Run `./game inspect --shot wide:60 --report` before and after the change. A draw can submit fewer instances, so `direct indices` can fall even when `draws` stays the same.
+
+For a fixed camera and a regular row, you can select the visible instances yourself. This viaduct has 129 piers over a kilometre. The portrait view below needs nine. Keep the total for the HUD in `present.global` and choose which piers to draw in `Game::view`. The session calls it when a view attaches or changes size, even while paused. Key each pier by its permanent position in the row so it keeps its identity as neighbours enter and leave.
 
 The camera looks down −Z with a 90° vertical field of view. At depth `d` the picture extends `d × width / height` metres to either side. Use the far face of the pier and add its half-width so a corner can enter before the centre. Dividing by the spacing gives the last index on either side without scanning the row.
 
@@ -255,7 +257,7 @@ To check a native game, save these lines as `resize.script` in its directory.
 
 Run `cargo run -- --held --ticks 0 --input resize.script --screenshot resized.png`. The explicit draw renders the portrait view offscreen. The final draw captures the panorama at the same tick. Compare it with a fresh draw from `cargo run -- --held --ticks 0 --size 3200x720 --screenshot wide.png`.
 
-Use this shortcut for a fixed camera and a regular row. For a moving camera or irregular terrain, try `Solids::cull()` for chunk culling. If you select chunks yourself, include geometry needed during interpolation and any offscreen shadow casters or reflections. Each view owns a separate set of these records. Keep shared scenery in `present` when all views need it.
+If you select chunks yourself, include geometry needed during interpolation and any offscreen shadow casters or reflections. Each view owns a separate set of these records. Keep shared scenery in `present` when all views need it.
 
 ## Lower the world resolution and keep the HUD sharp
 
@@ -389,6 +391,50 @@ EXACT_MODEL_CORPUS=/path/to/assets cargo test --locked --manifest-path game/Carg
 
 `CORPUS_PACKING` counts each distinct baked model once and reports raw and packed bytes before compression. The test checks every restored record against its bake after timing the import. Pictures and the archive index are outside both totals.
 
+## Layer a gesture over a run
+
+To reach over one shoulder without breaking stride, export only root and leg curves in `run` and only upper-body curves in `reach`. Keep the distance into the current stride and the number of ticks since the reach began in the game’s own state. In this example a stride covers two metres, so the distance wraps at two. In `present`, emit the returned `Animate` beside `ModelLook`.
+
+`seek` sets the position in units of `ONE` per clip tick. `set_rate` tells the renderer how far to advance the run between game ticks. The reach keeps the default rate of one clip tick per game tick.
+
+```rust
+use exact_game_3d::Animate;
+use exact_game_clips::{Clip, Fading, FrameClips, Library, Mode, Playback, Playing, ONE};
+use exact_game_core::Curve;
+
+fn gesture(lib: &Library, metres: f32, metres_per_tick: f32, age: u32) -> Animate {
+    let mut run = Playing::new(lib.id("run").unwrap(), Mode::Loop);
+    let units_per_metre = lib.clip(run.clip()).length() as f32 * ONE as f32 / 2.0;
+    run.seek((metres * units_per_metre) as u32);
+    run.set_rate((metres_per_tick * units_per_metre) as i32);
+
+    let mut reach = Playing::new(lib.id("reach").unwrap(), Mode::Once);
+    reach.seek(age.min(lib.clip(reach.clip()).length()) * ONE as u32);
+    let mix = Fading { from: run, elapsed: 32_768, ticks: 65_536, ease: Curve::Linear };
+    Animate(FrameClips::read(lib, Playback::Fading(&reach, &mix)))
+}
+
+let run = Clip::build("run", 32).finish().unwrap();
+let reach = Clip::build("reach", 12).finish().unwrap();
+let lib = Library::new(vec![run, reach], vec![]).unwrap();
+let Animate(clips) = gesture(&lib, 0.5, 0.125, 3);
+let tick = ONE as u64;
+for part in [0, tick - 1] {
+    let mut pair = clips.at(part as f32 / tick as f32);
+    let legs = pair.next().unwrap();
+    let arms = pair.next().unwrap();
+    assert_eq!(legs.position, 8 * tick + 2 * part);
+    assert_eq!(arms.position, 3 * tick + part);
+    for weight in [legs.weight, arms.weight] {
+        assert!((weight - 0.5).abs() <= 1.0 / 65_536.0);
+    }
+}
+```
+
+The example uses a fade so the clips can run at different speeds. Each tick starts halfway through a long fade. The weights move by at most 1/65,536 between ticks and reset to 0.5 at the next tick. Keep the curves separate so this small change cannot move a joint.
+
+`Animate` samples each node’s translation, rotation and scale separately. If only one clip with positive weight supplies a curve, it has full influence. If none does, that channel keeps its rest value. For a transition where both clips should affect the same joint, let the fade advance normally. For example, to fade from a run to a stop, key the legs at rest in `idle`. If you omit those curves, the legs keep running until the run weight reaches zero.
+
 ## Make a 3D scene look great
 
 Every lit-3D feature is opt-in so a game pays only for what it enables:
@@ -403,27 +449,33 @@ Every lit-3D feature is opt-in so a game pays only for what it enables:
 
 ```rust
 use exact_game_3d::{
-    Emitter3D, Glow, Lamp, Material, ParticleBlend, ParticleShape, Particles3D, Shape, Solids,
-    SpawnShape, Spot, SurfaceEffect, SurfacePattern,
+    Emitter3D, Glow, Lamp, Lighting, Material, ParticleBlend, ParticleShape, Particles3D, Shape,
+    Solid, Solids, SpawnShape, Spot, SurfaceEffect, SurfacePattern,
 };
-use exact_game_core::{math::Vec3, Curve, Phase, Tick, Track};
-use exact_game_render_core::Renderer;
+use exact_game_core::math::{Pose, Vec3};
+use exact_game_core::{Curve, GlobalOut, Phase, Tick, Track};
+use exact_game_render_core::{Place, Renderer};
 
-fn register_rich_scene(renderer: &mut Renderer) {
+fn ground(x: f32, z: f32) -> f32 {
+    0.02 * (x * x + z * z).min(40.0)
+}
+
+fn register_rich_scene(renderer: &mut Renderer) -> (Solid, Solid) {
     let mut solids = Solids::new();
     solids.effects();
     solids.translucency();
     solids.dither_discard(false);
     solids.lamps();
     solids.glows();
-    let _terrain = solids.shape(Shape::heightfield(16, 16, 40.0, 40.0, |x, z| {
-        0.02 * (x * x + z * z).min(40.0)
-    }));
+    let terrain = solids.shape(Shape::heightfield(16, 16, 40.0, 40.0, ground));
     let _wall = solids.shape(Shape::beveled_cuboid(Vec3::new(2.0, 1.0, 0.3), 0.06));
     let _arch = solids.shape(Shape::arch(2.0, 2.8, 0.35, 0.5, 16));
     let _roof = solids.shape(Shape::gable_roof(1.2, 1.1, 1.4, 0.2));
     let _pedestal = solids.shape(Shape::lathe(&[[0.4, 0.0], [0.25, 0.6], [0.38, 0.85]], 16));
-    let _tuft = solids.shape(Shape::grass_tuft(8, 0.32, 0.48));
+    let grass = Shape::grass_tuft(8, 0.32, 0.48);
+    let root = grass.vertices.iter().map(|v| v.position.y).reduce(f32::min);
+    assert_eq!(root, Some(0.0));
+    let tuft = solids.shape(grass);
     let _boulder = solids.shape(Shape::boulder(1.15, 2, 17));
     let _canopy = solids.shape(Shape::canopy(1.8, 2.2, 5, 42));
     let _stream = solids.shape(Shape::ribbon(
@@ -435,7 +487,7 @@ fn register_rich_scene(renderer: &mut Renderer) {
         0.55,
         0.08,
     ));
-    let _stone = solids.material(
+    let stone = solids.material(
         Material::new([0.66, 0.60, 0.51])
             .roughness(0.84)
             .pattern(SurfacePattern::Stone, 1.25, 0.75),
@@ -446,7 +498,7 @@ fn register_rich_scene(renderer: &mut Renderer) {
             .clearcoat(0.92)
             .pattern(SurfacePattern::Water, 1.0, 0.90),
     );
-    let _foliage = solids.material(
+    let foliage = solids.material(
         Material::new([0.22, 0.44, 0.14])
             .roughness(0.74)
             .sway(0.10)
@@ -479,8 +531,34 @@ fn register_rich_scene(renderer: &mut Renderer) {
         .size(0.10, 0.02)
         .shape(ParticleShape::Sparkle)
         .blend(ParticleBlend::Additive);
+    (Solid::new(terrain, stone), Solid::new(tuft, foliage))
 }
+
+fn clumps() -> [(&'static str, Place); 2] {
+    [("low", 0.0), ("high", 5.0)].map(|(key, x)| {
+        let translation = Vec3::new(x, ground(x, 0.0), 0.0);
+        (key, Place(Pose { translation, ..Pose::IDENTITY }))
+    })
+}
+
+fn present_grass(out: &mut GlobalOut<'_>, terrain: &Solid, tuft: &Solid) {
+    Lighting::day().shadows(false).present_with_atmosphere(out);
+    out.instance("slope").look(terrain.clone());
+    for (key, place) in clumps() {
+        out.instance(key).look(place).look(tuft.clone());
+    }
+}
+
+let mut renderer = Renderer::for_post(Default::default(), 1, 1);
+let (terrain, tuft) = register_rich_scene(&mut renderer);
+assert_eq!(clumps().map(|(_, place)| place.0.translation.y), [0.0, 0.5]);
 ```
+
+To keep grass rooted on a slope, place each clump at ground level. The two clumps above sit on grid vertices at heights 0 and 0.5 m. Between vertices, use the height of the terrain triangle because the mesh can sit above or below the curve returned by `ground`. Both have roots at local Y = 0, where wind has no effect. Keep clumps small on steep ground because each has a flat base.
+
+Register `exact_game_3d::list()`, `exact_game_3d::effects_list()` and `exact_game_render_core::list()` for the solids and lighting, atmosphere and placement. Call `present_grass(out, &terrain, &tuft)` in the global presentation scope.
+
+Wind uses the instance origin’s X and Z for phase. Bend grows with positive local height as `y * sqrt(y)`. Baking the whole hillside into one mesh gives every blade the same phase and makes uphill roots bend. A shorter `Shape::grass_tuft` bends less. Shrinking a tuft with `Place` leaves the wind offset unchanged, so reduce `Material::sway` if needed.
 
 To iterate visually without opening a window, run `cargo run -- --held --ticks 60 --screenshot frame.png` and inspect the rendered PNG directly.
 
@@ -498,6 +576,50 @@ To replay the same input at every shot, append the script path to each name and 
 Each script path gets its own host. Shots without a script share another. Each `--playtest` save always opens separately. If the host keeps a persistent save, omit `--grouped`.
 
 For a pixel comparison, use the same set of capture ticks on both runs. Earlier draws can affect later pixels even when the world hashes match. Reusing GPU resources can also change command digests. Omit `--grouped` to isolate each shot from earlier draws.
+
+## Check a boot between ticks
+
+After `renderer.advance`, sample a point on the sole at the start, middle and end of a tick. This test follows one world instance with a `Place` that moves continuously and keeps a positive scale. Pass the loaded catalogue and records, the character’s `Model`, a node name such as `"Boot.R"` and the sole’s offset in that node’s local coordinates.
+
+```rust
+use exact_game_3d::{AnimationState, ModelLook};
+use exact_game_asset::{animation::AnimatedModel, Catalogue, Model};
+use exact_game_core::{math::{Lerp, Vec3}, Sim};
+use exact_game_render_core::Place;
+
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn sample_boot(
+    sim: &Sim, animation: &AnimationState, catalogue: &Catalogue<'_>,
+    records: &[(u64, &[u8])], model: Model, name: &str, offset: Vec3,
+) -> [Vec3; 3] {
+    let looks = sim.looks();
+    let (owner, _) = unique(looks.instances::<ModelLook>().filter(|(_, l)| l.model == model))
+        .expect("expected one instance of the character model");
+    let digest = catalogue.find(model.0).unwrap().digest;
+    let (_, bytes) = records.iter().find(|(d, _)| *d == digest).unwrap();
+    let rig = AnimatedModel::read(bytes).unwrap();
+    let node = unique((0..rig.node_count()).filter(|&i| rig.node(i).unwrap().name == name))
+        .expect("expected one node with that name on the character");
+
+    let (now, before) = looks.row::<Place>(owner).unwrap();
+    let start = before.unwrap_or(now).0.admitted();
+    [0.0, 0.5, 1.0].map(|phase| {
+        let boot = animation.node(None, owner, (sim.tick(), phase), node).unwrap();
+        start.lerp(now.0.admitted(), phase).transform(boot.point(offset))
+    })
+}
+
+assert_eq!(unique([3].into_iter()), Some(3));
+assert_eq!(unique([3, 5].into_iter()), None);
+```
+
+`AnimationState::node` takes the baked node index. A skin’s joint index, the source glTF index or a different model’s node of the same name can all point elsewhere. If several characters share a model, use a game-specific look to select the character before calling `unique`. For a view instance, pair `view.looks()` with `Some(view.id())`.
+
+Check the sole’s height above ground midway through a swing. Seeking each tick with `Playing::set_rate(0)` holds the previous animation pose until phase one even as the owner moves. Keep gameplay contact checks in the simulation.
 
 ## Check the delivered pixels
 

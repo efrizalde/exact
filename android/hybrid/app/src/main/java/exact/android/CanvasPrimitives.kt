@@ -326,9 +326,9 @@ internal class CanvasPrimitives(
             )
             if (node.singleLineState == 0) {
                 val text = node.text
-                if (text.indexOf('\n') < 0) {
+                if (text.indexOf('\n') < 0 && (!node.singleLine || text.indexOf('\r') < 0)) {
                     val tw = drawPaint.measureText(text)
-                    if (tw <= wPx + 1.5f) {
+                    if (tw <= wPx || (!node.singleLine && tw <= wPx + 1.5f)) {
                         node.singleLineState = 1
                         node.singleLineWidthPx = tw
                     } else {
@@ -345,11 +345,29 @@ internal class CanvasPrimitives(
                     2 -> (wPx - tw).coerceAtLeast(0f)
                     else -> 0f
                 }
-                canvas.drawText(node.text, tx, -drawPaint.ascent(), drawPaint)
+                val ascent = drawPaint.ascent()
+                val shiftPx = if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
+                    lineLeadingShiftPx(ascent, drawPaint.descent(), node.lineHeight * density)
+                } else {
+                    0f
+                }
+                canvas.drawText(node.text, tx, -ascent + shiftPx, drawPaint)
                 return
             }
         }
-        obtainLayout(node, wPx, color) { node.text }.draw(canvas)
+        val layout = obtainLayout(node, wPx, color) { node.text }
+        if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
+            val lp = layout.paint
+            val shiftPx = lineLeadingShiftPx(lp.ascent(), lp.descent(), node.lineHeight * density)
+            if (shiftPx != 0f) {
+                val save = canvas.save()
+                canvas.translate(0f, shiftPx)
+                layout.draw(canvas)
+                canvas.restoreToCount(save)
+                return
+            }
+        }
+        layout.draw(canvas)
     }
 
     internal inline fun obtainLayout(
@@ -376,15 +394,29 @@ internal class CanvasPrimitives(
             2 -> Layout.Alignment.ALIGN_OPPOSITE
             else -> Layout.Alignment.ALIGN_NORMAL
         }
-        val text = content()
-        val builder = StaticLayout.Builder.obtain(text, 0, text.length, drawPaint, widthInt)
+        val source = content()
+        val text = if (source is String) node.layoutText(source) else source
+        // Without ellipsis, setMaxLines alone still lays out wrapped lines. Give an
+        // unclamped nowrap label its natural advance and let the canvas clip its ink.
+        val lineWidth = if (node.singleLine && !node.ellipsize) {
+            maxOf(widthInt, ceil(Layout.getDesiredWidth(text, drawPaint)).toInt())
+        } else widthInt
+        val builder = StaticLayout.Builder.obtain(text, 0, text.length, drawPaint, lineWidth)
+            .apply {
+                if (node.singleLine) {
+                    setMaxLines(1)
+                    if (node.ellipsize) setEllipsize(TextUtils.TruncateAt.END)
+                }
+            }
             .setAlignment(align)
             .setIncludePad(false)
-        if (node.lineHeight > 0f) {
+        if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
             val fm = drawPaint.fontMetrics
             val nat = fm.descent - fm.ascent
-            val target = node.lineHeight * density
-            builder.setLineSpacing(target - nat, 1f)
+            if (nat > 0f) {
+                val target = node.lineHeight * density
+                builder.setLineSpacing(target - nat, 1f)
+            }
         }
         val layout = builder.build()
         node.cachedLayout = layout

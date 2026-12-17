@@ -536,7 +536,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     let make = { (index: Int, registered: UINavigationController?) -> UINavigationController in
       let item = desired[index]
       let stack = item.entries.map { self.modalEntryController($0) }
-      let nav = registered ?? self.makeNavigationController(outlet: item.outlet)
+      let nav =
+        registered ?? makeSystemBarStack(self, item.outlet)
+        ?? self.makeNavigationController(outlet: item.outlet)
       nav.delegate = self
       if let coordinator = nav.transitionCoordinator, isInteractiveTransition(coordinator) {
         self.recordInteractiveDeferral(
@@ -579,7 +581,16 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       nav.isModalInPresentation = guarded
       switch item.presentation {
       case .fullscreen:
-        nav.modalPresentationStyle = .fullScreen
+        if registered == nil {
+          // UIKit removes the presenting view for fullScreen. The route paints
+          // its own scrim, so the controller behind that paint must stay clear.
+          let overlay = item.entries.first.map { needsFullscreenBackdrop(self, $0.node) } ?? false
+          nav.modalPresentationStyle = overlay ? .overFullScreen : .fullScreen
+          if overlay, let content = stack.first?.view {
+            content.backgroundColor = .clear
+            content.isOpaque = false
+          }
+        }
       default:
         nav.modalPresentationStyle = .automatic
         if let sheet = nav.sheetPresentationController, registered == nil {
@@ -1048,15 +1059,20 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       let tabbedDelta =
         snapshot?.header.whole == 0
         && snapshot?.entries.contains { $0.presented_stack != 0 } == true
-      var orderParents: Set<ObjectIdentifier> = []
+    #else
+      let tabbedDelta = false
     #endif
+    var orderParents: Set<ObjectIdentifier> = []
     for (outlet, nav) in navigation {
       if tabBarOwnsOutletHook(self, outlet) {
         layoutTabBarHostHook(self)
         continue
       }
       layoutSplitColumns(outlet)
-      if splitColumnCount(outlet) > 1 { continue }
+      if splitColumnCount(outlet) > 1 {
+        if !tabbedDelta { orderParents.insert(ObjectIdentifier(self)) }
+        continue
+      }
       let placed =
         snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)
       var frame = bounds
@@ -1139,11 +1155,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       #else
         let target = placed?.0 ?? self
       #endif
-      if nav.view.superview !== target {
+      let inserting = nav.view.superview !== target
+      if inserting || !tabbedDelta { orderParents.insert(ObjectIdentifier(target)) }
+      if inserting {
         worked("navigation-insert", outlet)
-        #if NATIVE_HINTS
-          orderParents.insert(ObjectIdentifier(target))
-        #endif
         #if ALERTS
           attachStack(nav, to: target)
         #else
@@ -1157,46 +1172,39 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       #endif
       nav.view.layoutIfNeeded()
     }
-    #if NATIVE_HINTS
-      if tabbedDelta && orderParents.isEmpty { return }
-    #endif
-    if let snapshot = snapshot {
+    if tabbedDelta && orderParents.isEmpty { return }
+    if let snapshot, !orderParents.isEmpty {
       for id in mountOrder(snapshot.all) {
-        #if NATIVE_HINTS
-          if tabbedDelta {
-            let parents = [navigation[id]?.view.superview, views[id]?.superview]
-            guard
-              parents.compactMap({ $0.map(ObjectIdentifier.init) }).contains(
-                where: orderParents.contains)
-            else { continue }
-          }
-        #endif
-        #if DEVELOPMENT
-          if navigation[id]?.view.superview != nil { worked("ordered", id) }
-          if views[id]?.superview != nil { worked("ordered", id) }
-        #endif
-        if let view = views[id] {
-          view.superview?.bringSubviewToFront(view)
+        // Restore only siblings of outlets. Raising a scroll view's document
+        // here would cover UIKit's edge effect and scroll indicators.
+        if let view = views[id], let parent = view.superview,
+          orderParents.contains(ObjectIdentifier(parent))
+        {
+          worked("ordered", id)
+          parent.bringSubviewToFront(view)
           #if APPEARANCE
             if let layer = layers[id] {
               view.layer.superlayer?.insertSublayer(layer, below: view.layer)
             }
           #endif
         }
+        guard let nav = navigation[id], !tabBarOwnsOutletHook(self, id) else { continue }
         if splitColumnCount(id) > 1 {
-          if let primary = navigation[id]?.view, primary.superview === self {
-            bringSubviewToFront(primary)
-          }
+          guard orderParents.contains(ObjectIdentifier(self)) else { continue }
+          if nav.view.superview === self { bringSubviewToFront(nav.view) }
           for sec in splitColumnNavs() where splitColumnOwner(sec)?.outlet == id {
             let container = columnContainer(sec)
             container.view.superview?.bringSubviewToFront(container.view)
           }
-        } else if let view = navigation[id]?.view, !tabBarOwnsOutletHook(self, id) {
-          view.superview?.bringSubviewToFront(view)
+        } else if let parent = nav.view.superview, orderParents.contains(ObjectIdentifier(parent)) {
+          parent.bringSubviewToFront(nav.view)
+        } else {
+          continue
         }
+        worked("ordered", id)
       }
-      restoreExitOrderHook(self)
     }
+    restoreExitOrderHook(self)
   }
   #if ALERTS
     func attachStack(
@@ -1270,7 +1278,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         ObjectIdentifier(active) != divergedCoord
       else { return }
     }
-    guard !installing, let (outlet, entries) = popStack(navigationController) else { return }
+    guard !installing else { return }
+    refreshSystemBars(self)
+    guard let (outlet, entries) = popStack(navigationController) else { return }
     // Compare the shown platform destination with the entries; the native array is never the stack.
     guard let top = entries.last, controllers[top.visit] !== viewController else { return }
     let previous = entries.dropLast().last
@@ -1339,6 +1349,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
 }
 @inline(__always)
+private func needsFullscreenBackdrop<T: UIView>(_: T, _: UInt32) -> Bool { false }
+@inline(__always)
 private func tabBarOwnsOutletHook<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always)
 private func layoutTabBarHostHook<T: UIView>(_: T) {}
@@ -1371,7 +1383,7 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
     entries.withUnsafeBufferPointer { view.applyBackGuards($0) }
   }
 
-  private final class GuardedNavigationController: UINavigationController {
+  class GuardedNavigationController: UINavigationController {
     let outlet: UInt32
 
     init(outlet: UInt32) {
@@ -1399,15 +1411,20 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
       updatePopGuard()
     }
 
+    // A replacement hides UIKit's Back button even while the bar is visible.
+    fileprivate var needsPopDelegate: Bool {
+      viewControllers.count > 1
+        && (isNavigationBarHidden || topViewController?.navigationItem.hidesBackButton == true)
+    }
+
     func updatePopGuard() {
       let guarded = topViewController?.navigationItem.routeBackAction != nil
-      // Keep the standard pop gestures available while the bar is hidden.
-      edge.hiddenStack = isNavigationBarHidden && viewControllers.count > 1 ? self : nil
-      edge.update(interactivePopGestureRecognizer, guarded: guarded || edge.hiddenStack != nil)
+      edge.stack = needsPopDelegate ? self : nil
+      edge.update(interactivePopGestureRecognizer, guarded: guarded || edge.stack != nil)
       if #available(iOS 26.0, *) {
-        content.hiddenStack = edge.hiddenStack
+        content.stack = edge.stack
         content.update(
-          interactiveContentPopGestureRecognizer, guarded: guarded || content.hiddenStack != nil)
+          interactiveContentPopGestureRecognizer, guarded: guarded || content.stack != nil)
       }
     }
   }
@@ -1426,12 +1443,13 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
       }
     }
 
-    weak var hiddenStack: UINavigationController?
+    weak var stack: GuardedNavigationController?
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-      guard let nav = hiddenStack, nav.isNavigationBarHidden, nav.viewControllers.count > 1,
+      guard let nav = stack, nav.needsPopDelegate,
         nav.transitionCoordinator == nil, nav.presentedViewController == nil,
-        nav.topViewController?.navigationItem.routeBackAction == nil
+        let item = nav.topViewController?.navigationItem, item.routeBackAction == nil,
+        !item.hidesBackButton || item.leftBarButtonItem?.isEnabled == true
       else { return false }
       if gestureRecognizer === nav.interactivePopGestureRecognizer { return true }
       guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else {
@@ -1473,3 +1491,9 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
 @inline(__always) private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
   nil
 }
+
+@MainActor private func makeSystemBarStack<T: UIView>(_: T, _: UInt32) -> UINavigationController? {
+  nil
+}
+
+@MainActor private func refreshSystemBars<T: UIView>(_: T) {}

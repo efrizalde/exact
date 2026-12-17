@@ -63,7 +63,7 @@ for (const mode of ['release','development']) {
         };
         expect(await frame(page)).toEqual(expected[act]);
         if(act==='two fields')expect([await page.getByTestId('other').textContent(),await page.getByTestId('second').inputValue()]).toEqual(['y','y']);
-      }finally{origin.close();await browser.close();}
+      }finally{await browser.close().finally(origin.close);}
     },15000);
   }
   for (const engine of ['chromium','firefox']) for (const editor of ['single','shared']) for (const act of ['confirmed','open','cancelled','live-paste']) {
@@ -115,7 +115,7 @@ for (const mode of ['release','development']) {
           expect(await field.inputValue()).toBe('x');
           expect(await page.getByTestId('model').textContent()).toBe('x');
         }
-      } finally {origin.close();await browser.close();}
+      } finally {await browser.close().finally(origin.close);}
     },15000);
   }
   test(['chromium',mode,'recreated text before Save'].join('/'),async()=>{
@@ -134,7 +134,7 @@ for (const mode of ['release','development']) {
       await page.keyboard.insertText('x');
       await activateLoaded(page);
       expect(await frame(page)).toEqual(['k','kx','kx','1/0']);
-    } finally {origin.close();await browser.close();}
+    } finally {await browser.close().finally(origin.close);}
   },15000);
   for(const act of ['silent before other submit','untrusted edit after other field','silent edit after other field']){
     test(['chromium',mode,act].join('/'),async()=>{
@@ -156,7 +156,7 @@ for (const mode of ['release','development']) {
         }
         origin.release();await page.waitForLoadState();
         expect(await page.getByTestId('submitted').textContent()).toBe('');
-      }finally{origin.close();await browser.close();}
+      }finally{await browser.close().finally(origin.close);}
     },15000);
   }
   for(const engine of ['chromium','firefox']) for(const act of ['untrusted-input','silent','caret','restored-click-edit','forged','forged-entry','silent-tail','silent after Save']){
@@ -219,7 +219,7 @@ for (const mode of ['release','development']) {
         else if(act==='silent-tail')expect(await frame(page)).toEqual(['a','a','a','1/0']);
         else if(act==='restored-click-edit')expect(await frame(page)).toEqual(['k','kx','kx','1/0']);
         else expect(await frame(page)).toEqual(['abc','abc','abc','1/0']);
-      } finally {origin.close();await browser.close();}
+      } finally {await browser.close().finally(origin.close);}
     },15000);
   }
 }

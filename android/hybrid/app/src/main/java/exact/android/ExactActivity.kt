@@ -2,17 +2,12 @@ package exact.android
 
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.TypedValue
 import android.view.MotionEvent
-import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -22,7 +17,6 @@ import java.io.FileDescriptor
 import java.io.PrintWriter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.roundToInt
 
 internal fun presentationHandler(looper: Looper): Handler = Handler.createAsync(looper)
 
@@ -111,16 +105,7 @@ class ExactActivity : WakeActivity() {
     private var bootStartMs: Long = 0L
     private var windowBgCleared: Boolean = false
     private var reportedFullyDrawn: Boolean = false
-    private var insetTopDp: Float = 0f
-    private var insetRightDp: Float = 0f
-    private var insetBottomDp: Float = 0f
-    private var insetLeftDp: Float = 0f
-    private var keyboardDp = 0f
-    internal data class WindowSample(
-        val width: Float, val height: Float, val font: Float, val top: Float, val right: Float,
-        val bottom: Float, val left: Float, val keyboard: Float,
-    )
-    private lateinit var lastWindow: WindowSample
+    private lateinit var windowInsets: ExactWindowInsets
     private var darkMode = false
     private var activityResumed = false
     private val clipboard = if (ExactClipboardWriter.selected) {
@@ -161,34 +146,16 @@ class ExactActivity : WakeActivity() {
             resources.configuration.fontScale,
             resources.configuration.locales.toLanguageTags(),
         )
-        applyEdgeToEdge(darkMode)
+        window.applyEdgeToEdge(themeState.surfaceArgb(darkMode))
 
-        val dm = resources.displayMetrics
-        val density = dm.density
+        val density = resources.displayMetrics.density
         fonts = ExactFontRegistry(assets)
         scene.tier2.attachFonts(fonts)
         measurer = PlanTextMeasurer(density, fonts, scene.tier2.createShaper())
 
-        // Read initial window bounds and system bar insets immediately so native boot,
-        // LaunchSet HTTP preloads, and initial layout overlap with Android window creation.
-        val initW: Float
-        val initH: Float
-        if (Build.VERSION.SDK_INT >= 30) {
-            val metrics = windowManager.currentWindowMetrics
-            val bounds = metrics.bounds
-            val safe = metrics.windowInsets.getInsetsIgnoringVisibility(SAFE_AREA_INSET_TYPES)
-            initW = bounds.width() / density
-            initH = bounds.height() / density
-            insetTopDp = safe.top / density
-            insetRightDp = safe.right / density
-            insetBottomDp = safe.bottom / density
-            insetLeftDp = safe.left / density
-        } else {
-            initW = dm.widthPixels / density
-            initH = dm.heightPixels / density
-        }
-        val initialWindow = sampleWindow(initW, initH)
-        lastWindow = initialWindow
+        // Sample now so boot and launch requests can start before the first inset callback.
+        windowInsets = ExactWindowInsets(this, density, ::resizeWindow)
+        val initialWindow = windowInsets.current
         val bootDark = darkMode
         val appHost = application as? ExactAppHost
         val launchSpec = resolveLaunchIntent(intent, savedInstanceState, appHost)
@@ -314,7 +281,7 @@ class ExactActivity : WakeActivity() {
             measurer = measurer,
             images = images, vectors = vectors, themeState = themeState,
             onPress = ::dispatchPressOnOwner,
-            onScrollReport = { nodeId, offsetY -> dispatchScrollReportOnOwner(canvasView, nodeId, offsetY) },
+            onScrollReport = { nodeId, offset -> dispatchScrollReportOnOwner(canvasView, nodeId, offset) },
             onGestureCommit = { rev, node, gen, wireKind, payload ->
                 dispatchGestureCommitOnOwner(canvasView, rev, node, gen, wireKind, payload)
             },
@@ -474,42 +441,8 @@ class ExactActivity : WakeActivity() {
             }
         }.also { it.start() }
 
-        rootLayout.setOnApplyWindowInsetsListener { v, insets ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val safe = insets.getInsets(SAFE_AREA_INSET_TYPES)
-                keyboardDp = insets.getInsets(WindowInsets.Type.ime()).bottom / density
-                insetTopDp = safe.top / density
-                insetRightDp = safe.right / density
-                insetBottomDp = safe.bottom / density
-                insetLeftDp = safe.left / density
-            } else {
-                // API 29: union system window insets (bars + IME) with display cutout safe insets.
-                @Suppress("DEPRECATION")
-                val sysT = insets.systemWindowInsetTop
-                @Suppress("DEPRECATION")
-                val sysR = insets.systemWindowInsetRight
-                @Suppress("DEPRECATION")
-                val sysB = insets.systemWindowInsetBottom
-                @Suppress("DEPRECATION")
-                val sysL = insets.systemWindowInsetLeft
-                val cutout = insets.displayCutout
-                insetTopDp = unionInsetPx(sysT, cutout?.safeInsetTop ?: 0) / density
-                insetRightDp = unionInsetPx(sysR, cutout?.safeInsetRight ?: 0) / density
-                insetBottomDp = unionInsetPx(sysB, cutout?.safeInsetBottom ?: 0) / density
-                insetLeftDp = unionInsetPx(sysL, cutout?.safeInsetLeft ?: 0) / density
-            }
-            if (v.width > 0 && v.height > 0) {
-                maybeResize(v.width / density, v.height / density)
-            }
-            insets
-        }
-
-        rootLayout.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            if (v.width > 0 && v.height > 0) {
-                maybeResize(v.width / density, v.height / density)
-            }
-        }
-        applySystemBarAppearance(darkMode)
+        windowInsets.attach(rootLayout)
+        window.applySystemBarAppearance(darkMode)
     }
 
     private fun createFieldHost(
@@ -623,12 +556,12 @@ class ExactActivity : WakeActivity() {
         }
     }
 
-    private fun dispatchScrollReportOnOwner(targetCanvas: ExactCanvasView, nodeId: Int, offsetY: Float) {
+    private fun dispatchScrollReportOnOwner(targetCanvas: ExactCanvasView, nodeId: Int, offset: Float) {
         owner.post {
             val h = sessionHandle
             if (h == 0L) return@post
             scrollWakeCount += 1
-            Native.scroll(h, nodeId, offsetY, nowMs())
+            Native.scroll(h, nodeId, offset, nowMs())
             val outcome = drainOwner()
             val hadDelta = outcome != DrainOutcome.IDLE
             val lo: Float
@@ -892,21 +825,6 @@ class ExactActivity : WakeActivity() {
     private fun isNightMode(config: Configuration): Boolean =
         (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
-    @Suppress("DEPRECATION")
-    private fun applyEdgeToEdge(dark: Boolean) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-        }
-        if (Build.VERSION.SDK_INT < 35) {
-            window.statusBarColor = Color.TRANSPARENT
-            window.navigationBarColor = Color.TRANSPARENT
-        }
-        if (Build.VERSION.SDK_INT >= 29) {
-            window.isNavigationBarContrastEnforced = false
-        }
-        window.decorView.setBackgroundColor(themeState.surfaceArgb(dark))
-    }
-
     private fun syncDynamicPalette() {
         if (themeState.updateFrom(this)) {
             applyThemeUpdate(darkMode, paletteChanged = true)
@@ -927,8 +845,8 @@ class ExactActivity : WakeActivity() {
         if (::dialogHost.isInitialized) {
             dialogHost.onThemeChanged(nextDark)
         }
-        if (darkChanged) applySystemBarAppearance(nextDark)
-        paddedWindow?.let(::padSafeArea)
+        if (darkChanged) window.applySystemBarAppearance(nextDark)
+        windowInsets.padded?.let(::padSafeArea)
         owner.execute {
             val h = sessionHandle
             if (h == 0L) return@execute
@@ -939,21 +857,9 @@ class ExactActivity : WakeActivity() {
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun applySystemBarAppearance(dark: Boolean) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
-        } else {
-            val decor = window.decorView
-            decor.systemUiVisibility = computeLegacySystemBarVisibility(decor.systemUiVisibility, dark)
-        }
-    }
-
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        maybeResize(lastWindow.width, lastWindow.height)
+        windowInsets.resample()
         val nextDark = isNightMode(newConfig)
         val paletteChanged = themeState.updateFrom(this)
         applyThemeUpdate(nextDark, paletteChanged)
@@ -987,7 +893,6 @@ class ExactActivity : WakeActivity() {
     // Only the owner thread reads the session. Each resize posts its matching padding.
     private var inSafeArea = false
     private lateinit var sized: WindowSample
-    private var paddedWindow: WindowSample? = null
 
     private fun resizeSession(h: Long) {
         val z = sized
@@ -1004,39 +909,15 @@ class ExactActivity : WakeActivity() {
         if (safe == inSafeArea) return false
         inSafeArea = safe
         resizeSession(h)
-        if (!safe) postOwnerResult { unpadSafeArea() }
+        if (!safe) postOwnerResult { windowInsets.unpad(rootLayout) }
         return true
     }
 
     private fun padSafeArea(sample: WindowSample) {
-        val d = resources.displayMetrics.density
-        paddedWindow = sample
-        rootLayout.setBackgroundColor(themeState.safeAreaArgb(darkMode))
-        rootLayout.setPadding(
-            (sample.left * d).roundToInt(),
-            (sample.top * d).roundToInt(),
-            (sample.right * d).roundToInt(),
-            (sample.bottom * d).roundToInt(),
-        )
+        windowInsets.pad(rootLayout, sample, themeState.safeAreaArgb(darkMode))
     }
 
-    private fun unpadSafeArea() {
-        paddedWindow = null
-        rootLayout.background = null
-        rootLayout.setPadding(0, 0, 0, 0)
-    }
-
-    private fun sampleWindow(width: Float, height: Float): WindowSample {
-        val dm = resources.displayMetrics
-        // Android 14+ converts sp on a curve. The session takes the resulting size in dp.
-        val font = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, dm) / dm.density
-        return WindowSample(width, height, font, insetTopDp, insetRightDp, insetBottomDp, insetLeftDp, keyboardDp)
-    }
-
-    private fun maybeResize(widthDp: Float, heightDp: Float) {
-        val sample = sampleWindow(widthDp, heightDp)
-        if (sample == lastWindow) return
-        lastWindow = sample
+    private fun resizeWindow(sample: WindowSample) {
         owner.execute {
             sized = sample
             val h = sessionHandle
@@ -1334,6 +1215,7 @@ class ExactActivity : WakeActivity() {
 
     private fun syncSceneImages() {
         val density = resources.displayMetrics.density
+        val lastWindow = windowInsets.current
         val vpW = if (lastWindow.width > 0f) lastWindow.width else resources.displayMetrics.widthPixels / density
         val vpH = if (lastWindow.height > 0f) lastWindow.height else resources.displayMetrics.heightPixels / density
         val openCheck: (Int) -> Boolean = if (::dialogHost.isInitialized) dialogHost::isDialogOpen else { _ -> false }
@@ -1441,11 +1323,6 @@ class ExactActivity : WakeActivity() {
         const val EXTRA_INTERNAL_TOKEN = "exact_launch_token"
         const val NATIVE_EVENT_FOCUS = 4
         const val NATIVE_EVENT_BLUR = 5
-        val SAFE_AREA_INSET_TYPES: Int
-            get() = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-
-        fun unionInsetPx(systemPx: Int, cutoutPx: Int): Int = maxOf(systemPx, cutoutPx)
-
         fun shouldInterceptBack(predictiveBackEnabled: Boolean): Boolean = predictiveBackEnabled
 
         fun shouldDispatchFieldEdit(
@@ -1460,11 +1337,5 @@ class ExactActivity : WakeActivity() {
             currentText: String,
             nodeText: String,
         ): Boolean = !hasFocus && !composing && currentText != nodeText
-
-        @Suppress("DEPRECATION")
-        fun computeLegacySystemBarVisibility(currentFlags: Int, dark: Boolean): Int {
-            val lightMask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-            return if (dark) currentFlags and lightMask.inv() else currentFlags or lightMask
-        }
     }
 }

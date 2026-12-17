@@ -271,7 +271,27 @@ fn ios_deployment_target_agrees_with_the_bundle_minimum() {
 }
 
 #[test]
-fn blur_links_only_the_text_renderers_the_product_can_use() {
+fn status_bar_declarations_select_only_the_optional_controller_source() {
+    for (attr, reloadable, selected) in [
+        ("", false, false),
+        (r#"status-bar-animation="fade""#, false, false),
+        (r#"status-bar-style="auto""#, false, true),
+        ("system-bars-hidden=false", false, true),
+        ("", true, true),
+    ] {
+        let plan =
+            contract::compile(&format!("component App:\n  view:\n    column {attr}\n")).unwrap();
+        let mut sources = Vec::new();
+        super::select_system_bars(&mut sources, &plan, reloadable);
+        assert_eq!(sources.len(), usize::from(selected), "{attr}");
+        if let Some(path) = sources.first() {
+            assert!(path.ends_with("system-bars/SystemBars.swift") && path.is_file());
+        }
+    }
+}
+
+#[test]
+fn blur_links_only_the_renderers_the_product_can_use() {
     for (filter, tier2, label, glyph) in [
         ("none", false, false, false),
         ("blur(0px)", true, false, false),
@@ -285,7 +305,15 @@ fn blur_links_only_the_text_renderers_the_product_can_use() {
             tier2_text: tier2,
             ..Default::default()
         };
-        hooks.select_foreground_blur(&plan, false, &mut String::new(), &mut sources);
+        let mut links = String::new();
+        hooks.select_foreground_blur(&plan, false, &mut links, &mut sources);
+        assert!(!links.contains("ImageBlurSurface"));
+        let images = super::swift_hooks::SwiftHooks {
+            images: true,
+            ..hooks
+        };
+        images.select_foreground_blur(&plan, false, &mut links, &mut Vec::new());
+        assert_eq!(links.contains("ImageBlurSurface"), label);
         let selected = |name: &str| sources.iter().any(|path| path.ends_with(name));
         assert_eq!(
             selected("ForegroundBlur.swift"),
@@ -320,7 +348,7 @@ fn video_retirement_forwards_the_departure_only_when_video_is_linked() {
 }
 
 #[test]
-fn only_standalone_images_need_the_empty_list_configuration_hook() {
+fn list_and_symbol_hooks_follow_grouped_rows_and_images() {
     use super::super::swift_hooks::SwiftHooks;
     for images in [false, true] {
         for grouped_rows in [false, true] {
@@ -336,6 +364,7 @@ fn only_standalone_images_need_the_empty_list_configuration_hook() {
                 out.contains("func listSymbolConfiguration"),
                 images && !grouped_rows
             );
+            assert_eq!(out.contains("func groupedSymbol"), grouped_rows);
             assert!(!out.contains("UIListContentConfiguration"));
         }
     }
@@ -476,4 +505,17 @@ fn video_controls_link_only_when_reachable() {
             "{props}, resident={resident}"
         );
     }
+}
+
+#[test]
+fn package_views_select_shown_input_before_a_view_mounts() {
+    use super::super::captured_inputs::CapturedInputs;
+    let plan = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
+    let mut hosts = super::OptInHosts::default();
+    let inputs = |hosts: &super::OptInHosts| {
+        CapturedInputs::for_plan(&plan, false, false, false, hosts.needs_shown_input(false))
+    };
+    assert!(inputs(&hosts).is_none());
+    hosts.native_views = true;
+    assert!(inputs(&hosts).is_some_and(|inputs| inputs.shown));
 }

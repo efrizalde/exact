@@ -72,6 +72,13 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - Timers use the engine's deadlines: the host lends its clock, sleeps until the armed deadline, and posts the wake.
 - **D3. The painter.**
   - One walk over the applied snapshot in paint order, holding no tree of its own (P12). It walks each node once (`1231/frame-work`).
+  - A leaf with no scrolling port needs no child clip or paint order.
+    Keep a scrolling port even when it has no children. Fit the padding
+    edge only at a clip. For an opaque fill with four equal circular
+    corners, the fitted radius is at most half the shorter side of the
+    original box, rounded down. Clipping cannot shrink that radius.
+    Compare the collected fills with software pixels at odd and even
+    sizes (`seeded_projected_circles_fit_before_clipping_and_preserve_empty_scrollers`).
   - Borrow the children when their paint ranks are nondecreasing. A missing rank is zero. On an inversion, sort a copy stably so ties keep source order. Check the fill sequence with and without an inversion.
   - Text below the clip needs no line breaking. Wrapped text can overflow the box above the clip. Each extra line consumes at least one byte. Skip wrapping when even one line per byte plus the first line, at the scaled cell height, cannot reach the clip. Otherwise test each scaled line against the clip. Stop looking up glyphs once the pen reaches the clip's right edge. Partially visible lines keep the same pixels as a full draw cropped to the clip.
   - For opaque text at scale one, a glyph cell that fits wholly inside a rectangular clip writes its ink bits directly. Compare the result with single-dot fills, including the fallback at clipped edges, rounded corners, and partial alpha.
@@ -105,6 +112,14 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - A hardware presenter can supply the ground for a nonempty batch. In that case an empty pixel buffer represents the uniform ground. Pixel reads, export and scaling see that colour. A CPU write initializes the surface before drawing. An empty scene or a fallback draw produces a complete CPU image, including the prefix of accepted fills (`seeded_hardware_batch_uses_no_cpu_surface_and_falls_back_completely`).
   - An app can translate a node by whole pixels and replace the colour of its background for one presentation. Move the origin before snapping edges and clipping. Descendants, focus, scroll ports and input targets inherit the translated coordinates. The parent clip stays fixed. The scene and its layout remain unchanged. Compare against a scene laid out at the destination, including a clipped corner and a fill that sends the frame to the CPU.
   - The snapshot gives node membership. A plain, opaque box with no control or scroll flags needs no companion entry. An opacity-only change can create or retire that entry. Check both directions while keeping a named sibling and the matching revision (`seeded_plain_box_gains_and_loses_opacity_without_a_geometry_change`).
+  - Walk the paint table alongside the current snapshot. Consume the next
+    paint only when its key matches the visited node. Otherwise read by
+    node number, including after clipping, a change of stacking order or
+    a menu overlay. Start again for each frame. Resolve text ink where
+    a label or descendant needs it. In a light scope with no color roles
+    the stored light colors are final. Check skipped fills, reordered
+    siblings and a dark subtree
+    (`seeded_sparse_fills_follow_their_nodes_across_a_rank_change`).
   - The shared painter looks up passive row displacements by mounted node number (LLP 1197 D4). A presenter that accepts them may keep the companion while the group is active. Membership, controls and the metadata styles stay fixed. Advance the companion stamp with the scene and take fresh metadata on the first ordinary publication (LLP 1190 C9.2).
   - A box's background, border, corner radii, clip and stacking are painted as CSS defines them: elliptical corners fitted to the box (CSS Backgrounds 3, section 5.5), a border's inner edge from its widths (section 5.3), and a scroller's content clipped at its padding edge, rounded where the scroller is.
   - The check is against images from outside the scene: exact2's CPU painter's drawings of six pages (`painted/tests/pixels`). exact2 antialiases and this host does not, so the two must agree where exact2 drew a flat colour, and this host must draw a neighbouring flat colour where exact2 blended an edge (`1231/pixels`). Six seeded pages, each one thing different, are refused.

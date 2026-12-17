@@ -308,7 +308,6 @@ pub(super) struct Menus {
     bar: PopoverMenuBar,
     shown: Rc<RefCell<Bindings>>,
     input: Sender<Action>,
-    composing: Rc<Cell<bool>>,
     policy: Policy,
     workspace: Option<workspace::Actions>,
     slots: HashMap<u32, Slot>,
@@ -319,6 +318,7 @@ impl Menus {
         window: &Window,
         root: &gtk4::Overlay,
         policy: Policy,
+        editors: Rc<native::Editors>,
         input: Sender<Action>,
         workspace: Option<workspace::Actions>,
     ) -> Self {
@@ -330,13 +330,11 @@ impl Menus {
         column.append(root);
         window.set_child(Some(&column));
         let shown = Rc::new(RefCell::new(Bindings::default()));
-        let composing = Rc::new(Cell::new(false));
         let controller = gtk4::EventControllerKey::new();
         controller.set_propagation_phase(gtk4::PropagationPhase::Bubble);
         let tx = input.clone();
         let weak = window.downgrade();
         let current = shown.clone();
-        let ime = composing.clone();
         let close = policy.close.clone();
         let actions = workspace.clone();
         let focus = Chord::authored("Control+3").filter(|key| close.as_ref() != Some(key));
@@ -364,7 +362,7 @@ impl Menus {
             let editing = gtk4::prelude::GtkWindowExt::focus(&window).is_some_and(|w| {
                 w.is::<gtk4::Text>() || w.is::<Entry>() || w.is::<gtk4::TextView>()
             });
-            if editing && (ime.get() || chord.editing()) {
+            if editing && (editors.composing(&window) || chord.editing()) {
                 return Proceed;
             }
             let list = current.borrow();
@@ -393,25 +391,9 @@ impl Menus {
             bar,
             shown,
             input,
-            composing,
             policy,
             workspace,
             slots: HashMap::new(),
-        }
-    }
-
-    pub fn watch(&self, widget: &Widget) {
-        let state = self.composing.clone();
-        if let Some(field) = widget.downcast_ref::<gtk4::TextView>() {
-            field.connect_preedit_changed(move |_, text| state.set(!text.is_empty()));
-        } else if let Some(field) = widget.downcast_ref::<gtk4::Text>() {
-            field.connect_preedit_changed(move |_, text| state.set(!text.is_empty()));
-        } else {
-            let mut next = widget.first_child();
-            while let Some(child) = next {
-                self.watch(&child);
-                next = child.next_sibling();
-            }
         }
     }
 
@@ -466,6 +448,7 @@ impl Menus {
             let reset = actions.clone();
             let slot = Slot::new(&part, &RESET_PANES.to_string(), move || reset.reset());
             slot.label("Reset Pane Widths", None);
+            slot.button.set_sensitive(actions.active());
             self.slots.insert(RESET_PANES, slot);
             let editor = actions.clone();
             let slot = Slot::new(&part, &FOCUS_EDITOR.to_string(), move || {
@@ -516,6 +499,9 @@ impl Menus {
             }
         }
         if let Some(actions) = &self.workspace {
+            if let Some(slot) = self.slots.get(&RESET_PANES) {
+                slot.button.set_sensitive(actions.active());
+            }
             if let Some(slot) = self.slots.get(&FOCUS_EDITOR) {
                 slot.button.set_sensitive(actions.available());
             }

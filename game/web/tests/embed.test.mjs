@@ -2,7 +2,15 @@ import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { publication } from '../plain.mjs';
-import { bridgePublication, bridgeSchema, countsTowardRuntimeBudget, embedSource, runtimeCeilings as ceiling } from '../build.mjs';
+import { bridgeImports, bridgePublication, bridgeSchema, countsTowardRuntimeBudget, embedSource, runtimeCeilings as ceiling } from '../build.mjs';
+
+test('a bridge needs the exports from the bridge schema even with no actions', () => {
+  const schema = 'export const publications = {}, messagesIn = {}, messagesOut = {}, bridgeWire = {};';
+  assert.throws(() => bridgeImports(schema + ' // export const actions = [];'), /missing actions.*examples\/schema.rs.*Bridge::new/);
+  assert.throws(() => bridgeImports('export const actions = [];'), /missing publications, messagesIn, messagesOut, bridgeWire/);
+  const imports = bridgeImports(schema + ' export const actions = [];');
+  assert.match(imports, /actions .*from '.\/schema.mjs'/);
+});
 
 test('the delivery manifest carries each topic in its declared direction with its wire bounds', () => {
   const delta = { record: [['file', { str: 128 }], ['values', { seq: 'I16', max: 8 }]] };

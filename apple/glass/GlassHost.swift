@@ -27,6 +27,17 @@ private final class GlassEffectView: UIVisualEffectView {
   }
 }
 
+// A text view scrolls and can move its subviews by the text inset during rotation.
+// Only the backdrop follows the visible bounds.
+@MainActor
+func layoutTextMaterial(_ editor: UITextView) {
+  if let effect = editor.subviews.first(where: { $0 is GlassEffectView }),
+    effect.frame != editor.bounds
+  {
+    effect.frame = editor.bounds
+  }
+}
+
 /// Opt-in UIKit Liquid Glass and system material presenter (`LLP 1053.000`, `LLP 1069.011`,
 /// `P9` opt-in link unit, `P12` session-scoped via associated object on `SessionView`).
 ///
@@ -148,11 +159,9 @@ final class GlassHost {
       // Respect the box's overflow policy for groups so visible overflow children are not cut off;
       // material backdrop views clip their own corners via `clipCorners`.
       ev.clipsToBounds = !isGroup
-      let existingChildren = hostView.subviews
+      // Only scene children belong inside the effect. UIKit owns the editor's
+      // scrolling text, selection and cursor.
       hostView.insertSubview(ev, at: 0)
-      for child in existingChildren {
-        ev.contentView.addSubview(child)
-      }
       entry = Entry(effectView: ev, isGroup: isGroup)
       entries[id] = entry
       containerChanged = true
@@ -412,7 +421,7 @@ final class GlassHost {
     if row.tinted != 0 && ((row.tint_light & 0xFF) != 0 || (row.tint_dark & 0xFF) != 0) {
       config.baseBackgroundColor = dynamicColor(light: row.tint_light, dark: row.tint_dark)
     }
-    button.configuration = config
+    button.applySceneConfiguration(config)
   }
 
   /// Dynamic `UIColor` that automatically resolves against the view's effective `UITraitCollection`

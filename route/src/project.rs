@@ -64,6 +64,8 @@ pub struct ViewportGeometry {
     pub width_px: u32,
     /// True on dual-screen vertical-split foldables (`horizontal-viewport-segments: 2`).
     pub dual_screen: bool,
+    /// A compact host collapses automatic splits without changing the viewport.
+    pub compact_split: bool,
     /// Optional physical vertical hinge rectangle in window coordinates (`None` when single-screen
     /// or normalized away from degenerate bounds). Note: `width_px == 0` with `x_px > 0`
     /// represents a zero-width separating crease (`LLP 1245.000` S1).
@@ -85,6 +87,7 @@ impl ViewportGeometry {
         Self {
             width_px,
             dual_screen,
+            compact_split: false,
             hinge: None,
         }
     }
@@ -106,9 +109,8 @@ impl ViewportGeometry {
             None
         };
         Self {
-            width_px,
-            dual_screen,
             hinge,
+            ..Self::new(width_px, dual_screen)
         }
     }
 
@@ -135,9 +137,8 @@ impl ViewportGeometry {
             None
         };
         Self {
-            width_px,
-            dual_screen,
             hinge,
+            ..Self::new(width_px, dual_screen)
         }
     }
 
@@ -153,16 +154,8 @@ impl ViewportGeometry {
     /// Canonical geometry corresponding to a discrete [`WidthClass`].
     pub const fn from_width_class(width: WidthClass) -> Self {
         match width {
-            WidthClass::Compact => Self {
-                width_px: 390,
-                dual_screen: false,
-                hinge: None,
-            },
-            WidthClass::Regular => Self {
-                width_px: 1024,
-                dual_screen: false,
-                hinge: None,
-            },
+            WidthClass::Compact => Self::new(390, false),
+            WidthClass::Regular => Self::new(1024, false),
         }
     }
 }
@@ -393,14 +386,19 @@ pub struct SplitSpec {
     pub route: usize,
     /// Preferred logical width of this route's column.
     pub width: u32,
-    /// Logical viewport width threshold at which this split opens side-by-side.
+    /// Authored width threshold in logical pixels, or zero for automatic placement.
     pub min_width: u32,
 }
 
 impl SplitSpec {
     /// Whether this split opens side-by-side at `geom`.
     pub const fn is_open(self, geom: ViewportGeometry) -> bool {
-        geom.width_px >= self.min_width || geom.dual_screen
+        geom.dual_screen
+            || if self.min_width == 0 {
+                !geom.compact_split && geom.width_px >= ViewportGeometry::COMPACT_MAX_PX
+            } else {
+                geom.width_px >= self.min_width
+            }
     }
 }
 

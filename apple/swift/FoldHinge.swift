@@ -15,8 +15,24 @@ extension FoldHost {
     }
   }
 
-  static func verticalBarEdgeRaw(of view: UIView) -> Int {
+  static func verticalBarEdgeCode(of view: UIView) -> UInt16 {
     guard #available(iOS 27.1, *) else { return 0 }
-    return view.traitCollection.verticalBarEdge.rawValue
+    switch view.traitCollection.verticalBarEdge {
+    case .unspecified: return 1
+    case .leading: return 2
+    case .trailing: return 3
+    @unknown default: return 0
+    }
+  }
+
+  static func observeBarEdge(_ view: UIView, changed: @escaping @MainActor () -> Void)
+    -> (() -> Void)?
+  {
+    guard #available(iOS 27.1, *) else { return nil }
+    let token = view.registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge)
+    {
+      (_: UIView, _: UITraitCollection) in changed()
+    }
+    return { [weak view] in view?.unregisterForTraitChanges(token) }
   }
 }
