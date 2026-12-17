@@ -155,6 +155,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
 #[test]
 fn route_owner_retry_keeps_the_latest_sample_or_clear_for_the_live_generation() {
     run_appkit(&[
+        include_str!("../swift/PlainSheet.swift"),
         include_str!("../swift/RouteOwners.swift"),
         include_str!("RouteOwnerDelivery.swift"),
     ]);

@@ -298,8 +298,12 @@ impl Control {
                     return Ok(false);
                 }
                 if Self::try_move(&store, motion, extend, count)? {
-                    if request_rows {
+                    if request_rows || store.caret_in_last_view() {
                         self.paint()?;
+                    } else {
+                        // Let the next paint redirect the worker without
+                        // submitting intermediate positions in a key burst.
+                        InvalidateRect(Some(self.hwnd), None, false).ok()?;
                     }
                     return Ok(true);
                 }

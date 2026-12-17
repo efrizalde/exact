@@ -69,7 +69,7 @@ pub(super) enum Action {
     #[cfg(feature = "commands")]
     Open(String),
     Presented(u64),
-    SystemDark(bool),
+    Appearance(appearance::System),
     Image(String, u64, Option<api::Raster>),
     Wake,
     Size(i32, i32),
@@ -328,7 +328,7 @@ fn project(
     let symbol_ink = images
         .iter()
         .filter(|row| row.kind == 2)
-        .filter_map(|row| Some((row.node, palette.pick(row.tint?))))
+        .filter_map(|row| Some((row.node, row.tint?)))
         .collect::<HashMap<_, _>>();
     let top = companion.open_modals.last().and_then(|id| {
         companion.nodes.iter().find_map(|(&node, m)| {
@@ -347,7 +347,7 @@ fn project(
     }
     let over_world = ground.is_some();
     let mut canvas = ground.as_ref().map(crate::Frame::bounds);
-    let mut native = |node: u32, kind: Kind, mut rect: crate::Rect| {
+    let mut native = |node: u32, kind: Kind, mut rect: crate::Rect, palette: paint::Palette| {
         if kind == Kind::Canvas && canvas == Some(rect) {
             #[cfg(feature = "world-trial")]
             if top.is_none() && !host.inert(node) {
@@ -687,11 +687,15 @@ fn project(
         let font = scene
             .row::<exact_scene::Font>(style_node)
             .map(|(r, _)| r.size);
-        let ink = symbol_ink.get(&style_node).copied().or_else(|| {
-            palette
-                .text_ink(scene, style_node)
-                .or_else(|| palette.text_ink(scene, node))
-        });
+        let style_palette = palette.enter(companion, style_node);
+        let ink = symbol_ink
+            .get(&style_node)
+            .map(|pair| style_palette.pick(*pair))
+            .or_else(|| {
+                style_palette
+                    .text_ink(scene, style_node)
+                    .or_else(|| palette.text_ink(scene, node))
+            });
         let style = scene
             .row::<exact_scene::TextStyle>(style_node)
             .map(|(r, _)| *r);
@@ -779,7 +783,9 @@ fn project(
             )],
         })),
         Vec::new(),
-        &mut |id, kind, rect| positions.is_none() && native(id, kind, rect),
+        &mut paint::Scoped(|id, kind, rect, palette| {
+            positions.is_none() && native(id, kind, rect, palette)
+        }),
         batch.then_some(&mut *fills),
         &|id| effects.get(id),
         None,
@@ -820,7 +826,8 @@ fn project(
 }
 
 pub(super) struct Channels {
-    pub system_dark: bool,
+    pub drain_on_close: bool,
+    pub system: appearance::System,
     pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
     pub commands: bool,
@@ -875,8 +882,9 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
     symbol_size: f32,
     origin: Instant,
     Channels {
+        drain_on_close,
         entry: _,
-        mut system_dark,
+        mut system,
         input,
         events,
         frames,
@@ -964,7 +972,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                     match account::wait(&events, host.deadline(), clock()) {
                         Action::End => break,
-                        Action::SystemDark(dark) => system_dark = dark,
+                        Action::Appearance(current) => system = current,
                         size @ Action::Size(..) => host.input(size)?,
                         _ => host.settle()?,
                     }
@@ -997,10 +1005,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     edit = 0;
                 }
             }
-            let palette = appearance::resolve(host.surface().engine.app_scheme(), system_dark);
+            let palette = appearance::resolve(host.surface().engine.app_scheme(), system);
             let ground = if can_stage {
                 changed |= palette != displayed;
-                host.appearance(palette.dark)?;
+                host.appearance(palette.dark, palette.system_accent)?;
                 host.picture(clock())?
             } else {
                 None
@@ -1202,7 +1210,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 // No more frames are guaranteed. Finish earlier user actions in order,
                 // still checking each against the displayed and mounted controls.
-                Action::End if host.durable() && !queued.is_empty() => {
+                Action::End if drain_on_close && !queued.is_empty() => {
                     draining = true;
                     continue;
                 }
@@ -1240,8 +1248,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                     continue;
                 }
-                Action::SystemDark(dark) => {
-                    system_dark = dark;
+                Action::Appearance(current) => {
+                    system = current;
                     continue;
                 }
                 Action::Presented(id) => {

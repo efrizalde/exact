@@ -32,7 +32,8 @@ fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
     let (frames, mut pages) = unbounded();
     let (input, events) = mpsc::channel();
     let channels = worker::Channels {
-        system_dark: false,
+        drain_on_close: true,
+        system: Default::default(),
         entry: Default::default(),
         #[cfg(feature = "commands")]
         commands: false,

@@ -1093,7 +1093,11 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
                 })
             })
             .flatten();
-        let sampled = sampled_viewport || sampled_surface || sampled_host || sampled_poll.is_some();
+        let sampled = matches!(source, "exactGeometry" | "exactNativeChain")
+            || sampled_viewport
+            || sampled_surface
+            || sampled_host
+            || sampled_poll.is_some();
         if sampled && pages.is_some() {
             return Err(format!("declare {name} over a request source"));
         }

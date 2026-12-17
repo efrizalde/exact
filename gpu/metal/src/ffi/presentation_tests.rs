@@ -148,3 +148,24 @@ fn a_full_book_skips_the_oldest_and_ignores_its_late_handler() {
     book.collect(&mut replies, false);
     assert!(replies.is_empty());
 }
+
+#[test]
+fn a_display_reply_can_follow_five_more_submissions() {
+    let mut book = Feedback::default();
+    let mut replies = Vec::new();
+    let first = book.ticket();
+    let report = first.callback();
+    book.commit(SubmissionId(1), 7, first, &mut replies);
+    for n in 2..=6 {
+        let ticket = book.ticket();
+        book.commit(SubmissionId(n), 7, ticket, &mut replies);
+    }
+    report(Some(1.25));
+    book.collect(&mut replies, false);
+    assert_eq!(
+        answers(&replies),
+        [(1, Presentation::Presented { at: 1_250_000_000 })]
+    );
+    assert_eq!(replies[0].generation, 7);
+    assert_eq!(book.evicted(), 0);
+}

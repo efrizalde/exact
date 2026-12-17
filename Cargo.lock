@@ -3186,6 +3186,8 @@ name = "exact-session"
 version = "0.1.0"
 dependencies = [
  "caltrain-data",
+ "chrono",
+ "chrono-tz",
  "contract",
  "contract-lower",
  "contract-syntax",
@@ -3210,6 +3212,7 @@ dependencies = [
  "exact-location",
  "exact-op",
  "exact-origin-start",
+ "exact-origin-state",
  "exact-partition-writer",
  "exact-plan",
  "exact-plan-observe",

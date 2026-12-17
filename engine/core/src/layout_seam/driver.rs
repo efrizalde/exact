@@ -295,6 +295,10 @@ pub trait LayoutDriver: core::any::Any {
     }
     /// One part of the text edit. While it answers `false`, repeat with the same arguments.
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
+    /// Whether the host measures a text leaf as rendered Markdown.
+    fn set_markdown(&mut self, _id: SlotId, _enabled: bool) -> Result<bool, CoreFault> {
+        Ok(false)
+    }
     /// Attach or clear multi-run styled spans on a Tier-1 text leaf (LLP 1186.005 D1).
     fn set_text_runs(
         &mut self,

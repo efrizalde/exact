@@ -664,6 +664,55 @@ mod rows {
             exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
         }
         if let Some(set) = props.carried() {
+            // Columns are ordered by schema ordinal. Most viewport nodes have no
+            // scroll overrides, so skip all five lookups on the common path.
+            if set
+                .rows()
+                .last()
+                .is_some_and(|(key, _)| *key >= PropId::ScrollInsetAdjustment as u16)
+            {
+                use exact_schema::safe_area::{scroll_value, ScrollValue, SCROLL_PROPERTIES};
+                let values = SCROLL_PROPERTIES.map(|key| {
+                    let Value::Str(text) = set.get(key as u16)? else {
+                        return None;
+                    };
+                    text.with_str(|value| scroll_value(key, value))
+                        .filter(|v| *v != ScrollValue::Unset)
+                });
+                if values.iter().any(Option::is_some) {
+                    let [mode, indicators, content, vertical, horizontal] = values;
+                    let choice = |value| match value {
+                        Some(ScrollValue::Policy(n)) => n,
+                        _ => 0,
+                    };
+                    let edges = |value| match value {
+                        Some(ScrollValue::Edges(edges)) => edges,
+                        _ => [0.; 4],
+                    };
+                    let [ct, cr, cb, cl] = edges(content);
+                    let [vt, vr, vb, vl] = edges(vertical);
+                    let [ht, hr, hb, hl] = edges(horizontal);
+                    let row = exact_scene::ScrollPolicy::new(
+                        node,
+                        choice(mode),
+                        choice(indicators),
+                        ct,
+                        cr,
+                        cb,
+                        cl,
+                        vt,
+                        vr,
+                        vb,
+                        vl,
+                        ht,
+                        hr,
+                        hb,
+                        hl,
+                    );
+                    exact_scene::ScrollPolicy::of_mut(sides)
+                        .insert(row.key(), (row, String::new()));
+                }
+            }
             let code = |key: PropId, choices: &[&str]| {
                 let Some(Value::Str(text)) = set.get(key as u16) else {
                     return 0;

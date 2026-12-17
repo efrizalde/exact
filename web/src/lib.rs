@@ -592,8 +592,8 @@ fn prepare_inner(
     if plan.facts.replies.enabled()
         && (snapshot.is_some()
             || options.fragment.is_some()
-            || plan.router.is_some() && plan.facts.replies.has_streams()
-            || static_pages::has_static_pages(&plan))
+            || (plan.router.is_some() || static_pages::has_static_pages(&plan))
+                && plan.facts.replies.has_streams())
     {
         return Err(refusal(
             INPUT,

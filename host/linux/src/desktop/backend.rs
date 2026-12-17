@@ -44,7 +44,7 @@ pub(super) trait Backend {
         account::Screen::Fixed
     }
 
-    fn appearance(&mut self, _dark: bool) -> Result<(), String> {
+    fn appearance(&mut self, _dark: bool, _accent: Option<u32>) -> Result<(), String> {
         Ok(())
     }
     fn advance_height(&mut self, _ms: f64) -> Result<(), String> {
@@ -58,9 +58,6 @@ pub(super) trait Backend {
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     fn projections(&self, _: &[Control]) -> Result<Vec<canvas::Layer>, String> {
         Ok(Vec::new())
-    }
-    fn durable(&self) -> bool {
-        false
     }
     fn surface(&self) -> Surface<'_>;
     fn provider(&self) -> &impl Http;
@@ -104,10 +101,6 @@ pub(super) trait Backend {
 }
 
 impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
-    fn durable(&self) -> bool {
-        C::durable()
-    }
-
     fn finish(mut self, events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String> {
         // Deliver outstanding saves and any checkpoints their replies release.
         while C::durable() && self.unanswered() != 0 {

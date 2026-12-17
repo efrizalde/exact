@@ -253,6 +253,10 @@ pub trait Native {
         false
     }
 
+    fn delegate_scoped(&mut self, id: u32, kind: Kind, rect: Rect, _palette: Palette) -> bool {
+        self.delegate(id, kind, rect)
+    }
+
     /// A native painter owns every label or none. It may record a label
     /// at the current position in the batch until the first CPU draw.
     fn label(
@@ -275,6 +279,16 @@ pub trait Native {
 impl<F: FnMut(u32, Kind, Rect) -> bool> Native for F {
     fn delegate(&mut self, id: u32, kind: Kind, rect: Rect) -> bool {
         self(id, kind, rect)
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) struct Scoped<F>(pub F);
+
+#[cfg(feature = "desktop")]
+impl<F: FnMut(u32, Kind, Rect, Palette) -> bool> Native for Scoped<F> {
+    fn delegate_scoped(&mut self, id: u32, kind: Kind, rect: Rect, palette: Palette) -> bool {
+        (self.0)(id, kind, rect, palette)
     }
 }
 
@@ -440,7 +454,11 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             view,
             &mut out,
             dialog,
-            Inherited { origin, ..whole },
+            Inherited {
+                palette: palette.ancestors(view, dialog),
+                origin,
+                ..whole
+            },
             true,
             navigation,
             native,
@@ -473,7 +491,11 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             view,
             &mut out,
             id,
-            Inherited { origin, ..whole },
+            Inherited {
+                palette: palette.ancestors(view, id),
+                origin,
+                ..whole
+            },
             true,
             navigation,
             native,
@@ -547,9 +569,10 @@ fn node<const HARDWARE: bool>(
     let alpha =
         (from.alpha as f32 * meta.map_or(1.0, |m| m.opacity.clamp(0.0, 1.0))).round() as u32;
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
-    let own_ink = from.palette.text_ink(snapshot, id);
+    let palette = from.palette.enter(view.companion, id);
+    let own_ink = palette.text_ink(snapshot, id);
     let ink = own_ink.unwrap_or(from.ink);
-    let delegated = native.delegate(id, kind, rect);
+    let delegated = native.delegate_scoped(id, kind, rect, palette);
     let grid = native.grid();
     // GTK composes the controls over a canvas and moves a gesture subtree.
     // Baking the same backgrounds underneath would double their opacity.
@@ -560,8 +583,7 @@ fn node<const HARDWARE: bool>(
                 || meta.is_some_and(|m| m.has_gesture || m.height_owner)));
     // The corners of the node's own shape, and its padding edge if it has a border.
     let (mut radii, mut padding) = (SQUARE, (rect, SQUARE));
-    if let Some(mut paint) = from
-        .palette
+    if let Some(mut paint) = palette
         .box_paint(snapshot, id)
         .filter(|_| !moving && !navigation.transparent(id))
     {
@@ -623,6 +645,7 @@ fn node<const HARDWARE: bool>(
     }
     if !kind.drawn_by_role() {
         let mut below = Inherited {
+            palette,
             moving,
             origin,
             ink,
@@ -709,21 +732,59 @@ fn node<const HARDWARE: bool>(
 
 /// The worker selects colors before handing a frame to the display.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Palette {
-    pub dark: bool,
-    pub styled: bool,
+pub struct Palette {
+    pub(crate) dark: bool,
+    pub(crate) styled: bool,
+    pub(crate) accent: Option<[u32; 2]>,
+    pub(crate) caret: Option<[u32; 2]>,
+    pub(crate) system_accent: Option<u32>,
 }
 
 impl Palette {
+    fn ancestors(mut self, view: &View<'_>, id: u32) -> Self {
+        if !view.companion.scopes.is_empty() {
+            let mut parents = Vec::new();
+            let mut at = view.snapshot.parent(id);
+            while let Some(node) = at {
+                parents.push(node);
+                at = view.snapshot.parent(node);
+            }
+            for node in parents.into_iter().rev() {
+                self = self.enter(view.companion, node);
+            }
+        }
+        self
+    }
+
+    pub(crate) fn enter(mut self, companion: &TerminalCompanion, node: u32) -> Self {
+        use exact_core_plan::paint::ScopeColor;
+        let Some(scope) = companion.scopes.get(&node) else {
+            return self;
+        };
+        if let Some(dark) = scope.dark {
+            self.dark = dark;
+            self.styled = true;
+        }
+        self.accent = match scope.accent {
+            ScopeColor::Inherit => self.accent,
+            ScopeColor::Auto => self.system_accent.map(|color| [color; 2]),
+            ScopeColor::Pair(pair) => Some(pair),
+        };
+        self.caret = match scope.caret {
+            ScopeColor::Inherit => self.caret,
+            ScopeColor::Auto => None,
+            ScopeColor::Pair(pair) => Some(pair),
+        };
+        self
+    }
+
     pub fn pick(self, pair: [u32; 2]) -> u32 {
         pair[usize::from(self.dark)]
     }
 
     // Scene role indices are one-based. A literal color has no role.
     pub fn role(self, role: exact_scene::ColourRole) -> Option<u32> {
-        let id = (role as u8).checked_sub(1)?;
-        let r = exact_schema::metrics::role_of(id)?;
-        Some(self.pick([r.neutral_light, r.neutral_dark]))
+        TerminalCompanion::neutral_role(role, self.dark, self.accent.map(|pair| self.pick(pair)))
     }
 
     pub fn text_ink(self, scene: &Snapshot, id: u32) -> Option<u32> {

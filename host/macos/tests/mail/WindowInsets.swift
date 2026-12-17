@@ -1,0 +1,72 @@
+extension ExactMacAppDelegate {
+  @MainActor func exerciseWindow() {
+    applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    guard let window, let host = sessionView, let content = window.contentView,
+      macCoreOffMain == expectsWorker
+    else { fatalError("missing window or wrong owner") }
+
+    func find(_ name: String) -> UInt32? { host.testIds.first { $0.value == name }?.key }
+    func height(_ name: String) -> Float {
+      find(name).flatMap { host.snapshot?.node($0)?.height } ?? -1
+    }
+    func verify(_ cover: Bool) {
+      let deadline = Date().addingTimeInterval(5)
+      while true {
+        let top = max(
+          0, content.convert(content.bounds, to: nil).maxY - window.contentLayoutRect.maxY)
+        let displayTop = window.screen?.safeAreaInsets.top
+        let screen = displayTop ?? 1
+        let safe = host.safeAreaInsets.top
+        let readout = find("readout").flatMap { host.snapshot?.text($0) } ?? ""
+        let native = find("native").flatMap { host.snapshot?.text($0) } ?? ""
+        let expectedReadout = "\(Int(top.rounded())),\(Int(screen.rounded()))"
+        let nativeExpected = [top, displayTop ?? -1, safe].map { String(Int($0.rounded())) }.joined(
+          separator: ",")
+        if window.styleMask.contains(.fullSizeContentView) == cover,
+          cover ? top > 0 : top == 0,
+          height("content") == Float(top), height("screen") == Float(screen),
+          native == nativeExpected, readout == expectedReadout,
+          height("view") == Float(safe), find("toggle") != nil
+        {
+          guard let badge = find("badge").flatMap({ host.views[$0] }),
+            let sample = find("sample"), host.performAccessiblePress(sample)
+          else { fatalError("missing badge or sample action") }
+          let rect = host.convert(badge.bounds, from: badge)
+          let expected = [rect.minX, rect.minY, rect.width, rect.height]
+            .map { String(Int($0.rounded())) }.joined(separator: ",")
+          func answer() -> String { find("answer").flatMap { host.snapshot?.text($0) } ?? "" }
+          while answer() != expected {
+            if Date() > deadline { fatalError("AppKit \(expected), frame \(answer())") }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+          }
+          return
+        }
+        if Date() > deadline {
+          fatalError(
+            "cover \(cover), native \(native), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
+          )
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+      }
+    }
+    func toggle() {
+      guard let id = find("toggle"), host.performAccessiblePress(id) else { fatalError("toggle") }
+    }
+    verify(false)
+    toggle()
+    verify(true)
+    let original = host.additionalSafeAreaInsets
+    var extra = original
+    extra.top += 37
+    host.additionalSafeAreaInsets = extra
+    verify(true)
+    precondition(height("view") != height("content"))
+    window.toolbar = NSToolbar(identifier: "InsetTest")
+    verify(true)
+    window.toolbar = nil
+    host.additionalSafeAreaInsets = original
+    verify(true)
+    toggle()
+    verify(false)
+  }
+}

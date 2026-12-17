@@ -101,6 +101,13 @@ fn publish(
             ordinal.map(|i| StyleOperand::Value(StyleValue::Keyword(i as u16 + 1))),
         )?;
     }
+    if column == crate::vocab::PropId::Markup as u16 {
+        let markdown = ok
+            && value
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("markdown"));
+        turn.set_markdown(id, markdown)?;
+    }
     if column == crate::vocab::PropId::ViewBox as u16 {
         let size = if ok {
             value.and_then(Value::as_str).and_then(parse_view_box)

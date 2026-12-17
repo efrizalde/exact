@@ -579,8 +579,10 @@ component App:
                 ))
             ));
         }
-        if host != AdmissionHost::AppKit {
+        if !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk) {
             assert!(expected.remove("style.caret_color"));
+        }
+        if host != AdmissionHost::AppKit {
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {

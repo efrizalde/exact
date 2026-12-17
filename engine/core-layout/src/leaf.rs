@@ -585,23 +585,21 @@ impl super::CoreLayoutDriver {
         kind: LayoutKind,
         style: &ComputedStyle,
         text: &DriverText,
+        markdown: bool,
     ) -> (Rc<dyn MeasureLeaf>, Rc<Cell<i32>>) {
         let natural = self.intrinsic.get(&id).copied();
         let reservation = self.reservations.get(&id).cloned();
         #[cfg(exact_select_control)]
         let reservation = self.option_labels(id, kind).or(reservation);
-        let text = if matches!(kind, LayoutKind::Text | LayoutKind::AbsentText) {
-            let transform = style.text_transform();
-            if transform != 0 {
-                let transformed = exact_core::style_ir::apply_text_transform(text, transform);
-                DriverText::from_owned(transformed.into_owned())
-            } else {
-                text.clone()
-            }
+        let label = matches!(kind, LayoutKind::Text | LayoutKind::AbsentText);
+        let transform = style.text_transform();
+        let text = if label && transform != 0 {
+            let transformed = exact_core::style_ir::apply_text_transform(text, transform);
+            DriverText::from_owned(transformed.into_owned())
         } else {
             text.clone()
         };
-        let font = font_size(kind, style);
+        let font = font_size(kind, style).with_markdown(markdown);
         let (measured_kind, text, reservation) =
             if kind == LayoutKind::TextArea && style.content_sized_field() {
                 let value = if text.is_empty() {
@@ -689,7 +687,7 @@ impl super::CoreLayoutDriver {
     pub(crate) fn refresh_leaf(&mut self, id: SlotId, key: NodeKey) {
         self.save_meta(id);
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();
-        let (leaf, cell) = self.make_leaf(id, meta.kind, &meta.style, &meta.text);
+        let (leaf, cell) = self.make_leaf(id, meta.kind, &meta.style, &meta.text, meta.markdown);
         self.job.txn_set_leaf(key, Some(leaf));
         let meta = self.nodes.find_mut(&super::slot_key(id)).unwrap();
         meta.first_line = Some(cell);
@@ -868,7 +866,10 @@ impl super::CoreLayoutDriver {
         let leaf =
             if !meta.is_caption && self.uses_measured_leaf(meta.kind, &meta.style) && !fixed_text {
                 let key = meta.key.ok_or(CoreFault::StaleSlot)?;
-                Some((key, self.make_leaf(id, meta.kind, &meta.style, &changed)))
+                Some((
+                    key,
+                    self.make_leaf(id, meta.kind, &meta.style, &changed, meta.markdown),
+                ))
             } else {
                 None
             };

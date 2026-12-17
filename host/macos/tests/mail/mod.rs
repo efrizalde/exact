@@ -429,6 +429,67 @@ fn exercise_search(worker: bool) {
 }
 
 #[test]
+#[ignore = "compares nested sheets with the immediate presenter and document"]
+fn nested_sheet_chain() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "SheetChain",
+            include_str!("sheet-chain.contract"),
+            include_str!("SheetChain.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "compares view, window and screen edges with AppKit"]
+fn window_content_and_screen_insets() {
+    let source = r#"
+type Rect = { x: number, y: number, width: number, height: number }
+type Insets = { top: number, right: number, bottom: number, left: number }
+type ChainEntry = { number: number?, relation: string?, kinds: string[], frame: Rect?, insets: Insets? }
+type Chain = { available: bool, generation: number, entries: ChainEntry[]? }
+fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case none => -1 }
+fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
+fn relationTop(c: Chain, kind: string) -> number = match entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0) { case some(e) => raw(e), case none => -2 }
+fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
+type Box = { available: bool, generation: number, frame: Rect? }
+fn heightOf(b: Box) -> number = match b.frame { case some(r) => r.height, case none => -1 }
+component App
+  resource chain = exactNativeChain("sa-mac-content") as shape Chain
+  resource content = exactGeometry("sa-mac-content") as shape Box
+  resource screen = exactGeometry("sa-mac-screen") as shape Box
+  state covered = false
+  state rows = range(80)
+  state answer = ""
+  action sample
+    let box = frame("badge")
+    answer = `${round(box.x)},${round(box.y)},${round(box.width)},${round(box.height)}`
+  action toggle
+    covered = !covered
+  view
+    main viewport-fit=(covered ? "cover" : "auto") width="100%" height="100%"
+      column id="sa-mac-content" height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
+      column id="sa-mac-screen" height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
+      text `${round(heightOf(content))},${round(heightOf(screen))}` testId="readout"
+      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))}` testId="native"
+      column height="env(safe-area-inset-top)" testId="view"
+      column width=100 height=80 scale=0.5 translate="10% 25%"
+        column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
+      text answer testId="answer"
+      button "Sample" press=sample testId="sample"
+      button "Toggle" press=toggle testId="toggle"
+      list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40
+        for i in rows key=`r${i}`
+          row height=40
+            text `Message ${i}`
+"#;
+    for worker in [false, true] {
+        exercise_list_fixture(worker, "Bands", source, include_str!("WindowInsets.swift"));
+    }
+}
+
+#[test]
 #[ignore = "checks region-only style reads in a split window"]
 fn header_search_regions() {
     let source = include_str!("search.contract")

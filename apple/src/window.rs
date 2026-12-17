@@ -1123,7 +1123,11 @@ fn an_opened_url_keeps_each_scalar_between_its_start_and_open_words() {
 
 mod controller;
 mod share;
-pub use controller::{exact_session_update_controller, exact_session_update_controller_regions};
+pub use controller::{
+    exact_session_update_controller, exact_session_update_controller_chain,
+    exact_session_update_controller_regions,
+};
+pub use exact_core_plan::NativeBand;
 
 /// Multi-window, split/fold geometry, auth-fence, and NavSnapshot C ABI exports for
 /// captured-input Apple sessions (`LLP 1212.003` D1/D2).
@@ -1274,7 +1278,8 @@ macro_rules! window_entries {
         $crate::controller_entry!(
             $crate::captured_session::Session<$engine>,
             export_name = concat!($prefix, "update_controller"),
-            export_name = concat!($prefix, "update_controller_regions")
+            export_name = concat!($prefix, "update_controller_regions"),
+            export_name = concat!($prefix, "update_controller_chain")
         );
 
         #[export_name = concat!($prefix, "target_id")]

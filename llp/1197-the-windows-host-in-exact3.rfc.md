@@ -190,10 +190,12 @@ For the multiline comparison,
 start at the active selection end or the top visible paragraph when
 scrolling. Shape each visible paragraph in full. Keep one row of
 neighboring text on either side when available. Match
-unchanged paragraphs by position from either end of the file, checking
-text and decorations before reuse. Recompute UTF-16 offsets after each
-splice. Retain the visual side of a soft wrap for the caret and preserve
-the preferred column through short lines. Clip text extents to the field.
+unchanged paragraphs by position from either end of the file. If a
+long paragraph moved or was copied, also look for its complete text
+in the current and saved views. Check text and decorations before reuse.
+Recompute UTF-16 offsets after each splice. Retain the visual side
+of a soft wrap for the caret and preserve the preferred column through
+short lines. Clip text extents to the field.
 
 For a wrapped range of at least 1,024 UTF-16 units in one paragraph,
 [limit the rectangle query](../host/windows/editor/src/tsf/viewport/runs.rs)
@@ -463,20 +465,40 @@ from 91.0 to 3.2 ms. After replay, median process
 rose from 23.2 to 29.4 MiB. The new insertions still took about 90
 and 98 ms. These times exclude physical input and display refresh.
 
-If history needs no layout for Undo or Redo, save the start of a resize
-in one slot under the same limits. Keep it through intermediate widths
-and scales. Swap views on return and reuse only matching paragraphs.
-Editing gives undo priority again.
+Reserve both slots for Undo and Redo when needed. If one is free,
+use it to save the start of a resize. Count both views against the
+same limits. Keep the original size through intermediate widths and
+scales. Swap views on return and reuse only matching paragraphs.
 
-At a fixed width and scale, use that slot for a long paragraph
-that leaves the view. Keep it through moves within the current
-paragraph and through short rows. Swap on a jump between distant
-paragraphs. A resize can replace this saved location. During a drag
-keep the original size. A saved undo or redo view takes precedence
-over both. If the rows before an edit were too short to save, keep
-a distant view from that revision. Locate the unchanged prefix or
-suffix again and check all its text before reuse. Only the current
-view supplies screen coordinates.
+At a fixed width and scale, use the free slots for up to two recent
+views of long paragraphs. Keep them through moves within a paragraph
+and through short rows. A jump to an identical copy can keep the same
+layout in view, leaving both slots free for other paragraphs. A resize
+can replace a saved location. During a drag keep the original size.
+A saved undo or redo view takes precedence over both. If the rows
+before an edit were too short to save, keep a distant view from
+that revision. Only the current view supplies screen coordinates.
+
+[Jump to copies](../host/windows/tests/multiline/reflow/jumps.rs)
+of a 65,536-unit paragraph separated by CRLF, 🦊 and LF. Check the
+new text service hit, the clipped old hit, caret and pixels. Require
+a new layout when only the last character changes outside the clip.
+Move the paragraph in a replacement and undo it without reshaping.
+Cycle among three distinct paragraphs of the same length, including a
+detour to a copy of the second. After the first visit to each, require
+zero new layouts. Add one unit to the first and check the evictions.
+
+On Windows 11 x64 at 96 DPI, start with four 65,536-unit paragraphs
+in a 406 × 110 field. The middle two are identical. Visit the second,
+third and fourth, then cycle twice through the first, second and
+fourth. Time selection and reveal at offset 2,050 through GDI flush.
+Run four pairs of optimized processes, reversing order in the middle
+two pairs. Discard the first of six documents per process.
+
+The median of process medians fell from 104 to 1.6 ms for the copy
+and from 101 to 1.4 ms in the cycle. The first visits to distinct text
+still took 89 ms. After the cycle, median process private commit rose
+from 14.2 to 18.2 MiB.
 
 [Jump between paragraphs](../host/windows/tests/multiline/reflow/jumps.rs)
 at 96 DPI in a 406 × 110 field. Separate two 65,527-unit paragraphs
@@ -489,6 +511,29 @@ Type at the end, jump to the start and undo. Require the original
 layout without a worker request. Separately insert 🦊 and CRLF
 before a distant paragraph. Check its shifted text service offset
 and unchanged screen location.
+
+[Return to an edited paragraph](../host/windows/tests/multiline/reflow/jumps.rs)
+with 65,535 UTF-16 units before a CRLF and 65,537 after it. Insert WX at
+offset two. The original and edited paragraphs now fill the budget.
+Go to the start, then the end. On three more jumps between them require
+no new layout. Match selection, caret, text service hits and pixels on
+return, Undo and Redo. Insert WXY instead. Only the second paragraph
+fits beside the original. With shorter paragraphs, resize twice and
+return without rebuilding the edited view. After another edit keep
+both Undo steps through a round trip. In the
+[Letter form](../host/windows/form/tests/desktop/reflow.rs), type W at
+the end. Ctrl+Home and Ctrl+End must restore the caret without sending
+edits. Ctrl+Z sends just the deletion of W.
+
+On Windows 11 x64 at 96 DPI, compare four pairs of optimized builds
+in a 406 × 110 field. Run the previous build first in pairs one and
+four. Start each cycle in a fresh editor. Discard two warmups, then
+measure the three repeat jumps after WX in each of ten cycles through
+GDI flush. Take the median per process, then across processes. Median
+time fell from 90.6 to 1.4 ms. New layouts fell from 120 to zero.
+Before the return, private commit rose from 14.2 to 18.2 MiB. The
+first trip to the end still took about 90 ms. These times exclude
+physical input and display refresh.
 
 [Restore a wrapped field](../host/windows/tests/multiline/reflow.rs) with
 65,536 UTF-16 units of Latin, Hebrew and Arabic text. Go from 406 to 328
@@ -528,17 +573,21 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   collection, family, weight, style and stretch. Try reuse with at least
   floor(length / 8) transitions into or out of kana or Khmer blocks.
   Also try it for [recurring labels](../host/windows/editor/tests/shaping/reference.rs)
-  interleaved with Latin text. Distinct names can change scripts just
-  as often while providing few repeated font requests.
+  separated by other scripts or tabs. Distinct names can change scripts
+  just as often while providing few repeated font requests.
   For this sample a label is a maximal run drawn from U+0900–0EFF,
   U+1000–109F, U+3400–4DBF, U+4E00–9FFF and U+AC00–D7A3. This includes
   Indic, Thai, Lao and Myanmar labels. The worker uses a separate
   count of switches from ASCII letters or digits to Han or Hangul.
   Consider a run of at most 16 units when the text since the previous
-  run or paragraph start contains an ASCII letter. On a miss, remember
-  the label and evict the oldest of 16 entries if full. Require at
-  least floor(length / 32) hits. Discard this sample before measurement.
-  Only a matching whole request can supply a font.
+  run or paragraph start contains a tab or an alphabetic character in
+  the Basic Multilingual Plane. On a miss, remember the label and evict
+  the oldest of 16 entries if full. Require at least floor(length / 32)
+  hits. Han and Hangul can touch within the same run. If Han and
+  another label script occur together, also try the same rule with
+  just the two Han ranges as labels. Keep the counts separate.
+  Discard the samples before measurement. Only a matching whole request
+  can supply a font.
 - On a worker, also reuse whole requests for recurring pairs of short
   runs in paragraphs of at least 16,384 UTF-16 units. Split the sample
   on entry to and exit from U+0590–06FF. Match the run inside that
@@ -711,19 +760,36 @@ reused answer against system fallback in a separate run. Compare
 length, face and scale before and after a middle insertion.
 
 For [bilingual fields](../host/windows/editor/tests/shaping/reference.rs),
-compare both sides of each UTF-16 position with system layout. Include
-distinct labels and text with only numbers between labels. Neither
-qualifies for reuse through this sample. Place the caret halfway
-through the paragraph in a 406 × 110 field at 96 DPI. Type W and X
-alternately. Discard the first four edits. Time the next 40 from
-character delivery through the local drawing flush. Take the
-38th sorted time. Compare four pairs of optimized builds and reverse
-the order for the middle two. On Windows 11 x64 build 26300 the median
-p95 fell from 11.76 to 8.89 ms with 160 copies of
+compare both sides of each UTF-16 position with system layout. Repeat
+after inserting a letter and a supplementary character. Include Han
+next to Hangul, Thai and Arabic, Cyrillic with Hangul or Devanagari,
+and columns of Han names separated by tabs. Neither distinct labels
+nor repeated labels separated only by spaces, digits or emoji should
+qualify through this sample.
+
+Place the caret halfway through the paragraph in a 406 × 110 field at
+96 DPI. Type W and X alternately. Discard the first four edits.
+Time the next 40 from character delivery through the local drawing
+flush. Take the 38th sorted time. Compare four pairs of optimized
+builds and reverse the order for the middle two. On Windows 11 x64
+build 26300 the median p95 fell from 11.76 to 8.89 ms with 160 copies of
 `नाम Name पता Address शहर City ईमेल Email ` and from 9.38 to 6.41 ms
 with 200 copies of `A ภูเก็ต B กรุงเทพ C เชียงใหม่ `. With 420 copies
 of `A भारत B दिल्ली C मुंबई ` it fell from 23.12 to 17.44 ms.
 These times exclude keyboard hardware and presentation.
+
+For [first paint and typing](../host/windows/tests/multiline/reflow/dense.rs),
+start with a fresh 406 × 110 field and the caret at the end. Paint,
+then type W and X with a paint request after each. Time each phase
+through the local GDI flush. Use 96 and 192 DPI, two repetitions per
+scale in each of four optimized pairs and the same build order as
+above. On Windows 11 x64 build 26300, with 382 copies of
+`東京역 서울駅 南京駅 경로道 北駅 `, median first paint fell from
+29.61 to 14.82 ms and typing from 28.82 to 13.70 ms. With 605 copies
+of four tab-terminated names (東京, 新宿, 品川, 北区), first paint fell
+from 22.75 to 10.21 ms and typing from 21.89 to 9.19 ms. Compare
+the caret, text service hit, selection and pixels with fresh layout
+after Undo and Redo. These times exclude presentation.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
 per field. Pass only text and DirectWrite formatting. [Invalidate the
@@ -759,6 +825,40 @@ result for another paragraph from an older revision, up to 131,072
 UTF-16 units. The paragraph number helps choose what to keep. Require
 the same text and formatting checks before reuse. Release unused
 results when the view is complete.
+
+A jump can change the destination without editing any text. When
+a key returns the active end of the selection to a paragraph in the
+last view of this revision, try painting immediately. A change of
+geometry rules out this shortcut. Paint still checks all layout inputs.
+Otherwise request a repaint so the latest movement can redirect the
+worker before its reply arrives.
+
+When revealing the caret, count the field height in rows, rounding
+up. Allow one more row on each side. Each hard paragraph occupies at
+least one row. If a missing paragraph is farther than this count from
+the one in flight in the same revision, stop that work unless the full
+text matches. Keep completed replies available. Page keys, scrolling
+and requests to reveal a text range can need rows outside this bound.
+
+[Hold a worker reply](../host/windows/editor/tests/shaping/worker.rs)
+for a five-row field. At seven paragraphs keep it. At nine with
+identical text keep it. At eight with different text cancel it.
+In [Letter](../host/windows/form/tests/desktop/reflow.rs), type W at
+the end. Reverse Ctrl+Home with Ctrl+End before submission. Repeat
+with Shift after submission. Require the caret and painted selection
+immediately, with no app edit. Redirect Ctrl+Home with 41 Ctrl+Down
+steps and require a new paint request. Return to W and undo it.
+
+On Windows 11 x64 separate three long paragraphs by 40 short rows
+each. Begin at the end. Submit the first paragraph and request an
+8 ms delay before the next key. Time that key through the local GDI
+flush. Compare four pairs of optimized builds in Letter, with the
+earlier build first in pairs one and four. Discard one cycle and take
+the median of six per process, then across processes. With 4,096
+copies of `Latin עברית كتب ` per long paragraph, returning to the
+last took 78.91 ms before and 0.22 ms after. Redirecting to the
+middle took 186.31 and 114.15 ms. A direct jump to the middle still
+took 87.27 ms. These times exclude physical input and presentation.
 
 When the pending paragraph no longer qualifies for reuse, signal its
 worker to stop. Keep the request slot until it replies. Check each
@@ -2405,6 +2505,40 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      the sampled pixels. These are isolated Windows 11 x64 results.
      Keep native line breaking in the preview while the shared path
      still misses the 16 ms target.
+
+   - **Recovering the old wraps.** A fixed quarter of the tail
+     for all partial attempts can rule out a useful third attempt.
+     In the [text corpus](../text/engine/tests/breaks.txt), start
+     at each of 271 paragraphs and cycle through its section with
+     spaces between paragraphs. Use at least 8,192 or 16,384 scalars
+     on alternate starts. At widths of 20, 36, 54 and 82 em, insert
+     and remove a letter, insert a word, replace three scalars with
+     a Hebrew letter and insert a Han character. Compare every line
+     with fresh layout. Against a half limit, a quarter increased
+     preparation on 248 of 5,420 edits. The [decreasing budget](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9)
+     reduced the number of retained scalars prepared on 16 edits and
+     increased it on none. Repeat from every fifth paragraph with
+     at least 32,768 or 65,536 scalars at widths of 20, 42 and 78 em.
+     Of 825 edits, 56 prepared fewer scalars and 11 prepared more.
+
+     On Windows 11 x64, compare three builds in four rounds using
+     the same typing samples. Reverse the half and decreasing limits
+     in rounds two and four. Run the quarter limit last in the first
+     two rounds and first in the other two. Report median p95 through
+     software paint in ms.
+
+     | Paragraph | Half | Quarter | Decreasing |
+     |---|---:|---:|---:|
+     | Mixed | 52.8 | 46.7 | 49.1 |
+     | Numbered | 62.1 | 61.4 | 58.8 |
+     | English | 34.8 | 30.5 | 32.1 |
+     | Japanese | 12.4 | 11.3 | 12.3 |
+
+     The decreasing budget saved 117 to 149 line visits on nine
+     of 40 measured mixed edits against the half limit. Japanese
+     visited the same lines. All 2,112 edits matched fresh layout
+     and sampled pixels. The 16 ms input-to-present target remains
+     open.
 
    - **Time to the first visible rows.** In the isolated trial use
      4,096 copies of the same mixed phrase at 406 px and 96 DPI.

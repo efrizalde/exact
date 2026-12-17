@@ -559,7 +559,7 @@ fn build_at(
         let mut owner = swift_hooks::owner_policy(&plan);
         owner.element_scroll = (owner.element_scroll || reloadable) && !canvas && origin.is_none();
         let fold_env = owner.enabled || resident.is_some() || crate::selection::fold_env(&plan);
-        viewport |= crate::selection::viewport(&plan) || fold_env;
+        viewport |= crate::selection::viewport(&plan) || fold_env || owner.scroll_geometry;
         let search = reloadable || crate::selection::header_search(&plan);
         let bar_menus = reloadable || !crate::admit::bar_menu_nodes(&plan).is_empty();
         own.bar_menus = bar_menus;
@@ -716,8 +716,14 @@ fn build_at(
             prebuilt::registry(every_row, lists, &bytes)?
         };
         navigation = router || dynamic_core;
+        if owner.chain {
+            sources.push(root().join("apple/swift/SessionChain.swift"));
+        }
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
+            if owner.chain {
+                sources.push(root().join("apple/swift/NativeChain.swift"));
+            }
         }
         own.register(
             &plan,

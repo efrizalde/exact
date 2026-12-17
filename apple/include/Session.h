@@ -136,6 +136,9 @@ int32_t exact_session_update_controller(void *, ExactContentOwnerId, const Exact
 typedef struct {
     ExactSafeAreaInsets reach, overlap, keyboard;
 } ExactScrollTerms;
+// Start cursor at zero. Report the mounted port's adjustment or pass null on detachment.
+bool exact_session_next_scroll_geometry(void *, size_t *cursor, ExactContentOwnerId *);
+int32_t exact_session_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *);
 // Returns false without writing for an obsolete revision or a non-scroll node.
 bool exact_session_scroll_terms(void *, uint64_t, uint32_t, ExactScrollTerms *);
 // Scroll padding supplied by a matching window, owner or keyboard inset.
@@ -170,6 +173,12 @@ typedef struct {
     bool present;
     float edges[5][4];
 } ExactLayoutRegions;
+typedef struct {
+    uint32_t relation, kinds, available;
+    ExactSegmentRect frame;
+    ExactSafeAreaInsets insets;
+} ExactNativeBand;
+int32_t exact_session_update_controller_chain(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t);
 // Submit a controller's regions in the same placement report as its safe area.
 int32_t exact_session_update_controller_regions(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *);
 typedef struct {
@@ -192,6 +201,7 @@ int32_t exact_session_resize_with_insets(void *, float, float, float, ExactSafeA
 int32_t exact_session_resize_with_sample(void *, const ExactViewportSample *);
 int32_t exact_session_keyboard_settled(void *, float);
 int32_t exact_session_resize_placed(void *, const ExactViewportSample *, float);
+int32_t exact_session_resize_placed_chain(void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t);
 size_t exact_session_column_rects(void *, ExactColumnRect *, size_t);
 bool exact_session_viewport_cover(void *);
 uint64_t exact_session_viewport_layout_pass(void *);

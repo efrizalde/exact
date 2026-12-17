@@ -144,6 +144,36 @@ fn unsupported_filters_name_the_supported_export_setting() {
 
 #[test]
 #[cfg(debug_assertions)]
+fn embedded_images_get_different_advice_than_missing_or_malformed_uris() {
+    let (json, bin) = models::split(&models::textured("paint.png", true));
+    for (source, expected) in [
+        ("", "expected text"),
+        (r#""uri":42"#, "expected text"),
+        (r#""uri":42,"bufferView":0"#, "expected text"),
+        (
+            r#""bufferView":0,"mimeType":"image/png""#,
+            "re-export the model with a relative PNG URI for the embedded image",
+        ),
+    ] {
+        let mut input = inputs();
+        let bytes = models::glb(&json.replace(r#""uri":"paint.png""#, source), bin.clone());
+        let direct = exact_game_asset_bake::gltf::bake(&bytes, "triangle.glb")
+            .err()
+            .unwrap();
+        input.files[0].1 = bytes;
+        let errors = bake(&input, &Memo::default(), Seeds::default())
+            .err()
+            .unwrap();
+        assert!(errors[0].file.ends_with("triangle.glb"));
+        for fault in [&direct, &errors[0].fault] {
+            assert_eq!(fault.id, "A-model");
+            assert_eq!(fault.message, expected, "image source {source}");
+        }
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
 fn missing_bad_and_unmapped_pictures_refuse_with_file_and_fix() {
     let mut input = inputs();
     input.files[0].1 = models::textured("paint.png", true);

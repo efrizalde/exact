@@ -1360,39 +1360,34 @@ pub(super) fn record_colour_scope(
 ) {
     use exact_core_plan::paint::ScopeColor;
     use exact_scene::{ColourScope, ScopeAccent, ScopeScheme};
-    let Some(paint) = paint else {
+    let Some(scope) = paint.and_then(exact_core_plan::paint::PaintInputs::colour_scope) else {
         return;
     };
-    let scheme = match paint.color_scheme {
-        Some(1) => ScopeScheme::Light,
-        Some(2) => ScopeScheme::Dark,
-        _ => ScopeScheme::Inherit,
+    let scheme = match scope.dark {
+        Some(false) => ScopeScheme::Light,
+        Some(true) => ScopeScheme::Dark,
+        None => ScopeScheme::Inherit,
     };
     let resolve = |color| match color {
-        Some(ScopeColor::Auto) => (ScopeAccent::Auto, 0, 0),
-        Some(ScopeColor::Pair([l, d])) => (ScopeAccent::Rgba, l, d),
-        Some(ScopeColor::Inherit) | None => (ScopeAccent::Inherit, 0, 0),
+        ScopeColor::Auto => (ScopeAccent::Auto, 0, 0),
+        ScopeColor::Pair([l, d]) => (ScopeAccent::Rgba, l, d),
+        ScopeColor::Inherit => (ScopeAccent::Inherit, 0, 0),
     };
-    let (accent, light, dark) = resolve(paint.accent_color);
-    let (caret, caret_light, caret_dark) = resolve(paint.caret_color);
-    if scheme != ScopeScheme::Inherit
-        || accent != ScopeAccent::Inherit
-        || caret != ScopeAccent::Inherit
-    {
-        side(
-            sides,
-            ColourScope::new(
-                node,
-                scheme as u32,
-                accent as u32,
-                light,
-                dark,
-                caret as u32,
-                caret_light,
-                caret_dark,
-            ),
-        );
-    }
+    let (accent, light, dark) = resolve(scope.accent);
+    let (caret, caret_light, caret_dark) = resolve(scope.caret);
+    side(
+        sides,
+        ColourScope::new(
+            node,
+            scheme as u32,
+            accent as u32,
+            light,
+            dark,
+            caret as u32,
+            caret_light,
+            caret_dark,
+        ),
+    );
 }
 
 #[cfg(all(test, not(exact_host_appkit)))]

@@ -318,6 +318,11 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
             ("end", "", Some("list_placement_unlinked")),
             (
                 "start",
+                r#"-exact-scroll-content-inset="12px""#,
+                Some("scroll_policy_unlinked"),
+            ),
+            (
+                "start",
                 r#"status-bar-style="auto""#,
                 Some("system_bars_unlinked"),
             ),

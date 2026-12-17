@@ -109,7 +109,20 @@
     "macos": {
       "minimumOS": "14.0"
     },
-    "linux": {},
+    "linux": {
+      "drawing": {
+        "drawers": ["map"],
+        "projector": "stack",
+        "artwork": "glass",
+        "page": [
+          "deck/deck-chunk.mjs",
+          "deck/deck.css",
+          "deck/deck.json",
+          "deck/deck.mjs",
+          "deck/index.html"
+        ]
+      }
+    },
     "web": {}
   },
   "deploy": {

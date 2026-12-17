@@ -392,7 +392,7 @@ impl WindowState {
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
         let mut focus = None;
         let mut autofocus = None;
-        let mut previous = HashMap::new();
+        let mut siblings = HashMap::<Fixed, Vec<Widget>>::new();
         let mut headers = Vec::new();
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
@@ -515,11 +515,10 @@ impl WindowState {
                 });
             }
             let container = self.container(c.parent, c.modal);
-            // A retained control can change paint rank without changing identity.
-            let sibling = previous.insert((c.parent, c.modal), native.widget.clone());
-            if native.widget.prev_sibling() != sibling {
-                native.widget.insert_after(container, sibling.as_ref());
-            }
+            siblings
+                .entry(container.clone())
+                .or_default()
+                .push(native.widget.clone());
             if let Some(rest) = &native.pose {
                 let pose = photo::Pose::from_control(&c)?;
                 rest.set(pose);
@@ -593,20 +592,12 @@ impl WindowState {
                 }
             }
         }
-        for gone in old.values() {
-            self.editors.fields.borrow_mut().remove(&gone.widget);
-            if gone.widget.parent().as_ref() == Some(self.layers.root.upcast_ref()) {
-                self.layers.root.remove_overlay(&gone.widget);
-                continue;
-            }
-            if let Some(parent) = gone
-                .widget
-                .parent()
-                .and_then(|w| w.downcast::<Fixed>().ok())
-            {
-                parent.remove(&gone.widget);
-            }
-        }
+        native::restack(
+            siblings,
+            old.values().map(|n| &n.widget),
+            &self.layers.root,
+            &self.editors,
+        );
         for header in headers {
             if let Some(parent) = header.parent() {
                 header.insert_before(&parent, None::<&Widget>);
@@ -662,7 +653,7 @@ impl WindowState {
         ground.pending.replace(Some(frame.receipt.id));
         self.ground.queue_draw();
         if frame.activation {
-            native::draw_activation(&self.window);
+            native::draw_input(self.window.upcast_ref());
         }
         Ok(())
     }
@@ -724,7 +715,16 @@ pub fn run_origin() -> Result<(), String> {
 
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
-    let provider = api::Provider::Sends;
+    start_sends(api::Provider::Sends)
+}
+
+#[cfg(all(feature = "sends", feature = "commands"))]
+pub fn run_sends_commands() -> Result<(), String> {
+    start_sends(api::Provider::SendsCommands)
+}
+
+#[cfg(feature = "sends")]
+fn start_sends(provider: api::Provider) -> Result<(), String> {
     let Some((bytes, dev, entry)) = package(provider)? else {
         return Ok(());
     };
@@ -734,17 +734,8 @@ pub fn run_sends() -> Result<(), String> {
         return Err("wrong Linux host or launch mode".into());
     }
     let catalogue = vector::decode(&app)?;
-    with_sends(
-        app,
-        plan,
-        (),
-        catalogue,
-        Options {
-            entry,
-            dev,
-            ..Default::default()
-        },
-    )
+    let options = Options::single(&app, &plan, entry, dev);
+    with_sends(app, plan, (), catalogue, options)
 }
 
 #[cfg(feature = "sends")]
@@ -935,14 +926,9 @@ fn show<const MOTION: bool, H: Http + 'static>(
     window(
         app.name.clone(),
         Options {
-            entry,
-            dev,
             gesture,
             reorder,
-            #[cfg(feature = "commands")]
-            commands: (app.provider(&plan) == api::Provider::Commands)
-                .then(|| commands::Policy::read(&plan)),
-            ..Default::default()
+            ..Options::single(&app, &plan, entry, dev)
         },
         move |font, channels| {
             let http = open(&app)?;
@@ -998,6 +984,22 @@ struct Options {
     game: Option<(world::Transport, Sender<world::Prompt>)>,
     #[cfg(feature = "commands")]
     commands: Option<commands::Policy>,
+}
+
+impl Options {
+    fn single(app: &api::App, _plan: &exact_plan::Plan, entry: LaunchUrl, dev: bool) -> Self {
+        #[cfg(feature = "commands")]
+        let provider = app.provider(_plan);
+        Self {
+            entry,
+            dev,
+            drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
+            #[cfg(feature = "commands")]
+            commands: (provider == api::Provider::Commands || provider.data_commands())
+                .then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
 }
 
 fn window(
@@ -1234,10 +1236,11 @@ async fn session(
     let companion =
         activities.map(|display| glib::spawn_future_local(display.serve(input.clone())));
     let (send, mut frames) = unbounded();
-    let system_dark = appearance::current(&window.settings());
+    let system = appearance::current(&window);
     let observer = std::cell::OnceCell::new();
     let channels = worker::Channels {
-        system_dark,
+        drain_on_close,
+        system,
         entry,
         #[cfg(feature = "commands")]
         commands: commands.is_some(),
@@ -1374,9 +1377,7 @@ async fn session(
         let event = next.await;
         // The worker needs its viewport before it can accept preference changes.
         if matches!(&event, Either::Right((Some(Ok(_)), _))) {
-            observer.get_or_init(|| {
-                appearance::Watch::start(window.settings(), &state.input, system_dark)
-            });
+            observer.get_or_init(|| appearance::Watch::start(&window, &state.input, system));
         }
         match event {
             Either::Left((reason, _)) => break reason.unwrap_or(Ok(())),
