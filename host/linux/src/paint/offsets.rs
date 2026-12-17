@@ -3,7 +3,8 @@ use std::collections::HashMap;
 
 type Offset = (u32, i16, i16);
 
-pub(super) enum Effects<'a> {
+/// Borrow consecutive displacements or look up effects by mounted node number.
+pub enum Effects<'a> {
     Dense(u32, &'a [Offset]),
     Indexed(&'a HashMap<u32, Effect>),
 }
@@ -17,7 +18,8 @@ fn movement((_, dx, dy): Offset) -> Effect {
 }
 
 impl<'a> Effects<'a> {
-    pub(super) fn rows(offsets: &'a [Offset], map: &'a mut HashMap<u32, Effect>) -> Self {
+    /// The caller supplies empty scratch storage for sparse or reordered rows.
+    pub fn rows(offsets: &'a [Offset], map: &'a mut HashMap<u32, Effect>) -> Self {
         if let Some(&(first, _, _)) = offsets.first() {
             if offsets
                 .windows(2)
@@ -32,7 +34,7 @@ impl<'a> Effects<'a> {
         Self::Indexed(map)
     }
 
-    pub(super) fn get(&self, id: u32) -> Effect {
+    pub fn get(&self, id: u32) -> Effect {
         match self {
             Self::Dense(first, rows) => id
                 .checked_sub(*first)

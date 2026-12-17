@@ -51,6 +51,85 @@ fn breaks(name: &str, data: &str, n: usize, boundaries: fn(&str) -> Vec<usize>) 
     assert_eq!(count, n);
 }
 #[test]
+fn seeded_grapheme_restart() {
+    // A reverse walk should stop as soon as two ordinary characters
+    // establish a boundary, even at the end of a very long line.
+    for pair in ["ab", "京都", "לו", "كت", "한글"] {
+        let mut prefix = pair.chars().rev().chain(std::iter::repeat_n(' ', 65536));
+        assert_eq!(grapheme::restart_distance(&mut prefix), 1);
+        assert_eq!(prefix.count(), 65536);
+    }
+    for cluster in [
+        "a\u{301}",
+        "\u{600}b",
+        "\r\n",
+        "🇬🇧",
+        "👩🏽‍🚀",
+        "क्\u{200d}ष",
+        "각",
+    ] {
+        assert_eq!(
+            grapheme::restart_distance(cluster.chars().rev()),
+            cluster.chars().count(),
+            "{cluster}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "enumerate every scalar and reachable grapheme state in a release build"]
+fn all_grapheme_restarts_forget_the_prefix() {
+    use exact_text_tables::{grapheme_break_class, indic_conjunct_break, is_extended_pictographic};
+    // One representative for each combination of inputs to advance.
+    let mut classes = std::collections::HashMap::new();
+    for ch in '\0'..=char::MAX {
+        let key = (
+            grapheme_break_class(ch),
+            indic_conjunct_break(ch),
+            is_extended_pictographic(ch),
+            matches!(ch, ' '..='~'),
+        );
+        classes.entry(key).or_insert(ch);
+    }
+    let mut alphabet: Vec<_> = classes.into_values().collect();
+    alphabet.sort_unstable();
+    let mut states = vec![grapheme::GraphemeState::default()];
+    let mut index = 0;
+    while index < states.len() {
+        for &ch in &alphabet {
+            let mut next = states[index];
+            next.advance(ch);
+            if !states.contains(&next) {
+                states.push(next);
+            }
+        }
+        index += 1;
+    }
+    let mut pairs = 0;
+    for &right in &alphabet {
+        let mut fresh = grapheme::GraphemeState::default();
+        fresh.advance(right);
+        for &left in &alphabet {
+            if grapheme::restart_distance([right, left].into_iter()) != 1 {
+                continue;
+            }
+            pairs += 1;
+            for mut state in states.iter().copied() {
+                state.advance(left);
+                assert!(state.advance(right), "joined {left:?} and {right:?}");
+                assert_eq!(state, fresh, "prefix changed {left:?} then {right:?}");
+            }
+        }
+    }
+    println!(
+        "{} classes, {} states, {pairs} restart pairs",
+        alphabet.len(),
+        states.len()
+    );
+    assert!(pairs > 0);
+}
+
+#[test]
 fn grapheme_break() {
     breaks(
         "GraphemeBreakTest",

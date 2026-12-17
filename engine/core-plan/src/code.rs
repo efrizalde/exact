@@ -653,8 +653,11 @@ mod domain {
             }
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
+            let repeated_policy = b.kind == exact_plan::BindingKind::Style
+                && b.id == crate::vocab::StyleId::SafeArea as u16
+                && steps.len() > 1;
             let single = allow_identical_arms || crate::paint::rotates(b) || super::press_cue(b);
-            if values.len() < 2 && !single {
+            if values.len() < 2 && !single && !repeated_policy {
                 return None;
             }
             return values.into_iter().try_for_each(add);
@@ -869,7 +872,23 @@ mod scalar {
                     row.kind
                 }
                 Op::LoadItem | Op::LoadBound | Op::LoadIndex => {
-                    frame_input(plan, arm, step.op, arg, &mut checked_input)?
+                    frame_input(plan, arm, step.op, arg, &mut checked_input, |item| {
+                        let row = plan.type_(item);
+                        if step.op != Op::LoadItem || row.kind != Kind::Record {
+                            return Some(row.kind);
+                        }
+                        // Only the item read may reach this projection. A jump into
+                        // Field could put a different record on the stack.
+                        let field = ops.next()?.ok()?;
+                        if field.op != Op::Field
+                            || joins.contains_key(&field.pc)
+                            || field.args[0] >= u64::from(row.fields.len)
+                        {
+                            return None;
+                        }
+                        let id = exact_plan::FieldsId(row.fields.start + field.args[0] as u32);
+                        Some(plan.type_(plan.field(id).ty).kind)
+                    })?
                 }
                 Op::BindLocal if stack.pop()? == Kind::Bool => {
                     locals += 1;
@@ -952,9 +971,14 @@ mod scalar {
     // Selection only needs to know what a successfully settled subject can publish.
     // Admission also checks the subject body before trusting its declared type.
     pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
-        frame_input(p, arm, op, depth, |owner, op, id| {
-            input_type(p, owner, op, id)
-        })
+        frame_input(
+            p,
+            arm,
+            op,
+            depth,
+            |owner, op, id| input_type(p, owner, op, id),
+            |item| Some(p.type_(item).kind),
+        )
     }
 
     fn frame_input(
@@ -963,6 +987,7 @@ mod scalar {
         op: Op,
         depth: u64,
         input: impl FnOnce(Option<ArmsId>, Op, u32) -> Option<TypesId>,
+        project: impl FnOnce(TypesId) -> Option<Kind>,
     ) -> Option<Kind> {
         let source = crate::display_scope::guard_source(p, arm, depth, op)?;
         if op == Op::LoadIndex {
@@ -974,7 +999,7 @@ mod scalar {
                 let row = p.type_(input(source.arm, load, id)?);
                 return match (op, row.kind) {
                     (Op::LoadItem, Kind::List) | (Op::LoadBound, Kind::Option) => {
-                        Some(p.type_(row.elem?).kind)
+                        project(row.elem?)
                     }
                     _ => None,
                 };

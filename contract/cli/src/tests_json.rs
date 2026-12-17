@@ -421,6 +421,26 @@ fn step_json(step: &Step, s: &mut String) {
                 s.push_str(&format!(",\"tolerance\":{tolerance}"));
             }
         }
+        Step::ExpectDrag {
+            target,
+            present,
+            kind,
+            value,
+            name,
+            ..
+        } => {
+            s.push_str(r#"{"op":"expect-drag","target":"#);
+            q(target, s);
+            s.push_str(&format!(r#","present":{present}"#));
+            for (key, part) in [("kind", kind), ("value", value), ("name", name)] {
+                if let Some(part) = part {
+                    s.push(',');
+                    q(key, s);
+                    s.push(':');
+                    q(part, s);
+                }
+            }
+        }
         Step::ExpectText { target, value, .. } => {
             s.push_str("{\"op\":\"expect-text\",\"target\":");
             q(target, s);

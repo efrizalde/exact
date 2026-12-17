@@ -18,7 +18,7 @@ private final class TabBarHostAssocKey {
 /// - Tab selection always returns `false` in `UITabBarControllerDelegate` and dispatches a native
 ///   `Press` onto the authored `role="tab"` control so the engine remains the single state owner.
 /// - Mirrors `testId` onto `UITab.accessibilityIdentifier` / `UITabBarItem.accessibilityIdentifier`
-///   and exposes the visible `tabBar` in `SessionView.rootAccessibility` (`app.tabBars.buttons[id]`).
+///   and exposes the tab controller’s visible controls in `SessionView.rootAccessibility`.
 @MainActor
 final class TabBarHost: NSObject, UITabBarControllerDelegate {
   private struct ItemSpec: Equatable {
@@ -101,10 +101,30 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate {
     tabController != nil && accessoryWrapper != nil && accessoryNode != 0 && accessoryNode == id
   }
 
-  /// Return the visible native `UITabBar` for inclusion in `SessionView.rootAccessibility`.
-  func accessibleTabBar() -> UIView? {
-    guard let tbc = tabController, !hidden, !tbc.tabBar.isHidden else { return nil }
-    return tbc.tabBar
+  func accessibleChrome() -> [UIView] {
+    guard let tbc = tabController else { return [] }
+    guard let root = tbc.viewIfLoaded,
+      var branch = activeContainerController(in: tbc)?.viewIfLoaded,
+      branch.isDescendant(of: root)
+    else { return hidden || tbc.tabBar.isHidden ? [] : [tbc.tabBar] }
+
+    // UIKit can place Back and tabs together outside the tab bar. The session
+    // already publishes page content, including during a tab transition.
+    let pages = slotControllers.compactMap(\.viewIfLoaded)
+    var chrome: [UIView] = []
+    while branch !== root, let parent = branch.superview {
+      for sibling in parent.subviews where sibling !== branch {
+        if sibling.isHidden || sibling.accessibilityElementsHidden || sibling.alpha <= 0.01 {
+          continue
+        }
+        if hidden && sibling === tbc.tabBar { continue }
+        if !pages.contains(where: { $0.isDescendant(of: sibling) }) {
+          chrome.append(sibling)
+        }
+      }
+      branch = parent
+    }
+    return chrome
   }
 
   func attachToHostController(_ owner: UIViewController) {
@@ -180,7 +200,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate {
     // The selected slot takes the outlet's navigation controller before UIKit shows it.
     let entered = adoptOutletNav(
       outlet: bar.outlet, into: slotControllers[selectedTabIndex], on: session)
-    selectTab(tbc: tbc, index: selectedTabIndex)
+    selectTab(tbc: tbc, index: selectedTabIndex, animate: !entered && !hidden && bar.hidden == 0)
     // On an unfolded iPhone Duo, UIKit needs a visibility refresh when an outside stack enters
     // a visible tab bar. Showing it on a route that hides the bar causes a flash.
     if entered, bar.hidden == 0, #available(iOS 18.0, *), !tbc.isTabBarHidden {
@@ -641,8 +661,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate {
     currentItems = items
   }
 
-  /// Select tab `index` without animation, so its slot is in the window when the selection returns.
-  private func selectTab(tbc: UITabBarController, index: Int) {
+  private func selectTab(tbc: UITabBarController, index: Int, animate: Bool = false) {
     let select: () -> Void
     if #available(iOS 18.0, *) {
       guard tbc.tabs.indices.contains(index) else { return }
@@ -655,7 +674,15 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate {
     }
     updating = true
     defer { updating = false }
-    UIView.performWithoutAnimation(select)
+    // The initial slot must be mounted synchronously. Once visible, suppressing
+    // animations also prevents the glass highlight from moving between tabs.
+    if #available(iOS 26.0, *), animate, tbc.viewIfLoaded?.window != nil,
+      !UIAccessibility.isReduceMotionEnabled
+    {
+      select()
+    } else {
+      UIView.performWithoutAnimation(select)
+    }
   }
 
   private func activeContainerController(in tbc: UITabBarController) -> UIViewController? {
@@ -937,8 +964,8 @@ extension SessionView {
     TabBarHost.attached(to: self)?.contentSafeRect(in: self)
   }
 
-  func tabBarAccessibleView() -> UIView? {
-    TabBarHost.attached(to: self)?.accessibleTabBar()
+  func tabBarAccessibleViews() -> [UIView] {
+    TabBarHost.attached(to: self)?.accessibleChrome() ?? []
   }
 
   func updateTabBarTestIdentifier(_ id: UInt32, _ identifier: String?) {

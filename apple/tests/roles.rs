@@ -171,10 +171,16 @@ fn core_engine_carries_authored_accessibility_state_directly() {
 }
 
 #[test]
-fn a_checked_switch_button_presents_on_uikit_and_toggles_in_place() {
-    let plan = contract::compile(
-        "component App:\n  state on = false\n  action flip:\n    on = !on\n  view:\n    button \"Enabled\" role=\"switch\" aria-checked=on press=flip\n",
-    )
+fn checked_buttons_present_on_uikit_and_toggle_in_place() {
+    for (name, role) in [("switch", Role::Switch), ("checkbox", Role::Checkbox)] {
+        check_toggle(name, role);
+    }
+}
+
+fn check_toggle(name: &str, role: Role) {
+    let plan = contract::compile(&format!(
+        "component App:\n  state on = false\n  action flip:\n    on = !on\n  view:\n    button \"Enabled\" role=\"{name}\" aria-checked=on press=flip\n",
+    ))
     .unwrap();
     let mut s =
         Session::boot::<true>(&plan.encode(), 1, 390., 800., 17., Box::new(Measured)).unwrap();
@@ -185,7 +191,7 @@ fn a_checked_switch_button_presents_on_uikit_and_toggles_in_place() {
         held.item(button).unwrap().node.kind,
         exact_scene::Kind::Pressable as u32
     );
-    assert_eq!(held.role(button), Some(Role::Switch));
+    assert_eq!(held.role(button), Some(role));
     assert_eq!(row(&held, button).0.state, 0);
     let generation = held.item(button).unwrap().node.generation;
 
@@ -193,7 +199,7 @@ fn a_checked_switch_button_presents_on_uikit_and_toggles_in_place() {
         let delta = press(&mut s, &mut held, "Enabled");
         assert_eq!(delta.header.whole, 0);
         assert_eq!(held.item(button).unwrap().node.generation, generation);
-        assert_eq!(held.role(button), Some(Role::Switch));
+        assert_eq!(held.role(button), Some(role));
         assert_eq!(row(&held, button).0.state, expected);
     }
 }

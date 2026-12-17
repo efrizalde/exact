@@ -56,6 +56,55 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 }
 
+/// One representation in an authored drag assertion (LLP 1263.003 D1).
+#[cfg(all(feature = "development", not(exact_core_no_std)))]
+pub enum Offered {
+    /// A public text format or a local type and its exact data.
+    Value(String, String),
+    /// A bundled file path and its requested export name.
+    File(String, String),
+}
+
+#[cfg(all(feature = "development", not(exact_core_no_std)))]
+impl CoreEngine {
+    /// Read the published properties without starting a lift or consulting a provider.
+    pub fn offered(&self, node: u32) -> Result<Vec<Offered>, String> {
+        let props = self
+            .properties(node)
+            .ok_or("drag source is no longer mounted")?;
+        let Some(offer) = crate::transfer::offer(&props)? else {
+            return Ok(Vec::new());
+        };
+        let [a, b, c, d, e] = [
+            offer.plain_end,
+            offer.html_end,
+            offer.type_end,
+            offer.data_end,
+            offer.assets_end,
+        ]
+        .map(|n| n as usize);
+        let text = &offer.payload;
+        if offer.files {
+            return Ok(text[d..e]
+                .lines()
+                .zip(text[e..].lines())
+                .map(|(path, name)| Offered::File(path.into(), name.into()))
+                .collect());
+        }
+        let mut result = Vec::new();
+        for (kind, value) in [
+            ("text/plain", &text[..a]),
+            ("text/html", &text[a..b]),
+            (&text[b..c], &text[c..d]),
+        ] {
+            if !kind.is_empty() && (!value.is_empty() || kind.starts_with("x-exact/")) {
+                result.push(Offered::Value(kind.into(), value.into()));
+            }
+        }
+        Ok(result)
+    }
+}
+
 /// The native button's stacking policy is read only in a product with carried columns.
 pub(super) fn button_policy(properties: &exact_core::scene_delta::Properties) -> bool {
     use exact_core::scene_delta::columns::Value;
@@ -157,13 +206,64 @@ fn video_flags(set: &dyn exact_core::scene_delta::columns::Set, bundled: bool) -
 #[cfg(test)]
 mod video_tests;
 
+#[cfg(exact_native)]
+const ARRANGEMENTS: bool = cfg!(any(not(exact_core_product), exact_arrangement));
+
+#[cfg(exact_native)]
+pub(super) fn controller_child(scene: &exact_scene::Snapshot, node: u32) -> bool {
+    if node == 0 {
+        return false;
+    }
+    if ARRANGEMENTS
+        && scene.parent(node).is_some_and(|id| {
+            scene
+                .row::<exact_scene::NativeViewData>(id)
+                .is_some_and(|(_, payload)| payload.starts_with("arranged-panes\0"))
+                && scene.item(id).is_some_and(|item| {
+                    item.children.len() == 2
+                        && item.children.iter().all(|&child| {
+                            scene.item(child).is_some_and(|row| {
+                                row.node.kind == exact_scene::Kind::Scroll as u32
+                            })
+                        })
+                })
+        })
+    {
+        return true;
+    }
+    scene
+        .rows::<exact_scene::ChromeItem>()
+        .values()
+        .any(|(item, _)| item.results == node)
+}
+
 /// Read `<native-view>` module tag and serialized props JSON packed as `"{tag}\0{props_json}"` (`LLP 1024`).
 #[cfg(exact_native)]
 pub(super) fn native_view_payload(
+    kind: exact_scene::Kind,
     properties: &exact_core::scene_delta::Properties,
 ) -> Option<String> {
     use exact_core::scene_delta::columns::Value;
     use exact_core_plan::vocab::PropId;
+    if kind != exact_scene::Kind::NativeView {
+        if !ARRANGEMENTS || kind != exact_scene::Kind::Box {
+            return None;
+        }
+        let set = properties.carried()?;
+        let Some(Value::Str(hatch)) = set.get(PropId::Hatch as u16) else {
+            return None;
+        };
+        if *hatch != "arranged-panes" {
+            return None;
+        }
+        let Some(Value::Str(data)) = set.get(PropId::Dataset as u16) else {
+            return None;
+        };
+        return data.with_str(|dataset| {
+            exact_core_plan::presentation::pane_layout(dataset)?;
+            Some(format!("arranged-panes\0{dataset}"))
+        });
+    }
     let set = properties.carried()?;
     let tag = match set.get(PropId::NativeViewModuleName as u16) {
         Some(Value::Str(s)) => s.try_string().ok()?,
@@ -647,6 +747,7 @@ pub(super) fn transform_row(
         if paint.skip_transition[0] {
             policy.timing = Default::default();
             policy.background = Default::default();
+            policy.rotate = Default::default();
         }
         if paint.skip_transition[1] {
             policy.layout = Default::default();
@@ -709,6 +810,7 @@ pub(super) fn transform_row(
         policy.timing[2],
         policy.timing[3],
         policy.layout,
+        policy.rotate,
         policy.background,
     ))
 }

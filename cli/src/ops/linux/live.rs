@@ -159,7 +159,7 @@ pub(super) fn selection(root: &Path, name: &str) -> Result<Selection, String> {
 }
 
 pub(super) fn build(root: &Path, app: &api::App) -> Result<Option<PathBuf>, String> {
-    let Some(api::Payload::Queries(receipt)) = &app.payload else {
+    let Some(receipt) = api::live::receipt(app) else {
         return Ok(None);
     };
     let input = selection(root, &receipt.package)?;

@@ -1014,3 +1014,128 @@ final class ExitProbe: ExactNativeInstance {
 "#).unwrap();
     run_native_panel(&source, "field-exit")
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compares mounted grouped symbols to their UIKit tint scope"]
+fn grouped_leading_symbols_follow_their_tint_scope_and_preserve_authored_color(
+) -> exact_apple_tool::Result<()> {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    fs::create_dir_all(app.join("modules/apple")).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"name":"Rows","app":{"id":"dev.exact.rows","name":"Rows"},"modules":["row-panel"]}"#,
+    )
+    .unwrap();
+    let source = app.join("app.contract");
+    fs::write(
+        &source,
+        r##"routes nav:
+  home "/":
+    first "/first"
+    second "/second"
+component App:
+  state green = false
+  action change:
+    green = !green
+  view:
+    main accent-color=(green ? "#118844" : "#8844cc") navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationSplit="split" position="absolute" inset=0:
+            list listStyle="inset-grouped" height=260:
+              section:
+                link href="/first" min-height=52:
+                  image "symbol:sf/book.closed" testId="lead"
+                  text "Books"
+                  image "symbol:forward-chevron" testId="arrow"
+                link href="/second" min-height=52:
+                  image "symbol:sf/map" color="#cc4411" testId="explicit"
+                  text "Map"
+                  image "symbol:forward-chevron"
+                link href="/second" min-height=52:
+                  image "symbol:sf/map" width=15 height=14 testId="small"
+                  text "Small"
+            button "Change" press=change testId="change"
+            row-panel width=1 height=1
+"##,
+    )
+    .unwrap();
+    fs::write(app.join("modules/apple/RowPanel.swift"), r#"import UIKit
+let exactModule: ExactModule.Type = RowModule.self
+final class RowModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    ["row-panel": ExactNativeFactory(for: RowModule.self) { _, _, events in RowProbe(events: events) }]
+  }
+}
+final class RowProbe: ExactNativeInstance {
+  private let child = UIView()
+  override var view: UIView { child }
+  override init(events: ExactNativeEvents) {
+    super.init(events: events)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.check() }
+  }
+  private func check(_ phase: Int = 0) {
+    guard let window = child.window else { return }
+    var button: UIControl?
+    var images = [String: UIImageView]()
+    func visit(_ view: UIView) {
+      if view.accessibilityIdentifier == "change" { button = view as? UIControl }
+      if let image = view as? UIImageView, let name = view.accessibilityIdentifier {
+        images[name] = image
+      }
+      view.subviews.forEach(visit)
+    }
+    visit(window)
+    var failures = [String]()
+    func matches(_ image: UIImageView, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> Bool {
+      var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+      let tint = image.tintColor.resolvedColor(with: image.traitCollection)
+      return tint.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        && abs(red*255-r) < 1 && abs(green*255-g) < 1 && abs(blue*255-b) < 1 && alpha > 0.99
+    }
+    let lead = phase == 1 ? ("lead", 17, 136, 68) : ("lead", 136, 68, 204)
+    for (id, r, g, b) in [lead, ("explicit", 204, 68, 17)] {
+      guard let image = images[id], image.image != nil else { failures.append("missing \(id)"); continue }
+      if !matches(image, CGFloat(r), CGFloat(g), CGFloat(b)) {
+        let actual = image.tintColor.resolvedColor(with: image.traitCollection)
+        failures.append("phase \(phase) \(id) got \(actual)")
+      }
+    }
+    let cell = UIListContentConfiguration.cell()
+    for (id, name) in [("lead", "book.closed"), ("explicit", "map")] {
+      let expected = UIImageView(image: UIImage(systemName: name))
+      expected.preferredSymbolConfiguration = cell.imageProperties.preferredSymbolConfiguration
+      guard let icon = images[id] else { continue }
+      if icon.intrinsicContentSize != expected.intrinsicContentSize || icon.clipsToBounds
+        || icon.contentMode != .center
+      {
+        failures.append("\(id) measured \(icon.intrinsicContentSize), expected \(expected.intrinsicContentSize)")
+      }
+    }
+    if let small = images["small"], let image = small.image {
+      let standard = UIImageView(image: UIImage(systemName: "map"))
+      if image.size != standard.image?.size || small.intrinsicContentSize != standard.intrinsicContentSize
+        || small.contentMode != .scaleAspectFit || small.bounds.size != CGSize(width: 15, height: 14)
+      { failures.append("authored symbol frame lost") }
+    } else { failures.append("missing small symbol") }
+    if let arrow = images["arrow"], arrow.image != nil {
+      if matches(arrow, 136, 68, 204) || matches(arrow, 17, 136, 68) {
+        failures.append("tinted disclosure")
+      }
+    } else { failures.append("missing disclosure") }
+    if button == nil { failures.append("missing change button") }
+    if failures.isEmpty, phase < 2 {
+      button?.sendActions(for: .touchUpInside)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.check(phase + 1) }
+      return
+    }
+    let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    try? (failures.isEmpty ? "visible" : failures.joined(separator: ", ")).write(
+      to: dir.appendingPathComponent("result"), atomically: true, encoding: .utf8)
+  }
+}
+"#).unwrap();
+    run_native_panel(&source, "grouped-symbols")
+}

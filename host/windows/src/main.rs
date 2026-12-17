@@ -1,16 +1,18 @@
 //! Run a compiled Contract plan in a native window. This trial takes no compiler
 //! dependency. Build the plan with contract build --target windows.
+
 #[cfg(windows)]
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let path = args
         .next()
-        .filter(|_| args.next().is_none())
-        .ok_or("usage: exact-windows <app.plan>")?;
+        .filter(|_| args.len() <= 1)
+        .ok_or("usage: exact-windows <app.plan> [url]")?;
+    let url = args.next().unwrap_or_else(|| "/".into());
+    let url = url.to_str().ok_or("expected a Unicode URL")?;
     let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {path:?}: {e}"))?;
-    let plan = exact_plan::Plan::decode(&bytes)
-        .map_err(|e| format!("rebuild {path:?} with contract build --target windows: {e:?}"))?;
-    exact_windows::run(plan)
+    let plan = exact_windows::Program::decode(&bytes, url).map_err(|e| format!("{path:?}: {e}"))?;
+    exact_windows::run_program(plan)
 }
 
 #[cfg(not(windows))]

@@ -18,6 +18,7 @@ pub struct FieldPreferences {
     pub spellcheck: Option<bool>,
     pub text_replacement: Option<bool>,
     pub input_mode: Option<String>,
+    pub max_length: Option<u32>,
     pub capitalization: Option<String>,
     pub completion: Option<String>,
     pub enter_key: Option<String>,
@@ -36,6 +37,12 @@ fn preferences(
         spellcheck: carried_str(row, PropId::Spellcheck).and_then(|v| v.parse().ok()),
         text_replacement: row.properties.flag(PropId::TextReplacement as u16),
         input_mode: carried_str(row, PropId::InputMode),
+        max_length: row.properties.carried().and_then(|props| {
+            match props.get(PropId::Maxlength as u16)? {
+                exact_core::scene_delta::columns::Value::Int(length) => u32::try_from(*length).ok(),
+                _ => None,
+            }
+        }),
         capitalization: carried_str(row, PropId::Autocapitalize),
         completion: carried_str(row, PropId::Autocomplete),
         enter_key: carried_str(row, PropId::EnterKeyHint),
@@ -175,6 +182,7 @@ pub struct TerminalNodeMeta {
     pub has_hover: bool,
     pub sticky: bool,
     pub has_key: bool,
+    pub has_submit: bool,
     pub negative_tab_index: bool,
     pub retain_focus: bool,
     pub border_style: [u8; 4],
@@ -820,7 +828,7 @@ where
         payload: Option<exact_plan::Value>,
         args: &[exact_plan::Value],
     ) -> Result<(), String> {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.session.as_ref() else {
             return Ok(());
         };
         let Some(slot) = self.view.numbers.resolve(&session.reader(), node) else {
@@ -829,6 +837,8 @@ where
         if session.handler(slot, event).is_none() {
             return Ok(());
         }
+        self.sync_geometry_frames();
+        let session = self.session.as_mut().expect("mounted target");
         let changed = if args.is_empty() {
             session.dispatch_at(slot, event, payload, None)
         } else {
@@ -877,7 +887,10 @@ where
         Ok(closed)
     }
 
-    fn extract_terminal_companion<const SPARSE: bool>(&self, revision: u64) -> TerminalCompanion {
+    pub(super) fn extract_terminal_companion<const SPARSE: bool>(
+        &self,
+        revision: u64,
+    ) -> TerminalCompanion {
         let Some(session) = self.session.as_ref() else {
             return TerminalCompanion {
                 revision,
@@ -980,6 +993,7 @@ where
                             exact_plan::EventKind::Press => meta.has_press = true,
                             exact_plan::EventKind::Hover => meta.has_hover = true,
                             exact_plan::EventKind::Key => meta.has_key = true,
+                            exact_plan::EventKind::Submit => meta.has_submit = true,
                             _ => {}
                         }
                     }

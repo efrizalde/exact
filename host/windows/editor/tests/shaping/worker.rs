@@ -1,0 +1,66 @@
+include!("../../src/tsf/prepare.rs");
+
+use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+
+#[test]
+fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let format = super::field_format(&factory)?;
+    let text = Rope::from_str("A");
+    let key = Key {
+        revision: 1,
+        dpi: 96,
+        font_epoch: 1,
+        wrap_width: Some(406.),
+    };
+
+    // Hold the reply until the window has withdrawn the first request.
+    let pending = Preparation::new(HWND_MESSAGE);
+    let (request, jobs) = channel();
+    let (reply, replies) = channel();
+    pending.worker.replace(Some(Worker {
+        request,
+        replies,
+        thread: thread::spawn(|| {}),
+        busy: None,
+        ready: Vec::new(),
+    }));
+    let submit = |revision| {
+        let key = Key { revision, ..key };
+        pending.requested.set(Some(key));
+        pending.paragraph(key, 0, &text, &factory, &format, true)
+    };
+    assert_eq!(submit(1).unwrap_err().code(), TS_E_NOLAYOUT);
+    let (job, stop) = jobs.try_recv().unwrap();
+    {
+        let mut slot = pending.worker.borrow_mut();
+        let worker = slot.as_mut().unwrap();
+        let edited = Key { revision: 2, ..key };
+        worker.collect(Some((edited, 1, &Rope::from_str("B"))))?;
+        assert!(!stop.load(Relaxed), "discarded a potential neighbor");
+        worker.collect(Some((edited, 0, &Rope::from_str("B"))))?;
+        assert!(stop.load(Relaxed), "continued a superseded edit");
+    }
+    let aborted = job.shape(&factory, Some(&stop));
+    assert_eq!(aborted.as_ref().unwrap_err().code(), E_ABORT);
+    reply.send(aborted).unwrap();
+    assert_eq!(submit(3).unwrap_err().code(), TS_E_NOLAYOUT);
+    // Even a successful reply may have crossed a cancellation.
+    let (late, _) = jobs.try_recv().unwrap();
+    let complete = late.shape(&factory, None)?;
+    pending.finished()?;
+    reply.send(Ok(complete)).unwrap();
+    assert_eq!(submit(3).unwrap_err().code(), TS_E_NOLAYOUT);
+    let (new, active) = jobs.try_recv().unwrap();
+    assert!(!active.load(Relaxed));
+    reply.send(new.shape(&factory, Some(&active))).unwrap();
+    assert!(submit(3)?.1 > 0.);
+    pending.finished()?;
+
+    // An error from a live job must still reach the caller.
+    assert_eq!(submit(4).unwrap_err().code(), TS_E_NOLAYOUT);
+    jobs.try_recv().unwrap();
+    reply.send(Err(E_ABORT.into())).unwrap();
+    assert_eq!(submit(4).unwrap_err().code(), E_ABORT);
+    Ok(())
+}

@@ -52,6 +52,8 @@ impl Dialogs {
         let mut result = Menus::default();
         let mut nested = BTreeSet::new();
         let mut flat = BTreeSet::new();
+        let mut parents = BTreeMap::new();
+        let mut closing = Vec::new();
         for (&node, root) in &self.roots {
             if !exact_core_plan::native_tables::uikit_refuses_popover_root(
                 root.popover,
@@ -95,34 +97,62 @@ impl Dialogs {
                     continue;
                 }
                 let (p, pressed) = self.parts.get(&child).ok_or(POPOVER_ERR)?;
-                if item_at(child)?.node.kind != Kind::Button as u32 {
-                    return Err(POPOVER_ERR.into());
-                }
+                let kind = item_at(child)?.node.kind;
                 let columns = p.carried().ok_or(POPOVER_ERR)?;
                 let action = columns.get(PropId::Popovertargetaction as u16);
-                if *pressed
-                    && points_to(p, name)
-                    && matches!(action, Some(Value::Str(a)) if a.with_str(exact_core_plan::native_tables::is_popover_hide_action))
-                {
-                    result.actions.insert(child);
-                } else if let Some(inner) =
-                    submenu.filter(|_| !opened && !pressed && action.is_none())
-                {
-                    if !points_to(p, self.roots[&inner].id.as_ref().ok_or(POPOVER_ERR)?) {
+                if *pressed {
+                    if kind != Kind::Button as u32
+                        || !matches!(action, Some(Value::Str(a)) if a.with_str(exact_core_plan::native_tables::is_popover_hide_action))
+                    {
                         return Err(POPOVER_ERR.into());
                     }
-                    result.openers.insert(child, inner);
-                    opened = true;
-                } else {
+                    closing.push((node, child, p));
+                    continue;
+                }
+                if action.is_some()
+                    || (kind != Kind::Button as u32 && kind != Kind::Pressable as u32)
+                {
                     return Err(POPOVER_ERR.into());
                 }
+                let inner = if let Some(inner) = submenu {
+                    if opened || !points_to(p, self.roots[&inner].id.as_ref().ok_or(POPOVER_ERR)?) {
+                        return Err(POPOVER_ERR.into());
+                    }
+                    opened = true;
+                    inner
+                } else {
+                    // A bar menu and its named groups are siblings within one visit.
+                    let owner = route(reader, node).ok_or(POPOVER_ERR)?;
+                    let mut matches = item_at(owner)?.children.iter().copied().filter(|id| {
+                        self.roots
+                            .get(id)
+                            .and_then(|r| r.id.as_ref())
+                            .is_some_and(|id| points_to(p, id))
+                    });
+                    let target = matches.next().ok_or(POPOVER_ERR)?;
+                    if matches.next().is_some() || parents.insert(target, node).is_some() {
+                        return Err(POPOVER_ERR.into());
+                    }
+                    nested.insert(target);
+                    target
+                };
+                result.openers.insert(child, inner);
             }
             if opened != submenu.is_some() {
                 return Err(POPOVER_ERR.into());
             }
         }
-        if !nested.is_subset(&flat) {
+        if !nested.is_subset(&flat) || parents.values().any(|id| nested.contains(id)) {
             return Err(POPOVER_ERR.into());
+        }
+        // A sibling group's actions dismiss the opening menu. Link menus
+        // nest their group inside the menu and dismiss the group itself.
+        for (node, child, props) in closing {
+            let owner = parents.get(&node).unwrap_or(&node);
+            if !points_to(props, self.roots[owner].id.as_ref().ok_or(POPOVER_ERR)?) {
+                return Err(POPOVER_ERR.into());
+            }
+            result.actions.insert(child);
         }
         for &node in flat.difference(&nested) {
             let name = self.roots[&node].id.as_ref().ok_or(POPOVER_ERR)?;

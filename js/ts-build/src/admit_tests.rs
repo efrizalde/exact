@@ -65,3 +65,16 @@ fn admission_refusal_maps_back_to_source_location_and_hints_dynamic_indexing() {
         "{err}"
     );
 }
+
+#[test]
+fn local_browser_names_are_not_host_access() {
+    let map = r#"{"version":3,"sources":["app.ts"],"names":[],"mappings":"AAAA"}"#;
+    let admit =
+        |src: &str| super::admit_bundle_with_origins(src, map, &["app.ts"], Default::default());
+    let local =
+        "function label(parent, content) { const self = content; const top = self; return { parent, top }; }";
+    assert_eq!(admit(local).unwrap().0, local);
+    let mixed = format!("{local} function outside() {{ return parent; }}");
+    assert!(admit(&mixed).unwrap_err().message.contains("parent"));
+    assert!(admit("function part(parent) { return parent;").is_err());
+}

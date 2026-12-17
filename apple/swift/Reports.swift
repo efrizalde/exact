@@ -67,6 +67,7 @@ struct ScrollOrigins {
   }
 }
 
+@preconcurrency @MainActor
 func mainAxis(_ s: UIScrollView) -> (
   offset: Double, maximum: Double, across: Bool, inset: Double, origins: ScrollOrigins, valid: Bool
 ) {
@@ -74,7 +75,7 @@ func mainAxis(_ s: UIScrollView) -> (
   let size = s.contentSize
   let port = s.bounds.size
   let raw = s.contentOffset
-  let across = size.width > port.width && size.height <= port.height
+  let across = size.height <= port.height && size.width > stripClipWidth(s as UIView, port.width)
   let x = raw.x + i.left
   let y = raw.y + i.top
   let w = size.width + i.left + i.right - port.width
@@ -90,6 +91,11 @@ func mainAxis(_ s: UIScrollView) -> (
     x.isFinite && y.isFinite && w.isFinite && h.isFinite
   )
 }
+
+@inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {
+  width
+}
+
 extension SessionView: UIScrollViewDelegate {
   // Invert firstVisibleOffset on the reporting axis of the innermost list.
   func restoreRowOffset(_ scroll: UIScrollView, _ rect: CGRect, _ kind: UInt32) {
@@ -268,7 +274,7 @@ extension SessionView: UIScrollViewDelegate {
         completed = true
       }
     }
-    if allowQuiet, !completed, let session {
+    if allowQuiet, !completed, node.flags & SceneFlag.scrollChanges == 0, let session {
       var q = reports.quiet[id]
       if q?.revision != header.revision || q?.bounds != scroll.bounds.size {
         var (lo, hi) = (0.0, 0.0)
@@ -290,7 +296,7 @@ extension SessionView: UIScrollViewDelegate {
     // Prefetch may lead the finger. Authored scroll actions read the view itself.
     let predict =
       allowQuiet && node.flags & (SceneFlag.scrollChanges | SceneFlag.scrollCompletion) == 0
-    let reportOffset = predict ? max(0, min(axis.maximum, offset + clampedLead)) : offset
+    let reportOffset = predict ? max(0, min(axis.maximum, offset + clampedLead)) : axis.offset
     reports.settleWork.removeValue(forKey: id)?.cancel()
     reports.skipped.remove(id)
     if active || (predict && abs(clampedLead) > 0.5) {
@@ -359,7 +365,7 @@ extension SessionView: UIScrollViewDelegate {
         let axis = mainAxis(scroll)
         guard axis.valid else { continue }
         maximum = axis.maximum
-        offset = max(0, min(maximum, axis.offset))
+        offset = axis.offset
       }
       sent = true
       exact_session_scroll_interactive(session, report.interactive)

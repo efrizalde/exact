@@ -386,7 +386,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// and crosses no active end-edge threshold.
     pub fn window_quiet_interval(&self, id: SlotId) -> Option<(f64, f64)> {
         let list = self.list(id)?;
-        if list.jump_buffer.is_some() {
+        if list.jump_buffer.is_some() || self.handler(id, EventKind::Scroll).is_some() {
             return None;
         }
         let port = self.core.scroll_port(id)?;
@@ -398,26 +398,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if last_w != width || last_body != self.core.body_font() || (last_h - height).abs() > 0.5 {
             return None;
         }
-        let mut first = None;
-        let mut last = None;
-        let mut count = 0usize;
-        for m in &list.mounted {
-            if let Child::Row(i) = m.child {
-                if first.is_none() {
-                    first = Some(i);
-                }
-                if let Some(prev) = last {
-                    if i != prev + 1 {
-                        return None;
-                    }
-                }
-                last = Some(i);
-                count += 1;
+        let mut rows = list.mounted_row_indices();
+        let first = rows.next()?;
+        let mut last = first;
+        for i in rows {
+            if i != last.checked_add(1)? {
+                return None;
             }
-        }
-        let (first, last) = (first?, last?);
-        if count != last.checked_sub(first)? + 1 {
-            return None;
+            last = i;
         }
         let index = list.index.borrow();
         if index.leading() != f64::from(port.padding[0])
@@ -455,9 +443,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 1.
             };
             guard += height * (ahead - 1.).clamp(0., APPKIT_OPENING_RESERVE);
-        }
-        if self.handler(id, EventKind::Scroll).is_some() {
-            return None;
         }
         let mut lo = if first == 0 {
             f64::NEG_INFINITY
@@ -865,11 +850,7 @@ impl List {
         let side = height * JUMP_THRESHOLD;
         if side - compact[1] >= self.options.estimate {
             let mut wider = window(shifted([side; 2]))?;
-            let slots = self
-                .mounted
-                .iter()
-                .filter(|m| matches!(m.child, Child::Row(_)))
-                .count();
+            let slots = self.mounted_row_indices().count();
             let needed = wider.segments.iter().map(|r| r.len()).sum::<usize>();
             if needed <= slots {
                 return Ok(wider);
@@ -908,6 +889,13 @@ impl List {
         window(shifted(compact))
     }
 
+    fn mounted_row_indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.mounted.iter().filter_map(|m| match m.child {
+            Child::Row(i) => Some(i),
+            Child::Space(..) => None,
+        })
+    }
+
     fn appkit_scroll_lead(&mut self, index: &SizeIndex, old: &List, step: f64, reports: bool) {
         let (h, _, _) = self.port.expect("measured scroll port");
         let total = index.total_height();
@@ -919,10 +907,7 @@ impl List {
         let start = self.offset.max(0.);
         let end = (start + h).min(total);
         let room = [start, total - end];
-        let mut rows = old.mounted.iter().filter_map(|m| match m.child {
-            Child::Row(i) => Some(i),
-            Child::Space(..) => None,
-        });
+        let mut rows = old.mounted_row_indices();
         let Some(first) = rows.next() else { return };
         let last = rows.next_back().unwrap_or(first);
         let loaded = |side: usize| match side {
@@ -971,8 +956,14 @@ impl List {
             let target = (4. * distance).clamp(2., 3.2);
             let reserve = (previous + distance.min(0.25)).min(target);
             lead[ahead] = lead[ahead].max(previous - distance).max(reserve);
+            let behind = loaded(back) / h;
+            // A report already in flight can land after a reversal. Keep
+            // two steps of mounted rows for the return within the same budget.
+            if !fast {
+                lead[ahead] = lead[ahead].min(4.2 - behind.min(2. * distance));
+            }
             let limit = (4.2 - lead[ahead].min(remaining)).clamp(1., 3.2);
-            lead[back] = (loaded(back) / h).clamp(1., limit);
+            lead[back] = behind.clamp(1., limit);
             return;
         }
         // Spend the clipped part of the buffer on rows already mounted

@@ -18,10 +18,6 @@ pub fn documents(
     host: &str,
     interactive: bool,
 ) -> Result<Vec<(usize, String)>, String> {
-    let literal = |expr| {
-        exact_core_plan::direct(plan.read_code(plan.code(expr)).0, Opcode::Str)
-            .map(|id| plan.str(StrId(id)))
-    };
     let mut docs = Vec::new();
     if !selected(plan) {
         return Ok(docs);
@@ -42,45 +38,12 @@ pub fn documents(
         if node.node_type != NodeType::WebView as u8 {
             continue;
         }
-        let mut messages = false;
-        let mut closes = false;
-        for id in node.handlers.iter() {
-            if !interactive {
-                return Err(refuse("cannot host guest event handlers"));
-            }
-            match plan.handler(id).event {
-                EventKind::Load => {}
-                EventKind::Message => messages = true,
-                EventKind::Close => closes = true,
-                _ => return Err(refuse("has an unsupported event handler")),
-            }
-        }
-        let mut src = None;
-        let mut sandbox = None;
-        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
-            if binding.kind != BindingKind::Prop {
-                continue;
-            }
-            match PropId::from_wire(binding.id) {
-                Some(PropId::Src) => src = Some(literal(binding.expr)),
-                Some(PropId::Sandbox) => sandbox = literal(binding.expr),
-                Some(prop)
-                    if [
-                        "partition",
-                        "zoom",
-                        "name",
-                        "appleAllowsBackForwardNavigationGestures",
-                        "appleAllowsMagnification",
-                        "appleInactiveSchedulingPolicy",
-                    ]
-                    .iter()
-                    .any(|key| PropId::from_name(key) == Some(prop)) =>
-                {
-                    return Err(refuse("cannot use browser or partition settings"));
-                }
-                _ => {}
-            }
-        }
+        let Frame {
+            messages,
+            closes,
+            sandbox,
+            src,
+        } = frame(plan, node, interactive, &refuse)?;
         match sandbox {
             Some("") if !messages && !closes => {}
             Some("allow-scripts") if messages => {}
@@ -91,7 +54,7 @@ pub fn documents(
                 ))
             }
         }
-        let Some(src) = src.ok_or_else(|| refuse("requires a source"))? else {
+        let Some(src) = src else {
             // Computed sources can only supply HTML data. They never name bundle files.
             continue;
         };
@@ -134,4 +97,106 @@ pub fn documents(
         docs.push((index + 1, body));
     }
     Ok(docs)
+}
+
+struct Frame<'a> {
+    messages: bool,
+    closes: bool,
+    sandbox: Option<&'a str>,
+    src: Option<&'a str>,
+}
+
+fn frame<'a>(
+    plan: &'a Plan,
+    node: exact_plan::NodesRow,
+    interactive: bool,
+    refuse: impl Fn(&str) -> String,
+) -> Result<Frame<'a>, String> {
+    let literal = |expr| {
+        exact_core_plan::direct(plan.read_code(plan.code(expr)).0, Opcode::Str)
+            .map(|id| plan.str(StrId(id)))
+    };
+    let mut messages = false;
+    let mut closes = false;
+    for id in node.handlers.iter() {
+        match plan.handler(id).event {
+            EventKind::Load => {}
+            _ if !interactive => return Err(refuse("cannot host guest event handlers")),
+            EventKind::Message => messages = true,
+            EventKind::Close => closes = true,
+            _ => return Err(refuse("has an unsupported event handler")),
+        }
+    }
+    let mut src = None;
+    let mut sandbox = None;
+    for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+        if binding.kind != BindingKind::Prop {
+            continue;
+        }
+        match PropId::from_wire(binding.id) {
+            Some(PropId::Src) => src = Some(literal(binding.expr)),
+            Some(PropId::Sandbox) => sandbox = literal(binding.expr),
+            Some(prop)
+                if [
+                    "partition",
+                    "zoom",
+                    "name",
+                    "appleAllowsBackForwardNavigationGestures",
+                    "appleAllowsMagnification",
+                    "appleInactiveSchedulingPolicy",
+                ]
+                .iter()
+                .any(|key| PropId::from_name(key) == Some(prop)) =>
+            {
+                return Err(refuse("cannot use browser or partition settings"));
+            }
+            _ => {}
+        }
+    }
+    Ok(Frame {
+        messages,
+        closes,
+        sandbox,
+        src: src.ok_or_else(|| refuse("requires a source"))?,
+    })
+}
+
+/// A slot can expand to several declarations of the same bundled page.
+/// Check each declaration before sharing the immutable files between them.
+pub fn bundled_entry(plan: &Plan) -> Result<(Vec<usize>, &str), String> {
+    let mut sites = Vec::new();
+    let mut entry = None;
+    for (index, node) in plan.nodes.iter().enumerate() {
+        if node.node_type != NodeType::WebView as u8 {
+            continue;
+        }
+        let src = bundled_source(plan, node)?;
+        if entry.is_some_and(|first| first != src) {
+            return Err("Bundled iframes must use the same entry.".into());
+        }
+        entry = Some(src);
+        sites.push(index + 1);
+    }
+    Ok((sites, entry.ok_or("The bundled page requires an iframe.")?))
+}
+
+fn bundled_source(plan: &Plan, node: exact_plan::NodesRow) -> Result<&str, String> {
+    let page = frame(plan, node, true, |reason| {
+        format!("Bundled iframe {reason}.")
+    })?;
+    let tokens = page
+        .sandbox
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>();
+    if !page.messages
+        || page.closes
+        || tokens.len() != 2
+        || !tokens.contains(&"allow-scripts")
+        || !tokens.contains(&"allow-same-origin")
+    {
+        return Err(r#"A bundled page needs sandbox="allow-scripts allow-same-origin", a message handler and no close handler."#.into());
+    }
+    page.src
+        .ok_or_else(|| "The bundled page requires a literal source.".into())
 }

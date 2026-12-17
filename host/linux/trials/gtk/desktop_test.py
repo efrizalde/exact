@@ -1417,6 +1417,9 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("--pickup", "--inputs"):
         from forms_test import exercise
         sys.exit(exercise(sys.argv[2], sys.argv[1] == "--inputs"))
+    if len(sys.argv) == 3 and sys.argv[1] == "--guest":
+        from reader_test import exercise_bundle
+        sys.exit(exercise_bundle(sys.argv[2]))
     if len(sys.argv) == 3 and sys.argv[1] == "--reader":
         from reader_test import exercise
         sys.exit(exercise(sys.argv[2]))
@@ -1484,7 +1487,7 @@ if __name__ == "__main__":
             check([sys.argv[3]], notes=True, reopened=True, XDG_DATA_HOME=data)
         sys.exit(0)
     if len(sys.argv) not in (2, 3):
-        sys.exit("usage: desktop_test.py gtk-desktop [gtk-notes] | --installed form notes | --controls alerts fields tabs starter message | --transfer gtk-transfer | --inputs app | --pickup app | --reader gtk-reader | --scroll library | --typography text rich | --paged exact | --routes exact | --vectors app | --navigate app | --notebook app [upgrade] | --virtual-drop exact | --images exact | --appearance app | --document app | --grid app | --swipe app | --sheet app | --drawer app | --hold app | --photo app | --gestures app | --inventory gtk-inventory | --studio gtk-inventory | --world gtk-world | --swarm gtk-world | --plant gtk-world | --game-dev exact vulkan-driver.json")
+        sys.exit("usage: desktop_test.py gtk-desktop [gtk-notes] | --installed form notes | --controls alerts fields tabs starter message | --transfer gtk-transfer | --inputs app | --pickup app | --reader gtk-reader | --guest gtk-reader | --scroll library | --typography text rich | --paged exact | --routes exact | --vectors app | --navigate app | --notebook app [upgrade] | --virtual-drop exact | --images exact | --appearance app | --document app | --grid app | --swipe app | --sheet app | --drawer app | --hold app | --photo app | --gestures app | --inventory gtk-inventory | --studio gtk-inventory | --world gtk-world | --swarm gtk-world | --plant gtk-world | --game-dev exact vulkan-driver.json")
     check([sys.argv[1], Path(__file__).with_name("form.contract")])
     if len(sys.argv) == 3:
         check([sys.argv[2]], notes=True)

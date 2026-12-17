@@ -1,0 +1,58 @@
+use Departure, Trip from "./activities.contract"
+
+type Clock = { epochAtZero: number }
+type Handle = { id: string }
+type Current = {
+  id: string,
+  kind: string,
+  activityState: string,
+  state: string,
+  token: string?,
+}
+type Activities = {
+  linked: bool,
+  frequentPushesEnabled: bool,
+  activities: Current[64],
+}
+
+component App:
+  resource clock = exactTime() as shape Clock
+  resource facts = exactActivities() as shape Activities
+  mutation reply as shape Handle
+  state delay = 0
+  derive tracked = first(facts.activities)
+  derive trackedId = match tracked { case some(item) => item.id, case none => "" }
+  derive departure = Trip(station="Mountain View", destination="San Francisco", train=101, at=clock.epochAtZero + 600000, status="On time")
+  action follow:
+    if trackedId == "" && !pending(reply):
+      delay = 0
+      send reply = startActivity("departure", departure)
+  action later:
+    if trackedId != "" && !pending(reply):
+      let next = failed(reply) ? delay : delay + 600000
+      send reply = updateActivity(trackedId, departure with { at: departure.at + next, status: "Delayed by 10 minutes" })
+      delay = next
+  action stop:
+    if trackedId != "" && !pending(reply):
+      send reply = endActivity(trackedId, departure, "immediate")
+  view:
+    column gap=12 padding=24:
+      text "Mountain View" font-size=24
+      text "Train 101 to San Francisco"
+      text "Tracking ends when you close this session."
+      if facts.linked:
+        if trackedId == "":
+          button "Follow train" press=follow testId="follow"
+        else:
+          text "Tracking train 101" testId="active"
+          button "Delay 10 minutes" press=later testId="later"
+          button "End tracking" press=stop testId="end"
+        if pending(reply):
+          text "Waiting for the window"
+        else:
+          if failed(reply):
+            text "Tracking change failed. Try again."
+          elif trackedId != "":
+            text match reply { case some(result) => (result.id == trackedId ? "Tracking confirmed" : "Different train"), case none => "No receipt" } testId="receipt"
+      else:
+        text "Tracking unavailable"

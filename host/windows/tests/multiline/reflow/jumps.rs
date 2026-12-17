@@ -1,0 +1,452 @@
+use super::*;
+
+#[test]
+#[ignore = "requires a focused Windows desktop"]
+fn seeded_jump_between_long_paragraphs_preserves_undo() -> Result<()> {
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4095);
+    let text = format!(
+        "Start {body}A\r\n{}Second{body}W",
+        "short line\n".repeat(20)
+    );
+    let last = text.encode_utf16().count() as i32 - 1;
+    let (store, binding, line) = shown(hwnd, &text)?;
+    let jump = |top| -> Result<_> {
+        let start = Instant::now();
+        store.navigate(if top { Motion::Home } else { Motion::End }, false)?;
+        let shaped = draw(hwnd, &line, &store)?;
+        let elapsed = start.elapsed();
+        let index = if top { 0 } else { last };
+        let hit = query(&binding, index)?;
+        assert_eq!(hit.2, Some(index));
+        assert_eq!(
+            query(&binding, last - index)?,
+            (RECT::default(), true, None)
+        );
+        let caret = store.owned_caret()?.unwrap();
+        store.clear_caret()?;
+        Ok((
+            shaped,
+            elapsed,
+            (caret, hit, pixels_across(hwnd, RECTANGLE, 406)?),
+        ))
+    };
+    let (_, _, first) = jump(true)?;
+    let (cold, _, second) = jump(false)?;
+    assert_eq!(cold, 1);
+    assert!(first.2 != second.2);
+    let mut cost = Vec::new();
+    let mut layouts = 0;
+    for i in 0..12 {
+        let top = i % 2 == 0;
+        // Moving inside the current paragraph must not evict the other one.
+        store.navigate(if top { Motion::Left } else { Motion::Right }, false)?;
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+        let (count, elapsed, actual) = jump(top)?;
+        assert!(&actual == if top { &first } else { &second });
+        cost.push(elapsed);
+        layouts += count;
+    }
+    println!("12 jumps through flush {cost:?}, layouts={layouts}");
+    assert_eq!(layouts, 0, "jump repeated layout");
+
+    // The initial size of a drag takes priority over the previous location.
+    let narrow = RECT {
+        right: 320,
+        ..RECTANGLE
+    };
+    store.invalidate_geometry();
+    for motion in [Motion::End, Motion::Home, Motion::End] {
+        store.navigate(motion, false)?;
+        if let Err(e) = line.paint(&store, narrow, 96) {
+            assert_eq!(e.code(), TS_E_NOLAYOUT);
+            finish(hwnd, &line, &store, narrow, 96)?;
+        }
+    }
+    store.invalidate_geometry();
+    let (restored, _, image) = jump(false)?;
+    assert_eq!(restored, 0, "jump replaced the initial size");
+    assert!(image == second);
+
+    binding.character(u16::from(b'X'))?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    store.navigate(Motion::Home, false)?;
+    draw(hwnd, &line, &store)?;
+    assert!(store.undo()?);
+    assert_eq!(draw(hwnd, &line, &store)?, 0, "jump evicted undo");
+    let end = last as usize + 1;
+    assert_eq!(store.selection(), end..end);
+    assert!(jump(false)?.2 == second);
+    store.invalidate_layout();
+    assert_eq!(jump(true)?.0, 1);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a focused Windows desktop"]
+fn seeded_jump_after_editing_short_rows_maps_the_moved_paragraph() -> Result<()> {
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text = format!(
+        "{}{}Z",
+        "short line\r\n".repeat(30),
+        "Latin עברית كتب ".repeat(512)
+    );
+    let mut doc = Document::new(FIELD, 1, &text).unwrap();
+    let end = text.encode_utf16().count();
+    doc.select(end..end).unwrap();
+    let store = Store::multiline(hwnd, doc);
+    store.enable_history();
+    let binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    let initial = query(&binding, end as i32 - 1)?;
+    let original = store.owned_caret()?.unwrap();
+    store.navigate(Motion::Home, false)?;
+    draw(hwnd, &line, &store)?;
+    store.insert("🦊\r\n")?;
+    draw(hwnd, &line, &store)?;
+    store.navigate(Motion::End, false)?;
+    let count = draw(hwnd, &line, &store)?;
+    let shifted = query(&binding, end as i32 + 3)?;
+    assert_eq!(shifted, (initial.0, false, Some(end as i32 + 3)));
+    assert_eq!(store.owned_caret()?, Some(original));
+    assert_eq!(count, 0, "lost the unchanged paragraph after a short edit");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a focused Windows desktop"]
+fn seeded_long_selection_matches_the_visible_rows() -> Result<()> {
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    for (name, text) in [
+        ("mixed", "Latin עברית كتب ".repeat(4096)),
+        ("alternating", "Lא".repeat(32768)),
+    ] {
+        let units = text.encode_utf16().count();
+        let (store, binding, line) = shown(hwnd, &text)?;
+        for anchor in [0, units / 2, units] {
+            let select = |range| -> Result<_> {
+                store.select_span(range)?;
+                store.reveal_span(anchor..anchor, anchor != units)?;
+                assert_eq!(draw(hwnd, &line, &store)?, 0);
+                pixels_across(hwnd, RECTANGLE, 406)
+            };
+            let all = select(0..units)?;
+            let visible = store.visible_spans()?;
+            let rects = store.span_rects(0..units)?;
+            assert!(!rects.is_empty());
+            let bounds = store.selection_bounds()?;
+            assert!(bounds.right > bounds.left);
+            let (screen, clipped, _) = geometry::query_span(&binding, 0, units as i32)?;
+            assert_eq!(screen, bounds);
+            assert!(clipped);
+            let outside = if anchor == 0 { units / 2 } else { 0 };
+            assert_eq!(
+                geometry::query_span(&binding, outside as i32, 4096)?,
+                (RECT::default(), true, None)
+            );
+            if anchor == units / 2 {
+                let mut costs = Vec::new();
+                for _ in 0..21 {
+                    let start = Instant::now();
+                    let spans = store.visible_spans()?;
+                    let boxes = store.span_rects(0..units)?;
+                    let selected = store.selection_bounds()?;
+                    costs.push(start.elapsed());
+                    assert_eq!(spans, visible);
+                    assert_eq!(boxes, rects);
+                    assert_eq!(selected, bounds);
+                }
+                costs.sort();
+                println!(
+                    "{name} visible spans, document rectangles and selection bounds n=21 median={:?} p95={:?}",
+                    costs[10],costs[19]
+                );
+            }
+            // Leave a line on either side so boundary ink is present.
+            let start = visible[0].start.saturating_sub(96);
+            let end = (visible.last().unwrap().end + 96).min(units);
+            let part = start..end;
+            assert!(part.len() < 1024);
+            let local = select(part.clone())?;
+            assert!(all == local, "{name} pixels at {anchor}");
+            assert_eq!(store.span_rects(part)?, rects);
+            assert_eq!(store.selection_bounds()?, bounds);
+            assert_eq!(store.visible_spans()?, visible);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a focused Windows desktop"]
+fn seeded_edit_between_long_paragraphs_keeps_the_other_reply() -> Result<()> {
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let first = format!("W{}W", "Latin עברית كتب ".repeat(4096));
+    let second = first.encode_utf16().count() + 2;
+    let text = format!("{first}\r\nB{}", "Latin עברית كتب ".repeat(1024));
+    let mut waits = Vec::new();
+    for (again, resize) in [(false, false), (true, false), (true, true)] {
+        let mut doc = Document::new(FIELD, 1, &text).unwrap();
+        doc.select(second..second).unwrap();
+        let store = Store::multiline(hwnd, doc);
+        let binding = Binding::focus(&store)?;
+        let line = Line::interactive(hwnd)?;
+        wait_for_reply(hwnd, &line, &store)?;
+        // Consume the second paragraph and let the first finish before typing.
+        assert_eq!(
+            line.paint(&store, RECTANGLE, 96).unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+        await_paint(hwnd, Instant::now() + Duration::from_secs(10))?;
+
+        if again {
+            store.insert("W")?;
+            wait_for_reply(hwnd, &line, &store)?;
+        }
+        if resize {
+            store.set_wrap_width(153)?;
+        }
+        let start = Instant::now();
+        store.insert("X🦊")?;
+        wait_for_reply(hwnd, &line, &store)?;
+        let repeated = match line.paint(&store, RECTANGLE, 96) {
+            Err(e) if e.code() == TS_E_NOLAYOUT => {
+                finish(hwnd, &line, &store, RECTANGLE, 96)?;
+                true
+            }
+            result => {
+                result?;
+                false
+            }
+        };
+        unsafe { GdiFlush().ok()? };
+        println!(
+            "again={again} resize={resize}, extra wait={repeated}, edit to flush {:?}",
+            start.elapsed()
+        );
+        let capture = || -> Result<_> {
+            let caret = store.owned_caret()?.unwrap();
+            store.clear_caret()?;
+            let above = query(&binding, second as i32 - 3)?;
+            let below = query(&binding, second as i32)?;
+            assert_eq!(above.2, Some(second as i32 - 3));
+            assert_eq!(below.2, Some(second as i32));
+            Ok((caret, above, below, pixels_across(hwnd, RECTANGLE, 406)?))
+        };
+        let actual = capture()?;
+        store.invalidate_layout();
+        Line::new()?.paint(&store, RECTANGLE, 96)?;
+        assert!(capture()? == actual);
+        waits.push(repeated);
+    }
+    assert_eq!(
+        waits,
+        [false, false, true],
+        "unexpected waits for the first paragraph"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop with TSF"]
+fn seeded_burst_retains_only_the_final_paragraph() -> Result<()> {
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    for (phrase, copies, wrapped) in [
+        ("Latin עברית كتب ", 4096, true),
+        ("ordinary letters", 65536, true),
+        ("ordinary letters", 4096, false),
+    ] {
+        let mut large = String::new();
+        if wrapped {
+            large.push_str("before\r\n");
+        }
+        large.push_str(&phrase.repeat(copies));
+        let start = large.encode_utf16().count();
+        large.push_str("🦊B");
+        if wrapped {
+            large.push_str("\r\nafter");
+        }
+        let mut doc = Document::new(FIELD, 1, &large).unwrap();
+        doc.select(start..start).unwrap();
+        let store = if wrapped {
+            Store::multiline(hwnd, doc)
+        } else {
+            Store::new(hwnd, doc)
+        };
+        let binding = Binding::focus(&store)?;
+        let line = Line::interactive(hwnd)?;
+        draw(hwnd, &line, &store)?;
+        let mut times = Vec::new();
+        for i in 0..44 {
+            let now = Instant::now();
+            binding.character(u16::from(b'a' + (i % 26) as u8))?;
+            let pending = line.paint(&store, RECTANGLE, 96);
+            if i >= 4 {
+                times.push(now.elapsed());
+            }
+            assert_eq!(pending.unwrap_err().code(), TS_E_NOLAYOUT);
+            let edits = store.take_edits();
+            assert_eq!(edits.len(), 1);
+            let at = start + i;
+            assert_eq!(edits[0].replaced, at..at);
+            assert_eq!(
+                edits[0].inserted,
+                char::from(b'a' + (i % 26) as u8).to_string()
+            );
+        }
+        let last = start + 44;
+        let wait = Instant::now();
+        finish(hwnd, &line, &store, RECTANGLE, 96)?;
+        unsafe {
+            GdiFlush().ok()?;
+        }
+        times.sort();
+        println!(
+            "burst start={start} wrapped={wrapped}, dispatch p50={}ns p95={}ns, final paint {:?}",
+            times[19].as_nanos(),
+            times[37].as_nanos(),
+            wait.elapsed()
+        );
+        assert_eq!(store.selection(), last..last);
+        let image = || -> Result<_> {
+            let caret = store.owned_caret()?.unwrap();
+            store.clear_caret()?;
+            let hit = query(&binding, (last - 1) as i32)?;
+            assert_eq!(hit.2, Some((last - 1) as i32));
+            Ok((caret, hit, pixels_across(hwnd, RECTANGLE, 406)?))
+        };
+        let right = |renderer: &Line| -> Result<_> {
+            store.navigate(Motion::Right, false)?;
+            assert_eq!(store.selection(), last + 2..last + 2);
+            assert_eq!(draw(hwnd, renderer, &store)?, 0);
+            image()
+        };
+        let actual = image()?;
+        let trailing = right(&line)?;
+        assert!(trailing != actual);
+        store.navigate(Motion::Left, false)?;
+        assert_eq!(store.selection(), last..last);
+        store.invalidate_layout();
+        let fresh = Line::new()?;
+        fresh.paint(&store, RECTANGLE, 96)?;
+        assert!(image()? == actual);
+        assert!(right(&fresh)? == trailing);
+        if !wrapped {
+            store.navigate(Motion::Left, false)?;
+            for step in 1..=16 {
+                store.navigate(Motion::Left, false)?;
+                let at = last - step;
+                assert_eq!(store.selection(), at..at);
+                fresh.paint(&store, RECTANGLE, 96)?;
+                assert_eq!(query(&binding, at as i32)?.2, Some(at as i32));
+            }
+            for step in (0..16).rev() {
+                store.navigate(Motion::Right, false)?;
+                let at = last - step;
+                assert_eq!(store.selection(), at..at);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_two_undo_groups_share_the_layout_budget() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4095);
+    let length = body.encode_utf16().count();
+    // The two edited views total 131,072 units. With one more unit
+    // even the original and the last view cannot both stay after Undo.
+    for units in [65_534, 65_535] {
+        let text = body.clone() + &"a".repeat(units - length);
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let snapshot = || -> Result<_> {
+            let caret = store.owned_caret()?.unwrap();
+            store.clear_caret()?;
+            Ok((
+                store.selection(),
+                caret,
+                query(&binding, 2)?,
+                pixels_across(hwnd, RECTANGLE, 406)?,
+            ))
+        };
+        let mut views = vec![snapshot()?];
+        for edit in ["W", "🦊"] {
+            store.insert(edit)?;
+            assert_eq!(draw(hwnd, &line, &store)?, 1);
+            views.push(snapshot()?);
+        }
+        assert!(views[0] != views[1] && views[1] != views[2]);
+        for (redo, index) in [(false, 1), (false, 0), (true, 1), (true, 2)] {
+            assert!(if redo { store.redo()? } else { store.undo()? });
+            let count = draw(hwnd, &line, &store)?;
+            assert!(snapshot()? == views[index]);
+            let miss = units == 65_535 && index != 1;
+            assert_eq!(count, usize::from(miss), "units={units}, target={index}");
+        }
+        store.invalidate_layout();
+        for _ in 0..2 {
+            assert!(store.undo()?);
+            assert_eq!(draw(hwnd, &line, &store)?, 1, "stale font metrics");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_history_counts_both_views_at_the_paragraph_limit() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    unsafe {
+        SetWindowPos(hwnd, None, 40, 40, 540, 800, SWP_NOZORDER | SWP_NOACTIVATE)?;
+    }
+    show(hwnd)?;
+    let prefix = "x\r\n".repeat(50);
+    let at = prefix.len() + 2;
+    let text = prefix + &"Latin עברית كتب ".repeat(512);
+    // The view includes the line above the clip. Only the first
+    // view changes height, so the pair totals 64 or 65 paragraphs.
+    for first in [32, 33] {
+        let mut doc = Document::new(FIELD, 1, &text).unwrap();
+        doc.select(at..at).unwrap();
+        let store = Store::multiline(hwnd, doc);
+        store.enable_history();
+        let _binding = Binding::focus(&store)?;
+        let line = Line::interactive(hwnd)?;
+        let paint = |rows| {
+            let area = RECT {
+                bottom: RECTANGLE.top + 22 * rows,
+                ..RECTANGLE
+            };
+            draw_at(hwnd, &line, &store, area, 96)
+        };
+        assert_eq!(paint(first - 1)?, first as usize);
+        for edit in ["W", "X"] {
+            store.insert(edit)?;
+            assert_eq!(paint(31)?, 1);
+        }
+        assert!(store.undo()?);
+        assert_eq!(paint(31)?, 0);
+        assert!(store.undo()?);
+        assert_eq!(paint(31)?, usize::from(first == 33));
+        assert_eq!(store.selection(), at..at);
+    }
+    Ok(())
+}

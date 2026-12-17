@@ -11,6 +11,8 @@ mod table {
     include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
 }
 
+pub use table::{FIRST, GLYPHS};
+
 /// The font size the strike is drawn at, in CSS pixels.
 pub const SIZE: f32 = 16.0;
 /// A line's height at scale one, in pixels.
@@ -37,15 +39,18 @@ pub fn scale(size: f32) -> u32 {
     }
 }
 
-/// A character's advance and rows. One the font lacks is drawn as `?`.
-pub fn glyph(character: char) -> (u32, &'static [u16]) {
+/// Index into the shared strike, including the missing character fallback.
+pub fn glyph_index(character: char) -> usize {
     let index = (character as u32)
         .checked_sub(table::FIRST)
         .map(|i| i as usize);
     let fallback = ('?' as u32 - table::FIRST) as usize;
-    let (advance, rows) = &table::GLYPHS[index
-        .filter(|&i| i < table::GLYPHS.len())
-        .unwrap_or(fallback)];
+    index.filter(|&i| i < GLYPHS.len()).unwrap_or(fallback)
+}
+
+/// A character's advance and rows. One the font lacks is drawn as `?`.
+pub fn glyph(character: char) -> (u32, &'static [u16]) {
+    let (advance, rows) = &GLYPHS[glyph_index(character)];
     (u32::from(*advance), rows)
 }
 

@@ -363,3 +363,32 @@ fn uikit_list_reveal_selects_the_window_and_acknowledged_scroll_together() {
         }
     }
 }
+
+#[test]
+fn a_strip_shares_the_padding_reader_selection() {
+    use super::super::SwiftHooks;
+
+    let source = include_str!("../../tests/navigation/window_padding.contract");
+    let owner = owner_policy(&contract::compile(source).unwrap());
+    for (scroll, viewport, padding) in [
+        (true, true, true),
+        (true, true, false),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        let mut out = String::new();
+        SwiftHooks {
+            owner: OwnerPolicy {
+                inset_padding: padding,
+                ..owner
+            },
+            scroll,
+            viewport,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        for name in ["stripBacking", "stripClipWidth"] {
+            assert_eq!(out.contains(name), scroll && viewport && padding, "{name}");
+        }
+    }
+}

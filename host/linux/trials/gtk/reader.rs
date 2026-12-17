@@ -2,7 +2,8 @@
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
     use exact_linux::desktop::{present, reader::Documents};
-    let Some(dir) = std::env::args_os().nth(1) else {
+    let mut args = std::env::args_os().skip(1);
+    let Some(dir) = args.next() else {
         return Err("usage: gtk-reader path/to/project".into());
     };
     let root = std::path::Path::new(&dir);
@@ -10,7 +11,16 @@ fn main() -> Result<(), String> {
     if !plan.sources.is_empty() || !exact_core_link::reader::selected(&plan) {
         return Err("the trial requires a local document".into());
     }
-    let docs = Documents::read(&plan, root)?;
+    let docs = match args.next() {
+        None => Documents::read(&plan, root)?,
+        #[cfg(feature = "guest-trial")]
+        Some(flag) if flag == "--bundle" => {
+            let paths: Vec<_> = args.collect();
+            let names: Option<Vec<_>> = paths.iter().map(|p| p.to_str()).collect();
+            Documents::bundled(&plan, root, &names.ok_or("Use UTF-8 page asset names.")?)?
+        }
+        _ => return Err("Unexpected reader arguments. Build guest-trial for --bundle.".into()),
+    };
     let app = exact_linux_api::App {
         id: "org.exact.reader".into(),
         name: "Exact Reader".into(),

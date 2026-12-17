@@ -514,19 +514,8 @@ impl Lowerer<'_> {
                 };
                 let a = written.as_ref().map_or(a, |m| &m[0]);
                 let code = if a.name == "-exact-safe-area-ignore" {
-                    self.check_style(a, rows, &Ty::String, font, scope)?;
-                    let Expr::Str(words, span) = &a.value else {
-                        unreachable!()
-                    };
-                    let value = if words
-                        .split_ascii_whitespace()
-                        .any(|s| matches!(s, "container" | "keyboard"))
-                    {
-                        words.clone()
-                    } else {
-                        format!("container keyboard {words}")
-                    };
-                    self.typed_code(&Expr::Str(value, *span), scope, locals)?.0
+                    let (wire, _) = values::safe_area_ignore(&a.value)?;
+                    self.typed_code(&wire, scope, locals)?.0
                 } else if syntax == StyleSyntax::IntrinsicHeight {
                     let ty = contract_types::infer(&a.value, scope, &self.types.shapes)
                         .unwrap_or(Ty::Unknown);
@@ -668,7 +657,7 @@ pub(super) fn check_owner_clearance(expanded: &[Attr]) -> Result<(), LowerError>
         .iter()
         .find(|a| a.name == "-exact-safe-area-ignore")
     {
-        let aligned = matches!(&a.value, contract_syntax::Expr::Str(s, _) if exact_kernel_style::safe_area::Ignore::parse(s).is_some_and(|i| i.align_bottom));
+        let (_, aligned) = values::safe_area_ignore(&a.value)?;
         if (aligned && expanded.iter().any(|b| b.name == "navigationKey"))
             || expanded
                 .iter()

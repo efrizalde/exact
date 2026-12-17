@@ -1,4 +1,4 @@
-//! Capability-free `DOMException`, `Event`, `EventTarget`, `AbortSignal`, and
+//! Capability-free `btoa`, `DOMException`, `Event`, `EventTarget`, `AbortSignal`, and
 //! `AbortController` built-ins installed once per `ibex3` realm (`LLP 1198`, `LLP 1208`).
 //!
 //! Each instance's state lives in a host record in `VmRoots::host_slots` (a GC-traced,
@@ -39,6 +39,7 @@ const OP_ABORT_CONTROLLER_ABORT: u16 = 11;
 const OP_ABORT_SIGNAL_GET_ABORTED: u16 = 12;
 const OP_ABORT_SIGNAL_GET_REASON: u16 = 13;
 const OP_ABORT_CONTROLLER_GET_SIGNAL: u16 = 14;
+const OP_BTOA: u16 = 15;
 
 /// A host record is `[kind, aborted, reason or signal, listener entries...]`.
 const KIND_SLOT: usize = 0;
@@ -202,6 +203,8 @@ fn install_class_with_proto(
 /// parent prototype is read from `vm.roots` or the record just before its class is installed.
 pub(crate) fn install_web_events(vm: &mut Vm) -> Result<(), VmError> {
     let mod_id = register_dispatcher(vm);
+    let global = vm.roots.intrinsics.global_obj;
+    def_method(vm, global, "btoa", mod_id, OP_BTOA).map_err(|_| VmError::OutOfMemory)?;
     let mut scope = vm.root_scope();
     let protos =
         alloc_array(scope.vm(), 6, ElementsKind::PackedValues).map_err(|_| VmError::OutOfMemory)?;
@@ -635,12 +638,45 @@ fn et_dispatch(vm: &mut Vm, r_this: usize, r_ev: usize) -> Result<Value, Value> 
     result
 }
 
+// The Web API treats each code unit as one byte, including values above ASCII.
+fn btoa(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let Some(&arg) = args.first() else {
+        return Err(vm.make_type_error("btoa requires a binary string"));
+    };
+    let text = to_string_val(vm, arg)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(text.len()).map_err(|_| oom(vm))?;
+    for (i, ch) in text.chars().enumerate() {
+        poll_deadline(vm, i)?;
+        let Ok(byte) = u8::try_from(ch) else {
+            return Err(new_dom_exception(
+                vm,
+                "Input contains a non-byte character",
+                "InvalidCharacterError",
+            )?);
+        };
+        bytes.push(byte);
+    }
+    let len = base64::encoded_len(bytes.len(), true).ok_or_else(|| oom(vm))?;
+    let mut encoded = String::new();
+    encoded.try_reserve_exact(len).map_err(|_| oom(vm))?;
+    STANDARD.encode_string(bytes, &mut encoded);
+    vm.alloc_str(&encoded)
+        .map(Value::from_string)
+        .map_err(|_| oom(vm))
+}
+
 fn dispatch_web_event(
     vm: &mut Vm,
     this_val: Value,
     args: &[Value],
     op_id: u16,
 ) -> Result<Value, Value> {
+    if op_id == OP_BTOA {
+        return btoa(vm, args);
+    }
     let r_this = vm.push_root(this_val);
     let r_a0 = vm.push_root(args.first().copied().unwrap_or(Value::UNDEFINED));
     let r_a1 = vm.push_root(args.get(1).copied().unwrap_or(Value::UNDEFINED));

@@ -56,7 +56,10 @@ fn length(property: P, n: f64, signed: bool) -> Option<V> {
     }
 }
 
-fn hex_colour(s: &str) -> Option<u32> {
+fn literal_colour(s: &str) -> Option<u32> {
+    if s.eq_ignore_ascii_case("transparent") {
+        return Some(0);
+    }
     let hex = s.strip_prefix('#')?;
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -317,7 +320,7 @@ pub fn value_in(
             Literal::Str(s),
         ) => length(property, s.strip_suffix("px")?.parse().ok()?, false),
         (P::COLOR, Literal::Str(s)) => {
-            if let Some(c) = hex_colour(s) {
+            if let Some(c) = literal_colour(s) {
                 return Some(V::Color(c));
             }
             let (light, dark) = s
@@ -325,8 +328,8 @@ pub fn value_in(
                 .strip_suffix(')')?
                 .split_once(',')?;
             Some(V::ColorPair([
-                hex_colour(light.trim())?,
-                hex_colour(dark.trim())?,
+                literal_colour(light.trim())?,
+                literal_colour(dark.trim())?,
             ]))
         }
         (P::DISPLAY, Literal::Str(s)) => Some(V::Display(match s {

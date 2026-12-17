@@ -1,6 +1,28 @@
 import AppKit
 import QuartzCore
 
+@MainActor func updateAppScrollExtent(
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, width: CGFloat = 0,
+  place: () -> Void = {}
+) {
+  guard let scroll = view as? SceneScrollView else {
+    place()
+    return
+  }
+  let size = extent()
+  // Widening the clip first lets AppKit clamp the reader against the old cards.
+  // On contraction the clip must narrow before the document does.
+  if width > scroll.bounds.width, size.width > scroll.flippedDoc.frame.width,
+    scroll.mainAxis().across
+  {
+    scroll.updateExtent(size)
+    place()
+  } else {
+    place()
+    scroll.updateExtent(size)
+  }
+}
+
 struct MacWheelState {
   var unsentBegan: NSEvent?
   var pendingBeganDecision: Bool { unsentBegan != nil }
@@ -180,6 +202,10 @@ final class SceneScrollView: NSScrollView {
     let shift: Double
     let top, endSlack: CGFloat
     var liveStart: (insets: ListInsets, reading: Bool)?
+
+    func follows(remaining: CGFloat) -> Bool {
+      endSlack > 0 && remaining < endSlack
+    }
   }
   private var listAnchor: ListAnchor?
   private var pendingShift = 0.0
@@ -381,7 +407,7 @@ final class SceneScrollView: NSScrollView {
     let range = contentView.scrollRange
     let origin = contentView.bounds.minY
     let atEnd = sameCount && range.height > 0 && origin >= range.maxY - 1e-7
-    let following = atEnd || (anchor.endSlack > 0 && range.maxY - origin < anchor.endSlack)
+    let following = atEnd || anchor.follows(remaining: range.maxY - origin)
     let offset = min(range.height, max(0, origin - range.minY))
     guard following || (mayClamp && offset > 0) else { return nil }
     return ListPosition(
@@ -396,7 +422,7 @@ final class SceneScrollView: NSScrollView {
     let offsetY, visibleTop: CGFloat
     let left, right, top, bottom: Bool
 
-    @MainActor init(_ scroll: SceneScrollView) {
+    @MainActor init(_ scroll: SceneScrollView, following: Bool? = nil) {
       let clip = scroll.contentView
       visibleTop = scroll.listAnchor == nil ? 0 : scroll.visibleDocumentTop
       origin = clip.bounds.origin
@@ -404,8 +430,11 @@ final class SceneScrollView: NSScrollView {
       offsetY = origin.y - range.minY
       left = origin.x <= range.minX + 0.5
       right = origin.x >= range.maxX - 0.5
-      top = origin.y <= range.minY + 0.5
-      bottom = origin.y >= range.maxY - 0.5
+      // A short list touches both edges. A pending append decides which edge wins.
+      let remaining = range.maxY - origin.y
+      let follow = following ?? (scroll.listAnchor?.follows(remaining: remaining) == true)
+      top = !follow && origin.y <= range.minY + 0.5
+      bottom = follow || (following == nil && remaining <= 0.5)
     }
   }
   private var beforeResize: ClipPosition?
@@ -441,10 +470,12 @@ final class SceneScrollView: NSScrollView {
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
+    // AppKit can reset automatic adjustment on attachment. Keep the reader's
+    // position only when the document already participates in clearance.
+    let previous = primary && !automaticallyAdjustsContentInsets ? documentPadding : nil
     super.viewDidMoveToWindow()
     fitRoundedClip()
-    // Moving into a window can reset AppKit's automatic adjustment policy.
-    applyNavigationInsets()
+    applyNavigationInsets(previous: previous)
     refreshReportedRange()
   }
 
@@ -486,7 +517,7 @@ final class SceneScrollView: NSScrollView {
     host.enqueueMacScroll(self, allowQuiet: false, interactive: false)
   }
 
-  private func applyNavigationInsets(previous: NSEdgeInsets? = nil) {
+  private func applyNavigationInsets(previous: NSEdgeInsets?) {
     defer { sectionHeaders.position(self) }
     // An inset can grow from zero before the next measurement arrives.
     // Keep the same writer while the padding still reads that edge.
@@ -850,12 +881,13 @@ final class SceneScrollView: NSScrollView {
     let correction = isLiveScrolling ? 0 : pendingShift
     if prev != target || correction != 0 || paddingChanged {
       let position = contentView.scrollPosition
-      if primary && !isLiveScrolling { beforeResize = ClipPosition(self) }
       // Only an opted-in list follows a changed row count or its first overflow.
       // Sample the clip before the document grows, including native insets.
-      let end =
-        target.height > prev.height && (sameCount || follows)
-        ? listPosition(sameCount: sameCount) : nil
+      let growingList = continued && target.height > prev.height
+      let end = growingList && (sameCount || follows) ? listPosition(sameCount: sameCount) : nil
+      if primary && !isLiveScrolling {
+        beforeResize = ClipPosition(self, following: growingList ? end != nil : nil)
+      }
       if prev != target { flippedDoc.frame = CGRect(origin: .zero, size: target) }
       if correction != 0 {
         pendingShift = 0
@@ -1027,13 +1059,15 @@ final class MacScrollReports {
   }
 }
 
-func flushAppScrollReports(_ host: SessionView) {
-  guard let reports = host.scrollReportsStorage as? MacScrollReports,
-    reports.needsFlushAfterDrain, !reports.flushingAfterDrain
-  else { return }
+@discardableResult
+func flushAppScrollReports(_ host: SessionView, beforeDrop: Bool = false) -> Bool {
+  guard let reports = host.scrollReportsStorage as? MacScrollReports else { return true }
+  guard !reports.flushingAfterDrain else { return false }
+  guard beforeDrop ? !reports.pending.isEmpty : reports.needsFlushAfterDrain else { return true }
   reports.flushingAfterDrain = true
   defer { reports.flushingAfterDrain = false }
   host.flushMacScrollReports()
+  return reports.pending.isEmpty
 }
 
 extension SessionView {
@@ -1140,9 +1174,12 @@ extension SessionView {
       offset: offset, maximum: axis.maximum, across: axis.across, interactive: live,
       completed: completed)
     guard scrollReports.observer == nil else { return }
-    let obs = CFRunLoopObserverCreateWithHandler(
-      nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 1_000_000
-    ) { [weak self] _, _ in
+    // A busy loop can skip sleep for several clip movements. Give the
+    // worker the latest offset before the next batch of sources in that case.
+    let activities: CFRunLoopActivity =
+      macCoreOffMain ? [.beforeSources, .beforeWaiting] : .beforeWaiting
+    let obs = CFRunLoopObserverCreateWithHandler(nil, activities.rawValue, false, 1_000_000) {
+      [weak self] _, _ in
       self?.flushMacScrollReports()
     }
     scrollReports.observer = obs

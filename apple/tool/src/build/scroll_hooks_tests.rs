@@ -175,5 +175,24 @@ fn only_grouped_cards_link_the_row_separator_painter() {
             expected
         );
         assert_eq!(out.contains("struct GroupedLines"), !expected);
+        assert_eq!(out.contains("struct SidebarLists"), expected);
+        assert!(!sources.iter().any(|p| p.ends_with("SidebarList.swift")));
+        hooks.owner.inspector = true;
+        hooks.window_host = true;
+        hooks.route_split = true;
+        hooks.chrome_badges = true;
+        for images in [false, true] {
+            hooks.images = images;
+            sources.clear();
+            out.clear();
+            hooks.select_list_paint(&plan, false, &mut sources);
+            hooks.emit(&mut out);
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with("SidebarList.swift")),
+                expected
+            );
+            assert!(!out.contains("struct SidebarLists"));
+            assert_eq!(out.contains("func currentImageSource"), expected && !images);
+        }
     }
 }

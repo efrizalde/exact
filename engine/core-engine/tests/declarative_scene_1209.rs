@@ -375,6 +375,7 @@ component App
             if entry.id == top(nav).id
               button id=(guarded ? "back" : "inactive-back") press=keep testId="back-btn"
                 text "Stay"
+              text "Back" id=(guarded ? "label" : "back")
               button "Clear" press=clearGuard testId="clear"
               button "Arm" press=armGuard testId="arm"
 "#;
@@ -426,7 +427,7 @@ component App
         .expect("updated entry published when backGuarded changes without route change");
     assert!(
         !updated.back_guarded(),
-        "clearing guard id must immediately clear Entry.back_guarded()"
+        "a matching id without a press handler must not block interactive dismissal"
     );
     ack(&mut engine, &r1);
 

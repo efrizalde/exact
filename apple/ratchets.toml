@@ -8,7 +8,8 @@
 # One step covers optional range, switch and date controls, image callbacks and navigation.
 # One step covers text box restoration, pixel placement and native scroll edge ordering.
 # One step covers sheet and search placement, toolbar foregrounds and editor focus.
-applier_lines = 17000
+# One step covers grouped sidebar paint and selection across native column changes (LLP 1263.001).
+applier_lines = 17500
 # The full Swift host also covers keyboard layout, gesture delivery and scroll reporting.
 # One step covers the share presenter and bar menus. Device product byte ceilings live in apple/ledger.toml.
 # One step covers native link context menus and their shared action reader.

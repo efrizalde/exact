@@ -1,0 +1,21 @@
+// The window widths at which the site's layout changes. Each layout is written in CSS against 100vw, so the built page
+// fits its window before the runtime starts, and the app reads the same widths to keep what a layout hides out of the
+// tab order and the accessibility tree.
+
+// The sidebar beside the article from this width; below it, the top bar with its Menu
+fn wideFrom() -> number = 840
+// "On this page" beside the article from this width; below it, at the article's end
+fn roomyFrom() -> number = 1280
+// Minimum widths where `main` keeps its full max-width with the sidebar open (including a 20px classic scrollbar),
+// so toggling the sidebar translates `main` and `Rail` without changing `main`'s width:
+// 266 (sidebar) + 16 (frame right margin) + 64 (row padding) + 20 (scrollbar) = 366, plus 768 (48rem), 960 (60rem),
+// or 768 + 272 (13rem + 56px + 8px TOC rail).
+fn steadyArticleFrom() -> number = 1134
+fn steadyHomeFrom() -> number = 1326
+fn steadyRoomyFrom() -> number = 1406
+
+// `length` in a window narrower than `width`, else 0: clamp() turns the window's distance below `width` into all of
+// `length` from one pixel narrower
+fn below(width: number, length: string) -> string = `clamp(0px, (${width}px - 100vw) * 1000, ${length})`
+// `length` in a window at least `width` wide, else 0
+fn atLeast(width: number, length: string) -> string = `calc(${length} - ${below(width, length)})`
