@@ -394,9 +394,6 @@ extension MacSingleLine {
   }
 }
 
-@inline(__always) private func observeTextAreaSelection<T: NSTextView>(_: T) {}
-@inline(__always) private func publishTextAreaSelection<T: NSTextView>(_: T) {}
-
 @MainActor final class MacFieldViews {
   var scroll: SceneTextAreaScroll?
   var recipients: AnyObject?
@@ -690,6 +687,9 @@ class SceneTextAreaView: NSTextView {
     return ok
   }
 }
+
+@inline(__always) private func observeTextAreaSelection<T: NSTextView>(_: T) {}
+@inline(__always) private func publishTextAreaSelection<T: NSTextView>(_: T) {}
 
 @MainActor protocol SceneAreaFormatting: NSTextViewDelegate {
   func refresh()
