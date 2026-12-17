@@ -19,6 +19,10 @@ pub(crate) fn viewport_admit(
     embedded: bool,
 ) -> Result<(), (exact_plan::StrId, String)> {
     for row in plan.resources.iter().filter(|r| platform(plan, r)) {
+        if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
+            geometry_platform(plan, row).map_err(|why| (row.name, why))?;
+            continue;
+        }
         if plan.str(row.source) == exact_plan_analysis::page::SOURCE {
             page_platform(plan, row).map_err(|why| (row.name, why))?;
             continue;
@@ -209,7 +213,19 @@ fn page_platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String>
     Ok(format!("{{platform:{{read:()=>[{}],key:JSON.stringify,valid:v=>{valid}}},value:[{}],enabled:true,pending:false,failed:false,failure:null,active:null,gate:()=>true}}",read.join(","),defaults.join(",")))
 }
 
+// A document has no native view hierarchy. Preserve absent readings and
+// the declared field order without issuing requests or measuring the DOM.
+fn geometry_platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    let absent = exact_core_plan::unmounted_geometry(plan, row)
+        .ok_or("Use a literal target and optional geometry fields")?;
+    let sample = value(&absent)?;
+    Ok(format!("(missing=>({{platform:{{read:()=>missing,key:()=>0,valid:v=>Array.isArray(v)&&v.length===missing.length&&missing.every((x,i)=>v[i]===x)}},value:missing,enabled:true,pending:false,failed:false,failure:null,active:null,gate:()=>true}}))({sample})"))
+}
+
 pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
+        return geometry_platform(plan, row);
+    }
     if plan.str(row.source) == exact_plan_analysis::page::SOURCE {
         return page_platform(plan, row);
     }

@@ -56,17 +56,23 @@ extension ExactMacAppDelegate {
     guard let port = find("port").flatMap({ host.views[$0] as? SceneScrollView }),
       let adjust = find("adjust")
     else { fatalError("missing scroll settings") }
-    for active in [true, false] {
-      precondition(host.performAccessiblePress(adjust))
+    func measured() -> String { find("adjusted").flatMap { host.snapshot?.text($0) } ?? "" }
+    func native() -> String {
+      let edges = port.contentView.contentInsets
+      return [edges.top, edges.right, edges.bottom, edges.left].map { String(Int($0)) }.joined(
+        separator: ",")
+    }
+    for (index, active) in [false, true, false].enumerated() {
+      if index != 0 { precondition(host.performAccessiblePress(adjust)) }
       let inset = active ? NSEdgeInsets(top: 12, left: 6, bottom: 14, right: 4) : NSEdgeInsets()
       let track = active ? NSEdgeInsets(top: 6, left: 2, bottom: 3, right: 7) : NSEdgeInsets()
       let deadline = Date().addingTimeInterval(5)
       while !NSEdgeInsetsEqual(port.contentView.contentInsets, inset)
-        || !NSEdgeInsetsEqual(port.scrollerInsets, track)
+        || !NSEdgeInsetsEqual(port.scrollerInsets, track) || measured() != native()
       {
         if Date() > deadline {
           fatalError(
-            "scroll settings \(active), clip \(port.contentView.contentInsets), scrollers \(port.scrollerInsets)"
+            "scroll settings \(active), clip \(port.contentView.contentInsets), scrollers \(port.scrollerInsets), measured \(measured())"
           )
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))

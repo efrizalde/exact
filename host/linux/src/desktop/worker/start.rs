@@ -44,6 +44,8 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     let (w, h) = loop {
         match channels.events.recv() {
             Ok(Action::Size(w, h)) => break (w, h),
+            // A sibling may finish a submission before this window maps.
+            Ok(Action::Wake) => continue,
             #[cfg(feature = "commands")]
             Ok(Action::Active(value)) => focused = value,
             #[cfg(feature = "commands")]

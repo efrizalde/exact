@@ -159,6 +159,56 @@ export function summarizeNote(query: string): { title: string; words: number } {
     }
 
     #[test]
+    fn long_list_recipe_loads_all_three_pages_across_fresh_calls() {
+        let recipe = include_str!("../../../contract/reference/docs/recipes/long-lists.md");
+        let block = |fence| {
+            recipe
+                .split_once(fence)
+                .unwrap()
+                .1
+                .split_once("```")
+                .unwrap()
+                .0
+        };
+        let plan = contract::compile(block("```contract\n")).unwrap().encode();
+        let ibc = compile_module("app.ts", block("```ts\n")).unwrap();
+        let mut session = Session::boot_with_kept_and_ibc(
+            &plan,
+            1,
+            Viewport {
+                height: 400.,
+                ..viewport()
+            },
+            SafeAreaInsets::default(),
+            FixedMeasure,
+            None,
+            Some(ibc.bytes),
+        )
+        .unwrap();
+        session.take_and_acknowledge_delta().expect("first page");
+        let snapshot = session.snapshot();
+        let list = snapshot
+            .all_reading_order()
+            .into_iter()
+            .find(|&id| snapshot.item(id).unwrap().node.flags & exact_scene::flag::SCROLLS != 0)
+            .expect("products list");
+        // Jump straight between page ends, with no intervening scroll to rearm reachend.
+        let mut seen = std::collections::BTreeSet::from_iter(scene_texts(snapshot));
+        for (now, offset) in [(1, 600.), (2, 1800.), (3, 3000.)] {
+            assert!(session.scroll(list, offset, now));
+            let _ = session.take_and_acknowledge_delta();
+            seen.extend(scene_texts(session.snapshot()));
+        }
+        assert!(seen.remove("End of list"));
+        assert_eq!(seen, (1..=60).map(|n| format!("Product {n}")).collect());
+        assert!(session.scroll(list, 0., 4));
+        let _ = session.take_and_acknowledge_delta();
+        assert!(scene_texts(session.snapshot())
+            .iter()
+            .any(|s| s == "Product 1"));
+    }
+
+    #[test]
     fn session_drives_precompiled_ibex_calls_on_boot_and_events_end_to_end() {
         let plan = contract::compile(NOTES_CONTRACT)
             .expect("compile notes contract")

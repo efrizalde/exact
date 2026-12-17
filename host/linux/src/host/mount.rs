@@ -112,6 +112,7 @@ where
             blur: None,
             closed: false,
             stale: true,
+            deliveries: 0,
             search: |direction, from, stops| nearest(direction, from, stops.iter().copied()),
             pictures: None,
             given: HashMap::new(),

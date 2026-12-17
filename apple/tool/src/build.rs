@@ -716,12 +716,12 @@ fn build_at(
             prebuilt::registry(every_row, lists, &bytes)?
         };
         navigation = router || dynamic_core;
-        if owner.chain {
+        if owner.chain || owner.vertical_bar {
             sources.push(root().join("apple/swift/SessionChain.swift"));
         }
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
-            if owner.chain {
+            if owner.chain || owner.vertical_bar {
                 sources.push(root().join("apple/swift/NativeChain.swift"));
             }
         }

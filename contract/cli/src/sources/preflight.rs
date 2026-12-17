@@ -5,7 +5,7 @@ use crate::preflight::{
     check_packages, source_diagnostic, Issues, PackageUse, PreflightDiagnostic,
 };
 use crate::{CompileError, Manifest, MODULE_TARGETS};
-use contract_syntax::Node;
+use contract_syntax::{Expr, Node};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{read_entry_source, uses::ImportScopes, EntrySource};
@@ -231,6 +231,37 @@ fn watch_source(manifest: &Manifest) -> Option<String> {
     manifest.watch().ok().flatten().map(|watch| watch.source)
 }
 
+// Follow possible source values only. A path in a condition need not be an image.
+fn check_android_image(src: &Expr, errors: &mut Vec<CompileError>) {
+    match src {
+        Expr::Str(path, span)
+            if path.trim_start_matches("./").starts_with("assets/")
+                && Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) =>
+        {
+            errors.push(super::name_error(
+                "android-svg-image",
+                format!(
+                    "Android cannot load `{path}` as an image. Use an inline `svg` or a PNG asset."
+                ),
+                *span,
+            ));
+        }
+        Expr::Ternary(_, yes, no, _)
+        | Expr::Match {
+            some: yes,
+            none: no,
+            ..
+        } => {
+            check_android_image(yes, errors);
+            check_android_image(no, errors);
+        }
+        Expr::Let { body, .. } => check_android_image(body, errors),
+        _ => {}
+    }
+}
+
 impl Loader<'_, '_> {
     fn admit_document(
         &mut self,
@@ -294,8 +325,7 @@ impl Loader<'_, '_> {
             (primary || wrist.is_none(), names)
         };
         let calls = src.map_or_else(BTreeSet::new, |src| {
-            let (primary, names) = roots(key);
-            self.load_for_admission(key, src, primary, &names, data_module, &manifest)
+            self.load_for_admission(key, src, roots(key), data_module, &manifest, target)
         });
         let mut other_results = Vec::new();
         let mut provider_lookups = self.cx.observed_paths.as_ref().map(|_| Vec::new());
@@ -316,7 +346,6 @@ impl Loader<'_, '_> {
                     key: other_key,
                     text: src,
                 }) => {
-                    let (primary, names) = roots(&other_key);
                     let mut decl_files = std::mem::take(&mut self.declaration_files);
                     let (
                         pkgs,
@@ -337,10 +366,10 @@ impl Loader<'_, '_> {
                         let calls = loader.load_for_admission(
                             &other_key,
                             &src,
-                            primary,
-                            &names,
+                            roots(&other_key),
                             Some(&app_root.join("app.ts")),
                             &manifest,
+                            target,
                         );
                         let complete = loader.complete();
                         let borrowed_pkgs = loader.packages(&calls);
@@ -538,10 +567,10 @@ impl Loader<'_, '_> {
         &mut self,
         key: &Path,
         src: &str,
-        primary: bool,
-        roots: &[String],
+        (primary, names): (bool, Vec<String>),
         data_module: Option<&Path>,
         manifest: &Manifest,
+        target: Option<&str>,
     ) -> BTreeSet<String> {
         let clipboard = crate::preflight::lists_package(manifest, "@exact/clipboard");
         self.keep_going = true;
@@ -566,21 +595,28 @@ impl Loader<'_, '_> {
             }
         }
         let mut imports = self.admission_scopes();
-        let (roots, reached) = self.reached(imports.as_ref(), primary, roots);
-        let tags = reached
-            .iter()
-            .flat_map(|&(unit, index)| {
-                let imports = imports.as_ref();
-                Node::walk(&self.units[unit].file.components[index].view).filter_map(move |node| {
-                    match node {
-                        Node::Element { tag, .. } if contract_lower::is_module_tag(tag) => {
-                            Some(scoped(imports, unit, super::Kind::Component, tag).to_owned())
-                        }
-                        _ => None,
+        let (roots, reached) = self.reached(imports.as_ref(), primary, &names);
+        let mut tags = BTreeSet::new();
+        for &(unit, index) in &reached {
+            for node in Node::walk(&self.units[unit].file.components[index].view) {
+                let Node::Element {
+                    tag, positional, ..
+                } = node
+                else {
+                    continue;
+                };
+                if contract_lower::is_module_tag(tag) {
+                    tags.insert(
+                        scoped(imports.as_ref(), unit, super::Kind::Component, tag).to_owned(),
+                    );
+                }
+                if primary && target == Some("android") && tag == "image" {
+                    if let Some(src) = positional.first() {
+                        check_android_image(src, &mut self.edge_errors);
                     }
-                })
-            })
-            .collect();
+                }
+            }
+        }
         let before = self.units.len();
         if let Err(errors) = self.load_view_packages(&tags) {
             self.edge_errors.extend(errors);

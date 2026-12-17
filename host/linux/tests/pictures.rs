@@ -187,3 +187,31 @@ fn seeded_a_picture_one_pixel_different_is_seen() {
         "the one picture pixel, two by two on the display"
     );
 }
+
+#[test]
+fn current_color_follows_each_image_through_a_change_of_ink() {
+    let (mut host, drawn) = boot(
+        r##"component App
+  state next = false
+  action change
+    next = !next
+  view
+    column
+      image "dot" width=8 height=4 color=(next ? "blue" : "red") -exact-tint-color="currentColor" testId="first"
+      image "dot" width=8 height=4 color="light-dark(#222222, #eeeeee)" -exact-tint-color="currentColor" testId="second"
+      image "photo" width=8 height=4 color="red" testId="photo"
+      button press=change aria-keyshortcuts="x" appearance="none"
+        text "Change"
+"##,
+    );
+    let ink = |host: &Host| {
+        ["first", "second", "photo"].map(|id| host.companion().nodes[&host.find(id).unwrap()].tint)
+    };
+    drawn.borrow_mut().next = Some(picture([GREY; 8]));
+    let pair = Some([0x2222_22ff, 0xeeee_eeff]);
+    assert_eq!(at(&mut host, 0, 0), 0x80_8080);
+    assert_eq!(ink(&host), [Some([0xff00_00ff; 2]), pair, None]);
+    host.key(Key::Named("x")).unwrap();
+    assert_eq!(at(&mut host, 0, 0), 0x80_8080);
+    assert_eq!(ink(&host), [Some([0x0000_ffff; 2]), pair, None]);
+}

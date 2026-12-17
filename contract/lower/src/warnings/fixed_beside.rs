@@ -12,9 +12,9 @@
 //! too: the route's list is then no longer its own, so its
 //! large title stays open and its rows stop over the bottom bar.
 
-use super::{computed, has, literal};
+use super::{computed, has, literal, width};
 use crate::LowerError;
-use contract_syntax::{Attr, Expr, Node};
+use contract_syntax::{Attr, Expr, Node, StyleDecl};
 
 /// The plain boxes the walk looks inside, down to the scroller.
 const BOXES: &[&str] = &[
@@ -26,7 +26,12 @@ const CONTROLS: &[&str] = &["button", "link", "input", "textarea", "select"];
 
 /// The route's scroller and the boxes above and below it on the way down,
 /// warned. A `header` is left to the route's bar and its own warnings.
-pub(super) fn fixed_beside(route: (&str, &[Attr]), children: &[Node], out: &mut Vec<LowerError>) {
+pub(super) fn fixed_beside(
+    route: (&str, &[Attr]),
+    children: &[Node],
+    styles: &[StyleDecl],
+    out: &mut Vec<LowerError>,
+) {
     if across(route.0, route.1) {
         return;
     }
@@ -35,18 +40,18 @@ pub(super) fn fixed_beside(route: (&str, &[Attr]), children: &[Node], out: &mut 
     {
         return;
     }
-    walk(children.iter().collect(), out);
+    walk(children, styles, out);
 }
 
 /// One level on the way down to the scroller: its neighbours there warned,
 /// then the box or each branch holding it.
-fn walk(level: Vec<&Node>, out: &mut Vec<LowerError>) {
-    let Some(i) = level.iter().position(|n| holds_scroller(n)) else {
+fn walk(level: &[Node], styles: &[StyleDecl], out: &mut Vec<LowerError>) {
+    let Some(i) = level.iter().position(holds_scroller) else {
         return;
     };
-    let scroller = level[i];
+    let scroller = &level[i];
     for (j, n) in level.iter().enumerate().filter(|(j, _)| *j != i) {
-        if let Some(span) = fixed(n).filter(|s| {
+        if let Some(span) = fixed(n, styles).filter(|s| {
             !out.iter()
                 .any(|e| e.id == "lower-list-beside-fixed" && e.span == *s)
         }) {
@@ -66,20 +71,14 @@ fn walk(level: Vec<&Node>, out: &mut Vec<LowerError>) {
             tag,
             attrs,
             children,
-            ..
-        } if BOXES.contains(&tag.as_str()) && !scrolls(tag, attrs) && !across(tag, attrs) => {
-            walk(children.iter().collect(), out)
-        }
-        Node::Element {
-            tag,
-            attrs,
-            children,
             span,
             ..
         } if BOXES.contains(&tag.as_str()) && !scrolls(tag, attrs) => {
-            if children
+            if !across(tag, attrs) {
+                walk(children, styles, out)
+            } else if children
                 .iter()
-                .any(|n| !holds_scroller(n) && beside(n, false))
+                .any(|n| !holds_scroller(n) && beside(n, false, styles))
             {
                 out.push(LowerError {
                     id: "lower-list-beside-fixed",
@@ -93,7 +92,7 @@ fn walk(level: Vec<&Node>, out: &mut Vec<LowerError>) {
         // state's own is one): the others are shown instead.
         node => {
             for list in node.child_lists() {
-                walk(list.iter().collect(), out);
+                walk(list, styles, out);
             }
         }
     }
@@ -108,17 +107,26 @@ fn across(tag: &str, attrs: &[Attr]) -> bool {
     }
 }
 
+/// Resolve named styles before inline overrides for both rows and columns.
+fn in_flow(tag: &str, attrs: &[Attr], styles: &[StyleDecl]) -> bool {
+    let rows = width::rows(attrs, styles).unwrap_or_else(|| attrs.iter().collect());
+    let visible = |name, excluded: &[&str]| {
+        width::last(&rows, name)
+            .is_none_or(|a| matches!(&a.value, Expr::Str(v, _) if !excluded.contains(&v.as_str())))
+    };
+    tag != "dialog"
+        && !has(attrs, "popover")
+        && visible("position", &["fixed", "absolute"])
+        && visible("display", &["none"])
+}
+
 /// Whether a node in the row stands beside the list: an element in flow,
 /// or a use. One shown only sometimes counts when it is a strip (an index, at
 /// most 48 wide): a wide one is often a pane a wide window adds.
-fn beside(node: &Node, sometimes: bool) -> bool {
+fn beside(node: &Node, sometimes: bool, styles: &[StyleDecl]) -> bool {
     match node {
         node if super::metadata(node) => false,
         Node::Element { tag, attrs, .. } => {
-            let out_of_flow = matches!(literal(attrs, "position"), Some("absolute" | "fixed"))
-                || literal(attrs, "display") == Some("none")
-                || has(attrs, "popover")
-                || tag == "dialog";
             let strip = || match attrs
                 .iter()
                 .rev()
@@ -132,16 +140,13 @@ fn beside(node: &Node, sometimes: bool) -> bool {
                     .is_ok_and(|w| w <= 48.0),
                 _ => false,
             };
-            !out_of_flow && (!sometimes || strip())
+            in_flow(tag, attrs, styles) && (!sometimes || strip())
         }
-        Node::When {
-            then, otherwise, ..
-        } => then.iter().chain(otherwise).any(|n| beside(n, true)),
-        Node::Each { body, .. } => body.iter().any(|n| beside(n, sometimes)),
-        Node::Match { some, none, .. } => some.1.iter().chain(none).any(|n| beside(n, true)),
-        Node::MatchArms { arms, .. } => arms.iter().flat_map(|a| &a.body).any(|n| beside(n, true)),
-        Node::Let { body, .. } | Node::WithStyle { body, .. } | Node::Section { body, .. } => {
-            body.iter().any(|n| beside(n, sometimes))
+        Node::When { .. } | Node::Match { .. } | Node::MatchArms { .. } => {
+            node.children().any(|n| beside(n, true, styles))
+        }
+        Node::Each { .. } | Node::Let { .. } | Node::WithStyle { .. } | Node::Section { .. } => {
+            node.children().any(|n| beside(n, sometimes, styles))
         }
         Node::Use { .. } => !sometimes,
         Node::Children { .. } | Node::Empty(_) | Node::Hole(_) | Node::Slot { .. } => false,
@@ -176,32 +181,18 @@ fn scrolls(tag: &str, attrs: &[Attr]) -> bool {
 /// repeated one's. None for a bar of controls, a box out of flow or
 /// hidden, a conditional one (often another route's, or a banner that
 /// comes and goes) and what the compiler cannot see into.
-fn fixed(node: &Node) -> Option<contract_syntax::Span> {
+fn fixed(node: &Node, styles: &[StyleDecl]) -> Option<contract_syntax::Span> {
     match node {
         Node::Element { tag, attrs, .. } => {
-            let out_of_flow = matches!(literal(attrs, "position"), Some("absolute" | "fixed"))
-                || literal(attrs, "display") == Some("none")
-                || has(attrs, "popover")
-                || has(attrs, "navigationSplit")
-                || tag == "dialog"
-                || tag == "header";
-            if out_of_flow || computed(attrs, "position") || computed(attrs, "display") {
+            if tag == "header" || has(attrs, "navigationSplit") || !in_flow(tag, attrs, styles) {
                 return None;
             }
             (!controls_only(node)?).then(|| node.span())
         }
-        Node::Each { body, .. }
-        | Node::Let { body, .. }
-        | Node::WithStyle { body, .. }
-        | Node::Section { body, .. } => body.iter().find_map(fixed),
-        Node::When { .. }
-        | Node::Match { .. }
-        | Node::MatchArms { .. }
-        | Node::Use { .. }
-        | Node::Children { .. }
-        | Node::Empty(_)
-        | Node::Hole(_)
-        | Node::Slot { .. } => None,
+        Node::Each { .. } | Node::Let { .. } | Node::WithStyle { .. } | Node::Section { .. } => {
+            node.children().find_map(|n| fixed(n, styles))
+        }
+        _ => None,
     }
 }
 
@@ -210,48 +201,35 @@ fn fixed(node: &Node) -> Option<contract_syntax::Span> {
 fn controls_only(node: &Node) -> Option<bool> {
     match node {
         node if super::metadata(node) => Some(true),
-        Node::Element {
-            tag,
-            attrs,
-            children,
-            ..
-        } => {
-            if CONTROLS.contains(&tag.as_str()) || literal(attrs, "role") == Some("tablist") {
-                return Some(true);
-            }
+        Node::Element { tag, attrs, .. }
+            if CONTROLS.contains(&tag.as_str()) || literal(attrs, "role") == Some("tablist") =>
+        {
+            Some(true)
+        }
+        Node::Element { tag, attrs, .. }
             if !BOXES.contains(&tag.as_str())
                 || has(attrs, "background-color")
-                || has(attrs, "background")
-            {
-                return Some(false);
-            }
-            all(children)
+                || has(attrs, "background") =>
+        {
+            Some(false)
         }
-        // What shows only sometimes, such as a reply preview above a composer, is given
-        // the benefit.
-        Node::When {
-            then, otherwise, ..
-        } => all_of(then.iter().chain(otherwise)).filter(|&only| only),
-        Node::Each { body, .. } => all(body),
-        Node::Match { some, none, .. } => all_of(some.1.iter().chain(none)).filter(|&only| only),
-        Node::MatchArms { arms, .. } => {
-            all_of(arms.iter().flat_map(|a| &a.body)).filter(|&only| only)
+        // A reply preview above a composer may come and go.
+        Node::When { .. } | Node::Match { .. } | Node::MatchArms { .. } => {
+            all(node).filter(|&only| only)
         }
-        Node::Let { body, .. } | Node::WithStyle { body, .. } | Node::Section { body, .. } => {
-            all(body)
-        }
+        Node::Element { .. }
+        | Node::Each { .. }
+        | Node::Let { .. }
+        | Node::WithStyle { .. }
+        | Node::Section { .. } => all(node),
         Node::Empty(_) => Some(true),
         Node::Use { .. } | Node::Children { .. } | Node::Hole(_) | Node::Slot { .. } => None,
     }
 }
 
-fn all(nodes: &[Node]) -> Option<bool> {
-    all_of(nodes.iter())
-}
-
-fn all_of<'a>(nodes: impl Iterator<Item = &'a Node>) -> Option<bool> {
+fn all(node: &Node) -> Option<bool> {
     let mut answer = Some(true);
-    for n in nodes {
+    for n in node.children() {
         match controls_only(n) {
             Some(false) => return Some(false),
             None => answer = None,

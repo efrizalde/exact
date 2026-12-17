@@ -314,3 +314,26 @@ impl Photo {
         area.queue_draw();
     }
 }
+
+#[derive(Default)]
+pub(super) struct Drawing(Option<Box<(Arc<api::Raster>, u32)>>);
+
+impl Drawing {
+    pub(super) fn changed(&mut self, photo: &Photo) -> bool {
+        let Some(Asset::Pixels(image)) = &photo.asset else {
+            self.0 = None;
+            return true;
+        };
+        if let Some((shown, fit)) = self.0.as_deref() {
+            if Arc::ptr_eq(shown, image) && *fit == photo.fit {
+                return false;
+            }
+        }
+        self.0 = Some(Box::new((image.clone(), photo.fit)));
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/desktop/raster.rs"]
+mod tests;

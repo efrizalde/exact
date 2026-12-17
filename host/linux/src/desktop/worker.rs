@@ -36,6 +36,7 @@ pub(super) struct Target {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Receipt {
     pub id: u64,
+    pub deliveries: u64,
     #[cfg(feature = "world-trial")]
     pub canvas: Option<world::Key>,
     hold: Option<(Target, u64)>,
@@ -296,7 +297,7 @@ fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
     }
 }
 
-fn project(
+fn project<const MOTION: bool>(
     fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
     ground: Option<crate::Frame>,
@@ -322,7 +323,7 @@ fn project(
     let companion = host.view.companion;
     for meta in companion.nodes.values() {
         if let Some(data) = &meta.dataset {
-            api::check_dataset(data, meta.has_gesture)?;
+            api::check_dataset_for::<MOTION>(data, meta.has_gesture)?;
         }
     }
     let symbol_ink = images
@@ -1035,6 +1036,12 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             let active = visits.active;
             // A turn can move passive leaves without publishing a new scene.
             let positions = surface.engine.presentation_offsets().map(|(id, _)| id);
+            // A reply can change a handler while its old scene waits for paint.
+            // Even a reply with identical pixels ends the contact.
+            if MOTION && receipt.deliveries != host.deliveries() {
+                changed = true;
+                hold = None;
+            }
             if can_stage
                 && (ground.is_some() || host.stale() || changed || positions != last_positions)
             {
@@ -1082,7 +1089,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                 }
                 let mut fills = Vec::new();
-                let (staged, controls, dialog) = project(
+                let (staged, controls, dialog) = project::<MOTION>(
                     &mut fills,
                     &surface,
                     ground,
@@ -1107,6 +1114,9 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(feature = "world-trial")]
                     &mut receipt,
                 )?;
+                if MOTION {
+                    receipt.deliveries = host.deliveries();
+                }
                 receipt.id += 1;
                 *serial = receipt.id;
                 receipt.hold = hold.take();
@@ -1359,18 +1369,20 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}
                 Action::Gesture(t, frame, kind)
-                    if t.visit == active && receipt.accepts(*t, *frame) =>
+                    if MOTION
+                        && live(*t)
+                        && !changed
+                        && !host.stale()
+                        && receipt.accepts(*t, *frame) =>
                 {
-                    use exact_motion::gesture::GestureCommitKind::{
-                        LongPress, PanRelease, TransformRelease,
-                    };
+                    use exact_motion::gesture::GestureCommitKind::{LongPress, PanRelease};
                     if *frame != receipt.id && !matches!(kind, PanRelease { .. }) {
                         continue;
                     }
                     if *kind == LongPress {
                         hold = Some((*t, *frame));
                     }
-                    changed |= matches!(kind, LongPress | TransformRelease { .. });
+                    changed = true;
                 }
                 Action::Dismiss(v, serial, depth)
                     if *v == active
@@ -1425,10 +1437,13 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                 }
                 #[cfg(feature = "commands")]
-                Action::Control(t, _)
+                Action::Control(t, edit)
                     if matches!(shown(*t), Some(Kind::Checkbox | Kind::Switch | Kind::Range)) =>
                 {
-                    changed = true;
+                    // An intermediate range sample with no input handler has
+                    // no revision. Restaging the old value would move the thumb.
+                    use exact_core_engine::forms::ControlEdit::Adjust;
+                    changed |= !matches!(edit, Adjust { commit: false, .. });
                 }
                 #[cfg(feature = "commands")]
                 Action::Choose(t, frame, _) => {

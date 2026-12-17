@@ -5,14 +5,78 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// Return only mounted scroll ports requested by a geometry reader.
-    pub fn next_scroll_geometry(&self, cursor: &mut usize) -> Option<ContentOwnerId> {
+    /// Requested UIKit view measurements. Bit zero selects layout regions,
+    /// bit one selects the readable content guide.
+    pub fn next_view_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u8)> {
         if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
             return None;
         }
         let session = self.session.as_ref()?;
         let snapshot = self.view.scene.snapshot();
-        while let Some(slot) = session.next_scroll_target(cursor) {
+        while let Some((slot, fields)) = session.next_view_target(cursor) {
+            let Some(node) = self.view.numbers.held(slot) else {
+                continue;
+            };
+            let Some(item) = snapshot.item(node) else {
+                continue;
+            };
+            let generation = item.node.generation;
+            if session.shown_target(&self.view.numbers, node, generation) == Some(slot) {
+                return Some((ContentOwnerId { node, generation }, fields));
+            }
+        }
+        None
+    }
+
+    pub fn update_view_geometry(
+        &mut self,
+        revision: u64,
+        owner: ContentOwnerId,
+        regions: exact_engine_api::LayoutRegions,
+        guide: Option<SafeAreaInsets>,
+    ) -> Verdict {
+        let bands = to_core_regions(regions).units();
+        if regions.present && bands.is_none() {
+            return Verdict::AppRefused;
+        }
+        let guide = if let Some(g) = guide {
+            let env = exact_core::layout_seam::LayoutEnv {
+                safe_area: [g.top, g.right, g.bottom, g.left],
+                ..Default::default()
+            };
+            let Some(edges) = env.safe_area_units() else {
+                return Verdict::AppRefused;
+            };
+            Some(edges)
+        } else {
+            None
+        };
+        self.report_geometry(revision, owner, 0, |session, slot| {
+            session.set_view_geometry(slot, owner.generation, bands, guide)
+        })
+    }
+
+    /// Return only mounted scroll ports requested by a geometry reader.
+    pub fn next_scroll_geometry(&self, cursor: &mut usize) -> Option<ContentOwnerId> {
+        if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
+            return None;
+        }
+        self.next_projected_scroll_geometry(cursor)
+            .map(|(id, _)| id)
+    }
+
+    /// The worker pins these identities to its outgoing frame. Reports still
+    /// require the matching revision to have been acknowledged.
+    pub fn next_projected_scroll_geometry(
+        &self,
+        cursor: &mut usize,
+    ) -> Option<(ContentOwnerId, Option<SafeAreaInsets>)> {
+        if !DATA {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        let snapshot = self.view.scene.snapshot();
+        while let Some((slot, edges)) = session.next_scroll_target(cursor) {
             let Some(node) = self.view.numbers.held(slot) else {
                 continue;
             };
@@ -23,7 +87,13 @@ where
             if item.node.flags & exact_scene::flag::SCROLLS != 0
                 && session.shown_target(&self.view.numbers, node, generation) == Some(slot)
             {
-                return Some(ContentOwnerId { node, generation });
+                let prior = edges.map(|[top, right, bottom, left]| SafeAreaInsets {
+                    top,
+                    right,
+                    bottom,
+                    left,
+                });
+                return Some((ContentOwnerId { node, generation }, prior));
             }
         }
         None
@@ -36,14 +106,32 @@ where
         owner: ContentOwnerId,
         adjusted: Option<SafeAreaInsets>,
     ) -> Verdict {
+        let edges = adjusted.map(|a| [a.top, a.right, a.bottom, a.left]);
+        if edges.is_some_and(|values| !values.into_iter().all(f32::is_finite)) {
+            return Verdict::AppRefused;
+        }
+        self.report_geometry(
+            revision,
+            owner,
+            exact_scene::flag::SCROLLS,
+            |session, slot| session.set_scroll_adjustment(slot, owner.generation, edges),
+        )
+    }
+
+    fn report_geometry(
+        &mut self,
+        revision: u64,
+        owner: ContentOwnerId,
+        flags: u32,
+        apply: impl FnOnce(&mut exact_core_plan::Session<DATA, SELECT>, exact_core::SlotId) -> bool,
+    ) -> Verdict {
         if !DATA || revision == 0 || self.view.status.in_flight() || self.view.status.recovering() {
             return Verdict::Idle;
         }
         let snapshot = self.view.scene.snapshot();
         if revision != snapshot.header.revision
             || !snapshot.item(owner.node).is_some_and(|item| {
-                item.node.flags & exact_scene::flag::SCROLLS != 0
-                    && item.node.generation == owner.generation
+                item.node.flags & flags == flags && item.node.generation == owner.generation
             })
         {
             return Verdict::StaleGeneration;
@@ -55,11 +143,7 @@ where
         else {
             return Verdict::StaleGeneration;
         };
-        let edges = adjusted.map(|a| [a.top, a.right, a.bottom, a.left]);
-        if edges.is_some_and(|values| !values.into_iter().all(f32::is_finite)) {
-            return Verdict::AppRefused;
-        }
-        if !session.set_scroll_adjustment(slot, owner.generation, edges) {
+        if !apply(session, slot) {
             return Verdict::Idle;
         }
         self.view.status.changed(false);

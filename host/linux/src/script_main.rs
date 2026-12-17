@@ -1,6 +1,6 @@
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
-    exact_linux::desktop::run_script()
+    exact_linux::desktop::run_script::<false>()
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -399,9 +399,12 @@ impl Lowerer<'_> {
             );
         }
         if let tags::AttrTarget::Prop(prop) = target {
-            use exact_kernel_style::safe_area::{scroll_value, SCROLL_PROPERTIES};
-            if SCROLL_PROPERTIES.contains(&prop) {
-                if !matches!(tag, "scroll" | "list") {
+            use exact_kernel_style::safe_area::{
+                inset_value, MARGIN_PROPERTIES, SCROLL_PROPERTIES,
+            };
+            let scroll = SCROLL_PROPERTIES.contains(&prop);
+            if scroll || MARGIN_PROPERTIES.contains(&prop) {
+                if scroll && !matches!(tag, "scroll" | "list") {
                     return err(
                         "lower-attr-tag",
                         format!("`{}` belongs to a scroll port", a.name),
@@ -409,12 +412,17 @@ impl Lowerer<'_> {
                     );
                 }
                 if let Expr::Str(word, _) = &a.value {
-                    if scroll_value(prop, word).is_none() {
+                    if inset_value(prop, word).is_none() {
                         let expected = match prop {
                             exact_kernel_style::PropId::ScrollInsetAdjustment => {
                                 "automatic, scrollable-axes, always or never"
                             }
                             exact_kernel_style::PropId::ScrollIndicatorAdjustment => "auto or none",
+                            exact_kernel_style::PropId::LayoutMargins
+                            | exact_kernel_style::PropId::DirectionalLayoutMargins => {
+                                "one to four point or px lengths"
+                            }
+                            _ if !scroll => "true or false",
                             _ => "one to four signed px lengths or zero",
                         };
                         return err(
@@ -681,6 +689,18 @@ impl Lowerer<'_> {
 }
 
 pub(super) fn check_owner_clearance(expanded: &[Attr]) -> Result<(), LowerError> {
+    if let Some(a) = expanded
+        .iter()
+        .find(|a| a.name == "-exact-directional-layout-margins")
+    {
+        if expanded.iter().any(|b| b.name == "-exact-layout-margins") {
+            return err(
+                "lower-attr-value",
+                "Choose either physical or directional layout margins on a view",
+                a.span,
+            );
+        }
+    }
     if let Some(a) = expanded
         .iter()
         .find(|a| a.name == "-exact-safe-area-ignore")

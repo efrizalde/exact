@@ -14,7 +14,7 @@ mod metadata;
 pub mod page;
 #[cfg(feature = "wall-clock")]
 pub mod services;
-pub use metadata::check_dataset;
+pub use metadata::{check_dataset, check_dataset_for};
 #[cfg(feature = "queries")]
 pub mod live;
 #[cfg(feature = "providers")]
@@ -125,6 +125,7 @@ pub enum Provider {
     World(World),
     Origin,
     Motion,
+    MotionWindow(MotionWindow),
     Local,
     Reads,
     Sends,
@@ -182,65 +183,7 @@ fn presenter_interactions(plan: &Plan, drawing: bool) -> (bool, bool) {
     (motion, commands)
 }
 
-impl App {
-    pub fn provider(&self, plan: &Plan) -> Provider {
-        if self.regions.is_some() {
-            return Provider::Regions;
-        }
-        if let Some(world) = self.world {
-            return Provider::World(world);
-        }
-        match &self.payload {
-            #[cfg(feature = "providers")]
-            Some(Payload::Providers(_)) => return Provider::Providers,
-            #[cfg(feature = "activities")]
-            Some(Payload::Activities(_)) => return Provider::Activities,
-            #[cfg(feature = "drawing-activities")]
-            Some(Payload::ActivityQueries(_, r)) if r.drawing.is_some() => {
-                return Provider::DrawingActivities
-            }
-            #[cfg(feature = "activity-queries")]
-            Some(Payload::ActivityQueries(..)) => return Provider::ActivityQueries,
-            #[cfg(feature = "wall-clock")]
-            Some(Payload::Facts(_)) if services::needs_clock(plan) => return Provider::TimedFacts,
-            #[cfg(feature = "facts")]
-            Some(Payload::Facts(_)) => return Provider::Facts,
-            #[cfg(feature = "signed-live")]
-            Some(Payload::Live(_)) => return Provider::Live,
-            #[cfg(feature = "queries")]
-            Some(Payload::Queries(_)) => return live::provider(plan),
-            #[cfg(feature = "script")]
-            Some(Payload::Script(_)) => return Provider::Script,
-            #[cfg(feature = "script")]
-            Some(Payload::Documents(..)) => return Provider::Documents,
-            Some(Payload::Device(_)) => return Provider::Origin,
-            #[cfg(feature = "account")]
-            Some(Payload::Account(_)) => return Provider::Account,
-            None => {}
-        }
-        let (motion, commands) = interactions(plan);
-        if motion {
-            return Provider::Motion;
-        }
-        let select = |base, interactive| if commands { interactive } else { base };
-        if self.binding.is_some() {
-            select(Provider::Local, Provider::LocalCommands)
-        } else if !self.images.remote()
-            && plan.fetches.is_empty()
-            && plan
-                .sources
-                .iter()
-                .all(|s| matches!(plan.str(s.name), "exactPage" | "exactViewport"))
-        {
-            select(Provider::Plain, Provider::Commands)
-        } else if plan.fetches.iter().any(|f| plan.str(f.method) != "GET") {
-            select(Provider::Sends, Provider::SendsCommands)
-        } else {
-            select(Provider::Reads, Provider::ReadsCommands)
-        }
-    }
-}
-
+pub use presenter::MotionWindow;
 mod presenter;
 
 #[derive(Deserialize)]
@@ -405,20 +348,47 @@ pub fn web_link(value: &str) -> bool {
     value.starts_with("https://") && read_url(base) && value.chars().all(|c| !c.is_control())
 }
 
+// Reserve host facts before matching operations. A URL cannot claim the
+// same slot and a second slot cannot masquerade as the same source.
+fn window_sources(
+    plan: &Plan,
+    provider: Provider,
+) -> Result<std::collections::BTreeSet<usize>, String> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    for (id, source) in plan.sources.iter().enumerate() {
+        let name = plan.str(source.name);
+        if !names.insert(name) {
+            return Err("duplicate Linux data source".into());
+        }
+        if matches!(name, "exactPage" | "exactViewport") {
+            if !provider.data_commands() {
+                return Err("Linux window facts require a window presenter".into());
+            }
+            ids.insert(id);
+        }
+    }
+    Ok(ids)
+}
+
 fn network(app: &App, plan: &Plan) -> Result<(), String> {
     if app.provider(plan).submits() && plan.app_id != app.id {
         return Err("use the declared app id for Linux submissions".into());
     }
-    let mut sources = std::collections::BTreeSet::new();
+    let mut sources = window_sources(plan, app.provider(plan))?;
     for call in plan.modules.iter() {
-        if call.source.0 as usize >= plan.sources.len() || !sources.insert(call.source.0) {
+        if call.source.0 as usize >= plan.sources.len() || !sources.insert(call.source.0 as usize) {
             return Err("each Linux module operation needs its own source".into());
         }
     }
     for read in plan.fetches.iter() {
         let method = plan.str(read.method);
         let body = plan.str(read.body);
-        let source = plan.sources[read.source.0 as usize].name;
+        let source = plan
+            .sources
+            .get(read.source.0 as usize)
+            .ok_or("missing Linux source")?
+            .name;
         if method != "GET" && plan.resources.iter().any(|r| r.source == source) {
             let query = match body {
                 "graphql" => {
@@ -447,7 +417,7 @@ fn network(app: &App, plan: &Plan) -> Result<(), String> {
             _ => false,
         };
         if !valid
-            || !sources.insert(read.source.0)
+            || !sources.insert(read.source.0 as usize)
             || plan.str(read.origin) == Plan::SERVING_ORIGIN
             || !read_url(plan.str(read.url))
         {
@@ -619,11 +589,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     #[cfg(not(feature = "drawing-activities"))]
     let drawing = false;
     let (motion, commands) = presenter_interactions(p, drawing);
-    if !MOTION && motion {
+    if motion && (!MOTION || !matches!(presenter, Provider::Motion | Provider::MotionWindow(_))) {
         return Err("wrong Linux host or launch mode".into());
     }
-    if (motion || !DATA)
-        && presenter != Provider::Commands
+    if !DATA
+        && presenter.base() != Provider::Commands
         && app.payload.is_none()
         && (app.binding.is_some() || !viewport_only(p) || app.images.remote())
     {
@@ -631,13 +601,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     }
     if commands || app.workspace.is_some() {
         let opens = exact_core_link::plan_uses_open_window(p);
-        match presenter {
+        match presenter.base() {
             Provider::Commands => {}
-            provider if DATA && provider.data_commands() => {
-                if opens || reads_page(p) || app.workspace.is_some() {
-                    return Err("Linux data apps need a single window without openWindow, exactPage or a workspace".into());
-                }
-            }
+            provider if DATA && provider.data_commands() => {}
             #[cfg(feature = "script")]
             Provider::Script | Provider::Documents => {}
             _ => return Err("Linux commands require a command or TypeScript presenter".into()),
@@ -673,10 +639,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     #[cfg(not(feature = "providers"))]
     let linked = false;
     if app.payload.is_some()
-        && (app.id != p.app_id
-            || app.binding.is_some()
-            || (!linked && app.images.remote())
-            || motion)
+        && (app.id != p.app_id || app.binding.is_some() || (!linked && app.images.remote()))
     {
         return Err(
             "Linux bundled providers require the declared app identity and no other provider"
@@ -1242,7 +1205,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         _ => {}
     }
     match &app.binding {
-        None if presenter == Provider::Commands
+        None if presenter.base() == Provider::Commands
             || app.regions.is_some()
             || app.world.is_some()
             || app.payload.is_some()
@@ -1252,6 +1215,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         }
         None => network(app, p),
         Some(local) => {
+            let mut slots = window_sources(p, presenter)?;
             let url = local.url.as_str();
             let item = format!("{url}/{{id}}");
             let mut expected = vec![
@@ -1263,7 +1227,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             if local.version != 1
                 || !url.starts_with("https://")
                 || url.ends_with('/')
-                || p.sources.len() != 3
+                || p.sources.len() != slots.len() + 3
                 || local.rows.is_empty()
                 || local
                     .rows
@@ -1273,6 +1237,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                 return Err("local v1 requires a nonempty list with distinct positive ids and three sources".into());
             }
             for f in p.fetches.iter() {
+                if f.source.0 as usize >= p.sources.len() || !slots.insert(f.source.0 as usize) {
+                    return Err("unbound local source".into());
+                }
                 let op = (p.str(f.method), p.str(f.url), p.str(f.body));
                 let index = expected
                     .iter()
@@ -1317,23 +1284,33 @@ impl Binding {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Header {
+struct Header<A = App> {
     schema: Option<String>,
     protocol: String,
-    app: App,
+    app: A,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<(String, usize)>,
 }
 
 pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
-    let mut body = serde_json::to_vec(&Header {
-        protocol: app.provider(plan).protocol(),
-        schema: app
-            .regions
-            .map(|p| p.digest().to_string())
-            .or_else(|| app.binding.as_ref().map(Binding::fingerprint)),
-        app: app.clone(),
-    })
+    let mut body = vec![0; 32];
+    serde_json::to_writer(
+        &mut body,
+        &Header {
+            protocol: app.provider(plan).protocol(),
+            schema: app
+                .regions
+                .map(|p| p.digest().to_string())
+                .or_else(|| app.binding.as_ref().map(Binding::fingerprint)),
+            app,
+            files: app.images.index()?,
+        },
+    )
     .map_err(|e| e.to_string())?;
     body.push(b'\n');
+    for bytes in app.images.files.values() {
+        body.extend_from_slice(bytes);
+    }
     match &app.payload {
         #[cfg(feature = "providers")]
         Some(Payload::Providers(id)) => {
@@ -1375,9 +1352,9 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         }
         None => body.extend_from_slice(&plan.encode()),
     }
-    let mut out = Sha256::digest(&body).to_vec();
-    out.extend(body);
-    Ok(out)
+    let digest = Sha256::digest(&body[32..]);
+    body[..32].copy_from_slice(&digest);
+    Ok(body)
 }
 
 pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
@@ -1408,8 +1385,10 @@ fn unpack(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
         .iter()
         .position(|&b| b == b'\n')
         .ok_or("missing package header")?;
-    let header: Header = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
-    Ok((header, &body[split + 1..]))
+    let mut header: Header = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
+    let files = std::mem::take(&mut header.files);
+    let payload = header.app.images.install(files, &body[split + 1..])?;
+    Ok((header, payload))
 }
 
 fn validate_header<const MOTION: bool, const DATA: bool>(

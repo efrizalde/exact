@@ -1,52 +1,39 @@
 use std::os::unix::fs::PermissionsExt;
 
-/// A stand-in for `xcrun` on no phone: it answers as the console did, and records what it
-/// was asked.
-struct Console(PathBuf);
-
-impl Console {
-    fn new(name: &str, body: &str) -> Self {
-        let directory =
-            std::env::temp_dir().join(format!("exact-launch-{name}-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join("console.txt"), CONSOLE).unwrap();
-        let script = directory.join("xcrun");
-        let text = format!(
-            "#!/bin/sh\ncd '{}'\necho \"$@\" >> asked\n{body}\n",
-            directory.display()
-        );
-        fs::write(&script, text).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        Self(directory)
-    }
-    fn phone(&self) -> Phone {
-        Phone {
-            xcrun: self.0.join("xcrun"),
-            device: DEVICE.into(),
-            wait: Duration::from_secs(20),
-        }
-    }
-}
-
-impl Drop for Console {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+// Run a shell directly. Executing a script just written by the test can race
+// another test forking while the script is open for writing (ETXTBSY).
+fn launch_console(body: &str, wait: Duration) -> (tempfile::TempDir, Result<Mark>) {
+    let directory = tempfile::Builder::new()
+        .prefix("phone's console ")
+        .tempdir()
+        .unwrap();
+    fs::write(directory.path().join("console.txt"), CONSOLE).unwrap();
+    let mut shell = tool_command("/bin/sh");
+    shell
+        .current_dir(directory.path())
+        .arg("-c")
+        .arg(format!("echo \"$@\" >> asked\n{body}"))
+        .arg("xcrun");
+    let phone = Phone {
+        device: DEVICE.into(),
+        wait,
+    };
+    (
+        directory,
+        phone.launch(shell, "org.example.core", "core-cold-3"),
+    )
 }
 
 #[test]
 fn a_launch_asks_the_documented_command_and_ends_as_the_app_does() {
     // The app's last act is the command's: nothing here ended it.
-    let console = Console::new(
-        "good",
+    let (directory, read) = launch_console(
         "trap 'echo signalled >> asked; exit 0' TERM INT HUP\ncat console.txt\nsleep 0.5\necho ended >> asked",
+        Duration::from_secs(20),
     );
-    let read = console
-        .phone()
-        .launch("org.example.core", "core-cold-3")
-        .unwrap();
+    let read = read.unwrap();
     assert_eq!((&*read.product, &*read.launch), ("core", "core-cold-3"));
-    let asked = fs::read_to_string(console.0.join("asked")).unwrap();
+    let asked = fs::read_to_string(directory.path().join("asked")).unwrap();
     assert_eq!(
         asked,
         format!("devicectl device process launch --device {DEVICE} --terminate-existing --console org.example.core -- --launch-mark core-cold-3\nended\n")
@@ -111,13 +98,13 @@ fn any_refused_launch_is_one_refusal_with_its_fix() {
         ),
         ("held", mark("cat; sleep 6 &"), UNENDED),
     ] {
-        let console = Console::new(name, &body);
-        let mut phone = console.phone();
-        if ["hung", "running", "held"].contains(&name) {
-            phone.wait = Duration::from_secs(2);
-        }
-        let failure = phone.launch("org.example.core", "core-cold-3").unwrap_err();
-        assert_eq!(String::from(failure), says, "{name}");
+        let seconds = if matches!(name, "hung" | "running" | "held") {
+            2
+        } else {
+            20
+        };
+        let (_, result) = launch_console(&body, Duration::from_secs(seconds));
+        assert_eq!(String::from(result.unwrap_err()), says, "{name}");
     }
     for fix in [
         "unlock the phone",

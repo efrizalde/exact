@@ -44,6 +44,10 @@ struct ExactSceneColourScope {
   var dark: UInt32
 }
 
+struct ExactSceneEntry {
+  var node: UInt32
+}
+
 struct ExactSceneNode {
   var node: UInt32
   var generation: UInt32
@@ -119,6 +123,7 @@ final class SessionView: UIView {
   func layoutSplitColumns(_ outlet: UInt32) {}
   func splitColumnNavs() -> [UINavigationController] { [] }
   func splitColumnOwner(_ nav: UINavigationController) -> (outlet: UInt32, column: UInt32)? { nil }
+  func entryGroups() -> [UInt32: [ExactSceneEntry]] { [:] }
   func layoutEntries() {}
   func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
     UIColor { traits in

@@ -1296,7 +1296,7 @@ pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool)
     })
 }
 
-pub(crate) fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
+pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
     plan.resources.iter().any(|row| {
         plan.str(row.source) == "exactGeometry"
             && plan

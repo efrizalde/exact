@@ -505,6 +505,7 @@ final class SceneScrollView: NSScrollView {
     super.viewDidMoveToWindow()
     fitRoundedClip()
     applyNavigationInsets(previous: previous)
+    if let host { host.scrollGeometry.schedule(host, node: nodeId) }
     refreshReportedRange()
   }
 
@@ -532,6 +533,7 @@ final class SceneScrollView: NSScrollView {
     } else {
       sectionHeaders.position(self)
     }
+    if let host { host.scrollGeometry.schedule(host, node: nodeId) }
     refreshReportedRange()
   }
 

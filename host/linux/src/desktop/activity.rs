@@ -430,10 +430,10 @@ mod display;
 pub(super) use display::Display;
 
 pub fn installed() -> Result<(), String> {
-    let Some((bytes, dev, entry)) = super::package(api::Provider::Activities)? else {
+    let Some((bundle, dev, entry)) = super::package(api::Provider::Activities)? else {
         return Ok(());
     };
-    let local = api::activity::decode(&bytes)?;
+    let local = bundle.decode(api::activity::decode)?;
     entry.check(&local.plan)?;
     show(local, entry, dev, ())
 }
@@ -453,14 +453,14 @@ pub(super) fn pin(path: &std::path::Path) -> Result<(std::fs::File, std::path::P
 
 #[cfg(feature = "activity-queries")]
 pub fn installed_queries() -> Result<(), String> {
-    let Some((bytes, dev, entry)) = super::package(api::Provider::ActivityQueries)? else {
+    let Some((bundle, dev, entry)) = super::package(api::Provider::ActivityQueries)? else {
         return Ok(());
     };
     let path = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(api::live::FILE);
     let (worker, pinned) = pin(&path)?;
-    let local = api::activity::decode_queries(&bytes, &pinned)?;
+    let local = bundle.decode(|data| api::activity::decode_queries(data, &pinned))?;
     entry.check(&local.plan)?;
     let (calls, supervisor) = crate::live::Queries::start(pinned)?;
     let result = show(local, entry, dev, calls);

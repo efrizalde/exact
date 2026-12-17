@@ -319,6 +319,43 @@ fn self_packaged_world_resolves_without_a_self_cycle() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_game_linked_into_the_table_keeps_its_path_to_the_same_apple_world() {
+    let root = root();
+    let out = scratch("engine-link");
+    let app = out.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let engine = app.join("engine");
+    std::os::unix::fs::symlink(&root, &engine).unwrap();
+    let worlds = BTreeMap::from([("world".to_string(), "dice".to_string())]);
+    let host = |section: &str, selected: &BTreeMap<String, String>| {
+        let manifest = format!(
+            r#"[package]
+name = "dice"
+[{section}]
+exact-apple-world = {{ path = "engine/apple/world" }}
+"#
+        );
+        fs::write(app.join("Cargo.toml"), manifest).unwrap();
+        let table = table_crate(&root, &app, selected, &out).unwrap();
+        let doc: toml::Value = toml::from_str(&fs::read_to_string(table).unwrap()).unwrap();
+        let entry = &doc["dependencies"]["exact-apple-world"];
+        PathBuf::from(entry["path"].as_str().unwrap())
+    };
+    let apple = r#"target.'cfg(target_vendor = "apple")'.dependencies"#;
+    assert_eq!(host("dependencies", &worlds), engine.join("apple/world"));
+    assert_eq!(host(apple, &worlds), engine.join("apple/world"));
+    assert_eq!(
+        host("dependencies", &plant_life_worlds()),
+        root.join("apple/world")
+    );
+    fs::remove_file(&engine).unwrap();
+    fs::create_dir_all(engine.join("apple/world")).unwrap();
+    assert_eq!(host("dependencies", &worlds), root.join("apple/world"));
+    fs::remove_dir_all(out).unwrap();
+}
+
 #[test]
 fn reserved_world_table_package_name_is_refused() {
     let out = scratch("reserved");
