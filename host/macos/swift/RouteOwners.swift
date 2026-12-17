@@ -83,7 +83,7 @@ struct AppRouteOwners {
         return nil
       }
       let cover = window.styleMask.contains(.fullSizeContentView)
-      guard let hierarchy = content.source.sample(content, host) else { return nil }
+      guard let hierarchy = content.source.sample(content, host, safe: safe) else { return nil }
       allocation = Allocation(size: size, safe: safe, cover: cover, hierarchy: hierarchy)
     }
     let previous = admitted[id.node]

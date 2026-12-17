@@ -280,6 +280,12 @@ fn seeded_image_budget_counts_pixels_even_for_an_unselected_source() {
     }
     let error = describe(dir.path(), &plan, false).unwrap_err();
     assert!(error.contains("8 megapixels"), "{error}");
+
+    // The unselected file has the same length as the first, but a corrupt signature.
+    bytes[0] ^= 1;
+    std::fs::write(assets.join("b.png"), bytes).unwrap();
+    let error = describe(dir.path(), &plan, false).unwrap_err();
+    assert!(error.contains("assets/b.png"), "{error}");
 }
 
 #[test]

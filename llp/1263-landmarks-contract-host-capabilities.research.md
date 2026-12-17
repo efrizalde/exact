@@ -386,6 +386,30 @@ The detail heading requests weight 700. At 28 points the emphasized system role 
 
 Applying a weight trait to the system font matched the native advances for all nine named weights at 17, 28 and 44 points on each host, upright and italic. Between named weights the text engine uses the continuous Core Text trait. AppKit's system font convenience method can round to a named weight. The fallback check mixes the title with an emoji at weight 650 and keeps the title's face through resizing and a cache reset.
 
+### R57. WebKit can change an edge without a resize
+
+In a visible `WKWebView` with `viewport-fit=cover`, open a sheet and vary the bottom of the enclosing controller's `additionalSafeAreaInsets` from zero to 21, then 47 points. Hold the bounds fixed. The Duo simulator reported 34, 55 and 81 points in both UIKit and CSS. The SE simulator reported 0, 21 and 47. Neither delivered a window resize. A reader listening only for resize kept its first answer until a two-point width change. Observing the CSS band followed every change, including restoration (LLP 1263.000 D2).
+
+On the open Duo simulator, a 480-point web view at the left edge reported no right inset. At the right edge the same width reported 84 points. The bottom sheet kept that right inset and the 34-point bottom inset. A centered card at 951 points reported zero local insets while the document retained both bands. On SE the large sheet began at y = 32, clearing the 20-point status area and a 12-point gap. Its local top inset was zero.
+
+### R58. A resource can be the only safe area reader
+
+In a fixed-size AppKit window, a text label read all four edges through `exactViewport()`. The content view reported 11, 31, 23 and 17 points in top, right, bottom, left order while the label kept four zeroes. The plan had no fit or style dependency. Selecting the view observer and delivering its ordinary inset report through the resource turn lets the label follow the view (LLP 1245.000 S1). A second test sends 34⅓ points before open. Rebuilding that value from layout units gives 34.328125 points and changes a comparison against 34.332.
+
+In a release UIKit app, change the session fit from cover to contain and back. The open Duo simulator reported 84 points on the right and 34 at the bottom. The SE simulator reported 20 points at the top. Both cleared every edge on contain and restored the first readings on cover. The app linked the plain inset entry point without fold or keyboard tracking.
+
+### R59. A document edge can move without a change in total clearance
+
+Open a sheet in a visible `WKWebView` and read all four `exactViewport()` edges inside the sheet. The document field selection originally refused the top, right and left edges. With those fields admitted, move 14 points of additional clearance from right to left and then 12 from bottom to top. In a 951 × 669 Duo simulator view the document reported 11, 115, 57, 17 points in top, right, bottom, left order, then 11, 101, 57, 31 and finally 23, 101, 45, 31. The centered sheet kept zero local edges. In a 375 × 667 SE simulator view, the bottom sheet cleared the top band and kept the other three document edges.
+
+On Duo, UIKit reported 2⅔ points at the top of the web view. CSS supplied 2.6666667461395264 pixels. Reading the laid out box returned 2.65625. Using the box to observe changes and reading the CSS input directly preserved the CSS value (LLP 1263.000 D2).
+
+### R60. A local AppKit reader under an obstruction
+
+In a 130-point reader with a 40-point bottom safe area, WebKit reported no obscured content and a fixed footer ended at 130. Passing the reader’s inset to WebKit moved the footer to 90 without changing the frame. Placing the frame ten points above a window edge with 50 points of clearance gave the same result. After a width change, reducing the overlap from 40 to 20 gave a 20-point difference between `100lvh` and `100svh`.
+
+At an outer width of 800, side insets of 40 and 60 reduced the page width to 700. The same document’s media query changed its height from 312 to 145 points and back on withdrawal, in both direct and worker sessions. During a separate refused delivery, a side inset change made a queued height of 75 obsolete. Retrying it before the new 40-point measurement gave two heights for the same outer width. Cancel the stale delivery when the available width changes (LLP 1253.002 D6).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

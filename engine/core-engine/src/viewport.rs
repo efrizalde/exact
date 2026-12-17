@@ -771,6 +771,7 @@ where
             || core_env.window_content.is_some()
             || core_env.screen.is_some()
             || core_env.regions.present
+            || (self.window.points.is_some() && sample_in.safe_area != inset_points(next_insets))
             || core_env.fold != default_fold
             || core_env.keyboard_height != 0.0
             || sample_in.preferences != 0

@@ -312,8 +312,8 @@ class SceneBoxView: SceneIdentifiedView {
 
   /// Write-diffed accessibility update to avoid redundant AppKit AX notifications (`LLP 1252` D3).
   func syncAccessibility(
-    role: NSAccessibility.Role, label: String, identifier: String, enabled: Bool,
-    hidden: Bool = false
+    role: NSAccessibility.Role, subrole: NSAccessibility.Subrole? = nil, label: String,
+    identifier: String, enabled: Bool, hidden: Bool = false
   ) {
     let writeRole = !hasAccessibilityState || axRole != role
     let writeLabel = !hasAccessibilityState || !axLabel.utf8.elementsEqual(label.utf8)
@@ -324,6 +324,7 @@ class SceneBoxView: SceneIdentifiedView {
     axEnabled = enabled
     axHidden = hidden
     if writeRole { setAccessibilityRole(role) }
+    if accessibilitySubrole() != subrole { setAccessibilitySubrole(subrole) }
     if writeLabel { setAccessibilityLabel(label.isEmpty ? nil : label) }
     syncMacIdentifier(identifier)
     if writeEnabled { setAccessibilityEnabled(enabled) }

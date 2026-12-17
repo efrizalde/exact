@@ -1,5 +1,6 @@
 //! Document viewport declarations and their shape projections.
 
+use super::topology::Field;
 use super::{
     keyed, platform, platforms, topology, value, viewport_placeholder, viewport_size, Checked,
     Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
@@ -11,7 +12,7 @@ pub(crate) fn viewport_field(name: &str) -> bool {
     viewport_size(name).is_some()
         || name == "pointer"
         || constant_field(name)
-        || topology::Field::named(name).is_some()
+        || Field::named(name).is_some()
 }
 
 pub(crate) fn viewport_admit(
@@ -69,8 +70,10 @@ pub(crate) fn viewport_admit(
                     ));
                 }
             }
-            if matches!(name, "keyboardHeight" | "safeAreaBottom")
-                && plan.type_(plan.field(field).ty).kind != TypeKind::Number
+            if matches!(
+                Field::named(name),
+                Some(Field::KeyboardHeight | Field::SafeArea(..))
+            ) && plan.type_(plan.field(field).ty).kind != TypeKind::Number
             {
                 return Err((row.name, format!("declare viewport.{name} as number")));
             }
@@ -147,7 +150,7 @@ fn sampled_fields(reads: &Reads) -> impl Iterator<Item = &'static str> + '_ {
 }
 
 fn viewport_sample(name: &str) -> Option<String> {
-    if let Some(field) = topology::Field::named(name) {
+    if let Some(field) = Field::named(name) {
         Some(field.read())
     } else if name == "pointer" {
         Some("platformPointerValue()".into())
@@ -267,7 +270,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let default = |name: &str| match name {
         // Browsers have no native accessibility text categories.
         "accessibilityTextSize" | "arrangementAvailable" => Ok("false".to_owned()),
-        "safeAreaBottom" => Ok("0".to_owned()),
+        _ if matches!(Field::named(name), Some(Field::SafeArea(..))) => Ok("0".to_owned()),
         "devicePixelRatio" if !optional_density => Ok("1".to_owned()),
         _ => value(&baked.field(name).expect("admitted viewport fact")),
     };
@@ -296,7 +299,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let mut keys = Vec::new();
     for (index, name) in names.iter().enumerate().filter(|(_, n)| reads.reads(n)) {
         let input = format!("v[{index}]");
-        if topology::Field::named(name).is_some() {
+        if Field::named(name).is_some() {
             if let Some(comparisons) = reads.comparisons_for(name) {
                 for comparison in comparisons {
                     keys.push(topology::viewport_comparison(
@@ -349,7 +352,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
             "devicePixelRatio" if optional_density => {
                 "n===null||(Number.isFinite(n)&&n>0)".to_owned()
             }
-            _ => match topology::Field::named(name) {
+            _ => match Field::named(name) {
                 Some(field) => field.valid("n"),
                 None => continue,
             },

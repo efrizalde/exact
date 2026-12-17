@@ -934,6 +934,10 @@ impl<const SELECT: u32> Sites<SELECT> {
                 side(sides, paint);
             }
         }
+        #[cfg(any(exact_apple_world, test))]
+        if kind == Kind::Canvas {
+            side(sides, exact_scene::Site::new(node, site.declaration));
+        }
         #[cfg(exact_native)]
         let presentation = self
             .presentation

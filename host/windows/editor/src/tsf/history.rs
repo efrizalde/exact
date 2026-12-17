@@ -196,6 +196,35 @@ impl History {
 }
 
 impl Store {
+    // A service can set the final selection after SetText or EndComposition.
+    // Committing an earlier composition can add a group without changing text.
+    pub(super) fn with_service_history(&self, grant: impl FnOnce() -> Result<()>) -> Result<()> {
+        let previous = self
+            .history
+            .borrow()
+            .as_ref()
+            .and_then(|h| h.groups.back().map(|g| g.after.revision));
+        let result = grant();
+        if let Some(group) = self
+            .history
+            .borrow_mut()
+            .as_mut()
+            .and_then(|h| h.groups.back_mut())
+        {
+            let after = &mut group.after;
+            let doc = self.document.borrow();
+            if Some(after.revision) != previous
+                && after.revision == doc.revision()
+                && doc.composition().is_none()
+            {
+                after.selection = doc.selection();
+                after.style = self.style.get();
+                after.trailing = self.trailing.get();
+            }
+        }
+        result
+    }
+
     pub fn enable_history(&self) {
         self.history
             .borrow_mut()

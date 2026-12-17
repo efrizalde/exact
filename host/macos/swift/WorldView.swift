@@ -21,7 +21,7 @@ private final class MacWorldWake {
 
 @MainActor
 final class MacWorldView: NSView, WorldGamepadHost {
-  var surfaceName: String = "world"
+  var surfaceName = ""
   var onRecord: ((String) -> Void)?
   var onRefusal: ((String) -> Void)?
   private(set) var failure: String?
@@ -158,6 +158,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
   }
 
   func mountIfNeeded() {
+    guard !surfaceName.isEmpty else { return }
     guard handle == nil, failure == nil, bounds.width > 1, bounds.height > 1 else { return }
     guard let metalLayer = self.metalLayer else { return }
     let scale = max(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)

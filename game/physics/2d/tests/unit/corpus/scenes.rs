@@ -462,9 +462,10 @@ pub(crate) fn assert_clamp_iterations(
 
 #[test]
 #[ignore = "negative controls for the hourly corpus"]
-#[should_panic(expected = "CCD iterations 3 exceed 2")]
+#[should_panic(expected = "CCD iterations 4 exceed 3")]
 fn seeded_retry_exceeds_clamp_bound() {
     assert_clamp_iterations(3, 0, 1, 0, 1., 1.);
+    assert_clamp_iterations(4, 0, 1, 0, 1., 1.);
 }
 
 #[derive(Clone, Copy, PartialEq)]

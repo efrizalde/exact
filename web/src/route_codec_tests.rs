@@ -1002,7 +1002,9 @@ console.log(JSON.stringify(out));
                 );
             }
             (rust_res, js_ok) => {
-                panic!("Rust vs JS outcome mismatch on {raw}: rust={rust_res:?}, js={js_ok:?} ({js_res})");
+                panic!(
+                    "Rust vs JS outcome mismatch on {raw}: rust={rust_res:?}, js={js_ok:?} ({js_res})"
+                );
             }
         }
     }
@@ -1019,7 +1021,7 @@ console.log(JSON.stringify(out));
 
 #[test]
 fn guarded_tab_selection_uses_the_writes_of_the_same_turn() {
-    let compiled = contract::compile(
+    check_guarded_tabs(
         r#"routes nav:
   tab home "/"
   tab other "/other":
@@ -1033,8 +1035,77 @@ component App:
   view:
     button top(nav).name press=visit
 "#,
-    )
-    .unwrap();
+        &[
+            ("/", false),
+            ("/", true),
+            ("/other", false),
+            ("/other", true),
+        ],
+        r#"function expectTab(name, url) {
+  routeGuardEnforce();
+  const top = routeTop();
+  if (nav.tab !== name || top[1] !== name || top[2] !== url)
+    throw Error('expected ' + name + ' from ' + pathname + ', got ' + JSON.stringify(top));
+}
+expectTab('home', '/');
+// A transactional action stages its slot writes until the body returns.
+edits.push([0, grant]);
+nav = routeMove('select', nav, 'other');
+for (const [, value] of edits) s0 = value;
+if (grant) expectTab('other', '/other');
+else expectTab('home', '/');
+"#,
+    );
+}
+
+#[test]
+fn guard_redirect_prunes_the_tab_it_leaves_before_the_next_selection() {
+    check_guarded_tabs(
+        r#"routes nav:
+  tab home "/"
+  tab library "/library":
+    details "/library/details":
+      when allowed else redirect home
+    shelf "/library/shelf":
+      item "/library/shelf/item":
+        when allowed else redirect home
+        preview "/library/shelf/item/preview"
+
+component App:
+  state allowed = true
+  action visit:
+    nav = select(nav, "library")
+  view:
+    button top(nav).name press=visit
+"#,
+        &[
+            ("/library/details", true),
+            ("/library/shelf/item/preview", true),
+        ],
+        r#"s0 = grant;
+routeGuardEnforce();
+const deep = pathname.endsWith('/preview');
+const expected = deep ? '/library/shelf' : '/library';
+const before = nav;
+const keep = deep ? 2 : 1;
+const lastAllowed = before.stack[keep - 1];
+if (routeTop()[2] !== pathname || lastAllowed[2] !== expected) throw Error('wrong initial stack');
+s0 = false;
+routeGuardEnforce();
+if (nav.tab !== 'home' || routeTop()[2] !== '/') throw Error('missed redirect');
+if (before.stack.length !== (deep ? 4 : 2)) throw Error('changed previous navigation snapshot');
+const retained = routeTab(nav.tabs, 'library')[1];
+if (retained.length !== keep || retained.some((entry, i) => entry !== before.stack[i])) throw Error('stale library history');
+nav = routeMove('select', nav, 'library');
+routeGuardEnforce();
+if (routeTop() !== lastAllowed || routeTop()[2] !== expected) throw Error('lost first selection');
+"#,
+    );
+}
+
+fn check_guarded_tabs(source: &str, cases: &[(&str, bool)], check: &str) {
+    let cases = serde_json::to_string(cases).unwrap();
+    let compiled = contract::compile(source).unwrap();
     let mut script = String::new();
     for development in [true, false] {
         let mut plan = Plan::new(&compiled);
@@ -1046,7 +1117,7 @@ component App:
         let session = crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
         let guards = emit_guards(&plan, &reached).unwrap();
         script.push_str(&format!(
-            r#"for (const pathname of ['/', '/other']) for (const grant of [false, true]) (() => {{
+            r#"for (const [pathname, grant] of {cases}) (() => {{
 const location = {{pathname, search: '', hash: '', origin: 'http://localhost'}};
 const history = {{state: null}}, addEventListener = () => {{}};
 const BroadcastChannel = null, localStorage = null, sessionStorage = null;
@@ -1056,19 +1127,7 @@ const r = {{set textContent(text) {{ throw Error('initial URL refused: ' + text)
 let s0 = false;
 const edits = [];
 {guards}
-function expectTab(name, url) {{
-  routeGuardEnforce();
-  const top = routeTop();
-  if (nav.tab !== name || top[1] !== name || top[2] !== url)
-    throw Error('expected ' + name + ' from ' + pathname + ', got ' + JSON.stringify(top));
-}}
-expectTab('home', '/');
-// A transactional action stages its slot writes until the body returns.
-edits.push([0, grant]);
-nav = routeMove('select', nav, 'other');
-for (const [, value] of edits) s0 = value;
-if (grant) expectTab('other', '/other');
-else expectTab('home', '/');
+{check}
 }})();
 "#
         ));

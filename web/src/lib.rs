@@ -1200,6 +1200,12 @@ fn prepare_inner(
         }
         layout_css.push_str(html_css(pointer, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.part_style, HtmlCss::StyleElement).as_ref());
+        let sheets = if census.embed.is_none() && census.fragment.is_none() {
+            routes::split::sheet_style(&plan)
+        } else {
+            ""
+        };
+        layout_css.push_str(sheets);
         layout_css.push_str(html_css(&page.animation_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.grouped_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.drag_style, HtmlCss::StyleElement).as_ref());
@@ -1213,7 +1219,7 @@ fn prepare_inner(
             | projection::styles::reads_local_inset(&page.grouped_style);
         if insets != 0 {
             let selector = options.fragment.as_ref().map_or(":root", |_| ":scope");
-            local_insets(&mut layout_css, selector, insets);
+            local_insets(&mut layout_css, selector, insets, !sheets.is_empty());
         }
         let route_css = if page.covered && page.split_style.is_empty() {
             output::covering_css(output::plan_has_tabpanel(&plan))

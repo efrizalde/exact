@@ -37,9 +37,13 @@
   [data-route-modal][navigationpresentation=modal] {
     inset:0!important;
     margin:auto!important;
-    width:min(35rem, 100vw - 64px)!important;
-    height:min(45rem, 100dvh - 64px)!important;
-    max-height:min(45rem, 100dvh - 64px)!important;
+    --sheet-clear:0px;
+    --sheet-side:max(32px, env(safe-area-inset-left,0px), env(safe-area-inset-right,0px));
+    --sheet-end:max(32px, env(safe-area-inset-top,0px), env(safe-area-inset-bottom,0px));
+    --sheet-height:min(45rem, 100dvh - 2 * var(--sheet-end));
+    width:min(35rem, 100vw - 2 * var(--sheet-side))!important;
+    height:var(--sheet-height)!important;
+    max-height:var(--sheet-height)!important;
     border-radius:32px;
   }
   [data-route-modal][navigationpresentation=modal][navigationdetent^=fit-content] {

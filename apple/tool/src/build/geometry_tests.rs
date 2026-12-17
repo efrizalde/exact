@@ -2,6 +2,37 @@ use super::owner_policy;
 use crate::selection;
 
 #[test]
+fn viewport_edges_use_the_plain_inset_report_on_both_apple_hosts() {
+    let compile = |field: &str| {
+        let source = r#"
+type V = { FIELD: number }
+component App:
+  resource v = exactViewport() as shape V
+  view:
+    text v.FIELD.toString()
+"#
+        .replace("FIELD", field);
+        contract::compile(&source).unwrap()
+    };
+    for edge in [
+        "safeAreaTop",
+        "safeAreaRight",
+        "safeAreaBottom",
+        "safeAreaLeft",
+    ] {
+        let plan = compile(edge);
+        assert!(selection::appkit_viewport(&plan), "{edge}");
+        assert!(selection::viewport(&plan), "{edge}");
+        assert!(!owner_policy(&plan).enabled);
+        assert!(!selection::fold_env(&plan));
+    }
+    let width = compile("width");
+    assert!(!selection::viewport(&width));
+    assert!(!selection::appkit_viewport(&width));
+    assert!(selection::fold_env(&compile("keyboardHeight")));
+}
+
+#[test]
 fn geometry_resource_selects_controller_and_document_observations() {
     for (field, needs_insets) in [("observations: Observed?", true), ("frame: Rect?", false)] {
         let source = r#"

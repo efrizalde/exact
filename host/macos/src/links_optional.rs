@@ -393,10 +393,8 @@ fn emit_host_init_and_window_links(selected: &SelectedPlan, swift: &mut String) 
         init_body.push_str("  let mh = MacMenuHost(); mh.host = host; host.menuHostStorage = mh\n");
     }
     if selected.dialogs {
-        init_body.push_str(
-            "  let ph = MacPopoverHost(); host.popoverHostStorage = ph\n\
-             \x20 let dh = MacDialogHost(); dh.host = host; host.dialogHostStorage = dh\n",
-        );
+        init_body
+            .push_str("  let dh = MacDialogHost(); dh.host = host; host.dialogHostStorage = dh\n");
     }
     if !selected.field {
         swift.push_str(
@@ -512,6 +510,9 @@ struct MacSectionHeaders {
     if selected.scroll {
         swift.push_str(
             r#"func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
+@MainActor func appDefersRestingPointer(_ hit: NSView?) -> Bool {
+  (hit?.enclosingScrollView as? SceneScrollView)?.isLiveScrolling == true
+}
 func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView {
   let s = SceneScrollView(nodeId: id, frame: .zero)
   s.host = host
@@ -633,6 +634,7 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
     } else {
         swift.push_str(
             r#"@inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
+@inline(__always) func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }
 @inline(__always) func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func macScrollDocumentContainer(_ view: NSView) -> NSView? { nil }
 @inline(__always) func macScrollDocumentNode(_ view: NSView) -> UInt32? { nil }
@@ -842,6 +844,7 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     } else {
         swift.push_str(
             r#"@inline(__always) func hasMacStatusItems(_ host: SessionView) -> Bool { false }
+@inline(__always) func macStatusButton(_ host: SessionView, _ id: UInt32) -> NSStatusBarButton? { nil }
 @inline(__always) func retireMacStatusItems(_ host: SessionView) {}
 "#,
         );
@@ -979,18 +982,7 @@ private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
             );
         }
         swift.push_str(
-            r#"func showAppPopover(
-  _ host: SessionView, _ dialogId: UInt32, _ content: NSView, _ anchor: NSView,
-  onClose: @escaping (UInt32) -> Void
-) {
-  (host.popoverHostStorage as? MacPopoverHost)?.show(
-    nodeId: dialogId, contentView: content,
-    relativeTo: anchor.bounds, of: anchor, onClose: onClose)
-}
-func closeAppPopover(_ host: SessionView, _ dialogId: UInt32) {
-  (host.popoverHostStorage as? MacPopoverHost)?.close(dialogId)
-}
-func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool {
+            r#"func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool {
   (host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false
 }
 func macInputWindow(_ host: SessionView) -> NSWindow? {
@@ -1080,12 +1072,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
         }
     } else {
         swift.push_str(
-            r#"@inline(__always) func showAppPopover(
-  _ host: SessionView, _ dialogId: UInt32, _ content: NSView, _ anchor: NSView,
-  onClose: @escaping (UInt32) -> Void
-) {}
-@inline(__always) func closeAppPopover(_ host: SessionView, _ dialogId: UInt32) {}
-@inline(__always) func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool { false }
+            r#"@inline(__always) func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool { false }
 @inline(__always) func macInputWindow(_ host: SessionView) -> NSWindow? { host.routeSheets.front ?? host.window }
 @inline(__always) func appDialogsPresentedCount(_ host: SessionView) -> Int { 0 }
 @inline(__always) func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }

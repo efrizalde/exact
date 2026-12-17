@@ -622,4 +622,8 @@ MainActor.assumeIsolated {
   list.resetForRecycle(oldId: 1, newId: 2, host: nil)
   precondition(NSEdgeInsetsEqual(list.contentView.contentInsets, zero))
   precondition(NSEdgeInsetsEqual(list.scrollerInsets, zero))
+  let row = NSView()
+  list.flippedDoc.addSubview(row)
+  // The pointer refresh holds hover while the row's own list is live.
+  precondition(row.enclosingScrollView === list && !list.isLiveScrolling)
 }

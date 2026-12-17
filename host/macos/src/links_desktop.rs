@@ -245,6 +245,7 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     }
 
     if selected.worlds {
+        swift.push_str(&selected.world_selector);
         swift.push_str(
             r#"@inline(__always) func isWorldSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.canvas.rawValue }
 @MainActor func makeMacWorldView() -> NSView { MacWorldView(frame: .zero) }
@@ -252,8 +253,10 @@ func prepareMacVideoSnapshot(_ view: NSView) {
 @MainActor func configureMacWorldView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool {
   guard let wv = view as? MacWorldView else { return false }
   if wv.onRecord == nil {
-    let rawName = snapshot.name(id)
-    let surface = rawName.isEmpty ? "world" : rawName
+    guard let surface = worldSurface(snapshot.row(id, .site)) else {
+      NSLog("Exact world refusal: missing canvas surface for node %u", id)
+      return true
+    }
     wv.surfaceName = surface
     wv.onRecord = { [weak host] json in
       guard let host, let s = host.session else { return }

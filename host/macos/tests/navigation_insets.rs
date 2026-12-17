@@ -22,6 +22,10 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         "final class SceneScrollView: NSScrollView",
         "final class SceneScrollView: RecordingScrollView",
     );
+    let input = include_str!("../swift/Input.swift");
+    assert!(input.contains("OutsideOfEventStream, resting: true)"));
+    assert!(input.contains("if resting, appDefersRestingPointer(hit) { return }"));
+    assert!(!input.contains("SceneScrollView"));
     run_appkit(&[
         &scroll,
         include_str!("../swift/SectionHeaders.swift"),
@@ -85,6 +89,15 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);
+    assert!(
+        swift.contains("(hit?.enclosingScrollView as? SceneScrollView)?.isLiveScrolling == true")
+    );
+    let label = contract::compile("component App\n  view\n    text \"Plain\"\n").unwrap();
+    let no_scroll = select_for_plan(&label, &cfg, true);
+    assert!(!no_scroll.scroll);
+    let links = emit_links(&no_scroll).1;
+    assert!(links.contains("func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }"));
+    assert!(!links.contains("SceneScrollView"));
     let plain =
         contract::compile("component App\n  view\n    scroll height=120\n      text \"Plain\"\n")
             .unwrap();

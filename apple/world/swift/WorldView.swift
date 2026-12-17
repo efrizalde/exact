@@ -62,7 +62,7 @@ class WorldView: UIView, WorldGamepadHost {
   var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
   /// Declared surface name routed to `exactSurface(<name>)` and `postMessage(..., <name>)`.
-  var surfaceName: String = "world"
+  var surfaceName = ""
 
   /// Called on the main thread when a fresher coalesced HUD JSON record arrives.
   var onRecord: ((String) -> Void)?
@@ -155,6 +155,7 @@ class WorldView: UIView, WorldGamepadHost {
 
   /// Mounts the underlying Rust world frame thread onto this view's `CAMetalLayer`.
   func mountIfNeeded() {
+    guard !surfaceName.isEmpty else { return }
     guard handle == nil, failure == nil else { return }
     let scale = max(window?.screen.scale ?? traitCollection.displayScale, 1.0)
     let widthPx = max(UInt32((bounds.width * scale).rounded()), 1)

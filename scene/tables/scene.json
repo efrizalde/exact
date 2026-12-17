@@ -165,12 +165,14 @@
     {
       "name": "application",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "article",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -195,6 +197,7 @@
     {
       "name": "cell",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false
     },
@@ -218,12 +221,14 @@
     {
       "name": "code",
       "uikit": null,
+      "appkit": "",
       "name_from": "prohibited",
       "control": false
     },
     {
       "name": "columnheader",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false
     },
@@ -243,6 +248,7 @@
     {
       "name": "complementary",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -337,6 +343,7 @@
     {
       "name": "grid",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false,
       "contains": [
@@ -347,6 +354,7 @@
     {
       "name": "gridcell",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": true
     },
@@ -407,6 +415,7 @@
     {
       "name": "main",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -477,18 +486,21 @@
     {
       "name": "meter",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "navigation",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "note",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -564,6 +576,7 @@
     {
       "name": "row",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false,
       "contains": [
@@ -576,6 +589,7 @@
     {
       "name": "rowgroup",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false,
       "contains": [
@@ -585,6 +599,7 @@
     {
       "name": "rowheader",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false
     },
@@ -597,12 +612,14 @@
     {
       "name": "search",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "searchbox",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": true
     },
@@ -715,6 +732,7 @@
     {
       "name": "table",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false,
       "contains": [
@@ -769,18 +787,21 @@
     {
       "name": "toolbar",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "tooltip",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false
     },
     {
       "name": "tree",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false,
       "contains": [
@@ -801,6 +822,7 @@
     {
       "name": "treeitem",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": true
     }

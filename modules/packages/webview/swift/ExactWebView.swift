@@ -159,12 +159,19 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     let stamp = probe
     guard finished, !detached, onContentHeight != nil else { return }
     let world = WKContentWorld.world(name: "exact.webview.measure")
+    var viewportWidth = webView.bounds.width
+    #if os(macOS)
+      if #available(macOS 26.0, *) {
+        let edges = webView.obscuredContentInsets
+        viewportWidth -= edges.left + edges.right
+      }
+    #endif
     // The root scroll height includes the current viewport, so it cannot report a shrink.
     let expression =
       local
       ? """
       (() => {
-        if (Math.abs(innerWidth - \(webView.bounds.width)) >= 1) return null;
+        if (Math.abs(innerWidth - \(viewportWidth)) >= 1) return null;
         const body = document.body;
         if (!body) return 0;
         const html = document.documentElement;
@@ -362,13 +369,18 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
 
     private func report(_ next: Float, _ send: @escaping @MainActor (Float, Float) -> Bool) {
       retry?.cancel()
+      retry = nil
       height = next
       let measuredWidth = width
       guard !send(measuredWidth, next) else { return }
-      retry = Task { @MainActor in
+      retry = Task { @MainActor [weak self] in
         while !Task.isCancelled {
           do { try await Task.sleep(nanoseconds: 1_000_000) } catch { return }
-          if Task.isCancelled || send(measuredWidth, next) { return }
+          if Task.isCancelled { return }
+          if send(measuredWidth, next) {
+            if !Task.isCancelled { self?.retry = nil }
+            return
+          }
         }
       }
     }
@@ -414,10 +426,57 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       }
     }
 
+    private var safeAreaObservation: NSKeyValueObservation?
+    private var viewportSize: CGSize?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      viewportSize = nil
+      if window != nil { needsLayout = true }
+    }
+
+    private func updateViewport(_ web: WKWebView) {
+      guard window != nil, !bounds.isEmpty else { return }
+      let current = safeAreaInsets
+      if #available(macOS 26.0, *) {
+        let old = web.obscuredContentInsets
+        if !NSEdgeInsetsEqual(old, current) {
+          web.obscuredContentInsets = current
+          if old.left + old.right != current.left + current.right {
+            if let retry {
+              retry.cancel()
+              self.retry = nil
+              height = nil
+            }
+            measureAfterLayout = true
+          }
+        }
+      }
+      // WebKit owns the range used by large and small CSS viewport units.
+      // A new document, window or allocation starts at its own current edges.
+      if #available(macOS 13.0, *) {
+        func extend(_ prior: NSEdgeInsets, _ pick: (CGFloat, CGFloat) -> CGFloat) -> NSEdgeInsets {
+          guard viewportSize == bounds.size else { return current }
+          return NSEdgeInsets(
+            top: pick(prior.top, current.top), left: pick(prior.left, current.left),
+            bottom: pick(prior.bottom, current.bottom), right: pick(prior.right, current.right))
+        }
+        let low = extend(web.minimumViewportInset, min)
+        let high = extend(web.maximumViewportInset, max)
+        viewportSize = bounds.size
+        if !NSEdgeInsetsEqual(low, web.minimumViewportInset)
+          || !NSEdgeInsetsEqual(high, web.maximumViewportInset)
+        {
+          web.setMinimumViewportInset(low, maximumViewportInset: high)
+        }
+      }
+    }
+
     override func layout() {
       super.layout()
       guard let content else { return }
       if content.frame != bounds { content.frame = bounds }
+      updateViewport(content)
       if measureAfterLayout {
         measureAfterLayout = false
         gate?.measure(content)
@@ -427,6 +486,8 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     func detach() {
       retry?.cancel()
       retry = nil
+      safeAreaObservation = nil
+      viewportSize = nil
       measureAfterLayout = false
       pending?.cancel()
       pending = nil
@@ -540,6 +601,17 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
           }
           self.content = view
           self.addSubview(view)
+          self.safeAreaObservation = self.observe(\.safeAreaInsets) { [weak view] reader, _ in
+            guard let view, reader.window != nil else { return }
+            // A surrounding clip can scroll past unchanged edges.
+            if #available(macOS 26.0, *),
+              NSEdgeInsetsEqual(view.obscuredContentInsets, reader.safeAreaInsets)
+            {
+              return
+            }
+            reader.needsLayout = true
+          }
+          self.updateViewport(view)
           let policyMeta = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(csp)\">"
           view.loadHTMLString("<!doctype html>" + policyMeta + body, baseURL: nil)
         } catch {

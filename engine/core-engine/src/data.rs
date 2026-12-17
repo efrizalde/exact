@@ -833,7 +833,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 session.set_change_key(Some(now));
             }
         }
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         let old_slots = self.dev_snapshot_slots();
         let (verdict, writes) = self.land_reply(cap, reply, live_now);
         #[cfg(not(exact_core_no_std))]
@@ -857,7 +857,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(not(exact_core_no_std))]
         {
             self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-            #[cfg(feature = "development")]
+            #[cfg(all(feature = "development", not(exact_core_product)))]
             if let Some(old_slots) = old_slots {
                 let turn = self.recorded() - 1;
                 self.patch_dev_detail(turn, None, None, old_slots, false);
@@ -896,14 +896,14 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             session.set_change_key(arrival.map(|a| a.ms()));
         }
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         let old_slots = self.dev_snapshot_slots();
         let (verdict, writes) = self.land_reply(cap, reply, target);
         if let Some(session) = self.session.as_mut() {
             session.set_change_key(None);
         }
         self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         if let Some(old_slots) = old_slots {
             let turn = self.recorded() - 1;
             self.patch_dev_detail(turn, None, None, old_slots, false);
@@ -1204,7 +1204,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 });
             }
         };
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         let mut pcs = Vec::with_capacity(receipt.writes.len());
         for &slot in &receipt.writes {
             writes.push(journal::write(
@@ -1212,7 +1212,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 slot,
                 session.slot(slot).expect("committed slot"),
             ));
-            #[cfg(feature = "development")]
+            #[cfg(all(feature = "development", not(exact_core_product)))]
             pcs.push(session.last_write_pc(slot));
         }
         if let Some(answer) = value.as_ref().filter(|_| http && receipt.answer_committed) {
@@ -1309,7 +1309,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         let (did_reset, opened) =
             Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         if !pcs.is_empty() {
             self.attach_write_sources(&mut writes, &pcs);
         }
