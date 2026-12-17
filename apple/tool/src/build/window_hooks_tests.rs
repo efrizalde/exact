@@ -85,21 +85,14 @@ component Huge
     text "Huge"
 "#;
     let plan = contract::compile(src).unwrap();
+    assert!(owner_policy(&plan).enabled);
+    let fixed = contract::compile(&src.replace("fit-content ", "")).unwrap();
+    assert!(!owner_policy(&fixed).enabled);
     let specs = route_detent_specs(&plan);
     assert_eq!(specs.len(), 3);
     assert_eq!(specs[0], (2, vec!["medium".into(), "large".into()]));
-    assert_eq!(
-        specs[1],
-        (
-            3,
-            vec![
-                "240".into(),
-                "60%".into(),
-                "fit-content".into(),
-                "large".into(),
-            ]
-        )
-    );
+    assert_eq!(specs[1].0, 3);
+    assert_eq!(specs[1].1, ["240", "60%", "fit-content", "large"]);
     assert_eq!(specs[2], (4, vec!["1e70".into()]));
     let mut out = String::new();
     emit_session_hooks(&mut out, true, false, false, false, false, &[], &specs);

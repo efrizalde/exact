@@ -183,7 +183,7 @@ final class SceneScrollView: NSScrollView {
   var isLiveScrolling = false {
     didSet {
       if !isLiveScrolling {
-        listAnchor?.liveStart = nil
+        discardDeferredPlacement()
         flippedDoc.finishOrder()
       }
     }
@@ -736,10 +736,15 @@ final class SceneScrollView: NSScrollView {
       self, allowQuiet: isLiveScrolling || revealing, interactive: isLiveScrolling)
   }
 
+  func discardDeferredPlacement() {
+    pendingPosition = nil
+    pendingShift = 0
+    listAnchor?.liveStart = nil
+  }
+
   // Classify the original gap and the pinned end before applying either
   // movement. A row insertion can exactly cancel a change in padding.
-  private func takeReadingShift() -> CGFloat {
-    defer { pendingShift = 0 }
+  private func readingShift() -> CGFloat {
     guard let listAnchor, pendingShift != 0 || listAnchor.liveStart != nil,
       host?.snapshot?.node(nodeId)?.generation == listAnchor.generation
     else { return 0 }
@@ -801,10 +806,9 @@ final class SceneScrollView: NSScrollView {
   }
 
   private func finishScrollSettle(scripted: Bool) {
-    let shift = takeReadingShift()
+    let shift = readingShift()
     let align = scripted || movedGeneration != nil || shift != 0
     let original = pendingPosition
-    pendingPosition = nil
     if let original, let host, host.snapshot?.node(nodeId)?.generation == original.generation {
       if original.following, shift == 0,
         original.limit != contentView.scrollRange.height
@@ -1059,8 +1063,6 @@ final class SceneScrollView: NSScrollView {
     measuredPort = .zero
     listRowCount = 0
     listAnchor = nil
-    pendingShift = 0
-    pendingPosition = nil
     nodeId = newId
     incarnation &+= 1
     snapAxis = 0

@@ -632,6 +632,17 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   hits. Han and Hangul can touch within the same run. If Han and
   another label script occur together, also try the same rule with
   just the two Han ranges as labels. Keep the counts separate.
+  Also count halfwidth katakana and Hangul (U+FF66–FFDC) and the
+  [Unicode scripts](../text/tables/src/lib.rs) Bopomofo, Braille,
+  Canadian Aboriginal, Cherokee, Ethiopic, Han, Vai and Yi. This
+  includes compatibility ideographs. For Han outside the Basic
+  Multilingual Plane, sample runs of surrogate pairs separately.
+  Count a run if its first scalar is Han. Keep both units of every
+  pair in the key. All label samples also recognize a zero-width
+  space, line separator or paragraph separator before a label.
+  An ordinary space, digit or nonbreaking space alone does not
+  qualify. In numbered districts Windows can request a different
+  suffix for every character.
   Discard the samples before measurement. Only a matching whole request
   can supply a font.
 - On a worker, also reuse whole requests for recurring pairs of short
@@ -836,6 +847,23 @@ of four tab-terminated names (東京, 新宿, 品川, 北区), first paint fell
 from 22.75 to 10.21 ms and typing from 21.89 to 9.19 ms. Compare
 the caret, text service hit, selection and pixels with fresh layout
 after Undo and Redo. These times exclude presentation.
+
+[Compare both caret edges](../host/windows/editor/tests/shaping/reference.rs)
+at every UTF-16 position before and after inserting a letter and emoji.
+For numbered stations include U+200B, U+2028 and U+2029. Check
+ordinary spaces, nonbreaking spaces, distinct names and emoji as
+controls. Verify each reused face, length and scale against a direct
+system request in a separate run.
+
+In a 406 × 110 field, run the [two-keystroke check](../host/windows/tests/multiline/reflow/dense.rs)
+with 14 samples of 6,080 to 7,124 units at 96 and 192 DPI. Use four
+optimized build pairs and reverse order for the middle two. Discard
+one trial per sample, scale and build, then keep two. On Windows 11
+x64 the median through local flush across 224 pairs fell from 9.88
+to 6.01 ms. The 213th sorted time fell from 16.17 to 9.51 ms. With
+420 copies of three numbered stations separated from their numbers
+by U+200B, median time fell from 15.88 to 9.49 ms. These times
+exclude keyboard hardware and display refresh.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
 per field. Pass only text and DirectWrite formatting. [Invalidate the

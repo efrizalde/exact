@@ -9,7 +9,7 @@ fn check(app: &exact_linux_api::App, plan: &exact_plan::Plan, name: &str) {
     assert_eq!(presenter.runner(), format!("exact-linux-{name}-motion"));
     assert!(presenter
         .protocol()
-        .ends_with(&format!("/{name}-motion-v1")));
+        .ends_with(&format!("/{name}-motion-v2")));
     let package = encode(app, plan).unwrap();
     assert!(decode_desktop::<false, true>(&package).is_err());
     let calls = matches!(name, "script" | "documents");
@@ -45,18 +45,16 @@ fn seeded_interactive_motion_keeps_window_and_network_authority() {
     );
     let plan = contract::compile(&remote).unwrap();
     check(&describe(dir, &plan, false).unwrap(), &plan, "reads");
-    for invalid in [
-        remote.replace("https:", "http:"),
-        remote
-            .replace(
-                "note \"/note\"",
-                "note \"/note\":\n    when signedIn else redirect home",
-            )
-            .replace("  state edits", "  state signedIn = true\n  state edits"),
-    ] {
-        let plan = contract::compile(&invalid).unwrap();
-        assert!(describe(dir, &plan, false).is_err());
-    }
+    let invalid = contract::compile(&remote.replace("https:", "http:")).unwrap();
+    assert!(describe(dir, &invalid, false).is_err());
+    let guarded = remote
+        .replace(
+            "note \"/note\"",
+            "note \"/note\":\n    when signedIn else redirect home",
+        )
+        .replace("  state edits", "  state signedIn = true\n  state edits");
+    let plan = contract::compile(&guarded).unwrap();
+    check(&describe(dir, &plan, false).unwrap(), &plan, "reads");
 }
 
 #[test]

@@ -505,18 +505,16 @@ final class SessionView: UIView {
 
 // Concrete Links.swift hooks matching apple/tool/src/build/swift_hooks.rs when fold_env == true.
 @MainActor func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }
-@MainActor func foldSampleNeedsReport(_ view: SessionView) -> Bool {
-  FoldHost.ensure(on: view).needsReport(for: view)
-}
 @MainActor func sendViewportSample(
   _ view: SessionView,
   _ session: UnsafeMutableRawPointer,
   _ size: CGSize,
   _ font: Float,
-  _ insets: ExactSafeAreaInsets
-) -> Int32 {
+  _ insets: ExactSafeAreaInsets,
+  _ changed: Bool
+) -> Int32? {
   FoldHost.ensure(on: view).sendSample(
-    session: session, view: view, size: size, font: font, insets: insets)
+    session: session, view: view, size: size, font: font, insets: insets, changed: changed)
 }
 @MainActor func engineSplitColumnFrames(
   _ view: SessionView, activeCols: [UInt32], height: CGFloat
@@ -710,7 +708,7 @@ struct FoldHostProbeMain {
     check(err2 == nil, "second prepareOpeningViewport failed: \(String(describing: err2))")
     check(probe_sample_calls() == 1, "unchanged geometry/fold/regions must not re-send sample; got \(probe_sample_calls())")
 
-    // Changing layoutMargins at fixed 951x669 size MUST trigger foldSampleNeedsReport -> second sample!
+    // A margin change at a fixed size still sends exactly one fresh sample.
     view.layoutMargins = UIEdgeInsets(top: 24, left: 20, bottom: 22, right: 20)
     view.layoutIfNeeded()
     if #available(iOS 26.0, *) {
@@ -787,10 +785,7 @@ struct FoldHostProbeMain {
     let rtl = content.effectiveUserInterfaceLayoutDirection == .rightToLeft
     check(probe_min_left() == Float(rtl ? minimum.trailing : minimum.leading) &&
       probe_min_right() == Float(rtl ? minimum.leading : minimum.trailing), "controller minimums")
-    controller.viewRespectsSystemMinimumLayoutMargins = false
-    content.layoutMarginsDidChange()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-    check(probe_min_left() == 0 && probe_min_right() == 0, "explicit zero minimums")
+    verifyControllerMinimum(view, controller)
     verifyNativeChain(view, content)
     verifyDocumentChain()
     let beforeBurst = probe_owner_calls()
@@ -823,9 +818,9 @@ struct FoldHostProbeMain {
       content.safeAreaInsetsDidChange()
     }
     content.layoutSubviews()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    drainOwnerReports()
     check(probe_owner_calls() == beforeNext + 2 && probe_owner().safe_area.top == 106,
-      "applying the first report suppressed the next layout")
+      "expected two owner reports ending at 106, got \(probe_owner_calls() - beforeNext) at \(probe_owner().safe_area.top)")
 
     sheetInsets()
 
@@ -1331,6 +1326,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
                 &root.join("apple/swift/NativeChain.swift"),
                 &root.join("apple/swift/ViewGeometry.swift"),
                 &root.join("apple/swift/ViewMargins.swift"),
+                &root.join("apple/swift/ControllerMargins.swift"),
                 &harness_path,
             ],
             out,

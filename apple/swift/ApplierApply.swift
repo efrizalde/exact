@@ -317,6 +317,7 @@ extension SessionView {
           gates.formUnion(snapshot.subtree(changedEntries))
         }
       }
+      syncControllerMargins(self, revision, navChanged)
       #if BACK_GUARDS
         if backGuardsActive { applyBackGuards(revision.entries) }
       #endif
@@ -1464,4 +1465,5 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 
 @inline(__always) private func applySystemBars<T: UIView>(_: T, _: Revision) {}
 
+@inline(__always) private func syncControllerMargins<T: UIView>(_: T, _: Revision, _: Bool) {}
 @inline(__always) private func applyViewMargins<T: UIView>(_: T, _: UIView, _: UInt32) {}

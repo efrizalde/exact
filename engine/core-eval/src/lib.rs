@@ -1017,13 +1017,12 @@ pub fn lower(bytes: &[u8]) -> Result<Vec<Step>, String> {
     Ok(steps)
 }
 
-/// A compiler emits the selected roots as a Rust expression. A product
-/// evaluates the resulting slice directly, without linking the resolver.
-pub fn linked_body(bytes: &[u8]) -> Result<String, String> {
+/// Append the selected steps to the product source without linking the resolver.
+pub fn write_linked_body(bytes: &[u8], source: &mut String) -> Result<(), String> {
     use core::fmt::Write;
-    let mut source = String::from("&[\n");
     let mut names = Vec::new();
     let steps = resolve(bytes, |name| names.push(name))?;
+    source.push_str("&[\n");
     for (step, name) in steps.iter().zip(names) {
         writeln!(
             source,
@@ -1032,8 +1031,8 @@ pub fn linked_body(bytes: &[u8]) -> Result<String, String> {
         )
         .unwrap();
     }
-    source.push_str("]\n");
-    Ok(source)
+    source.push(']');
+    Ok(())
 }
 
 /// Canonical `Opcode::Eq` value equality (`LLP 1223.002` D1): IEEE-754 numbers

@@ -169,6 +169,8 @@ pub struct PaintInputs<'a> {
     pub rotation: Option<Rotation>,
     /// An authored none cancels playback without discarding the latest pose.
     pub skip_transition: [bool; 2],
+    /// The duration a mount's layout choice selects, in seconds.
+    pub layout_duration: Option<f32>,
     /// Position of the authored pivot relative to the centre of the mounted box.
     pub scale_origin: Option<[f32; 2]>,
     pub color_scheme: Option<u8>,
@@ -467,6 +469,13 @@ impl PaintOp {
             field: PaintField::Transition,
             value: PaintValue::Fit(layout.into()),
             apply: |out, [layout, _], _, _| out.skip_transition[usize::from(layout != 0)] = true,
+        }
+    }
+    pub fn layout_duration(bits: u32) -> Self {
+        Self {
+            field: PaintField::Transition,
+            value: PaintValue::Points(bits),
+            apply: |out, [bits, _], _, _| out.layout_duration = Some(f32::from_bits(bits)),
         }
     }
     pub fn accent_color(accent: ScopeColor) -> Self {

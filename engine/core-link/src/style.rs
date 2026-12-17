@@ -243,8 +243,15 @@ fn set(
         )));
     }
     if matches!(id, K::Transition | K::LayoutTransition) {
-        if value.as_str()?.trim() != "none" {
-            return Some(Declaration::Clear);
+        let text = value.as_str()?.trim();
+        if text != "none" {
+            // A layout choice carries its duration; the plan fixed the rest of its timing.
+            let seconds = (id == K::LayoutTransition)
+                .then(|| exact_core_plan::presentation::layout_duration(text))
+                .flatten();
+            return Some(seconds.map_or(Declaration::Clear, |s| {
+                Declaration::Paint(super::paint::PaintOp::layout_duration(s.to_bits()))
+            }));
         }
         return Some(Declaration::Paint(super::paint::PaintOp::skip_transition(
             id == K::LayoutTransition,

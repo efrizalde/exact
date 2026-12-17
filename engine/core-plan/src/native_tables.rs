@@ -664,7 +664,7 @@ mod rows {
             exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
         }
         if let Some(set) = props.carried() {
-            // Skip both families for the common case without native inset overrides.
+            // Skip inset declarations for the common case without native inset overrides.
             let last = set.rows().last().map_or(0, |(key, _)| *key);
             if last >= PropId::ScrollInsetAdjustment as u16 {
                 use exact_schema::safe_area::{
@@ -684,6 +684,11 @@ mod rows {
                     Some(InsetValue::Edges(edges)) => edges,
                     _ => [0.; 4],
                 };
+                if let Some(value) = read(PropId::RespectsSystemMinimumLayoutMargins) {
+                    let row = exact_scene::ControllerMargins::new(node, choice(Some(value)));
+                    exact_scene::ControllerMargins::of_mut(sides)
+                        .insert(row.key(), (row, String::new()));
+                }
                 if last >= PropId::LayoutMargins as u16 {
                     let values = MARGIN_PROPERTIES.map(read);
                     // Keep a declared unset on the view tier. UIKit's getters

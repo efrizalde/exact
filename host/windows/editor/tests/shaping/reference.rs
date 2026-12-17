@@ -501,6 +501,47 @@ mod local {
     }
 
     #[test]
+    fn seeded_repeated_labels_use_whole_font_requests_across_scripts() -> Result<()> {
+        for phrase in [
+            "1\u{200b}東京 2\u{200b}新宿 3\u{200b}品川 ",
+            "1\u{2028}東京 2\u{2029}新宿 ",
+            "Name 𠀀𠀁 City 𠀂𠀃 ",
+            "Stop 金老 Place 樂金 ",
+            "Station ﾄｳｷｮｳ City ｼﾝｼﾞｭｸ ",
+            "Label ﾡﾢﾣ Code ﾤﾥﾦ ",
+            "Label ㄅㄆㄇㄈ Help ㄚㄛㄜ ",
+            "Name ⠝⠁⠍⠑ Code ⠉⠕⠙⠑ ",
+            "ከተማ City መንገድ Street ስም Name ",
+            "City ᐃᖃᓗᐃᑦ Name ᓄᓇᕗᑦ ",
+            "Name ᏣᎳᎩ Home ᎣᏏᏲ ",
+            "Name ꆈꌠꉙ City ꆈꌠ ",
+            "Name ꕙꔤ City ꕢꕎ ",
+        ] {
+            let mut text: Vec<_> = phrase.repeat(64).encode_utf16().collect();
+            assert!(frequent(&text), "{phrase}");
+            assert!(!frequent(&text[..511]));
+            compare_layout(&text)?;
+            let middle = text.len() / 2;
+            text.splice(middle..middle, "X🦊".encode_utf16());
+            compare_layout(&text)?;
+        }
+        for text in [
+            "1\u{a0}東京 2\u{202f}新宿 3　品川 4-北区 ".repeat(64),
+            "🔴 Red 🟢 Green 🟡 Yellow ".repeat(64),
+            "1 𠀀𠀁 2 𠀂𠀃 ".repeat(64),
+            (0..256)
+                .map(|i| format!("A {} ", char::from_u32(0x20000 + i).unwrap()))
+                .collect(),
+            (0..128)
+                .map(|i| format!("1\u{200b}北{} ", char::from_u32(0x4e00 + i).unwrap()))
+                .collect(),
+        ] {
+            assert!(!frequent(&text.encode_utf16().collect::<Vec<_>>()));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn seeded_worker_eligibility_is_independent_of_reuse() {
         let unique = (0..256)
             .map(|n| format!("Bus {n} 北{} ", char::from_u32(0x4e00 + n).unwrap()))

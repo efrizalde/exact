@@ -8,7 +8,7 @@ where
     /// Requested UIKit view measurements. Bit zero selects layout regions,
     /// bit one selects the readable content guide.
     pub fn next_view_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u8)> {
-        if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
+        if self.view.status.in_flight() || self.view.status.recovering() {
             return None;
         }
         let session = self.session.as_ref()?;
@@ -106,6 +106,9 @@ where
         owner: ContentOwnerId,
         adjusted: Option<SafeAreaInsets>,
     ) -> Verdict {
+        if !DATA {
+            return Verdict::Idle;
+        }
         let edges = adjusted.map(|a| [a.top, a.right, a.bottom, a.left]);
         if edges.is_some_and(|values| !values.into_iter().all(f32::is_finite)) {
             return Verdict::AppRefused;
@@ -125,7 +128,7 @@ where
         flags: u32,
         apply: impl FnOnce(&mut exact_core_plan::Session<DATA, SELECT>, exact_core::SlotId) -> bool,
     ) -> Verdict {
-        if !DATA || revision == 0 || self.view.status.in_flight() || self.view.status.recovering() {
+        if revision == 0 || self.view.status.in_flight() || self.view.status.recovering() {
             return Verdict::Idle;
         }
         let snapshot = self.view.scene.snapshot();

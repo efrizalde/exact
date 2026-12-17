@@ -1,6 +1,7 @@
 // The keyboard comparison without a browser: the emitted elements and attributes against the
 // scene's role, focus order and disabled flag. What Tab, Enter and Space do to an element is
 // HTML's rule for that element; a key handled only by script is not the platform's control.
+import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -9,7 +10,7 @@ import {compareFrame,comparisons} from './comparison.mjs';
 import {documentFor} from './routes-publication.mjs';
 import {documentScripts,runScripts} from './routes-hostless.mjs';
 import awaited from './keyboard-awaited.json';
-export const dimensions={hostless:['element','order'],chrome:['tab','enter','space','accessibility']};
+const dimensions={hostless:['element','order'],chrome:['tab','enter','space','accessibility']};
 export function documentOf(site,entry){
   const table=join(site,'routes.json');return existsSync(table)?documentFor(JSON.parse(readFileSync(table)),entry).document:'index.html';
 }
@@ -50,7 +51,7 @@ async function open(c,site){
   const move=url=>{location.href=new URL(url,location).href;};
   const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={state};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state});},go(){}};
   let state;const navigation={currentEntry:{index:0,key:'0',getState:()=>state},entries:()=>[],updateCurrentEntry:s=>state=s.state,addEventListener(){}};
-  const context=vm.createContext({document,location,history,navigation,scrollTo(){},console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,queueMicrotask,Response,TextDecoder,
+  const context=vm.createContext({document,location,history,navigation,scrollTo(){},console,crypto,URL,URLSearchParams,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,queueMicrotask,Response,TextDecoder,
     exactClockNow:()=>0,addEventListener(){},removeEventListener(){},
     fetch(url){const body=c.replies[url];return body===undefined?new Promise(()=>{}):Promise.resolve(new Response(JSON.stringify(body),{status:200}));},
   });
@@ -69,14 +70,53 @@ export async function compareHostless(c,site,dimension){
 }
 export const rows=(input,kind)=>input.cases.flatMap(c=>dimensions[kind].map(d=>({name:`${c.name} ${d}`,c,d})));
 export const listed=kind=>awaited.filter(w=>dimensions[kind].includes(w.check.split(' ').at(-1)));
+const note = id => id.startsWith('row-');
+const changeElements = (matches, changed) => nodes => nodes.map(n => matches(n.id) ? {...n, ...changed} : n);
+const changes = {
+  'not-focusable': {
+    element: changeElements(note, {focusable:false}),
+    tab: ids => ids.filter(id => !note(id)),
+  },
+  'tabindex-reorders': {
+    tab: ids => ['open', ...ids.filter(id => id !== 'open')],
+  },
+  'click-without-keys': {
+    element: changeElements(note, {activation:'pointer'}),
+    press: keys => Object.fromEntries(Object.entries(keys).map(([id, value]) => [id, note(id) ? false : value])),
+  },
+  'disabled-activates': {
+    element: changeElements(id => id === 'unavailable', {focusable:true, disabled:false, activation:'native'}),
+    tab: (ids, c) => c.nodes.map(n => n.id).filter(id => id === 'unavailable' || ids.includes(id)),
+    press: keys => ({...keys, unavailable:true}),
+    accessibility: tree => ({...tree, unavailable:{...tree.unavailable, disabled:false}}),
+  },
+};
+export async function checkSeeds(input, kind, compare) {
+  const carrier = kind === 'chrome' ? 'Chrome' : 'hostless';
+  assert.deepEqual(Object.keys(input.seeds).sort(), Object.keys(changes).sort(), 'keyboard seeds');
+  for (const [seed, {case:name, site}] of Object.entries(input.seeds)) {
+    const c = input.cases.find(c => c.name === name), refused = [];
+    for (const dimension of dimensions[kind]) {
+      const field = {order:'tab', enter:'press', space:'press'}[dimension] ?? dimension;
+      const change = changes[seed][field];
+      const label = `${carrier} seed ${seed} (${dimension})`;
+      try {
+        await compare(c, site, dimension);
+      } catch (error) {
+        if (!error.comparison || error.fields !== dimension || !change) throw error;
+        assert.deepEqual(error.actual, change(error.expected, c), label);
+        refused.push(dimension);
+        continue;
+      }
+      assert.ok(!change, `${label} did not change the reference`);
+    }
+    assert.ok(refused.length, `${carrier} missed keyboard seed ${seed}`);
+    console.info(`${carrier} seed refused: ${seed} (${refused.join(', ')})`);
+  }
+}
 if(import.meta.main){
   const input=JSON.parse(readFileSync(process.argv[2])),start=performance.now();
   const checks=await comparisons(rows(input,'hostless'),r=>compareHostless(r.c,r.c.site,r.d),listed('hostless'));
-  for(const [seed,{case:name,site}]of Object.entries(input.seeds)){
-    const c=input.cases.find(c=>c.name===name),results=[];
-    for(const d of dimensions.hostless)try{await compareHostless(c,site,d);results.push(null);}catch(e){if(!e.comparison)throw e;results.push(d);}
-    if(results.every(r=>r===null))throw Error(`hostless seed ${seed} was not refused`);
-    console.info(`hostless seed refused: ${seed} (${results.filter(Boolean).join(', ')})`);
-  }
+  await checkSeeds(input, 'hostless', compareHostless);
   console.info(JSON.stringify({keyboard:'hostless',cases:input.cases.length,checks,ms:Math.round(performance.now()-start)}));
 }

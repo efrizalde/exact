@@ -4,7 +4,7 @@ type Hierarchy = { entries: Controller[]? }
 type ScrollReading = { adjustedContentInset: Edges }
 type PortFrame = { y: number, height: number }
 type BarPreference = { verticalBarEdge: string? }
-type ViewRegions = { layoutMargins: Edges?, readableContent: Edges?, readableContentGuide: Edges? }
+type ViewRegions = { systemMinimumLayoutMargins: Edges?, layoutMargins: Edges?, readableContent: Edges?, readableContentGuide: Edges? }
 type CardReading = { observations: ViewRegions? }
 type PortReading = { scroll: ScrollReading?, frame: PortFrame?, chrome: BarPreference?, observations: ViewRegions? }
 
@@ -23,11 +23,14 @@ component ScrollPolicies:
   state extra = false
   state fixed = false
   state directional = false
+  state relaxed = false
   state effect = "automatic"
   action adjust(value: string):
     mode = value
   action addMargin:
     extra = !extra
+  action changeMinimum:
+    relaxed = !relaxed
   action changeMargins:
     directional = !directional
   action fixTracks:
@@ -38,7 +41,7 @@ component ScrollPolicies:
   resource card = exactGeometry("sa-scroll-card") as shape CardReading
   resource port = exactGeometry("sa-scroll-list") as shape PortReading
   derive owner = routeEdges(hierarchy)
-  derive absent = ViewRegions(layoutMargins=none, readableContent=none, readableContentGuide=none)
+  derive absent = ViewRegions(systemMinimumLayoutMargins=none, layoutMargins=none, readableContent=none, readableContentGuide=none)
   derive regions = match port.observations { case some(r) => r, case none => absent }
   derive local = match card.observations { case some(r) => r, case none => absent }
   derive edge = match port.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unavailable" }, case none => "unavailable" }
@@ -46,7 +49,7 @@ component ScrollPolicies:
   derive margin = extra ? 20 : 0
   derive result = compare(owner, reading, margin)
   view:
-    column navigationKey=routeKey navigationScroll="sa-scroll-list" position="absolute" inset=0 testId="screen-sa-scroll-policies":
+    column navigationKey=routeKey navigationScroll="sa-scroll-list" position="absolute" inset=0 testId="screen-sa-scroll-policies" -exact-respects-system-minimum-layout-margins=(relaxed ? "false" : "unset"):
       header:
         text "Scroll Policies" role="heading" aria-level=1
       scroll id="sa-scroll-list" testId="sa-scroll-list" flex=1 min-height=0:
@@ -80,12 +83,16 @@ component ScrollPolicies:
             text `View margins  ${measured(regions.layoutMargins)}` testId="sa-scroll-margins"
             text `Readable region  ${measured(regions.readableContent)}` testId="sa-scroll-readable"
             text `Readable guide  ${measured(regions.readableContentGuide)}` testId="sa-scroll-guide"
-          column id="sa-scroll-card" testId="sa-scroll-card" gap=4 padding=12 background-color="-exact-secondary-background" -exact-directional-layout-margins=(directional ? "0 30 0 5" : "unset"):
+          column id="sa-scroll-card" testId="sa-scroll-card" gap=4 padding-top=12 padding-bottom=12 padding-left="max(12px, var(--exact-readable-content-inset-left, 12px))" padding-right="max(12px, var(--exact-readable-content-inset-right, 12px))" background-color="-exact-secondary-background" -exact-directional-layout-margins=(directional ? "0 30 0 5" : "unset"):
             text "Directional margins" font-weight=600
             button press=changeMargins buttonStyle=(directional ? "filled" : "bordered") aria-pressed=directional testId="sa-card-toggle":
               text (directional ? "Restore view defaults" : "Set leading 30, trailing 5")
             text `Margins  ${measured(local.layoutMargins)}` testId="sa-card-margins"
             text `Readable region  ${measured(local.readableContent)}` testId="sa-card-readable"
             text `Readable guide  ${measured(local.readableContentGuide)}` testId="sa-card-guide"
+          column gap=4:
+            text `Minimum at list  ${measured(regions.systemMinimumLayoutMargins)}` testId="sa-minimum-value"
+            button press=changeMinimum buttonStyle=(relaxed ? "filled" : "bordered") aria-pressed=relaxed testId="sa-minimum-toggle":
+              text (relaxed ? "Restore system minimum" : "Allow smaller margins")
           for n in range(20) key=n:
             text `Row ${n + 1}` padding=12 background-color="-exact-secondary-background" testId=`sa-scroll-row-${n + 1}`

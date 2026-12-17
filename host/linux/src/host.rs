@@ -106,6 +106,9 @@ pub trait Http {
 
     fn finished(&mut self, _capability: &Capability) {}
 
+    #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+    fn window_epoch(&mut self, _epoch: u64) {}
+
     /// A device or network request can return its answer from another thread.
     fn submit(&mut self, work: &exact_engine_api::Work<Capability>, answer: HttpAnswer) {
         answer.give(self.fetch(&work.method, &work.url, &work.body));
@@ -498,6 +501,8 @@ where
                     }
                 }
             }
+            #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+            self.http.window_epoch(self.engine.seen_auth_epoch());
             for item in work {
                 let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
                 self.http.submit(&item, answer);

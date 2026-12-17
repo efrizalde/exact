@@ -193,7 +193,7 @@ fn only_grouped_cards_link_the_row_separator_painter() {
     }
 }
 
-// A grouped list needs no image, so its painter must compile against a scene without image records.
+// Dividers and sidebar disclosures must compile even when the scene has no image records.
 #[cfg(target_os = "macos")]
 #[test]
 fn grouped_row_lines_compile_with_and_without_image_records() {
@@ -210,18 +210,29 @@ final class SessionView: UIView {
   let groupedLines = GroupedLines()
   var layers: [UInt32: CALayer] = [:]
   var views: [UInt32: UIView] = [:]
+  var snapshot: Snapshot?
+  var entryByNode: [UInt32: ExactSceneEntry] = [:]
+  func style(_ id: UInt32) {}
+  func chrome(_ id: UInt32) -> ExactSceneChrome? { nil }
+  #if IMAGES
+    func currentImageSource(_ snapshot: Snapshot, _ id: UInt32) -> String { "" }
+  #endif
   func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
 }
 func suppressLayerActions(_ layer: CALayer) {}
 "#,
         );
-        SwiftHooks {
+        let mut hooks = SwiftHooks {
             appearance: true,
             grouped_rows: true,
+            route_split: true,
+            window_host: true,
+            chrome_badges: true,
             images,
             ..Default::default()
-        }
-        .emit_scroll_base(&mut links, "UIScrollView");
+        };
+        hooks.owner.inspector = true;
+        hooks.emit_scroll_base(&mut links, "UIScrollView");
         assert_eq!(links.contains("ExactSceneImageSource"), images);
         std::fs::write(dir.path().join("Links.swift"), links).unwrap();
         let mut swiftc = std::process::Command::new("xcrun");
@@ -236,6 +247,7 @@ func suppressLayerActions(_ layer: CALayer) {}
             swiftc.args(["-Xcc", "-DIMAGES", "-D", "IMAGES"]);
         }
         let out = swiftc
+            .arg(root.join("apple/swift/SidebarList.swift"))
             .args(["Snapshot", "GroupedLines"].map(|n| root.join(format!("apple/swift/{n}.swift"))))
             .args(["Scene.swift", "Links.swift"].map(|n| dir.path().join(n)))
             .output()

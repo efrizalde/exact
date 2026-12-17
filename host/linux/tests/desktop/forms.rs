@@ -28,6 +28,30 @@ fn seeded_select_requires_a_current_desktop_presenter() {
 const WINDOWS: &str = include_str!("windows.contract");
 
 #[test]
+fn seeded_guarded_windows_require_a_host_that_fences_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let source = include_str!("guarded.contract");
+    let plan = contract::compile(source).unwrap();
+    assert!(!plan.route_guards.is_empty());
+    let app = describe(root.path(), &plan, false).unwrap();
+    assert_eq!(app.provider(&plan), Provider::Commands);
+    let bytes = encode(&app, &plan).unwrap();
+    let (_, loaded) = exact_linux_api::decode_desktop::<false, false>(&bytes).unwrap();
+    assert!(!loaded.route_guards.is_empty());
+    let mut obsolete = bytes;
+    use sha2::{Digest, Sha256};
+    let current = b"commands-v6";
+    let at = obsolete
+        .windows(current.len())
+        .position(|w| w == current)
+        .unwrap();
+    obsolete[at + current.len() - 1] = b'5';
+    let digest = Sha256::digest(&obsolete[32..]);
+    obsolete[..32].copy_from_slice(&digest);
+    assert!(exact_linux_api::decode_desktop::<false, false>(&obsolete).is_err());
+}
+
+#[test]
 fn seeded_window_requests_select_a_host_that_can_deliver_them() {
     let root = tempfile::tempdir().unwrap();
     let plan = contract::compile(WINDOWS).unwrap();
@@ -35,16 +59,6 @@ fn seeded_window_requests_select_a_host_that_can_deliver_them() {
     assert_eq!(app.provider(&plan), Provider::Commands);
     let bytes = encode(&app, &plan).unwrap();
     assert!(exact_linux_api::decode_desktop::<false, false>(&bytes).is_ok());
-    let guarded = WINDOWS
-        .replace(
-            "note \"/note\"",
-            "note \"/note\":\n    when signedIn else redirect home",
-        )
-        .replace("  state edits", "  state signedIn = true\n  state edits");
-    let guarded = contract::compile(&guarded).unwrap();
-    assert!(describe(root.path(), &guarded, false)
-        .unwrap_err()
-        .contains("guarded routes"));
     let simple = contract::compile(
         r#"routes nav:
   home "/"
@@ -228,7 +242,7 @@ fn seeded_data_commands_preserve_the_transport_and_its_checks() {
         assert_eq!(presenter.runner(), format!("exact-linux-{name}-commands"));
         assert!(presenter
             .protocol()
-            .ends_with(&format!("/{name}-commands-v2")));
+            .ends_with(&format!("/{name}-commands-v3")));
         assert_ne!(presenter.protocol(), bare.protocol());
         let bytes = encode(&app, plan).unwrap();
         let refused = exact_linux_api::decode_desktop::<false, false>(&bytes);
@@ -314,28 +328,17 @@ fn seeded_data_windows_keep_host_facts_out_of_the_transport() {
     let mut bytes = encode(&app, &plan).unwrap();
     decode(&bytes).unwrap();
     use sha2::{Digest, Sha256};
-    let version = b"reads-commands-v2";
+    let version = b"reads-commands-v3";
     let at = bytes
         .windows(version.len())
         .position(|w| w == version)
         .unwrap();
-    bytes[at + version.len() - 1] = b'1';
+    bytes[at + version.len() - 1] = b'2';
     let digest = Sha256::digest(&bytes[32..]);
     bytes[..32].copy_from_slice(&digest);
     assert_eq!(
         decode(&bytes).err().unwrap(),
         "incompatible Linux application"
-    );
-    let guarded = text
-        .replace(
-            "note \"/note\"",
-            "note \"/note\":\n    when signedIn else redirect home",
-        )
-        .replace("  state edits", "  state signedIn = true\n  state edits");
-    assert!(
-        describe(root.path(), &contract::compile(&guarded).unwrap(), false)
-            .unwrap_err()
-            .contains("guarded routes")
     );
     let page = plan
         .sources

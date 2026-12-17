@@ -66,11 +66,7 @@ impl crate::paint::PaintUnit {
             &const {
                 RotationChecks {
                     binding: |p, b, host| {
-                        if host == AdmissionHost::AppKit {
-                            planar_rotation(p, b).is_some()
-                        } else {
-                            rotation_choices::<CHOICES>(p, b, false).is_some()
-                        }
+                        rotation_choices::<CHOICES>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
                     node: |p, node, host| match host {
                         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas => {
@@ -299,21 +295,28 @@ impl Presentation {
         {
             // Compile one timing list per declaration. Each mounted instance
             // chooses between the list and none without parsing on a drag.
-            let mut list = None;
+            // Layout choices may differ in duration alone, which the mount carries.
+            let layout = id == StyleId::LayoutTransition;
+            let mut list: Option<(String, Presentation)> = None;
             crate::code::guarded_values::<{ u32::MAX }>(plan, b, |value| {
                 let text = value.as_str()?.trim();
-                if text != "none" {
-                    if list.as_deref().is_some_and(|old| old != text) {
+                if text == "none" || list.as_ref().is_some_and(|(old, _)| old == text) {
+                    return Some(());
+                }
+                let mut arm = Presentation::default();
+                arm.transition(text, layout)?;
+                if let Some((_, first)) = &list {
+                    arm.layout.duration = first.layout.duration;
+                    if !layout || arm.transitions != first.transitions || arm.layout != first.layout
+                    {
                         return None;
                     }
-                    list = Some(text.to_owned());
+                } else {
+                    list = Some((text.to_owned(), arm));
                 }
                 Some(())
             })?;
-            return self.transition(
-                list.as_deref().unwrap_or("none"),
-                id == StyleId::LayoutTransition,
-            );
+            return self.transition(list.as_ref().map_or("none", |(text, _)| text), layout);
         }
         let text = plan.str(StrId(crate::direct(plan.code(b.expr), Opcode::Str)?));
         match id {
@@ -381,6 +384,13 @@ pub fn carries(plan: &Plan, binding: &BindingsRow) -> bool {
     binding.kind == BindingKind::Style
         && (binding.id == StyleId::Scale as u16
             || (resolves_policy(binding) && Presentation::default().style(plan, binding).is_some()))
+}
+
+/// The duration in seconds that a mount's layout timing text selects.
+pub fn layout_duration(text: &str) -> Option<f32> {
+    let mut policy = Presentation::default();
+    policy.transition(text, true)?;
+    (policy.transitions & 16 != 0).then_some(policy.layout.duration)
 }
 
 fn layout_policy(plan: &Plan, binding: &BindingsRow) -> Option<Presentation> {

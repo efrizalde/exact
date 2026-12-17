@@ -336,6 +336,7 @@
     {"id": 338, "name": "directionalLayoutMargins", "kind": "str"},
     {"id": 339, "name": "preservesSuperviewLayoutMargins", "kind": "str"},
     {"id": 340, "name": "insetsLayoutMarginsFromSafeArea", "kind": "str"},
+    {"id": 341, "name": "respectsSystemMinimumLayoutMargins", "kind": "str"},
     {"id": 310, "name": "loading", "kind": "str", "image_hint": [["lazy", "eager"], "inert: native hosts have no image network priority yet"]},
     {"id": 311, "name": "fetchpriority", "kind": "str", "image_hint": [["high", "low", "auto"], "inert: native hosts have no image network priority yet"]},
     {

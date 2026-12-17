@@ -600,7 +600,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("Linux application requires a data provider".into());
     }
     if commands || app.workspace.is_some() {
-        let opens = exact_core_link::plan_uses_open_window(p);
         match presenter.base() {
             Provider::Commands => {}
             provider if DATA && provider.data_commands() => {}
@@ -610,9 +609,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         }
         if let Some(workspace) = &app.workspace {
             workspace.validate(p)?;
-        }
-        if opens && !p.route_guards.is_empty() {
-            return Err("Linux cannot share guarded routes across windows yet".into());
         }
     }
     if let Some(world) = app.world {

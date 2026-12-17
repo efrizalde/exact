@@ -4501,6 +4501,32 @@
       }
     },
     {
+      "name": "ControllerMargins",
+      "rows": "controller_margins",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "minimum",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "rules": {
+        "minimum": "0 host default, 1 respect system minimum margins, 2 allow smaller margins on the mounted controller (LLP 1263.000 D5)."
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5221,8 +5247,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 139,
-  "admission_version": 140,
+  "native_version": 143,
+  "admission_version": 144,
   "field_traits": {
     "content": [
       [
@@ -5852,8 +5878,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 230,
-  "admission_vector_version": 231,
+  "native_vector_version": 234,
+  "admission_vector_version": 235,
   "vector_kinds": [
     {
       "name": "Svg",

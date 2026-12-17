@@ -469,3 +469,48 @@ component App
     );
     assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
 }
+
+#[cfg(exact_native)]
+#[test]
+fn controller_minimum_is_scoped_to_the_owner_without_allocating_a_view() {
+    use exact_scene::{ControllerMargins, ViewMargins};
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  state relaxed = false
+  action toggle
+    relaxed = !relaxed
+  view
+    main viewport-fit="cover"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` testId="owner" -exact-respects-system-minimum-layout-margins=(relaxed ? "false" : "unset")
+          column testId="child" -exact-layout-margins="3"
+          button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let root = node_id(&mut engine, "owner");
+    let child = node_id(&mut engine, "child");
+    let node = node_id(&mut engine, "toggle");
+    let frame = node_frame(&mut engine, &scene, "child");
+    for expected in [0, 2, 0] {
+        assert_eq!(
+            scene.row::<ControllerMargins>(root).unwrap().0.minimum,
+            expected
+        );
+        assert!(scene.row::<ControllerMargins>(child).is_none());
+        assert!(scene.row::<ViewMargins>(root).is_none());
+        assert_eq!(scene.row::<ViewMargins>(child).unwrap().0.top, 3.);
+        assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        let work = engine.work().unwrap().1;
+        assert_eq!((work.nodes_measured, work.containers_laid_out), (0, 0));
+    }
+}

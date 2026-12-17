@@ -1048,6 +1048,7 @@ fn style_entries(
                             format!("rotation({axis:?}, {degrees})")
                         }
                         (F::Transition, V::Fit(i)) => format!("skip_transition({})", i != 0),
+                        (F::Transition, V::Points(n)) => format!("layout_duration({n})"),
                         (F::TransformOrigin, V::Origin(pair, axes)) => {
                             format!("transform_origin({pair:?}, {axes})")
                         }

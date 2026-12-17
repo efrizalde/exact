@@ -466,6 +466,7 @@ impl Menus {
             let reset = actions.clone();
             let slot = Slot::new(&part, &RESET_PANES.to_string(), move || reset.reset());
             slot.label("Reset Pane Widths", None);
+            slot.button.set_sensitive(actions.active());
             self.slots.insert(RESET_PANES, slot);
             let editor = actions.clone();
             let slot = Slot::new(&part, &FOCUS_EDITOR.to_string(), move || {
@@ -516,6 +517,9 @@ impl Menus {
             }
         }
         if let Some(actions) = &self.workspace {
+            if let Some(slot) = self.slots.get(&RESET_PANES) {
+                slot.button.set_sensitive(actions.active());
+            }
             if let Some(slot) = self.slots.get(&FOCUS_EDITOR) {
                 slot.button.set_sensitive(actions.available());
             }
