@@ -7,7 +7,7 @@ use exact_gpu_device::{
     ShaderKey, Size, SubmissionId, TextureDesc, TextureUsage,
 };
 use exact_gpu_painter::{Painter, Progress, Replay};
-use exact_gpu_vulkan::VulkanDevice;
+use exact_gpu_vulkan::{PhysicalDeviceType, VulkanDevice};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -21,6 +21,16 @@ pub(super) fn verify() -> Result<(), String> {
 }
 
 const WAIT: Duration = Duration::from_secs(2);
+
+fn draw_limit(adapter: PhysicalDeviceType, first_batch: bool) -> Duration {
+    // A software adapter can compile the painter during its first submission.
+    if first_batch && adapter == PhysicalDeviceType::CPU {
+        Duration::from_secs(8)
+    } else {
+        WAIT
+    }
+}
+
 type Shared = Rc<RefCell<Option<Gpu>>>;
 
 pub(super) fn factory() -> Result<Factory, String> {
@@ -80,6 +90,7 @@ impl Drop for Target {
 struct Gpu {
     device: VulkanDevice,
     painter: Painter,
+    first_batch: bool,
     next_texture: u32,
     sequence: u64,
     pixels: u32,
@@ -101,6 +112,7 @@ impl Gpu {
         Ok(Self {
             device,
             painter,
+            first_batch: true,
             // Reserve the low indices for the painter. Destroyed handles
             // cannot be reused in the same device generation.
             next_texture: 1 << 31,
@@ -173,7 +185,7 @@ impl Gpu {
         scale: &mut Option<f64>,
         drawing: &CanvasDrawing,
     ) -> Result<api::Raster, String> {
-        let end = Instant::now() + WAIT;
+        let end = Instant::now() + draw_limit(self.device.device_type(), self.first_batch);
         let [width, height] = target.size;
         let s = drawing.scale;
         if !s.is_finite() || s <= 0. || scale.is_some_and(|old| old != s) {
@@ -214,6 +226,7 @@ impl Gpu {
             // Each painter batch signals GPU completion with a one-texel read.
             let done = Some((id.0, Format::R8Unorm, 1, 1));
             let replies = submit(&mut self.device, id, &frame, done, end)?;
+            self.first_batch = false;
             self.painter.observe_replies(replies)?;
             self.painter.take_other_replies();
         }

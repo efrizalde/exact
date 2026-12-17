@@ -25,6 +25,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub mod height;
+mod mount;
+#[cfg(all(target_os = "linux", feature = "signed-live"))]
+pub(crate) use mount::Request;
 mod pointer;
 mod stage;
 mod typing;
@@ -184,6 +187,8 @@ pub struct Host<
     const SELECT: u32 = { u32::MAX },
 > {
     pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
+    #[cfg(all(target_os = "linux", feature = "signed-live"))]
+    pub(crate) delivery: Option<mount::Request>,
     #[cfg(all(target_os = "linux", feature = "desktop", feature = "wall-clock"))]
     pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
     #[cfg(all(target_os = "linux", feature = "activities"))]
@@ -323,87 +328,6 @@ where
         platform: Box<dyn exact_scene::text::StyledPlatform>,
     ) -> Result<Self, String> {
         Self::start_measured(plan, (1, url, |_| {}), calls, http, size, links, platform)
-    }
-
-    pub(crate) fn start_measured(
-        plan: impl exact_core_plan::IntoPlan,
-        (session, url, configure): (
-            u64,
-            &str,
-            impl FnOnce(&mut CoreEngine<DATA, EDITS, ROUTES, SELECT>),
-        ),
-        calls: C,
-        http: H,
-        size: (u32, u32),
-        links: Links,
-        platform: Box<dyn exact_scene::text::StyledPlatform>,
-    ) -> Result<Self, String> {
-        let plan = plan.into_plan();
-        let inputs = HostInputs {
-            viewport: viewport(size),
-            platform,
-            column: StyleColumn::Neutral,
-        };
-        #[cfg(all(target_os = "linux", feature = "desktop"))]
-        let media = plan
-            .nodes
-            .iter()
-            .any(|node| {
-                use exact_core_plan::vocab::NodeType;
-                node.node_type == NodeType::Image as u8 || node.node_type == NodeType::Svg as u8
-            })
-            .then(Box::default);
-        let mut engine = CoreEngine::product(plan, session, inputs, links)?;
-        configure(&mut engine);
-        engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
-        Ok(Self {
-            engine,
-            #[cfg(all(target_os = "linux", feature = "desktop", feature = "wall-clock"))]
-            wall: None,
-            #[cfg(all(target_os = "linux", feature = "activities"))]
-            activities: None,
-            calls,
-            http,
-            mailbox: Arc::default(),
-            asked: HashMap::new(),
-            calls_asked: 0,
-            size,
-            snapshot: Snapshot::default(),
-            navigation: Default::default(),
-            companion: TerminalCompanion::default(),
-            sheet: None,
-            menus: Default::default(),
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
-            media,
-            unshown: None,
-            awaiting_display: false,
-            presented: None,
-            focus: None,
-            scroll: HashMap::new(),
-            typed: HashMap::new(),
-            prevented: false,
-            posted: false,
-            aimed: Vec::new(),
-            #[cfg(feature = "providers")]
-            view_commands: Vec::new(),
-            native_aim: None,
-            editor: None,
-            blur: None,
-            closed: false,
-            stale: true,
-            search: |direction, from, stops| nearest(direction, from, stops.iter().copied()),
-            pictures: None,
-            given: HashMap::new(),
-            keyboard: None,
-            typing: None,
-            leave: None,
-            keys: Keys::Keyboard,
-            modifiers: 0,
-            ring: true,
-            slop: TOUCH_SLOP,
-            pressed: None,
-            contact: None,
-        })
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -740,6 +664,12 @@ where
     fn command(&mut self, name: &str, arguments: &[Value]) {
         let word = |at: usize| arguments.get(at).and_then(Value::as_str);
         match (name, word(0)) {
+            #[cfg(all(target_os = "linux", feature = "signed-live"))]
+            ("deliveryCheck", _) if arguments.is_empty() => self.delivery = Some(Request::Check),
+            #[cfg(all(target_os = "linux", feature = "signed-live"))]
+            ("deliveryActivate", _) if arguments.is_empty() => {
+                self.delivery = Some(Request::Activate)
+            }
             ("preventDefault", _) => self.prevented = true,
             ("close", None | Some("")) => self.closed = true,
             ("close", Some(dialog)) => {

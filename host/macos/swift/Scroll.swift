@@ -202,6 +202,10 @@ final class SceneScrollView: NSScrollView {
     let shift: Double
     let top, endSlack: CGFloat
     var liveStart: (insets: ListInsets, reading: Bool)?
+
+    func follows(remaining: CGFloat) -> Bool {
+      endSlack > 0 && remaining < endSlack
+    }
   }
   private var listAnchor: ListAnchor?
   private var pendingShift = 0.0
@@ -403,7 +407,7 @@ final class SceneScrollView: NSScrollView {
     let range = contentView.scrollRange
     let origin = contentView.bounds.minY
     let atEnd = sameCount && range.height > 0 && origin >= range.maxY - 1e-7
-    let following = atEnd || (anchor.endSlack > 0 && range.maxY - origin < anchor.endSlack)
+    let following = atEnd || anchor.follows(remaining: range.maxY - origin)
     let offset = min(range.height, max(0, origin - range.minY))
     guard following || (mayClamp && offset > 0) else { return nil }
     return ListPosition(
@@ -418,7 +422,7 @@ final class SceneScrollView: NSScrollView {
     let offsetY, visibleTop: CGFloat
     let left, right, top, bottom: Bool
 
-    @MainActor init(_ scroll: SceneScrollView) {
+    @MainActor init(_ scroll: SceneScrollView, following: Bool? = nil) {
       let clip = scroll.contentView
       visibleTop = scroll.listAnchor == nil ? 0 : scroll.visibleDocumentTop
       origin = clip.bounds.origin
@@ -426,8 +430,11 @@ final class SceneScrollView: NSScrollView {
       offsetY = origin.y - range.minY
       left = origin.x <= range.minX + 0.5
       right = origin.x >= range.maxX - 0.5
-      top = origin.y <= range.minY + 0.5
-      bottom = origin.y >= range.maxY - 0.5
+      // A short list touches both edges. A pending append decides which edge wins.
+      let remaining = range.maxY - origin.y
+      let follow = following ?? (scroll.listAnchor?.follows(remaining: remaining) == true)
+      top = !follow && origin.y <= range.minY + 0.5
+      bottom = follow || (following == nil && remaining <= 0.5)
     }
   }
   private var beforeResize: ClipPosition?
@@ -874,12 +881,13 @@ final class SceneScrollView: NSScrollView {
     let correction = isLiveScrolling ? 0 : pendingShift
     if prev != target || correction != 0 || paddingChanged {
       let position = contentView.scrollPosition
-      if primary && !isLiveScrolling { beforeResize = ClipPosition(self) }
       // Only an opted-in list follows a changed row count or its first overflow.
       // Sample the clip before the document grows, including native insets.
-      let end =
-        target.height > prev.height && (sameCount || follows)
-        ? listPosition(sameCount: sameCount) : nil
+      let growingList = continued && target.height > prev.height
+      let end = growingList && (sameCount || follows) ? listPosition(sameCount: sameCount) : nil
+      if primary && !isLiveScrolling {
+        beforeResize = ClipPosition(self, following: growingList ? end != nil : nil)
+      }
       if prev != target { flippedDoc.frame = CGRect(origin: .zero, size: target) }
       if correction != 0 {
         pendingShift = 0

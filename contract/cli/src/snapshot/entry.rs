@@ -508,9 +508,10 @@ fn viewport_shape(shape: &TypeExpr, file: &File, at: Span) -> Result<(), Vec<Com
             | "horizontalViewportSegments"
             | "verticalViewportSegments"
             | "keyboardHeight" => "number",
-            "prefersReducedMotion" | "prefersReducedTransparency" | "accessibilityTextSize" => {
-                "bool"
-            }
+            "prefersReducedMotion"
+            | "prefersReducedTransparency"
+            | "accessibilityTextSize"
+            | "arrangementAvailable" => "bool",
             "devicePixelRatio" => "option<number>",
             other if exact_plan_analysis::viewport::FIELDS.contains(&other) => "string",
             _ => {

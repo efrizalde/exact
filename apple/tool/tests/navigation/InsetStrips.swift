@@ -285,6 +285,35 @@ extension SessionView {
 }
 
 extension FoldHostProbeMain {
+  // The old reader is at the end. Only the list can request following
+  // appended rows. Clearance alone still keeps the last row in view.
+  private static func appendedRows() {
+    for growth: CGFloat in [0, 80] {
+      for (top, bottom): (CGFloat, CGFloat) in [(0, 32), (16, 16), (32, 0)] {
+        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        host.snapshot?.header.revision = 9
+        let list = UIScrollView(frame: host.bounds)
+        host.addSubview(list)
+        host.views[11] = list
+        host.locateScrollInset(11, under: host)
+        list.contentSize = CGSize(width: 320, height: 1000)
+        list.contentOffset.y = 600
+        let saved = ViewportScrollInsets.Position(list)
+        host.terms.overlap.top = Float(top)
+        host.terms.overlap.bottom = Float(bottom)
+        host.padding = host.terms.overlap
+        list.contentSize.height += top + bottom + growth
+        host.applyReportedInsets([11: saved])
+        let expected = 600 + top + (growth == 0 ? bottom : 0)
+        check(list.contentOffset.y == expected, "clearance followed appended rows")
+        check(list.contentInset == .zero, "the appended rows duplicated the safe area")
+        check(list.verticalScrollIndicatorInsets.bottom == bottom, "the last row hid the indicator")
+        host.applyReportedInsets()
+        check(list.contentOffset.y == expected, "the repeated sample moved the reader")
+      }
+    }
+  }
+
   private static func changedLeadingInsets() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
     host.snapshot?.header.revision = 9
@@ -337,6 +366,7 @@ extension FoldHostProbeMain {
   }
 
   static func movingScrollGroup() {
+    appendedRows()
     changedLeadingInsets()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     host.snapshot?.header.revision = 9

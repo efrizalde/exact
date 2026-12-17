@@ -147,6 +147,8 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
 
 #[derive(Clone, Copy)]
 pub struct NativeTables {
+    #[cfg(feature = "gtk-live")]
+    pub(crate) live_delivery: bool,
     mask: u8,
     #[cfg(any(not(exact_native), target_os = "linux"))]
     pub(crate) host: crate::AdmissionHost,
@@ -178,6 +180,13 @@ impl NativeTables {
         ..Self::select::<{ u8::MAX }>()
     };
 
+    /// Only a GTK presenter with a signed update store can check for a replacement.
+    #[cfg(feature = "gtk-live")]
+    pub const GTK_LIVE: Self = Self {
+        live_delivery: true,
+        ..Self::GTK
+    };
+
     /// The test runner can admit a native scene without installing a presenter.
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {
@@ -187,6 +196,8 @@ impl NativeTables {
 
     pub const fn select<const MASK: u8>() -> Self {
         Self {
+            #[cfg(feature = "gtk-live")]
+            live_delivery: false,
             mask: MASK,
             #[cfg(any(not(exact_native), target_os = "linux"))]
             host: crate::AdmissionHost::CURRENT,

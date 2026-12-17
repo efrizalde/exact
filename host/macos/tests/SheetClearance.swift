@@ -316,3 +316,52 @@ MainActor.assumeIsolated {
     }
   }
 }
+
+// A sheet can gain a bottom inset in the same turn that adds rows.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 320, 200)
+  let sheet = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  sheet.contentView = pane
+  let bottom = NSEdgeInsets(top: 0, left: 0, bottom: 32, right: 0)
+  for layOutFirst in [false, true] {
+    for slack in [0.0, 4] {
+      for rows in [0, 6, 18] {
+        for distance in (rows > 10 ? [0.0, 2, 4, 20] : [0]) {
+          let host = SessionView()
+          let list = SceneScrollView(nodeId: 8, frame: frame)
+          host.views[8] = list
+          list.host = host
+          host.endSlack = slack
+          host.rowCount = rows
+          pane.additionalSafeAreaInsets = NSEdgeInsets()
+          pane.addSubview(list)
+          defer { list.removeFromSuperview() }
+          list.updateExtent(CGSize(width: 320, height: rows * 20))
+          list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+          pane.layoutSubtreeIfNeeded()
+          let offset = list.mainAxis().maximum - distance
+          list.contentView.scrollToPosition(CGPoint(x: 0, y: offset))
+          pane.additionalSafeAreaInsets = bottom
+          // A separate layout keeps the old last row above the inset.
+          let pinned = rows > 10 && (distance == 0 || distance < slack)
+          let beforeAppend = layOutFirst && pinned ? 192.0 : offset
+          if layOutFirst { pane.layoutSubtreeIfNeeded() }
+          precondition(list.mainAxis().offset == beforeAppend)
+          host.rowCount = rows + 16
+          list.updateExtent(CGSize(width: 320, height: host.rowCount * 20 + 32))
+          list.setNavigationInsets(
+            primary: true, creditLimit: bottom, padding: bottom, readsInset: true)
+          pane.layoutSubtreeIfNeeded()
+          let end = Double(host.rowCount * 20 + 32 - 200)
+          precondition(list.mainAxis().maximum == end)
+          let expected = distance < slack ? end : beforeAppend
+          precondition(
+            list.mainAxis().offset == expected,
+            "After appending at \(beforeAppend) with tolerance \(slack), expected \(expected), got \(list.mainAxis().offset)"
+          )
+        }
+      }
+    }
+  }
+}

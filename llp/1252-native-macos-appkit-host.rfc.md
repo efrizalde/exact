@@ -757,6 +757,14 @@ placement bridge owns this until the scene cutover in LLP 1172.002.001.
 Exercise both policies in the navigation inset test and both link paths
 in the worker selection test.
 
+When an append changes safe-area padding, use the same end decision
+for document growth and the final inset adjustment. A short list
+touches both edges. Follow its first overflow only when opted in.
+An ordinary list keeps the position it had just before the append,
+even if a separate layout already moved its last row above a new
+bottom inset. Check both orders with 32 points of bottom clearance
+and readers inside and at the four-point follow threshold.
+
 The two Mac scroll action tests swap 24 points of padding between the
 ends, reveal a distant key and remove the padding. Check the position
 and signed offset in every scroll callback. The navigation inset test

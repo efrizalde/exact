@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn seeded_canvas_vulkan_only_the_first_cpu_batch_gets_startup_time() {
+    for adapter in [
+        PhysicalDeviceType::CPU,
+        PhysicalDeviceType::INTEGRATED_GPU,
+        PhysicalDeviceType::DISCRETE_GPU,
+        PhysicalDeviceType::VIRTUAL_GPU,
+    ] {
+        assert_eq!(draw_limit(adapter, false), Duration::from_secs(2));
+        let first = if adapter == PhysicalDeviceType::CPU {
+            8
+        } else {
+            2
+        };
+        assert_eq!(draw_limit(adapter, true), Duration::from_secs(first));
+    }
+}
+
+#[test]
 fn seeded_canvas_vulkan_pairs_the_commit_with_the_exact_texture_read() {
     let id = SubmissionId(5);
     let reply = |body| Reply {

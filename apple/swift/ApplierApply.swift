@@ -156,15 +156,10 @@ extension SessionView {
       let removedEntries = Set(
         revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map(\.key))
       #if BACK_GUARDS
-        #if RESIDENT
-          let navChanged =
-            whole || !removedEntries.isEmpty
-            || (usesBackGuards
-              ? changesNavigation(revision.entries, from: snapshot) : !revision.entries.isEmpty)
-        #else
-          let navChanged =
-            whole || !removedEntries.isEmpty || changesNavigation(revision.entries, from: snapshot)
-        #endif
+        let navChanged =
+          whole || !removedEntries.isEmpty
+          || (backGuardsActive
+            ? changesNavigation(revision.entries, from: snapshot) : !revision.entries.isEmpty)
         let entryChanges = navChanged ? revision.entries : UnsafeBufferPointer(start: nil, count: 0)
       #else
         let entryChanges = revision.entries
@@ -310,10 +305,8 @@ extension SessionView {
           gates.formUnion(snapshot.subtree(changedEntries))
         }
       }
-      #if BACK_GUARDS && RESIDENT
-        if usesBackGuards { applyBackGuards(revision.entries) }
-      #elseif BACK_GUARDS
-        applyBackGuards(revision.entries)
+      #if BACK_GUARDS
+        if backGuardsActive { applyBackGuards(revision.entries) }
       #endif
     #endif
     publishShownInputs(snapshot, session)
@@ -460,6 +453,34 @@ extension SessionView {
       }
     }
     let (frameSet, orderSet, tailSet) = (Set(frames), Set(ordered), Set(tailOrdered))
+    #if SCROLL || NOTES
+      #if VIEWPORT && SCROLL
+        var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+      #endif
+      func resizeScroll(_ scroll: UIScrollView, _ id: UInt32, _ size: CGSize) {
+        if scroll.contentSize != size {
+          #if VIEWPORT && SCROLL
+            if positions[id] == nil {
+              if scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }
+            }
+          #endif
+          scroll.contentSize = size
+        }
+      }
+      for extent in revision.scroll_extents {
+        let id = extent.node
+        scrolls.insert(id)
+        // Widening a strip first lets UIKit clamp the reader against the old cards.
+        guard frameSet.contains(id), let scroll = views[id] as? UIScrollView,
+          !(scroll is UITextView), scroll.contentSize.width > 0,
+          scroll.contentSize.height <= scroll.bounds.height,
+          CGFloat(extent.width) > scroll.contentSize.width
+        else { continue }
+        var size = scroll.contentSize
+        size.width = CGFloat(extent.width)
+        resizeScroll(scroll, id, size)
+      }
+    #endif
     orderIndex = [:]
     orderKeeps.removeAll(keepingCapacity: true)
     var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
@@ -509,10 +530,6 @@ extension SessionView {
     orderIndex = nil
     orderKeeps.removeAll(keepingCapacity: true)
     #if SCROLL || NOTES
-      #if VIEWPORT && SCROLL
-        var positions: [UInt32: ViewportScrollInsets.Position] = [:]
-      #endif
-      scrolls.formUnion(revision.scroll_extents.map(\.node))
       for removal in revision.removals where removal.table == SceneTable.scrollextent.rawValue {
         scrolls.insert(UInt32(truncatingIfNeeded: removal.key))
       }
@@ -524,12 +541,7 @@ extension SessionView {
               rawValue: Int(scrollRow?.keyboard_dismissal ?? 0)) ?? .none
           if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
           let size = snapshot.scrollExtent(id)
-          if scroll.contentSize != size {
-            #if VIEWPORT && SCROLL
-              if scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }
-            #endif
-            scroll.contentSize = size
-          }
+          resizeScroll(scroll, id, size)
           #if APPEARANCE
             if let sceneScroll = scroll as? SceneScroll {
               sceneScroll.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
@@ -692,6 +704,7 @@ extension SessionView {
     #endif
     syncReorderScene()
     syncTabBarHostHook(self)
+    syncArrangements(self, revision)
     flushPendingBeginRefreshingHook(self)
     applyTransformDeltaHook(self, revision)
     syncMotionApplyHook(self, touched.union(gates))
@@ -1051,7 +1064,7 @@ extension SessionView {
         (parent, frame.origin.x) = (c.view, frame.origin.x + rect.minX)
         frame.origin.y += rect.minY
       }
-      if parent == nil { parent = resultParent(self, id) }
+      if parent == nil { parent = arrangedParent(self, id) ?? resultParent(self, id) }
       if parent == nil { entryPlacement(id) }
     #endif
     var anchor: Int64 = -1
@@ -1413,3 +1426,6 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 }
 
 @inline(__always) private func stripBacking<T: UIView>(_: T, _ frame: CGRect) -> CGRect { frame }
+
+@inline(__always) private func syncArrangements<T: UIView>(_: T, _: Revision) {}
+@inline(__always) private func arrangedParent<T: UIView>(_: T, _: UInt32) -> UIView? { nil }

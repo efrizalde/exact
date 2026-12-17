@@ -675,6 +675,16 @@
         "stops-scroll-at-view"
       ],
       "infrastructure": false,
+      "find": "        size.width = CGFloat(extent.width)\n",
+      "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        size.width = CGFloat(extent.width)\n"
+    },
+    {
+      "file": "ApplierApply.swift",
+      "seeds": [
+        "keeps-scroll-extent",
+        "stops-scroll-at-view"
+      ],
+      "infrastructure": false,
       "find": "          let size = snapshot.scrollExtent(id)\n",
       "replace": "          if seeded(\"keeps-scroll-extent\") { continue }\n          func extent(_ ids: [UInt32], _ at: CGPoint) -> CGSize {\n            ids.compactMap(snapshot.node).reduce(.zero) { size, n in\n              let f = n.frame.offsetBy(dx: at.x, dy: at.y)\n              let inner =\n                n.flags & SceneFlag.scrolls != 0 || views[n.node] != nil\n                ? .zero : extent(snapshot.children(n.node), f.origin)\n              return CGSize(\n                width: max(size.width, f.maxX, inner.width),\n                height: max(size.height, f.maxY, inner.height))\n            }\n          }\n          let size = seeded(\"stops-scroll-at-view\")\n            ? extent(snapshot.children(id), .zero) : snapshot.scrollExtent(id)\n"
     },
@@ -915,8 +925,8 @@
         "chrome-scroll"
       ],
       "infrastructure": false,
-      "find": "          c.setContentScrollView(scroll, for: .top)\n",
-      "replace": "          c.setContentScrollView(seeded(\"chrome-scroll\") ? nil : scroll, for: .top)\n"
+      "find": "          if !arrangementOwnsBar(self, c) { c.setContentScrollView(scroll, for: .top) }\n",
+      "replace": "          if !arrangementOwnsBar(self, c) { c.setContentScrollView(seeded(\"chrome-scroll\") ? nil : scroll, for: .top) }\n"
     },
     {
       "file": "Chrome.swift",
@@ -1973,8 +1983,8 @@
         "keeps-back-action"
       ],
       "infrastructure": false,
-      "find": "      #if DEVELOPMENT\n        worked(\"back-guard-update\", entry.node)\n",
-      "replace": "      #if DEVELOPMENT\n        if !guarded && seeded(\"keeps-back-action\") { return }\n        worked(\"back-guard-update\", entry.node)\n"
+      "find": "      worked(\"back-guard-update\", entry.node)\n",
+      "replace": "      if !guarded && seeded(\"keeps-back-action\") { return }\n      worked(\"back-guard-update\", entry.node)\n"
     },
     {
       "file": "Navigation.swift",

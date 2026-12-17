@@ -418,7 +418,7 @@ impl Reads {
         for (fact, read) in FIELDS.iter().zip(&self.facts) {
             match read {
                 None => {}
-                Some(_) if *fact == "accessibilityTextSize" => {}
+                Some(_) if matches!(*fact, "accessibilityTextSize" | "arrangementAvailable") => {}
                 Some(Read::Whole) => return None,
                 Some(Read::Compared(all)) => {
                     for (op, constant) in all {

@@ -3,17 +3,17 @@ use windows::Win32::{
     Graphics::DirectWrite::{DWRITE_FONT_METRICS1, DWRITE_GLYPH_OFFSET},
 };
 
-/// First pixel the run can touch. None means all its ink is outside.
-pub(super) fn top(
+/// Rows the run can touch, clipped to the field.
+pub(super) fn vertical(
     baseline: f32,
     height: f32,
     size: f32,
     metrics: &DWRITE_FONT_METRICS1,
     offsets: &[DWRITE_GLYPH_OFFSET],
-) -> Option<i32> {
+) -> Option<std::ops::Range<i32>> {
     let em = metrics.Base.designUnitsPerEm;
     if em == 0 || metrics.glyphBoxTop <= metrics.glyphBoxBottom {
-        return Some(0);
+        return Some(0..height as i32);
     }
     let scale = size / em as f32;
     // Positive ascender offsets move ink up. Keep two pixels for
@@ -25,37 +25,41 @@ pub(super) fn top(
     }
     let top = baseline - scale * metrics.glyphBoxTop as f32 - high - 2.;
     let bottom = baseline - scale * metrics.glyphBoxBottom as f32 - low + 2.;
-    (bottom >= 0. && top <= height).then(|| top.floor().max(0.) as i32)
+    (bottom >= 0. && top <= height)
+        .then(|| top.floor().max(0.) as i32..bottom.ceil().min(height) as i32)
 }
 
-// A later run in either layout can reach beyond the first change.
-// Repaint every affected column from the highest changed pixel down.
+fn include(damage: &mut Option<RECT>, part: RECT) {
+    let area = damage.get_or_insert(part);
+    area.left = area.left.min(part.left);
+    area.top = area.top.min(part.top);
+    area.right = area.right.max(part.right);
+    area.bottom = area.bottom.max(part.bottom);
+}
+
+// Identical runs before and after the edit keep their pixels outside
+// the changed ink. Inside the clip, repaint all overlapping runs in order.
 pub(super) fn first_change<T: PartialEq>(
     old: &[(T, RECT)],
     new: &[(T, RECT)],
     field: RECT,
     rise: i32,
 ) -> RECT {
-    let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[head..], &new[head..]);
+    let backwards = old.iter().rev().zip(new.iter().rev());
+    let tail = backwards.take_while(|(a, b)| a == b).count();
     // Scrolling exposes the entire bottom strip even if all runs match.
-    let mut area = if rise > 0 {
-        RECT {
-            top: field.bottom - rise,
-            ..field
+    let mut damage = (rise > 0).then_some(RECT {
+        top: field.bottom - rise,
+        ..field
+    });
+    for runs in [old, new] {
+        for (_, run) in &runs[..runs.len() - tail] {
+            include(&mut damage, *run);
         }
-    } else {
-        RECT {
-            left: field.right,
-            top: field.bottom,
-            right: field.left,
-            bottom: field.bottom,
-        }
-    };
-    for (_, run) in old[same..].iter().chain(&new[same..]) {
-        area.left = area.left.min(run.left);
-        area.right = area.right.max(run.right);
-        area.top = area.top.min(run.top);
     }
+    let mut area = damage.unwrap_or_default();
     area.left = area.left.max(field.left);
     area.right = area.right.min(field.right);
     area
@@ -122,11 +126,7 @@ pub(super) fn highlight(covered: &mut Vec<RECT>, boxes: &[RECT], field: RECT) ->
             part.left = (b.left - 24).max(0);
             part.right = b.right.saturating_add(24).min(field.right);
         }
-        let area = damage.get_or_insert(part);
-        area.left = area.left.min(part.left);
-        area.top = area.top.min(part.top);
-        area.right = area.right.max(part.right);
-        area.bottom = area.bottom.max(part.bottom);
+        include(&mut damage, part);
     }
     let mut strip = damage?;
     if covered.len() >= 16 {

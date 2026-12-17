@@ -10,6 +10,8 @@ pub mod delivery;
 pub mod documents;
 mod images;
 mod metadata;
+#[cfg(feature = "bundled-page")]
+pub mod page;
 #[cfg(feature = "wall-clock")]
 pub mod services;
 pub use metadata::check_dataset;
@@ -78,6 +80,8 @@ pub enum Payload {
     ActivityQueries(Vec<activity::Placement>, live::Receipt),
     #[cfg(feature = "facts")]
     Facts(Option<delivery::Identity>),
+    #[cfg(feature = "signed-live")]
+    Live(delivery::Handoff),
     #[cfg(feature = "queries")]
     Queries(live::Receipt),
     #[cfg(feature = "script")]
@@ -103,6 +107,8 @@ pub enum Provider {
     TimedFacts,
     #[cfg(feature = "facts")]
     Facts,
+    #[cfg(feature = "signed-live")]
+    Live,
     #[cfg(feature = "queries")]
     Queries,
     #[cfg(feature = "query-clock")]
@@ -196,6 +202,8 @@ impl App {
             Some(Payload::Facts(_)) if services::needs_clock(plan) => return Provider::TimedFacts,
             #[cfg(feature = "facts")]
             Some(Payload::Facts(_)) => return Provider::Facts,
+            #[cfg(feature = "signed-live")]
+            Some(Payload::Live(_)) => return Provider::Live,
             #[cfg(feature = "queries")]
             Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
@@ -232,108 +240,7 @@ impl App {
     }
 }
 
-impl Provider {
-    #[cfg(feature = "facts")]
-    pub fn is_facts(self) -> bool {
-        match self {
-            Self::Facts => true,
-            #[cfg(feature = "wall-clock")]
-            Self::TimedFacts => true,
-            _ => false,
-        }
-    }
-
-    #[cfg(feature = "activity-queries")]
-    pub fn has_activities(self) -> bool {
-        self.has_drawing() || matches!(self, Self::Activities | Self::ActivityQueries)
-    }
-
-    fn has_drawing(self) -> bool {
-        #[cfg(feature = "drawing-activities")]
-        if self == Self::DrawingActivities {
-            return true;
-        }
-        false
-    }
-
-    pub fn protocol(self) -> String {
-        let flavor = match self {
-            #[cfg(feature = "providers")]
-            Self::Providers => "rust-module-v2",
-            #[cfg(feature = "activities")]
-            Self::Activities => "local-activities-v1",
-            #[cfg(feature = "activity-queries")]
-            Self::ActivityQueries => "activity-queries-v1",
-            #[cfg(feature = "drawing-activities")]
-            Self::DrawingActivities => "drawing-activities-v1",
-            #[cfg(feature = "wall-clock")]
-            Self::TimedFacts => "timed-facts-v1",
-            #[cfg(feature = "facts")]
-            Self::Facts => "embedded-facts-v1",
-            #[cfg(feature = "queries")]
-            Self::Queries => "rust-queries-v1",
-            #[cfg(feature = "query-clock")]
-            Self::TimedQueries => "timed-rust-queries-v1",
-            Self::Regions => "private-regions-v1",
-            Self::World(world) => &world.protocol(),
-            Self::Origin => "origin-v1",
-            #[cfg(feature = "account")]
-            Self::Account => "account-v1",
-            #[cfg(feature = "script")]
-            Self::Script => "script-v4",
-            #[cfg(feature = "script")]
-            Self::Documents => "documents-v2",
-            Self::Motion => "motion-v3",
-            Self::Plain => "plain-v2",
-            Self::Commands => "commands-v5",
-            Self::Local => "local-v1",
-            Self::Reads => "reads-v1",
-            Self::Sends => "sends-v1",
-        };
-        format!(
-            "linux-x86_64/gtk4-v12/{}/{:016x}/{:016x}/{flavor}",
-            env!("CARGO_PKG_VERSION"),
-            exact_plan::FORMAT_DIGEST,
-            exact_schema::SCHEMA_DIGEST
-        )
-    }
-
-    pub fn runner(self) -> &'static str {
-        match self {
-            #[cfg(feature = "providers")]
-            Self::Providers => "exact-linux-provider",
-            #[cfg(feature = "activities")]
-            Self::Activities => "exact-linux-activities",
-            #[cfg(feature = "activity-queries")]
-            Self::ActivityQueries => "exact-linux-activity-queries",
-            #[cfg(feature = "drawing-activities")]
-            Self::DrawingActivities => "exact-linux-drawing-activities",
-            #[cfg(feature = "wall-clock")]
-            Self::TimedFacts => "exact-linux-timed-facts",
-            #[cfg(feature = "facts")]
-            Self::Facts => "exact-linux-facts",
-            #[cfg(feature = "queries")]
-            Self::Queries => "exact-linux-queries",
-            #[cfg(feature = "query-clock")]
-            Self::TimedQueries => "exact-linux-timed-queries",
-            Self::Regions => "exact-linux-regions",
-            Self::World(world) => world.runner(),
-            Self::Origin => "exact-linux-origin",
-            #[cfg(feature = "account")]
-            Self::Account => "exact-linux-account",
-            #[cfg(feature = "script")]
-            Self::Script => "exact-linux-script",
-            #[cfg(feature = "script")]
-            Self::Documents => "exact-linux-documents",
-            Self::Motion => "exact-linux-motion",
-            Self::Plain => "exact-linux-desktop",
-            Self::Commands => "exact-linux-commands",
-            Self::Local => "exact-linux-local",
-            Self::Reads => "exact-linux-reads",
-            Self::Sends => "exact-linux-sends",
-        }
-    }
-}
+mod presenter;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -364,7 +271,7 @@ fn describe_inner(
     dev: bool,
     payload: Option<Payload>,
 ) -> Result<App, String> {
-    if exact_core_link::reader::selected(plan) {
+    if exact_core_link::reader::selected(plan) && !metadata::has_page(payload.as_ref()) {
         exact_core_link::reader::documents(plan, root, payload.is_some(), "Linux", false)?;
         return Err(
             "The Linux local HTML reader is unqualified. Use native content for this build.".into(),
@@ -772,6 +679,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("a Linux local binding cannot open a network image".into());
     }
     let links = match &app.payload {
+        #[cfg(feature = "signed-live")]
+        Some(Payload::Live(_)) => delivery::live_links(),
         #[cfg(feature = "account")]
         Some(Payload::Account(_)) => account::links(p),
         #[cfg(feature = "providers")]
@@ -802,7 +711,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let sheets = sheet_transitions(p)?;
     let mut grips = std::collections::BTreeSet::new();
     let mut photo_scales = std::collections::BTreeSet::new();
-    let mut vector_bindings = std::collections::BTreeSet::new();
+    let page = metadata::has_page(app.payload.as_ref());
+    let mut checked_bindings = std::collections::BTreeSet::new();
     for (site, n) in p.nodes.iter().enumerate() {
         let kind = NodeType::from_wire(n.node_type).ok_or("unknown node kind")?;
         let mut control = None;
@@ -941,7 +851,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             }
             // The shared vector compiler checks the SVG vocabulary and
             // emits bounded geometry. No shape is a separate GTK widget.
-            vector_bindings.extend(n.bindings.iter().map(|id| id.0));
+            checked_bindings.extend(n.bindings.iter().map(|id| id.0));
+            continue;
+        }
+        if page && kind == NodeType::WebView {
+            checked_bindings.extend(metadata::page_bindings(p, n));
             continue;
         }
         if !matches!(
@@ -967,7 +881,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let gesture_translations =
         MOTION && motion && !exact_core_link::plan_uses_standalone_translate(p);
     for (index, b) in p.bindings.iter().enumerate() {
-        if vector_bindings.contains(&(index as u32)) {
+        if checked_bindings.contains(&(index as u32)) {
             continue;
         }
         match b.kind {
@@ -1284,6 +1198,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         }
         return Ok(());
     }
+    #[cfg(feature = "signed-live")]
+    if let Some(Payload::Live(contract)) = &app.payload {
+        return contract.check(app, p, DATA);
+    }
     #[cfg(feature = "facts")]
     if let Some(Payload::Facts(installed)) = &app.payload {
         let presenter = app.provider(p);
@@ -1416,6 +1334,13 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         Some(Payload::ActivityQueries(entry, r)) => {
             r.write(&mut body)?;
             activity::encode(&mut body, entry, plan)?;
+        }
+        #[cfg(feature = "signed-live")]
+        Some(Payload::Live(contract)) => {
+            contract.check(app, plan, true)?;
+            serde_json::to_writer(&mut body, contract).map_err(|e| e.to_string())?;
+            body.push(b'\n');
+            body.extend_from_slice(&plan.encode());
         }
         #[cfg(feature = "facts")]
         Some(Payload::Facts(installed)) => {

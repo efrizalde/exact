@@ -21,6 +21,8 @@ pub struct Local {
     pub plan: Plan,
     pub placements: Vec<Placement>,
     pub installed: Option<delivery::Identity>,
+    #[cfg(feature = "page-activities")]
+    pub page: Option<(Vec<usize>, super::page::Page)>,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +158,7 @@ impl Drawing {
         entries: &mut [Placement],
         push: Option<&str>,
         installed: Option<&delivery::Identity>,
+        bundled: bool,
     ) -> Result<(), String> {
         if self.drawers.is_empty() {
             return Err("the drawing presenter needs a Canvas 2D source".into());
@@ -166,7 +169,7 @@ impl Drawing {
             .chain(&self.projector)
             .cloned()
             .collect::<Vec<_>>();
-        admit_drawing(owner, entries, &roster, false, push, installed)
+        admit_drawing(owner, entries, &roster, bundled, push, installed)
     }
 
     #[cfg(feature = "activity-compiler")]
@@ -177,11 +180,45 @@ impl Drawing {
         package: &str,
         release: Option<delivery::Release<'_>>,
     ) -> Result<App, String> {
+        self.build(root, owner, package, release, None)
+    }
+
+    #[cfg(all(feature = "activity-compiler", feature = "page-activities"))]
+    pub fn product_with_page(
+        &self,
+        root: &std::path::Path,
+        owner: &Plan,
+        package: &str,
+        release: Option<delivery::Release<'_>>,
+        names: &[&str],
+    ) -> Result<App, String> {
+        self.build(root, owner, package, release, Some(names))
+    }
+
+    #[cfg(feature = "activity-compiler")]
+    fn build(
+        &self,
+        root: &std::path::Path,
+        owner: &Plan,
+        package: &str,
+        release: Option<delivery::Release<'_>>,
+        names: Option<&[&str]>,
+    ) -> Result<App, String> {
         let installed = delivery::read(root, owner, release)?;
         let (mut entries, push) = placements(root, owner)?;
-        self.admit(owner, &mut entries, push.as_deref(), installed.as_ref())?;
+        self.admit(
+            owner,
+            &mut entries,
+            push.as_deref(),
+            installed.as_ref(),
+            names.is_some(),
+        )?;
         let mut receipt = live::Receipt::new(package, installed);
         receipt.drawing = Some(Box::new(self.clone()));
+        #[cfg(feature = "page-activities")]
+        if let Some(names) = names {
+            receipt.page = Some(Box::new(super::page::Files::read(owner, root, names)?));
+        }
         super::describe_inner(root, owner, false, Some(bundle(entries, Some(receipt))))
     }
 
@@ -192,10 +229,30 @@ impl Drawing {
         checksum: &[u8; 32],
         file: &std::path::Path,
     ) -> Result<Local, String> {
+        self.load(bytes, checksum, file, false)
+    }
+
+    #[cfg(feature = "page-activities")]
+    pub fn decode_page(
+        &self,
+        bytes: &[u8],
+        checksum: &[u8; 32],
+        file: &std::path::Path,
+    ) -> Result<Local, String> {
+        self.load(bytes, checksum, file, true)
+    }
+
+    fn load(
+        &self,
+        bytes: &[u8],
+        checksum: &[u8; 32],
+        file: &std::path::Path,
+        bundled: bool,
+    ) -> Result<Local, String> {
         if !bytes.starts_with(checksum) {
             return Err("this Linux drawing presenter belongs to another release".into());
         }
-        decode_package(bytes, Package::Drawing(file, self)).map_err(remedy)
+        decode_package(bytes, Package::Drawing(file, self, bundled)).map_err(remedy)
     }
 }
 
@@ -309,14 +366,14 @@ fn remedy(reason: String) -> String {
 enum Package<'a> {
     Ordinary(Option<&'a std::path::Path>),
     #[cfg(feature = "drawing-activities")]
-    Drawing(&'a std::path::Path, &'a Drawing),
+    Drawing(&'a std::path::Path, &'a Drawing, bool),
 }
 
 fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
     let (mut header, body) = super::unpack(bytes)?;
     let (presenter, file) = match package {
         #[cfg(feature = "drawing-activities")]
-        Package::Drawing(path, _) => (Provider::DrawingActivities, Some(path)),
+        Package::Drawing(path, ..) => (Provider::DrawingActivities, Some(path)),
         #[cfg(feature = "activity-queries")]
         Package::Ordinary(Some(path)) => (Provider::ActivityQueries, Some(path)),
         Package::Ordinary(path) => (Provider::Activities, path),
@@ -377,12 +434,16 @@ fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
     let installed = None;
     match package {
         #[cfg(feature = "drawing-activities")]
-        Package::Drawing(_, actual) => {
+        Package::Drawing(_, actual, bundled) => {
+            #[cfg(feature = "page-activities")]
+            if bundled != receipt.as_ref().is_some_and(|r| r.page.is_some()) {
+                return Err("expected the matching Linux page presenter".into());
+            }
             if header.app.dev || receipt.as_ref().and_then(|r| r.drawing.as_deref()) != Some(actual)
             {
                 return Err("drawing providers do not match the installed application".into());
             }
-            actual.admit(&plan, &mut placements, None, installed.as_ref())?;
+            actual.admit(&plan, &mut placements, None, installed.as_ref(), bundled)?;
         }
         Package::Ordinary(_) => admit(
             &mut placements,
@@ -398,6 +459,13 @@ fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
     let payload = Payload::Activities(placements);
     header.app.payload = Some(payload);
     let mut app = super::validate_header::<false, true>(header, &plan)?;
+    #[cfg(feature = "page-activities")]
+    let page = match &mut app.payload {
+        Some(Payload::ActivityQueries(_, r)) => {
+            r.page.take().map(|files| files.open(&plan)).transpose()?
+        }
+        _ => None,
+    };
     let placements = match app.payload.take() {
         Some(Payload::Activities(entry)) => entry,
         #[cfg(feature = "activity-queries")]
@@ -405,6 +473,8 @@ fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
         _ => return Err("missing activity placement".into()),
     };
     Ok(Local {
+        #[cfg(feature = "page-activities")]
+        page,
         installed,
         name: app.name,
         plan,

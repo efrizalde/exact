@@ -159,7 +159,8 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                 Output::Sample(_, shift) => y - shift,
                 Output::Paint(..) => y,
             };
-            let Some(top) = bounds::top(y, self.height, run.fontEmSize, &metrics, offsets) else {
+            let Some(rows) = bounds::vertical(y, self.height, run.fontEmSize, &metrics, offsets)
+            else {
                 self.incomplete.set(false);
                 return Ok(());
             };
@@ -230,8 +231,8 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                     let area = RECT {
                         left: span.start.floor() as i32,
                         right: span.end.ceil() as i32,
-                        top,
-                        bottom: self.height as i32,
+                        top: rows.start,
+                        bottom: rows.end,
                     };
                     data.runs.push((saved, area));
                     data.glyphs += n;

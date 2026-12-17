@@ -280,6 +280,23 @@ unsafe fn check_packing(client: &IUIAutomation, root: HWND) -> Result<()> {
     let mut button = show();
     assert!(child(w!("ExactField"), w!("Reminder")).is_none());
     value.SetValue(&"東京 🦊".into())?;
+    let range = text.DocumentRange()?;
+    let end = TextPatternRangeEndpoint_End;
+    assert_eq!(range.Move(TextUnit_Character, i32::MAX)?, 3);
+    assert_eq!(range.GetText(-1)?.to_string(), "🦊");
+    assert_eq!(range.Move(TextUnit_Character, 1)?, 0);
+    assert_eq!(range.GetText(-1)?.to_string(), "🦊");
+    assert_eq!(
+        range.MoveEndpointByUnit(end, TextUnit_Character, i32::MIN)?,
+        -4
+    );
+    assert!(range.GetText(-1)?.is_empty());
+    assert_eq!(range.Move(TextUnit_Character, i32::MAX)?, 4);
+    assert_eq!(
+        range.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -2)?,
+        -2
+    );
+    assert_eq!(range.GetText(-1)?.to_string(), " 🦊");
     text.DocumentRange()?.Select()?;
     press(destination, VK_RETURN)?;
     let reminder = field(w!("Reminder"));

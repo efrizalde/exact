@@ -289,14 +289,7 @@ where
         #[cfg(exact_native)]
         let mounted = mounted
             || (next.is_none() && session.has_content_owner(slot))
-            || (owner.node != 0
-                && self
-                    .view
-                    .scene
-                    .snapshot()
-                    .rows::<exact_scene::ChromeItem>()
-                    .values()
-                    .any(|(item, _)| item.results == owner.node));
+            || crate::carried::controller_child(self.view.scene.snapshot(), owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
             return Verdict::AppRefused;
         }

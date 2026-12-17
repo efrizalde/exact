@@ -273,7 +273,13 @@ pub fn installed<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
     painter: fn([u32; 2]) -> Result<Render, String>,
 ) -> Result<(), String> {
-    installed_with(checksum, scale, make, move || Ok(Box::new(painter)))
+    installed_with(
+        checksum,
+        scale,
+        make,
+        api::activity::Drawing::decode,
+        move || Ok(Box::new(painter)),
+    )
 }
 
 /// Use one offscreen Vulkan device for the session's Canvas 2D recordings.
@@ -284,7 +290,30 @@ pub fn installed_vulkan<D: DrawingSource + Send + 'static, P: Into<Motion> + 'st
     make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
 ) -> Result<(), String> {
     vulkan::verify()?;
-    installed_with(checksum, scale, make, vulkan::factory)
+    installed_with(
+        checksum,
+        scale,
+        make,
+        api::activity::Drawing::decode,
+        vulkan::factory,
+    )
+}
+
+/// The page edition needs its own linked package and an available WebKit process.
+#[cfg(feature = "page-activities")]
+pub fn installed_vulkan_page<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    checksum: &[u8; 32],
+    scale: f64,
+    make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
+) -> Result<(), String> {
+    vulkan::verify()?;
+    installed_with(
+        checksum,
+        scale,
+        make,
+        api::activity::Drawing::decode_page,
+        vulkan::factory,
+    )
 }
 
 #[cfg(feature = "drawing-activities")]
@@ -292,6 +321,12 @@ fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     checksum: &[u8; 32],
     scale: f64,
     make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
+    decode: fn(
+        &api::activity::Drawing,
+        &[u8],
+        &[u8; 32],
+        &std::path::Path,
+    ) -> Result<api::activity::Local, String>,
     painter: impl Fn() -> Result<Factory, String> + Send + Copy + 'static,
 ) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -316,13 +351,26 @@ fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
                 (name.to_owned(), arity)
             }),
         };
-        let local = drawing.decode(&bytes, checksum, &file)?;
+        let local = decode(&drawing, &bytes, checksum, &file)?;
         if local.plan.app_id != data.app_id() {
             return Err("the drawing source belongs to another app".into());
         }
         if verify {
             return Ok(());
         }
+        #[cfg(feature = "page-activities")]
+        let pages = match local.page {
+            Some(page) => {
+                let documents = reader::Documents::admitted(page)?;
+                reader::check_process()?;
+                Pages {
+                    documents: Some(documents),
+                }
+            }
+            None => Pages::default(),
+        };
+        #[cfg(not(feature = "page-activities"))]
+        let pages = Pages::default();
         let ready = Ready {
             commands: Some(commands::Policy::read(&local.plan)),
             name: local.name,
@@ -334,7 +382,7 @@ fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect(),
-            pages: Pages::default(),
+            pages,
             placements: Some(local.placements),
             installed: local.installed,
         };

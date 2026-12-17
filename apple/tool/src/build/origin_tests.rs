@@ -670,14 +670,7 @@ fn duo_lab_keeps_live_viewports_after_loading_fixed_answers() {
         .resources
         .iter()
         .any(|r| plan.str(r.source) == "exactViewport"));
-    for name in [
-        "paneSupport",
-        "items",
-        "rows",
-        "doc",
-        "feed",
-        "keyboardRows",
-    ] {
+    for name in ["items", "rows", "doc", "feed", "keyboardRows"] {
         assert!(
             plan.derives.iter().any(|row| plan.str(row.name) == name),
             "{name}"
@@ -725,33 +718,102 @@ fn ios_rejects_stale_or_competing_duo_lab_answers() {
 }
 
 #[test]
-fn duo_lab_only_omits_menu_requirements_for_proven_inactive_arms() {
+fn duo_lab_validates_arrangement_menus_when_the_guard_can_select_them() {
     let dir = root().join("apps/duo-lab");
     let contract::PortCompiled::Ordinary(live, _) =
         contract::compile_path_ported_for_target(&dir.join("app.contract"), "ios").unwrap()
     else {
         panic!("expected ordinary Duo Lab plan");
     };
-    let check = |plan: &exact_plan::Plan| {
-        let errors = crate::admit::admit_ios_plan(plan, &dir, false).unwrap_err();
-        for expected in ["position_area", "menuitemradio", "popover"] {
-            assert!(
-                errors.iter().any(|error| error.message.contains(expected)),
-                "missing {expected}: {errors:?}"
-            );
-        }
-    };
-    check(&live);
-    let mut fixed = origin::fixed_answers(&dir, live).unwrap();
+    crate::admit::admit_ios_plan(&live, &dir, false).unwrap();
+    let fixed = origin::fixed_answers(&dir, live).unwrap();
     crate::admit::admit_ios_plan(&fixed, &dir, false).unwrap();
-    let guard = fixed
-        .derives
+    // A fixed data snapshot cannot disable a live capability guard.
+    let mut broken = fixed.clone();
+    let groups = fixed
+        .nodes
         .iter()
-        .find(|row| fixed.str(row.name) == "#app-data-guard-false")
+        .filter(|n| {
+            n.bindings.iter().any(|i| {
+                let b = fixed.binding(i);
+                b.kind == exact_plan::BindingKind::Style
+                    && b.id == exact_schema::StyleId::PositionArea as u16
+            })
+        })
+        .map(|n| {
+            n.bindings
+                .iter()
+                .find(|&i| {
+                    let b = fixed.binding(i);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == exact_schema::PropId::Id as u16
+                })
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(groups.len(), 4);
+    broken.bindings.to_mut()[groups[0].0 as usize].expr = fixed.binding(groups[1]).expr;
+    let errors = crate::admit::admit_ios_plan(&broken, &dir, false).unwrap_err();
+    for expected in ["position_area", "menuitemradio", "popover"] {
+        assert!(
+            errors.iter().any(|e| e.message.contains(expected)),
+            "{expected}"
+        );
+    }
+    // The same malformed target in a provably inactive arm is harmless.
+    let group = fixed
+        .nodes
+        .iter()
+        .find(|n| n.bindings.iter().any(|i| i == groups[0]))
         .unwrap();
-    let offset = guard.body.offset as usize;
-    assert_eq!(fixed.code[offset], exact_plan::Opcode::Bool as u8);
-    fixed.code.to_mut()[offset + 1] = 1;
-    fixed.validate().unwrap();
-    check(&fixed);
+    let region = fixed.region(fixed.arm(group.arm.unwrap()).region);
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(broken);
+    let ty = builder.primitive(exact_plan::TypeKind::Bool);
+    let body = builder.constant(&exact_plan::Value::Bool(false));
+    let guard = builder.derive("#app-data-guard-false", ty, body);
+    let mut asm = exact_plan::asm::Asm::new();
+    asm.load_derive(guard);
+    let code = builder.code(asm);
+    let mut inactive = builder.finish().unwrap();
+    for row in &mut inactive.regions {
+        if fixed.code(row.subject) == fixed.code(region.subject) {
+            row.subject = code;
+        }
+    }
+    inactive.validate().unwrap();
+    crate::admit::admit_ios_plan(&inactive, &dir, false).unwrap();
+}
+
+#[test]
+fn arrangement_controllers_only_link_for_the_routed_panes_hatch() {
+    use crate::build::swift_hooks::{owner_policy, SwiftHooks};
+    for name in ["hello", "shop", "notes", "caltrain", "duo-lab"] {
+        let dir = root().join("apps").join(name);
+        let (plan, _) = origin::compile(
+            &dir.join("app.contract"),
+            origin::Target::Standalone(&dir, false),
+            |errors| contract::format_compile_errors(&errors).into(),
+        )
+        .unwrap();
+        let mut links = String::new();
+        SwiftHooks {
+            owner: owner_policy(&plan),
+            viewport: true,
+            fold_env: true,
+            window_host: true,
+            scroll: true,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(
+            links.contains("UIArrangementViewController"),
+            name == "duo-lab",
+            "{name}"
+        );
+        assert_eq!(
+            links.contains("func arrangementCapability("),
+            name == "duo-lab",
+            "{name}"
+        );
+    }
 }

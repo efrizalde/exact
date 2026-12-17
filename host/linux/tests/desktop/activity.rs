@@ -924,6 +924,8 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let local = linked.decode(&bytes, &pin, &worker).unwrap();
     assert_eq!(local.placements[0].kind, "departure");
     assert!(api::activity::decode_queries(&bytes, &worker).is_err());
+    #[cfg(feature = "page-activities")]
+    assert!(linked.decode_page(&bytes, &pin, &worker).is_err());
     let swapped = api::activity::Drawing {
         drawers: vec![cards],
         projector: Some(chart),
@@ -964,4 +966,101 @@ fn seeded_activity_reload_pins_the_original_worker_across_an_upgrade() {
     let (_replacement, installed) = pin(&path).unwrap();
     assert_eq!(std::fs::read(original).unwrap(), b"first");
     assert_eq!(std::fs::read(installed).unwrap(), b"second");
+}
+
+#[cfg(feature = "page-activities")]
+#[test]
+fn seeded_activity_installed_page_retains_the_sealed_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    combined(root);
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("  view:", "  action receive(payload):\n    n = 2\n  view:")
+        .replace(
+            "      text \"Mountain View\"",
+            r#"      iframe src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+      canvas surface=chart(train) width=120 height=40"#,
+        );
+    std::fs::write(&file, &source).unwrap();
+    let plan = compile_plan(root).unwrap();
+    let linked = api::activity::Drawing {
+        drawers: vec![("chart".to_owned(), 1)],
+        projector: None,
+    };
+    let worker = root.join(api::live::FILE);
+    std::fs::write(&worker, b"app worker").unwrap();
+    let deck = root.join("deck");
+    std::fs::create_dir(&deck).unwrap();
+    let paths = ["deck/index.html", "deck/app.mjs"];
+    std::fs::write(root.join(paths[0]), "<p>Train</p>").unwrap();
+    std::fs::write(root.join(paths[1]), "export default 1").unwrap();
+    let build = |names: &[&str]| {
+        let mut app = linked.product_with_page(root, &plan, "schedule", None, names)?;
+        api::live::seal(&mut app, &plan, &worker)?;
+        api::encode(&app, &plan)
+    };
+    let checksum = |bytes: &[u8]| -> [u8; 32] { bytes[..32].try_into().unwrap() };
+    assert!(linked.product(root, &plan, "schedule", None).is_err());
+    assert!(build(&paths[1..]).is_err());
+    let bytes = build(&paths).unwrap();
+    assert_eq!(build(&[paths[1], paths[0]]).unwrap(), bytes);
+    let pin = checksum(&bytes);
+    assert!(linked.decode(&bytes, &pin, &worker).is_err());
+    assert!(api::activity::decode_queries(&bytes, &worker).is_err());
+
+    std::fs::write(root.join(paths[1]), "export default 2").unwrap();
+    let next = build(&paths).unwrap();
+    assert!(linked.decode_page(&next, &pin, &worker).is_err());
+    // Replacing just the page and recomputing the outer pin leaves a stale worker receipt.
+    use sha2::{Digest, Sha256};
+    let mut mixed = bytes.clone();
+    let target = b"export default 1";
+    let pos = mixed
+        .windows(target.len())
+        .position(|s| s == target)
+        .unwrap();
+    mixed[pos + target.len() - 1] = b'2';
+    let digest = Sha256::digest(&mixed[32..]);
+    mixed[..32].copy_from_slice(&digest);
+    assert!(linked
+        .decode_page(&mixed, &checksum(&mixed), &worker)
+        .err()
+        .unwrap()
+        .contains("worker and plan do not match"));
+
+    // A fully resealed owner still has to agree with the embedded page.
+    let mut app = linked
+        .product_with_page(root, &plan, "schedule", None, &paths)
+        .unwrap();
+    for changed in [
+        source.replace("/deck/index.html", "/deck/other.html"),
+        source.replace("allow-scripts ", ""),
+        source.replace("n = 2", "deliveryActivate()"),
+    ] {
+        std::fs::write(&file, changed).unwrap();
+        let owner = compile_plan(root).unwrap();
+        api::live::seal(&mut app, &owner, &worker).unwrap();
+        let denied = api::encode(&app, &owner).unwrap();
+        assert!(linked
+            .decode_page(&denied, &checksum(&denied), &worker)
+            .is_err());
+    }
+
+    std::fs::remove_dir_all(deck).unwrap();
+    for (release, expected) in [(&bytes, "export default 1"), (&next, "export default 2")] {
+        let local = linked
+            .decode_page(release, &checksum(release), &worker)
+            .unwrap();
+        assert_eq!(local.placements[0].kind, "departure");
+        let (sites, page) = local.page.unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(page.entry, "/deck/index.html");
+        assert_eq!(
+            page.get("/deck/app.mjs"),
+            Some((expected.as_bytes(), "text/javascript"))
+        );
+        assert_eq!(page.get("/deck/other.mjs"), None);
+    }
 }

@@ -97,7 +97,7 @@ impl Documents {
             .filter(|page| match page {
                 Page::Passive(body) => !body.contains('\0'),
                 #[cfg(feature = "guest-trial")]
-                Page::Bundle(bundle) => bundle.entry == *source,
+                Page::Bundle(bundle) => bundle.0.entry == *source,
             });
         let grant = Grant {
             visit,
@@ -426,8 +426,33 @@ async fn start(owner: &Weak<Load>, page: Page) -> Option<()> {
     }
 }
 
-async fn prepare(
-    owner: &Weak<Load>,
+/// Start a blank guest before launching a worker or displaying the page edition.
+/// No application page or message channel exists during this check.
+#[cfg(feature = "page-activities")]
+pub(super) fn check_process() -> Result<(), String> {
+    gtk4::init().map_err(|e| e.to_string())?;
+    let probe = async {
+        let context = web::WebContext::new();
+        let view = filtered_view(glib::Bytes::from_static(RULE), POLICY, Some(&context)).await?;
+        let answer = view
+            .evaluate_javascript_future("1", None, None)
+            .await
+            .ok()?;
+        (answer.to_int32() == 1).then_some(())
+    };
+    glib::MainContext::default()
+        .block_on(glib::future_with_timeout(
+            std::time::Duration::from_secs(30),
+            probe,
+        ))
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            "Cannot start WebKit. Check the Linux browser installation and relaunch.".into()
+        })
+}
+
+async fn filtered_view(
     rules: glib::Bytes,
     policy: &str,
     context: Option<&web::WebContext>,
@@ -435,7 +460,6 @@ async fn prepare(
     let dir = tempfile::tempdir().ok()?;
     let store = web::UserContentFilterStore::new(dir.path().to_str()?);
     let rule = store.save_future("offline", &rules).await.ok()?;
-    let load = owner.upgrade()?;
     let manager = web::UserContentManager::new();
     manager.add_filter(&rule);
     let session = web::NetworkSession::new_ephemeral();
@@ -479,6 +503,17 @@ async fn prepare(
         r.cancel();
         true
     });
+    Some(view)
+}
+
+async fn prepare(
+    owner: &Weak<Load>,
+    rules: glib::Bytes,
+    policy: &str,
+    context: Option<&web::WebContext>,
+) -> Option<web::WebView> {
+    let view = filtered_view(rules, policy, context).await?;
+    let load = owner.upgrade()?;
     let process = owner.clone();
     view.connect_web_process_terminated(move |_, _| refuse(&process));
     let failed = owner.clone();

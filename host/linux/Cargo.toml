@@ -31,6 +31,7 @@ exact-scene = { path = "../../scene" }
 exact-schema = { path = "../../kernel/schema" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+exact-delivery = { path = "../../delivery", optional = true }
 exact-canvas = { path = "../../canvas", optional = true }
 exact-canvas-painter = { path = "../../canvas-painter", optional = true }
 exact-gpu-device = { path = "../../gpu/device", optional = true }
@@ -79,6 +80,8 @@ exact-gpu-manifest = { path = "../../gpu/manifest", optional = true }
 exact-gpu-painter = { path = "../../gpu/painter", optional = true }
 
 [dev-dependencies]
+exact-trust = { path = "../../trust" }
+ring = "0.17"
 exact-module-door = { path = "../../modules/door" }
 exact-module-schema = { path = "../../modules/schema" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
@@ -96,6 +99,8 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+signed-updates = ["desktop", "facts", "dep:exact-delivery", "dep:serde_json", "rustix/process", "dep:sha2"]
+signed-live = ["signed-updates", "exact-linux-api/signed-live"]
 activities = ["query-clock", "dep:serde_json", "exact-linux-api/activities"]
 activity-queries = ["activities", "exact-linux-api/activity-queries"]
 vulkan-canvas = [
@@ -122,7 +127,8 @@ showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
 drag-trial = ["desktop", "exact-core-engine/typed-drag"]
 reader-trial = ["desktop", "exact-core-engine/document-reader", "dep:tempfile", "dep:webkit6"]
-guest-trial = ["reader-trial", "dep:getrandom"]
+guest-trial = ["reader-trial", "dep:getrandom", "exact-linux-api/bundled-page"]
+page-activities = ["vulkan-canvas", "guest-trial", "exact-linux-api/page-activities"]
 world-trial = ["desktop"]
 canvas-trial = ["query-clock", "exact-core-engine/canvas-draw"]
 world-provider = ["world-trial"]

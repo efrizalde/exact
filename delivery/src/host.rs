@@ -1,7 +1,8 @@
-//! Session-scoped host delivery controller shared by Apple and Android hosts
+//! Session-scoped host delivery controller shared by native hosts
 //! (LLP 1172.014 E1, E3, E4, E5; LLP 1193 D1; P11, P12).
 #![forbid(unsafe_code)]
 
+pub use crate::boot::STABILITY_MS;
 use crate::{
     decode_hex, encode_hex, ActiveRelease, BinaryEnvelope, Blob, BlobDigest, BootId,
     BundleManifest, CrashMarker, Delivery, DeliveryBootstrap, EmbeddedBundle, Error, Generation,
@@ -464,6 +465,32 @@ impl HostSession {
         self.store.stage_blob(id, digest, reader)
     }
 
+    /// Inspect a possible handoff without claiming its boot. Activation must
+    /// still name this exact release and revalidate it in `adopt_live`.
+    pub fn live_offer(&mut self) -> Result<Option<(ReleaseId, Generation)>> {
+        if !self.healthy || self.first_pixel_ms.is_none() {
+            return Ok(None);
+        }
+        let selected = self.store.select_launch()?;
+        let ActiveRelease::Staged(id) = selected else {
+            return Ok(None);
+        };
+        match self
+            .store
+            .live_selection(self.launch.active, selected, self.schema_version)
+        {
+            Ok(_) => {}
+            Err(Error::StaleRelease) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let old = self.generation.as_ref().ok_or(Error::StaleRelease)?;
+        let generation = self.store.open_generation(selected)?;
+        if old.live_contract()? != generation.live_contract()? {
+            return Ok(None);
+        }
+        Ok(Some((id, generation)))
+    }
+
     /// At a serialized host boundary, prepare a replacement without side effects.
     /// Returns the retired value. Refusals preserve the running mount.
     /// Keep that value through the health window. Bind the new crash slot and
@@ -474,6 +501,18 @@ impl HostSession {
         mounted: &mut T,
         prepare: impl FnOnce(&Generation, &T) -> Result<T>,
     ) -> Result<T> {
+        self.adopt_live_pinned(expected, mounted, prepare)
+            .map(|(retired, _)| retired)
+    }
+
+    /// Retain the old file pin with the retired value. Once the selection
+    /// advances, a second open of the old release would be stale.
+    pub fn adopt_live_pinned<T>(
+        &mut self,
+        expected: ReleaseId,
+        mounted: &mut T,
+        prepare: impl FnOnce(&Generation, &T) -> Result<T>,
+    ) -> Result<(T, Generation)> {
         if self.first_pixel_ms.is_none() || !self.healthy {
             return Err(Error::BootStage);
         }
@@ -498,10 +537,13 @@ impl HostSession {
         self.marker.set(Some(marker));
         self.live_attempt = launch.boot_id;
         self.launch = launch;
-        self.generation = Some(generation);
+        let pin = self
+            .generation
+            .replace(generation)
+            .expect("checked mounted generation");
         self.first_pixel_ms = None;
         self.healthy = false;
-        Ok(std::mem::replace(mounted, replacement))
+        Ok((std::mem::replace(mounted, replacement), pin))
     }
 
     /// Phase 3 of streaming staging: promotes the fully staged release for the next launch.
