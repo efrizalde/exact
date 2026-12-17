@@ -300,13 +300,14 @@ extension SessionView {
         focusTopologyChanged = true
         attachedOrMoved = true
       }
-      if !placedBeforeAttachment && placeMacView(view, snapped, id, snapshot) {
-        attachedOrMoved = true
+      updateAppScrollExtent(view, snapshot.scrollExtent(id), width: snapped.width) {
+        if !placedBeforeAttachment && placeMacView(view, snapped, id, snapshot) {
+          attachedOrMoved = true
+        }
       }
       if let box = view as? SceneBoxView, attachedOrMoved || whole || touched.contains(id) {
         applyAppBoxShadow(box, id, snapshot, self)
       }
-      updateAppScrollExtent(view, snapshot.scrollExtent(id))
     }
     placementScale = grid.scale
     applyMacGroupedLines(self, snapshot, placementIds, grid)

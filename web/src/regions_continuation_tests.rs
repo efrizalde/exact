@@ -188,3 +188,38 @@ component App:
     assert!(!included(&selected, None, Some(detail)));
     assert!(included(&selected, None, Some(home)));
 }
+
+#[test]
+fn browser_only_pane_guard_leaves_native_and_other_viewport_facts_live() {
+    let source = r#"type Facts = { prefersReducedMotion: bool, arrangementAvailable: bool }
+component App:
+  resource viewport = exactViewport() as shape Facts
+  derive panes = viewport.arrangementAvailable
+  view:
+    main:
+      if panes:
+        text "Arrangement"
+      else:
+        text "Authored"
+      if viewport.prefersReducedMotion:
+        text "Still"
+"#;
+    for (guard, count) in [
+        ("viewport.arrangementAvailable", 1),
+        ("viewport.prefersReducedMotion", 0),
+        ("!viewport.arrangementAvailable", 0),
+    ] {
+        let compiled =
+            contract::compile(&source.replace("viewport.arrangementAvailable", guard)).unwrap();
+        let plan = Plan::new(&compiled);
+        let arms = plan.baked_arms();
+        assert_eq!(arms.len(), count, "{guard}");
+        for (&region, &choice) in arms {
+            assert_eq!(choice, 1);
+            let region = compiled.region(region);
+            for arm in region.arms.iter() {
+                assert!(!crate::rust_snapshot::excludes_arm(&compiled, arm));
+            }
+        }
+    }
+}

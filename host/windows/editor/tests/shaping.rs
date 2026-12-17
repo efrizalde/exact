@@ -201,8 +201,9 @@ fn seeded_offscreen_baselines_keep_marks_that_reach_the_field() {
         ..Default::default()
     };
     let marks = [offset(14.), offset(-16.)];
-    let outside =
-        |y, offsets: &[DWRITE_GLYPH_OFFSET]| bounds::top(y, 80., 20., &metrics, offsets).is_none();
+    let outside = |y, offsets: &[DWRITE_GLYPH_OFFSET]| {
+        bounds::vertical(y, 80., 20., &metrics, offsets).is_none()
+    };
     assert!(outside(-25., &[]));
     assert!(!outside(-25., &marks));
     assert!(outside(123., &[]));
@@ -211,11 +212,19 @@ fn seeded_offscreen_baselines_keep_marks_that_reach_the_field() {
     assert!(!outside(112., &[]));
     assert!(outside(-29., &marks));
     assert!(outside(127., &marks));
-    assert!(bounds::top(125., 80., 20., &Default::default(), &[]) == Some(0));
+    assert_eq!(
+        bounds::vertical(125., 80., 20., &Default::default(), &[]),
+        Some(0..80)
+    );
+    assert_eq!(
+        bounds::vertical(50.5, 80., 20., &metrics, &marks),
+        Some(4..79)
+    );
+    assert_eq!(bounds::vertical(51., 80., 20., &metrics, &[]), Some(19..63));
 }
 
 #[test]
-fn seeded_retained_pixels_stop_at_both_changed_tails() {
+fn seeded_repaint_covers_changed_ink_between_matching_runs() {
     use windows::Win32::Foundation::RECT;
     let band = |left, top, right| RECT {
         left,
@@ -234,7 +243,38 @@ fn seeded_retained_pixels_stop_at_both_changed_tails() {
     assert_eq!(repaint(&new, &old), band(61, 39, 138));
     assert_eq!(repaint(&old, &old[..1]), band(61, 41, 110));
     assert_eq!(repaint(&old[..1], &old), band(61, 41, 110));
-    assert_eq!(repaint(&old, &old).top, 96);
+    assert_eq!(repaint(&old, &old), RECT::default());
+    let middle = (
+        'Z',
+        RECT {
+            bottom: 52,
+            ..band(41, 20, 75)
+        },
+    );
+    let before = [a, middle, a];
+    let after = [a, a];
+    assert_eq!(repaint(&before, &after), middle.1);
+    assert_eq!(repaint(&after, &before), middle.1);
+    assert_eq!(repaint(&[a, a], &[a]), field);
+    let replacement = (
+        'Y',
+        RECT {
+            bottom: 60,
+            ..band(51, 13, 89)
+        },
+    );
+    let changed = [a, replacement, a];
+    assert_eq!(
+        repaint(&before, &changed),
+        RECT {
+            bottom: 60,
+            ..band(41, 13, 89)
+        }
+    );
+    assert_eq!(
+        bounds::first_change(&before, &changed, field, 12),
+        band(0, 13, 280)
+    );
     let shifted = |after: &[(char, RECT)], rise| bounds::first_change(&old, after, field, rise);
     assert_eq!(shifted(&old, 22), band(0, 74, 280));
     assert_eq!(shifted(&new, 22), band(0, 39, 280));

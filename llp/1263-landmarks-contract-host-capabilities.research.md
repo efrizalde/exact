@@ -310,13 +310,19 @@ Compare the strip from x = 594 to 606 and y = 355 to 551 points on the open fold
 
 On the open foldable simulator, Favorites had a 547-point clip and 868 points of content. The native view was 951 points wide with 320 and 84 points of side clearance. Comparing the content width with 951 reported a vertical axis with zero travel. Opening an insertion gap widened the content to 1078 and changed the reporting axis. Both states scroll horizontally. Their ranges are 321 and 531 points. Use the same clip width for reporting and painting (LLP 1245.000 S3).
 
-A separate effect occurred when the drag crossed the bottom edge. The one-point reveal target extended below its row, increasing the measured height from 140 to as much as 140.65625. The strip briefly lost its extension. Keeping that target inside the row preserved the height and leading offset throughout nine drags in a test copy. The earlier 20-point shift after release did not recur in either set of nine drags. Its cause remains open.
+Scroll Favorites by 91 points and fold the device. Removing the sidebar inset before narrowing the window leaves a temporary clip of 867 points. UIKit can then limit the offset to one point. With the idle offset preserved across that change, the second card began 147 points inside the clip on both displays.
+
+Drag a card across the bottom edge of the strip. The one-point insertion marker extended below the row, increasing the measured height from 140 to 140.65625 points. The native view narrowed from 951 to 547 points. In one diagnostic run the offset moved from 91 to 111 while the pointer was still down.
+
+Use the row height as the upper bound on the reported document height when vertical overflow is hidden or clipped (LLP 1172.023.000 §9). With the same app plan and a test drag source in the sidebar, the view stayed 951 points wide and the offset held through 14 cancellations. Four started at zero, six at 91 and four at 321. In the release app, compare the visible strip before dragging the first card and after cancellation at offset 91. Each color channel differed by at most one level out of 255.
 
 ### R48. Landmarks in an AppKit window
 
 At 390 by 844 points the compact route opened on Landmarks. The featured photo began at y = 52, the top of the window’s content layout area. At 900 by 700, enter “fuji” in the toolbar search field on Home. The result and Map row both received hits at their centers. Opening Map kept the editor and query. The map filled the 580-point detail pane and the badges ended 16 points above the bottom. The offscreen capture establishes map bounds only.
 
 Scroll the gallery by 435 points, resize to 390 by 550 and return to 900 by 700. Repeat with search results scrolled by 323 points. Each content capture matched its own starting image byte for byte.
+
+Scroll Favorites by 91 points at 900 by 700. Resize the window and return. Compare with a separate `NSScrollView` using the same document and viewport sizes. Growing the viewport first reset the offset to zero at 1250 by 960. Growing the document first preserved 91 points on five of six round trips. At 1250 by 805, only 55.5625 points of travel remained. Both views returned at 56 after display (LLP 1252 D3).
 
 For the drop cases, supply window points and local items through AppKit’s destination callbacks. In the compact window, the center of Favorites placed 1018 between 1001 and 1021. Moving onto a collection closed the gap. Dropping 1012 at that same center moved it to the second slot. Collection 1003 gained a photo offer after receiving 1016 and refused the duplicate and an unrelated type. Dropping 1016 on the collection page also produced its tile.
 
@@ -329,6 +335,14 @@ On the foldable simulator, launch Map expanded, close the device and reopen it. 
 Measure the active window. The default screenshot API returned the cover size rotated while the app occupied the expanded display. In the 951 by 669 window the badge button ended 50 points above the bottom, and in the 466 by 678 window it ended 48 points above it. Its right edge stayed 113 points from the window edge. Showing and hiding the badges changed the accessible label and preserved the button frame. With the badges visible, drag 108 points to the right across the exposed map. Two markers moved 98 points while the button and first badge stayed fixed (LLP 1263.000 D1).
 
 In a 900 by 700 AppKit window, hiding and restoring the toolbar changed the map’s top safe inset from 52 to 32 points and back. The map retained its 580 by 700 frame. Its center and span changed and returned to their original values. The badge group stayed 16 points from the bottom and right. MapKit resolved 21 places. In the separate Info sheet, resizing from 900 by 700 to 390 by 620 and back changed the map width from 820 to 310 points and back. The sheet’s top inset stayed zero and the map stayed centered on the selected place. The measurements cover native geometry and annotations. Tile rendering on macOS remains unverified.
+
+### R50. Back and Clear on the expanded display
+
+Replay the two open-device scenarios with XCUITest in a 951 by 669 window on the iOS 27.1 simulator. The Contract runner stops at the coordinate tap syntax. Check the visible results in the release app. For the state checks, observe the exported navigation stack and the bound field value in diagnostic builds with identical app plans and bytecode.
+
+Open Landmarks, tap card 1016 and open Info. The selected stack grew from two visits to three and then four. Tap the side strip at (903, 148) once. Info disappeared and the featured image returned. The next exported stack contained just the original Home and Landmarks visits.
+
+On Home, type “e” in Search. Drag up 240 points from (600, 315). Result 1011 ended 105⅓ points above the list top, satisfying the upper bound of 340 points below it. Tap Clear at (227, 621). The list disappeared and the bound value became empty. Type “a”. Result 1015 began 40⅓ points below the list top for both queries, within the specified half point of 40.
 
 ## Confidence and exit criteria
 

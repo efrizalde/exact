@@ -174,10 +174,9 @@ fn retained_label_and_position() {
     );
 }
 
-#[test]
+#[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
-    gtk4::init().unwrap();
     moving_shapes();
     retained_label_and_position();
     let ground: Ground = glib::Object::new();

@@ -1,5 +1,15 @@
 import UIKit
 
+private final class SheetPresenter: UIViewController {
+  var presented: UIViewController?
+  override var presentedViewController: UIViewController? { presented }
+}
+
+private final class SheetNavigation: UINavigationController {
+  weak var presenter: UIViewController?
+  override var presentingViewController: UIViewController? { presenter }
+}
+
 extension FoldHostProbeMain {
   // The medium sheet observed in LLP 1263 R9 has a smaller frame than its
   // allocation. The keyboard stays in the window as the sheet changes size.
@@ -50,5 +60,21 @@ extension FoldHostProbeMain {
     host.observed = .zero
     sample()
     check(probe_owner_keyboard() == 0, "scaled sheet kept the dismissed keyboard")
+
+    probe_cover()
+    defer { probe_contain() }
+    let nav = SheetNavigation(rootViewController: controller)
+    nav.modalPresentationStyle = .pageSheet
+    check(nav.sheetPresentationController != nil, "missing sheet configuration")
+    sample()
+    check(probe_owner().cover == 1, "unpresented navigation cleared the covering route")
+    let presenter = SheetPresenter()
+    nav.presenter = presenter
+    presenter.presented = UIViewController()
+    sample()
+    check(probe_owner().cover == 1, "embedded stack inherited a parent presentation")
+    presenter.presented = nav
+    sample()
+    check(probe_owner().cover == 0, "presented sheet lost its own clearance")
   }
 }

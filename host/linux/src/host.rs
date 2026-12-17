@@ -696,12 +696,14 @@ where
             value => std::slice::from_ref(value),
         };
         #[cfg(all(target_os = "linux", feature = "activities"))]
-        if exact_linux_api::activity::is_send(&call.source) {
-            return match &mut self.activities {
-                Some(service) => service.call(&call.source, args, answer),
-                None => answer.give(Err("local activities require a presenter".into())),
-            };
-        }
+        let Some(answer) = crate::desktop::activity::dispatch(
+            self.activities.as_deref_mut(),
+            &call.source,
+            args,
+            answer,
+        ) else {
+            return;
+        };
         #[cfg(feature = "providers")]
         if let Some(cmd) = self.calls.view_command(&call.source, args) {
             if self.view_commands.len() >= 32 {

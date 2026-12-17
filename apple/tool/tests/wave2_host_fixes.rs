@@ -1354,3 +1354,55 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
         }
     }
 }
+
+#[test]
+fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
+    let root = repo_root();
+    let source = root.join("apple/swift/ArrangementBar.swift");
+    let probe = root.join("apple/tool/tests/navigation/ArrangementChecks.swift");
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("arrangement");
+    compile_swift(&[&source, &probe], &[], &bin);
+    let Some(sim) = acquire_simulator() else {
+        eprintln!("no simulator runtime; verified compilation only");
+        return;
+    };
+    let result = run_on_sim(&sim, &bin);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{result:?}");
+    if stdout.contains("Requires iOS 27.1") {
+        eprintln!("arrangement controllers require iOS 27.1");
+        return;
+    }
+    assert!(stdout.contains("Arrangement settings passed"), "{result:?}");
+    let text = fs::read_to_string(source).unwrap();
+    let seed = tmp.path().join("ArrangementBar.swift");
+    for (from, to, failure) in [
+        (
+            "prefersLargeTitles = true",
+            "prefersLargeTitles = false",
+            "large title",
+        ),
+        (
+            "minimizationBehavior = .onScrollDown",
+            "minimizationBehavior = .never",
+            "minimization",
+        ),
+        (
+            "safeAreaAdjustment = .disabled",
+            "safeAreaAdjustment = .automatic",
+            "safe area",
+        ),
+        ("scroll = secondary", "scroll = primary", "secondary scroll"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        fs::write(&seed, text.replace(from, to)).unwrap();
+        let mutant = tmp.path().join("mutant");
+        compile_swift(&[&seed, &probe], &[], &mutant);
+        let result = run_on_sim(&sim, &mutant);
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stderr).contains(failure),
+            "{from}: {result:?}"
+        );
+    }
+}

@@ -897,8 +897,8 @@
         "chrome-large"
       ],
       "infrastructure": false,
-      "find": "        let hidden = syncChromeBackBindings(for: colGroup)\n        nav.navigationBar.prefersLargeTitles = colGroup.contains { chrome($0.node)?.large == 1 }\n        for entry in colGroup {\n",
-      "replace": "        let hidden = syncChromeBackBindings(for: colGroup)\n        nav.navigationBar.prefersLargeTitles =\n          !seeded(\"chrome-large\") && colGroup.contains { chrome($0.node)?.large == 1 }\n        for entry in colGroup {\n"
+      "find": "        nav.navigationBar.prefersLargeTitles =\n          results != nil || colGroup.contains { chrome($0.node)?.large == 1 }\n",
+      "replace": "        nav.navigationBar.prefersLargeTitles =\n          !seeded(\"chrome-large\") && (results != nil || colGroup.contains { chrome($0.node)?.large == 1 })\n"
     },
     {
       "file": "Chrome.swift",
@@ -2132,8 +2132,8 @@
         "allows-guarded-swipe"
       ],
       "infrastructure": false,
-      "find": "      let guarded = topViewController?.navigationItem.routeBackAction != nil\n      if guarded || interactivePopGestureRecognizer?.delegate is PopGuard {\n",
-      "replace": "      let guarded = topViewController?.navigationItem.routeBackAction != nil\n      #if DEVELOPMENT\n        if argument(\"--applier-seed\") == \"allows-guarded-swipe\" { return }\n      #endif\n      if guarded || interactivePopGestureRecognizer?.delegate is PopGuard {\n"
+      "find": "      let guarded = topViewController?.navigationItem.routeBackAction != nil\n",
+      "replace": "      let guarded = topViewController?.navigationItem.routeBackAction != nil\n      #if DEVELOPMENT\n        if argument(\"--applier-seed\") == \"allows-guarded-swipe\" { return }\n      #endif\n"
     },
     {
       "file": "Reports.swift",

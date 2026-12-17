@@ -781,3 +781,286 @@ fn seeded_activity_kinds_explain_the_remaining_timetable_services() {
         assert!(error.contains(missing), "missing {missing} in {error}");
     }
 }
+
+#[test]
+fn seeded_activity_drawing_requires_every_service_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    combined(root);
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("  view:", "  action restart:\n    reload()\n  view:")
+        .replace(
+            "      text \"Mountain View\"",
+            "      button \"Reload\" press=restart\n      canvas surface=chart(train) width=120 height=40",
+        );
+    let compile = |body: &str| {
+        std::fs::write(&file, body).unwrap();
+        compile_plan(root).unwrap()
+    };
+    let plan = compile(&source);
+    assert!(!plan.surfaces.is_empty());
+    let chart = ("chart".to_owned(), 1);
+    let roster = [chart.clone()];
+    assert!(api::activity::compile_for(root, &plan, false, Some("schedule")).is_err());
+    assert!(api::live::drawing_services(&plan, &roster).is_err());
+    let prepare = |p: &exact_plan::Plan, drawers: &[(String, usize)]| {
+        api::activity::drawing(root, p, drawers, false)
+    };
+    let entries = prepare(&plan, &roster).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].kind, "departure");
+    assert!(api::activity::drawing(root, &plan, &roster, true).is_err());
+    for bad in [
+        vec![],
+        vec![("chart".into(), 2)],
+        vec![chart.clone(), chart.clone()],
+        vec![chart, ("extra".into(), 1)],
+    ] {
+        assert!(prepare(&plan, &bad).is_err());
+    }
+    let page = source
+        .replace("  action restart:", "  action receive(payload):\n    n = 2\n  action restart:")
+        .replace("      canvas", r#"      iframe id="preview" src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+      canvas"#);
+    let bundled = |plan: &exact_plan::Plan| api::activity::drawing(root, plan, &roster, true);
+    let with_page = compile(&page);
+    assert!(prepare(&with_page, &roster).is_err());
+    bundled(&with_page).unwrap();
+    for change in [
+        "deliveryActivate()",
+        "reload(\"preview\")",
+        "send reply = unsupported(1)",
+    ] {
+        let blocked = compile(&page.replace("reload()", change));
+        assert!(bundled(&blocked).is_err());
+    }
+    let malformed = compile(&source.replace("token: string?", "token: number"));
+    assert!(prepare(&malformed, &roster).is_err());
+    let plan = compile(&source);
+    let manifest = root.join("app.json");
+    let contents = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        contents.replace("\"title\":", "\"push\": true, \"title\":"),
+    )
+    .unwrap();
+    assert!(prepare(&plan, &roster).unwrap_err().contains("push"));
+}
+
+#[test]
+fn seeded_activity_pending_draw_cannot_complete_a_replacement_session() {
+    let (mut prior, mut old_display) = session();
+    press(&mut prior, "follow");
+    let (old, revision) = shown(&mut old_display, "On time");
+    assert_eq!(prior.unanswered(), 1);
+    drop(prior);
+    assert!(matches!(
+        old_display.try_recv(),
+        Err(futures_channel::mpsc::TryRecvError::Closed)
+    ));
+
+    let (mut host, mut inbox) = session();
+    press(&mut host, "follow");
+    let (id, next) = shown(&mut inbox, "On time");
+    assert_eq!(next, revision);
+    let deadline = next_deadline(Some(service(&mut host)), None).unwrap();
+    for due in [deadline - 1., deadline + 1.] {
+        assert_eq!(
+            next_deadline(Some(service(&mut host)), Some(due)),
+            Some(due.min(deadline))
+        );
+    }
+    deliver(&mut host, Event::Drawn(old.clone(), revision));
+    deliver(&mut host, Event::Closed(old));
+    assert_eq!(host.unanswered(), 1);
+    assert!(host.find("active").is_none());
+    deliver(&mut host, Event::Drawn(id.clone(), next));
+    deliver(&mut host, Event::Drawn(id, next));
+    assert_eq!(host.unanswered(), 0);
+    assert_eq!(host.text("receipt").as_deref(), Some("Tracking confirmed"));
+}
+
+#[cfg(feature = "drawing-activities")]
+#[test]
+fn seeded_activity_installed_drawing_binds_roles_and_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    combined(root);
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("  view:", "  action restart:\n    reload()\n  view:")
+        .replace(
+            "      text \"Mountain View\"",
+            "      button \"Reload\" aria-keyshortcuts=\"Escape\" press=restart\n      canvas surface=chart(train) width=120 height=40\n      canvas surface=cards(train) width=120 height=40",
+        );
+    let compile = |src: &str| {
+        std::fs::write(&file, src).unwrap();
+        compile_plan(root).unwrap()
+    };
+    let plan = compile(&source);
+    assert_eq!(plan.surfaces.len(), 2);
+    assert!(api::activity::compile_for(root, &plan, false, Some("schedule")).is_err());
+    let chart = ("chart".to_owned(), 1);
+    let cards = ("cards".to_owned(), 1);
+    let linked = api::activity::Drawing {
+        drawers: vec![chart.clone()],
+        projector: Some(cards.clone()),
+    };
+    let worker = root.join(api::live::FILE);
+    std::fs::write(&worker, b"app worker").unwrap();
+    let mut app = linked.product(root, &plan, "schedule", None).unwrap();
+    assert_eq!(app.provider(&plan), api::Provider::DrawingActivities);
+    assert!(api::encode(&app, &plan).is_err());
+    let seal = |app: &mut api::App, p: &exact_plan::Plan| {
+        api::live::seal(app, p, &worker).unwrap();
+        api::encode(app, p).unwrap()
+    };
+    let checksum = |bytes: &[u8]| -> [u8; 32] { bytes[..32].try_into().unwrap() };
+    let bytes = seal(&mut app, &plan);
+    let pin = checksum(&bytes);
+    let local = linked.decode(&bytes, &pin, &worker).unwrap();
+    assert_eq!(local.placements[0].kind, "departure");
+    assert!(api::activity::decode_queries(&bytes, &worker).is_err());
+    #[cfg(feature = "page-activities")]
+    assert!(linked.decode_page(&bytes, &pin, &worker).is_err());
+    let swapped = api::activity::Drawing {
+        drawers: vec![cards],
+        projector: Some(chart),
+    };
+    assert!(swapped.decode(&bytes, &pin, &worker).is_err());
+    let mut next = app.clone();
+    next.name.push_str(" 2");
+    let renamed = seal(&mut next, &plan);
+    assert!(linked.decode(&renamed, &pin, &worker).is_err());
+    assert!(linked
+        .decode(&renamed, &checksum(&renamed), &worker)
+        .is_ok());
+    // Even a new pin and a fresh receipt cannot authorize a different command.
+    let blocked = compile(&source.replace("reload()", "deliveryActivate()"));
+    assert!(linked.product(root, &blocked, "schedule", None).is_err());
+    let changed = seal(&mut app, &blocked);
+    assert!(linked
+        .decode(&changed, &checksum(&changed), &worker)
+        .is_err());
+    std::fs::write(&worker, b"changed worker").unwrap();
+    assert!(linked.decode(&bytes, &pin, &worker).is_err());
+}
+
+#[test]
+fn seeded_activity_reload_pins_the_original_worker_across_an_upgrade() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(api::live::FILE);
+    std::fs::write(&path, b"first").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(pin(&path).is_err());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (_file, original) = pin(&path).unwrap();
+    let next = dir.path().join("replacement");
+    std::fs::write(&next, b"second").unwrap();
+    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(next, &path).unwrap();
+    let (_replacement, installed) = pin(&path).unwrap();
+    assert_eq!(std::fs::read(original).unwrap(), b"first");
+    assert_eq!(std::fs::read(installed).unwrap(), b"second");
+}
+
+#[cfg(feature = "page-activities")]
+#[test]
+fn seeded_activity_installed_page_retains_the_sealed_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    combined(root);
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("  view:", "  action receive(payload):\n    n = 2\n  view:")
+        .replace(
+            "      text \"Mountain View\"",
+            r#"      iframe src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+      canvas surface=chart(train) width=120 height=40"#,
+        );
+    std::fs::write(&file, &source).unwrap();
+    let plan = compile_plan(root).unwrap();
+    let linked = api::activity::Drawing {
+        drawers: vec![("chart".to_owned(), 1)],
+        projector: None,
+    };
+    let worker = root.join(api::live::FILE);
+    std::fs::write(&worker, b"app worker").unwrap();
+    let deck = root.join("deck");
+    std::fs::create_dir(&deck).unwrap();
+    let paths = ["deck/index.html", "deck/app.mjs"];
+    std::fs::write(root.join(paths[0]), "<p>Train</p>").unwrap();
+    std::fs::write(root.join(paths[1]), "export default 1").unwrap();
+    let build = |names: &[&str]| {
+        let mut app = linked.product_with_page(root, &plan, "schedule", None, names)?;
+        api::live::seal(&mut app, &plan, &worker)?;
+        api::encode(&app, &plan)
+    };
+    let checksum = |bytes: &[u8]| -> [u8; 32] { bytes[..32].try_into().unwrap() };
+    assert!(linked.product(root, &plan, "schedule", None).is_err());
+    assert!(build(&paths[1..]).is_err());
+    let bytes = build(&paths).unwrap();
+    assert_eq!(build(&[paths[1], paths[0]]).unwrap(), bytes);
+    let pin = checksum(&bytes);
+    assert!(linked.decode(&bytes, &pin, &worker).is_err());
+    assert!(api::activity::decode_queries(&bytes, &worker).is_err());
+
+    std::fs::write(root.join(paths[1]), "export default 2").unwrap();
+    let next = build(&paths).unwrap();
+    assert!(linked.decode_page(&next, &pin, &worker).is_err());
+    // Replacing just the page and recomputing the outer pin leaves a stale worker receipt.
+    use sha2::{Digest, Sha256};
+    let mut mixed = bytes.clone();
+    let target = b"export default 1";
+    let pos = mixed
+        .windows(target.len())
+        .position(|s| s == target)
+        .unwrap();
+    mixed[pos + target.len() - 1] = b'2';
+    let digest = Sha256::digest(&mixed[32..]);
+    mixed[..32].copy_from_slice(&digest);
+    assert!(linked
+        .decode_page(&mixed, &checksum(&mixed), &worker)
+        .err()
+        .unwrap()
+        .contains("worker and plan do not match"));
+
+    // A fully resealed owner still has to agree with the embedded page.
+    let mut app = linked
+        .product_with_page(root, &plan, "schedule", None, &paths)
+        .unwrap();
+    for changed in [
+        source.replace("/deck/index.html", "/deck/other.html"),
+        source.replace("allow-scripts ", ""),
+        source.replace("n = 2", "deliveryActivate()"),
+    ] {
+        std::fs::write(&file, changed).unwrap();
+        let owner = compile_plan(root).unwrap();
+        api::live::seal(&mut app, &owner, &worker).unwrap();
+        let denied = api::encode(&app, &owner).unwrap();
+        assert!(linked
+            .decode_page(&denied, &checksum(&denied), &worker)
+            .is_err());
+    }
+
+    std::fs::remove_dir_all(deck).unwrap();
+    for (release, expected) in [(&bytes, "export default 1"), (&next, "export default 2")] {
+        let local = linked
+            .decode_page(release, &checksum(release), &worker)
+            .unwrap();
+        assert_eq!(local.placements[0].kind, "departure");
+        let (sites, page) = local.page.unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(page.entry, "/deck/index.html");
+        assert_eq!(
+            page.get("/deck/app.mjs"),
+            Some((expected.as_bytes(), "text/javascript"))
+        );
+        assert_eq!(page.get("/deck/other.mjs"), None);
+    }
+}

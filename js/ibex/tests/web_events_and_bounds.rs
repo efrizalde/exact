@@ -1237,3 +1237,37 @@ fn seeded_a_pair_init_behind_more_proxies_than_it_follows_is_refused() {
     let value = Value::from_bytes(&out.value_bytes).unwrap();
     assert_eq!(value.as_str(), Some("1 true RangeError RangeError 0"));
 }
+
+#[test]
+fn btoa_encodes_binary_strings_and_refuses_non_bytes() {
+    let module = compile_module(
+        "base64.ts",
+        r#"
+        export function encode(): string {
+            let invalid = "", missing = "";
+            try { btoa("\u0100"); } catch (e) { invalid = e.name; }
+            try { btoa(); } catch (e) { missing = e.name; }
+            return [btoa(""), btoa("abc"), btoa("\xff"), btoa("\0a"),
+                btoa(123), invalid, missing].join("|");
+        }
+    "#,
+    )
+    .unwrap();
+    let sig = CallSignature {
+        args: vec![],
+        result: Some(Shape::String),
+    };
+    let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
+    for _ in 0..2 {
+        let out = engine
+            .call_stateless(&module, "encode", &[], Some(&sig))
+            .unwrap();
+        assert_eq!(
+            Value::from_bytes(&out.value_bytes)
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "|YWJj|/w==|AGE=|MTIz|InvalidCharacterError|TypeError"
+        );
+    }
+}

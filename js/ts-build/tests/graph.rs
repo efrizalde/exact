@@ -42,7 +42,7 @@ fn only_the_ios_simulator_builder_can_reach_the_build_driver() {
         ("exact-studio-api", false),
     ] {
         assert!(packages.contains_key(root), "missing graph root {root}");
-        let mut driver_users = BTreeSet::new();
+        let mut driver_edges = BTreeSet::new();
         let mut pending = vec![root];
         let mut visited = BTreeSet::new();
         while let Some(name) = pending.pop() {
@@ -56,8 +56,11 @@ fn only_the_ios_simulator_builder_can_reach_the_build_driver() {
                             .filter(|dependency| dependency["kind"].is_null())
                             .map(|dependency| dependency["name"].as_str().unwrap())
                             .inspect(|dep| {
-                                if *dep == "exact-js-ts-build" {
-                                    driver_users.insert(name);
+                                if matches!(
+                                    *dep,
+                                    "exact-apple-tool" | "exact-static-web" | "exact-js-ts-build"
+                                ) {
+                                    driver_edges.insert((name, *dep));
                                 }
                             }),
                     );
@@ -69,13 +72,19 @@ fn only_the_ios_simulator_builder_can_reach_the_build_driver() {
             reaches_contract,
             "{root} compiler dependency reachability changed"
         );
-        let expected_users = if root == "exact-session-ios" {
-            BTreeSet::from(["exact-apple-tool"])
+        let expected_edges = if root == "exact-session-ios" {
+            // The Apple tool uses the web builder for Rust snapshot selection.
+            BTreeSet::from([
+                ("exact-session-ios", "exact-apple-tool"),
+                ("exact-apple-tool", "exact-js-ts-build"),
+                ("exact-apple-tool", "exact-static-web"),
+                ("exact-static-web", "exact-js-ts-build"),
+            ])
         } else {
             BTreeSet::new()
         };
         assert_eq!(
-            driver_users, expected_users,
+            driver_edges, expected_edges,
             "{root} build driver dependencies"
         );
     }

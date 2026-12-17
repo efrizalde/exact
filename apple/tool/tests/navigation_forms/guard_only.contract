@@ -1,14 +1,20 @@
 routes nav:
   home "/"
   detail "/detail"
+  hidden "/hidden"
   notfound
 
 component App:
   state guarded = true
   state allow = false
   state calls = 0
+  state tapped = false
+  action mark:
+    tapped = true
   action openDetail:
     nav = push(nav, "/detail")
+  action openHidden:
+    nav = push(nav, "/hidden")
   action permit:
     allow = true
   action clear:
@@ -20,7 +26,7 @@ component App:
   view:
     main navigationKey=`${top(nav).id}` navigationBack="back" position="absolute" inset=0:
       for entry in stack(nav) key=entry.id:
-        column navigationKey=`${entry.id}` position="absolute" inset=0:
+        column navigationKey=`${entry.id}` navigationBar=(entry.name == "hidden" ? "none" : "auto") position="absolute" inset=0:
           if entry.name == "home":
             column position="absolute" inset=0 background-color="#2075f0"
             column position="absolute"
@@ -33,6 +39,12 @@ component App:
               text "Home"
             text `Home calls ${calls}`
             button "Open detail" press=openDetail
+            button "Open hidden" press=openHidden
+          if entry.name == "hidden":
+            text "Hidden detail"
+            button "Check tap" press=mark
+            if tapped:
+              text "Tap received"
           if entry.name == "detail":
             column position="absolute" inset=0 background-color="#cc2030"
             header:

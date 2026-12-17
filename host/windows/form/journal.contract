@@ -1,0 +1,27 @@
+routes nav:
+  trip "/":
+    stop "/stop/:place"
+
+component Journal:
+  state place = ""
+  state notes = ""
+  derive chosen = searchParam(top(nav), "place")
+  derive heading = top(nav).name == "stop" ? top(nav).params.place : chosen == "" ? "Trip overview" : chosen
+  action rename(value: string):
+    place = value
+  action write(value: string):
+    notes = value
+  action visit:
+    nav = push(nav, place == "" ? "/" : path("trip") + `?place=${encodeURIComponent(place)}`)
+  view:
+    column height="100%" box-sizing="border-box" padding=22 gap=10 background-color="-exact-secondary-background":
+      text "TRIP JOURNAL" color="light-dark(#14675c, #84dbca)" font-size=14 height=20
+      text heading color="-exact-label" font-size=26 height=38
+      text "Next stop" color="-exact-label" font-size=15 height=20
+      row gap=12:
+        input value=place input=rename submit=visit maxlength=32 aria-label="Next stop" placeholder="Enter a place" flex=1 height=42
+        button "Visit" press=visit width="6rem" height=42
+      text "Alt+Left returns to your previous stop." color="-exact-secondary-label" font-size=14 height=22
+      text "Notes for the whole trip" color="-exact-label" font-size=15 height=20
+      textarea value=notes input=write aria-label="Trip notes" placeholder="What stood out?" flex=1 min-height=80
+      text "Notes last until you close the window." color="-exact-secondary-label" font-size=14 height=22

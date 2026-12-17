@@ -22,8 +22,12 @@ fn await_paint(hwnd: HWND, deadline: Instant) -> Result<()> {
 }
 
 fn draw(hwnd: HWND, line: &Line, store: &Store) -> Result<usize> {
-    let shaped = match line.draw(store, RECTANGLE, 96, 0) {
-        Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, line, store, RECTANGLE, 96)?,
+    draw_at(hwnd, line, store, RECTANGLE, 96)
+}
+
+fn draw_at(hwnd: HWND, line: &Line, store: &Store, area: RECT, dpi: u32) -> Result<usize> {
+    let shaped = match line.draw(store, area, dpi, 0) {
+        Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, line, store, area, dpi)?,
         result => result?,
     };
     unsafe {
@@ -1094,11 +1098,7 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
         let area = RECT { right, ..RECTANGLE };
         store.invalidate_geometry();
         let start = Instant::now();
-        let shaped = match line.draw(&store, area, dpi, 0) {
-            Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, &line, &store, area, dpi)?,
-            result => result?,
-        };
-        unsafe { GdiFlush().ok()? };
+        let shaped = draw_at(hwnd, &line, &store, area, dpi)?;
         let elapsed = start.elapsed();
         let caret = store.owned_caret()?.unwrap();
         let hit = query(&binding, 2)?;
@@ -1133,7 +1133,7 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
     binding.character(u16::from(b'Z'))?;
     assert_eq!(draw(hwnd, &line, &store)?, 1);
     assert_eq!(resize(248, 144)?.0, 1);
-    // There is room for one extra view. The start of the typing group owns it.
+    // A resize must leave the start of the typing group available for Undo.
     assert_eq!(resize(420, 96)?.0, 1);
     assert!(store.undo()?);
     let (count, _, restored) = resize(420, 96)?;
@@ -1147,6 +1147,7 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
 #[test]
 #[ignore = "requires a Windows desktop, without taking focus"]
 fn seeded_restore_uses_the_logical_width_even_with_a_fixed_clip() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     let text = format!("東京{}W", "Latin עברית كتب ".repeat(512));
@@ -1177,6 +1178,21 @@ fn seeded_restore_uses_the_logical_width_even_with_a_fixed_clip() -> Result<()> 
     assert!(wide != narrow);
     assert!(home(153, false)? == wide);
     assert!(home(152, false)? == narrow);
+
+    // A hidden window can have no destination pixels on a private desktop.
+    // Its first visible paint must still copy the fully rendered field.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd).ok()?;
+    }
+    assert_eq!(line.draw(&store, area, 120, 0)?, 0);
+    let first = pixels_across(hwnd, area, 191)?;
+    store.invalidate_layout();
+    Line::new()?.paint(&store, area, 120)?;
+    let fresh = pixels_across(hwnd, area, 191)?;
+    assert!(fresh.windows(2).any(|p| p[0] != p[1]), "blank reference");
+    assert!(first == fresh, "missing ink on the first visible paint");
+
     store.invalidate_layout();
     store.set_wrap_width(153)?;
     assert_eq!(

@@ -10,6 +10,7 @@ name = "exact-apple-tool"
 path = "src/main.rs"
 
 [dependencies]
+exact-static-web = { path = "../../web" }
 exact-js-ts-build = { path = "../../js/ts-build" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
 exact-module-schema = { path = "../../modules/schema" }

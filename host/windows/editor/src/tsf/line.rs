@@ -402,9 +402,7 @@ impl Line {
                     }
                     // Ink can cross a narrow edit from either side or the row above.
                     if visible_only
-                        && (local != field
-                            || row.height > 2. * height as f32
-                            || row.x < -(width as f32))
+                        && (local != field || row.height > height as f32 || row.x < -(width as f32))
                     {
                         match visible::draw(target, brush, row, local) {
                             Ok(color) => colored |= color,
@@ -607,9 +605,7 @@ impl Line {
             let mut bounds = rect;
             OffsetRect(&mut bounds, origin.x, origin.y).ok()?;
             let cursor = caret_width(width)?;
-            if let Some(prepare) = &self.prepare {
-                require(prepare.hwnd == store.hwnd)?;
-            }
+            require(self.prepare.as_ref().is_none_or(|p| p.hwnd == store.hwnd))?;
             let scroll = scroll.saturating_add(store.waiting.get().unwrap_or_default());
             store.ready_rows.take();
             let view = match Layout::build(self, store, bounds, dpi, scroll, cursor, navigation) {
@@ -726,17 +722,22 @@ impl Line {
                 if dc.is_invalid() {
                     return Err(E_FAIL.into());
                 }
-                let result = BitBlt(
-                    dc,
-                    rect.left,
-                    rect.top,
-                    width,
-                    height,
-                    Some(self.bitmap.GetMemoryDC()),
-                    0,
-                    0,
-                    SRCCOPY,
-                )
+                // BitBlt can fail on a private desktop when a hidden
+                // window has an empty clip. Keep the bitmap for first show.
+                let result = match GetClipBox(dc, &mut RECT::default()) {
+                    NULLREGION => Ok(()),
+                    _ => BitBlt(
+                        dc,
+                        rect.left,
+                        rect.top,
+                        width,
+                        height,
+                        Some(self.bitmap.GetMemoryDC()),
+                        0,
+                        0,
+                        SRCCOPY,
+                    ),
+                }
                 .and_then(|_| GdiFlush().ok());
                 ReleaseDC(Some(store.hwnd), dc);
                 result
@@ -792,7 +793,7 @@ impl Store {
     pub fn invalidate_layout(&self) {
         self.font_epoch.set(self.font_epoch.get().wrapping_add(1));
         if let Some(history) = self.history.borrow_mut().as_mut() {
-            history.saved.take();
+            history.saved = [None, None];
         }
         self.waiting.take();
         self.ready_rows.take();

@@ -206,10 +206,9 @@ fn render(buffer: &TextBuffer, selection: Option<(i32, i32)>) {
     }
 }
 
-#[test]
+#[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_markdown_reveals_the_selected_paragraph_without_changing_the_source() {
-    gtk4::init().unwrap();
     let buffer = TextBuffer::default();
     let source = "# 🌎 Trip\n**Train** and `ferry`";
     buffer.set_text(source);

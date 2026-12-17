@@ -625,6 +625,16 @@ clip even while its origin is negative inside the leading inset.
 Settle the drag when the gesture ends. Growing the document below
 a stationary row preserves its hover target.
 
+When a horizontal strip and its pane widen together, give AppKit
+the new document size before widening the pane. Otherwise the new
+clip can consume all the travel in the old document. On contraction
+narrow the pane first. Let the native clip enforce the final limit.
+In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`,
+a reader 91 points into an 868-point strip keeps that position as
+the pane grows from 580 to 930 and the document grows to 1159.
+At a document width of 986 only 56 points remain. Report the final
+position and range once without ending a gesture.
+
 Apply `scrollIntoView` after the scene that contains the target. Walk the
 scene from the target out through each enclosing scroll view, including
 layout-only rows. Translate the rectangle by the inner scroll movement
@@ -746,6 +756,14 @@ away or a new node generation cancels that pending move. The AppKit
 placement bridge owns this until the scene cutover in LLP 1172.002.001.
 Exercise both policies in the navigation inset test and both link paths
 in the worker selection test.
+
+When an append changes safe-area padding, use the same end decision
+for document growth and the final inset adjustment. A short list
+touches both edges. Follow its first overflow only when opted in.
+An ordinary list keeps the position it had just before the append,
+even if a separate layout already moved its last row above a new
+bottom inset. Check both orders with 32 points of bottom clearance
+and readers inside and at the four-point follow threshold.
 
 The two Mac scroll action tests swap 24 points of padding between the
 ends, reveal a distant key and remove the padding. Check the position

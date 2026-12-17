@@ -20,6 +20,12 @@ pub struct Receipt {
     digest: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) installed: Option<delivery::Identity>,
+    #[cfg(feature = "drawing-activities")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) drawing: Option<Box<activity::Drawing>>,
+    #[cfg(feature = "page-activities")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) page: Option<Box<page::Files>>,
 }
 
 pub(super) fn provider(_plan: &Plan) -> Provider {
@@ -147,6 +153,19 @@ fn fingerprint(
             serde_json::to_vec(identity).map_err(|e| e.to_string())?,
         ));
     }
+    #[cfg(feature = "drawing-activities")]
+    if let Some(drawing) = &receipt.drawing {
+        hash.update(Sha256::digest(
+            serde_json::to_vec(drawing).map_err(|e| e.to_string())?,
+        ));
+    }
+    #[cfg(feature = "page-activities")]
+    if let Some(page) = &receipt.page {
+        hash.update(b"bundled-page-v1");
+        hash.update(Sha256::digest(
+            serde_json::to_vec(page).map_err(|e| e.to_string())?,
+        ));
+    }
     hash.update(Sha256::digest(body));
     let n = std::io::copy(&mut worker, &mut hash).map_err(|e| e.to_string())?;
     if n == 0 {
@@ -161,12 +180,22 @@ impl Receipt {
             package: package.to_owned(),
             digest: None,
             installed,
+            #[cfg(feature = "drawing-activities")]
+            drawing: None,
+            #[cfg(feature = "page-activities")]
+            page: None,
         }
     }
 
     pub(super) fn write(&self, out: &mut Vec<u8>) -> Result<(), String> {
         self.digest.ok_or("unbound Linux query worker")?;
+        #[cfg(feature = "page-activities")]
+        let start = out.len();
         serde_json::to_writer(&mut *out, self).map_err(|e| e.to_string())?;
+        #[cfg(feature = "page-activities")]
+        if self.page.is_some() && out.len() - start > page::RECEIPT_LIMIT {
+            return Err("Linux bundled page receipt is too large".into());
+        }
         out.push(b'\n');
         Ok(())
     }
@@ -180,7 +209,19 @@ impl Receipt {
             .iter()
             .position(|&b| b == b'\n')
             .ok_or("missing query plan")?;
+        #[cfg(feature = "page-activities")]
+        if presenter == Provider::DrawingActivities && split > page::RECEIPT_LIMIT {
+            return Err("Linux bundled page receipt is too large".into());
+        }
         let r: Self = serde_json::from_slice(&bytes[..split]).map_err(|e| e.to_string())?;
+        #[cfg(feature = "page-activities")]
+        if r.page.is_some() && presenter != Provider::DrawingActivities {
+            return Err("a bundled page needs the Linux drawing presenter".into());
+        }
+        #[cfg(feature = "drawing-activities")]
+        if r.drawing.is_some() != (presenter == Provider::DrawingActivities) {
+            return Err("drawing roster does not match the Linux presenter".into());
+        }
         let body = &bytes[split + 1..];
         if r.package.is_empty() || r.digest != Some(fingerprint(file, presenter, body, &r)?) {
             return Err("Linux query worker and plan do not match".into());

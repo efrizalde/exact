@@ -289,14 +289,7 @@ where
         #[cfg(exact_native)]
         let mounted = mounted
             || (next.is_none() && session.has_content_owner(slot))
-            || (owner.node != 0
-                && self
-                    .view
-                    .scene
-                    .snapshot()
-                    .rows::<exact_scene::ChromeItem>()
-                    .values()
-                    .any(|(item, _)| item.results == owner.node));
+            || crate::carried::controller_child(self.view.scene.snapshot(), owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
             return Verdict::AppRefused;
         }
@@ -307,7 +300,11 @@ where
             .snapshot()
             .rows::<exact_scene::Entry>()
             .values()
-            .find(|(entry, _)| entry.node == owner.node && entry.modal_group != 0)
+            .find(|(entry, _)| {
+                entry.node == owner.node
+                    && entry.modal_group != 0
+                    && entry.presentation != exact_scene::Presentation::FullScreen as u32
+            })
             .map(|(entry, _)| entry.route);
         match session.update_owner(slot, next, modal_route, resize_content) {
             Ok(true) if session.reader().epoch() != epoch => {
@@ -1472,16 +1469,23 @@ pub(super) fn publish_overflow<const SELECT: u32>(
             0.
         }
     };
+    let clipped = |axis: usize| style.is_some_and(|s| matches!(s.overflow[axis], 1 | 4));
     // Zero lets the host infer horizontal travel from clipped descendants.
-    let content_width = if style.is_some_and(|s| matches!(s.overflow[0], 1 | 4)) {
+    let content_width = if clipped(0) {
         width
     } else {
         span(width, p.horizontal_maximum)
     };
-    if dismissal != 0 || content_width > 0. || p.maximum > 0. {
+    // Bound hidden overflow without stretching short content under native insets.
+    let content_height = if p.maximum > 0. && clipped(1) {
+        height
+    } else {
+        span(height, p.maximum)
+    };
+    if dismissal != 0 || content_width > 0. || content_height > 0. {
         side(
             sides,
-            exact_scene::ScrollExtent::new(node, content_width, span(height, p.maximum), dismissal),
+            exact_scene::ScrollExtent::new(node, content_width, content_height, dismissal),
         );
     }
     Ok(())
