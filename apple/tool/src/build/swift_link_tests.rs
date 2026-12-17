@@ -271,7 +271,7 @@ fn ios_deployment_target_agrees_with_the_bundle_minimum() {
 }
 
 #[test]
-fn blur_links_only_the_text_renderers_the_product_can_use() {
+fn blur_links_only_the_renderers_the_product_can_use() {
     for (filter, tier2, label, glyph) in [
         ("none", false, false, false),
         ("blur(0px)", true, false, false),
@@ -285,7 +285,15 @@ fn blur_links_only_the_text_renderers_the_product_can_use() {
             tier2_text: tier2,
             ..Default::default()
         };
-        hooks.select_foreground_blur(&plan, false, &mut String::new(), &mut sources);
+        let mut links = String::new();
+        hooks.select_foreground_blur(&plan, false, &mut links, &mut sources);
+        assert!(!links.contains("ImageBlurSurface"));
+        let images = super::swift_hooks::SwiftHooks {
+            images: true,
+            ..hooks
+        };
+        images.select_foreground_blur(&plan, false, &mut links, &mut Vec::new());
+        assert_eq!(links.contains("ImageBlurSurface"), label);
         let selected = |name: &str| sources.iter().any(|path| path.ends_with(name));
         assert_eq!(
             selected("ForegroundBlur.swift"),

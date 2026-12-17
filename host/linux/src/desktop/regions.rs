@@ -9,6 +9,7 @@ use futures_channel::oneshot;
 pub fn present<H: crate::Http + Send + 'static>(
     app: exact_linux_api::App,
     plan: exact_plan::Plan,
+    entry: super::LaunchUrl,
     provider: H,
     failure: oneshot::Receiver<()>,
 ) -> Result<(), String> {
@@ -16,6 +17,7 @@ pub fn present<H: crate::Http + Send + 'static>(
     super::window(
         app.name,
         super::Options {
+            entry,
             dev: app.dev,
             sample_failure: Some(failure),
             ..Default::default()

@@ -173,7 +173,10 @@ pub(super) fn native_flags<const SELECT: u32>(
         // focus/blur on buttons, controls, and containers (`LLP 1258.001` D3).
         for id in node.handlers.iter() {
             match sites.plan.handler(id).event {
-                EventKind::Press if site.node_type == NodeType::View as u8 => {
+                EventKind::Press
+                    if site.node_type == NodeType::View as u8
+                        || site.node_type == NodeType::Text as u8 =>
+                {
                     flags |= flag::PRESSABLE | flag::FOCUSABLE;
                 }
                 EventKind::Hover if sites.hover => flags |= flag::NATIVEHOVER,

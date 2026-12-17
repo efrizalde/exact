@@ -42,7 +42,7 @@ admission! {
     }
     native_readers {
         (1, [Autocapitalize, Autocomplete, Autocorrect, EnterKeyHint, InputMode, Markup, Multiple, Spellcheck, SmartQuotes, SmartDashes, TextReplacement]),
-        (2, [ViewportFit]),
+        (2, [ViewportFit, StatusBarStyle, SystemBarsHidden]),
         (8, [DisabledStyled]),
         (16, [Closedby, NavigationDetent, NavigationGrabber]),
         (32, [Destructive, AlertPart, Commandfor, Command, Popover, Popovertarget, Popovertargetaction]),
@@ -253,6 +253,10 @@ admission! {
         ("style.corner_shape", Metadata),
         ("style.position_area", Metadata),
         ("style.touch_action", Metadata),
+        ("style.hit_slop_top", Metadata),
+        ("style.hit_slop_right", Metadata),
+        ("style.hit_slop_bottom", Metadata),
+        ("style.hit_slop_left", Metadata),
         ("style.grid_template_columns", Style(P::GRID_COLUMNS)),
         ("style.grid_column", Style(P::GRID_COLUMN)),
         ("style.grid_row", Style(P::GRID_ROW)),

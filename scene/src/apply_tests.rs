@@ -333,6 +333,7 @@ pub(super) fn populate_all_sides_for_node(
         sides.drop_targets.insert(key, (DropTarget::new(node, 4, 1, 1, 1), "link".into()));
         sides.press_cues.insert(key, (PressCue::new(node, 1), String::new()));
         sides.text_selections.insert(key, (TextSelection::new(node, 1), String::new()));
+        sides.system_bars.insert(key, (SystemBars::new(node, 1, 1, 1), String::new()));
         sides
             .paragraph_links
             .insert(key, (ParagraphLinks::new(node), "0:1:https://example.org/".into()));

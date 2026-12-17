@@ -980,3 +980,36 @@ fn seeded_live_ranges_follow_edits_at_both_edges() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn seeded_character_walk_stops_on_a_whole_grapheme() -> Result<()> {
+    let mut doc = field();
+    doc.replace(0..2, "a\u{301}👩🏽‍🚀\r\n🇯🇵🇺🇦किz").unwrap();
+    let notes = Store::multiline(HWND::default(), doc);
+    let stops = [0, 2, 9, 11, 15, 19, 21, 22];
+    for (i, &at) in stops.iter().enumerate() {
+        for count in [i32::MIN, -3, -1, 0, 1, 4, i32::MAX] {
+            for expand in [false, true] {
+                let last = stops.len() - 1 - usize::from(expand);
+                if i > last {
+                    continue;
+                }
+                let j = i.saturating_add_signed(count as isize).min(last);
+                assert_eq!(
+                    notes.span_characters(at, count, expand)?,
+                    (stops[j], j as i32 - i as i32)
+                );
+            }
+        }
+    }
+    assert_eq!(notes.span_characters(1, 2, false)?, (9, 2));
+    assert_eq!(notes.span_characters(10, -2, false)?, (2, -2));
+    assert!(notes.span_characters(3, 2, false).is_err());
+
+    let mut flags = field();
+    flags.replace(0..2, &"🇯🇵".repeat(2048)).unwrap();
+    let flags = Store::multiline(HWND::default(), flags);
+    assert_eq!(flags.span_characters(8192, -2, false)?, (8184, -2));
+    assert_eq!(flags.span_characters(8192, i32::MIN, false)?, (0, -2048));
+    Ok(())
+}

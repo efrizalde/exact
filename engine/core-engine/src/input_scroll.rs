@@ -546,8 +546,6 @@ where
         } else {
             None
         };
-        #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
         let verdict = match record {
             Some(record) => self.deliver_action_args(id, kind, &[x, y, record], writes),
             None => self.deliver_action_args(id, kind, &[x, y], writes),

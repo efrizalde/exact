@@ -99,7 +99,9 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
-signed-updates = ["desktop", "facts", "dep:exact-delivery", "dep:serde_json", "rustix/process", "dep:sha2"]
+signed-updates = ["desktop", "exact-linux-api/signed-updates", "facts", "dep:exact-delivery", "dep:serde_json", "rustix/process", "dep:sha2"]
+signed-network = ["signed-updates", "dep:ureq"]
+signed-live = ["signed-updates", "exact-linux-api/signed-live"]
 activities = ["query-clock", "dep:serde_json", "exact-linux-api/activities"]
 activity-queries = ["activities", "exact-linux-api/activity-queries"]
 vulkan-canvas = [
@@ -277,3 +279,9 @@ name = "exact-linux-reads"
 path = "src/reads_main.rs"
 required-features = ["reads"]
 test = false
+
+[[bin]]
+name = "exact-linux-updates"
+test = false
+path = "src/updates_main.rs"
+required-features = ["signed-live", "signed-network"]

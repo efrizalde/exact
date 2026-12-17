@@ -2,25 +2,14 @@ import AppKit
 import QuartzCore
 
 @MainActor func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize, width: CGFloat = 0,
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
   place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  let size = extent()
-  // Widening the clip first lets AppKit clamp the reader against the old cards.
-  // On contraction the clip must narrow before the document does.
-  if width > scroll.bounds.width, size.width > scroll.flippedDoc.frame.width,
-    scroll.mainAxis().across
-  {
-    scroll.updateExtent(size)
-    place()
-  } else {
-    place()
-    scroll.updateExtent(size)
-  }
+  scroll.updateExtent(extent(), paneSize: paneSize, place: place)
 }
 
 struct MacWheelState {
@@ -202,6 +191,10 @@ final class SceneScrollView: NSScrollView {
     let shift: Double
     let top, endSlack: CGFloat
     var liveStart: (insets: ListInsets, reading: Bool)?
+
+    func follows(remaining: CGFloat) -> Bool {
+      endSlack > 0 && remaining < endSlack
+    }
   }
   private var listAnchor: ListAnchor?
   private var pendingShift = 0.0
@@ -403,7 +396,7 @@ final class SceneScrollView: NSScrollView {
     let range = contentView.scrollRange
     let origin = contentView.bounds.minY
     let atEnd = sameCount && range.height > 0 && origin >= range.maxY - 1e-7
-    let following = atEnd || (anchor.endSlack > 0 && range.maxY - origin < anchor.endSlack)
+    let following = atEnd || anchor.follows(remaining: range.maxY - origin)
     let offset = min(range.height, max(0, origin - range.minY))
     guard following || (mayClamp && offset > 0) else { return nil }
     return ListPosition(
@@ -418,7 +411,7 @@ final class SceneScrollView: NSScrollView {
     let offsetY, visibleTop: CGFloat
     let left, right, top, bottom: Bool
 
-    @MainActor init(_ scroll: SceneScrollView) {
+    @MainActor init(_ scroll: SceneScrollView, following: Bool? = nil) {
       let clip = scroll.contentView
       visibleTop = scroll.listAnchor == nil ? 0 : scroll.visibleDocumentTop
       origin = clip.bounds.origin
@@ -426,8 +419,11 @@ final class SceneScrollView: NSScrollView {
       offsetY = origin.y - range.minY
       left = origin.x <= range.minX + 0.5
       right = origin.x >= range.maxX - 0.5
-      top = origin.y <= range.minY + 0.5
-      bottom = origin.y >= range.maxY - 0.5
+      // A short list touches both edges. A pending append decides which edge wins.
+      let remaining = range.maxY - origin.y
+      let follow = following ?? (scroll.listAnchor?.follows(remaining: remaining) == true)
+      top = !follow && origin.y <= range.minY + 0.5
+      bottom = follow || (following == nil && remaining <= 0.5)
     }
   }
   private var beforeResize: ClipPosition?
@@ -679,6 +675,13 @@ final class SceneScrollView: NSScrollView {
         knobShownAtEnd = m.maximum > 0 && m.offset >= m.maximum - 1.0
       }
     }
+    // Pixel alignment can notify before the first scroll. The viewport
+    // measurement below requests its own report when the engine needs one.
+    if adjustingGeometry, !isLiveScrolling, reportedRange == nil,
+      lastClipOffset == .zero, mainAxis().position == .zero
+    {
+      return
+    }
     host?.enqueueMacScroll(
       self, allowQuiet: isLiveScrolling || revealing, interactive: isLiveScrolling)
   }
@@ -819,7 +822,7 @@ final class SceneScrollView: NSScrollView {
     reflectScrolledClipView(contentView)
   }
 
-  func updateExtent(_ size: CGSize) {
+  func updateExtent(_ size: CGSize, paneSize: CGSize? = nil, place: () -> Void = {}) {
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
@@ -874,13 +877,25 @@ final class SceneScrollView: NSScrollView {
     let correction = isLiveScrolling ? 0 : pendingShift
     if prev != target || correction != 0 || paddingChanged {
       let position = contentView.scrollPosition
-      if primary && !isLiveScrolling { beforeResize = ClipPosition(self) }
+      // A shorter document can clamp a live reader just like a smaller inset.
+      if isLiveScrolling, sameCount, target.height < prev.height, pendingPosition == nil {
+        pendingPosition = listPosition(sameCount: true, mayClamp: true)
+      }
       // Only an opted-in list follows a changed row count or its first overflow.
-      // Sample the clip before the document grows, including native insets.
-      let end =
-        target.height > prev.height && (sameCount || follows)
-        ? listPosition(sameCount: sameCount) : nil
-      if prev != target { flippedDoc.frame = CGRect(origin: .zero, size: target) }
+      let growingList = continued && target.height > prev.height
+      let end = growingList && (sameCount || follows) ? listPosition(sameCount: sameCount) : nil
+      if primary && !isLiveScrolling {
+        beforeResize = ClipPosition(self, following: growingList ? end != nil : nil)
+      }
+      // Grow first to protect an offset from a temporary clamp. At the origin,
+      // size the pane first so pixel alignment cannot scroll a taller document.
+      let expanded =
+        position == .zero
+        ? prev
+        : CGSize(width: max(prev.width, target.width), height: max(prev.height, target.height))
+      if expanded != prev { flippedDoc.frame.size = expanded }
+      place()
+      if target != expanded { flippedDoc.frame.size = target }
       if correction != 0 {
         pendingShift = 0
         // Credit can change even at fixed padding. Keep the unclamped
@@ -907,6 +922,15 @@ final class SceneScrollView: NSScrollView {
       {
         host?.enqueueMacScroll(self, allowQuiet: false, interactive: false)
       }
+    } else {
+      // A fit change can resize just the pane. Save the old range before
+      // AppKit constrains the clip with the previous content insets.
+      if primary, !isLiveScrolling, let paneSize, paneSize != bounds.size,
+        !automaticallyAdjustsContentInsets
+      {
+        beforeResize = ClipPosition(self)
+      }
+      place()
     }
     if prev != target || (previous == nil) != (listAnchor == nil) {
       refreshReportedRange()

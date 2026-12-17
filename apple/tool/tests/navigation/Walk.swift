@@ -249,12 +249,14 @@ extension FrameObserver {
         ]
       }
       var reading: [String: Any] = [
-        "labels": labels, "refusal": h.failure?.text ?? "",
+        "statusStyle": controller.preferredStatusBarStyle.rawValue,
+        "barsHidden": controller.prefersStatusBarHidden,
         "milliseconds": (CACurrentMediaTime() - walkStart) * 1000,
       ]
-      if let session = h.session {
-        reading["url"] = stringBytes { exact_session_url(session, $0) }
-      }
+      reading["labels"] = labels
+      reading["refusal"] = h.failure?.text ?? ""
+      reading["sheetBarsHidden"] = controller.presentedViewController?.prefersStatusBarHidden
+      reading["url"] = h.session.map { session in stringBytes { exact_session_url(session, $0) } }
       #if CLOCK
         if steps.contains(where: { $0["observe-wake-pair"] != nil }), let snapshot = h.snapshot {
           reading["clockWakes"] = h.wake.wakes

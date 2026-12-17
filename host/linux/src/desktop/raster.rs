@@ -32,6 +32,16 @@ pub(super) struct Outcome {
     pub loaded: bool,
 }
 
+pub(super) fn deliver(
+    engine: &mut exact_core_engine::CoreEngine,
+    results: Vec<Outcome>,
+) -> Result<(), String> {
+    for event in results {
+        engine.terminal_image_result(&event.row, event.generation, event.loaded)?;
+    }
+    Ok(())
+}
+
 pub(super) struct Cache {
     notified: HashMap<u32, Outcome>,
     inputs: api::Images,

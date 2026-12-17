@@ -136,10 +136,28 @@ impl Delivery {
         schema_version: u32,
         prior: PriorTermination,
     ) -> Result<Launch> {
-        let (_lock, mut boot, binary) = self.check_binary(lock, before, Some(schema_version))?;
+        self.begin_checked(lock, before, schema_version, prior, None)
+    }
+
+    pub(crate) fn begin_checked(
+        &mut self,
+        lock: record::Lock,
+        before: BootRecord,
+        schema_version: u32,
+        prior: PriorTermination,
+        mut admit: Option<&mut dyn FnMut(Result<Generation>) -> bool>,
+    ) -> Result<Launch> {
+        let original = admit.is_some().then(|| before.clone());
+        let (mut lock, mut boot, binary) = self.check_binary(lock, before, Some(schema_version))?;
         if matches!(binary, BinarySelection::EmbeddedOnly) {
             if !self.embedded.reads(schema_version) {
                 return Err(Error::Schema("embedded bundle cannot read on-disk state"));
+            }
+            if let Some(check) = admit.take() {
+                drop(lock);
+                if !check(self.preview(None)) {
+                    return Err(Error::LaunchRefused);
+                }
             }
             self.launch_owner = None;
             return Ok(Launch {
@@ -212,6 +230,21 @@ impl Delivery {
                 };
             }
         }
+        // Keep the provisional activation lease but never hold the store
+        // transaction while the host reads assets or resolves a destination.
+        if let (Some(check), Some(original)) = (admit, original) {
+            drop(lock);
+            let accepted = check(self.preview(boot.active));
+            let (again, current) = self.lock_open_boot()?;
+            if current != original {
+                return Err(Error::StaleRelease);
+            }
+            if !accepted {
+                return Err(Error::LaunchRefused);
+            }
+            lock = again;
+        }
+        let _transaction = lock;
         let boot_id = if let Some(active) = &boot.active {
             if !active.schema.reads(schema_version) {
                 return Err(Error::Schema("selected release cannot read on-disk state"));

@@ -23,6 +23,7 @@ pub const FIELDS: &[&str] = &[
     "safeAreaLeft",
     "segments",
     "keyboardHeight",
+    "screenReader",
     "prefersReducedMotion",
     "prefersReducedTransparency",
     "prefersContrast",
@@ -190,6 +191,8 @@ pub fn even_segments(
 /// @ref LLP 1061 D5; LLP 1069.000 D1
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Preferences {
+    /// Absent when the host cannot report screen reader status.
+    pub screen_reader: Option<bool>,
     /// The user asked for less motion.
     pub reduced_motion: bool,
     /// The user asked for less transparency (materials, blur).
@@ -390,6 +393,7 @@ impl Preferences {
     /// No preference stated, a light system: what a host that reads nothing
     /// reports.
     pub const NONE: Preferences = Preferences {
+        screen_reader: None,
         reduced_motion: false,
         reduced_transparency: false,
         contrast: Contrast::NoPreference,
@@ -409,10 +413,12 @@ impl Preferences {
     /// pointer `none` (over bit 5), bit 7 hover `none`, bits 8–9 the gamut
     /// (0 sRGB, 1 P3, 2 rec2020), bit 10 a high dynamic range, bits 11–13
     /// the [`DisplayMode`] discriminant, bit 14 Bold Text, bits 15–16
-    /// `update` (0 `fast`, 1 `slow`, 2 `none`); other bits are ignored.
+    /// `update` (0 `fast`, 1 `slow`, 2 `none`). Bit 17 marks a screen
+    /// reader report and bit 18 indicates that the reader is running.
     /// Zero is a mouse's `fine` and `hover` on a screen.
     pub fn from_bits(bits: u32) -> Self {
         Self {
+            screen_reader: (bits & (1 << 17) != 0).then_some(bits & (1 << 18) != 0),
             reduced_motion: bits & 1 != 0,
             reduced_transparency: bits & 2 != 0,
             contrast: match (bits & 4 != 0, bits & 8 != 0) {
@@ -479,6 +485,9 @@ impl Preferences {
                 Update::Slow => 1,
                 Update::None => 2,
             } << 15)
+            | self
+                .screen_reader
+                .map_or(0, |on| (1 << 17) | (u32::from(on) << 18))
     }
 
     /// `"light"` or `"dark"`, CSS's words for the system's scheme.
@@ -535,6 +544,11 @@ impl Viewport {
                     .map_or(Value::NONE, |s| Value::some(Value::Number(s))),
             ),
             "keyboardHeight" => Some(Value::Number(self.keyboard_height)),
+            "screenReader" => Some(Value::str(match self.preferences.screen_reader {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "unknown",
+            })),
             "prefersReducedMotion" => Some(Value::Bool(self.preferences.reduced_motion)),
             "prefersReducedTransparency" => {
                 Some(Value::Bool(self.preferences.reduced_transparency))
@@ -680,6 +694,14 @@ mod tests {
     #[test]
     fn bits_round_trip() {
         assert_eq!(Preferences::from_bits(0), Preferences::NONE);
+        for (bits, expected) in [(0, "unknown"), (1 << 17, "off"), (3 << 17, "on")] {
+            let viewport = Viewport {
+                preferences: Preferences::from_bits(bits),
+                ..Viewport::default()
+            };
+            assert_eq!(viewport.preferences.bits(), bits);
+            assert_eq!(viewport.field("screenReader"), Some(Value::str(expected)));
+        }
         for bits in 0..32 {
             assert_eq!(Preferences::from_bits(bits).bits(), bits);
         }

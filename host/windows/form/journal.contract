@@ -14,14 +14,14 @@ component Journal:
   action visit:
     nav = push(nav, place == "" ? "/" : path("trip") + `?place=${encodeURIComponent(place)}`)
   view:
-    column height="100%" box-sizing="border-box" padding=22 gap=10 background-color="-exact-secondary-background":
-      text "TRIP JOURNAL" color="light-dark(#14675c, #84dbca)" font-size=14 height=20
-      text heading color="-exact-label" font-size=26 height=38
-      text "Next stop" color="-exact-label" font-size=15 height=20
-      row gap=12:
-        input value=place input=rename submit=visit maxlength=32 aria-label="Next stop" placeholder="Enter a place" flex=1 height=42
+    scroll display="flex" flex-direction="column" width="100%" height="100%" box-sizing="border-box" padding=22 gap=10 background-color="-exact-secondary-background":
+      text "TRIP JOURNAL" color="light-dark(#14675c, #84dbca)" font-size="0.875rem" flex-shrink=0 height="1.25rem"
+      text heading color="-exact-label" font-size="1.625rem" flex-shrink=0 height="2.375rem"
+      text "Next stop" color="-exact-label" font-size="0.9375rem" flex-shrink=0 height="1.25rem"
+      row gap=12 flex-wrap="wrap":
+        input value=place input=rename submit=visit maxlength=32 aria-label="Next stop" placeholder="Enter a place" flex=1 min-width="9rem" height=42 min-height="1.5625rem"
         button "Visit" press=visit width="6rem" height=42
-      text "Alt+Left returns to your previous stop." color="-exact-secondary-label" font-size=14 height=22
-      text "Notes for the whole trip" color="-exact-label" font-size=15 height=20
+      text "Alt+Left returns to your previous stop." color="-exact-secondary-label" font-size="0.875rem" flex-shrink=0 white-space="pre-wrap" min-height="1.375rem"
+      text "Notes for the whole trip" color="-exact-label" font-size="0.9375rem" flex-shrink=0 white-space="pre-wrap" min-height="1.25rem"
       textarea value=notes input=write aria-label="Trip notes" placeholder="What stood out?" flex=1 min-height=80
-      text "Notes last until you close the window." color="-exact-secondary-label" font-size=14 height=22
+      text "Notes last until you close the window." color="-exact-secondary-label" font-size="0.875rem" flex-shrink=0 white-space="pre-wrap" min-height="1.375rem"

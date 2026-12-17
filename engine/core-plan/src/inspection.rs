@@ -891,7 +891,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let b = p.binding(*id);
                 b.kind == BindingKind::Style && b.id == exact_schema::StyleId::Filter as u16
             }) {
-                if !is_leaf(i) || !sites::foreground_text(p, exact_plan::NodesId(i as u32)) {
+                if !is_leaf(i)
+                    || (n.node_type != vocab::NodeType::Image as u8
+                        && !sites::foreground_text(p, exact_plan::NodesId(i as u32)))
+                {
                     let key = "value.style.filter";
                     site(AdmissionSite::Binding(id), key);
                     mapped(key.into(), 1);
@@ -970,20 +973,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         #[cfg(exact_native)]
         if SELECT & PROPERTY_WORDS != 0 && name == Some("TextInput") {
             for id in n.bindings.iter() {
-                let b = p.binding(id);
-                if b.kind == BindingKind::Prop
-                    && b.id == crate::vocab::PropId::Type as u16
-                    && direct(p.code(b.expr), Opcode::Str).is_some_and(|s| {
-                        let word = p.str(exact_plan::StrId(s));
-                        !word.eq_ignore_ascii_case("password")
-                            && !catalog::KEYBOARDS
-                                .iter()
-                                .any(|k| k.eq_ignore_ascii_case(word))
-                    })
+                if bindings[id.0 as usize].literal.is_some()
+                    && native_tables::unsupported_field_type(p, &p.binding(id)).is_some()
                 {
-                    if bindings[id.0 as usize].literal.is_some() {
-                        mapped("value.prop.type".into(), 1);
-                    }
+                    mapped("value.prop.type".into(), 1);
                 }
             }
         }

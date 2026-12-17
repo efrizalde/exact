@@ -508,6 +508,11 @@ extension ExactMacAppDelegate {
     press("reveal")
     waitForOffset("strip", 368)
     waitForOffset("rows", 1248)
+    press("nudge")
+    // The first move stops at 480 before the last one moves back 48 points.
+    waitForOffset("strip", 432)
+    waitForOffset("rows", 1232)
+    expect("page", "432:0:432:720:240")
     press("before")
     waitForOffset("rows", 468)
     press("after")

@@ -427,6 +427,12 @@ mod local {
         for phrase in [
             "A 東京駅 B 新宿駅 C 品川駅 ",
             "GPU 렌더링 CPU 테스트 16 ms ",
+            "नाम Name पता Address शहर City ईमेल Email ",
+            "নাম Name ঠিকানা Address শহর City ফোন Phone ",
+            "பெயர் Name முகவரி Address நகரம் City ",
+            "A ภูเก็ต B กรุงเทพ C เชียงใหม่ ",
+            "A ບ້ານ B ເມືອງ C ສະບາຍດີ ",
+            "A နေ B အချိန် C နာမည် D ရန်ကုန် ",
         ] {
             let units: Vec<_> = phrase.repeat(48).encode_utf16().collect();
             assert!(frequent(&units), "{phrase}");
@@ -436,6 +442,17 @@ mod local {
         for text in [
             "第1区 第2区 第3区 第4区 ".repeat(80),
             "한국어 입력 테스트 ".repeat(80),
+            "फ़ोन 1234 खाता नाम पता मोबाइल 555 100 ".repeat(80),
+            "ไทย 1 คน 2 เรา 3 ".repeat(80),
+            (0..128)
+                .map(|n| {
+                    format!(
+                        "Bus {}{} ",
+                        char::from_u32(0x915 + n / 16).unwrap(),
+                        char::from_u32(0x915 + n % 16).unwrap()
+                    )
+                })
+                .collect(),
             "Latin עברית كتب ".repeat(80),
             format!("A {}", "京".repeat(17)).repeat(80),
             (0..256)
@@ -476,6 +493,12 @@ mod local {
             assert!(!frequent(&text));
             assert!(!dense_fallback(text.len(), text.iter().copied()));
         }
+        let labels: Vec<_> = "नाम Name पता Address शहर City ईमेल Email "
+            .repeat(40)
+            .encode_utf16()
+            .collect();
+        assert!(frequent(&labels));
+        assert!(!defer(&labels));
         assert!(!defer(&[48; 8191]));
         assert!(!defer(
             &"12.5% 3,456.78 "

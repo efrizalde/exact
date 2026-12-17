@@ -4301,6 +4301,54 @@
       }
     },
     {
+      "name": "SystemBars",
+      "rows": "system_bars",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "style",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "visibility",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "fade",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "style": "0 absent, 1 auto, 2 light content, 3 dark content (LLP 1105).",
+        "visibility": "0 absent, 1 visible, 2 hidden. Resolve independently of style."
+      }
+    },
+    {
       "name": "ParagraphLinks",
       "rows": "paragraph_links",
       "feature": "native",
@@ -5043,8 +5091,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 129,
-  "admission_version": 130,
+  "native_version": 133,
+  "admission_version": 134,
   "field_traits": {
     "content": [
       [
@@ -5674,8 +5722,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 220,
-  "admission_vector_version": 221,
+  "native_vector_version": 224,
+  "admission_vector_version": 225,
   "vector_kinds": [
     {
       "name": "Svg",

@@ -3,10 +3,71 @@ use super::*;
 use exact_engine_api::ScrollPosition;
 use gtk4::{Adjustment, Overlay, ScrolledWindow, Viewport};
 
+// The ground can be as wide as an overflowing image. Feeding its
+// allocation back into layout prevents the next page from shrinking.
+pub(super) fn watch_size(
+    port: &ScrolledWindow,
+    notify: impl Fn(i32, i32) + 'static,
+) -> Rc<dyn Fn()> {
+    let viewport = port.downgrade();
+    let report: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(port) = viewport.upgrade() {
+            let w = port.hadjustment().page_size() as i32;
+            let h = port.vadjustment().page_size() as i32;
+            if w > 0 && h > 0 {
+                notify(w, h);
+            }
+        }
+    });
+    for axis in [port.hadjustment(), port.vadjustment()] {
+        let report = report.clone();
+        axis.connect_page_size_notify(move |_| report());
+    }
+    report
+}
+
+// Each unmounted prefix or suffix is one spacer. At the real document
+// edges keep the list's own padding available for scrolling.
+pub(super) fn mounted_rows(scene: &exact_scene::Snapshot, children: &[u32]) -> Option<(i32, i32)> {
+    let spacer = |node| {
+        let item = scene.item(node)?;
+        (scene.role(node) != Some(exact_scene::Role::Listitem)).then_some(item.node)
+    };
+    let start = spacer(*children.first()?).map_or(0, |n| (n.y + n.height).round() as i32);
+    let end = spacer(*children.last()?).map_or(i32::MAX, |n| n.y.round() as i32);
+    (start < end).then_some((start, end))
+}
+
+#[derive(Default)]
+struct Rows {
+    bounds: Cell<Option<(i32, i32)>>,
+    shift: Cell<i32>,
+    pins: RefCell<Vec<Pin>>,
+}
+
+impl Rows {
+    // GTK keeps the full input and scrollbar position. Move the entire
+    // control layer together until the worker delivers the missing rows.
+    fn place(&self, axis: &Adjustment, document: &Overlay) {
+        let shift = self.bounds.get().map_or(0, |(top, bottom)| {
+            let y = axis.value() as i32;
+            let last = (bottom - axis.page_size() as i32).max(top);
+            y - y.clamp(top, last)
+        });
+        if self.shift.replace(shift) != shift {
+            document.queue_allocate();
+        }
+    }
+
+    fn visible(&self, axis: &Adjustment) -> f64 {
+        axis.value() - f64::from(self.shift.get())
+    }
+}
+
 pub(super) struct Scroll {
+    rows: Rc<Rows>,
     pub window: ScrolledWindow,
     pub content: Fixed,
-    pins: Rc<RefCell<Vec<Pin>>>,
     document: Overlay,
     snap: Rc<RefCell<[Stops; 2]>>,
     quiet: Rc<Cell<Option<(f64, f64)>>>,
@@ -24,13 +85,26 @@ impl Scroll {
             .child(&document)
             .build();
         let window = ScrolledWindow::builder().child(&viewport).build();
-        let pins = Rc::new(RefCell::new(Vec::<Pin>::new()));
-        let pinned = pins.clone();
-        window.vadjustment().connect_value_changed(move |axis| {
-            for pin in pinned.borrow().iter() {
-                pin.update(axis.value());
-            }
+        let rows = Rc::new(Rows::default());
+        let placed = rows.clone();
+        document.connect_get_child_position(move |view, _| {
+            let y = placed.shift.get();
+            (y != 0).then(|| gdk::Rectangle::new(0, y, view.width(), view.height()))
         });
+        let live = rows.clone();
+        let layer = document.downgrade();
+        let place = move |axis: &Adjustment| {
+            if live.bounds.get().is_some() {
+                if let Some(doc) = layer.upgrade() {
+                    live.place(axis, &doc);
+                }
+            }
+            for pin in live.pins.borrow().iter() {
+                pin.update(live.visible(axis));
+            }
+        };
+        window.vadjustment().connect_value_changed(place.clone());
+        window.vadjustment().connect_page_size_notify(place);
         let quiet = Rc::new(Cell::new(None));
         let snap = Rc::new(RefCell::new([Stops::default(), Stops::default()]));
         for (i, axis) in [window.hadjustment(), window.vadjustment()]
@@ -87,7 +161,7 @@ impl Scroll {
             window,
             content,
             document,
-            pins,
+            rows,
             quiet,
             snap,
         }
@@ -99,19 +173,22 @@ impl Scroll {
             rect,
             sticky,
         };
-        pin.update(self.window.vadjustment().value());
-        self.pins.borrow_mut().push(pin);
+        pin.update(self.rows.visible(&self.window.vadjustment()));
+        self.rows.pins.borrow_mut().push(pin);
     }
 
     pub fn apply(&self, port: &worker::Port) {
-        self.pins.borrow_mut().clear();
+        self.rows.pins.borrow_mut().clear();
         let policy = if port.hide_bars {
             gtk4::PolicyType::External
         } else {
             gtk4::PolicyType::Automatic
         };
         self.window.set_policy(policy, policy);
-        let y = self.window.vadjustment().value();
+        let axis = self.window.vadjustment();
+        self.rows.bounds.set(port.rows);
+        self.rows.place(&axis, &self.document);
+        let y = axis.value();
         self.quiet
             .set(port.quiet.filter(|&(lo, hi)| lo <= y && y < hi));
         self.snap.replace(port.snap.clone());

@@ -504,8 +504,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         links: crate::Links,
         roots: &[SlotId],
     ) -> Result<(), String> {
-        use exact_core::style_ir::StylePropId as P;
-
         // Only retained programs need the previous string indices. The engine
         // keeps the published plan for development tables and future opens.
         let plan = match self.plan.with_design(&plan) {
@@ -513,6 +511,31 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             Some(alloc::borrow::Cow::Owned(live)) => crate::PlanRef::new(live),
             None => return Err("the app structure changed; reload before editing a token".into()),
         };
+        self.republish(plan, links, roots, None)
+    }
+
+    /// Commit a checked literal edit on current mounts, including rows
+    /// created after the release was prepared.
+    pub fn apply_presentation(
+        &mut self,
+        edit: crate::presentation::literals::Edit,
+        links: crate::Links,
+        roots: &[SlotId],
+    ) -> Result<(), String> {
+        if !crate::PlanRef::ptr_eq(&edit.before, &self.plan) {
+            return Err("Prepare this edit against the current release.".into());
+        }
+        self.republish(edit.after, links, roots, Some(&edit.sites))
+    }
+
+    fn republish(
+        &mut self,
+        plan: crate::PlanRef,
+        links: crate::Links,
+        roots: &[SlotId],
+        changed: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<(), String> {
+        use exact_core::style_ir::StylePropId as P;
         let stateful = self.state.as_ref().is_some();
         let next_styles = (SELECT & crate::MOUNTED_STYLE != 0)
             .then(|| crate::baked::mount_operands(&plan, links, stateful));
@@ -567,11 +590,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             Option<exact_core::style_ir::StyleOperand>,
         )> = Vec::new();
         let mut dynamic: Vec<(SlotId, Field, Option<Value>)> = Vec::new();
+        let mut labels = Vec::new();
         for (slot, node_id, ctx) in &mounted_slots {
             let node = p.node(*node_id);
             for b_id in node.bindings.iter() {
                 let b = p.binding(b_id);
-                if b.kind != exact_plan::BindingKind::Style {
+                if let Some(sites) = changed {
+                    if !sites.contains(&b_id.0) {
+                        continue;
+                    }
+                } else if b.kind != exact_plan::BindingKind::Style {
                     continue;
                 }
                 let Some(rule) =
@@ -587,6 +615,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     if let Some(translated) = translate::binding::<SELECT>(p, &b, rule, lit, links)
                     {
                         match translated {
+                            translate::Binding::Text(text) => labels.push((*slot, text)),
                             translate::Binding::Style(id, v)
                             | translate::Binding::Linked(id, v) => {
                                 updates.push((
@@ -644,6 +673,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 next_paint.is_some_and(|p| p.reads_body(id.0)),
                             )?;
                         }
+                    }
+                    for (slot, text) in labels {
+                        turn.set_text(slot, p.str(text))?;
                     }
                     for (slot, prop, val) in updates {
                         turn.set_style_value(slot, prop, val)?;
@@ -775,7 +807,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Enclosing `component_uses` chain (outermost to innermost) encoded in `slot`'s occurrence
     /// address (`:len:u<use_idx>` segments), respecting `slot` caller-context pops (`s<slot_idx>`).
-    fn component_use_chain(&self, slot: SlotId) -> Vec<u32> {
+    pub fn component_use_chain(&self, slot: SlotId) -> Vec<u32> {
         let Some(row) = self.core.repeated_row(slot) else {
             return Vec::new();
         };

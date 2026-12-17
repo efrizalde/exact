@@ -1474,3 +1474,24 @@ mod registry;
 mod suspension;
 #[path = "tier2_selection_tests.rs"]
 mod tier2;
+
+#[test]
+fn status_bar_declarations_select_native_rows_without_a_router() {
+    let selects = |attr| {
+        let plan = contract::compile(&format!(
+            "component App\n  state night = true\n  view\n    column {attr}\n"
+        ))
+        .unwrap();
+        assert!(!navigation_chrome(&plan));
+        native_hints(&plan)
+            && exact_core_plan::native_tables::selection_for_native(&plan, false) != 0
+    };
+    assert!(!selects(""));
+    assert!(!selects("status-bar-animation=\"fade\""));
+    assert!(selects("status-bar-style=\"auto\""));
+    assert!(selects(
+        "status-bar-style=(night ? \"light-content\" : \"dark-content\")"
+    ));
+    assert!(selects("system-bars-hidden=false"));
+    assert!(selects("system-bars-hidden=night"));
+}

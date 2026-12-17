@@ -57,4 +57,32 @@ const entries = raw
   .filter(line => line.length > 0 && !(line.endsWith('.md') && !line.includes('\tcontract/')));
 
 const hash = createHash('sha256').update(entries.join('\n')).digest('hex').slice(0, 24);
+
+function isCliInput(path: string): boolean {
+  if (path === 'Cargo.toml' || path === 'Cargo.lock' || path === 'rust-toolchain.toml') return true;
+  if (path.endsWith('.rs') || path.endsWith('/Cargo.toml')) return true;
+  if (path === 'contract/reference' || path.startsWith('contract/reference/')) return true;
+  if (path.endsWith('.md') && !path.startsWith('contract/')) return false;
+  return dirs.some(dir => path === dir || path.startsWith(`${dir}/`));
+}
+
+function canReuseFallback(): boolean {
+  if (process.env.GITHUB_EVENT_NAME !== 'pull_request') return false;
+  const parents = execFileSync('git', ['rev-list', '--parents', '-n', '1', 'HEAD'], {
+    cwd: repo,
+    encoding: 'utf8',
+  })
+    .trim()
+    .split(/\s+/);
+  if (parents.length < 3) return false;
+  const changed = execFileSync('git', ['diff', '--name-only', parents[1], 'HEAD'], {
+    cwd: repo,
+    encoding: 'utf8',
+  })
+    .split('\n')
+    .filter(Boolean);
+  return changed.every(path => !isCliInput(path));
+}
+
 console.log(`hash=${hash}`);
+console.log(`allow_fallback=${canReuseFallback()}`);

@@ -587,7 +587,7 @@ fn node<const HARDWARE: bool>(
                 clip: from.clip,
                 ink: faded(ink, alpha),
                 button: false,
-                white_space: white_space(view, id),
+                white_space: white_space(view.companion.nodes.get(&id)),
             };
             if !native.label(view, &mut out.frame, label, batch) {
                 lines::<HARDWARE>(view.snapshot, &mut out.frame, label, batch);
@@ -1052,8 +1052,8 @@ fn text_scale(snapshot: &Snapshot, id: u32) -> u32 {
     font::scale(size.unwrap_or(font::SIZE))
 }
 
-fn white_space(view: &View<'_>, id: u32) -> WhiteSpace {
-    match view.companion.nodes.get(&id).map_or(0, |m| m.white_space) {
+pub fn white_space(meta: Option<&TerminalNodeMeta>) -> WhiteSpace {
+    match meta.map_or(0, |m| m.white_space) {
         1 => WhiteSpace::Nowrap,
         2 => WhiteSpace::Pre,
         3 => WhiteSpace::PreWrap,

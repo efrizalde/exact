@@ -11,7 +11,6 @@ pub(super) struct AdmissionContext<'a> {
     pub plan: &'a Plan,
     pub map: &'a contract::SourceMap,
     pub cwd: &'a Path,
-    pub target: &'a str,
     pub host: &'a str,
 }
 
@@ -36,7 +35,6 @@ pub(super) fn push_admission_missing(
     admission_sites: &Sites,
     guidance_for: impl Fn(&str) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
-    text_lines: &mut Vec<String>,
     error_count: &mut usize,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
@@ -66,48 +64,29 @@ pub(super) fn push_admission_missing(
                 if count == 1 { "" } else { "s" }
             ),
         };
-        findings.push(host_finding(
-            ctx,
-            msg,
-            Some(key.clone()),
-            hint,
-            ranges,
-            text_lines,
-        ));
+        findings.push(host_finding(msg, Some(key.clone()), hint, ranges));
     }
 }
 
 pub(super) fn host_finding(
-    ctx: &AdmissionContext<'_>,
     message: String,
     key: Option<String>,
     hint: Option<String>,
-    mut ranges: Vec<(String, Range)>,
-    text_lines: &mut Vec<String>,
+    mut ranges: Vec<Range>,
 ) -> Diagnostic {
     let mut diag = Diagnostic::new(ids::CHECK_FINDING, message);
     diag.actual = key;
     diag.expected = hint;
     // Compare the displayed paths so a Windows prefix cannot change the primary site.
-    ranges.sort_unstable_by(|(a, x), (b, y)| (a, x.start, x.end).cmp(&(b, y.start, y.end)));
+    ranges.sort_unstable_by(|x, y| (&x.file, x.start, x.end).cmp(&(&y.file, y.start, y.end)));
     let mut ranges = ranges.into_iter();
-    if let Some((file, range)) = ranges.next() {
-        text_lines.push(format!(
-            "{file}:{}:{}: {}",
-            range.line, range.column, diag.message
-        ));
+    if let Some(range) = ranges.next() {
         diag = diag.range(range);
-        for (file, range) in ranges {
+        for range in ranges {
             let key = diag.actual.as_deref().unwrap_or("this construct");
-            text_lines.push(format!(
-                "{file}:{}:{}: also uses `{key}`",
-                range.line, range.column
-            ));
             let note = format!("Another authored use of `{key}`.");
             diag = diag.related(range, note);
         }
-    } else {
-        text_lines.push(format!("{} ({}): {}", ctx.target, ctx.host, diag.message));
     }
     diag
 }
@@ -120,7 +99,7 @@ pub(super) fn refusal_ranges(
     ctx: &AdmissionContext<'_>,
     key: Option<&str>,
     sites: &BTreeSet<AdmissionSite>,
-) -> Vec<(String, Range)> {
+) -> Vec<Range> {
     let sources = ctx.map.compiled_sources().collect();
     if sites.is_empty() {
         return key
@@ -135,7 +114,7 @@ fn host_style_range(
     sources: &BTreeMap<&Path, &str>,
     index: usize,
     name: &str,
-) -> Option<(String, Range)> {
+) -> Option<Range> {
     let (kind, id) = style_id_by_key(name)
         .map(|id| (BindingKind::Style, id as u16))
         .or_else(|| prop_id_by_key(name).map(|id| (BindingKind::Prop, id)))?;
@@ -155,12 +134,12 @@ fn host_style(key: &str) -> Option<(usize, &str)> {
 pub(super) fn reported_host_style(
     previous: &[Diagnostic],
     key: Option<&str>,
-    ranges: &[(String, Range)],
+    ranges: &[Range],
 ) -> bool {
     let Some((_, name)) = key.and_then(host_style) else {
         return false;
     };
-    let [(_, range)] = ranges else { return false };
+    let [range] = ranges else { return false };
     previous.iter().any(|diag| {
         let key = diag.actual.as_deref().unwrap_or("");
         key.strip_prefix("value.")
@@ -176,7 +155,7 @@ fn ranges_for_key(
     ctx: &AdmissionContext<'_>,
     sources: &BTreeMap<&Path, &str>,
     key: &str,
-) -> Vec<(String, Range)> {
+) -> Vec<Range> {
     if key == "table.tools" {
         return ctx
             .map
@@ -201,8 +180,7 @@ fn ranges_for_key(
                 // The catalog filename declares the locale, including for a data-only catalog.
                 let path = directory.join(format!("{}.json", ctx.plan.str(table.name)));
                 let file = rel_display(ctx.cwd, &path.to_string_lossy());
-                let range = Range::in_text(&file, "", 0, 0);
-                (file, range)
+                Range::in_text(&file, "", 0, 0)
             })
             .collect();
     }
@@ -329,7 +307,7 @@ fn mapped_ranges(
     ctx: &AdmissionContext<'_>,
     sources: &BTreeMap<&Path, &str>,
     ids: &BTreeSet<AdmissionSite>,
-) -> Vec<(String, Range)> {
+) -> Vec<Range> {
     let mut sites = BTreeSet::new();
     let binding_source = |index: usize, id| {
         let binding = ctx.plan.binding(id);
@@ -422,11 +400,11 @@ fn span_to_range(
     sources: &BTreeMap<&Path, &str>,
     file: &Path,
     span: contract_syntax::Span,
-) -> Option<(String, Range)> {
+) -> Option<Range> {
     let text = sources.get(file).copied()?;
     let (start, end) = contract::edits::span_byte_range(text, span)?;
     let display = rel_display(cwd, &file.to_string_lossy());
-    Some((display.clone(), Range::in_text(&display, text, start, end)))
+    Some(Range::in_text(&display, text, start, end))
 }
 
 fn prop_id_by_key(name: &str) -> Option<u16> {

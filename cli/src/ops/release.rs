@@ -954,17 +954,14 @@ fn macos_build_refusal(cwd: &Path, failure: exact_macos::build::PresentationFail
         plan: &failure.plan,
         map: &failure.map,
         cwd,
-        target: "app.contract",
         host: "macos",
     };
-    let mut lines = Vec::new();
     let mut out = Outcome::default();
     for r in failure.refusals {
         let ranges = admit::refusal_ranges(&ctx, r.key.as_deref(), &r.sites);
-        let finding = admit::host_finding(&ctx, r.message, r.key, r.guidance, ranges, &mut lines);
+        let finding = admit::host_finding(r.message, r.key, r.guidance, ranges);
         out.findings.push(finding.fix(check_source_fix("macos")));
     }
-    out.text = lines.join("\n");
     out
 }
 
@@ -1311,7 +1308,13 @@ pub fn push(request: &Request) -> Outcome {
         }
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
-    match exact_delivery::prepare::compare(&bootstrap, &recovery, &candidate, stage) {
+    match exact_delivery::prepare::compare_with_linux(
+        &bootstrap,
+        &recovery,
+        &candidate,
+        stage,
+        exact_linux_api::delivery::package::compare,
+    ) {
         Ok(receipt) => {
             let state = if receipt.release.is_some() {
                 "staged"

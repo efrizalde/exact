@@ -21,6 +21,8 @@ pub use win32::{run, run_program, with_window};
 mod labels;
 #[cfg(all(windows, feature = "directwrite", feature = "quads"))]
 pub use labels::hardware::DeviceText;
+#[cfg(all(windows, feature = "directwrite"))]
+pub use labels::{Measurer as LabelMeasurer, Style as LabelStyle};
 #[path = "win32/wheel.rs"]
 mod wheel;
 use display::paint::Effects;

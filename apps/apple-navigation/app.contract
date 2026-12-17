@@ -1,8 +1,15 @@
 routes nav:
-  home "/"
+  home "/":
+    sheet "/sheet" modal
   detail "/detail"
 component App:
   state mode = 0
+  state loading = false
+  action reload:
+    loading = !loading
+  state sheetClear = false
+  action sheetBar:
+    sheetClear = !sheetClear
   state covered = false
   state padded = false
   state moves = 0
@@ -23,10 +30,10 @@ component App:
     main navigationBack="back" color="#000000" width="100%" height="100%" navigationKey=`${top(nav).id}` navigate=navigate viewport-fit=(covered ? "cover" : "auto"):
       for e in stack(nav) key=e.id:
         if e.name == "home":
-          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar=(mode == 0 ? "auto" : mode == 1 ? "transparent" : "none") navigationScroll="home-body":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar=(mode == 0 ? "auto" : mode == 1 ? "transparent" : "none") navigationScroll="home-body" padding-top=(mode == 2 ? "var(--exact-safe-area-inset-top, 0px)" : "0px"):
             header background-color="#ffffff" color="#000000" border-width=0:
               h1 "Home"
-            scroll id="home-body" scrollbar-width=(padded ? "none" : "auto") width="100%" height="100%" box-sizing="border-box" padding-top=(padded ? "env(safe-area-inset-top)" : "0px"):
+            scroll id="home-body" scrollbar-width=(padded ? "none" : "auto") width="100%" height="100%" box-sizing="border-box" padding-top=(mode == 1 ? "var(--exact-safe-area-inset-top, 0px)" : padded ? "env(safe-area-inset-top)" : "0px"):
               column:
                 text `${moves}`
                 link color="#007aff" href="/detail" testId="detail":
@@ -41,6 +48,8 @@ component App:
                   text "Reset"
                 button press=pad testId="pad":
                   text "Pad safe area"
+                link href="/sheet" testId="sheet":
+                  text "Open sheet"
                 column height=1200:
                   text "Scroll content"
         if e.name == "detail":
@@ -48,3 +57,19 @@ component App:
             header background-color="#ffffff" color="#000000" border-width=0:
               h1 "Detail"
             text "Detail screen"
+        if e.name == "sheet":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar=(sheetClear ? "transparent" : "auto") navigationScroll="sheet-body":
+            header:
+              h1 "Sheet"
+            if loading:
+              button press=reload testId="sheet-load":
+                text "Show list"
+            else:
+              scroll id="sheet-body" width="100%" height="100%" box-sizing="border-box" padding-top=(padded ? "max(96px, var(--exact-safe-area-inset-top, 0px))" : "var(--exact-safe-area-inset-top, 0px)"):
+                column height=1600:
+                  button press=cover testId="sheet-cover":
+                    text "Sheet cover"
+                  button press=sheetBar testId="sheet-bar":
+                    text "Sheet bar"
+                  button press=reload testId="sheet-reload":
+                    text "Hide list"

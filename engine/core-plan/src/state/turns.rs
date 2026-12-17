@@ -221,7 +221,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let prev_split_geom = if self.plan.router.is_some() {
             self.state.as_mut().and_then(|s| {
                 let prev = s.split_geometry?;
-                let next_geom = match prev.hinge {
+                let mut next_geom = match prev.hinge {
                     Some(h) => exact_core_eval::routes::ViewportGeometry::with_separating_hinge(
                         next_width_px,
                         prev.dual_screen,
@@ -234,6 +234,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         prev.dual_screen,
                     ),
                 };
+                next_geom.compact_split = prev.compact_split;
                 s.split_geometry = Some(next_geom);
                 Some((prev, next_geom))
             })

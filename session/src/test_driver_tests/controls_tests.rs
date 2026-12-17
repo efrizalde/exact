@@ -202,11 +202,13 @@ fn authored_field_taps_follow_focus_without_typing_or_repeating() {
         dir.0.join("app.test.contract"),
         r#"test "field transfer"
   tap "search"
+  expect focused "search"
   tap "search"
   expect state query == ""
   expect state history == "S"
   type "search" "Asia"
   tap "title"
+  expect focused "title"
   expect state history == "SsT"
   expect state query == "Asia"
   tap "search"
@@ -215,11 +217,47 @@ fn authored_field_taps_follow_focus_without_typing_or_repeating() {
   tap "toggle"
   tap "search"
   expect state history == "SsTtSS"
+  expect focused "search"
 "#,
     )
     .unwrap();
     let outcome = exact_test(&dir.0, "app.test.contract");
     assert_eq!(outcome.text, "1 tests, 0 failed", "{:?}", outcome.findings);
+    let mode = CompileMode::Authored;
+    let wrong = parse(
+        &dir.0,
+        r#"test "focus requires a live mount"
+  expect focused "search"
+  tap "search"
+  expect focused "title"
+  tap "toggle"
+  tap "toggle"
+  expect focused "search"
+  expect focused "missing"
+"#,
+        mode,
+    )
+    .unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &wrong[0],
+        mode,
+        |_, observed| {
+            assert!(observed.failures.is_empty(), "{observed:?}");
+            assert_eq!(
+                observed.assertions,
+                [
+                    "expected \"search\" to be focused",
+                    "expected \"title\" to be focused",
+                    "expected \"search\" to be focused",
+                    "no node has test ID \"missing\"",
+                ]
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
 }
 
 #[test]
@@ -267,6 +305,11 @@ fn authored_field_focus_survives_replay_and_rechecks_the_target_after_blur() {
             };
             let first = client.checkpoint();
             for _ in 0..2 {
+                assert!(matches!(
+                    call(client, Op::TestFocus("first".into()))?,
+                    Answer::TestFocus(Ok(true))
+                ));
+                assert_eq!(client.checkpoint(), first);
                 tap("hidden", Verdict::Dropped);
                 tap("disabled", Verdict::Dropped);
                 tap("first", Verdict::Accepted);
@@ -274,6 +317,10 @@ fn authored_field_focus_survives_replay_and_rechecks_the_target_after_blur() {
                 assert!(matches!(call(client, Op::TestValue("log".into()))?,
                 Answer::TestValue(Ok(crate::api::TestValue::Text(ref s))) if s == "AB"));
                 assert!(find(client, "next")?.is_none());
+                assert!(matches!(
+                    call(client, Op::TestFocus("first".into()))?,
+                    Answer::TestFocus(Ok(false))
+                ));
                 assert!(matches!(
                     call(client, Op::Reopen(first.clone()))?,
                     Answer::Url(_)

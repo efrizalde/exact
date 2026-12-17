@@ -8,6 +8,7 @@ component App:
   state cover = false
   state extra = 0
   state unrelated = 0
+  derive expanded = unrelated > 0 && extra == 1
   action chrome:
     show = !show
   action fit:
@@ -21,14 +22,15 @@ component App:
     unrelated = unrelated + 1
   view:
     main navigationBack="back" width="100%" height="100%" viewport-fit=(cover ? "cover" : "auto"):
-      scroll aria-label="Window scroll" position="absolute" top=(600 + extra) left=0 width=100 height=80:
+      scroll aria-label="Window scroll" position="absolute" top=(600 + extra) left=0 width=100 height=(expanded ? 108 : 80):
         if top(nav).name == "strips":
-          list aria-label="Contents change" listStyle="none" display="flex" overflow-x="scroll" overflow-y="hidden" width=80 height=32:
-            column width=(show ? 120 : 60) height=24 flex-shrink=0
+          list aria-label="Contents change" listStyle="none" display="flex" overflow-x="scroll" overflow-y="hidden" width=(expanded ? 80 : 52) height=32:
+            column width=(show ? (expanded ? 120 : 82) : 44) height=24 flex-shrink=0
           list aria-label="Port changes" listStyle="none" display="flex" overflow-x="scroll" overflow-y="hidden" width=(show ? 80 : 48) height=32:
             column width=64 height=24 flex-shrink=0
         else:
           text "Window content"
+        column position="absolute" top=64 height=(expanded ? 96 : 48) width=80
       column navigationKey=`${top(nav).id}` navigationBar=(show ? "auto" : "none") position="absolute" inset=0:
         header:
           h1 "Inset work"

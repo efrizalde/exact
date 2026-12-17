@@ -5,12 +5,38 @@ final class SettingsModule: ExactModule {
     [
       "settings-rows": ExactNativeFactory(for: Self.self) { _, _, events in
         SettingsInstance(events: events)
-      }
+      },
+      "settings-scope": ExactNativeFactory(for: Self.self) { _, props, events in
+        ScopeInstance(props, events)
+      },
     ]
   }
 }
 
 let exactModule: ExactModule.Type = SettingsModule.self
+
+private final class ScopeInstance: ExactNativeInstance {
+  private let control = UISegmentedControl(items: [])
+  override var view: ExactNativeView { control }
+
+  init(_ props: [String: String], _ events: ExactNativeEvents) {
+    super.init(events: events)
+    control.accessibilityLabel = "Scope"
+    for (index, key) in ["all", "local"].enumerated() {
+      let action = UIAction(title: key.capitalized) { [weak self] _ in self?.events.change(key) }
+      action.accessibilityIdentifier = "scope-" + key
+      control.insertSegment(action: action, at: index, animated: false)
+    }
+    apply(props)
+  }
+
+  override func setProps(_ props: [String: String]) throws { apply(props) }
+
+  private func apply(_ props: [String: String]) {
+    let index = props["mode"] == "local" ? 1 : 0
+    if control.selectedSegmentIndex != index { control.selectedSegmentIndex = index }
+  }
+}
 
 private final class SettingsInstance: ExactNativeInstance {
   let table = Rows(frame: .zero, style: .insetGrouped)

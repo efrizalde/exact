@@ -237,6 +237,10 @@ fn exercise_scroll_actions(worker: bool) {
       scrollIntoView("inbox", rowId, offset=-7)
   action reveal
     scrollIntoView("page-end", inline="end")
+  action nudge
+    scrollBy("strip", 200, 0)
+    scrollBy("inbox", 0, -16)
+    scrollBy("strip", -48, 0)
   action paged(x: number, y: number, e: ScrollEvent)
     page = `${x}:${y}:${e.scrollLeft}:${e.scrollWidth}:${e.clientWidth}`
   view
@@ -256,7 +260,7 @@ fn exercise_scroll_actions(worker: bool) {
         text `${inset}` testId="inset"
         text position testId="reading"
       text page testId="page"
-      scroll width=240 height=60 border-radius=12 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip" scroll-padding-right=20
+      scroll id="strip" width=240 height=60 border-radius=12 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip" scroll-padding-right=20
         row width=720 height=40 flex-shrink=0
           text "Pages" width=540
           column id="page-end" scroll-margin-right=8 width=40 height=40
@@ -270,6 +274,7 @@ fn exercise_scroll_actions(worker: bool) {
         button "Earlier" press=seek("r50", 4) testId="earlier"
         button "Missing" press=seek("absent", 2) testId="missing"
         button "Reveal" press=reveal testId="reveal"
+        button "Nudge" press=nudge testId="nudge"
       button "Change targets" press=advance testId="advance"
       text `${stage}` testId="stage"
       scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type=(stage == 3 ? "x proximity" : "x mandatory") testId="pages"

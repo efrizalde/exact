@@ -8,6 +8,14 @@ use super::draw_resources::Resources;
 use super::*;
 use std::collections::BTreeSet;
 
+/// Inert until the owner commits the verified drawing release.
+pub struct DrawingPresentation<const DATA: bool, const SELECT: u32> {
+    session: u64,
+    edit: exact_core_plan::presentation::literals::Edit,
+    admitted: Admitted<DATA, SELECT>,
+    sites: publication::Sites<SELECT>,
+}
+
 /// Authority for HTTP, app calls, or a Canvas 2D draw on [`CoreDrawing`].
 #[derive(Clone, Debug)]
 pub struct DrawingCapability(pub(super) Door);
@@ -82,6 +90,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 }
 
+fn check_scale(scale: f64) -> Result<(), String> {
+    if !scale.is_finite() || scale <= 0. {
+        return Err("supply a positive finite Canvas 2D scale".into());
+    }
+    Ok(())
+}
+
 fn draw_ticket(identity: &DrawIdentity) -> Ticket {
     u64::MAX - identity.version
 }
@@ -91,6 +106,72 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// Check the complete candidate without disturbing the current frame or its work.
+    pub fn prepare_presentation(
+        &self,
+        plan: Plan,
+    ) -> Result<DrawingPresentation<DATA, SELECT>, String> {
+        let shared = exact_core_plan::PlanRef::new(plan);
+        let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), self.core.links)?;
+        let sites = publication::Sites::new(shared.clone(), admitted.used(), self.core.links)?;
+        let edit = exact_core_plan::presentation::literals::Edit::prepare::<SELECT>(
+            self.core.plan.clone(),
+            shared,
+            self.core.links,
+        )?;
+        Ok(DrawingPresentation {
+            session: self.core.session_id(),
+            edit,
+            admitted,
+            sites,
+        })
+    }
+
+    /// Retain service capabilities and retire every pre-edit drawing version.
+    pub fn apply_presentation(
+        &mut self,
+        prepared: DrawingPresentation<DATA, SELECT>,
+    ) -> Result<(), String> {
+        let DrawingPresentation {
+            session,
+            edit,
+            admitted,
+            mut sites,
+        } = prepared;
+        if session != self.core.session_id() || self.flight.is_some() {
+            return Err("Apply a drawing edit to its owner after the current frame.".into());
+        }
+        let core = &mut self.core;
+        core.session
+            .as_mut()
+            .ok_or("Open the drawing first.")?
+            .apply_presentation(edit, core.links, &core.view.sites.roots)?;
+        sites.back_guards = core.view.sites.back_guards;
+        #[cfg(exact_canvas_images)]
+        {
+            sites.portable_symbols = core.view.sites.portable_symbols;
+        }
+        sites.roots = core::mem::take(&mut core.view.sites.roots);
+        core.plan = sites.plan.clone();
+        core.admitted = admitted;
+        core.view.sites = sites;
+        core.view.last = None;
+        core.view.status.changed(true);
+        self.draws.rescale();
+        self.committed_inputs();
+        Ok(())
+    }
+
+    /// Replace the backing pixels without changing layout or withdrawing a frame in flight.
+    pub fn set_backing_scale(&mut self, scale: f64) -> Result<(), String> {
+        check_scale(scale)?;
+        if self.scale != scale {
+            self.scale = scale;
+            self.draws.rescale();
+        }
+        Ok(())
+    }
+
     /// Borrow the underlying [`CoreEngine`] (matches `Drawing::calling`).
     pub fn calling(&self) -> &CoreEngine<DATA, EDITS, ROUTES, SELECT> {
         &self.core
@@ -113,9 +194,7 @@ where
                 "select Canvas 2D before boot, for a plan that names a registered drawer".into(),
             );
         }
-        if !scale.is_finite() || scale <= 0. {
-            return Err("supply a positive finite Canvas 2D scale".into());
-        }
+        check_scale(scale)?;
         #[cfg(exact_app_calls)]
         let resources = Resources::new(&core.plan, drawers);
         Ok(Self {
@@ -160,6 +239,27 @@ where
 
     pub fn drawing_only(&self) -> bool {
         self.flight.is_some_and(|flight| flight.scene.is_none())
+    }
+
+    /// Terminal image sizes describe the acknowledged drawing revision.
+    /// A draw alone can advance it without changing the core scene.
+    pub fn terminal_image_sizes(&mut self, sizes: &[exact_image_api::ImageSize]) -> Verdict {
+        let Some(shown) = self.shown else {
+            return Verdict::Dropped;
+        };
+        if sizes.iter().any(|size| size.revision != shown.outer) {
+            return Verdict::Dropped;
+        }
+        let verdict = self.core.image_sizes_for_scene(
+            self.core.view.scene.session(),
+            shown.outer,
+            self.scene_generation(),
+            sizes,
+        );
+        if verdict == Verdict::Accepted {
+            self.committed_inputs();
+        }
+        verdict
     }
 
     #[cfg(exact_canvas_images)]
@@ -809,6 +909,9 @@ where
             return Ok(None);
         }
         self.refresh();
+        if self.draws.waiting_for_scale() {
+            return Ok(None);
+        }
         #[cfg(exact_canvas_images)]
         if self.waiting_on_canvas_mount() {
             return Ok(None);

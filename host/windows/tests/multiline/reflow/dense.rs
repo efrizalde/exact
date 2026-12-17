@@ -34,6 +34,12 @@ fn seeded_dense_paragraph_keeps_an_edit_while_shaping() -> Result<()> {
         dense_typing(hwnd, &"GPU 렌더링 CPU 테스트 16 ms ".repeat(400), dpi)?;
         dense_typing(hwnd, &"A 東京駅 B 新宿駅 C 品川駅 ".repeat(90), dpi)?;
         dense_typing(hwnd, &"第1区 第2区 第3区 第4区 ".repeat(420), dpi)?;
+        dense_typing(
+            hwnd,
+            &"नाम Name पता Address शहर City ईमेल Email ".repeat(160),
+            dpi,
+        )?;
+        dense_typing(hwnd, &"A ภูเก็ต B กรุงเทพ C เชียงใหม่ ".repeat(200), dpi)?;
         dense_typing(hwnd, &"1호선 2호선 3호선 4호선 ".repeat(420), dpi)?;
         dense_typing(hwnd, &"GPU 렌더링 CPU 테스트 16 ms ".repeat(64), dpi)?;
         dense_typing(hwnd, &"불🔥떡🍡호랑이🐯콩🌱".repeat(90), dpi)?;

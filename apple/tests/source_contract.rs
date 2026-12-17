@@ -572,18 +572,17 @@ fn apple_multi_window_and_split_host_w1_invariants_hold_1212_003() {
     assert!(!split.contains("defaultSidebarWidth"));
 
     // 3. Retired ModalOnCompact groups are dismissed & cleared before column sync.
-    let dismiss_pos = nav
-        .find("modals.retire(")
-        .filter(|&pos| {
-            nav[pos + "modals.retire(".len()..]
-                .trim_start()
-                .starts_with("keeping:")
-        })
-        .expect("modals.retire(keeping: ...) call in presentEntries");
-    let sync_pos = nav
-        .find("syncSplitColumns(")
-        .expect("syncSplitColumns call in presentEntries");
-    assert!(dismiss_pos < sync_pos);
+    let method = |signature: &str| {
+        let (_, body) = nav.split_once(signature).unwrap();
+        body.split_once("\n  }").unwrap().0
+    };
+    let present = method("func presentEntries(");
+    let (before_sync, _) = present.split_once("syncSplitColumns(").unwrap();
+    assert!(before_sync.contains("retireModals(keeping: desiredModalGroups,"));
+    let retire = method("private func retireModals(");
+    let (before_dismiss, arguments) = retire.split_once("modals.retire(").unwrap();
+    assert!(before_dismiss.contains("clearModalInteractiveState(group, nav)"));
+    assert!(arguments.trim_start().starts_with("keeping: keeping,"));
 
     // 4. WindowHost tracks committedScene, rejects exact:new:*, uses exact.window.open, and
     // defers single-window fallback via DispatchQueue.main.async.

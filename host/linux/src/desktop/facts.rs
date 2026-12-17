@@ -1,20 +1,22 @@
 use super::*;
 
 pub fn run_facts(provider: api::Provider) -> Result<(), String> {
-    let Some((bytes, dev)) = package(provider)? else {
+    let Some((bytes, dev, entry)) = package(provider)? else {
         return Ok(());
     };
     let (app, plan) = api::delivery::decode_for(&bytes, provider)?;
     if dev && !app.dev {
         return Err("wrong Linux launch mode".into());
     }
+    entry.check(&plan)?;
     let catalogue = vector::decode(&app)?;
-    resource_window(app, plan, dev, catalogue, ())
+    resource_window(app, plan, entry, dev, catalogue, ())
 }
 
 pub(super) fn resource_window(
     app: api::App,
     plan: exact_plan::Plan,
+    entry: LaunchUrl,
     dev: bool,
     catalogue: vector::Catalogue,
     calls: impl crate::Calls + Send + 'static,
@@ -27,6 +29,7 @@ pub(super) fn resource_window(
         calls,
         installed,
         Options {
+            entry,
             dev,
             ..Default::default()
         },
