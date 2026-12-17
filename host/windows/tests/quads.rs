@@ -1,6 +1,59 @@
 use exact_windows::{dispatch_layers, Animation, Effect, Frame, Host, Input, Quad};
 use std::time::Duration;
 
+#[path = "quads/labels.rs"]
+mod labels;
+
+#[test]
+fn seeded_hardware_labels_match_the_cpu_frame() {
+    labels::frames(|expected, commands| {
+        let blank = Frame::new(expected.width, expected.height, display::paint::GROUND);
+        assert!(commands.iter().any(|c| c.glyph.is_some()));
+        assert_eq!(std::mem::size_of::<Quad>(), 40);
+        let mut missing = commands.to_vec();
+        missing.retain(|c| c.glyph.is_none());
+        assert!(&replay(blank.clone(), &missing) != expected);
+        assert!(&replay(blank, commands) == expected);
+    });
+}
+
+#[test]
+fn seeded_tally_labels_survive_keyboard_focus_and_a_new_count() {
+    use exact_windows::{Held, Input::*};
+    let plan = contract::compile(include_str!("tally.contract")).unwrap();
+    let mut display = exact_windows::Display::boot(plan, (320, 240), 96).unwrap();
+    let targets = display.targets();
+    let mut image = None;
+    let mut send = |window: &mut exact_windows::Display, input| {
+        window
+            .composed(targets.capture(input), None, |base, commands, _| {
+                let labels = commands.iter().any(|c| c.glyph.is_some());
+                assert_eq!(base.pixels.is_empty(), labels);
+                image = Some((replay(base.clone(), &commands), labels));
+                Ok((base, commands))
+            })
+            .unwrap();
+        let expected = window.host.stage();
+        assert_eq!(window.host.presented().unwrap().controls, expected.controls);
+        let (shown, labels) = image.as_ref().unwrap();
+        assert!(shown == &expected.frame);
+        *labels
+    };
+    assert!(send(&mut display, Expose));
+    let button = display.host.presented().unwrap().controls[0].rect;
+    let (x, y) = (button.x + 8, button.y + 8);
+    send(&mut display, Down(x, y));
+    assert!(send(&mut display, Up(x, y)));
+    assert_eq!(display.host.text("total").as_deref(), Some("Total: 1"));
+    assert!(send(&mut display, Expose));
+    assert!(!send(&mut display, Stroke("Tab", Held::default(), false)));
+    send(&mut display, Stroke("Enter", Held::default(), false));
+    assert_eq!(display.host.text("total").as_deref(), Some("Total: 0"));
+    send(&mut display, Down(x, y));
+    assert!(send(&mut display, Up(x, y)));
+    assert!(send(&mut display, Resize((480, 360), 144)));
+}
+
 const BOXES: &str = r##"component App:
   view:
     column(width=43, height=42, position="relative", overflow="hidden", background-color="#eeeedd"):
@@ -57,7 +110,14 @@ fn seeded_clipped_overlaps_replay_in_order_even_on_expose() {
     )
     .unwrap_err();
     assert_eq!(err, "device lost");
-    assert_eq!(host.presented().unwrap().frame.width, 64);
+    let displayed = &host.presented().unwrap().frame;
+    assert_eq!(displayed.width, 64);
+    assert_eq!(
+        batch.len(),
+        3,
+        "lost the displayed commands on a failed resize"
+    );
+    assert_eq!(replay(displayed.clone(), &batch), expected);
     assert!(host.stale());
 }
 
@@ -80,10 +140,7 @@ fn an_unsupported_draw_keeps_the_prefix_and_finishes_on_cpu() {
     }
 }
 
-#[test]
-fn seeded_press_follows_the_presented_shape() {
-    let mut host = boot(
-        r##"component App:
+const BUTTON: &str = r##"component App:
   state x = 2
   action moveBox():
     x = x + 20
@@ -91,8 +148,11 @@ fn seeded_press_follows_the_presented_shape() {
     column(width=64, height=64, position="relative"):
       button(aria-label="Move", position="absolute", left=x, top=8, width=16, height=18, press=moveBox):
         box(width=16, height=18, background-color="#335577")
-"##,
-    );
+"##;
+
+#[test]
+fn seeded_press_follows_the_presented_shape() {
+    let mut host = boot(BUTTON);
     let mut batch = Vec::new();
     let mut spare = Vec::new();
     for (x, expected) in [(6, 22), (6, 22), (25, 42)] {
@@ -384,7 +444,8 @@ fn seeded_contract_motion_requires_immutable_members_and_simple_geometry() {
 fn seeded_hardware_batch_uses_no_cpu_surface_and_falls_back_completely() {
     for source in [
         BOXES.to_string(),
-        format!("{BOXES}      text \"finish\"\n"),
+        format!("{BOXES}      text \"recorded\"\n      text(\"finish\", opacity=0.5)\n"),
+        format!("{BOXES}      text \"recorded\"\n      box(width=30, height=8, background-color=\"#226611\", opacity=0.6)\n"),
         "component App:\n  view:\n    box(width=8, height=8)\n".to_owned(),
     ] {
         let mut host = boot(&source);
@@ -469,9 +530,6 @@ fn seeded_hardware_retries_a_mixed_frame_without_losing_the_old_batch() {
     }
 }
 
-#[path = "../src/offsets.rs"]
-mod offsets;
-
 #[test]
 fn seeded_dense_offsets_borrow_only_unbroken_runs() {
     let mut map = std::collections::HashMap::new();
@@ -489,7 +547,7 @@ fn seeded_dense_offsets_borrow_only_unbroken_runs() {
         }
         let rows = [(ids[0], -1, 7), (ids[1], 0, 4), (ids[2], 9, -3)];
         map.clear();
-        let effects = offsets::Effects::rows(&rows, &mut map);
+        let effects = display::paint::Effects::rows(&rows, &mut map);
         for id in [0, 1, 16, 17, 18, 19, 20, top - 2, top - 1, top] {
             let effect = effects.get(id);
             let expected = rows
@@ -656,4 +714,44 @@ fn seeded_clipped_rows_only_reuse_a_successful_static_presentation() {
     assert_eq!(moved.visited, reference.visited);
     assert_eq!(moved.controls[0].rect, initial[0].rect);
     assert_ne!(moved.controls[0].rect, reference.controls[0].rect);
+}
+
+#[test]
+fn seeded_scale_retry_keeps_the_commands_and_retires_the_old_click() {
+    let plan = contract::compile(BUTTON).unwrap();
+    let mut window = exact_windows::Display::boot(plan, (64, 64), 96).unwrap();
+    let mut frames = Vec::new();
+    let mut show = |frame: Frame, batch: Vec<Quad>, pixels| {
+        assert!(frame.pixels.is_empty());
+        assert_eq!((frame.width, frame.height), (64, 64));
+        assert!(!batch.is_empty());
+        frames.push(pixels);
+        if frames.len() == 2 {
+            return Err("lost surface".into());
+        }
+        Ok((frame, batch))
+    };
+    let targets = window.targets();
+    let mut send = |window: &mut exact_windows::Display, input| {
+        window.composed(targets.capture(input), None, &mut show)
+    };
+    send(&mut window, Input::Tick).unwrap();
+    let click = || [Input::Down(9, 18), Input::Up(9, 18)].map(|input| targets.capture(input));
+    let before = click();
+    let lost = send(&mut window, Input::Resize((96, 96), 144));
+    assert_eq!(lost.unwrap_err(), "lost surface");
+    send(&mut window, Input::Tick).unwrap();
+    send(&mut window, Input::Expose).unwrap();
+    assert_eq!(frames, [(64, 64), (96, 96), (96, 96), (96, 96)]);
+    for (messages, expected) in [(before, 2), (click(), 22)] {
+        for message in messages {
+            window
+                .composed(message, None, |f, q, _| Ok((f, q)))
+                .unwrap();
+        }
+        assert_eq!(
+            window.host.presented().unwrap().controls[0].rect.x,
+            expected
+        );
+    }
 }

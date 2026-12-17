@@ -322,3 +322,60 @@ fn refresh_flags_outside_valid_bitmask_are_refused() {
     assert!(err.contains("Refresh.flags outside 0..=3"), "unexpected error: {err}");
     assert_eq!((consumer.header.revision, consumer.tables()), (1, row_a()));
 }
+
+fn result_name(t: &Tables) -> (String, String) {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut scene = Snapshot::default();
+    scene.apply(&producer.next(t.clone()).unwrap().unwrap()).unwrap();
+    (scene.name(1).unwrap(), scene.content_name(1).unwrap())
+}
+
+#[test]
+fn seeded_highlight_boundaries_do_not_change_a_links_name() {
+    let mut t = tables(&[
+        (1, 1, &[2, 5], ""),
+        (2, 1, &[3, 4], ""),
+        (3, 1, &[], "A"),
+        (4, 1, &[], "lps"),
+        (5, 1, &[6, 7], ""),
+        (6, 1, &[8], ""),
+        (8, 1, &[], "E"),
+        (7, 1, &[], "urope"),
+    ]);
+    t.items[0].node.kind = Kind::Pressable as u32;
+    t.sides.roles.insert(1, (Authored::new(1, Role::Link as u32, 0, 0), String::new()));
+    for item in &mut t.items[1..] {
+        item.node.kind = Kind::Text as u32;
+    }
+    assert_eq!(result_name(&t), ("Alps Europe".into(), "Alps Europe".into()));
+
+    // Moving the words into separate paragraphs must restore the boundary.
+    t.items[1].node.kind = Kind::Box as u32;
+    assert_eq!(result_name(&t).0, "A lps Europe");
+    t.sides.labels.insert(1, (Label::new(1), "Open".into()));
+    assert_eq!(result_name(&t), ("Open".into(), "Open".into()));
+}
+
+#[test]
+fn seeded_inline_speech_replaces_a_subtree_once_and_skips_hidden_runs() {
+    let mut t = tables(&[
+        (1, 1, &[2, 3, 5, 7, 8], ""),
+        (2, 1, &[], "Park "),
+        (3, 1, &[4], ""),
+        (4, 1, &[], "decoration"),
+        (5, 1, &[6], ""),
+        (6, 1, &[], "🌲"),
+        (7, 1, &[], "!"),
+        (8, 1, &[], "?"),
+    ]);
+    for item in &mut t.items {
+        item.node.kind = Kind::Text as u32;
+    }
+    t.sides.roles.insert(3, (Authored::new(3, Role::Text as u32, state::HIDDEN, 0), String::new()));
+    t.sides.labels.insert(5, (Label::new(5), "tree".into()));
+    t.items.last_mut().unwrap().node.flags |= flag::AUTHOREDINERT;
+    assert_eq!(result_name(&t), ("Park tree!".into(), "Park tree!?".into()));
+    t.sides.roles.clear();
+    t.sides.labels.clear();
+    assert_eq!(result_name(&t).0, "Park decoration🌲!");
+}

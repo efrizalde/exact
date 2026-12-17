@@ -128,6 +128,39 @@ component App:
 }
 
 #[test]
+fn sheet_drag_registration_requires_a_destination_and_a_sheet() {
+    let config = MacosAppConfig::defaults_for("Inbox");
+    let plain = include_str!("mail/fullscreen.contract").replace(" fullscreen", " modal");
+    let fields = include_str!("mail/navigation.contract");
+    let both = include_str!("mail/spring.contract");
+    let cards = both
+        .lines()
+        .filter(|line| {
+            !line.trim_start().starts_with("input ") && !line.trim_start().starts_with("textarea ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pushes = both.replace(" modal\n", "\n");
+    for (source, sheet, destination) in [
+        (plain.as_str(), true, false),
+        (fields, true, true),
+        (&cards, true, true),
+        (both, true, true),
+        (&pushes, false, true),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.field || selected.local_drops, destination);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("final class AppRoutePane"), sheet);
+        assert_eq!(
+            links.contains("host.registeredDraggedTypes"),
+            sheet && destination
+        );
+    }
+}
+
+#[test]
 fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
     let config = MacosAppConfig::defaults_for("Cover");
     for (style, expected) in [

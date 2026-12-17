@@ -5,8 +5,10 @@ import UIKit
   NativeGradient.configure(view, snapshot, id)
   guard let gradient = NativeGradient.current(view) else { return }
   if #available(iOS 17, *) { view.updateTraitsIfNeeded() }
+  let owner = host.layers[id] ?? view.layer
   gradient.paint(
-    host.layers[id] ?? view.layer, dark: view.traitCollection.userInterfaceStyle == .dark)
+    owner, dark: view.traitCollection.userInterfaceStyle == .dark,
+    bounds: owner === view.layer ? host.paintBounds(id, view) : owner.bounds)
 }
 
 @MainActor func resetGradient(_ view: UIView) {

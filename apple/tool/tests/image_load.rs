@@ -159,6 +159,8 @@ func exact_images_sizes(
   return true
 }
 
+func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }
+
 final class Snapshot {
   var raw: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
   var header = ExactSceneHeader()

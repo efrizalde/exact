@@ -1,0 +1,36 @@
+type Trip = {
+  station: string,
+  destination: string,
+  train: number,
+  at: number,
+  status: string,
+}
+
+component Departure:
+  props:
+    station: string
+    destination: string
+    train: number
+    at: number
+    status: string
+  view:
+    view slot="lockScreen":
+      column gap=8:
+        text `${station} to ${destination}`
+        text `Train ${train} · ${status}`
+        time datetime=at format="countdown"
+    view slot="compactLeading":
+      text station
+    view slot="compactTrailing":
+      text destination
+    view slot="minimal":
+      text train.toString()
+    view slot="expanded":
+      view slot="leading":
+        text station
+      view slot="trailing":
+        text destination
+      view slot="center":
+        text train.toString()
+      view slot="bottom":
+        text status

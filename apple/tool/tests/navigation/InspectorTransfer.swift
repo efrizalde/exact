@@ -1,6 +1,85 @@
 import UIKit
 
+@MainActor func engineSplitColumnFrames(_ host: SessionView, activeCols: [UInt32], height: CGFloat)
+  -> [CGRect]
+{
+  host.reportedColumns
+}
+
 extension SessionView {
+  @available(iOS 26, *)
+  func checkEmptyDetail(
+    _ home: ExactSceneEntry, _ detail: ExactSceneEntry, _ leading: CGRect, _ trailing: CGRect,
+    _ check: (Bool, String) -> Void
+  ) {
+    guard let sidebar = navigation[100], let parent = sidebar.parent else {
+      check(false, "missing primary before selection")
+      return
+    }
+    let columns = SplitHost()
+    let primaryPage = sidebar.viewControllers[0]
+    primaryPage.view.tag = Int(home.node)
+    entryByNode[home.node] = home
+    parent.traitOverrides.horizontalSizeClass = .regular
+    parent.view.layoutIfNeeded()
+    reportedColumns = [leading, trailing]
+    columns.layoutColumns(self, outlet: 100)
+    check(columns.columnCount(outlet: 100) == 0, "ordinary route became a sidebar")
+    splitSpecs = [home.route: (320, 0, 0)]
+    columns.layoutColumns(self, outlet: 100)
+    let empty = columns.nav(outlet: 100, column: 1)
+    func hasSidebarItem() -> Bool {
+      guard let empty, empty.viewControllers.count == 1, let page = empty.topViewController else {
+        return false
+      }
+      return !empty.isNavigationBarHidden && empty.navigationBar.topItem === page.navigationItem
+    }
+    let blank = empty?.topViewController
+    check(
+      hasSidebarItem() && empty?.splitViewController != nil
+        && sidebar.splitViewController === empty?.splitViewController,
+      "empty detail lost native sidebar")
+    columns.layoutColumns(self, outlet: 100)
+    check(
+      columns.nav(outlet: 100, column: 1) === empty && empty?.topViewController === blank,
+      "recreated empty detail")
+    let selected = UIViewController()
+    func select(_ entries: [ExactSceneEntry]) {
+      _ = columns.syncColumns(
+        self, outlet: 100, entries: entries,
+        buildController: { $0.column == 0 ? primaryPage : selected },
+        makeNavController: { _ in UINavigationController() })
+      columns.layoutColumns(self, outlet: 100)
+    }
+    select([home])
+    select([home, detail])
+    check(
+      columns.nav(outlet: 100, column: 1) === empty && empty?.topViewController === selected
+        && empty?.viewControllers.count == 1 && blank?.navigationController == nil,
+      "selection replaced empty detail")
+    empty?.setNavigationBarHidden(true, animated: false)
+    select([home])
+    check(
+      columns.nav(outlet: 100, column: 1) === empty && hasSidebarItem()
+        && selected.navigationController == nil && sidebar.splitViewController != nil,
+      "clearing selection replaced the split")
+    reportedColumns = [leading, trailing.offsetBy(dx: 1, dy: 0)]
+    columns.layoutColumns(self, outlet: 100)
+    check(
+      columns.columnCount(outlet: 100) == 0 && sidebar.parent === parent,
+      "empty detail crossed hinge")
+    reportedColumns = [leading, trailing]
+    columns.layoutColumns(self, outlet: 100)
+    reportedColumns = []
+    columns.layoutColumns(self, outlet: 100)
+    check(
+      columns.columnCount(outlet: 100) == 0 && sidebar.parent === parent
+        && sidebar.viewControllers == [primaryPage] && posts == 0,
+      "empty detail changed route on fold")
+    splitSpecs = [:]
+    parent.traitOverrides.remove(UITraitHorizontalSizeClass.self)
+  }
+
   @available(iOS 26, *)
   func checkInspectorTransfer(_ info: ExactSceneEntry, _ check: (Bool, String) -> Void) {
     guard let original = secondary, let parent = window?.rootViewController,

@@ -287,6 +287,14 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
         let mut max_y = 0.0f32;
         for &id in ids {
             let Some(item) = scene.item(id) else { continue };
+            // UIKit mounts a commanded dialog in its own controller or storage, outside this scroll view.
+            #[cfg(exact_native)]
+            if scene
+                .row::<exact_scene::Dialog>(id)
+                .is_some_and(|(dialog, _)| dialog.commanded != 0)
+            {
+                continue;
+            }
             let x = ox + item.node.x;
             let y = oy + item.node.y;
             let w = item.node.width;
@@ -507,14 +515,14 @@ pub unsafe extern "C" fn exact_snapshot_node_table_mask(raw: *const c_void, node
 pub unsafe extern "C" fn exact_snapshot_side_text(
     raw: *const c_void,
     table: u32,
-    node: u64,
+    key: u64,
     count: *mut usize,
 ) -> *const u8 {
     fn value<R: Side + 'static>(scene: &Snapshot, node: u32) -> Option<&str> {
         scene.row::<R>(node).map(|(_, s)| s.as_str())
     }
     let scene = &(*raw.cast::<Held>()).scene;
-    let node = node as u32;
+    let node = key as u32;
     let text = match Table::of(table) {
         #[cfg(exact_vectors)]
         Some(Table::VectorPaint) => value::<exact_scene::VectorPaint>(scene, node),
@@ -522,6 +530,11 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
         Some(Table::DragOffer) => value::<exact_scene::DragOffer>(scene, node),
         #[cfg(exact_native)]
         Some(Table::DropTarget) => value::<exact_scene::DropTarget>(scene, node),
+        #[cfg(exact_native)]
+        Some(Table::Entry) => scene
+            .rows::<exact_scene::Entry>()
+            .get(&key)
+            .map(|(_, s)| s.as_str()),
         #[cfg(exact_native)]
         Some(Table::Href) => value::<exact_scene::Href>(scene, node),
         #[cfg(exact_native)]

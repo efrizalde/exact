@@ -138,6 +138,57 @@ fn keyboard(window: &Window, pointer: &Rc<Pointer>, receipt: Rc<Cell<Receipt>>) 
     window.add_controller(keys);
 }
 
+pub(super) enum Output {
+    Memory(gtk4::Picture),
+    Cairo,
+}
+
+impl Output {
+    pub(super) fn new(mode: &Transport, overlay: &gtk4::Overlay) -> Self {
+        if matches!(mode, Transport::Cairo) {
+            return Self::Cairo;
+        }
+        let image = gtk4::Picture::builder()
+            .can_target(false)
+            .can_shrink(true)
+            .accessible_role(gtk4::AccessibleRole::Presentation)
+            .content_fit(gtk4::ContentFit::Fill)
+            .build();
+        overlay.add_overlay(&image);
+        Self::Memory(image)
+    }
+
+    pub(super) fn paint(
+        &self,
+        ground: &Ground,
+        pixels: Vec<u8>,
+        size: (u32, u32),
+    ) -> Result<(), String> {
+        if let Self::Memory(picture) = self {
+            let size = if pixels.len() == 4 { (1, 1) } else { size };
+            picture.set_paintable(Some(&Ground::texture(pixels, size)));
+            return Ok(());
+        }
+        let node = if pixels.len() == 4 {
+            Ground::background(pixels, size)
+        } else {
+            let (w, h) = (size.0 as i32, size.1 as i32);
+            let bounds = graphene::Rect::new(0., 0., w as f32, h as f32);
+            let node = gsk::CairoNode::new(&bounds);
+            let ctx = node.draw_context();
+            let image =
+                cairo::ImageSurface::create_for_data(pixels, cairo::Format::Rgb24, w, h, w * 4)
+                    .map_err(|e| e.to_string())?;
+            ctx.set_source_surface(&image, 0., 0.)
+                .and_then(|_| ctx.paint())
+                .map_err(|e| e.to_string())?;
+            node.upcast()
+        };
+        ground.imp().node.replace(Some(node));
+        Ok(())
+    }
+}
+
 pub(super) fn install(
     window: &Window,
     overlay: &gtk4::Overlay,

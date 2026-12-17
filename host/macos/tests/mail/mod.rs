@@ -639,8 +639,8 @@ fn exercise_list_fixture(
     fs::write(
         dir.join("app.json"),
         serde_json::json!({
-            "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
             "data": if case == "Collection" { vec!["markdown-links"] } else { vec![] },
+            "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
             "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows"}}}
         })
         .to_string(),
@@ -793,9 +793,9 @@ fn mail_replay_attaches_to_the_shipping_entry() {
 pub(super) fn live_bridge(root: &Path, worker: bool) -> PathBuf {
     let bridge = root.join("MailBridge.h");
     let query = if worker {
-        r#"bool exact_worker_draft_ready(void *);
+        r#"bool exact_worker_settled(void *, bool);
 static inline bool mailSessionSettled(void *session) {
-  return exact_worker_draft_ready(session);
+  return exact_worker_settled(session, true);
 }"#
     } else {
         "static inline bool mailSessionSettled(void *session) { return true; }"

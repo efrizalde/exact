@@ -78,7 +78,7 @@ pub(crate) mod images;
 pub mod module_pack;
 pub use images::{plan_uses_image_load, ImageEvents};
 mod origin;
-pub use origin::{admit_ios_collection, collection_declaration_range};
+pub use origin::{admit_ios_collection, collection_declaration_range, fixed_answers};
 mod list_placement;
 mod origin_product;
 pub use origin_product::{
@@ -563,6 +563,7 @@ fn build_at(
         let search = reloadable || crate::selection::header_search(&plan);
         let bar_menus = reloadable || !crate::admit::bar_menu_nodes(&plan).is_empty();
         own.bar_menus = bar_menus;
+        own.arrangement = owner.arrangement;
         nav_chrome |= bar_menus
             || search
             || crate::selection::navigation_chrome(&plan)
@@ -1077,6 +1078,9 @@ fn build_at(
         let image_accessibility_acceptance = simulator && images && accessibility && !canvas;
         if image_accessibility_acceptance {
             sources.push(root().join("apple/tool/tests/images/MixedChecks.swift"));
+        }
+        if gestures || layout_pan || back_guards {
+            sources.push(root().join("apple/swift/GestureScroll.swift"));
         }
         let row_raster = swift_hooks::attach_optional_bridges(
             app_dir,

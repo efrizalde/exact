@@ -38,3 +38,26 @@ fn seeded_reader_requires_an_offline_document_and_a_qualified_provider() {
     fs::write(root.join("delivery.json"), "{}").unwrap();
     assert!(refuse(&file).contains("delivery.json"));
 }
+
+#[test]
+fn seeded_reader_allows_the_host_to_report_load_without_guest_messages() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("note.html"), "<p>Draft</p>").unwrap();
+    let check = |handler: &str| {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state seen = false
+  action loaded:
+    seen = true
+  action received(payload: string):
+    seen = false
+  view:
+    iframe "/note.html" sandbox="" width=240 {handler}
+"#
+        ))
+        .unwrap();
+        exact_core_link::reader::documents(&plan, root.path(), false, "Linux", false)
+    };
+    assert_eq!(check("load=loaded").unwrap(), [(1, "<p>Draft</p>".into())]);
+    assert!(check("load=loaded message=received").is_err());
+}

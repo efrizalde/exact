@@ -17,6 +17,12 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate {
   typealias DecodedDocument = ExglWire.DecodedDocument
 
   weak var host: SessionView?
+  private struct Highlight: Equatable {
+    let bytes: Range<Int>
+    let light: UInt32
+    let dark: UInt32
+  }
+  private var highlights: [Highlight] = []
   private var wireString: String = ""
   private var inkColor: UIColor = .label
   private(set) var decodedLines: [DecodedLine] = []
@@ -77,6 +83,7 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate {
   }
 
   func resetRecycledGlyphText() {
+    highlights = []
     wireString = ""
     sourceText = ""
     decodedLines = []
@@ -87,10 +94,39 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate {
     editMenu?.dismissMenu()
   }
 
-  func apply(wire: String, ink: UIColor, host: SessionView) {
+  // EXGL carries UTF-8 offsets, but a paint-only change can leave the wire unchanged.
+  private static func inlineHighlights(_ snapshot: Snapshot, _ id: UInt32) -> [Highlight] {
+    var result: [Highlight] = []
+    #if APPEARANCE
+      var offset = 0
+      var stack = Array(snapshot.children(id).reversed())
+      while let child = stack.popLast() {
+        guard snapshot.node(child)?.kind == SceneKind.text.rawValue else { continue }
+        let nested = snapshot.children(child)
+        if !nested.isEmpty {
+          stack.append(contentsOf: nested.reversed())
+          continue
+        }
+        let start = offset
+        offset += snapshot.text(child).utf8.count
+        if offset > start, let paint: ExactScenePaint = snapshot.row(child, .paint),
+          (paint.background_light | paint.background_dark) & 255 != 0
+        {
+          result.append(
+            Highlight(
+              bytes: start..<offset, light: paint.background_light, dark: paint.background_dark))
+        }
+      }
+    #endif
+    return result
+  }
+
+  func apply(wire: String, ink: UIColor, host: SessionView, snapshot: Snapshot, id: UInt32) {
     self.host = host
     host.ensureTier2EnvironmentObserver()
-    if wire == wireString && ink == inkColor { return }
+    let next = Self.inlineHighlights(snapshot, id)
+    if wire == wireString && ink == inkColor && next == highlights { return }
+    highlights = next
     let wireChanged = wire != wireString
     wireString = wire
     inkColor = ink
@@ -398,6 +434,11 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate {
       at = view.superview
     }
     guard let ctx = UIGraphicsGetCurrentContext(), let session = host?.session else { return }
+    for highlight in highlights {
+      let color = Self.packedColor(highlight.light, highlight.dark)
+      ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
+      ctx.fill(selectionRects(for: highlight.bytes))
+    }
     if let sel = selectedRange, !sel.isEmpty {
       let rects = selectionRects(for: sel)
       if !rects.isEmpty {
@@ -590,7 +631,7 @@ extension SessionView {
     } else {
       ink = .label
     }
-    view.apply(wire: wire, ink: ink, host: self)
+    view.apply(wire: wire, ink: ink, host: self, snapshot: s, id: id)
     bringTier2OverlayToFront()
   }
 }

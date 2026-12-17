@@ -5,5 +5,5 @@ readings_ms = [428, 363, 2227, 1267, 944]
 
 gate = true
 package = "exact-windows"
-paths = ["host/windows", "host/linux/src"]
-reason = "Run a compiled plan through the shared CPU display on any build host. Verify presented controls, scrolling, focus, cancellation and refused frames without opening a window."
+paths = ["host/windows", "host/linux/src", "apps/hello/app.contract", "apps/web-fixture/requests/scalar.contract", "apps/web-fixture/routes/links/app.contract"]
+reason = "Run a compiled plan through the shared CPU display on any build host. Verify plan admission, displayed targets, navigation, DPI changes, focus and refused frames without opening a window."

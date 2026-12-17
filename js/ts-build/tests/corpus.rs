@@ -859,3 +859,57 @@ export async function countLetters(text:string) { return forwarded(text) }
         },
     );
 }
+
+#[test]
+fn corpus_public_fields_and_standard_methods_compile_to_ibex() {
+    let Some(tools) = resolve_tools_or_skip("public_fields_and_standard_methods") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"
+class Title { label = "Today"; }
+export function countLetters(text: string): number {
+    const parent = new Title();
+    const words = text.replaceAll("-", " ").split(" ");
+    return Object.hasOwn(parent, "label") ? words.findLast(word => word.length > 0)?.length ?? 0 : 0;
+}"#;
+    with_source(dir.path(), source, |req| {
+        let built = build(&tools, &req).unwrap();
+        exact_js_ts_build::compile_to_ibc(&built).unwrap();
+    });
+}
+
+#[test]
+fn corpus_numeric_indices_in_dependency_and_app_compile_to_ibex() {
+    let Some(tools) = resolve_tools_or_skip("numeric_indices") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let dep = dir.path().join("node_modules/words");
+    std::fs::create_dir_all(&dep).unwrap();
+    std::fs::write(
+        dep.join("index.js"),
+        r#"export function lengths(text) {
+            var words = text.split(" "), out = [];
+            for (var i = 0; i < words.length; i++) out[i] = words[i].length;
+            return out;
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("index.d.ts"),
+        "export function lengths(text: string): number[];",
+    )
+    .unwrap();
+    let source = r#"import { lengths } from "words";
+        export function countLetters(text: string): number {
+            const sizes = lengths(text);
+            let sum = 0;
+            for (let i = 0; i < sizes.length; i += 1) sum += sizes[i];
+            return sum;
+        }"#;
+    with_source(dir.path(), source, |req| {
+        let built = build(&tools, &req).unwrap();
+        exact_js_ts_build::compile_to_ibc(&built).unwrap();
+    });
+}

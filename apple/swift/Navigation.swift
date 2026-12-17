@@ -94,7 +94,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return false
     #endif
   }
-  private func makeNavigationController(outlet: UInt32) -> UINavigationController {
+  func makeNavigationController(outlet: UInt32) -> UINavigationController {
     #if BACK_GUARDS
       if backGuardsActive { return GuardedNavigationController(outlet: outlet) }
     #endif
@@ -138,14 +138,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     var desiredModals = modalEntryGroups()
     let desiredModalGroups = Set(desiredModals.map(\.group))
     let liveVisits = Set(entries.map(\.visit))
-    let animateRetire =
-      animateTransitions && !reusesRetiringModalController(desiredModalGroups, liveVisits)
-    for (group, nav) in modals.navigation where !desiredModalGroups.contains(group) {
-      clearModalInteractiveState(group, nav)
-    }
-    modals.retire(
-      keeping: desiredModalGroups, animated: animateRetire,
-      onSettled: { [weak self] in self?.reconcileAfterModalRetirement() })
+    retireModals(keeping: desiredModalGroups, liveVisits: liveVisits, animated: animateTransitions)
     let groups = entryGroups()
     var stacks: [UInt32: [UIViewController]] = [:]
     for (outlet, group) in groups {
@@ -519,13 +512,21 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }) {
       return
     }
-    let desiredGroups = Set(desired.map(\.group))
+    // UIKit fixes the presentation style at presentation time. Rebuild the
+    // affected chain on a size class change, retaining its visit controllers.
+    var desiredGroups = Set<UInt32>()
+    for item in desired {
+      if let nav = modals.navigation[item.group],
+        (nav.modalPresentationStyle == .fullScreen || nav.modalPresentationStyle == .overFullScreen)
+          != (item.presentation == .fullscreen)
+      {
+        if nav.transitionCoordinator?.isInteractive == true { return }
+        break
+      }
+      desiredGroups.insert(item.group)
+    }
     let liveVisits = Set((snapshot?.entries ?? []).map(\.visit))
-    let animateRetire =
-      animateTransitions && !reusesRetiringModalController(desiredGroups, liveVisits)
-    modals.retire(
-      keeping: desiredGroups, animated: animateRetire,
-      onSettled: { [weak self] in self?.reconcileAfterModalRetirement() })
+    retireModals(keeping: desiredGroups, liveVisits: liveVisits, animated: animateTransitions)
     if desired.contains(where: { item in
       item.entries.contains { entry in
         controllers[entry.visit].map { modals.holdsRetiringController($0) } == true
@@ -713,6 +714,16 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     #if NAV_CHROME
       applyModalChrome()
     #endif
+  }
+  private func retireModals(keeping: Set<UInt32>, liveVisits: Set<UInt64>, animated: Bool) {
+    let animateRetire =
+      animated && !reusesRetiringModalController(keeping, liveVisits)
+    for (group, nav) in modals.navigation where !keeping.contains(group) {
+      clearModalInteractiveState(group, nav)
+    }
+    modals.retire(
+      keeping: keeping, animated: animateRetire,
+      onSettled: { [weak self] in self?.reconcileAfterModalRetirement() })
   }
   private func reusesRetiringModalController(
     _ desiredGroups: Set<UInt32>, _ liveVisits: Set<UInt64>
@@ -1050,10 +1061,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         layoutTabBarHostHook(self)
         continue
       }
-      if splitColumnCount(outlet) > 1 {
-        layoutSplitColumns(outlet)
-        continue
-      }
+      layoutSplitColumns(outlet)
+      if splitColumnCount(outlet) > 1 { continue }
       let placed =
         snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)
       var frame = bounds
@@ -1270,7 +1279,13 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     guard !installing, let (outlet, entries) = popStack(navigationController) else { return }
     // Compare the shown platform destination with the entries; the native array is never the stack.
     guard let top = entries.last, controllers[top.visit] !== viewController else { return }
-    guard entries.dropLast().last.map({ controllers[$0.visit] === viewController }) == true else {
+    let previous = entries.dropLast().last
+    let result = searchDetailBase(viewController)
+    if result == top.visit { return }
+    guard
+      previous.map({ controllers[$0.visit] === viewController }) == true
+        || result == (previous?.visit ?? 0)
+    else {
       refuse("pop destination differs from the previous scene entry; request a whole snapshot")
       return
     }
@@ -1384,15 +1399,21 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
       return expected === destination
     }
 
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      // A restored sheet can hide its bar after UIKit has installed the gesture delegates.
+      updatePopGuard()
+    }
+
     func updatePopGuard() {
       let guarded = topViewController?.navigationItem.routeBackAction != nil
-      if guarded || interactivePopGestureRecognizer?.delegate is PopGuard {
-        edge.update(interactivePopGestureRecognizer, guarded: guarded)
-      }
-      if #available(iOS 26.0, *),
-        guarded || interactiveContentPopGestureRecognizer?.delegate is PopGuard
-      {
-        content.update(interactiveContentPopGestureRecognizer, guarded: guarded)
+      // Keep the standard pop gestures available while the bar is hidden.
+      edge.hiddenStack = isNavigationBarHidden && viewControllers.count > 1 ? self : nil
+      edge.update(interactivePopGestureRecognizer, guarded: guarded || edge.hiddenStack != nil)
+      if #available(iOS 26.0, *) {
+        content.hiddenStack = edge.hiddenStack
+        content.update(
+          interactiveContentPopGestureRecognizer, guarded: guarded || content.hiddenStack != nil)
       }
     }
   }
@@ -1411,7 +1432,34 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
       }
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    weak var hiddenStack: UINavigationController?
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      guard let nav = hiddenStack, nav.isNavigationBarHidden, nav.viewControllers.count > 1,
+        nav.transitionCoordinator == nil, nav.presentedViewController == nil,
+        nav.topViewController?.navigationItem.routeBackAction == nil
+      else { return false }
+      if gestureRecognizer === nav.interactivePopGestureRecognizer { return true }
+      guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else {
+        return false
+      }
+      let travel = pan.translation(in: view)
+      // UIKit can report rounding noise for translation when recognition starts.
+      let velocity = pan.velocity(in: view)
+      let direction = velocity == .zero ? travel : velocity
+      let forward =
+        view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -direction.x : direction.x
+      // After a cancellation UIKit can ask again before it reports any motion.
+      guard direction == .zero || forward > abs(direction.y) else { return false }
+      let point = pan.location(in: view)
+      var hit = view.hitTest(CGPoint(x: point.x - travel.x, y: point.y - travel.y), with: nil)
+      while let child = hit, child !== view {
+        if child is UISlider || child is UITextField || child is UITextView { return false }
+        if let scroll = child as? UIScrollView, gestureScrollAxes(scroll) & 1 != 0 { return false }
+        hit = child.superview
+      }
+      return true
+    }
   }
 #endif
 
@@ -1427,3 +1475,7 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
 }
 
 @inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
+
+@inline(__always) private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
+  nil
+}

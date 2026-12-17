@@ -313,6 +313,7 @@ func destroySharedExactApp(_ delegate: AppDelegate, _ slot: inout UnsafeMutableR
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct OwnerPolicy {
+    pub arrangement: bool,
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
@@ -388,6 +389,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let scroll_credit = clear_scroll || safe_padding;
     let reorder_credit = scroll_credit
         && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor]);
+    let arrangement = routed
+        && plan.bindings.iter().any(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_schema::PropId::Hatch as u16
+                && crate::selection::literal_string(plan, b.expr) == Some("arranged-panes")
+        });
     let inspector = !plan.route_inspectors.is_empty();
     let owner_keyboard = inspector
         || routed
@@ -397,7 +404,8 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     OwnerPolicy {
-        enabled: widget.is_some() || local || owner_keyboard || clear_scroll,
+        arrangement,
+        enabled: arrangement || widget.is_some() || local || owner_keyboard || clear_scroll,
         regions,
         routed,
         owner_keyboard,
@@ -458,6 +466,10 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str(include_str!("../../../swift/SpringLinks.swift"));
     } else {
         out.push_str("@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
+    }
+    if hooks.owner.arrangement && hooks.window_host && hooks.scroll {
+        out.push_str(include_str!("../../../swift/ArrangementBar.swift"));
+        out.push_str(include_str!("../../../swift/ArrangementHost.swift"));
     }
     let owner = hooks.owner.enabled;
     if !(hooks.header_search && hooks.owner.search_detail) {
@@ -533,6 +545,14 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
             );
         }
         out.push_str(r#"@MainActor func usesScrollPadding(_ view: SessionView) -> Bool { true }
+@MainActor func stripBacking(_ view: UIView, _ frame: CGRect) -> CGRect {
+  guard let strip = view as? ViewportScroll, strip.stripInsets != .zero else { return frame }
+  return strip.stripFrame(frame)
+}
+@MainActor func stripClipWidth(_ view: UIView, _ width: CGFloat) -> CGFloat {
+  guard let strip = view as? ViewportScroll else { return width }
+  return width - strip.stripInsets.left - strip.stripInsets.right
+}
 @MainActor func scrollPaddingHook(_ view: SessionView, _ revision: UInt64, _ node: UInt32) -> ExactScrollClearance? {
   guard let session = view.session else { return nil }
   var insets = ExactScrollClearance()
@@ -583,7 +603,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
                 out,
                 r#"@MainActor func paintFitSheet(_ host: SessionView, _ id: UInt32) {{
   guard !host.modals.navigation.isEmpty, let entry = host.entryByNode[id],
-    entry.modal_group != 0, ({fit:?} as [UInt32]).contains(entry.route),
+    entry.modal_group != 0, entry.presentation != ScenePresentation.fullscreen.rawValue, ({fit:?} as [UInt32]).contains(entry.route),
     let content = host.controllers[entry.visit]?.viewIfLoaded,
     let frame = host.snapshot?.node(id)?.frame
   else {{ return }}
@@ -628,6 +648,14 @@ impl super::SwiftHooks {
         }
     }
 
+    fn sidebar_lists(&self) -> bool {
+        self.grouped_rows
+            && self.owner.inspector
+            && self.window_host
+            && self.route_split
+            && self.chrome_badges
+    }
+
     pub(crate) fn select_list_paint(
         &mut self,
         plan: &exact_plan::Plan,
@@ -647,6 +675,9 @@ impl super::SwiftHooks {
         }
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
+            if self.sidebar_lists() {
+                sources.push(crate::root().join("apple/swift/SidebarList.swift"));
+            }
         }
     }
 
@@ -657,6 +688,16 @@ impl super::SwiftHooks {
         if self.grouped_rows {
             let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
             let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
+            if !self.sidebar_lists() {
+                out.push_str("struct SidebarLists {}\n");
+            } else if !self.images {
+                out.push_str(
+                    r#"extension SessionView {
+  @inline(__always) func currentImageSource(_ snapshot: Snapshot, _ id: UInt32) -> String { "" }
+}
+"#,
+                );
+            }
         } else {
             out.push_str(r#"struct GroupedLines {
   @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>) {}

@@ -86,3 +86,49 @@ fn seeded_reader_size_cannot_follow_a_replaced_source_at_the_same_width() {
     let _ = received(&mut engine, &mut scene);
     assert_eq!(scene.item(node).unwrap().node.height, 120.);
 }
+
+#[cfg(feature = "document-reader")]
+#[test]
+fn seeded_reader_messages_require_the_live_source_and_fit_the_byte_limit() {
+    let plan = contract::compile(
+        r#"component App:
+  state label = "Initial"
+  action received(payload):
+    label = payload
+  view:
+    column:
+      text label
+      iframe src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=received width=240
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let root = scene.item(scene.tables().roots[0]).unwrap();
+    let (label, page) = (root.children[0], root.children[1]);
+    let (target, site, source) = engine.webview_grant(page).unwrap();
+    let boundary = "é".repeat(2048);
+    for (session, key, src, value) in [
+        (13, site, &*source, "Session"),
+        (12, site + 1, &*source, "Site"),
+        (12, site, "/other/index.html", "Source"),
+        (12, site, &*source, &format!("{boundary}x")),
+    ] {
+        engine
+            .webview_message(session, target, key, src, value)
+            .unwrap();
+        assert!(
+            engine.take_revision().unwrap().is_none(),
+            "session {session}, site {key}, src {src}, {} bytes",
+            value.len()
+        );
+    }
+    engine
+        .webview_message(12, target, site, &source, &boundary)
+        .unwrap();
+    let _ = received(&mut engine, &mut scene);
+    assert_eq!(scene.row::<Text>(label).unwrap().1, boundary);
+}

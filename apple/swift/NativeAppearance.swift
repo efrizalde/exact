@@ -1,5 +1,8 @@
 import UIKit
 
+@inline(__always)
+private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
+
 private func cssPolicy(_ view: UIView) -> (SessionView, UInt32)? {
   var at: UIView? = view
   var candidates: [UIView] = []
@@ -81,5 +84,8 @@ extension SessionView {
       #endif
     }
     if let layer = layers[id], layer.opacity != Float(alpha) { layer.opacity = Float(alpha) }
+    for shadow in outerShadowLayers(self, id) where shadow.opacity != Float(alpha) {
+      shadow.opacity = Float(alpha)
+    }
   }
 }

@@ -1,8 +1,7 @@
 # Agent instructions
 
-Building an app for the web? Start with the [website guide](web/AUTHORING.md).
-
-How work lands here, and where to look.
+Building for the web? Start with the [website guide](web/AUTHORING.md).
+Testing Windows remotely? [Reuse one SSH connection](llp/1197.001-reusing-ssh-for-windows-tests.research.md) for the batch.
 
 ## Read
 

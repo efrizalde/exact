@@ -27,13 +27,11 @@ Without one of the two, a reviewer refuses the change.
 
 ## Platforms
 
-- **Windows, watchOS and tvOS app hosts.** They follow the beta. A change to shared
-  code keeps them compiling where they compile today; nothing is built for them, and no check is
-  added that only they read. An owner waiver on 2026-12-13 covers four experiments and their
-  focused checks only. The Win32 tally, GTK 4 form, watchOS counter and tvOS scorekeeper may
-  use the shared runtime without a shipping app. The beta targets and release criteria stay
-  unchanged. *(Native macOS AppKit host moved into active staged bring-up under
-  an explicit owner waiver on 2026-12-10; see `LLP 1252` below.)*
+- **watchOS and tvOS app hosts.** They follow the beta. Keep shared code compiling
+  where it compiles today. The owner waiver of 2026-12-13 permits only the
+  watchOS counter and tvOS scorekeeper to use the shared runtime without a shipping app,
+  plus their focused checks. Other work and checks specific to these hosts remain deferred.
+  The macOS and Windows waivers below cover staged app-host work.
 - **Linux desktop alpha.** An owner waiver on 2026-12-14 admits staged Linux desktop
   work and its focused checks. The first target is Ubuntu x86-64 with `apps/notes`
   ([LLP 1231 §5](../llp/1231-linux-host-on-the-flipper-one-panel.rfc.md)).
@@ -120,6 +118,13 @@ Without one of the two, a reviewer refuses the change.
   Shop item lookup may use app-local packages on web, iOS and Android.
   Qualify macOS independently. Keep the thirteen standard packages locked
   and require separate service and view evidence on each app host.
+
+- **Native Windows app host and its checks** ([LLP 1197](../llp/1197-the-windows-host-in-exact3.rfc.md),
+  owner waiver 2026-12-14 under LLP 1207 D8). The runner team may build and verify
+  Windows in stages beyond the Win32 tally. Start with `apps/hello` and the tally on
+  the shared CPU painter. Keep the hardware measurements and W1–W4 qualification
+  requirements. The beta platforms and release criteria stay unchanged. Direct3D 12
+  remains deferred.
 
 - **Optional layout pan cancellation** (owner waiver, LLP 1215.003 D1). A sheet can restore its
   last settled position when a recognized layout drag is interrupted.

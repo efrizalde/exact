@@ -669,7 +669,8 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             );
             let gap = run_probe(&mut device, &gap_seed, &["--only=collapse"])?;
             assert!(
-                gap.iter().any(|f| f == "split crossed hinge"),
+                gap.iter().any(|f| f == "split crossed hinge")
+                    && gap.iter().any(|f| f == "empty detail crossed hinge"),
                 "split across a physical gap escaped the inspector check: {gap:?}"
             );
             let teardown = run_probe(&mut device, &teardown_seed, &["--only=collapse"])?;

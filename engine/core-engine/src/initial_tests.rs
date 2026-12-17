@@ -135,7 +135,7 @@ fn a_list_populated_and_revealed_in_one_turn_publishes_the_requested_row() {
 #[cfg(exact_host_appkit)]
 #[test]
 fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
-    use super::failure_tests::test_host;
+    use super::failure_tests::grid_engine;
     use super::*;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
@@ -165,16 +165,7 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
     .unwrap();
     let plan = contract::compile_path(&source).unwrap();
     assert_eq!(plan.icons.len(), 2);
-    let mut host = CoreEngine::new(
-        &plan,
-        7,
-        test_host(Viewport {
-            width: 320.,
-            height: 480.,
-            font: 16.,
-        }),
-    )
-    .unwrap();
+    let mut host = grid_engine(&plan, 7, 480.);
     host.open("/").unwrap();
     let h = host.take_revision().unwrap().unwrap().header;
     assert_eq!(
@@ -212,4 +203,56 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
         sources(&host),
         ["bubble.left", "star.fill", "star.fill", "star.fill"]
     );
+}
+
+#[test]
+fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
+    use super::{failure_tests::test_host, CoreEngine, KeyboardPolicy};
+    use exact_engine_api::Viewport;
+    for (decl, expected) in [
+        ("", None),
+        (
+            " interactive-widget=\"overlays-content\"",
+            Some(KeyboardPolicy::Overlay),
+        ),
+        (
+            " interactive-widget=\"resizes-content\"",
+            Some(KeyboardPolicy::ResizeContent),
+        ),
+        (
+            " interactive-widget=\"resizes-visual\"",
+            Some(KeyboardPolicy::ResizeVisual),
+        ),
+    ] {
+        let src = format!("component App\n  view\n    main{decl} width=390 height=844\n");
+        let plan = contract::compile(&src).unwrap();
+        let host = test_host(Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        });
+        let engine = CoreEngine::new(&plan, 7, host).unwrap();
+        assert_eq!(engine.tests.policy_scans.get(), 0);
+        for _ in 0..64 {
+            assert_eq!(engine.keyboard_policy(), expected);
+        }
+        assert_eq!(engine.tests.policy_scans.get(), 1, "{decl:?}");
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        {
+            use exact_engine_api::Engine;
+            let mut engine = engine;
+            engine.open("/").unwrap();
+            let different = contract::compile(&format!("{src}      text \"extra\"\n")).unwrap();
+            assert!(engine.replace_design_plan(&different.encode()).is_err());
+            assert_eq!(engine.keyboard_policy(), expected);
+            assert_eq!(engine.tests.policy_scans.get(), 1);
+            engine.replace_design_plan(&plan.encode()).unwrap();
+            assert_eq!(engine.keyboard_policy(), expected);
+            assert_eq!(engine.tests.policy_scans.get(), 2);
+        }
+    }
 }

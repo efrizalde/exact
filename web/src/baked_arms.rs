@@ -1,4 +1,4 @@
-//! A boolean field of a fixed publication answer can select a view arm.
+//! A boolean field known at publication can select a view arm.
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{asm::Asm, builder::PlanBuilder, Code, Opcode, Plan, RegionKind, Value};
 
@@ -6,7 +6,7 @@ const GUARDS: [&str; 2] = ["#app-data-guard-false", "#app-data-guard-true"];
 
 // Component properties compile to chains of derive reads. Follow just those
 // aliases, then require one field of a resource whose lifetime was proved fixed.
-fn answer(plan: &Plan, mut code: Code, selected: &[bool]) -> Option<bool> {
+fn resource_field(plan: &Plan, mut code: Code) -> Option<(usize, usize)> {
     for _ in 0..=plan.derives.len() {
         let mut ops = instructions(plan.code(code)).map_while(Result::ok);
         let first = ops.next()?;
@@ -15,22 +15,44 @@ fn answer(plan: &Plan, mut code: Code, selected: &[bool]) -> Option<bool> {
             (Opcode::LoadDerive, Opcode::Return) if ops.next().is_none() => {
                 code = plan.derives[first.args[0] as usize].body;
             }
-            (Opcode::LoadResource, Opcode::Field)
-                if selected[first.args[0] as usize] && returned(ops.next(), ops.next()) =>
-            {
-                let row = &plan.resources[first.args[0] as usize];
-                let Value::Record(fields) = Value::from_bytes(plan.bytes(row.initial)).ok()? else {
-                    return None;
-                };
-                return match fields.get(second.args[0] as usize)? {
-                    Value::Bool(test) => Some(*test),
-                    _ => None,
-                };
+            (Opcode::LoadResource, Opcode::Field) if returned(ops.next(), ops.next()) => {
+                return Some((first.args[0] as usize, second.args[0] as usize));
             }
             _ => return None,
         }
     }
     None
+}
+
+fn answer(plan: &Plan, code: Code, selected: &[bool]) -> Option<bool> {
+    let (resource, field) = resource_field(plan, code)?;
+    if !selected[resource] {
+        return None;
+    }
+    let row = &plan.resources[resource];
+    let Value::Record(fields) = Value::from_bytes(plan.bytes(row.initial)).ok()? else {
+        return None;
+    };
+    match fields.get(field)? {
+        Value::Bool(test) => Some(*test),
+        _ => None,
+    }
+}
+
+// This fact is constant only for a browser document. The shared snapshot
+// also feeds native hosts, where the same field is live.
+pub(crate) fn browser_branch(plan: &Plan, subject: Code) -> Option<usize> {
+    branch(plan, subject).or_else(|| {
+        let (resource, index) = resource_field(plan, subject)?;
+        let row = &plan.resources[resource];
+        if plan.str(row.source) != exact_plan_analysis::viewport::SOURCE {
+            return None;
+        }
+        let field = plan.field(plan.type_(row.ty).fields.iter().nth(index)?);
+        (plan.str(field.name) == "arrangementAvailable"
+            && plan.type_(field.ty).kind == exact_plan::TypeKind::Bool)
+            .then_some(1)
+    })
 }
 
 fn returned(last: Option<Instruction>, rest: Option<Instruction>) -> bool {

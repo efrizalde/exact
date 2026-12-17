@@ -18,8 +18,12 @@ extension SessionView {
   }
 }
 
+// A commands-only host omits the autofocus presenter.
+@inline(__always) private func cancelPendingAutofocus<T>(_ host: T) {}
+
 extension SessionView {
   func applyEditorCommand(_ kind: UInt32, _ argument: UInt32) {
+    cancelPendingAutofocus(self)
     switch kind {
     case 2:
       focusEditor(argument)

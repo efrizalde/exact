@@ -1251,3 +1251,40 @@ fn keyboard_height_keeps_zero_distinct_from_releasing_the_override() {
         );
     }
 }
+
+#[test]
+fn drag_assertions_keep_the_type_value_and_export_name_separate() {
+    let cases = contract::tests(
+        r#"test "lift"
+  expect drag "a" has "text/plain" == "A \"B\""
+  expect drag "b" has "image/jpeg" name "山.jpg"
+  expect drag "b" missing "text/plain"
+  expect drag "c" none
+"#,
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&cases)).unwrap();
+    assert_eq!(
+        json[0]["steps"],
+        serde_json::json!([
+            {"op":"expect-drag","target":"a","kind":"text/plain","present":true,"value":"A \"B\"","line":2},
+            {"op":"expect-drag","target":"b","kind":"image/jpeg","present":true,"name":"山.jpg","line":3},
+            {"op":"expect-drag","target":"b","kind":"text/plain","present":false,"line":4},
+            {"op":"expect-drag","target":"c","present":false,"line":5}
+        ])
+    );
+    for bad in [
+        "",
+        "has",
+        "missing",
+        "one",
+        "none \"text/html\"",
+        "missing \"text/plain\" == \"A\"",
+        "has \"text/plain\" name",
+    ] {
+        assert!(
+            contract::tests(&format!("test \"bad\"\n  expect drag \"card\" {bad}\n")).is_err(),
+            "{bad}"
+        );
+    }
+}

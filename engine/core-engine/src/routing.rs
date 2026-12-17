@@ -49,6 +49,8 @@ fn inspected_pair(
     let panel = entries.rows.get(&info.id)?.0;
     (base.modal_group == 0
         && base.column > 0
+        && (panel.presentation == Presentation::Sheet as u32
+            || panel.presentation == Presentation::Inspector as u32)
         && plan
             .route_inspectors
             .binary_search_by_key(&panel.route, |r| r.route.0 + 1)
@@ -211,12 +213,13 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
         .routes
         .iter()
         .position(|r| r.tab && r.name == router.tab);
-    let projected = exact_route::project_stacks_for_viewport(
+    let projected = exact_route::project_stacks_with_presentation_requests(
         &routes.table,
         &router,
         routes.presentations(),
         routes.splits(),
         geom,
+        |visit| session.presentation_request(visit),
     );
     #[cfg(exact_native)]
     let mut modal_group_counts: alloc::collections::BTreeMap<u32, u32> =

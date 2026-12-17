@@ -1,0 +1,11 @@
+component App
+  state welcome = true
+  action change
+    welcome = !welcome
+  view
+    column padding=16 gap=12
+      text "Café · Καλημέρα · שלום" font-size=24 font-weight=600
+      text "🌍" font-size=36
+      text "L’été à Montréal commence au bord du fleuve. À vélo, nous suivons la rive jusqu’au marché." testId="story"
+      button (welcome ? "مرحبا" : "Bonjour") testId="switch" height=48 press=change
+      text (welcome ? "Bienvenue" : "أهلاً وسهلاً") testId="status"

@@ -29,6 +29,8 @@ impl Receipt {
 }
 
 pub(super) enum Action {
+    #[cfg(feature = "activities")]
+    Activity(activity::Event),
     #[cfg(feature = "providers")]
     Child(Target, views::Message),
     #[cfg(feature = "drag-trial")]
@@ -39,6 +41,8 @@ pub(super) enum Action {
     Approve(Box<reader::Grant>, futures_channel::oneshot::Sender<bool>),
     #[cfg(feature = "reader-trial")]
     Measured(Box<reader::Measurement>),
+    #[cfg(feature = "guest-trial")]
+    Message(Box<reader::Message>),
     #[cfg(feature = "commands")]
     Active(bool),
     #[cfg(feature = "commands")]
@@ -62,6 +66,8 @@ pub(super) enum Action {
     Hover(Target, bool),
     Height(Target, Box<height::Event>),
     Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    FieldKey(Target, String),
     Editor(Target, u64, bool),
     Edit(Target, u64, String),
     End,
@@ -143,8 +149,28 @@ pub(super) struct Modal {
     pub rect: Rect,
     pub alert: bool,
 }
+
+fn background_bytes(frame: &crate::Frame, shown: Option<&crate::Frame>) -> Option<Vec<u8>> {
+    if shown == Some(frame) {
+        return None;
+    }
+    let pixels = &frame.pixels;
+    if pixels.len() > 1 && pixels[1..] == pixels[..pixels.len() - 1] {
+        return Some(pixels[0].to_ne_bytes().to_vec());
+    }
+    Some(pixels.iter().flat_map(|p| p.to_ne_bytes()).collect())
+}
+
+pub(super) enum Background {
+    Pixels(Vec<u8>),
+    Fills(Vec<paint::Quad>),
+}
+
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    pub reload: bool,
+    pub activation: bool,
     #[cfg(feature = "providers")]
     pub view_commands: Vec<crate::providers::ViewCommand>,
     #[cfg(feature = "account")]
@@ -154,8 +180,11 @@ pub(super) struct Frame {
     pub title: Option<String>,
     pub url: String,
     pub live: Vec<(Target, bool, String)>,
-    pub pixels: Vec<u8>,
+    // None retains the presented ground. One native-endian RGB24 word fills the viewport.
+    pub background: Option<Background>,
     pub size: (u32, u32),
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    pub projections: Vec<canvas::Layer>,
     pub controls: Vec<Control>,
     pub layers: layers::Stack,
     pub dialog: Option<Modal>,
@@ -214,9 +243,11 @@ impl LiveRegions {
     }
 }
 
+pub(super) const PIXEL_LIMIT: i32 = 16_777_216;
+
 pub(super) fn dimensions(w: i32, h: i32) -> Result<(u32, u32), String> {
     match w.checked_mul(h) {
-        Some(1..=16_777_216) if w > 0 => Ok((w as u32, h as u32)),
+        Some(1..=PIXEL_LIMIT) if w > 0 => Ok((w as u32, h as u32)),
         _ => Err("Linux window exceeds the 16 megapixel limit".into()),
     }
 }
@@ -260,7 +291,27 @@ impl Visits {
 #[path = "../../tests/desktop/projection.rs"]
 mod tests;
 
+// Large sets cost more to composite than one painted viewport.
+const MAX_MOVING: usize = 512;
+
+fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
+    // Charge the full rounded image even when most of it is clipped.
+    let pixels = fills
+        .iter()
+        .filter(|q| q.radius != 0)
+        .map(|q| q.rect.w as u64 * q.rect.h as u64)
+        .sum::<u64>();
+    let viewport = u64::from(frame.width) * u64::from(frame.height);
+    if fills.len() > 2 * MAX_MOVING || pixels > (2 * viewport).min(1 << 20) {
+        *frame = crate::Frame::new(frame.width, frame.height, paint::GROUND);
+        for fill in fills.drain(..) {
+            fill.rasterize(frame);
+        }
+    }
+}
+
 fn project(
+    fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
     ground: Option<crate::Frame>,
     visits: Visits,
@@ -419,7 +470,9 @@ fn project(
                 break;
             }
             if let Some(a) = scene.item(id) {
-                moving |= Kind::of(a.node.kind) == Some(Kind::Pressable);
+                let parent_kind = Kind::of(a.node.kind);
+                moving |= parent_kind == Some(Kind::Pressable)
+                    || (cfg!(feature = "canvas-trial") && parent_kind == Some(Kind::Canvas));
                 top += a.node.y;
             }
             ancestor = scene.parent(id);
@@ -429,6 +482,7 @@ fn project(
             .is_some_and(|(r, _)| r.rank > 1);
         let background = paint::box_paint(scene, node).filter(|p| {
             in_port
+                || (cfg!(feature = "canvas-trial") && kind == Kind::Canvas)
                 || material(&meta).is_some()
                 || moving
                 || (over_world
@@ -460,6 +514,16 @@ fn project(
                 .as_ref()
                 .is_some_and(|name| panes.contains(name));
         let mut runs = Vec::new();
+        let mut caption = || {
+            if let Some(&child) = item.children.first() {
+                let mut text = String::new();
+                runs = text::runs(scene, companion, child, &mut text);
+                if item.children.len() == 1 && !runs.is_empty() {
+                    return text;
+                }
+            }
+            paint::label(scene, node)
+        };
         let title = match kind {
             #[cfg(feature = "providers")]
             Kind::NativeView => String::new(),
@@ -484,7 +548,7 @@ fn project(
                     graphic=drawings.remove(child);
                     photo=photos.remove(child);
                 }
-                paint::label(scene,node)
+                caption()
             }
             #[cfg(feature="commands")]
             Kind::Checkbox|Kind::Switch|Kind::Range=>String::new(),
@@ -498,7 +562,7 @@ fn project(
                 if paint::single_caption(scene,node) =>
             {
                 delegated.extend(item.children.iter().copied());
-                let title = paint::label(scene, node);
+                let title = caption();
                 if role==Role::Menuitem && scene.row::<exact_scene::Label>(node).is_none() {
                     name=item.children.iter().filter(|&&id|scene.row::<Authored>(id).is_none_or(|(a,_)|a.state & state::HIDDEN ==0))
                         .filter_map(|&id|scene.row::<Text>(id).map(|(_,text)|text.as_str())).collect::<Vec<_>>().join(" ");
@@ -529,6 +593,11 @@ fn project(
                     unsupported = Some(kind);
                     return false;
                 }
+            }
+            #[cfg(feature = "canvas-trial")]
+            Kind::Canvas if photo.is_some() => {
+                group = true;
+                String::new()
             }
             Kind::Scroll => {
                 let extent = scene
@@ -591,7 +660,10 @@ fn project(
             }
             hidden |= !matches!(kind, Kind::Pressable | Kind::Button) && name.is_empty();
         }
-        if photo.is_some() && !matches!(kind, Kind::Pressable | Kind::Button) {
+        if photo.is_some()
+            && !(cfg!(feature = "canvas-trial") && group)
+            && !matches!(kind, Kind::Pressable | Kind::Button)
+        {
             hidden |= name.is_empty();
         }
         let mut offset = dialog.as_ref().filter(|_| !root).map(|d| d.rect);
@@ -623,9 +695,6 @@ fn project(
         } else {
             node
         };
-        if style_node != node && symbol.is_none() && graphic.is_none() && photo.is_none() {
-            runs = text::runs(scene, companion, style_node, &mut String::new());
-        }
         let font = scene
             .row::<exact_scene::Font>(style_node)
             .map(|(r, _)| r.size);
@@ -699,16 +768,30 @@ fn project(
         });
         true
     };
-    let staged = paint::paint_with::<false>(
+    let mut scratch = HashMap::new();
+    // While the engine projects positions, the entire plan is passive views
+    // with style bindings only (LLP 1190 C9.2). No GTK controls can occur.
+    let positions = host.engine.presentation_offsets();
+    let rows = positions.map_or(&[][..], |(_, rows)| rows);
+    let effects = paint::Effects::rows(rows, &mut scratch);
+    let batch = !rows.is_empty() && rows.len() <= MAX_MOVING && ground.is_none();
+    let mut staged = paint::paint_with::<true>(
         &host.view,
         host.nav,
-        ground,
+        Some(ground.unwrap_or_else(|| crate::Frame {
+            width: host.view.size.0,
+            height: host.view.size.1,
+            pixels: vec![crate::frame::opaque(paint::GROUND)],
+        })),
         Vec::new(),
-        &mut native,
-        None,
-        &|_| paint::Effect::default(),
+        &mut |id, kind, rect| positions.is_none() && native(id, kind, rect),
+        batch.then_some(&mut *fills),
+        &|id| effects.get(id),
         None,
     );
+    if !fills.is_empty() {
+        limit_fills(&mut staged.frame, fills);
+    }
     if canvas.is_some() {
         return Err("world requires one full-window canvas".into());
     }
@@ -753,11 +836,35 @@ pub(super) struct Channels {
 
 #[derive(Default)]
 pub(super) struct Interactions {
-    routed: bool,
-    reorder: bool,
+    pub(super) routed: bool,
+    pub(super) reorder: bool,
 }
 
 pub(super) fn work<const MOTION: bool, H: Http>(
+    plan: exact_plan::Plan,
+    reorder: bool,
+    services: (impl crate::Calls, H),
+    catalogue: vector::Catalogue,
+    images: api::Images,
+    font: text::Font,
+    channels: Channels,
+) -> Result<(), String> {
+    work_session::<MOTION, H>(
+        plan,
+        reorder,
+        services,
+        catalogue,
+        images,
+        font,
+        channels,
+        #[cfg(feature = "facts")]
+        None,
+        #[cfg(feature = "activities")]
+        None,
+    )
+}
+
+pub(super) fn work_session<const MOTION: bool, H: Http>(
     plan: exact_plan::Plan,
     reorder: bool,
     (calls, http): (impl crate::Calls, H),
@@ -765,11 +872,15 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     images: api::Images,
     font: text::Font,
     channels: Channels,
+    #[cfg(feature = "facts")] installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
+    #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
     #[cfg(feature = "commands")]
     let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
     #[cfg(feature = "commands")]
     let mut early = Vec::new();
+    // Resolve fonts on this worker while GTK opens the window.
+    let measure = font.prepare(&plan);
     let (w, h) = loop {
         match channels.events.recv() {
             Ok(Action::Size(w, h)) => break (w, h),
@@ -784,16 +895,24 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     let start = windows::start(channels.port.as_ref(), focused);
     #[cfg(not(feature = "commands"))]
     let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
-    #[cfg(feature = "query-clock")]
+    #[cfg(feature = "wall-clock")]
     let wall = wall::Clock::new(&plan)?;
-    #[cfg(feature = "query-clock")]
+    #[cfg(feature = "facts")]
     let start = (
         start.0,
         start.1,
         |engine: &mut exact_core_engine::CoreEngine| {
             (start.2)(engine);
+            if let Some(facts) = installed {
+                engine.set_delivery(facts);
+            }
+            #[cfg(feature = "wall-clock")]
             if let Some(clock) = &wall {
                 clock.boot(engine);
+            }
+            #[cfg(feature = "activities")]
+            if activities.is_some() {
+                engine.set_activities(true, None);
             }
         },
     );
@@ -810,22 +929,30 @@ pub(super) fn work<const MOTION: bool, H: Http>(
         http,
         dimensions(w, h)?,
         links,
-        Box::new(font.measurer()),
+        Box::new(measure.unwrap_or_else(|| font.measurer())),
     )?;
+    #[cfg(feature = "activities")]
+    {
+        host.activities = activities;
+    }
     host.settle()?;
     #[cfg(feature = "commands")]
     for url in early {
         host.input(Action::Open(url))?;
     }
-    #[cfg(feature = "query-clock")]
+    #[cfg(feature = "wall-clock")]
     let origin = {
         host.wall = wall;
         host.wall
             .as_ref()
             .map_or_else(Instant::now, |clock| clock.origin)
     };
-    #[cfg(not(feature = "query-clock"))]
+    #[cfg(not(feature = "wall-clock"))]
     let origin = Instant::now();
+    #[cfg(feature = "activities")]
+    if let Some(service) = host.activities.as_mut() {
+        service.origin = origin;
+    }
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     host.lend_clock(Box::new(clock))?;
     host.take_native_aim();
@@ -835,6 +962,7 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     }));
     // A request can finish between boot and installing the mailbox wake.
     host.settle()?;
+    let _ = host.project_positions();
     drive::<MOTION>(
         host,
         Interactions { routed, reorder },
@@ -871,18 +999,31 @@ pub(super) fn drive<const MOTION: bool>(
         #[cfg(feature = "drag-trial")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
+        let mut last_positions = None;
+        let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
         let mut receipt = Receipt::default();
         let mut hold = None;
         let mut edit = 0;
         let mut previous = None;
         let mut visits = Visits::default();
+        let mut activated = false;
         let mut changed = false;
         let mut draining = false;
         let mut flushing = false;
         #[cfg(feature = "account")]
         let mut screen = account::Screen::Fixed;
         loop {
+            #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+            if host.take_reload() {
+                let _ = frames.unbounded_send(Ok(Frame {
+                    reload: true,
+                    ..Default::default()
+                }));
+                break;
+            }
+            // A press with no revision must not advance a later background update.
+            let activation = std::mem::take(&mut activated);
             #[cfg(feature = "commands")]
             if let Some(port) = &mut port {
                 host.report(port);
@@ -895,11 +1036,12 @@ pub(super) fn drive<const MOTION: bool>(
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
                     queued.clear();
+                    resume_input = false;
                     previous = None;
                     hold = None;
                     live = LiveRegions::default();
                     let blank = Frame {
-                        pixels: vec![255; 4],
+                        background: Some(Background::Pixels(vec![255; 4])),
                         size: (1, 1),
                         screen: account::Screen::Waiting,
                         ..Default::default()
@@ -924,7 +1066,10 @@ pub(super) fn drive<const MOTION: bool>(
             if MOTION && pending.is_none() && queued.is_empty() {
                 host.advance_height(clock())?;
             }
-            let ground = if pending.is_none() {
+            // A busy clock can dirty every frame before its receipt arrives.
+            // Give a waiting input one turn before staging the next frame.
+            let can_stage = pending.is_none() && !std::mem::take(&mut resume_input);
+            let ground = if can_stage {
                 host.picture(clock())?
             } else {
                 None
@@ -949,7 +1094,12 @@ pub(super) fn drive<const MOTION: bool>(
                 }
             }
             let active = visits.active;
-            if pending.is_none() && (ground.is_some() || host.stale() || changed) {
+            // A turn can move passive leaves without publishing a new scene.
+            let positions = surface.engine.presentation_offsets().map(|(id, _)| id);
+            if can_stage
+                && (ground.is_some() || host.stale() || changed || positions != last_positions)
+            {
+                last_positions = positions;
                 changed = false;
                 let scene = surface.view.snapshot;
                 let (rows, vectors) = surface
@@ -957,6 +1107,12 @@ pub(super) fn drive<const MOTION: bool>(
                     .map(|(r, v)| (r.as_slice(), v.as_slice()))
                     .unwrap_or_default();
                 let (photos, sizes) = cache.resolve(host.provider(), scene, rows, symbol_size);
+                #[cfg(feature = "canvas-trial")]
+                let photos = {
+                    let mut photos = photos;
+                    host.canvases(&mut photos);
+                    photos
+                };
                 let mut drawings = vector::resolve(scene, &catalogue, vectors)?;
                 for row in rows.iter().filter(|row| row.kind == 2) {
                     let Some(record) = surface
@@ -986,7 +1142,9 @@ pub(super) fn drive<const MOTION: bool>(
                         parts.insert(node, part);
                     }
                 }
+                let mut fills = Vec::new();
                 let (staged, controls, dialog) = project(
+                    &mut fills,
                     &surface,
                     ground,
                     visits,
@@ -1012,6 +1170,9 @@ pub(super) fn drive<const MOTION: bool>(
                 receipt.id += 1;
                 receipt.hold = hold.take();
                 let frame = Frame {
+                    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                    reload: false,
+                    activation,
                     #[cfg(feature = "account")]
                     screen: screen.clone(),
                     #[cfg(feature = "commands")]
@@ -1025,13 +1186,15 @@ pub(super) fn drive<const MOTION: bool>(
                     title: surface.title(),
                     live: live.changes(&controls),
                     layers: layers::Stack::read(&surface, active),
-                    pixels: staged
-                        .frame
-                        .pixels
-                        .iter()
-                        .flat_map(|p| p.to_ne_bytes())
-                        .collect(),
+                    background: if fills.is_empty() {
+                        background_bytes(&staged.frame, surface.presented.map(|p| &p.frame))
+                            .map(Background::Pixels)
+                    } else {
+                        Some(Background::Fills(fills))
+                    },
                     size: surface.view.size,
+                    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                    projections: host.projections(&controls)?,
                     controls,
                     back: (dialog.is_some() || surface.nav.back).then_some(active),
                     dialog,
@@ -1083,6 +1246,11 @@ pub(super) fn drive<const MOTION: bool>(
                     draining = true;
                     continue;
                 }
+                #[cfg(feature = "activities")]
+                Action::Activity(_) => {
+                    host.input(action)?;
+                    continue;
+                }
                 Action::End => {
                     #[cfg(feature = "drag-trial")]
                     if transfers.active() {
@@ -1116,6 +1284,7 @@ pub(super) fn drive<const MOTION: bool>(
                     if id == receipt.id {
                         if let Some((staged, sizes, outcomes)) = pending.take() {
                             host.present(staged, &sizes)?;
+                            resume_input = !queued.is_empty();
                             if !outcomes.is_empty() {
                                 host.image_results(outcomes)?;
                             }
@@ -1162,6 +1331,7 @@ pub(super) fn drive<const MOTION: bool>(
                     && commands::Bindings::read(&surface, active).owns(*target, key.as_ref())
                 {
                     host.input(Action::Press(*target))?;
+                    activated = true;
                 }
                 continue;
             }
@@ -1198,6 +1368,8 @@ pub(super) fn drive<const MOTION: bool>(
                 Action::Canvas(event) if event.current(receipt.canvas) => {}
                 #[cfg(feature = "reader-trial")]
                 Action::Measured(value) if value.grant.current(&surface, active) => {}
+                #[cfg(feature = "guest-trial")]
+                Action::Message(value) if value.current(&surface, active) => {}
                 #[cfg(feature = "providers")]
                 Action::Child(t, message)
                     if message.active()
@@ -1288,6 +1460,8 @@ pub(super) fn drive<const MOTION: bool>(
                         continue;
                     }
                 }
+                #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                Action::FieldKey(t, _) if shown(*t) == Some(Kind::Field) => {}
                 Action::Editor(t, _, true) | Action::Submit(t)
                     if shown(*t) == Some(Kind::Field) => {}
                 Action::Editor(t, _, false) if live(*t) => {}
@@ -1300,6 +1474,10 @@ pub(super) fn drive<const MOTION: bool>(
             {
                 changed |= host.provider().documents().is_some();
             }
+            activated = matches!(
+                action,
+                Action::Press(_) | Action::Menu(..) | Action::Back(_)
+            );
             host.input(action)?;
         }
         host.close()

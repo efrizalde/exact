@@ -12,13 +12,14 @@ component ArrangementScreen:
     openNext: action
     prefix: string
     title: string
-    nextTitle: string
+    isBack: bool
     routeKey: string
     routeName: string
     nativeArrangement: bool
   resource viewport = exactViewport() as shape PaneViewport
   state mode = "split"
   derive active = nativeArrangement ? mode : "css"
+  derive policy = active == "css" ? "Responsive layout" : active == "overlay" ? "UIKit Overlay" : "UIKit Split"
   derive across = viewport.horizontalViewportSegments == 2
   derive down = viewport.verticalViewportSegments == 2
   derive direction = paneDirection(viewport)
@@ -30,7 +31,7 @@ component ArrangementScreen:
       if !anchored:
         ArrangementChrome(
           title=title,
-          nextTitle=nextTitle,
+          isBack=isBack,
           prefix=prefix,
           mode=mode,
           controls=nativeArrangement,
@@ -51,7 +52,7 @@ component ArrangementScreen:
           if anchored:
             ArrangementChrome(
               title=title,
-              nextTitle=nextTitle,
+              isBack=isBack,
               prefix=prefix,
               mode=mode,
               controls=nativeArrangement,
@@ -60,6 +61,7 @@ component ArrangementScreen:
               showOverlay=layout("overlay"),
               showAuthored=layout("css")
             )
+          text policy testId=`${prefix}-policy`
         Pane(
           name="Activity",
           prefix=`${prefix}-activity`,
@@ -72,7 +74,7 @@ component ArrangementScreen:
 component ArrangementChrome:
   props:
     title: string
-    nextTitle: string
+    isBack: bool
     prefix: string
     mode: string
     controls: bool
@@ -90,10 +92,12 @@ component ArrangementChrome:
           text "Overlay"
         button press=showAuthored aria-pressed=(mode == "css") testId=`${prefix}-css`:
           text "Authored"
-      button press=openNext testId=`${prefix}-next`:
-        text nextTitle
-    text (controls ? (mode == "css" ? "Authored responsive layout" : mode == "overlay" ? "UIKit Overlay" : "UIKit Split") : "Responsive layout. Split and Overlay require the native iOS app on iOS 27.1 or later.") padding=12
-      testId=`${prefix}-policy`
+      if isBack:
+        button id="back" press=openNext testId=`${prefix}-back`:
+          text "Back"
+      else:
+        button press=openNext testId=`${prefix}-next`:
+          text "Next"
 
 component Pane:
   props:
@@ -108,6 +112,8 @@ component Pane:
   derive paneLeft = anchored && !across ? "0px" : "auto"
   derive paneWidth = anchored ? (across ? "min(env(viewport-segment-width 0 0), env(viewport-segment-width 1 0))" : "auto") : "100%"
   derive paneHeight = anchored && down ? (leading ? "env(viewport-segment-height 0 0)" : "env(viewport-segment-height 0 1)") : "100%"
+  derive scrollLeft = anchored ? "0px" : "var(--exact-safe-area-inset-left, 0px)"
+  derive scrollRight = anchored ? "0px" : "var(--exact-safe-area-inset-right, 0px)"
   derive paddingTop = anchored && (across || leading) ? "calc(16px + max(env(safe-area-inset-top), env(-exact-safe-area-corners-inset-top)))" : "16px"
   derive paddingBottom = anchored && (across || !leading) ? "calc(16px + max(env(safe-area-inset-bottom), env(-exact-safe-area-corners-inset-bottom)))" : "16px"
   derive paddingLeft = anchored ? "calc(16px + max(env(safe-area-inset-left), env(-exact-safe-area-corners-inset-left)))" : "16px"
@@ -124,10 +130,10 @@ component Pane:
   action clear:
     draft = ""
   view:
-    scroll id=`${prefix}-pane` testId=`${prefix}-pane` flex="1 1 0%" min-width=0 min-height=0 position=(anchored ? "absolute" : "relative") top=paneTop left=paneLeft right=(anchored && !across ? "0px" : "auto") align-self=(anchored && across ? (leading ? "flex-start" : "flex-end") : "auto") width=paneWidth height=paneHeight background-color="Canvas":
+    scroll id=`${prefix}-pane` testId=`${prefix}-pane` flex="1 1 0%" min-width=0 min-height=0 position=(anchored ? "absolute" : "relative") top=paneTop left=paneLeft right=(anchored && !across ? "0px" : "auto") align-self=(anchored && across ? (leading ? "flex-start" : "flex-end") : "auto") width=paneWidth height=paneHeight background-color="Canvas" box-sizing="border-box" padding-left=scrollLeft padding-right=scrollRight:
       column padding-top=paddingTop padding-bottom=paddingBottom padding-left=paddingLeft padding-right=paddingRight gap=12:
         children
-        text name role="heading" aria-level=2
+        text name role="heading" aria-level=2 testId=`${prefix}-heading`
         text "Edit, scroll, switch layouts, and fold. Your place and draft should stay."
         input id=`${prefix}-draft`
           value=draft

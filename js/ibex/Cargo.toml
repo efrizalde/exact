@@ -11,6 +11,7 @@ default = []
 intl = ["dep:exact-js-intl-catalogue"]
 
 [dependencies]
+base64 = "0.23"
 exact-data-crypto = { path = "../../data/crypto" }
 exact-engine-api = { path = "../../engine/api" }
 exact-grants = { path = "../../grants" }

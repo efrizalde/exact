@@ -1,0 +1,483 @@
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Mutex, OnceLock, Weak,
+    },
+};
+use windows::Win32::Graphics::DirectWrite::*;
+use windows_core::{implement, ComObject, Interface, OutRef, Ref, Result, PCWSTR};
+
+#[derive(Clone, PartialEq)]
+struct Options {
+    locale: Option<Box<[u16]>>,
+    numbers: Option<IDWriteNumberSubstitution>,
+    direction: DWRITE_READING_DIRECTION,
+    collection: Option<IDWriteFontCollection>,
+    family: Option<Box<[u16]>>,
+    weight: DWRITE_FONT_WEIGHT,
+    style: DWRITE_FONT_STYLE,
+    stretch: DWRITE_FONT_STRETCH,
+}
+
+#[derive(Clone)]
+struct Mapping {
+    length: u32,
+    font: Option<IDWriteFont>,
+    scale: f32,
+}
+
+#[derive(Default)]
+struct Table {
+    stop: Option<Arc<AtomicBool>>,
+    reuse: bool,
+    dense: bool,
+    options: OnceLock<Options>,
+    by_text: Mutex<HashMap<Box<[u16]>, Mapping>>,
+}
+
+pub(super) const DENSE_PARAGRAPH: usize = 1024;
+
+fn bmp_picture(c: u16) -> bool {
+    c >= 0xa9
+        && char::from_u32(u32::from(c)).is_some_and(exact_text_tables::is_extended_pictographic)
+}
+
+fn han(c: u16) -> bool {
+    matches!(c, 0x3400..=0x4dbf | 0x4e00..=0x9fff)
+}
+
+fn ascii_letter(c: u16) -> bool {
+    matches!(c, 0x41..=0x5a | 0x61..=0x7a)
+}
+
+// Frequent font changes can stall input even when every label is different.
+// Count switches during the density scan without changing which searches shorten.
+pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> bool {
+    let mut after_ascii = false;
+    let mut switches = 0;
+    let counted = text.inspect(|&c| {
+        if ascii_letter(c) || matches!(c, 0x30..=0x39) {
+            after_ascii = true;
+        } else if after_ascii && label_unit(c) {
+            switches += 1;
+            after_ascii = false;
+        }
+    });
+    dense_fallback(units, counted) || (units >= DENSE_PARAGRAPH && switches * 32 >= units)
+}
+
+fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
+    if units < DENSE_PARAGRAPH {
+        return false;
+    }
+    // Count both units of U+1F000..=U+1FBFF at the leading surrogate.
+    let mut pictures = 0;
+    let mut ideographs = 0;
+    let mut others = 0;
+    for c in text {
+        match c {
+            0xd83c..=0xd83e => pictures += 2,
+            0xfe0f => pictures += 1,
+            c if han(c) => ideographs += 1,
+            c if syllable_or_punctuation(c) => others += 1,
+            c if bmp_picture(c) => pictures += 1,
+            _ => (),
+        }
+    }
+    let score = pictures + ideographs;
+    // Count at most one syllable or punctuation mark per picture unit so
+    // typing beside alternating text and emoji keeps layout off the UI thread.
+    (score + others.min(pictures)) * 3 >= units * 2
+}
+
+impl Table {
+    fn for_text(text: &[u16], stop: Option<&Arc<AtomicBool>>) -> Option<Arc<Self>> {
+        // On the worker, a repeated font request is also a chance to
+        // stop a stale measurement before shaping thousands of runs.
+        let reuse = frequent(text)
+            || (stop.is_some() && text.len() >= 16_384 && recurring_labels(text, true));
+        let dense = dense_fallback(text.len(), text.iter().copied());
+        // Installing a fallback just to cancel slows down ordinary mixed text.
+        (reuse || dense).then(|| {
+            Arc::new(Self {
+                stop: stop.cloned(),
+                reuse,
+                dense,
+                ..Default::default()
+            })
+        })
+    }
+}
+
+fn syllable_or_punctuation(c: u16) -> bool {
+    matches!(
+        c,
+        0x3041..=0x3096 | 0x30a1..=0x30fa | 0xac00..=0xd7a3 | 0x3001 | 0x3002 | 0xff0c
+    )
+}
+
+// The end of a surrogate pair alone cannot establish a break. Always
+// check the next character too, to keep flags, marks and joins intact.
+fn after_picture(text: &[u16], i: usize) -> bool {
+    text[i - 1] == 0xfe0f
+        || bmp_picture(text[i - 1])
+        || matches!(&text[i - 2..i], [0xd83c..=0xd83e, 0xdc00..=0xdfff])
+}
+
+fn before_picture(text: &[u16], i: usize) -> bool {
+    after_picture(text, i)
+        && char::decode_utf16(text[i..].iter().copied())
+            .next()
+            .is_some_and(|c| c.is_ok_and(exact_text_tables::is_extended_pictographic))
+}
+
+// DirectWrite can scan the remaining paragraph on each font change.
+// Shorten the request while keeping the entire source and original offset.
+unsafe fn prefix(
+    source: &IDWriteTextAnalysisSource,
+    start: u32,
+    count: u32,
+    first: u32,
+) -> Option<u32> {
+    if count <= first + 8 {
+        return None;
+    }
+    let mut n = 0;
+    let mut p = std::ptr::null_mut();
+    source.GetTextAtPosition(start, &mut p, &mut n).ok()?;
+    if n < count || p.is_null() {
+        return None;
+    }
+    let last = (first + 32).min(count - 1);
+    let text = std::slice::from_raw_parts(p, count.min(last + 2) as usize);
+    (first as usize..=last as usize)
+        .find(|&i| (han(text[i - 1]) && han(text[i])) || before_picture(text, i))
+        // Alternating text and emoji can leave no two pictures or ideographs together.
+        .or_else(|| {
+            (first as usize..=last as usize).find(|&i| {
+                (han(text[i]) || syllable_or_punctuation(text[i])) && after_picture(text, i)
+            })
+        })
+        .map(|i| i as u32)
+}
+
+// A long run can reach the cut. Try a larger range before paying
+// for the whole paragraph. No shortened answer enters the cache.
+unsafe fn short_mapping(
+    source: &IDWriteTextAnalysisSource,
+    start: u32,
+    count: u32,
+    mut map: impl FnMut(u32) -> Result<Mapping>,
+) -> Option<Mapping> {
+    for first in [32, 128, 512] {
+        if let Some(n) = prefix(source, start, count, first) {
+            let reply = map(n).ok()?;
+            if reply.font.is_none() || reply.length == 0 {
+                return None;
+            }
+            if reply.length <= n - 8 {
+                return Some(reply);
+            }
+        }
+    }
+    None
+}
+
+// DirectWrite can pass an isolated piece of the paragraph. A prefix of
+// a larger source is different even if its first characters agree.
+unsafe fn request(
+    source: &IDWriteTextAnalysisSource,
+    count: u32,
+    collection: Option<&IDWriteFontCollection>,
+    family: PCWSTR,
+    weight: DWRITE_FONT_WEIGHT,
+    style: DWRITE_FONT_STYLE,
+    stretch: DWRITE_FONT_STRETCH,
+) -> Option<(Box<[u16]>, Options)> {
+    if !(1..=16).contains(&count) {
+        return None;
+    }
+    let mut n = 0;
+    let mut p = std::ptr::null_mut();
+    source.GetTextAtPosition(0, &mut p, &mut n).ok()?;
+    if n != count || p.is_null() {
+        return None;
+    }
+    let text = std::slice::from_raw_parts(p, n as usize).into();
+    source.GetTextAtPosition(count, &mut p, &mut n).ok()?;
+    if n != 0 {
+        return None;
+    }
+    let mut locale = std::ptr::null_mut();
+    source.GetLocaleName(0, &mut n, &mut locale).ok()?;
+    if n < count {
+        return None;
+    }
+    let name = |p: PCWSTR| -> Option<Option<Box<[u16]>>> {
+        if p.is_null() {
+            return Some(None);
+        }
+        let units = p.as_wide();
+        (units.len() <= 32).then(|| Some(units.into()))
+    };
+    let locale = name(PCWSTR(locale))?;
+    let family = name(family)?;
+    let mut numbers = None;
+    source.GetNumberSubstitution(0, &mut n, &mut numbers).ok()?;
+    if n < count {
+        return None;
+    }
+    Some((
+        text,
+        Options {
+            locale,
+            numbers,
+            direction: source.GetParagraphReadingDirection(),
+            collection: collection.cloned(),
+            family,
+            weight,
+            style,
+            stretch,
+        },
+    ))
+}
+
+#[implement(IDWriteFontFallback1)]
+struct Local {
+    system: IDWriteFontFallback1,
+    table: Weak<Table>,
+}
+
+impl Local {
+    fn active(&self) -> Result<Option<Arc<Table>>> {
+        let table = self.table.upgrade();
+        if let Some(stop) = table.as_ref().and_then(|t| t.stop.as_ref()) {
+            if stop.load(Relaxed) {
+                return Err(windows::Win32::Foundation::E_ABORT.into());
+            }
+        }
+        Ok(table)
+    }
+
+    unsafe fn new(factory: &IDWriteFactory, table: &Arc<Table>) -> Option<ComObject<Self>> {
+        let system = factory
+            .cast::<IDWriteFactory2>()
+            .ok()?
+            .GetSystemFontFallback()
+            .ok()?
+            .cast()
+            .ok()?;
+        Some(ComObject::new(Self {
+            system,
+            table: Arc::downgrade(table),
+        }))
+    }
+}
+
+impl IDWriteFontFallback_Impl for Local_Impl {
+    fn MapCharacters(
+        &self,
+        source: Ref<IDWriteTextAnalysisSource>,
+        start: u32,
+        count: u32,
+        collection: Ref<IDWriteFontCollection>,
+        family: &PCWSTR,
+        weight: DWRITE_FONT_WEIGHT,
+        style: DWRITE_FONT_STYLE,
+        stretch: DWRITE_FONT_STRETCH,
+        length: *mut u32,
+        font: OutRef<IDWriteFont>,
+        scale: *mut f32,
+    ) -> Result<()> {
+        unsafe {
+            let source = source.ok()?;
+            let collection = collection.as_ref();
+            let table = self.active()?;
+            let key = table
+                .as_ref()
+                .filter(|t| t.reuse && start == 0)
+                .and_then(|table| {
+                    let (text, options) =
+                        request(source, count, collection, *family, weight, style, stretch)?;
+                    if table.options.get_or_init(|| options.clone()) != &options {
+                        return None;
+                    }
+                    Some(text)
+                });
+            if let (Some(table), Some(text)) = (&table, &key) {
+                let hit = table
+                    .by_text
+                    .try_lock()
+                    .ok()
+                    .and_then(|t| t.get(text).cloned());
+                if let Some(hit) = hit {
+                    *length = hit.length;
+                    *scale = hit.scale;
+                    return font.write(hit.font);
+                }
+            }
+            let system: &IDWriteFontFallback = &self.system;
+            let map = |units| -> Result<Mapping> {
+                let mut reply = Mapping {
+                    length: 0,
+                    font: None,
+                    scale: 0.,
+                };
+                system.MapCharacters(
+                    source,
+                    start,
+                    units,
+                    collection,
+                    *family,
+                    weight,
+                    style,
+                    stretch,
+                    &mut reply.length,
+                    &mut reply.font,
+                    &mut reply.scale,
+                )?;
+                Ok(reply)
+            };
+            let short = table
+                .as_ref()
+                .filter(|t| t.dense)
+                .and_then(|_| short_mapping(source, start, count, map));
+            let reply = match short {
+                Some(reply) => reply,
+                None => map(count)?,
+            };
+            if let (Some(table), Some(text)) = (table, key) {
+                if let Ok(mut entries) = table.by_text.try_lock() {
+                    if entries.len() < 1024 {
+                        entries.insert(text, reply.clone());
+                    }
+                }
+            }
+            *length = reply.length;
+            *scale = reply.scale;
+            font.write(reply.font)
+        }
+    }
+}
+
+// Keep axis-aware requests on the system path.
+impl IDWriteFontFallback1_Impl for Local_Impl {
+    fn MapCharacters(
+        &self,
+        source: Ref<IDWriteTextAnalysisSource>,
+        start: u32,
+        count: u32,
+        collection: Ref<IDWriteFontCollection>,
+        family: &PCWSTR,
+        axes: *const DWRITE_FONT_AXIS_VALUE,
+        n: u32,
+        length: *mut u32,
+        scale: *mut f32,
+        font: OutRef<IDWriteFontFace5>,
+    ) -> Result<()> {
+        unsafe {
+            self.active()?;
+            let mut mapped = None;
+            let values = if n == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(axes, n as usize)
+            };
+            self.system.MapCharacters(
+                source.ok()?,
+                start,
+                count,
+                collection.as_ref(),
+                *family,
+                values,
+                length,
+                scale,
+                &mut mapped,
+            )?;
+            font.write(mapped)
+        }
+    }
+}
+
+fn label_unit(c: u16) -> bool {
+    han(c) || matches!(c, 0xac00..=0xd7a3)
+}
+
+fn frequent(text: &[u16]) -> bool {
+    if text.len() < 512 {
+        return false;
+    }
+    // Transitions into and out of kana or Khmer often produce many
+    // short requests. Long uninterrupted runs rarely repeat one.
+    let short = |c| matches!(c, 0x3040..=0x30ff | 0x1780..=0x17ff);
+    let mut transitions = 0;
+    let mut units = 0;
+    for w in text.windows(2) {
+        transitions += usize::from(short(w[0]) != short(w[1]));
+        units += usize::from(label_unit(w[1]));
+    }
+    let threshold = text.len() / 32;
+    transitions >= text.len() / 8 || (units > threshold && recurring_labels(text, false))
+}
+
+// Distinct names can alternate scripts just as often as repeated ones.
+// This sample only decides whether to try caching whole font requests.
+fn recurring_labels(text: &[u16], paired: bool) -> bool {
+    let label = |c| {
+        if paired {
+            matches!(c, 0x0590..=0x06ff)
+        } else {
+            label_unit(c)
+        }
+    };
+    let mut saved = [(&[][..], &[][..]); 16];
+    let mut next = 0;
+    let mut hits = 0;
+    let mut latin = None;
+    for run in text.chunk_by(|a, b| label(*a) == label(*b)) {
+        if !label(run[0]) {
+            latin = run.iter().copied().any(ascii_letter).then_some(run);
+        } else if let Some(prefix) = latin {
+            if run.len() > 16 || (paired && prefix.len() > 16) {
+                continue;
+            }
+            // Numbered Latin labels can make each adjacent request unique.
+            let key = (if paired { prefix } else { &[][..] }, run);
+            if saved.contains(&key) {
+                hits += 1;
+                if hits >= text.len() / 32 {
+                    return true;
+                }
+            } else {
+                saved[next] = key;
+                next = (next + 1) % saved.len();
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn measure(
+    factory: &IDWriteFactory,
+    layout: &IDWriteTextLayout,
+    text: &[u16],
+    stop: Option<&Arc<AtomicBool>>,
+) -> Result<DWRITE_TEXT_METRICS> {
+    unsafe {
+        // The layout can outlive measurement. Give the callback only a
+        // weak reference so text and font objects expire on every exit.
+        let table = Table::for_text(text, stop);
+        if let Some(local) = table.as_ref().and_then(|t| Local::new(factory, t)) {
+            if let Ok(v) = layout.cast::<IDWriteTextLayout2>() {
+                v.SetFontFallback(&local.to_interface::<IDWriteFontFallback1>())?;
+            }
+        }
+        if stop.is_some_and(|flag| flag.load(Relaxed)) {
+            return Err(windows::Win32::Foundation::E_ABORT.into());
+        }
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut metrics)?;
+        Ok(metrics)
+    }
+}

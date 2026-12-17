@@ -8,7 +8,14 @@ mod session;
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    #[cfg(feature = "activity-trial")]
+    if args.peek().map(|a| a.as_os_str()) == Some(std::ffi::OsStr::new("--activities")) {
+        let (Some(_), Some(path), None) = (args.next(), args.next(), args.next()) else {
+            return Err("usage: gtk-desktop --activities app-directory".into());
+        };
+        return exact_linux::desktop::activity::run(std::path::Path::new(&path));
+    }
     let (Some(path), None) = (args.next(), args.next()) else {
         return Err("usage: gtk-desktop path/to/app.contract".into());
     };

@@ -12,6 +12,51 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// Register this session with the app before opening its URL.
+    pub fn boot_window(
+        app: &Arc<ExactApp>,
+        id: u64,
+        url: &str,
+        backends: (C, H),
+        size: (u32, u32),
+        links: Links,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Self::boot_window_measured(
+            app,
+            (id, url),
+            backends,
+            size,
+            links,
+            wake,
+            Box::new(font::Measurer),
+        )
+    }
+
+    pub fn boot_window_measured(
+        app: &Arc<ExactApp>,
+        (id, url): (u64, &str),
+        backends: (C, H),
+        size: (u32, u32),
+        links: Links,
+        wake: impl Fn() + Send + Sync + 'static,
+        platform: Box<dyn exact_scene::text::StyledPlatform>,
+    ) -> Result<Self, String> {
+        let mut host = Self::start_measured(
+            app.plan(),
+            (id, url, |engine| {
+                engine.attach_app(app.clone(), id == 1, wake)
+            }),
+            backends.0,
+            backends.1,
+            size,
+            links,
+            platform,
+        )?;
+        host.settle()?;
+        Ok(host)
+    }
+
     pub(super) fn painted_focus(&self) -> (Option<u32>, Option<u32>) {
         let field = self.focus.filter(|&focus| self.editable(focus));
         let ring = self.focus.filter(|_| self.ring).or(field);
@@ -22,6 +67,15 @@ where
     /// focus is shown where a key put it; where a pointer put it, only a field shows it.
     pub fn stage(&self) -> Painted {
         self.stage_with(|_, _, _| false)
+    }
+
+    pub fn root_string(&self, name: &str) -> Option<&str> {
+        self.engine.slot_by_name(name)?.as_str()
+    }
+
+    /// An action can retire a control while its last frame still awaits presentation.
+    pub fn live_generation(&self, node: u32) -> Option<u32> {
+        self.engine.node_generation(node)
     }
 
     /// A platform that returns true for a node draws its face over the frame.
@@ -35,14 +89,33 @@ where
         pixels: Vec<u32>,
         mut native: impl FnMut(u32, Kind, Rect) -> bool,
     ) -> Painted {
-        paint_with::<false>(
+        self.stage_native(pixels, &mut native, |_| Effect::default())
+    }
+
+    pub fn stage_native(
+        &self,
+        pixels: Vec<u32>,
+        native: &mut impl crate::paint::Native,
+        effect: impl Fn(u32) -> Effect,
+    ) -> Painted {
+        self.stage_native_layers::<false>(pixels, native, None, effect)
+    }
+
+    pub fn stage_native_layers<const HARDWARE: bool>(
+        &self,
+        pixels: Vec<u32>,
+        native: &mut impl crate::paint::Native,
+        batch: Option<&mut Vec<crate::paint::Quad>>,
+        effect: impl Fn(u32) -> Effect,
+    ) -> Painted {
+        paint_with::<HARDWARE>(
             &self.view(),
             &self.navigation,
             None,
             pixels,
-            &mut native,
-            None,
-            &|_| Effect::default(),
+            native,
+            batch,
+            &effect,
             None,
         )
     }
@@ -211,4 +284,32 @@ fn seeded_image_result_must_match_the_mounted_source() {
     host.settle().unwrap();
     host.frame().unwrap();
     assert_eq!(host.text("status").as_deref(), Some("error"));
+}
+
+// A field posts its whole value on each edit, even before the next frame.
+#[test]
+fn edits_keep_only_the_last_turn_while_a_frame_waits() {
+    use exact_engine_api::Engine;
+    let source = r#"component App
+  state name = ""
+  action rename(v: string)
+    name = v
+  view
+    column
+      input value=name input=rename testId="name" aria-label="Name"
+      text name testId="shown"
+"#;
+    let mut host = Host::boot(contract::compile(source).unwrap(), "/", (), (), (250, 200)).unwrap();
+    host.frame().unwrap();
+    let field = host.find("name").unwrap();
+    for text in ["A", "A🦊", "A🦊B", "A🦊"] {
+        let before = host.engine.next_turn_index();
+        host.enter(field, text.into()).unwrap();
+        assert!(host.engine.next_turn_index() > before);
+        assert_eq!(host.engine.turns(0).len(), 1);
+        assert_eq!(host.field_text(field), text);
+    }
+    assert_eq!(host.text("shown").as_deref(), Some("A"));
+    host.frame().unwrap();
+    assert_eq!(host.text("shown").as_deref(), Some("A🦊"));
 }
