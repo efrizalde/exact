@@ -44,6 +44,9 @@ pub(super) trait Backend {
         account::Screen::Fixed
     }
 
+    fn appearance(&mut self, _dark: bool, _accent: Option<u32>) -> Result<(), String> {
+        Ok(())
+    }
     fn advance_height(&mut self, _ms: f64) -> Result<(), String> {
         Ok(())
     }
@@ -56,12 +59,12 @@ pub(super) trait Backend {
     fn projections(&self, _: &[Control]) -> Result<Vec<canvas::Layer>, String> {
         Ok(Vec::new())
     }
-    fn durable(&self) -> bool {
-        false
-    }
     fn surface(&self) -> Surface<'_>;
     fn provider(&self) -> &impl Http;
     fn stale(&self) -> bool;
+    fn deliveries(&self) -> u64 {
+        0
+    }
     fn hold(&mut self);
     fn present(&mut self, painted: Painted, sizes: &[ImageSize]) -> Result<(), String>;
     fn image_results(&mut self, _: Vec<raster::Outcome>) -> Result<(), String> {
@@ -101,10 +104,6 @@ pub(super) trait Backend {
 }
 
 impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
-    fn durable(&self) -> bool {
-        C::durable()
-    }
-
     fn finish(mut self, events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String> {
         // Deliver outstanding saves and any checkpoints their replies release.
         while C::durable() && self.unanswered() != 0 {
@@ -134,6 +133,9 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn provider(&self) -> &impl Http {
         self.provider()
     }
+    fn deliveries(&self) -> u64 {
+        self.deliveries
+    }
     fn stale(&self) -> bool {
         self.stale()
     }
@@ -145,10 +147,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         self.size_images(sizes)
     }
     fn image_results(&mut self, results: Vec<raster::Outcome>) -> Result<(), String> {
-        for event in results {
-            self.engine
-                .terminal_image_result(&event.row, event.generation, event.loaded)?;
-        }
+        raster::deliver(&mut self.engine, results)?;
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {
@@ -206,7 +205,14 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             }
             Action::Size(w, h) => self.resize(worker::dimensions(w, h)?),
             Action::Scroll(t, position) => self.report_scroll(t.node, position),
-            Action::Height(_, e) => self.height_input(&e.binding, e.sequence, e.input),
+            Action::Height(_, e) => {
+                let input = if e.deliveries == self.deliveries {
+                    e.input
+                } else {
+                    crate::host::height::Input::Cancel
+                };
+                self.height_input(&e.binding, e.sequence, input)
+            }
             Action::Gesture(t, _, kind) => self.gesture(t.node, t.generation, kind),
             Action::Hover(t, entered) => self.hover(t.node, entered),
             Action::Back(_) => self.key(Key::Back).map(|_| ()),

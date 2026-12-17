@@ -22,7 +22,7 @@ use exact_engine_api::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-type Seen = Work<CapabilityInfo>;
+pub(crate) type Seen = Work<CapabilityInfo>;
 pub(crate) const CALL: &str = "call";
 /// The release's answer route survives verification of the same release on reopen.
 pub(crate) struct Asked {
@@ -252,6 +252,7 @@ pub(crate) struct State<E: Engine> {
     /// Released and cancelled since an engine client's last take.
     work: Vec<Seen>,
     test_work: Option<Vec<Seen>>,
+    pending_failures: Option<Result<Vec<api::TestFailure>, String>>,
     cancelled: Vec<Ticket>,
     /// The session's name, which qualifies its tickets for `why`.
     name: String,
@@ -316,6 +317,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             authorization_counts: std::cell::Cell::new([0; 4]),
             work,
             test_work: None,
+            pending_failures: None,
             cancelled,
             name,
             revisions: vec![],
@@ -475,9 +477,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::TestValue(path) => return Ok(Answer::TestValue(self.read_test_value(&path))),
+            Op::TestFailures => return Ok(Answer::TestFailures(self.test_failures())),
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
             Op::Named(name) => Answer::Named(self.engine.named(&name)),
+            Op::TestFocus(target) => return Ok(Answer::TestFocus(self.test_focus(&target))),
             Op::DragOffer(target) => return Ok(Answer::DragOffer(self.drag_formats(&target))),
             Op::Show(target) => return Ok(Answer::Shown(self.show(target))),
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
@@ -842,22 +846,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.engine.collected();
         self.absorb(None);
     }
-    pub fn enable_test_work(&mut self) {
-        self.test_work = Some(std::mem::take(&mut self.work));
-    }
-
-    pub fn take_test_work(&mut self) -> Vec<Seen> {
-        std::mem::take(self.test_work.as_mut().expect("test session"))
-    }
-
-    pub fn release_test_work(&mut self, work: Seen) {
-        self.work.push(work);
-    }
-
-    pub fn test_live(&self, ticket: Ticket) -> bool {
-        self.books.outstanding.contains(&ticket)
-    }
-
     /// Every call released, by ticket, with how it settled, read from the journal.
     fn calls(&self) -> Vec<api::Called> {
         if !self.books.held.keys().any(|t| self.books.is_call(t)) {
@@ -1362,6 +1350,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// Whether a wait's condition holds: what satisfied it, or the last value seen.
     pub fn holds(&mut self, until: &Until) -> Result<String, String> {
         let seen = match until {
+            Until::TestState { path, expected } => return self.test_state_holds(path, expected),
             Until::State { read, .. } => {
                 return crate::condition::evaluate(until, self.read_state(read));
             }

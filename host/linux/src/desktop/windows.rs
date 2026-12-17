@@ -4,10 +4,15 @@ use exact_engine_api::WindowIntent;
 use exact_plan::Plan;
 use futures_util::stream::FuturesUnordered;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::io::Read;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 enum Event {
     Update(u64, String, Vec<WindowIntent>),
+    Retire(u64),
     Stop,
 }
 
@@ -19,11 +24,16 @@ pub(super) struct Port {
     updates: UnboundedSender<Event>,
 }
 
-pub(super) fn start(
-    port: Option<&Port>,
+pub(super) fn start<'a>(
+    port: Option<&'a Port>,
     focused: bool,
-) -> (u64, &str, impl FnOnce(&mut exact_core_engine::CoreEngine)) {
-    let (id, url) = port.map_or((1, "/"), |p| (p.id, p.url.as_str()));
+    entry: &'a str,
+) -> (
+    u64,
+    &'a str,
+    impl FnOnce(&mut exact_core_engine::CoreEngine),
+) {
+    let (id, url) = port.map_or((1, entry), |p| (p.id, p.url.as_str()));
     let page = port.is_some_and(|p| p.page);
     (id, url, move |engine| {
         engine.set_rooted(id != 1);
@@ -52,6 +62,7 @@ pub(super) struct Member {
 }
 
 struct Entry {
+    closing: Arc<AtomicBool>,
     window: Window,
     input: Sender<Action>,
     url: String,
@@ -61,7 +72,14 @@ impl Entry {
     fn new(name: &str, port: Port) -> (Self, Member) {
         let window = new_window(name);
         let (input, events) = mpsc::channel();
+        let closing = Arc::new(AtomicBool::new(false));
+        let flag = closing.clone();
+        window.connect_close_request(move |_| {
+            flag.store(true, Ordering::Release);
+            glib::Propagation::Proceed
+        });
         let entry = Self {
+            closing,
             window: window.clone(),
             input: input.clone(),
             url: port.url.clone(),
@@ -96,7 +114,10 @@ fn request(
         return;
     };
     if let (true, Some(target)) = (reuse, target_id) {
-        if let Some(entry) = live.values().find(|e| owns(&e.url, &target)) {
+        if let Some(entry) = live
+            .values()
+            .find(|e| !e.closing.load(Ordering::Acquire) && owns(&e.url, &target))
+        {
             if entry.url != url {
                 let _ = entry.input.send(Action::Open(url));
             }
@@ -112,16 +133,35 @@ fn request(
     launch.push(url);
 }
 
-pub(super) fn run<C: crate::Calls + 'static>(
+pub(super) fn run<const MOTION: bool, C: crate::Calls + 'static>(
     app: api::App,
     plan: Plan,
+    entry: LaunchUrl,
     dev: bool,
     open: impl Fn(&Plan) -> Result<C, String> + Send + Sync + 'static,
 ) -> Result<(), String> {
+    let open = Arc::new(open);
+    sessions::<MOTION, _, _, _>(app, plan, entry, dev, move |options, _, _, _| {
+        options.drain_on_close = C::durable();
+        let open = open.clone();
+        move |plan: &Plan| open(plan).map(|calls| (calls, ()))
+    })
+}
+
+pub(super) fn sessions<const MOTION: bool, C: crate::Calls + 'static, H: Http + 'static, F>(
+    app: api::App,
+    plan: Plan,
+    entry: LaunchUrl,
+    dev: bool,
+    prepare: impl Fn(&mut Options, u64, Sender<Action>, Arc<AtomicBool>) -> F,
+) -> Result<(), String>
+where
+    F: FnOnce(&Plan) -> Result<(C, H), String> + Send + 'static,
+{
     gtk4::init().map_err(|e| e.to_string())?;
     let catalogue = vector::decode(&app)?;
     let routes = if exact_core_link::plan_uses_open_window(&plan) {
-        Some((exact_core_plan::ROUTES.launch)(&plan, "/")?.0)
+        Some((exact_core_plan::ROUTES.launch)(&plan, entry.url())?.0)
     } else {
         None
     };
@@ -138,7 +178,6 @@ pub(super) fn run<C: crate::Calls + 'static>(
             })
         })
     };
-    let make = Arc::new(open);
     let (updates, mut events) = unbounded();
     if dev {
         let tx = updates.clone();
@@ -151,7 +190,7 @@ pub(super) fn run<C: crate::Calls + 'static>(
         let mut tasks = FuturesUnordered::new();
         let mut live = BTreeMap::new();
         let mut next = 0;
-        let mut launch = vec![String::from("/")];
+        let mut launch = vec![entry.url().to_owned()];
         let mut stopping = false;
         let mut status = Ok(());
         loop {
@@ -168,28 +207,23 @@ pub(super) fn run<C: crate::Calls + 'static>(
                         updates: updates.clone(),
                     },
                 );
-                live.insert(id, entry);
-                let options = Options {
+                let mut options = Options {
                     member: Some(member),
                     commands: Some(commands::Policy::read(&plan)),
                     dev: dev && id == 1,
-                    drain_on_close: C::durable(),
                     ..Default::default()
                 };
-                let open = make.clone();
+                options.motion::<MOTION>(&plan);
+                let reorder = options.reorder;
+                let open = prepare(&mut options, id, entry.input.clone(), entry.closing.clone());
+                live.insert(id, entry);
                 let plan = plan.clone();
                 let vectors = catalogue.clone();
                 let images = app.images.clone();
                 let work = session(app.name.clone(), options, move |font, channels| {
-                    let calls = open(&plan)?;
-                    worker::work::<false, _>(
-                        plan,
-                        false,
-                        (calls, ()),
-                        vectors,
-                        images,
-                        font,
-                        channels,
+                    let services = open(&plan)?;
+                    worker::work::<MOTION, _>(
+                        plan, reorder, services, vectors, images, font, channels,
                     )
                 });
                 tasks.push(async move { (id, work.await) });
@@ -197,15 +231,30 @@ pub(super) fn run<C: crate::Calls + 'static>(
             if live.is_empty() {
                 return status;
             }
-            match select(tasks.next(), events.next()).await {
-                Either::Left((Some((id, result)), _)) => {
-                    live.remove(&id);
-                    if let Err(error) = result {
-                        eprintln!("{error}");
-                        status = Err(error);
+            let event = if tasks.is_empty() {
+                events.next().await
+            } else {
+                match select(tasks.next(), events.next()).await {
+                    Either::Left((Some((id, result)), _)) => {
+                        if let Err(error) = result {
+                            eprintln!("{error}");
+                            status = Err(error);
+                        }
+                        // The joined worker may have committed an intent during close.
+                        // Retire in stream order so that intent still has an owner.
+                        live[&id].closing.store(true, Ordering::Release);
+                        let _ = updates.unbounded_send(Event::Retire(id));
+                        continue;
                     }
+                    Either::Right((event, _)) => event,
+                    _ => unreachable!(),
                 }
-                Either::Right((Some(Event::Update(id, url, intents)), _)) if !stopping => {
+            };
+            match event {
+                Some(Event::Retire(id)) => {
+                    live.remove(&id);
+                }
+                Some(Event::Update(id, url, intents)) if !stopping => {
                     let Some(source) = live.get_mut(&id) else {
                         continue;
                     };
@@ -214,7 +263,7 @@ pub(super) fn run<C: crate::Calls + 'static>(
                         request(intent, id, &live, &mut launch, owns);
                     }
                 }
-                Either::Right((Some(Event::Stop), _)) => {
+                Some(Event::Stop) => {
                     stopping = true;
                     for entry in live.values() {
                         entry.window.close();
@@ -235,7 +284,7 @@ fn seeded_focus_and_window_intents_never_cross_sessions_or_replay() {
     let open = |port: &Port| {
         let mut host: Host = Host::start_measured(
             plan.clone(),
-            start(Some(port), false),
+            start(Some(port), false, "/"),
             (),
             (),
             (540, 480),

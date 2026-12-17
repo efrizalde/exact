@@ -5,6 +5,17 @@ use exact_kernel_style::PropId;
 use exact_plan::{Code, NodesId, RegionKind};
 use std::collections::BTreeMap;
 
+type MountedView = (
+    exact_core_engine::SsrViewId,
+    Vec<exact_core_engine::SsrInstanceStep>,
+);
+
+#[derive(Default)]
+pub(crate) struct MountedIds {
+    pub(in crate::projection) names: Vec<String>,
+    pub(super) by_site: std::cell::OnceCell<std::collections::BTreeMap<usize, Vec<MountedView>>>,
+}
+
 fn parent_arms(
     plan: &Plan,
     parent: Option<exact_plan::NodesId>,

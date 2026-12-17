@@ -88,7 +88,31 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     let plain =
         contract::compile("component App\n  view\n    scroll height=120\n      text \"Plain\"\n")
             .unwrap();
-    assert!(!select_for_plan(&plain, &cfg, true).scroll_indicators);
+    let simple = select_for_plan(&plain, &cfg, true);
+    assert!(!simple.scroll_indicators);
+    assert!(!emit_links(&simple).1.contains("ExactSceneScrollPolicy"));
+    for attr in exact_schema::safe_area::SCROLL_PROPERTIES {
+        let (key, value) = match attr {
+            exact_schema::PropId::ScrollInsetAdjustment => ("inset-adjustment", "never"),
+            exact_schema::PropId::ScrollIndicatorAdjustment => ("indicator-adjustment", "none"),
+            exact_schema::PropId::ScrollVerticalIndicatorInsets => {
+                ("vertical-indicator-insets", "4px")
+            }
+            exact_schema::PropId::ScrollHorizontalIndicatorInsets => {
+                ("horizontal-indicator-insets", "1px")
+            }
+            _ => ("content-inset", "-1px 4px"),
+        };
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    scroll height=120 -exact-scroll-{key}=\"{value}\"\n      text \"Row\"\n"
+        )).unwrap();
+        let with_policy = select_for_plan(&plan, &cfg, true);
+        let links = emit_links(&with_policy).1;
+        assert!(
+            with_policy.native_hints && links.contains("ExactSceneScrollPolicy"),
+            "{key}"
+        );
+    }
     let mut origin = selected;
     origin.origin = true;
     assert!(emit_links(&origin)
@@ -155,6 +179,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
 #[test]
 fn route_owner_retry_keeps_the_latest_sample_or_clear_for_the_live_generation() {
     run_appkit(&[
+        include_str!("../swift/PlainSheet.swift"),
         include_str!("../swift/RouteOwners.swift"),
         include_str!("RouteOwnerDelivery.swift"),
     ]);

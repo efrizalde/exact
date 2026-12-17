@@ -60,6 +60,7 @@ test('world and platform observations stay mounted alongside a declared fetch', 
 
 test('both scope retirement paths release the removed row’s nested viewport cache', async () => {
   for (const labels of [0, 44]) {
+    // This page selects fast cleanup in release with local state and at least 48 nodes.
     const source = fixture('keyed-motion') + '      text "x"\n'.repeat(labels);
     await publications(source, {}, async (page, url, site, development) => {
       const file = resolve(site, 'index.html');
@@ -79,13 +80,49 @@ test('both scope retirement paths release the removed row’s nested viewport ca
       await page.waitForFunction(() => getComputedStyle([...document.querySelectorAll('button')].find(b => b.textContent === 'b')).transitionDuration === '0s');
       await select('b');
       expect(await page.getByTestId('selected').textContent()).toBe('b');
+      await select('Count b 0');
       await select('Remove');
+      expect(await page.getByRole('button',{name:'Count b 1',exact:true}).count()).toBe(1);
       expect(await page.getByRole('button',{name:'a',exact:true}).count()).toBe(0);
       const after = await keys();
       expect(after.length).toBe(before.length - 1);
       expect(after.every(key => before.includes(key))).toBe(true);
     });
   }
+}, 30000);
+
+test('a recycled shelf keeps the books from a component shared with the header', async () => {
+  await publications(fixture('shared-shelves'), {}, async (page, url) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(url);
+    const list = page.getByTestId('shelves');
+    const row = shelf => list.locator(`[aria-posinset="${shelf + 1}"]`);
+    const pick = async shelf => {
+      const kept = await row(shelf).getByRole('button', {name:`Book ${shelf}.2`}).evaluate(button => {
+        button.click();
+        return button.isConnected;
+      });
+      expect(await page.getByTestId('picked').textContent()).toBe(`${shelf}.2`);
+      expect(kept).toBe(true);
+      expect(await row(shelf).getByText(`Book ${shelf}.4`).count()).toBe(0);
+    };
+    await pick(0);
+    const slots = await list.evaluateHandle(node => new Set(node.querySelectorAll('[role=listitem]')));
+    expect(await row(13).count()).toBe(0);
+    for (const shelf of [13, 0]) {
+      await list.evaluate((node, y) => new Promise(resolve => {
+        node.addEventListener('scroll', () => requestAnimationFrame(resolve), {once:true});
+        requestAnimationFrame(() => { node.scrollTop = y; });
+      }), shelf * 100);
+      expect(errors).toEqual([]);
+      const books = row(shelf).locator('[data-testid=books] > *');
+      expect(await books.allTextContents()).toEqual([1,2,3,4].map(book => `Book ${shelf}.${book}`));
+      expect(await row(shelf).evaluate((node, slots) => slots.has(node), slots)).toBe(true);
+      expect(await row(shelf).evaluate(node => node.firstElementChild.offsetHeight)).toBe(100);
+      await pick(shelf);
+    }
+  });
 }, 30000);
 
 test('a page without a canvas observes fractional display density independently of its width', async () => {

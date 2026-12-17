@@ -469,19 +469,18 @@ fn only_grouped_header_candidates_link_appkit_pinning() {
 
 #[test]
 fn element_reveal_only_links_with_a_scroll_command() {
-    for enabled in [false, true] {
-        let action = if enabled {
-            r#"scrollIntoView("end")"#
-        } else {
-            "n = n + 1"
-        };
+    for (action, enabled) in [
+        ("n = n + 1", false),
+        (r#"scrollIntoView("end")"#, true),
+        (r#"scrollBy("port", 0, -20.5)"#, true),
+    ] {
         let plan = contract::compile(&format!(
             r#"component App
   state n = 0
   action run
     {action}
   view
-    scroll height=80 scroll-padding-top=12
+    scroll id="port" height=80 scroll-padding-top=12
       column
         button "Run" press=run
         text "End" id="end" scroll-margin-bottom=4
@@ -494,7 +493,19 @@ fn element_reveal_only_links_with_a_scroll_command() {
         assert_eq!(selected.reveal, enabled);
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("macRevealOrigin("), enabled);
-        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
+        let product =
+            exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission)
+                .unwrap();
+        let mask: u32 = product
+            .split_once("property_mask: ")
+            .unwrap()
+            .1
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(mask & exact_core_plan::HOST_COMMANDS != 0, enabled);
         exact_core_link::admit_ios(&plan, false).unwrap();
     }
 }
@@ -888,6 +899,7 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
 #[test]
 fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
     let plan = contract::compile(include_str!("mail/navigation.contract")).unwrap();
+    let sheets = contract::compile(include_str!("mail/sheet-chain.contract")).unwrap();
     let mut config = MacosAppConfig::defaults_for("Inbox");
     for worker in [true, false] {
         config.worker_engine = worker;
@@ -911,6 +923,10 @@ fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
                 "{entry}"
             );
         }
+        let (sheet_header, _) = emit_links(&select_for_plan(&sheets, &config, true));
+        assert_eq!(sheet_header.contains("exact_worker_update_sheet("), worker);
+        assert!(sheet_header.contains("ExactSheetGeometry"));
+        assert!(!header.contains("ExactSheetGeometry"));
         assert!(swift.contains("final class AppRoutePane"));
         assert!(swift.contains("final class MacRouteSheet: NSWindow"));
         let pushes = contract::compile(
@@ -922,6 +938,7 @@ fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
         let (header, swift) = emit_links(&select_for_plan(&pushes, &config, true));
         assert!(!header.contains("exact_worker_update_owner"));
         assert!(!swift.contains("exact_worker_update_owner"));
+        assert!(!swift.contains("reportSheet"));
         assert!(!swift.contains("AppRoutePane"));
         assert!(!swift.contains("MacRouteSheet"));
     }
@@ -1073,6 +1090,41 @@ fn fieldbook_workspace_waits_for_engine_and_store_before_discard() {
 }
 
 #[test]
+fn adjusted_scroll_reads_link_only_for_scroll_readers() {
+    let source = r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Adjustment = { adjustedContentInset: Insets }
+type Box = { available: bool, scroll: Adjustment? }
+component App
+  resource box = exactGeometry("port") as shape Box
+  view
+    list id="port" virtualized=true width=200 height=100 estimated-item-height=40
+      for i in [1,2,3] key=`row${i}`
+        row height=40
+          text (box.available ? "ready" : "waiting")
+"#;
+    for reads in [false, true] {
+        let schema = if reads { ", scroll: Adjustment?" } else { "" };
+        let plan = contract::compile(&source.replace(", scroll: Adjustment?", schema)).unwrap();
+        for worker in [false, true] {
+            let mut config = MacosAppConfig::defaults_for("Clip");
+            config.worker_engine = worker;
+            let selected = select_for_plan(&plan, &config, true);
+            assert_eq!(selected.worker_engine, worker);
+            assert_eq!(selected.scroll_geometry, reads);
+            assert!(!selected.scroll_policy);
+            assert!(!selected.viewport);
+            let (header, swift) = emit_links(&selected);
+            assert_eq!(swift.contains("final class MacScrollGeometry"), reads);
+            assert_eq!(
+                header.contains("exact_worker_next_scroll_geometry"),
+                reads && worker
+            );
+        }
+    }
+}
+
+#[test]
 fn inset_reads_select_appkit_samples_without_changing_window_style() {
     let source = include_str!("mail/spring.contract")
         .replace(r#"viewport-fit="cover""#, "")
@@ -1089,6 +1141,34 @@ fn inset_reads_select_appkit_samples_without_changing_window_style() {
     for (style, reads) in [
         (
             r#"padding-right="var(--exact-safe-area-inset-right)""#,
+            true,
+        ),
+        (
+            r#"height="var(--exact-layout-margins-inset-top, 1px)""#,
+            true,
+        ),
+        (
+            r#"padding-left="var(--exact-safe-area-corners-inset-left)""#,
+            true,
+        ),
+        (
+            r#"padding-right="env(-exact-readable-content-inset-right)""#,
+            true,
+        ),
+        (
+            r#"height=(opened == 0 ? "10px" : "env( -exact-layout-margins-corners-inset-top )")"#,
+            true,
+        ),
+        (
+            r#"padding-bottom="max(12px, var(--exact-readable-content-corners-inset-bottom))""#,
+            true,
+        ),
+        (
+            r#"height="var(--exact-window-content-safe-area-inset-top, 1px)""#,
+            true,
+        ),
+        (
+            r#"height="var(--exact-screen-safe-area-inset-top, 1px)""#,
             true,
         ),
         (r#"height="env(safe-area-inset-top)""#, true),
@@ -1109,9 +1189,20 @@ fn inset_reads_select_appkit_samples_without_changing_window_style() {
             let selected = select_for_plan(&plan, &config, true);
             assert_eq!(selected.worker_engine, worker_engine);
             assert_eq!(selected.viewport, reads, "{style}");
+            assert_eq!(
+                selected.window_content_insets,
+                style.contains("--exact-window-content-")
+            );
+            assert_eq!(selected.screen_insets, style.contains("--exact-screen-"));
             assert!(!selected.opening_cover);
             let (header, swift) = emit_links(&selected);
             assert_eq!(swift.contains("class AppViewport"), reads, "{style}");
+            let extra = selected.screen_insets || selected.window_content_insets;
+            assert_eq!(header.contains("resize_with_window_insets"), extra);
+            assert_eq!(
+                swift.contains(r#"window.observe(\.contentLayoutRect)"#),
+                extra
+            );
             assert_eq!(
                 header.contains("exact_worker_resize_with_insets"),
                 worker_engine && reads

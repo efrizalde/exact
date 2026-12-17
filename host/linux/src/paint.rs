@@ -171,6 +171,7 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
     let mut painted = paint_with::<HARDWARE>(
         view,
         navigation,
+        Palette::default(),
         None,
         pixels,
         &mut |_, _, _| false,
@@ -205,6 +206,7 @@ pub struct View<'a> {
 /// What a subtree inherits from above it.
 #[derive(Clone, Copy)]
 struct Inherited {
+    palette: Palette,
     moving: bool,
     origin: (f32, f32),
     clip: Clip,
@@ -216,6 +218,7 @@ pub fn paint(view: &View<'_>) -> Painted {
     paint_with::<false>(
         view,
         &Navigation::read(view.snapshot, view.companion, None),
+        Palette::default(),
         None,
         Vec::new(),
         &mut |_, _, _| false,
@@ -250,6 +253,10 @@ pub trait Native {
         false
     }
 
+    fn delegate_scoped(&mut self, id: u32, kind: Kind, rect: Rect, _palette: Palette) -> bool {
+        self.delegate(id, kind, rect)
+    }
+
     /// A native painter owns every label or none. It may record a label
     /// at the current position in the batch until the first CPU draw.
     fn label(
@@ -272,6 +279,16 @@ pub trait Native {
 impl<F: FnMut(u32, Kind, Rect) -> bool> Native for F {
     fn delegate(&mut self, id: u32, kind: Kind, rect: Rect) -> bool {
         self(id, kind, rect)
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) struct Scoped<F>(pub F);
+
+#[cfg(feature = "desktop")]
+impl<F: FnMut(u32, Kind, Rect, Palette) -> bool> Native for Scoped<F> {
+    fn delegate_scoped(&mut self, id: u32, kind: Kind, rect: Rect, palette: Palette) -> bool {
+        (self.0)(id, kind, rect, palette)
     }
 }
 
@@ -360,6 +377,7 @@ pub struct Effect {
 pub(crate) fn paint_with<const HARDWARE: bool>(
     view: &View<'_>,
     navigation: &Navigation,
+    palette: Palette,
     base: Option<Frame>,
     pixels: Vec<u32>,
     native: &mut impl Native,
@@ -380,6 +398,16 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     };
     if let Some(quads) = &mut batch {
         quads.clear();
+        // A fallback to pixels replays this ground before the other fills.
+        if palette.dark {
+            quads.push(Quad {
+                rect: surface,
+                clip: surface,
+                radius: 0,
+                glyph: None,
+                rgba: palette.role(exact_scene::ColourRole::Canvas).unwrap(),
+            });
+        }
     } else if let Some(base) = base {
         frame = base;
     } else {
@@ -393,10 +421,13 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         rows: None,
     };
     let whole = Inherited {
+        palette,
         moving: false,
         origin: (0.0, 0.0),
         clip: Clip::to(bounds),
-        ink: INK,
+        ink: palette
+            .role(exact_scene::ColourRole::CanvasText)
+            .unwrap_or(INK),
         alpha: 255,
     };
     for &root in view.snapshot.roots() {
@@ -423,7 +454,11 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             view,
             &mut out,
             dialog,
-            Inherited { origin, ..whole },
+            Inherited {
+                palette: palette.ancestors(view, dialog),
+                origin,
+                ..whole
+            },
             true,
             navigation,
             native,
@@ -456,7 +491,11 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             view,
             &mut out,
             id,
-            Inherited { origin, ..whole },
+            Inherited {
+                palette: palette.ancestors(view, id),
+                origin,
+                ..whole
+            },
             true,
             navigation,
             native,
@@ -530,9 +569,10 @@ fn node<const HARDWARE: bool>(
     let alpha =
         (from.alpha as f32 * meta.map_or(1.0, |m| m.opacity.clamp(0.0, 1.0))).round() as u32;
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
-    let own_ink = text_ink(snapshot, id);
+    let palette = from.palette.enter(view.companion, id);
+    let own_ink = palette.text_ink(snapshot, id);
     let ink = own_ink.unwrap_or(from.ink);
-    let delegated = native.delegate(id, kind, rect);
+    let delegated = native.delegate_scoped(id, kind, rect, palette);
     let grid = native.grid();
     // GTK composes the controls over a canvas and moves a gesture subtree.
     // Baking the same backgrounds underneath would double their opacity.
@@ -543,8 +583,9 @@ fn node<const HARDWARE: bool>(
                 || meta.is_some_and(|m| m.has_gesture || m.height_owner)));
     // The corners of the node's own shape, and its padding edge if it has a border.
     let (mut radii, mut padding) = (SQUARE, (rect, SQUARE));
-    if let Some(mut paint) =
-        box_paint(snapshot, id).filter(|_| !moving && !navigation.transparent(id))
+    if let Some(mut paint) = palette
+        .box_paint(snapshot, id)
+        .filter(|_| !moving && !navigation.transparent(id))
     {
         radii = corners(&paint);
         if let Some(background) = sample.background {
@@ -587,7 +628,7 @@ fn node<const HARDWARE: bool>(
                 clip: from.clip,
                 ink: faded(ink, alpha),
                 button: false,
-                white_space: white_space(view, id),
+                white_space: white_space(view.companion.nodes.get(&id)),
             };
             if !native.label(view, &mut out.frame, label, batch) {
                 lines::<HARDWARE>(view.snapshot, &mut out.frame, label, batch);
@@ -604,6 +645,7 @@ fn node<const HARDWARE: bool>(
     }
     if !kind.drawn_by_role() {
         let mut below = Inherited {
+            palette,
             moving,
             origin,
             ink,
@@ -688,29 +730,89 @@ fn node<const HARDWARE: bool>(
     }
 }
 
-// Scene role indices are one-based. A literal colour has no role.
-fn neutral(role: exact_scene::ColourRole) -> Option<u32> {
-    let id = (role as u8).checked_sub(1)?;
-    Some(exact_schema::metrics::role_of(id)?.neutral_light)
+/// The worker selects colors before handing a frame to the display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Palette {
+    pub(crate) dark: bool,
+    pub(crate) styled: bool,
+    pub(crate) accent: Option<[u32; 2]>,
+    pub(crate) caret: Option<[u32; 2]>,
+    pub(crate) system_accent: Option<u32>,
 }
 
-pub(crate) fn text_ink(scene: &Snapshot, id: u32) -> Option<u32> {
-    scene
-        .row::<exact_scene::ColourRoles>(id)
-        .and_then(|(r, _)| neutral(r.text))
-        .or_else(|| scene.row::<TextColour>(id).map(|(r, _)| r.light))
-}
-
-pub(crate) fn box_paint(scene: &Snapshot, id: u32) -> Option<Paint> {
-    let mut paint = scene.row::<Paint>(id)?.0;
-    if let Some((roles, _)) = scene.row::<exact_scene::ColourRoles>(id) {
-        paint.background_light = neutral(roles.background).unwrap_or(paint.background_light);
-        paint.top_light = neutral(roles.top).unwrap_or(paint.top_light);
-        paint.right_light = neutral(roles.right).unwrap_or(paint.right_light);
-        paint.bottom_light = neutral(roles.bottom).unwrap_or(paint.bottom_light);
-        paint.left_light = neutral(roles.left).unwrap_or(paint.left_light);
+impl Palette {
+    fn ancestors(mut self, view: &View<'_>, id: u32) -> Self {
+        if !view.companion.scopes.is_empty() {
+            let mut parents = Vec::new();
+            let mut at = view.snapshot.parent(id);
+            while let Some(node) = at {
+                parents.push(node);
+                at = view.snapshot.parent(node);
+            }
+            for node in parents.into_iter().rev() {
+                self = self.enter(view.companion, node);
+            }
+        }
+        self
     }
-    Some(paint)
+
+    pub(crate) fn enter(mut self, companion: &TerminalCompanion, node: u32) -> Self {
+        use exact_core_plan::paint::ScopeColor;
+        let Some(scope) = companion.scopes.get(&node) else {
+            return self;
+        };
+        if let Some(dark) = scope.dark {
+            self.dark = dark;
+            self.styled = true;
+        }
+        self.accent = match scope.accent {
+            ScopeColor::Inherit => self.accent,
+            ScopeColor::Auto => self.system_accent.map(|color| [color; 2]),
+            ScopeColor::Pair(pair) => Some(pair),
+        };
+        self.caret = match scope.caret {
+            ScopeColor::Inherit => self.caret,
+            ScopeColor::Auto => None,
+            ScopeColor::Pair(pair) => Some(pair),
+        };
+        self
+    }
+
+    pub fn pick(self, pair: [u32; 2]) -> u32 {
+        pair[usize::from(self.dark)]
+    }
+
+    // Scene role indices are one-based. A literal color has no role.
+    pub fn role(self, role: exact_scene::ColourRole) -> Option<u32> {
+        TerminalCompanion::neutral_role(role, self.dark, self.accent.map(|pair| self.pick(pair)))
+    }
+
+    pub fn text_ink(self, scene: &Snapshot, id: u32) -> Option<u32> {
+        scene
+            .row::<exact_scene::ColourRoles>(id)
+            .and_then(|(r, _)| self.role(r.text))
+            .or_else(|| {
+                scene
+                    .row::<TextColour>(id)
+                    .map(|(r, _)| self.pick([r.light, r.dark]))
+            })
+    }
+
+    pub fn box_paint(self, scene: &Snapshot, id: u32) -> Option<Paint> {
+        let mut p = scene.row::<Paint>(id)?.0;
+        let roles = scene
+            .row::<exact_scene::ColourRoles>(id)
+            .map(|(r, _)| *r)
+            .unwrap_or_default();
+        let color = |light, dark, role| self.role(role).unwrap_or_else(|| self.pick([light, dark]));
+        // The rasterizer and the GTK box both read the light slots of this local copy.
+        p.background_light = color(p.background_light, p.background_dark, roles.background);
+        p.top_light = color(p.top_light, p.top_dark, roles.top);
+        p.right_light = color(p.right_light, p.right_dark, roles.right);
+        p.bottom_light = color(p.bottom_light, p.bottom_dark, roles.bottom);
+        p.left_light = color(p.left_light, p.left_dark, roles.left);
+        Some(p)
+    }
 }
 
 fn corners(paint: &Paint) -> Radii {
@@ -1052,8 +1154,8 @@ fn text_scale(snapshot: &Snapshot, id: u32) -> u32 {
     font::scale(size.unwrap_or(font::SIZE))
 }
 
-fn white_space(view: &View<'_>, id: u32) -> WhiteSpace {
-    match view.companion.nodes.get(&id).map_or(0, |m| m.white_space) {
+pub fn white_space(meta: Option<&TerminalNodeMeta>) -> WhiteSpace {
+    match meta.map_or(0, |m| m.white_space) {
         1 => WhiteSpace::Nowrap,
         2 => WhiteSpace::Pre,
         3 => WhiteSpace::PreWrap,

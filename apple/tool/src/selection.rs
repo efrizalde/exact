@@ -530,6 +530,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
             .iter()
             .any(|b| exact_core_plan::presentation::rotates(&b))
         || press_haptics(plan)
+        || exact_apple_stamp::classify::system_bars(plan)
         || authored_native_hints(plan)
         // The placement table is native (LLP 1172.002.001).
         || exact_core_plan::lists::places(plan)
@@ -610,7 +611,7 @@ pub fn heading(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::AccessibilityRole])
 }
 
-fn control_kind(
+pub fn control_kind(
     plan: &exact_plan::Plan,
     n: &exact_plan::NodesRow,
 ) -> Option<exact_schema::ControlKind> {
@@ -1093,6 +1094,13 @@ pub fn typography(plan: &exact_plan::Plan) -> bool {
             .expect("scene schema");
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+            if n.node_type == NodeType::Text as u8
+                && b.kind == exact_plan::BindingKind::Prop
+                && b.id == PropId::Markup as u16
+            {
+                return literal_string(plan, b.expr)
+                    .is_none_or(|s| s.eq_ignore_ascii_case("markdown"));
+            }
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
                     !(r.2 && !b.written && has_heading(plan, &n))
@@ -1259,8 +1267,42 @@ pub fn spring_links(plan: &exact_plan::Plan) -> bool {
 pub fn hrefs(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::Href])
 }
+pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactGeometry"
+            && plan.type_(row.ty).fields.iter().any(|field| {
+                let field = plan.field(field);
+                plan.str(field.name) == "observations"
+                    && (!regions_only
+                        || plan.type_(field.ty).elem.is_some_and(|ty| {
+                            plan.type_(ty).fields.iter().any(|id| {
+                                matches!(
+                                    plan.str(plan.field(id).name),
+                                    "safeAreaCorners"
+                                        | "layoutMargins"
+                                        | "layoutMarginsCorners"
+                                        | "readableContent"
+                                        | "readableContentCorners"
+                                )
+                            })
+                        }))
+            })
+    })
+}
+
+pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactGeometry"
+            && plan
+                .type_(row.ty)
+                .fields
+                .iter()
+                .any(|i| plan.str(plan.field(i).name) == "scroll")
+    })
+}
+
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::ViewportFit])
+    native_property(plan, &[PropId::ViewportFit]) || geometry_observations(plan, false)
 }
 
 pub(crate) fn reads_local_safe_area(text: &str) -> bool {
@@ -1273,11 +1315,34 @@ pub(crate) fn reads_window_safe_area(text: &str) -> bool {
         .any(|body| body.trim_start().starts_with("safe-area-inset-"))
 }
 
+// A local region adds one leading dash to the document name.
+fn reads_layout_region(text: &str) -> bool {
+    exact_kernel_style::style::env::Region::ALL
+        .iter()
+        .any(|region| text.contains(region.prefix()))
+}
+
+pub fn native_chain(plan: &exact_plan::Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| plan.str(row.source) == "exactNativeChain")
+}
+
+/// Select the two optional document measurements independently.
+pub fn appkit_window_insets(plan: &exact_plan::Plan) -> (bool, bool) {
+    use exact_kernel_style::style::env::{SCREEN_PREFIX, WINDOW_PREFIX};
+    let reads = |prefix: &str| style_reads(plan, |_, _, text| text.contains(prefix));
+    if native_chain(plan) {
+        return (true, true);
+    }
+    (reads(WINDOW_PREFIX), reads(SCREEN_PREFIX))
+}
+
 /// A window can receive additional insets even with its normal title bar.
 pub fn appkit_viewport(plan: &exact_plan::Plan) -> bool {
     viewport(plan)
         || style_reads(plan, |_, _, text| {
-            reads_local_safe_area(text) || reads_window_safe_area(text)
+            reads_local_safe_area(text) || reads_window_safe_area(text) || reads_layout_region(text)
         })
 }
 
@@ -1287,63 +1352,52 @@ pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
         .any(|h| h.event == exact_plan::EventKind::Keyboardgeometrychange)
 }
 
-/// Preferences need reports on trait changes even at a fixed window size.
-pub fn viewport_preferences(plan: &exact_plan::Plan) -> bool {
+fn reads_viewport(plan: &exact_plan::Plan, names: &[&str]) -> bool {
     plan.resources.iter().any(|res| {
-        plan.str(res.source) == "exactViewport"
-            && plan.type_(res.ty).fields.iter().any(|id| {
-                matches!(
-                    plan.str(plan.field(id).name),
-                    "prefersReducedMotion"
-                        | "prefersReducedTransparency"
-                        | "prefersContrast"
-                        | "prefersColorScheme"
-                )
-            })
+        let reads = |id| names.contains(&plan.str(plan.field(id).name));
+        plan.str(res.source) == "exactViewport" && plan.type_(res.ty).fields.iter().any(reads)
     })
 }
 
-/// Opt-in foldable posture & layout-region sampling selection (`LLP 1245.000` S1, `P9`).
-///
-/// Select sampling for split routes, viewport fields and styles that read fold geometry.
+/// Preferences need reports on trait changes even at a fixed window size.
+pub fn viewport_preferences(plan: &exact_plan::Plan) -> bool {
+    reads_viewport(
+        plan,
+        &[
+            "screenReader",
+            "prefersReducedMotion",
+            "prefersReducedTransparency",
+            "prefersContrast",
+            "prefersColorScheme",
+        ],
+    )
+}
+
+/// Opt-in foldable posture & layout-region sampling selection (LLP 1245.000 S1, P9).
 pub fn fold_env(plan: &exact_plan::Plan) -> bool {
     if !plan.route_splits.is_empty() || keyboard_geometry(plan) || viewport_preferences(plan) {
         return true;
     }
-    let reads_viewport_fold = plan.resources.iter().any(|res| {
-        if plan.str(res.source) != "exactViewport" {
-            return false;
-        }
-        let ty = plan.type_(res.ty);
-        if ty.kind != exact_plan::TypeKind::Record {
-            return false;
-        }
-        ty.fields.iter().any(|field_id| {
-            matches!(
-                plan.str(plan.field(field_id).name),
-                "devicePosture"
-                    | "horizontalViewportSegments"
-                    | "verticalViewportSegments"
-                    | "segments"
-                    | "safeAreaTop"
-                    | "safeAreaRight"
-                    | "safeAreaBottom"
-                    | "safeAreaLeft"
-                    | "keyboardHeight"
-            )
-        })
-    });
-    if reads_viewport_fold {
+    if reads_viewport(
+        plan,
+        &[
+            "devicePosture",
+            "horizontalViewportSegments",
+            "verticalViewportSegments",
+            "segments",
+            "safeAreaTop",
+            "safeAreaRight",
+            "safeAreaBottom",
+            "safeAreaLeft",
+            "keyboardHeight",
+        ],
+    ) {
         return true;
     }
     style_reads(plan, |_, _, text| {
         text.contains("viewport-segment-")
             || text.contains("env(-exact-")
-            || text.contains("-exact-safe-area-corners-inset-")
-            || text.contains("-exact-layout-margins-inset-")
-            || text.contains("-exact-layout-margins-corners-inset-")
-            || text.contains("-exact-readable-content-inset-")
-            || text.contains("-exact-readable-content-corners-inset-")
+            || reads_layout_region(text)
     })
 }
 

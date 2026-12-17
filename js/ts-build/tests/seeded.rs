@@ -141,6 +141,41 @@ fn seeded_intl_witnesses_are_references() {
 }
 
 #[test]
+fn seeded_cross_origin_exports_preserve_only_resolved_browser_names() {
+    let inputs = ["node_modules/local/_bridge.ts", "app.ts"];
+    let map = simple_sourcemap(&inputs, &[Some(0), Some(0), Some(1), Some(1), None]);
+    let admit = |src: &str| admit_bundle_with_origins(src, &map, &inputs, Default::default());
+    for name in ["top", "window"] {
+        let bundle = format!(
+            "function pump() {{ return false; }}\n\
+             function measure() {{ return 1; }}\n\
+             async function height(n) {{ const {name} = Math.round(n); return {name} > 0 ? {name} : measure(); }}\n\
+             function outside() {{ return 0; }}\n\
+             export {{ pump as __exactLocalPump, height }};\n"
+        );
+        let (output, _, counts) = admit(&bundle).unwrap();
+        assert_eq!(output, bundle);
+        assert_eq!(counts.admit_segments, 2);
+
+        let exported = bundle
+            .replace(
+                "function outside() { return 0; }",
+                &format!("const {name} = 0;"),
+            )
+            .replace("height };", &format!("height, {name} as value }};"));
+        assert_eq!(admit(&exported).unwrap().0, exported);
+
+        let free = bundle.replace("return 0;", &format!("return {name};"));
+        let err = admit(&free).unwrap_err();
+        assert!(err.message.contains(&format!("`{name}` in app")), "{err}");
+        assert!(err.message.contains("bundle line 4"), "{err}");
+        let dep = bundle.replace("return 1;", &format!("return {name};"));
+        let (rewritten, _, _) = admit(&dep).unwrap();
+        assert!(rewritten.contains(&format!("ExactForbiddenGlobalError(\"{name}\")")));
+    }
+}
+
+#[test]
 fn seeded_origin_attribution_separates_app_and_node_modules() {
     let bundle = concat!(
         "function depWidth() {\n",

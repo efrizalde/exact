@@ -173,6 +173,7 @@ fn swift_files_are_formatted() {
         "native-views",
         "glass",
         "shadow",
+        "system-bars",
         "motion",
         "list-placement",
         "tabs",
@@ -461,19 +462,25 @@ fn retired_swift_seeds_have_full_out_of_band_parity() {
 }
 
 #[test]
-fn startup_and_input_count_toward_total_swift_and_presenters_count_toward_both_limits() {
+fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits() {
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
     for reader in [
         "OriginStartup.swift",
         "LaunchMark.swift",
         "LinkOffer.swift",
+        "SessionChain.swift",
+        "NativeChain.swift",
         "FieldKeys.swift",
     ] {
         assert!(
-            NON_APPLIER.contains(&reader),
-            "{reader} only reads the scene"
+            host.join(reader).is_file(),
+            "{reader} belongs to the Swift host"
         );
+        assert!(NON_APPLIER.contains(&reader), "{reader} observes the host");
     }
     for presenter in [
+        "Chrome.swift",
+        "Style.swift",
         "DragLinks.swift",
         "TextArea.swift",
         "Field.swift",
@@ -481,6 +488,10 @@ fn startup_and_input_count_toward_total_swift_and_presenters_count_toward_both_l
         "SearchResults.swift",
         "Inspector.swift",
     ] {
+        assert!(
+            host.join(presenter).is_file(),
+            "{presenter} belongs to the Swift host"
+        );
         assert!(
             !NON_APPLIER.contains(&presenter),
             "{presenter} applies revisions"
@@ -576,18 +587,17 @@ fn apple_multi_window_and_split_host_w1_invariants_hold_1212_003() {
     assert!(!split.contains("defaultSidebarWidth"));
 
     // 3. Retired ModalOnCompact groups are dismissed & cleared before column sync.
-    let dismiss_pos = nav
-        .find("modals.retire(")
-        .filter(|&pos| {
-            nav[pos + "modals.retire(".len()..]
-                .trim_start()
-                .starts_with("keeping:")
-        })
-        .expect("modals.retire(keeping: ...) call in presentEntries");
-    let sync_pos = nav
-        .find("syncSplitColumns(")
-        .expect("syncSplitColumns call in presentEntries");
-    assert!(dismiss_pos < sync_pos);
+    let method = |signature: &str| {
+        let (_, body) = nav.split_once(signature).unwrap();
+        body.split_once("\n  }").unwrap().0
+    };
+    let present = method("func presentEntries(");
+    let (before_sync, _) = present.split_once("syncSplitColumns(").unwrap();
+    assert!(before_sync.contains("retireModals(keeping: desiredModalGroups,"));
+    let retire = method("private func retireModals(");
+    let (before_dismiss, arguments) = retire.split_once("modals.retire(").unwrap();
+    assert!(before_dismiss.contains("clearModalInteractiveState(group, nav)"));
+    assert!(arguments.trim_start().starts_with("keeping: keeping,"));
 
     // 4. WindowHost tracks committedScene, rejects exact:new:*, uses exact.window.open, and
     // defers single-window fallback via DispatchQueue.main.async.
@@ -1058,11 +1068,27 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     let tabs = include_str!("../tabs/TabBarHost.swift");
     assert!(tabs.contains("var searchAssigned = false"));
     assert!(tabs.contains("if spec.isSearch && !searchAssigned"));
-    assert!(tabs.contains("if #unavailable(iOS 18.4), let barItems = tbc.tabBar.items"));
+    // On iOS 18.0–18.3, disabling the last authored tab must leave UIKit’s More item enabled.
+    assert!(tabs.contains("items.count < slotControllers.count ? items.dropLast() : items[...]"));
+    let (_, legacy_tabs) = tabs
+        .split_once("if #unavailable(iOS 18.4), let barItems = authoredItems(in: tbc)")
+        .unwrap();
+    assert!(legacy_tabs.contains("barItems[idx].isEnabled = !spec.disabled"));
     assert!(tabs.contains("view.autoresizingMask = []"));
     assert!(tabs.contains("layer.removeFromSuperlayer()"));
     assert!(tabs.contains("multiColumn = session.splitColumnCount(outletNode) > 1"));
-    assert!(tabs.contains("if selectedTabIndex >= 0 && selectedTabIndex < slotControllers.count"));
+    let fallback = tabs
+        .split_once("private func activeContainerController(")
+        .unwrap()
+        .1
+        .split_once("\n  }")
+        .unwrap()
+        .0;
+    assert!(fallback.contains("if slotControllers.indices.contains(selectedTabIndex)"));
+    assert!(fallback.contains("return slotControllers[selectedTabIndex]"));
+    assert!(fallback
+        .trim_end()
+        .ends_with("return slotControllers.first"));
 
     // 4. SceneTextArea: FieldCompletion + FieldKeys support, UIScrollView exclusions, recycle reset.
     let area = include_str!("../swift/TextArea.swift");
@@ -1198,6 +1224,7 @@ class UIViewController {}
 FALLBACK
 SUPPORT
 struct UIWindowScene {}
+func makeWindowScreen(_ scene: UIWindowScene) -> ScreenController { ScreenController() }
 struct Context { let url: URL }
 struct Options { let userActivities: [NSUserActivity]; let urlContexts: [Context] }
 struct Session { let stateRestorationActivity: NSUserActivity? }

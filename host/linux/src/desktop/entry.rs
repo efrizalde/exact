@@ -1,0 +1,139 @@
+use super::api;
+use std::ffi::OsString;
+
+/// Immutable launch input. The running engine owns the current URL.
+#[derive(Clone, Default)]
+pub struct LaunchUrl(Option<String>);
+
+impl LaunchUrl {
+    pub fn split(args: &[OsString]) -> Result<(Self, &[OsString]), String> {
+        if !args.iter().any(|arg| arg == "--url") {
+            return Ok((Self::default(), args));
+        }
+        let usage = "Use --url /path?query by itself with a local application path.";
+        let [flag, raw] = args else {
+            return Err(usage.into());
+        };
+        let path = raw.to_str().ok_or(usage)?;
+        if flag != "--url"
+            || path.len() > 8192
+            || !path.starts_with('/')
+            || path.starts_with("//")
+            || path.contains(['#', '\\'])
+            || path.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(usage.into());
+        }
+        Ok((Self(Some(path.into())), &[]))
+    }
+
+    #[cfg(feature = "signed-updates")]
+    pub fn explicit(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn url(&self) -> &str {
+        self.0.as_deref().unwrap_or("/")
+    }
+
+    pub fn check(&self, plan: &exact_plan::Plan) -> Result<(), String> {
+        let Some(path) = self.0.as_deref() else {
+            return Ok(());
+        };
+        if plan.router.is_none() {
+            return if path == "/" {
+                Ok(())
+            } else {
+                Err("Use / for an application without routes.".into())
+            };
+        }
+        let (routes, _) = (exact_core_plan::ROUTES.launch)(plan, path)?;
+        // The launch table records some refusals alongside a fallback root.
+        if routes.launch_refusal().is_some() || routes.canonical_url(path).is_err() {
+            return Err("Use a path and query declared by this application.".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Package<B = Vec<u8>>(B);
+
+impl<B: AsRef<[u8]>> Package<B> {
+    pub(super) fn decode<T>(
+        self,
+        read: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<T, String> {
+        read(self.0.as_ref())
+    }
+}
+
+pub(super) fn package(
+    provider: api::Provider,
+) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
+    package_for::<false>(provider)
+}
+
+pub(super) fn package_for<const MOTION: bool>(
+    provider: api::Provider,
+) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (entry, args) = LaunchUrl::split(&args)?;
+    if args.len() == 1 && args[0] == "--protocol" {
+        println!("{}", provider.protocol());
+        return Ok(None);
+    }
+    let dev = args.len() == 1 && args[0] == "--dev";
+    let path = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("app.exact");
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(feature = "activities")]
+    if provider == api::Provider::Activities && args.len() == 1 && args[0] == "--verify" {
+        api::activity::decode(&bytes)?;
+        return Ok(None);
+    }
+    #[cfg(feature = "activity-queries")]
+    if provider == api::Provider::ActivityQueries && args.len() == 1 && args[0] == "--verify" {
+        api::activity::decode_queries(&bytes, &path.with_file_name(api::live::FILE))?;
+        return Ok(None);
+    }
+    #[cfg(feature = "facts")]
+    if provider.is_facts() && args.len() == 1 && args[0] == "--verify" {
+        api::delivery::decode_for(&bytes, provider)?;
+        return Ok(None);
+    }
+    #[cfg(feature = "queries")]
+    let queries = match provider {
+        api::Provider::Queries => true,
+        #[cfg(feature = "query-clock")]
+        api::Provider::TimedQueries => true,
+        _ => false,
+    };
+    #[cfg(feature = "queries")]
+    if queries && args.len() == 1 && args[0] == "--verify" {
+        api::live::decode(&bytes, &path.with_file_name(api::live::FILE), provider)?;
+        return Ok(None);
+    }
+    #[cfg(feature = "script")]
+    if matches!(
+        provider.base(),
+        api::Provider::Script | api::Provider::Documents
+    ) && args.len() == 1
+        && args[0] == "--verify"
+    {
+        api::script::decode_window::<MOTION>(&bytes, provider)?;
+        return Ok(None);
+    }
+    #[cfg(feature = "providers")]
+    if provider == api::Provider::Providers && args.len() == 1 && args[0] == "--verify" {
+        return Ok(Some((Package(bytes), false, entry)));
+    }
+    if !args.is_empty() && !dev {
+        return Err("unexpected Linux host arguments".into());
+    }
+    Ok(Some((Package(bytes), dev, entry)))
+}
+
+#[cfg(test)]
+#[path = "../../tests/desktop/entry.rs"]
+mod tests;

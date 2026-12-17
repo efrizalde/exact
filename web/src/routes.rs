@@ -1237,6 +1237,7 @@ pub(crate) fn session(
         private,
         kept_windows,
     )?;
+    source = select_template(&source, "overlay-scroll", overlay);
     if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
         source = checked_route_hooks(source, PLAIN_HEADING)?;
         // Preserve the shorter Brotli spelling for each existing pane selection.
@@ -1391,11 +1392,14 @@ pub(crate) fn entry_frame(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn visit_state(_plan: &Plan) -> bool {
     false
 }
-pub(crate) fn commit_call(routed: bool, _visit: bool) -> &'static str {
-    if routed {
-        "routeCommit();"
-    } else {
+pub(crate) fn commit_call(plan: &Plan, routed: bool) -> &'static str {
+    if !routed {
         ""
+    } else if plan.facts.covered_regions.get() && commit_blurs(plan) {
+        // After patching, blur can navigate before the history write. Give that turn its own undo log.
+        "const undo=cacheUndo;cacheUndo=null;try{routeCommit()}finally{cacheUndo=undo}"
+    } else {
+        "routeCommit();"
     }
 }
 pub(crate) fn visit_runtime(_: &[usize], _: usize, _: bool, _: &str) -> String {

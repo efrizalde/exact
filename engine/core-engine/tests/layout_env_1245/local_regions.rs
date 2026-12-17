@@ -448,3 +448,260 @@ fn duo_arrange_options_follow_the_visit_and_release_with_the_capability() {
     assert_eq!(payload(&scene, root), None);
     assert_eq!(payload(&scene, next), None);
 }
+
+/// A visit's first keyed child owns its fit detent. A sibling with the
+/// same key can receive a controller allocation without inheriting it.
+#[test]
+fn only_the_presented_owner_uses_the_fit_detent() {
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+    order "/order" modal detents="fit-content,large"
+component App
+  action dismiss
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="dismiss" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` position="absolute" inset=0
+        else
+          column navigationKey=`${e.id}` position="absolute" top=0 left=0 width="100%" testId="sheet"
+            column height=120
+          column navigationKey=`${e.id}` position="absolute" top=0 left=0 width="100%" testId="peer"
+            column height=120
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    engine.open("/order").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let sheet = mounted(&mut engine, &scene, "sheet");
+    let peer = mounted(&mut engine, &scene, "peer");
+    assert!(scene
+        .entries()
+        .iter()
+        .any(|(e, _)| e.node == sheet.node && e.modal_group != 0));
+    for top in [47., 22.] {
+        let sample = OwnerSample {
+            width: 400.,
+            height: 600.,
+            safe_area: SafeAreaInsets {
+                top,
+                ..Default::default()
+            },
+            cover: 0,
+        };
+        for id in [sheet, peer] {
+            assert_eq!(
+                engine.update_controller(id, sample, None, [16., 16.]),
+                Verdict::Accepted
+            );
+            sync_snapshot(&mut engine, &mut scene);
+        }
+        assert_eq!(
+            node_frame(&mut engine, &scene, "sheet"),
+            (0., top, 400., 120.)
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "peer"),
+            (0., top, 400., 600. - top)
+        );
+    }
+}
+
+#[test]
+fn duo_row_tracks_the_keyboard_and_the_trailing_strip_independently() {
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  view
+    main interactive-widget="resizes-content" width="100%" height="100%" testId="window"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="page"
+          column position="absolute" inset=0 -exact-safe-area-ignore="container keyboard" testId="probe"
+          column flex=1
+          row height=40 -exact-safe-area-ignore="container left right" testId="sides"
+          row height=84 align-items="flex-end" testId="row"
+            column flex=1 height=84 testId="ordinary"
+            column flex=1 height=84 -exact-safe-area-ignore="container bottom" testId="container"
+            column flex=1 height=84 -exact-safe-area-ignore="keyboard bottom" testId="keyboard"
+            column flex=1 height=84 -exact-safe-area-ignore="bottom" testId="both"
+            column width=44 height=44 -exact-safe-area-ignore="container bottom align bottom" testId="aligned"
+"#,
+    );
+    let sample = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let page = mounted(&mut engine, &scene, "page");
+    let down = [840., 840., 874., 840., 874., 874.];
+    let up = [546., 546., 546., 840., 874., 546.];
+    for (keys, right, bottoms) in [
+        (0., 0., down),
+        (328., 0., up),
+        (0., 0., down),
+        (0., 84., down),
+        (328., 84., up),
+        (328., 0., up),
+        (0., 0., down),
+    ] {
+        let owner = OwnerSample {
+            width: 402.,
+            height: 874.,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                top: 62.,
+                right,
+                bottom: 34.,
+                left: 0.,
+            },
+        };
+        assert_eq!(
+            engine.update_owner_with_keyboard(page, Some(owner), keys),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        let (left, top, width, height) = node_frame(&mut engine, &scene, "page");
+        let row_top = top + node_frame(&mut engine, &scene, "row").1;
+        let [ordinary, container, keyboard, both, aligned] =
+            ["ordinary", "container", "keyboard", "both", "aligned"].map(|name| {
+                let (_, y, _, h) = node_frame(&mut engine, &scene, name);
+                row_top + y + h
+            });
+        assert_eq!(
+            [top + height, ordinary, container, keyboard, both, aligned],
+            bottoms,
+            "keyboard {keys}, strip {right}"
+        );
+        assert_eq!(node_frame(&mut engine, &scene, "aligned").3, 44.);
+        assert_eq!(node_frame(&mut engine, &scene, "window").3, 874.);
+        assert_eq!((left, width), (0., 402. - right));
+        let (x, _, w, _) = node_frame(&mut engine, &scene, "sides");
+        assert_eq!((left + x, w), (0., 402.));
+        assert_eq!(
+            node_frame(&mut engine, &scene, "probe"),
+            (-left, -top, 402., 874.)
+        );
+        let mut local = |id| {
+            let node = mounted(&mut engine, &scene, id);
+            engine.local_safe_area(node).unwrap()
+        };
+        assert_eq!(local("probe"), owner.safe_area);
+        assert_eq!(local("sides").right, right);
+        assert_eq!(local("container").bottom, if keys == 0. { 34. } else { 0. });
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
+    use exact_core_plan::NativeBand;
+    use exact_engine_api::Event;
+    use exact_scene::ScrollPolicy;
+
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    engine.open("/safe-areas/scroll-policies").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "screen-sa-scroll-policies");
+    let port = mounted(&mut engine, &scene, "sa-scroll-list");
+    let edge = |engine: &mut CoreEngine, scene: &Snapshot| {
+        node_text(engine, scene, "sa-scroll-vertical-bar-edge")
+    };
+    assert_eq!(
+        edge(&mut engine, &scene),
+        "Preferred vertical bar edge  unavailable"
+    );
+    let top = 82.;
+    let bottom = 34.;
+    let safe_area = SafeAreaInsets {
+        top,
+        bottom,
+        right: 84.,
+        left: 0.,
+    };
+    let band = NativeBand {
+        frame: [0., 0., 466., 678.],
+        insets: [top, 84., bottom, 0.],
+        vertical_bar_edge: 2,
+        available: 1,
+        ..Default::default()
+    };
+    let allocation = OwnerSample {
+        width: 466.,
+        height: 678.,
+        cover: 1,
+        safe_area,
+    };
+    assert_eq!(
+        engine.update_controller_chain(
+            owner,
+            allocation,
+            None,
+            [0.; 2],
+            Default::default(),
+            &[band]
+        ),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    // The system preference need not agree with the wider physical inset.
+    assert_eq!(
+        edge(&mut engine, &scene),
+        "Preferred vertical bar edge  leading"
+    );
+    let read = |engine: &mut CoreEngine, scene: &Snapshot| {
+        node_text(engine, scene, "sa-scroll-adjusted-verdict")
+    };
+    assert_ne!(read(&mut engine, &scene), "as expected");
+    let supply = |engine: &mut CoreEngine, scene: &mut Snapshot, t, b| {
+        let inset = SafeAreaInsets {
+            top: t,
+            bottom: b,
+            ..Default::default()
+        };
+        assert_eq!(
+            engine.update_scroll_geometry(scene.header.revision, port, Some(inset)),
+            Verdict::Accepted
+        );
+        sync_snapshot(engine, scene);
+    };
+    supply(&mut engine, &mut scene, top, bottom);
+    assert_eq!(read(&mut engine, &scene), "as expected");
+    for (name, mode, extra) in [
+        ("sa-scroll-mode-scrollable-axes", 2, 0.),
+        ("sa-scroll-mode-always", 3, 0.),
+        ("sa-scroll-mode-never", 4, 0.),
+        ("sa-scroll-authored", 4, 20.),
+        ("sa-scroll-indicators", 4, 20.),
+        ("sa-scroll-mode-automatic", 1, 20.),
+    ] {
+        let node = node_id(&mut engine, name);
+        engine.post(Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        let policy = scene.row::<ScrollPolicy>(port.node).unwrap().0;
+        assert_eq!(
+            (policy.mode, policy.content_top, policy.content_bottom),
+            (mode, extra, extra)
+        );
+        if name == "sa-scroll-authored" {
+            assert_ne!(read(&mut engine, &scene), "as expected");
+            supply(&mut engine, &mut scene, top + extra, bottom);
+            assert_ne!(read(&mut engine, &scene), "as expected");
+            supply(&mut engine, &mut scene, top + extra, bottom + extra);
+        }
+        if name == "sa-scroll-indicators" {
+            assert_eq!(policy.indicators, 2);
+        }
+        assert_eq!(read(&mut engine, &scene), "as expected");
+    }
+}

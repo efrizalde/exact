@@ -423,6 +423,12 @@ pub(crate) fn run_on_by<G: Game>(
             }
         }
         if let Some((at, _)) = lines.next() {
+            #[cfg(debug_assertions)]
+            if !command.capture_at.is_empty() {
+                return Err(format!(
+                    "script tick {at} is past the earliest shot at {end}; fix: move the earliest shot to the last script event or give later shots their own script"
+                ));
+            }
             return Err(format!(
                 "script tick {at} is past the run's end at {end}; fix: raise --ticks"
             ));

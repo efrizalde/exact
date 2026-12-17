@@ -199,42 +199,31 @@ fn the_paging_columns_recipe_ignores_leave_and_loads_until_the_last_page() {
 
 #[test]
 fn the_long_list_recipe_appends_pages_and_stops_at_the_last() {
-    use crate::exact_runner::{DataError, DataSource, Runner};
     use crate::exact_runner::Kernel;
+    use crate::exact_runner::{DataError, DataSource, Runner};
     use exact_plan::Value;
 
-    struct Pager(usize);
-    impl DataSource for Pager {
-        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-            match source {
-                "loadCatalog" => Ok(Value::record(vec![
-                    Value::list(
-                        (0..self.0 * 10)
-                            .map(|row| {
-                                Value::record(vec![
-                                    Value::str(&(row * 2 + 1).to_string()),
-                                    Value::list(
-                                        (row * 2 + 1..=row * 2 + 2)
-                                            .map(|id| {
-                                                Value::record(vec![
-                                                    Value::str(&id.to_string()),
-                                                    Value::str(&format!("Product {id}")),
-                                                ])
-                                            })
-                                            .collect(),
-                                    ),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                    Value::Bool(self.0 < 3),
-                ])),
-                "nextPage" => {
-                    self.0 += 1;
-                    Ok(Value::record(vec![Value::Bool(true)]))
-                }
-                _ => Err(DataError::UnknownSource(source.into())),
+    #[derive(Default)]
+    struct Pages(Vec<usize>);
+
+    impl DataSource for Pages {
+        fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+            assert_eq!(source, "loadCatalog");
+            let [Value::Number(offset)] = args else {
+                panic!("expected a row offset, got {args:?}")
+            };
+            let row = *offset as usize;
+            self.0.push(row);
+            if self.0 == [0, 1] {
+                return Err(DataError::Unavailable("offline".into()));
             }
+            Ok(Value::record(vec![
+                Value::list(vec![Value::record(vec![
+                    Value::str(&row.to_string()),
+                    Value::list(vec![]),
+                ])]),
+                Value::Bool(row < 2),
+            ]))
         }
     }
     let source = blocks()
@@ -244,18 +233,25 @@ fn the_long_list_recipe_appends_pages_and_stops_at_the_last() {
         .body;
     let mut runner = Runner::boot(
         contract::compile(&source).unwrap(),
-        Pager(1),
+        Pages::default(),
         Kernel::with_monospace(),
         Default::default(),
         "/",
     )
     .unwrap();
-    assert_eq!(runner.collections()[0].count, 10);
-    for pages in [2, 3, 3] {
-        runner.act("loadMore", vec![]).unwrap();
-        assert_eq!(runner.data().0, pages);
-        assert_eq!(runner.collections()[0].count, pages * 10);
+    // The final row holds the loading and retry controls.
+    assert_eq!(runner.collections()[0].count, 2);
+    for (action, rows) in [
+        ("loadMore", 2), // Offline. The loaded row stays in place.
+        ("loadMore", 2), // Only an explicit retry can repeat the request.
+        ("tryAgain", 3),
+        ("loadMore", 4),
+        ("loadMore", 4),
+    ] {
+        runner.act(action, vec![]).unwrap();
+        assert_eq!(runner.collections()[0].count, rows);
     }
+    assert_eq!(runner.data().0, [0, 1, 1, 2]);
 }
 
 #[test]
@@ -375,7 +371,6 @@ fn every_contract_example_in_the_guides_compiles_and_every_test_parses() {
             ("editable-rows.md", 3),
             ("keyboard-and-focus.md", 1),
             ("list-rows.md", 2),
-            ("long-lists.md", 1),
             ("motion.md", 1),
             ("random-and-shuffle.md", 1),
             ("responsive-columns.md", 4),

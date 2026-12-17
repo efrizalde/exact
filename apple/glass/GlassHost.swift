@@ -412,7 +412,7 @@ final class GlassHost {
     if row.tinted != 0 && ((row.tint_light & 0xFF) != 0 || (row.tint_dark & 0xFF) != 0) {
       config.baseBackgroundColor = dynamicColor(light: row.tint_light, dark: row.tint_dark)
     }
-    button.configuration = config
+    button.applySceneConfiguration(config)
   }
 
   /// Dynamic `UIColor` that automatically resolves against the view's effective `UITraitCollection`

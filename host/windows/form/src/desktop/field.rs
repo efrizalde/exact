@@ -99,12 +99,13 @@ pub(super) struct Control {
     store: RefCell<ComObject<Store>>,
     multiline: bool,
     submit: bool,
+    spellcheck: bool,
     pending: Cell<Option<Pending>>,
     wheel: Cell<i32>,
     drag_point: Cell<Option<LPARAM>>,
     drag_timer: Cell<usize>,
     word_drag: Cell<Option<([usize; 2], EditTarget)>>,
-    line: Line,
+    pub(super) line: Line,
 }
 
 impl Control {
@@ -170,6 +171,7 @@ impl Control {
             store: RefCell::new(store),
             multiline: face.multiline,
             submit: face.submit,
+            spellcheck: face.spellcheck,
             pending: Cell::default(),
             wheel: Cell::default(),
             drag_point: Cell::default(),
@@ -198,6 +200,13 @@ impl Control {
         Ok(())
     }
 
+    pub(super) fn fit_text(&self, scale: f32, dpi: u32, area: RECT) -> Result<()> {
+        // A fixed box must still show a full row between its focus borders.
+        let room = (area.bottom - area.top - 4) as f32;
+        let limit = room / (22. * dpi as f32 / 96.);
+        self.store().set_text_scale(scale.min(limit.max(1.)))
+    }
+
     pub(super) fn set_limit(&self, limit: Option<u32>) {
         let units = limit.map_or(i32::MAX as usize, |n| n as usize);
         match &self.private {
@@ -219,7 +228,11 @@ impl Control {
 
     fn post(&self, window: &Window, mut edit: Edit) -> Result<()> {
         edit.displayed = self.revision.get();
-        window.post(Event::Edit(edit))
+        window.post(Event::Edit(edit))?;
+        if self.active.borrow().is_some() {
+            unsafe { window.reveal_area(self.area.get(), None)? };
+        }
+        Ok(())
     }
 
     fn flush(&self, window: &Window) -> Result<()> {
@@ -252,6 +265,7 @@ impl Control {
             self.post(window, edit)?;
         }
         let display = private.password.borrow().display(self.hwnd)?;
+        display.set_text_scale(self.store().text_scale())?;
         self.store.replace(display);
         Ok(())
     }
@@ -284,8 +298,12 @@ impl Control {
                     return Ok(false);
                 }
                 if Self::try_move(&store, motion, extend, count)? {
-                    if request_rows {
+                    if request_rows || store.caret_in_last_view() {
                         self.paint()?;
+                    } else {
+                        // Let the next paint redirect the worker without
+                        // submitting intermediate positions in a key burst.
+                        InvalidateRect(Some(self.hwnd), None, false).ok()?;
                     }
                     return Ok(true);
                 }
@@ -428,13 +446,16 @@ impl Control {
         let unit = |n: i32| (n * dpi as i32 + 48) / 96;
         let mut content = rect;
         content.left = unit(HORIZONTAL_PADDING);
-        content.top = if self.multiline {
-            unit(8)
-        } else {
-            ((content.bottom - unit(21)) / 2).max(2)
+        let store = self.store();
+        let text = store.text_scale() * dpi as f32 / 96.;
+        let center = |height: f32| ((rect.bottom - (height * text).round() as i32) / 2).max(2);
+        content.top = match (self.multiline, store.text_scale() > 1.) {
+            (true, true) => unit(8).min(center(22.)),
+            (true, false) => unit(8),
+            (false, _) => center(21.),
         };
         content.right -= unit(HORIZONTAL_PADDING);
-        content.bottom -= if self.multiline { unit(8) } else { 2 };
+        content.bottom -= if self.multiline { content.top } else { 2 };
         let visible = content.right > content.left && content.bottom > content.top;
         if matches!(request, Draw::Full) {
             let dc = GetDC(Some(self.hwnd));
@@ -445,17 +466,12 @@ impl Control {
                 ExcludeClipRect(dc, content.left, content.top, content.right, content.bottom);
             }
             let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
-            SetDCBrushColor(dc, COLORREF(0xffffff));
+            let colors = self.line.contrast();
+            SetDCBrushColor(dc, colors.map_or(COLORREF(0xffffff), |c| c.paper));
             FillRect(dc, &rect, brush);
             let focused = GetFocus() == self.hwnd;
-            SetDCBrushColor(
-                dc,
-                if focused {
-                    COLORREF(0x765f16)
-                } else {
-                    COLORREF(0xd6cbc2)
-                },
-            );
+            let border = COLORREF(if focused { 0x765f16 } else { 0xd6cbc2 });
+            SetDCBrushColor(dc, colors.map_or(border, |c| c.text));
             FrameRect(dc, &rect, brush);
             if focused {
                 let _ = InflateRect(&mut rect, -1, -1);
@@ -464,7 +480,6 @@ impl Control {
             ReleaseDC(Some(self.hwnd), dc);
         }
         if visible {
-            let store = self.store();
             let (scroll, key) = match request {
                 Draw::Navigate(motion) => {
                     return self.line.paint_for_navigation(&store, content, dpi, motion)
@@ -498,6 +513,9 @@ impl Control {
     }
 
     pub unsafe fn invalidate(&self, msg: u32) -> Result<()> {
+        if self.active.borrow().is_some() {
+            self.store().clear_caret()?;
+        }
         if matches!(msg, WM_FONTCHANGE | WM_SETTINGCHANGE) {
             self.store().invalidate_layout();
         } else {
@@ -726,13 +744,17 @@ impl Control {
             changed |= self.character(window, unit, count)?;
             // Each edit belongs to the frame shown before this input.
             window.install()?;
-            if units >= remaining || self.private.is_some() || window.closing.get() {
+            if units >= remaining || self.private.is_some() || window.closing() {
                 break None;
             }
             remaining -= units;
             let Some(peeked) = next() else { break None };
-            // Peeking can dispatch a synchronous focus change.
-            if peeked.hwnd != self.hwnd || peeked.message != WM_CHAR || GetFocus() != self.hwnd {
+            // A sent close or focus change can run inside PeekMessage.
+            if window.closing()
+                || peeked.hwnd != self.hwnd
+                || peeked.message != WM_CHAR
+                || GetFocus() != self.hwnd
+            {
                 break Some(peeked);
             }
             msg = peeked;
@@ -740,9 +762,13 @@ impl Control {
         Ok((following, changed))
     }
 
-    pub(super) unsafe fn prepare_back(&self, window: &Window) -> Result<bool> {
+    pub(super) unsafe fn finish_input(&self, window: &Window) -> Result<()> {
         self.resume(window, true)?;
-        self.flush(window)?;
+        self.flush(window)
+    }
+
+    pub(super) unsafe fn prepare_back(&self, window: &Window) -> Result<bool> {
+        self.finish_input(window)?;
         let store = self.store();
         if GetFocus() != self.hwnd || store.edit_target().is_none() {
             return Ok(false);
@@ -860,6 +886,7 @@ impl Control {
                     VK_END => Motion::End,
                     _ => return Ok(false),
                 };
+                window.reveal_area(self.area.get(), None)?;
                 if !self.buffer(window, Input::Move(motion, shift, count))? {
                     self.navigate(motion, shift, count)?;
                     self.paint()?;
@@ -908,8 +935,14 @@ impl Control {
             self.resume(window, true)?;
         }
         match msg {
+            REVEAL_RANGE => {
+                window.reveal_area(self.area.get(), Some(w.0 != 0))?;
+                InvalidateRect(Some(self.hwnd), None, false).ok()?;
+                return Ok(LRESULT(1));
+            }
             WM_SETFOCUS => {
                 window.last.set(self.hwnd);
+                window.reveal()?;
                 let active = if self.private.is_some() {
                     Active::Secure(Focus::acquire(self.hwnd)?)
                 } else {
@@ -970,19 +1003,8 @@ impl Control {
                 }
             }
             WM_MOUSEWHEEL if self.multiline => {
-                let units = self.wheel.get() - (w.0 >> 16) as i16 as i32;
-                self.wheel.set(units % WHEEL_DELTA as i32);
-                let steps = units / WHEEL_DELTA as i32;
-                if steps != 0 {
-                    let mut lines = 0u32;
-                    SystemParametersInfoW(
-                        SPI_GETWHEELSCROLLLINES,
-                        0,
-                        Some(std::ptr::from_mut(&mut lines).cast()),
-                        Default::default(),
-                    )?;
-                    // A page is UINT_MAX. The viewport caps scrolling at its height.
-                    let lines = steps.saturating_mul(lines.min(i32::MAX as u32) as i32);
+                let lines = wheel_lines(&self.wheel, w, i32::MAX)?;
+                if lines != 0 {
                     self.draw(Draw::Scroll(lines))?;
                 }
             }

@@ -23,11 +23,16 @@ pub struct SelectedPlan {
     pub visual_effects: bool,
     pub snap: bool,
     pub scroll_indicators: bool,
+    pub scroll_policy: bool,
+    pub scroll_geometry: bool,
     pub scroll: bool,
     pub virtual_lists: bool,
     pub pinned_headers: bool,
     pub grouped_rows: bool,
     pub viewport: bool,
+    pub window_content_insets: bool,
+    pub screen_insets: bool,
+    pub native_chain: bool,
     pub opening_cover: bool,
     pub window_page: bool,
     pub window_name: bool,
@@ -172,22 +177,8 @@ fn plan_uses_form_controls(plan: &Plan) -> bool {
         if n.node_type != NodeType::Control as u8 {
             return false;
         }
-        let ty = n
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Type as u16)
-            .last()
-            .and_then(|b| {
-                let (bytes, _) = plan.read_code(plan.code(b.expr));
-                let mut r = exact_plan::bytes::Reader::new(bytes);
-                let op = r.u8().ok().and_then(exact_plan::Opcode::from_wire)?;
-                if op == exact_plan::Opcode::Str {
-                    r.u32().ok().map(|s| plan.str(exact_plan::StrId(s)))
-                } else {
-                    None
-                }
-            });
+        let ty = exact_apple_tool::admit::last_prop(plan, &n, PropId::Type)
+            .and_then(|b| selection::literal_string(plan, b.expr));
         !matches!(ty, Some("button" | "progress"))
     })
 }
@@ -360,7 +351,7 @@ pub(crate) fn select_with_modules(
     let custom_fonts = exact_core_link::plan_uses_custom_fonts(plan);
     let typography =
         selection::typography(plan) || exact_core_link::plan_uses_font_typography(plan);
-    let reveal = exact_core_plan::any_command(plan, |name, _| name == "scrollIntoView");
+    let reveal = exact_core_link::plan_uses_element_scroll(plan);
     let share = exact_core_plan::any_command(plan, |name, _| name == "share");
     let open_url = exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 1);
     let host_commands =
@@ -419,7 +410,8 @@ pub(crate) fn select_with_modules(
     let webview = crate::reader::selected(plan);
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
-    let viewport = selection::appkit_viewport(plan);
+    let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
+    let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
     let mouse_press = takes_mouse_record(plan);
     let pointer = plan.handlers.iter().any(|h| {
         use exact_plan::EventKind::{Pan, Pointerdown, Pointermove, Pointerup};
@@ -466,7 +458,13 @@ pub(crate) fn select_with_modules(
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
+    let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
+        .iter()
+        .any(|&key| plan_uses_prop(plan, key));
+    let scroll_geometry = selection::geometry_scroll(plan);
     let native_hints = native_views
+        || scroll_geometry
+        || scroll_policy
         || image_events.any()
         || growing_textarea
         || focus_ring_override
@@ -634,6 +632,8 @@ pub(crate) fn select_with_modules(
         visual_effects,
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
+        scroll_policy,
+        scroll_geometry,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
             .bindings
@@ -642,6 +642,9 @@ pub(crate) fn select_with_modules(
         scroll,
         virtual_lists,
         viewport,
+        window_content_insets,
+        screen_insets,
+        native_chain: selection::native_chain(plan),
         // Only the first unconditional root is known before the worker opens its URL.
         opening_cover: worker_engine
             && viewport
@@ -818,11 +821,16 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         visual_effects: true,
         snap: true,
         scroll_indicators: true,
+        scroll_policy: true,
+        scroll_geometry: true,
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,
         grouped_rows: true,
         viewport: true,
+        window_content_insets: true,
+        screen_insets: true,
+        native_chain: true,
         opening_cover: false,
         window_page: true,
         window_name: true,

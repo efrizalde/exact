@@ -23,7 +23,7 @@ use raw::{find_class, new_byte_array, read_byte_array, throw_refusal};
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub(crate) mod tier2;
 // A module preview also receives external URLs on launch and on reuse.
-#[cfg(any(exact_core_product, feature = "app-modules"))]
+#[cfg(any(exact_core_product, exact_root_settings, feature = "app-modules"))]
 mod window;
 
 pub use gestures::*;
@@ -1109,14 +1109,14 @@ pub unsafe extern "C" fn Java_exact_android_Native_scroll(
     _class: JClass,
     handle: JLong,
     node: JInt,
-    offset_y: JFloat,
+    offset: JFloat,
     now_ms: JLong,
 ) -> JBoolean {
     if handle == 0 {
         return 0;
     }
     let session = &mut *(handle as *mut Session);
-    u8::from(session.scroll(node as u32, f64::from(offset_y), now_ms.max(0) as u64))
+    u8::from(session.scroll(node as u32, f64::from(offset), now_ms.max(0) as u64))
 }
 
 #[no_mangle]

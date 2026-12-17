@@ -465,6 +465,42 @@ mod local {
     }
 
     #[test]
+    fn seeded_repeated_labels_can_follow_other_scripts_or_tabs() -> Result<()> {
+        for phrase in [
+            "Αθήνα 東京 Ελλάδα 新宿 Αθήνα 品川 ",
+            "Москва 서울 центр 한국어 данные 주소 ",
+            "محطة 東京 مدينة 新宿 عاصمة 品川 ",
+            "नाम Адрес पता Город शहर Имя ",
+            "สถานี 東京 เมือง 新宿 จังหวัด 品川 ",
+            "東京역 서울駅 南京駅 경로道 北駅 ",
+            "東京\t新宿\t品川\t北区\t",
+        ] {
+            let mut text: Vec<_> = phrase.repeat(64).encode_utf16().collect();
+            assert!(
+                Table::for_text(&text, None).is_some_and(|t| t.reuse),
+                "{phrase}"
+            );
+            assert!(!frequent(&text[..511]));
+            compare_layout(&text)?;
+            text.splice(32..32, "X🦊".encode_utf16());
+            compare_layout(&text)?;
+        }
+        for draft in [
+            "東京 上海 大阪 南京 京都 北京 ".repeat(64),
+            "한국어 입력 테스트 서울 구로 ".repeat(64),
+            "東京🐱 広島🐼 札幌🐽 ".repeat(64),
+            "1. 東京 2. 新宿 3. 品川 4. 北区 ".repeat(64),
+            "东京 ✓ 新宿 ✗ 広島 ✓ ".repeat(64),
+            (0..256)
+                .map(|n| format!("Москва 北{} ", char::from_u32(0x4e00 + n).unwrap()))
+                .collect(),
+        ] {
+            assert!(!frequent(&draft.encode_utf16().collect::<Vec<_>>()));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn seeded_worker_eligibility_is_independent_of_reuse() {
         let unique = (0..256)
             .map(|n| format!("Bus {n} 北{} ", char::from_u32(0x4e00 + n).unwrap()))
@@ -542,6 +578,7 @@ mod local {
         assert!(Table::for_text(&text[..16_383], Some(&stop)).is_none());
         for s in [
             "עברית كتب ".repeat(2048),
+            "Μόνο עברית ".repeat(2048),
             "Notes on the platform ".repeat(1024),
             (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
             (0..4096)

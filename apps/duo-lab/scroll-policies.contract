@@ -1,0 +1,71 @@
+type Edges = { top: number, right: number, bottom: number, left: number }
+type Controller = { insets: Edges? }
+type Hierarchy = { entries: Controller[]? }
+type ScrollReading = { adjustedContentInset: Edges }
+type PortFrame = { y: number, height: number }
+type BarPreference = { verticalBarEdge: string? }
+type PortReading = { scroll: ScrollReading?, frame: PortFrame?, chrome: BarPreference? }
+
+fn points(n: number) -> number = round(n * 10) / 10
+fn describe(e: Edges) -> string = `${points(e.top)}  ${points(e.right)}  ${points(e.bottom)}  ${points(e.left)}`
+fn routeEdges(c: Hierarchy) -> Edges? = match c.entries { case some(rows) => match rows.at(0) { case some(first) => first.insets, case none => none }, case none => none }
+fn closeTo(a: number, b: number) -> bool = max(a - b, b - a) <= 0.5
+fn verdict(raw: Edges, actual: Edges, extra: number) -> string = closeTo(raw.top + extra, actual.top) && closeTo(raw.bottom + extra, actual.bottom) ? "as expected" : "insets differ"
+fn compare(raw: Edges?, adjusted: Edges?, extra: number) -> string = match raw { case some(r) => match adjusted { case some(a) => verdict(r, a, extra), case none => "Waiting for the scroll view" }, case none => "No controller reading" }
+
+component ScrollPolicies:
+  props:
+    routeKey: string
+  state mode = "automatic"
+  state extra = false
+  state fixed = false
+  state effect = "automatic"
+  action adjust(value: string):
+    mode = value
+  action addMargin:
+    extra = !extra
+  action fixTracks:
+    fixed = !fixed
+  action setEffect(value: string):
+    effect = value
+  resource hierarchy = exactNativeChain("sa-scroll-list") as shape Hierarchy
+  resource port = exactGeometry("sa-scroll-list") as shape PortReading
+  derive owner = routeEdges(hierarchy)
+  derive edge = match port.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unavailable" }, case none => "unavailable" }
+  derive reading = match port.scroll { case some(s) => some(s.adjustedContentInset), case none => none }
+  derive margin = extra ? 20 : 0
+  derive result = compare(owner, reading, margin)
+  view:
+    column navigationKey=routeKey navigationScroll="sa-scroll-list" position="absolute" inset=0 testId="screen-sa-scroll-policies":
+      header:
+        text "Scroll Policies" role="heading" aria-level=1
+      scroll id="sa-scroll-list" testId="sa-scroll-list" flex=1 min-height=0:
+        -exact-scroll-inset-adjustment=mode
+        -exact-scroll-content-inset=(extra ? "20px" : "0px")
+        -exact-scroll-indicator-adjustment=(fixed ? "none" : "auto")
+        -exact-scroll-edge-effect-style=(effect == "soft" ? "top bottom soft" : effect == "hard" ? "top bottom hard" : "top bottom automatic")
+        -exact-scroll-edge-effect-hidden=(effect == "hidden" ? "top bottom" : "none")
+        column padding=16 gap=12:
+          row flex-wrap="wrap" gap=6:
+            for choice in ["automatic", "scrollable-axes", "always", "never"] key=choice:
+              button press=adjust(choice) buttonStyle=(mode == choice ? "filled" : "bordered") aria-pressed=(mode == choice) testId=`sa-scroll-mode-${choice}`:
+                text choice
+          row flex-wrap="wrap" gap=6:
+            button press=fixTracks buttonStyle=(fixed ? "filled" : "bordered") aria-pressed=fixed testId="sa-scroll-indicators":
+              text (fixed ? "Indicators fixed" : "Indicators automatic")
+            button "Add 20 points per edge" press=addMargin buttonStyle=(extra ? "filled" : "bordered") aria-pressed=extra testId="sa-scroll-authored"
+          row flex-wrap="wrap" gap=6:
+            for styleName in ["automatic", "soft", "hard", "hidden"] key=styleName:
+              button press=setEffect(styleName) buttonStyle=(effect == styleName ? "filled" : "bordered") aria-pressed=(effect == styleName) testId=`sa-scroll-effect-${styleName}`:
+                text `Edge: ${styleName}`
+          column gap=4:
+            text `Preferred vertical bar edge  ${edge}` testId="sa-scroll-vertical-bar-edge"
+            text "Insets in points" font-weight=600
+            text "Top, right, bottom, left" color="-exact-secondary-label"
+            text (match owner { case some(o) => `Controller  ${describe(o)}`, case none => "Controller unavailable" }) testId="sa-scroll-raw-value"
+            text (match reading { case some(a) => `Adjusted  ${describe(a)}`, case none => "Adjustment unavailable" }) testId="sa-scroll-adjusted-value"
+            text (match owner { case some(o) => `Expected top ${points(o.top + margin)}, bottom ${points(o.bottom + margin)}`, case none => "Needs a native scroll view" }) testId="sa-scroll-adjusted-expected"
+            text result color=(result == "insets differ" ? "-exact-system-red" : "-exact-label") testId="sa-scroll-adjusted-verdict"
+            text (match port.frame { case some(f) => `List top ${points(f.y)}, height ${points(f.height)}`, case none => "Frame unavailable" }) testId="sa-scroll-frame-value"
+          for n in range(20) key=n:
+            text `Row ${n + 1}` padding=12 background-color="-exact-secondary-background" testId=`sa-scroll-row-${n + 1}`

@@ -1,0 +1,176 @@
+use super::owner_policy;
+use crate::selection;
+
+#[test]
+fn geometry_resource_selects_controller_and_document_observations() {
+    for (field, needs_insets) in [("observations: Observed?", true), ("frame: Rect?", false)] {
+        let source = r#"
+type Rect = { height: number }
+type Insets = { top: number }
+type Observed = { safeArea: Insets? }
+type Box = { available: bool, FIELD }
+component App
+  resource box = exactGeometry("card") as shape Box
+  view
+    column id="card"
+      text `${box.available}`
+"#
+        .replace("FIELD", field);
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(selection::viewport(&plan), needs_insets);
+        assert_eq!(selection::appkit_viewport(&plan), needs_insets);
+        assert_eq!(owner_policy(&plan).enabled, needs_insets);
+        assert!(!owner_policy(&plan).inset_padding);
+        assert!(!owner_policy(&plan).regions);
+        let margins = contract::compile(&source.replace("safeArea:", "layoutMargins:")).unwrap();
+        assert_eq!(owner_policy(&margins).regions, needs_insets);
+    }
+}
+
+#[test]
+fn geometry_resource_selects_native_chain_only_for_an_explicit_reader() {
+    let plan = contract::compile(
+        r#"
+type Chain = { available: bool }
+component Child
+  resource chain = exactNativeChain("target") as shape Chain
+  view
+    text `${chain.available}` id="target"
+component App
+  view
+    Child()
+"#,
+    )
+    .unwrap();
+    assert!(owner_policy(&plan).chain);
+    assert!(owner_policy(&plan).enabled);
+    assert!(!owner_policy(&plan).regions);
+    assert_eq!(selection::appkit_window_insets(&plan), (true, true));
+    let plain = contract::compile("component App\n  view\n    text \"Plain\"\n").unwrap();
+    assert!(!owner_policy(&plain).chain);
+    assert_eq!(selection::appkit_window_insets(&plain), (false, false));
+}
+
+#[test]
+fn geometry_resource_selects_only_the_requested_owner_measurements() {
+    for (field, keyboard) in [
+        ("keyboard: Keys?", true),
+        ("observations: Observed?", true),
+        ("observations: Minimum?", false),
+    ] {
+        let source = r#"
+type Keys = { docked: bool? }
+type Insets = { bottom: number }
+type Observed = { keyboard: Insets? }
+type Minimum = { systemMinimumLayoutMargins: Insets? }
+type Box = { available: bool, FIELD }
+component App
+  resource box = exactGeometry("probe") as shape Box
+  view
+    main
+      text `${box.available}` id="probe"
+"#
+        .replace("FIELD", field);
+        let plan = contract::compile(&source).unwrap();
+        let policy = owner_policy(&plan);
+        assert!(policy.enabled, "{field}");
+        assert_eq!(policy.owner_keyboard, keyboard, "{field}");
+        assert!(!policy.regions && !policy.chain && !policy.inset_padding);
+    }
+}
+
+#[test]
+fn geometry_resource_selects_scroll_sampling_only_for_adjustment_readers() {
+    for (field, selected) in [("scroll: ScrollFact?", true), ("available: bool", false)] {
+        let plan = contract::compile(
+            &r#"
+type Insets = { top: number }
+type ScrollFact = { adjustedContentInset: Insets }
+type Box = { FIELD }
+component App
+  resource box = exactGeometry("port") as shape Box
+  view
+    scroll id="port" height=120
+      text "Item"
+"#
+            .replace("FIELD", field),
+        )
+        .unwrap();
+        let owner = owner_policy(&plan);
+        assert_eq!(owner.scroll_geometry, selected);
+        assert!(!owner.enabled);
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner,
+            scroll: true,
+            viewport: true,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(out.contains("class GeometryScroll:"), selected);
+        assert_eq!(
+            out.contains("exact_session_update_scroll_geometry("),
+            selected
+        );
+        assert_eq!(
+            out.contains("ReportingScrollBase = GeometryScroll"),
+            selected
+        );
+    }
+}
+
+#[test]
+fn authored_scroll_policy_selects_the_existing_viewport_writer() {
+    for (declaration, selected) in [
+        ("", false),
+        (r#"-exact-scroll-inset-adjustment="scrollable-axes""#, true),
+        (r#"-exact-scroll-content-inset="12px 0""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    scroll height=120 {declaration}\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let owner = owner_policy(&plan);
+        assert_eq!(owner.scroll_policy, selected);
+        assert_eq!(owner.enabled, selected);
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner,
+            scroll: true,
+            viewport: true,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(out.contains("ExactSceneScrollPolicy"), selected);
+        assert_eq!(out.contains("exact_session_scroll_terms("), selected);
+        assert!(!out.contains("class GeometryScroll:"));
+    }
+}
+
+#[test]
+fn vertical_bar_read_selects_a_controller_even_without_a_chain_reader() {
+    for (field, enabled) in [
+        ("verticalBarEdge: string?", true),
+        ("overscan: string?", false),
+    ] {
+        let plan = contract::compile(
+            &r#"
+type Chrome = { FIELD }
+type Box = { available: bool, chrome: Chrome? }
+component App
+  resource box = exactGeometry("probe") as shape Box
+  view
+    text `${box.available}` id="probe"
+"#
+            .replace("FIELD", field),
+        )
+        .unwrap();
+        let policy = owner_policy(&plan);
+        assert_eq!(policy.enabled, enabled, "{field}");
+        assert_eq!(policy.vertical_bar, enabled);
+        assert!(!policy.chain);
+        assert!(!policy.owner_keyboard && !policy.regions && !policy.inset_padding);
+        assert!(!selection::native_chain(&plan));
+        assert_eq!(selection::appkit_window_insets(&plan), (false, false));
+    }
+}

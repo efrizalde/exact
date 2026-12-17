@@ -12,6 +12,7 @@ private final class OwnerReport {
   static func forContent(_ content: SceneContent) -> OwnerReport {
     if let report = objc_getAssociatedObject(content, key) as? OwnerReport { return report }
     let report = OwnerReport()
+    watchOwnerEdge(content)
     objc_setAssociatedObject(content, key, report, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return report
   }
@@ -94,10 +95,10 @@ extension SessionView {
     func submit(_ keyboard: UnsafePointer<Float>?) -> Int32 {
       if usesOwnerRegions(self) {
         var regions = FoldHost.sampleRegions(of: content)
-        return exact_session_update_controller_regions(
-          session, id, &report, left, right, keyboard, &regions)
+        return reportController(
+          self, controller, session, id, &report, left, right, keyboard, &regions)
       }
-      return exact_session_update_controller(session, id, &report, left, right, keyboard)
+      return reportController(self, controller, session, id, &report, left, right, keyboard, nil)
     }
     let result: Int32
     if usesOwnerKeyboard(self) {
@@ -112,6 +113,22 @@ extension SessionView {
     if result == 0 { refreshScrollTerms(self, within: content) }
   }
 }
+
+@MainActor
+private func reportController<T: UIView>(
+  _ host: T, _ controller: UIViewController, _ session: UnsafeMutableRawPointer,
+  _ id: ExactContentOwnerId, _ sample: UnsafePointer<ExactOwnerSample>, _ left: Float,
+  _ right: Float,
+  _ keyboard: UnsafePointer<Float>?, _ regions: UnsafePointer<ExactLayoutRegions>?
+) -> Int32 {
+  if let regions {
+    return exact_session_update_controller_regions(
+      session, id, sample, left, right, keyboard, regions)
+  }
+  return exact_session_update_controller(session, id, sample, left, right, keyboard)
+}
+
+@inline(__always) private func watchOwnerEdge<T: UIView>(_: T) {}
 
 @inline(__always) private func usesOwnerRegions<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func usesOwnerKeyboard<T: UIView>(_: T) -> Bool { false }

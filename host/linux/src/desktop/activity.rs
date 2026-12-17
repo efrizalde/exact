@@ -12,6 +12,10 @@ use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use std::path::Path;
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
+#[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+#[path = "activity_remote.rs"]
+mod remote;
+
 struct Row {
     text: String,
     rect: crate::Rect,
@@ -124,6 +128,8 @@ impl Render {
 }
 
 pub(super) enum Event {
+    #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+    Bulletin(remote::Reply),
     Drawn(String, u64),
     Closed(String),
 }
@@ -137,6 +143,8 @@ struct Active {
     entry: Arc<Placement>,
     state: String,
     render: Render,
+    #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+    cursor: Option<remote::Cursor>,
 }
 
 impl Active {
@@ -154,7 +162,7 @@ struct Pending {
     revision: u64,
     limit: f64,
     next: Option<Active>,
-    answer: Answer,
+    answer: Option<Answer>,
 }
 
 pub(crate) struct Service {
@@ -163,6 +171,8 @@ pub(crate) struct Service {
     output: UnboundedSender<Output>,
     active: BTreeMap<String, Active>,
     pending: BTreeMap<String, Pending>,
+    #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+    feeds: BTreeMap<String, remote::Feed>,
     revision: u64,
 }
 
@@ -177,6 +187,8 @@ impl Service {
             output,
             active: BTreeMap::new(),
             pending: BTreeMap::new(),
+            #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+            feeds: BTreeMap::new(),
             revision: 0,
         }
     }
@@ -233,14 +245,14 @@ impl Service {
         }
         let clock = super::wall::Clock::new(&entry.plan)?;
         let render = Render::new(entry, state, clock)?;
-        Ok((
-            id,
-            Some(Active {
-                entry: entry.clone(),
-                state: state_json,
-                render,
-            }),
-        ))
+        let next = Active {
+            entry: entry.clone(),
+            state: state_json,
+            render,
+            #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+            cursor: self.active.get(&id).and_then(|a| a.cursor),
+        };
+        Ok((id, Some(next)))
     }
 
     fn send(&mut self, cmd: Output) -> Result<(), String> {
@@ -253,7 +265,16 @@ impl Service {
         let items = self
             .active
             .iter()
-            .map(|(id, active)| fact(&active.entry.kind, id, &active.state))
+            .map(|(id, active)| {
+                let item = fact(&active.entry.kind, id, &active.state);
+                #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+                if self.feeds.get(&active.entry.kind).is_some_and(|f| f.stale) {
+                    let mut stale = item;
+                    stale["activityState"] = "stale".into();
+                    return stale;
+                }
+                item
+            })
             .collect::<Vec<_>>();
         let json = facts(items);
         if engine.set_activities(true, Some(&json)) != Verdict::Accepted {
@@ -264,6 +285,11 @@ impl Service {
 
     pub(super) fn event(&mut self, event: Event, engine: &mut CoreEngine) -> Result<(), String> {
         let (id, answer) = match event {
+            #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+            Event::Bulletin(reply) => {
+                self.receive(reply)?;
+                return self.publish(engine);
+            }
             Event::Drawn(id, revision) => {
                 if self
                     .pending
@@ -278,7 +304,7 @@ impl Service {
                 }
                 let pending = self.pending.remove(&id).unwrap();
                 self.active.insert(id.clone(), pending.next.unwrap());
-                (id, Some(pending.answer))
+                (id, pending.answer)
             }
             Event::Closed(id) => {
                 let pending = self.pending.remove(&id);
@@ -289,10 +315,11 @@ impl Service {
                     self.send(Output::Close(id.clone()))?;
                 }
                 let answer = pending.and_then(|p| {
+                    let answer = p.answer?;
                     if p.next.is_none() {
-                        Some(p.answer)
+                        Some(answer)
                     } else {
-                        p.answer.give(Err("activity dismissed".into()));
+                        answer.give(Err("activity dismissed".into()));
                         None
                     }
                 });
@@ -312,11 +339,15 @@ impl Service {
             .iter_mut()
             .filter(|(id, _)| !self.pending.contains_key(*id))
             .filter_map(|(_, a)| a.render.deadline(self.origin));
-        self.pending
+        let due = self
+            .pending
             .values()
             .map(|p| p.limit)
             .chain(clocks)
-            .reduce(f64::min)
+            .reduce(f64::min);
+        #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+        let due = due.into_iter().chain(self.feed_deadline()).reduce(f64::min);
+        due
     }
 
     pub(super) fn advance(&mut self, now: f64) -> Result<(), String> {
@@ -332,8 +363,12 @@ impl Service {
                 Some(old) => self.send(old.show(id, 0)?)?,
                 None => self.send(Output::Close(id))?,
             }
-            p.answer.give(Err("activity window timed out".into()));
+            if let Some(answer) = p.answer {
+                answer.give(Err("activity window timed out".into()));
+            }
         }
+        #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+        self.poll(now)?;
         for (id, active) in &mut self.active {
             if !self.pending.contains_key(id)
                 && active
@@ -357,17 +392,21 @@ impl Service {
             Ok(result) => result,
             Err(reason) => return answer.give(Err(reason)),
         };
+        self.stage(id, next, Some(answer));
+    }
+
+    fn stage(&mut self, id: String, next: Option<Active>, answer: Option<Answer>) {
         self.revision += 1;
         let revision = self.revision;
         let output = match &next {
-            Some(a) => match a.show(id.clone(), revision) {
-                Ok(output) => output,
-                Err(reason) => return answer.give(Err(reason)),
-            },
-            None => Output::Close(id.clone()),
+            Some(a) => a.show(id.clone(), revision),
+            None => Ok(Output::Close(id.clone())),
         };
-        if let Err(reason) = self.send(output) {
-            return answer.give(Err(reason));
+        if let Err(reason) = output.and_then(|cmd| self.send(cmd)) {
+            if let Some(answer) = answer {
+                answer.give(Err(reason));
+            }
+            return;
         }
         let limit = self.origin.elapsed().as_secs_f64() * 1000. + 3000.;
         if let Some(old) = self.pending.insert(
@@ -379,7 +418,9 @@ impl Service {
                 limit,
             },
         ) {
-            old.answer.give(Err("activity ended".into()));
+            if let Some(answer) = old.answer {
+                answer.give(Err("activity ended".into()));
+            }
         }
     }
 }
@@ -389,10 +430,12 @@ mod display;
 pub(super) use display::Display;
 
 pub fn installed() -> Result<(), String> {
-    let Some((bytes, dev)) = super::package(api::Provider::Activities)? else {
+    let Some((bundle, dev, entry)) = super::package(api::Provider::Activities)? else {
         return Ok(());
     };
-    show(api::activity::decode(&bytes)?, dev, ())
+    let local = bundle.decode(api::activity::decode)?;
+    entry.check(&local.plan)?;
+    show(local, entry, dev, ())
 }
 
 #[cfg(feature = "activity-queries")]
@@ -410,16 +453,17 @@ pub(super) fn pin(path: &std::path::Path) -> Result<(std::fs::File, std::path::P
 
 #[cfg(feature = "activity-queries")]
 pub fn installed_queries() -> Result<(), String> {
-    let Some((bytes, dev)) = super::package(api::Provider::ActivityQueries)? else {
+    let Some((bundle, dev, entry)) = super::package(api::Provider::ActivityQueries)? else {
         return Ok(());
     };
     let path = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(api::live::FILE);
     let (worker, pinned) = pin(&path)?;
-    let local = api::activity::decode_queries(&bytes, &pinned)?;
+    let local = bundle.decode(|data| api::activity::decode_queries(data, &pinned))?;
+    entry.check(&local.plan)?;
     let (calls, supervisor) = crate::live::Queries::start(pinned)?;
-    let result = show(local, dev, calls);
+    let result = show(local, entry, dev, calls);
     supervisor
         .join()
         .map_err(|_| "Linux query supervisor failed")?;
@@ -447,7 +491,7 @@ fn load(root: &Path) -> Result<Local, String> {
 
 #[cfg(feature = "activity-trial")]
 pub fn run(root: &Path) -> Result<(), String> {
-    show(load(root)?, false, ())
+    show(load(root)?, Default::default(), false, ())
 }
 
 pub(super) fn connect(placements: Vec<Placement>) -> (Display, impl FnOnce() -> Box<Service>) {
@@ -484,16 +528,19 @@ pub(super) fn next_deadline(service: Option<&mut Service>, due: Option<f64>) -> 
 fn show(
     Local {
         name,
+        images,
         plan,
         placements,
         installed,
         ..
     }: Local,
+    entry: super::LaunchUrl,
     dev: bool,
     calls: impl crate::Calls + Send + 'static,
 ) -> Result<(), String> {
     let (display, service) = connect(placements);
     let options = super::Options {
+        entry,
         dev,
         activities: Some(display),
         ..Default::default()
@@ -504,7 +551,7 @@ fn show(
             false,
             (calls, ()),
             Default::default(),
-            Default::default(),
+            images,
             font,
             channels,
             installed.map(|v| v.facts()),

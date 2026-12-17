@@ -1,6 +1,18 @@
 use super::{attr, AttrTarget};
 use exact_kernel_style::StyleId;
 
+pub(super) fn scroll(name: &str) -> Option<exact_kernel_style::PropId> {
+    use exact_kernel_style::PropId::*;
+    Some(match name {
+        "-exact-scroll-inset-adjustment" => ScrollInsetAdjustment,
+        "-exact-scroll-indicator-adjustment" => ScrollIndicatorAdjustment,
+        "-exact-scroll-content-inset" => ScrollContentInset,
+        "-exact-scroll-vertical-indicator-insets" => ScrollVerticalIndicatorInsets,
+        "-exact-scroll-horizontal-indicator-insets" => ScrollHorizontalIndicatorInsets,
+        _ => return None,
+    })
+}
+
 enum ValueAdmission {
     Outline,
     Resize,

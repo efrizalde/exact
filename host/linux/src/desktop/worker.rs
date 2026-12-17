@@ -7,6 +7,25 @@ use exact_scene::{flag, state, Authored, Role, Text};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+// A drawing reload opens another session in the same process. Retire this
+// window's pipe watch with it so no reader waits on behalf of a closed window.
+pub(super) fn watch_parent(
+    fd: std::os::fd::RawFd,
+    quit: futures_channel::mpsc::UnboundedSender<Result<(), String>>,
+) -> glib::Source {
+    use glib::IOCondition;
+    glib::source::unix_fd_source_new(
+        fd,
+        IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
+        None,
+        glib::Priority::DEFAULT,
+        move |_, _| {
+            let _ = quit.unbounded_send(Ok(()));
+            glib::ControlFlow::Break
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Target {
     pub visit: u64,
@@ -17,6 +36,7 @@ pub(super) struct Target {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Receipt {
     pub id: u64,
+    pub deliveries: u64,
     #[cfg(feature = "world-trial")]
     pub canvas: Option<world::Key>,
     hold: Option<(Target, u64)>,
@@ -29,6 +49,8 @@ impl Receipt {
 }
 
 pub(super) enum Action {
+    #[cfg(feature = "signed-live")]
+    Live(Update),
     #[cfg(feature = "activities")]
     Activity(activity::Event),
     #[cfg(feature = "providers")]
@@ -48,9 +70,12 @@ pub(super) enum Action {
     #[cfg(feature = "commands")]
     Open(String),
     Presented(u64),
+    Appearance(appearance::System),
     Image(String, u64, Option<api::Raster>),
     Wake,
     Size(i32, i32),
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    CanvasSize(canvas::WindowSample),
     Back(u64),
     Scroll(Target, exact_engine_api::ScrollPosition),
     Press(Target),
@@ -77,6 +102,7 @@ pub(super) struct Port {
     pub extent: (i32, i32),
     pub hide_bars: bool,
     pub quiet: Option<(f64, f64)>,
+    pub rows: Option<(i32, i32)>,
     pub snap: [scroll::Stops; 2],
 }
 
@@ -91,6 +117,7 @@ impl Control {
 }
 
 pub(super) struct Control {
+    pub palette: paint::Palette,
     #[cfg(feature = "providers")]
     child: Option<String>,
     #[cfg(feature = "commands")]
@@ -133,13 +160,14 @@ pub(super) struct Control {
     pub style: Option<exact_scene::TextStyle>,
 }
 
-fn material(meta: &exact_core_engine::TerminalNodeMeta) -> Option<u32> {
+fn material(palette: paint::Palette, meta: &exact_core_engine::TerminalNodeMeta) -> Option<u32> {
     let base = match meta.background_material.as_deref()? {
+        "glass" if palette.dark => 0x202024aa,
         "glass" => 0xe9e9eeaa,
         "glass-clear" => 0xffffff60,
         _ => return None,
     };
-    Some(meta.glass_tint.map_or(base, |pair| pair[0]))
+    Some(meta.glass_tint.map_or(base, |pair| palette.pick(pair)))
 }
 
 pub(super) struct Modal {
@@ -168,6 +196,8 @@ pub(super) enum Background {
 
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(feature = "signed-live")]
+    pub step: Step,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     pub reload: bool,
     pub activation: bool,
@@ -196,52 +226,8 @@ pub(super) struct Frame {
     pub aim: Vec<(u32, bool)>,
 }
 
-// A region starts quietly. Speak only additions and changed labels in reading order.
-#[derive(Default)]
-struct LiveRegions(HashMap<Target, HashMap<Target, String>>);
-
-impl LiveRegions {
-    fn changes(&mut self, controls: &[Control]) -> Vec<(Target, bool, String)> {
-        let before = std::mem::take(&mut self.0);
-        let mut owners = HashMap::new();
-        let mut messages = Vec::new();
-        for c in controls {
-            let owner = match (c.hidden, c.meta.live.as_deref()) {
-                (true, _) | (_, Some("off")) => None,
-                (_, Some(level @ ("polite" | "assertive"))) => {
-                    self.0.insert(c.target, HashMap::new());
-                    messages.push((c.target, level == "assertive", String::new()));
-                    Some(messages.len() - 1)
-                }
-                _ => c.parent.and_then(|id| owners.get(&id).copied()),
-            };
-            let Some(index) = owner else { continue };
-            if c.group {
-                owners.insert(c.target, index);
-            }
-            if !matches!(c.kind, Kind::Text | Kind::Button | Kind::Pressable) || c.title.is_empty()
-            {
-                continue;
-            }
-            let (id, _, message) = &mut messages[index];
-            if before
-                .get(id)
-                .is_some_and(|old| old.get(&c.target) != Some(&c.title))
-            {
-                if !message.is_empty() {
-                    message.push(' ');
-                }
-                message.push_str(&c.title);
-            }
-            self.0
-                .get_mut(id)
-                .unwrap()
-                .insert(c.target, c.title.clone());
-        }
-        messages.retain(|(_, _, message)| !message.is_empty());
-        messages
-    }
-}
+mod live;
+use live::LiveRegions;
 
 pub(super) const PIXEL_LIMIT: i32 = 16_777_216;
 
@@ -254,6 +240,7 @@ pub(super) fn dimensions(w: i32, h: i32) -> Result<(u32, u32), String> {
 
 #[cfg_attr(test, derive(Default))]
 struct Pictures<'a> {
+    palette: paint::Palette,
     #[cfg(feature = "commands")]
     panes: &'a [String],
     #[cfg(feature = "reader-trial")]
@@ -310,7 +297,7 @@ fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
     }
 }
 
-fn project(
+fn project<const MOTION: bool>(
     fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
     ground: Option<crate::Frame>,
@@ -318,6 +305,7 @@ fn project(
     routed: bool,
     parts: &HashMap<u32, exact_core_engine::ReorderPart>,
     Pictures {
+        palette,
         #[cfg(feature = "commands")]
         panes,
         #[cfg(feature = "reader-trial")]
@@ -335,13 +323,13 @@ fn project(
     let companion = host.view.companion;
     for meta in companion.nodes.values() {
         if let Some(data) = &meta.dataset {
-            api::check_dataset(data, meta.has_gesture)?;
+            api::check_dataset_for::<MOTION>(data, meta.has_gesture)?;
         }
     }
     let symbol_ink = images
         .iter()
         .filter(|row| row.kind == 2)
-        .filter_map(|row| Some((row.node, row.tint?[0])))
+        .filter_map(|row| Some((row.node, row.tint?)))
         .collect::<HashMap<_, _>>();
     let top = companion.open_modals.last().and_then(|id| {
         companion.nodes.iter().find_map(|(&node, m)| {
@@ -360,7 +348,7 @@ fn project(
     }
     let over_world = ground.is_some();
     let mut canvas = ground.as_ref().map(crate::Frame::bounds);
-    let mut native = |node: u32, kind: Kind, mut rect: crate::Rect| {
+    let mut native = |node: u32, kind: Kind, mut rect: crate::Rect, palette: paint::Palette| {
         if kind == Kind::Canvas && canvas == Some(rect) {
             #[cfg(feature = "world-trial")]
             if top.is_none() && !host.inert(node) {
@@ -406,7 +394,7 @@ fn project(
             in_dialog = true;
             if top == Some(node) {
                 dialog = Some(Modal {
-                    material: material(&meta),
+                    material: material(palette, &meta),
                     radius: scene
                         .row::<exact_scene::Paint>(node)
                         .map_or(0., |(p, _)| p.top_left_x),
@@ -480,10 +468,10 @@ fn project(
         let raised = scene
             .row::<exact_scene::PaintOrder>(node)
             .is_some_and(|(r, _)| r.rank > 1);
-        let background = paint::box_paint(scene, node).filter(|p| {
+        let background = palette.box_paint(scene, node).filter(|p| {
             in_port
                 || (cfg!(feature = "canvas-trial") && kind == Kind::Canvas)
-                || material(&meta).is_some()
+                || material(palette, &meta).is_some()
                 || moving
                 || (over_world
                     && (p.background_light & 255 != 0 || p.top + p.bottom + p.left + p.right > 0.))
@@ -517,7 +505,7 @@ fn project(
         let mut caption = || {
             if let Some(&child) = item.children.first() {
                 let mut text = String::new();
-                runs = text::runs(scene, companion, child, &mut text);
+                runs = text::runs(scene, companion, palette, child, &mut text);
                 if item.children.len() == 1 && !runs.is_empty() {
                     return text;
                 }
@@ -529,7 +517,7 @@ fn project(
             Kind::NativeView => String::new(),
             Kind::Text => {
                 let mut text = String::new();
-                runs = text::runs(scene, companion, node, &mut text);
+                runs = text::runs(scene, companion, palette, node, &mut text);
                 if scene.row::<exact_scene::Label>(node).is_none() {
                     name = scene
                         .row::<Text>(node)
@@ -608,6 +596,8 @@ fn project(
                     extent,
                     hide_bars: flags & flag::SCROLLBARHIDDEN != 0,
                     quiet: host.engine.scroll_quiet_interval(node),
+                    rows: host.engine.list_placement(node)
+                        .and_then(|_| scroll::mounted_rows(scene, &item.children)),
                     snap: scroll::stops(scene, companion, node),
                 });
                 group = true;
@@ -620,7 +610,7 @@ fn project(
             _ if symbol.is_some() || photo.is_some() || graphic.is_some() => String::new(),
             Kind::Box if flags & (flag::SCROLLS | flag::EDITABLE | flag::PRESSABLE) == 0 => {
                 if background.is_none()
-                    && material(&meta).is_none()
+                    && material(palette, &meta).is_none()
                     && sticky.is_none()
                     && !parts.contains_key(&node)
                     && !meta.height_drag
@@ -698,9 +688,15 @@ fn project(
         let font = scene
             .row::<exact_scene::Font>(style_node)
             .map(|(r, _)| r.size);
-        let ink = symbol_ink.get(&style_node).copied().or_else(|| {
-            paint::text_ink(scene, style_node).or_else(|| paint::text_ink(scene, node))
-        });
+        let style_palette = palette.enter(companion, style_node);
+        let ink = symbol_ink
+            .get(&style_node)
+            .map(|pair| style_palette.pick(*pair))
+            .or_else(|| {
+                style_palette
+                    .text_ink(scene, style_node)
+                    .or_else(|| palette.text_ink(scene, node))
+            });
         let style = scene
             .row::<exact_scene::TextStyle>(style_node)
             .map(|(r, _)| *r);
@@ -709,6 +705,7 @@ fn project(
         let menu = layers::Command::read(host, node);
         let resolved = root || meta.popover.is_none() || menu.is_some();
         controls.push(Control {
+            palette,
             #[cfg(all(feature = "providers", not(exact_native)))]
             child: None,
             #[cfg(all(feature = "providers", exact_native))]
@@ -738,7 +735,7 @@ fn project(
             region,
             port,
             sticky,
-            material: material(&meta),
+            material: material(palette, &meta),
             background,
             target,
             kind,
@@ -778,13 +775,18 @@ fn project(
     let mut staged = paint::paint_with::<true>(
         &host.view,
         host.nav,
+        palette,
         Some(ground.unwrap_or_else(|| crate::Frame {
             width: host.view.size.0,
             height: host.view.size.1,
-            pixels: vec![crate::frame::opaque(paint::GROUND)],
+            pixels: vec![crate::frame::opaque(
+                palette.role(exact_scene::ColourRole::Canvas).unwrap(),
+            )],
         })),
         Vec::new(),
-        &mut |id, kind, rect| positions.is_none() && native(id, kind, rect),
+        &mut paint::Scoped(|id, kind, rect, palette| {
+            positions.is_none() && native(id, kind, rect, palette)
+        }),
         batch.then_some(&mut *fills),
         &|id| effects.get(id),
         None,
@@ -825,6 +827,9 @@ fn project(
 }
 
 pub(super) struct Channels {
+    pub drain_on_close: bool,
+    pub system: appearance::System,
+    pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
     pub commands: bool,
     #[cfg(feature = "commands")]
@@ -840,148 +845,47 @@ pub(super) struct Interactions {
     pub(super) reorder: bool,
 }
 
-pub(super) fn work<const MOTION: bool, H: Http>(
-    plan: exact_plan::Plan,
-    reorder: bool,
-    services: (impl crate::Calls, H),
-    catalogue: vector::Catalogue,
-    images: api::Images,
-    font: text::Font,
-    channels: Channels,
-) -> Result<(), String> {
-    work_session::<MOTION, H>(
-        plan,
-        reorder,
-        services,
-        catalogue,
-        images,
-        font,
-        channels,
-        #[cfg(feature = "facts")]
-        None,
-        #[cfg(feature = "activities")]
-        None,
-    )
-}
+mod start;
+pub(super) use start::work;
+#[cfg(feature = "facts")]
+pub(super) use start::work_session;
 
-pub(super) fn work_session<const MOTION: bool, H: Http>(
-    plan: exact_plan::Plan,
-    reorder: bool,
-    (calls, http): (impl crate::Calls, H),
+#[cfg(feature = "signed-live")]
+use updates::live::{Control as DeliveryControl, Event as Update, Step};
+
+pub(super) fn drive<const MOTION: bool>(
+    host: impl Backend,
+    interactions: Interactions,
     catalogue: vector::Catalogue,
     images: api::Images,
-    font: text::Font,
+    symbol_size: f32,
+    origin: Instant,
     channels: Channels,
-    #[cfg(feature = "facts")] installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
-    #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
-    #[cfg(feature = "commands")]
-    let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
-    #[cfg(feature = "commands")]
-    let mut early = Vec::new();
-    // Resolve fonts on this worker while GTK opens the window.
-    let measure = font.prepare(&plan);
-    let (w, h) = loop {
-        match channels.events.recv() {
-            Ok(Action::Size(w, h)) => break (w, h),
-            #[cfg(feature = "commands")]
-            Ok(Action::Active(value)) => focused = value,
-            #[cfg(feature = "commands")]
-            Ok(Action::Open(url)) => early.push(url),
-            _ => return Ok(()),
-        }
-    };
-    #[cfg(feature = "commands")]
-    let start = windows::start(channels.port.as_ref(), focused);
-    #[cfg(not(feature = "commands"))]
-    let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
-    #[cfg(feature = "wall-clock")]
-    let wall = wall::Clock::new(&plan)?;
-    #[cfg(feature = "facts")]
-    let start = (
-        start.0,
-        start.1,
-        |engine: &mut exact_core_engine::CoreEngine| {
-            (start.2)(engine);
-            if let Some(facts) = installed {
-                engine.set_delivery(facts);
-            }
-            #[cfg(feature = "wall-clock")]
-            if let Some(clock) = &wall {
-                clock.boot(engine);
-            }
-            #[cfg(feature = "activities")]
-            if activities.is_some() {
-                engine.set_activities(true, None);
-            }
-        },
-    );
-    let routed = plan.router.is_some();
-    #[cfg(feature = "clipboard")]
-    let links = api::providers::links(&plan);
-    #[cfg(not(feature = "clipboard"))]
-    let links = api::desktop_links();
-    let symbol_size = font.row;
-    let mut host: Host<_, H> = Host::start_measured(
-        plan,
-        start,
-        calls,
-        http,
-        dimensions(w, h)?,
-        links,
-        Box::new(measure.unwrap_or_else(|| font.measurer())),
-    )?;
-    #[cfg(feature = "activities")]
-    {
-        host.activities = activities;
-    }
-    host.settle()?;
-    #[cfg(feature = "commands")]
-    for url in early {
-        host.input(Action::Open(url))?;
-    }
-    #[cfg(feature = "wall-clock")]
-    let origin = {
-        host.wall = wall;
-        host.wall
-            .as_ref()
-            .map_or_else(Instant::now, |clock| clock.origin)
-    };
-    #[cfg(not(feature = "wall-clock"))]
-    let origin = Instant::now();
-    #[cfg(feature = "activities")]
-    if let Some(service) = host.activities.as_mut() {
-        service.origin = origin;
-    }
-    let clock = move || origin.elapsed().as_secs_f64() * 1000.;
-    host.lend_clock(Box::new(clock))?;
-    host.take_native_aim();
-    let notify = channels.input.clone();
-    host.wake_with(Box::new(move || {
-        let _ = notify.send(Action::Wake);
-    }));
-    // A request can finish between boot and installing the mailbox wake.
-    host.settle()?;
-    let _ = host.project_positions();
-    drive::<MOTION>(
+    controlled::<MOTION, _>(
         host,
-        Interactions { routed, reorder },
+        interactions,
         catalogue,
         images,
         symbol_size,
         origin,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }
 
-pub(super) fn drive<const MOTION: bool>(
-    mut host: impl Backend,
+pub(super) fn controlled<const MOTION: bool, B: Backend>(
+    mut host: B,
     Interactions { routed, reorder }: Interactions,
     catalogue: vector::Catalogue,
     images: api::Images,
     symbol_size: f32,
     origin: Instant,
     Channels {
+        drain_on_close,
+        entry: _,
+        mut system,
         input,
         events,
         frames,
@@ -990,23 +894,34 @@ pub(super) fn drive<const MOTION: bool>(
         #[cfg(feature = "commands")]
         mut port,
     }: Channels,
+    #[cfg(feature = "signed-live")] mut update: Option<&mut DeliveryControl<'_, B>>,
 ) -> Result<(), String> {
     let mut live = LiveRegions::default();
     let symbols = vector::symbols(&images)?;
     let mut cache = raster::Cache::new(images, input);
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
-    let result = (|| {
+    let mut serial = 0;
+    let mut visits = Visits::default();
+    let mut session = |host: &mut B,
+                       serial: &mut u64,
+                       #[cfg(feature = "signed-live")] update: &mut Option<
+        &mut DeliveryControl<'_, B>,
+    >|
+     -> Result<(), String> {
+        let mut receipt = Receipt {
+            id: *serial,
+            ..Default::default()
+        };
         #[cfg(feature = "drag-trial")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
+        let mut displayed = paint::Palette::default();
         let mut last_positions = None;
         let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
-        let mut receipt = Receipt::default();
         let mut hold = None;
         let mut edit = 0;
         let mut previous = None;
-        let mut visits = Visits::default();
         let mut activated = false;
         let mut changed = false;
         let mut draining = false;
@@ -1035,6 +950,7 @@ pub(super) fn drive<const MOTION: bool>(
                     // A retired screen may never paint. Its receipts and input cannot
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
+                    displayed = paint::Palette::default();
                     queued.clear();
                     resume_input = false;
                     previous = None;
@@ -1057,6 +973,7 @@ pub(super) fn drive<const MOTION: bool>(
                     }
                     match account::wait(&events, host.deadline(), clock()) {
                         Action::End => break,
+                        Action::Appearance(current) => system = current,
                         size @ Action::Size(..) => host.input(size)?,
                         _ => host.settle()?,
                     }
@@ -1069,7 +986,30 @@ pub(super) fn drive<const MOTION: bool>(
             // A busy clock can dirty every frame before its receipt arrives.
             // Give a waiting input one turn before staging the next frame.
             let can_stage = pending.is_none() && !std::mem::take(&mut resume_input);
+            #[cfg(feature = "signed-live")]
+            let step = if can_stage && queued.is_empty() {
+                match update.as_mut() {
+                    Some(control) => control(host, Update::Idle)?,
+                    None => Step::None,
+                }
+            } else {
+                Step::None
+            };
+            #[cfg(feature = "signed-live")]
+            if step != Step::None {
+                changed = true;
+                if step == Step::Replace {
+                    previous = None;
+                    live = LiveRegions::default();
+                    hold = None;
+                    last_positions = None;
+                    edit = 0;
+                }
+            }
+            let palette = appearance::resolve(host.surface().engine.app_scheme(), system);
             let ground = if can_stage {
+                changed |= palette != displayed;
+                host.appearance(palette.dark, palette.system_accent)?;
                 host.picture(clock())?
             } else {
                 None
@@ -1096,6 +1036,12 @@ pub(super) fn drive<const MOTION: bool>(
             let active = visits.active;
             // A turn can move passive leaves without publishing a new scene.
             let positions = surface.engine.presentation_offsets().map(|(id, _)| id);
+            // A reply can change a handler while its old scene waits for paint.
+            // Even a reply with identical pixels ends the contact.
+            if MOTION && receipt.deliveries != host.deliveries() {
+                changed = true;
+                hold = None;
+            }
             if can_stage
                 && (ground.is_some() || host.stale() || changed || positions != last_positions)
             {
@@ -1143,7 +1089,7 @@ pub(super) fn drive<const MOTION: bool>(
                     }
                 }
                 let mut fills = Vec::new();
-                let (staged, controls, dialog) = project(
+                let (staged, controls, dialog) = project::<MOTION>(
                     &mut fills,
                     &surface,
                     ground,
@@ -1151,6 +1097,7 @@ pub(super) fn drive<const MOTION: bool>(
                     routed,
                     &parts,
                     Pictures {
+                        palette,
                         #[cfg(feature = "commands")]
                         panes: port
                             .as_ref()
@@ -1167,9 +1114,15 @@ pub(super) fn drive<const MOTION: bool>(
                     #[cfg(feature = "world-trial")]
                     &mut receipt,
                 )?;
+                if MOTION {
+                    receipt.deliveries = host.deliveries();
+                }
                 receipt.id += 1;
+                *serial = receipt.id;
                 receipt.hold = hold.take();
                 let frame = Frame {
+                    #[cfg(feature = "signed-live")]
+                    step,
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     reload: false,
                     activation,
@@ -1209,7 +1162,7 @@ pub(super) fn drive<const MOTION: bool>(
                     return Ok(());
                 }
                 host.hold();
-                pending = Some((staged, sizes, outcomes));
+                pending = Some((staged, sizes, outcomes, palette));
             }
             let ready = if draining || flushing || pending.is_none() {
                 queued.pop_front()
@@ -1240,9 +1193,34 @@ pub(super) fn drive<const MOTION: bool>(
             // The worker must not wait on the frame clock. Hold only inputs that
             // might refer to the incoming frame until the display confirms it.
             match action {
+                #[cfg(feature = "signed-live")]
+                Action::Live(event) => {
+                    let Some(control) = update.as_mut() else {
+                        continue;
+                    };
+                    match event {
+                        Update::Failed(id) if id == receipt.id && pending.is_some() => {
+                            control(host, event)?;
+                            pending = None;
+                            queued.clear();
+                        }
+                        Update::Painted(_, id, _) if id == receipt.id && pending.is_some() => {
+                            control(host, event)?;
+                        }
+                        #[cfg(feature = "signed-network")]
+                        Update::Download(_) => {
+                            control(host, event)?;
+                        }
+                        Update::Stable(..) => {
+                            control(host, event)?;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 // No more frames are guaranteed. Finish earlier user actions in order,
                 // still checking each against the displayed and mounted controls.
-                Action::End if host.durable() && !queued.is_empty() => {
+                Action::End if drain_on_close && !queued.is_empty() => {
                     draining = true;
                     continue;
                 }
@@ -1280,10 +1258,15 @@ pub(super) fn drive<const MOTION: bool>(
                     }
                     continue;
                 }
+                Action::Appearance(current) => {
+                    system = current;
+                    continue;
+                }
                 Action::Presented(id) => {
                     if id == receipt.id {
-                        if let Some((staged, sizes, outcomes)) = pending.take() {
+                        if let Some((staged, sizes, outcomes, palette)) = pending.take() {
                             host.present(staged, &sizes)?;
+                            displayed = palette;
                             resume_input = !queued.is_empty();
                             if !outcomes.is_empty() {
                                 host.image_results(outcomes)?;
@@ -1315,6 +1298,8 @@ pub(super) fn drive<const MOTION: bool>(
                         {
                             prev.input = next.input;
                         }
+                        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                        (Some(Action::CanvasSize(old)), Action::CanvasSize(next)) => *old = *next,
                         (Some(Action::Size(w, h)), Action::Size(x, y)) => {
                             (*w, *h) = (*x, *y);
                         }
@@ -1378,22 +1363,26 @@ pub(super) fn drive<const MOTION: bool>(
                             i.node.flags & flag::DISABLED == 0
                                 && Kind::of(i.node.kind) == Some(Kind::NativeView)
                         }) => {}
+                #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                Action::CanvasSize(_) => {}
                 Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}
                 Action::Gesture(t, frame, kind)
-                    if t.visit == active && receipt.accepts(*t, *frame) =>
+                    if MOTION
+                        && live(*t)
+                        && !changed
+                        && !host.stale()
+                        && receipt.accepts(*t, *frame) =>
                 {
-                    use exact_motion::gesture::GestureCommitKind::{
-                        LongPress, PanRelease, TransformRelease,
-                    };
+                    use exact_motion::gesture::GestureCommitKind::{LongPress, PanRelease};
                     if *frame != receipt.id && !matches!(kind, PanRelease { .. }) {
                         continue;
                     }
                     if *kind == LongPress {
                         hold = Some((*t, *frame));
                     }
-                    changed |= matches!(kind, LongPress | TransformRelease { .. });
+                    changed = true;
                 }
                 Action::Dismiss(v, serial, depth)
                     if *v == active
@@ -1448,10 +1437,13 @@ pub(super) fn drive<const MOTION: bool>(
                     }
                 }
                 #[cfg(feature = "commands")]
-                Action::Control(t, _)
+                Action::Control(t, edit)
                     if matches!(shown(*t), Some(Kind::Checkbox | Kind::Switch | Kind::Range)) =>
                 {
-                    changed = true;
+                    // An intermediate range sample with no input handler has
+                    // no revision. Restaging the old value would move the thumb.
+                    use exact_core_engine::forms::ControlEdit::Adjust;
+                    changed |= !matches!(edit, Adjust { commit: false, .. });
                 }
                 #[cfg(feature = "commands")]
                 Action::Choose(t, frame, _) => {
@@ -1481,7 +1473,24 @@ pub(super) fn drive<const MOTION: bool>(
             host.input(action)?;
         }
         host.close()
-    })();
+    };
+    let result = loop {
+        let result = session(
+            &mut host,
+            &mut serial,
+            #[cfg(feature = "signed-live")]
+            &mut update,
+        );
+        #[cfg(feature = "signed-live")]
+        if result.is_err()
+            && update
+                .as_mut()
+                .is_some_and(|control| control(&mut host, Update::Failed(serial)).is_ok())
+        {
+            continue;
+        }
+        break result;
+    };
     let finish = host.finish(&events);
     result.and(finish)
 }

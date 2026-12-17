@@ -11,21 +11,61 @@ extension SessionView {
     return base is UILabel.Type ? BlurredTextLabel.self : foregroundGlyphType(base)
   }
 
-  func configureBlurLabel(_ id: UInt32) {
-    guard let view = views[id] as? ForegroundBlurSurface,
-      let row: ExactSceneForegroundBlur = snapshot?.row(id, .foregroundblur)
-    else { return }
-    let ink = view.foregroundInk
-    if row.radius > 0 && ink.renderer == nil {
-      if let existing = objc_getAssociatedObject(self, blurContextKey) as? CIContext {
-        ink.renderer = existing
-      } else {
-        let context = CIContext(options: [.cacheIntermediates: false])
-        objc_setAssociatedObject(self, blurContextKey, context, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        ink.renderer = context
-      }
+  private var blurRenderer: CIContext {
+    if let existing = objc_getAssociatedObject(self, blurContextKey) as? CIContext {
+      return existing
     }
-    ink.updateRadius(CGFloat(row.radius), in: view)
+    let context = CIContext(options: [.cacheIntermediates: false])
+    objc_setAssociatedObject(self, blurContextKey, context, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    return context
+  }
+
+  func configureBlurLabel(_ id: UInt32) {
+    let row: ExactSceneForegroundBlur? = snapshot?.row(id, .foregroundblur)
+    let radius = CGFloat(row?.radius ?? 0)
+    if let image = views[id] as? ImageBlurSurface {
+      guard radius != (image.imageBlur?.radius ?? 0) else { return }
+      guard radius > 0 else {
+        image.imageBlur = nil
+        return
+      }
+      let renderer = blurRenderer
+      image.imageBlur = (radius, { renderer.blurred($0, size: $1, mode: $2, radius: radius) })
+    } else if let view = views[id] as? ForegroundBlurSurface {
+      let ink = view.foregroundInk
+      if radius > 0 && ink.renderer == nil { ink.renderer = blurRenderer }
+      ink.updateRadius(radius, in: view)
+    }
+  }
+}
+
+@MainActor protocol ImageBlurSurface: AnyObject {
+  var imageBlur: (radius: CGFloat, render: (UIImage, CGSize, UIView.ContentMode) -> UIImage?)? {
+    get set
+  }
+}
+
+extension CIContext {
+  fileprivate func blurred(
+    _ image: UIImage, size: CGSize, mode: UIView.ContentMode, radius: CGFloat
+  ) -> UIImage? {
+    guard let bitmap = image.cgImage else { return nil }
+    let x = CGFloat(bitmap.width) / size.width
+    let y = CGFloat(bitmap.height) / size.height
+    let pixelsPerPoint: CGFloat
+    switch mode {
+    case .scaleAspectFit: pixelsPerPoint = max(x, y)
+    case .center: pixelsPerPoint = image.scale
+    default: pixelsPerPoint = min(x, y)
+    }
+    let source = CIImage(cgImage: bitmap)
+    let filtered = source.clampedToExtent().applyingGaussianBlur(
+      sigma: Double(radius * pixelsPerPoint))
+    guard let result = createCGImage(filtered, from: source.extent) else {
+      return nil
+    }
+    return UIImage(cgImage: result, scale: image.scale, orientation: image.imageOrientation)
+      .withRenderingMode(image.renderingMode)
   }
 }
 

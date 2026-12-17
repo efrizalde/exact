@@ -93,6 +93,13 @@ pub(super) fn host_fact_answer(
             }
             Ok(Some(Value::record(fields)))
         }
+        "exactGeometry" | "exactNativeChain" => exact_core_plan::unmounted_geometry(plan, row)
+            .map(Some)
+            .ok_or_else(|| {
+                unavailable(format!(
+                    "{source} needs a literal target and a valid reading shape"
+                ))
+            }),
         s if s == viewport::SOURCE => {
             require_record()?;
             let default_page = page::Page::default();

@@ -13,7 +13,7 @@ Do not read the LLPs front to back. Look up the property or step a change touche
 
 ## The gate
 
-The gate is `scripts/gate`. It runs the units a change selects. A unit is a declared command, run as written in the working tree (`loop/tables/units.toml`, and each table with a `check` in `copied/*.toml`), and a changed path selects the units that name it; a path no unit names selects every blocking unit. A unit that passed on this exact tree is not run again, on any worktree of this machine. It finishes within 30 s and returns one JSON verdict with every failure. Run it before you hand a change to the queue. `scripts/gate --all --budget-ms 3600000` runs every blocking unit (`loop/README.md`).
+The gate is `scripts/gate`. It runs the units a change selects. A unit is a declared command, run as written in the working tree (`loop/tables/units.toml`, and each table with a `check` in `copied/*.toml`), and a changed path selects the units that name it; a path no unit names selects every blocking unit. A unit that passed on this exact tree is not run again, on any worktree of this machine. It finishes within 30 s and returns one JSON verdict with every failure. Run it before you hand a change to the queue. It builds offline, so run `cargo fetch --locked` once in a fresh clone. `scripts/gate --all --budget-ms 3600000` runs every blocking unit (`loop/README.md`).
 
 Everything else (device runs, long suites, cross-platform builds) runs about hourly (`scripts/hourly`), and a failure there is attributed to its commit. Do not run the slow suites before landing; the gate decides what blocks.
 

@@ -172,13 +172,23 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
             } => probe.record(format!("page {focused} {kept} {restores}")),
             #[cfg(exact_host_appkit)]
             WindowEvent::TextScale(scale) => probe.record(format!("scale {scale}")),
+            WindowEvent::Sheet(id, sample, geometry) => probe.record(format!(
+                "sheet {} {} {} {}",
+                id.node, id.generation, sample.safe_area.top, geometry.presenter_safe.top
+            )),
+            WindowEvent::ScrollGeometry(rev, id, edges) => probe.record(format!(
+                "scroll {rev} {} {} {:?}",
+                id.node,
+                id.generation,
+                edges.map(|e| e.left)
+            )),
             WindowEvent::Owner(id, report) => probe.record(format!(
                 "owner {} {} {:?}",
                 id.node,
                 id.generation,
                 report.map(|s| s.safe_area.top)
             )),
-            WindowEvent::ResizeWithInsets(v, safe) => {
+            WindowEvent::ResizeWithInsets(v, safe, _) => {
                 probe.record(format!("insets {} {}", v.width, safe.top))
             }
             WindowEvent::PresentedDialogs(stack) => probe.record(format!("dialogs {stack:?}")),
@@ -1221,10 +1231,35 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
     barrier(&h.worker);
     assert_eq!(h.wakes.try_iter().count(), 1);
     assert!(h.worker.drain().revision.unwrap().is_none());
+    let mut geometry = SheetGeometry::default();
+    geometry.presenter_safe.top = 19.;
+    h.worker.update_sheet(id, sample, geometry).unwrap();
+    barrier(&h.worker);
+    h.worker
+        .update_scroll_geometry(
+            10,
+            id,
+            Some(SafeAreaInsets {
+                left: -2.5,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    barrier(&h.worker);
+    h.worker.update_scroll_geometry(11, id, None).unwrap();
+    barrier(&h.worker);
     h.worker.update_owner(id, None).unwrap();
     barrier(&h.worker);
     assert_eq!(
         h.log.try_iter().collect::<Vec<_>>(),
-        ["Back", "owner 9 4 Some(22.0)", "ack 7", "owner 9 4 None"]
+        [
+            "Back",
+            "owner 9 4 Some(22.0)",
+            "ack 7",
+            "sheet 9 4 22 19",
+            "scroll 10 9 4 Some(-2.5)",
+            "scroll 11 9 4 None",
+            "owner 9 4 None"
+        ]
     );
 }

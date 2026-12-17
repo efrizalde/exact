@@ -505,7 +505,44 @@ impl CtFont {
     pub fn system(size: f64) -> Self {
         Self::ui_font(kCTFontUIFontSystem, size)
     }
-    /// The system's emphasized (bold) interface font.
+    /// Apply normalized weight and slant to the system face. Emphasis alone
+    /// can mean either semibold or bold, depending on the host.
+    pub(crate) fn with_traits(&self, weight: f64, italic: bool) -> Self {
+        // SAFETY: the number copies one Float64. The dictionaries retain their
+        // typed values under Core Text's constant keys. The descriptor is live
+        // through the copy and released once. A zero size preserves the size.
+        unsafe {
+            let value = CfNumber::own(CFNumberCreate(
+                std::ptr::null(),
+                kCFNumberFloat64Type,
+                (&raw const weight).cast(),
+            ))
+            .expect("a weight");
+            let weight = (Ref::constant(kCTFontWeightTrait), value.object());
+            let traits = if italic {
+                let slant = CfNumber::i8(1);
+                CfDictionary::new(&[
+                    weight,
+                    (Ref::constant(kCTFontSymbolicTrait), slant.object()),
+                ])
+            } else {
+                CfDictionary::new(&[weight])
+            };
+            let attrs =
+                CfDictionary::new(&[(Ref::constant(kCTFontTraitsAttribute), traits.object())]);
+            let desc = CTFontDescriptorCreateWithAttributes(attrs.0.as_ptr());
+            assert!(!desc.is_null(), "a font descriptor");
+            let font = Self::own(CTFontCreateCopyWithAttributes(
+                self.0.as_ptr(),
+                0.,
+                std::ptr::null(),
+                desc,
+            ));
+            CFRelease(desc);
+            font.expect("a styled system font")
+        }
+    }
+    /// The system's emphasized interface font.
     pub fn system_emphasized(size: f64) -> Self {
         Self::ui_font(kCTFontUIFontEmphasizedSystem, size)
     }

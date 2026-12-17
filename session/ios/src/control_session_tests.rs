@@ -1,6 +1,6 @@
 //! Drives the shared control sequences through real UIKit input.
 use crate::pool::Device;
-use exact_apple_tool::simulator::{simctl, Simulator};
+use exact_apple_tool::simulator::{pin, simctl, Simulator, INVENTORY_ARGS};
 use exact_apple_tool::{build, root, run, strings};
 use exact_session_host::lease::Holder;
 use serde_json::{json, Value};
@@ -241,13 +241,8 @@ fn control_test_command(test: &str, developer: &str) -> Result<Command, String> 
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(executable);
     command
-        .args([
-            "--include-ignored",
-            "--exact",
-            "--show-output",
-            "--color",
-            "never",
-        ])
+        .args(["--include-ignored", "--exact", "--show-output"])
+        .args(["--color", "never"])
         .arg(format!("control_session_tests::{test}"))
         .env("DEVELOPER_DIR", developer);
     Ok(command)
@@ -559,6 +554,22 @@ fn check_keyboard_preferences(id: &str) -> Result<(), String> {
 }
 
 #[test]
+fn missing_simulator_tools_stop_the_row_before_building() {
+    // Neither path can be a directory. The diagnostic tells us which one ran first.
+    let file = std::env::current_exe().unwrap();
+    let output = control_test_command("native_control_sequences", "/Test Xcode")
+        .unwrap()
+        .env_remove("EXACT_TEST_BOOTED_SIMULATOR")
+        .env("EXACT_APPLE_TOOLS", &file)
+        .env("EXACT_HOURLY_PRODUCTS", &file)
+        .output()
+        .unwrap();
+    let report = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    assert!(!output.status.success(), "{report}");
+    assert!(report.contains("cannot start simctl list"), "{report}");
+}
+
+#[test]
 fn keyboard_preflight_retries_boot_on_the_same_device() {
     let mut watches = Vec::new();
     let result = keyboard_bootstatus("owned-device", |args| {
@@ -612,6 +623,11 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
                 .into(),
         );
     }
+    // Check the runtime before either build, without leasing a device during compilation.
+    let precondition = |error| format!("native-controls keyboard precondition: {error}");
+    simctl(INVENTORY_ARGS)
+        .and_then(|list| pin().validate(&list))
+        .map_err(precondition)?;
     let root = root();
     let fixture = root.join("apple/tool/tests/control_session");
     let base = std::env::var_os("EXACT_HOURLY_PRODUCTS")
@@ -621,14 +637,9 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
     let source = scratch.join("fixture");
     fs::create_dir_all(&source)?;
     fs::copy(root.join("apps/hello/app.json"), source.join("app.json"))?;
-    run(
-        "bun",
-        &strings(&[
-            fixture.join("fixtures.mjs").to_str().unwrap(),
-            source.to_str().unwrap(),
-        ]),
-    )
-    .map_err(|e| e.to_string())?;
+    let script = fixture.join("fixtures.mjs");
+    let args = [script.to_str().unwrap(), source.to_str().unwrap()];
+    run("bun", &strings(&args)).map_err(|e| e.to_string())?;
     let project = scratch.join("Observe.xcodeproj");
     let scheme = "xcshareddata/xcschemes/Observe.xcscheme";
     fs::create_dir_all(project.join(scheme).parent().unwrap())?;
@@ -640,16 +651,13 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
     swift.extend(fs::read(source.join("cases.swift"))?);
     fs::write(scratch.join("Observe.swift"), swift)?;
     let derived = scratch.join("Derived");
-    xcode(xcode_command(
-        developer,
-        &project,
-        &derived,
-        "generic/platform=iOS Simulator",
-        "build-for-testing",
-    )?)?;
+    let command =
+        |target: &str, action: &str| xcode_command(developer, &project, &derived, target, action);
+    let simulator = "generic/platform=iOS Simulator";
+    xcode(command(simulator, "build-for-testing")?)?;
 
     build::prebuild(true).map_err(|e| e.to_string())?;
-    let [release, development] = [false, true].map(|development| {
+    let publish = |development| {
         build::build_app_from(
             build::Options {
                 reference: false,
@@ -659,14 +667,13 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
             "native-controls",
             &source.join("app.contract"),
         )
-    });
-    let (release, development) = (
-        release.map_err(|e| e.to_string())?,
-        development.map_err(|e| e.to_string())?,
-    );
+        .map_err(|error| error.to_string())
+    };
+    let release = publish(false)?;
+    let development = publish(true)?;
     let mut device =
         Simulator::named_for_automation(&format!("native-controls-{}", std::process::id()))
-            .map_err(|error| format!("native-controls keyboard precondition: {error}"))?;
+            .map_err(precondition)?;
     let report = (|| {
         // Wait for migration on this device before writing keyboard preferences.
         keyboard_bootstatus(&device.id, |args| simctl(&args))?;
@@ -676,15 +683,7 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
         device.install(&development)?;
         const KEYBOARD_CHECK: &str = "Observe/ControlSession/testInstalledKeyboards";
         let destination = format!("id={}", device.id);
-        let run_tests = || {
-            xcode_command(
-                developer,
-                &project,
-                &derived,
-                &destination,
-                "test-without-building",
-            )
-        };
+        let run_tests = || command(&destination, "test-without-building");
         let check_keyboards = || {
             let mut command = run_tests()?;
             command.args([

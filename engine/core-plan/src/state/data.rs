@@ -149,6 +149,7 @@ pub(super) fn ask(
         scope,
         demand,
         prior,
+        state.geometry.as_ref().and_then(|g| g.answer(resource)),
     )
 }
 

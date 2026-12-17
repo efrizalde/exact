@@ -267,7 +267,7 @@ unsafe fn check_resize(
     form.edit(undo).unwrap();
     widen(0)?;
     assert!(next_size() == initial);
-    settle(form, latest, initial, "Your name will appear here");
+    settle(form, latest, initial, "Name preview");
     assert_eq!(caret(name.hwnd)?, start);
     let old_scale = Viewport {
         dpi: initial.dpi + 24,
@@ -296,6 +296,12 @@ enum Trial<'a> {
     Services(&'a [InputScope]),
     Submit,
     ReadOnly,
+    Contrast,
+    #[cfg(feature = "gpu-fields")]
+    Recovery,
+    TextSize,
+    Scroll,
+    Spelling,
     Reflow,
 }
 
@@ -305,14 +311,19 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     let window = Window {
         hwnd,
         routed: plan.routed(),
+        settings: TextSettings::watch(hwnd).ok(),
+        shown: Cell::default(),
+        wheel: Cell::default(),
         outbox: RefCell::new(queue),
         received,
         children: RefCell::default(),
         installing: Cell::default(),
         #[cfg(feature = "gpu-fields")]
         device: Default::default(),
+        #[cfg(feature = "gpu-fields")]
+        session_events: watch_session(hwnd),
         last: Cell::default(),
-        closing: Cell::new(false),
+        shutdown: Cell::new(Shutdown::Open),
         redraw: Cell::new(Redraw::Idle),
     };
     mount(&window)?;
@@ -320,16 +331,17 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::Services(_) => {
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         }
-        Trial::Reflow | Trial::ReadOnly => {
+        Trial::Submit => (),
+        _ => {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
-        Trial::Submit => (),
     }
     let view = Viewport::read(hwnd)?;
     let mut form = plan.open(view.size()).unwrap();
     let reply = |form: &mut Form, page: Page, view, requested| {
         let stale = form.present(page.painted).unwrap();
         send.try_send(PaintReply {
+            content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
             revision: page.revision,
@@ -345,8 +357,14 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     show(&mut form, page, view, false);
     let scopes = match trial {
         Trial::Submit => return actions::check_submit(&window, &mut form, &events),
+        Trial::Spelling => return reflow::check_spelling(&window, &events),
+        Trial::Scroll => return reflow::check_scroll(&window, &mut form, &events, reply),
+        #[cfg(feature = "gpu-fields")]
+        Trial::Recovery => return reflow::check_recovery(&window),
+        Trial::TextSize => return reflow::check_text_size(&window),
+        Trial::Contrast => return reflow::check_contrast(&window, form.stage().unwrap()),
         Trial::ReadOnly => return reflow::check_read_only(&window, &events),
-        Trial::Reflow => return reflow::check(&window, &mut form, &events),
+        Trial::Reflow => return reflow::check(&window, &mut form, events),
         Trial::Services(scopes) => scopes,
     };
     if !scopes.is_empty() {
@@ -638,6 +656,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         // every input. Free the reply slot without waiting for that message.
         form.present(page.painted).unwrap();
         send.try_send(PaintReply {
+            content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
             revision: displayed,

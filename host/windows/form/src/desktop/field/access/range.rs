@@ -169,8 +169,10 @@ fn advance(
     count: i32,
     expand: bool,
 ) -> Result<(usize, i32)> {
-    if matches!(kind, SpanUnit::Character) {
-        return store.span_characters(point, count, expand);
+    match kind {
+        SpanUnit::Character => return store.span_characters(point, count, expand),
+        SpanUnit::Word => return store.span_words(point, count, expand),
+        _ => {}
     }
     let mut moved = 0;
     while moved != count {
@@ -373,7 +375,11 @@ impl ITextRangeProvider_Impl for Text_Impl {
     }
     fn ScrollIntoView(&self, top: BOOL) -> Result<()> {
         self.owner.live()?.reveal_span(self.at(), top.as_bool())?;
-        unsafe { InvalidateRect(Some(self.owner.hwnd), None, false).ok() }
+        let align = WPARAM(usize::from(top.as_bool()));
+        if unsafe { SendMessageW(self.owner.hwnd, REVEAL_RANGE, Some(align), None) }.0 == 0 {
+            return Err(HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32).into());
+        }
+        Ok(())
     }
     fn GetChildren(&self) -> Result<*mut SAFEARRAY> {
         ranges(&[])

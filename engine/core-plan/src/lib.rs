@@ -87,12 +87,25 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, mouse_record, needs_session,
-    types_compatible, ActionError, Admitted, CarryReport, OwnerBlock, Session, TabGuardVerdict,
-    TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
+    is_carryable_root_slot, mouse_record, needs_session, types_compatible, ActionError, Admitted,
+    CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict, TerminalCarry, WindowFeedback,
+    MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
+
+/// Validate a geometry declaration and project it before a native view is mounted.
+pub fn unmounted_geometry(
+    plan: &exact_plan::Plan,
+    row: &exact_plan::ResourcesRow,
+) -> Option<exact_plan::Value> {
+    use state::geometry;
+    if !matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
+        return None;
+    }
+    geometry::checked(plan, row, Some(geometry::project))
+}
 
 /// Maximum number of due items a single clock advance may fire.
 pub const TIMER_FIRE_LIMIT: usize = 4096;
@@ -289,11 +302,18 @@ impl Links {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         move |key| {
+            #[cfg(feature = "gtk-live")]
+            if host == AdmissionHost::Gtk
+                && self.native.is_some_and(|tables| tables.live_delivery)
+                && key == "command.deliveryCheck"
+            {
+                return Some(Lower::Metadata);
+            }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (appkit || uikit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
-                        && (appkit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
+                        && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
                     (host.supports_clipboard()
@@ -313,8 +333,7 @@ impl Links {
                 .or_else(|| {
                     (SELECT & self.property_mask & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.openURL"))
-                            || (uikit && key == "command.scrollBy")
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL"))
                             || (appkit && key == "command.selectText")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)

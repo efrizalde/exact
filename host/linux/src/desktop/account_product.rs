@@ -15,10 +15,10 @@ pub(super) fn installed(id: &str) -> PathBuf {
     Path::new("/usr/lib").join(id).join("app")
 }
 
-fn package(path: &Path) -> Result<api::App, String> {
+fn package(path: &Path) -> Result<(api::App, exact_plan::Plan), String> {
     let bytes =
         fs::read(path.with_file_name("app.exact")).map_err(|_| "Missing Linux account package")?;
-    package_api::decode(&bytes)
+    package_api::decode_with_plan(&bytes)
 }
 
 fn owned(path: &Path) -> bool {
@@ -36,7 +36,7 @@ pub(super) fn verify_install(id: &str, login: &package_api::AuthConfig) -> Resul
             "Install the {id} Debian package to enable browser sign-in."
         ));
     }
-    let app = package(&path)?;
+    let (app, _) = package(&path)?;
     if app.id != id || app.dev || &package_api::get(&app)?.auth != login {
         return Err(format!(
             "Rebuild and reinstall {id} with the matching sign-in settings."
@@ -47,7 +47,8 @@ pub(super) fn verify_install(id: &str, login: &package_api::AuthConfig) -> Resul
 
 pub fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let arg = match args.as_slice() {
+    let (entry, args) = super::LaunchUrl::split(&args)?;
+    let arg = match args {
         [] => None,
         [one] => Some(one.to_str().ok_or("Invalid Linux account argument")?),
         _ => return Err("Unexpected Linux account arguments".into()),
@@ -57,7 +58,8 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     }
     let path = std::env::current_exe().map_err(|e| e.to_string())?;
-    let app = package(&path)?;
+    let (app, plan) = package(&path)?;
+    entry.check(&plan)?;
     if arg == Some("--verify") {
         return Ok(());
     }
@@ -93,7 +95,7 @@ pub fn run() -> Result<(), String> {
             envelope,
             read: exact_plan::collection::CollectionPlan::decode_extended,
             base: root.join(namespace),
-            url: "/".into(),
+            url: entry.url().into(),
             silent: Duration::from_secs(10),
         };
         present(config, SharedStore::new(store), browser, app.name, dev)

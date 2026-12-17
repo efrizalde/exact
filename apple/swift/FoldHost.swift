@@ -14,7 +14,9 @@ private final class FoldHostAssocKey {
 final class FoldHost {
   private weak var view: SessionView?
   private var installedInteraction: UIInteraction?
-  private var last: (sample: ExactViewportSample, keyboardGap: Float, barEdge: Int)?
+  private var last: (sample: ExactViewportSample, keyboardGap: Float)?
+  private var stopBarObservation: (() -> Void)?
+  private var lastDocument: [ExactNativeBand]?
   private var hinge = Hinge()
   private var retryPending = false
 
@@ -56,6 +58,7 @@ final class FoldHost {
   private init(view: SessionView) {
     self.view = view
     observeViewportPreferences(view, active: true)
+    stopBarObservation = watchDocumentEdge(view)
     if let interaction = Self.hingeInteraction({ [weak self] bent in
       self?.hinge.bent = bent
       self?.view?.scheduleViewportUpdate()
@@ -66,6 +69,8 @@ final class FoldHost {
   }
 
   private func teardown() {
+    stopBarObservation?()
+    stopBarObservation = nil
     if let view { observeViewportPreferences(view, active: false) }
     if let installedInteraction { view?.removeInteraction(installedInteraction) }
     installedInteraction = nil
@@ -234,10 +239,11 @@ final class FoldHost {
     let fold = sampleFold(of: view)
     let kb = Self.sampleKeyboardHeight(of: view)
     let gap = Self.keyboardGap(of: view, height: kb)
-    let barEdge = Self.verticalBarEdgeRaw(of: view)
-    return (viewportPreferences(view) | arrangementCapability(view)) != last.sample.preferences
+    return (viewportPreferences(view) | arrangementCapability(view) | splitPreference(view))
+      != last.sample.preferences
       || !Self.sameRegions(regions, last.sample.regions) || !Self.sameFold(fold, last.sample.fold)
-      || kb != last.sample.keyboard_height || gap != last.keyboardGap || barEdge != last.barEdge
+      || kb != last.sample.keyboard_height || gap != last.keyboardGap
+      || documentBands(view, matching: lastDocument) != nil
   }
 
   func sendSample(
@@ -251,7 +257,6 @@ final class FoldHost {
     let fold = sampleFold(of: view)
     let kb = Self.sampleKeyboardHeight(of: view)
     let gap = Self.keyboardGap(of: view, height: kb)
-    let barEdge = Self.verticalBarEdgeRaw(of: view)
     var sample = ExactViewportSample(
       width: Float(size.width),
       height: Float(size.height),
@@ -260,14 +265,23 @@ final class FoldHost {
       regions: regions,
       keyboard_height: kb,
       fold: fold,
-      preferences: viewportPreferences(view) | arrangementCapability(view)
+      preferences: viewportPreferences(view) | arrangementCapability(view) | splitPreference(view)
     )
-    let result = exact_session_resize_placed(session, &sample, gap)
+    let document = documentBands(view, matching: nil)
+    let result: Int32
+    if let document {
+      result = document.withUnsafeBufferPointer { entries in
+        exact_session_resize_placed_chain(session, &sample, gap, entries.baseAddress, entries.count)
+      }
+    } else {
+      result = exact_session_resize_placed(session, &sample, gap)
+    }
     if result >= 0 {
+      lastDocument = document
       if kb != (last?.sample.keyboard_height ?? 0) || gap != (last?.keyboardGap ?? 0) {
         refreshOwnerKeyboards(view)
       }
-      last = (sample, gap, barEdge)
+      last = (sample, gap)
     }
     return result
   }
@@ -298,6 +312,15 @@ final class FoldHost {
 
 // Products with no preference reads omit the observers and UIKit queries.
 @inline(__always) private func viewportPreferences<T: UIView>(_: T) -> UInt32 { 0 }
+@inline(__always) private func watchDocumentEdge<T: UIView>(_: T) -> (() -> Void)? { nil }
+
 @inline(__always) private func observeViewportPreferences<T: UIView>(_: T, active: Bool) {}
 
+@inline(__always) private func splitPreference<T: UIView>(_: T) -> UInt32 { 0 }
+
 @inline(__always) private func arrangementCapability<T: UIView>(_: T) -> UInt32 { 0 }
+
+@inline(__always)
+private func documentBands<T: UIView>(_ view: T, matching previous: [ExactNativeBand]?)
+  -> [ExactNativeBand]?
+{ nil }

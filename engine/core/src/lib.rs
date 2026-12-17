@@ -827,6 +827,26 @@ impl Turn<'_> {
             }
         }
     }
+    /// The last bar write wins, including a reset to the default appearance.
+    pub fn staged_transparent_bar(&self, slot: SlotId) -> Option<bool> {
+        use scene_delta::{Properties, PropertyWrite, StringProperty};
+        self.session
+            .scratch
+            .writes
+            .iter()
+            .rev()
+            .find_map(|write| match write {
+                Write::Property(
+                    id,
+                    PropertyWrite::String(StringProperty::NavigationBar, value),
+                ) if *id == slot => Some(
+                    value
+                        .as_ref()
+                        .is_some_and(|word| word.with_str(Properties::navigation_mode) == Ok(2)),
+                ),
+                _ => None,
+            })
+    }
     pub fn pane_requests_changed(&self, presentation: u16) -> bool {
         use scene_delta::{PropertyWrite, StringProperty};
         self.session.scratch.writes.iter().any(|write| match write {

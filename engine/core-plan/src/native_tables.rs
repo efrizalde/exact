@@ -1,5 +1,26 @@
 //! Optional native scene readers selected from property and style declarations.
-use exact_plan::{BindingKind, Plan};
+use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, StrId};
+
+/// Asset paths must resolve inside the app bundle on every host.
+pub fn bundled_tab_icon(src: &str) -> bool {
+    src.starts_with("assets/")
+        && src.ends_with(".png")
+        && !src.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
+/// Native fields accept a password or a keyboard from the scene table.
+/// Live type changes use the field hint reader's fallback (LLP 1246.000).
+pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
+    if b.kind != BindingKind::Prop || b.id != crate::vocab::PropId::Type as u16 {
+        return None;
+    }
+    let word = p.str(StrId(crate::direct(p.code(b.expr), Opcode::Str)?));
+    (!word.eq_ignore_ascii_case("password")
+        && !crate::catalog::KEYBOARDS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(word)))
+    .then_some(word)
+}
 
 /// The builder and mounted link resolve the same Settings command (LLP 1253.001).
 pub fn appkit_settings_shortcut(keys: &str) -> bool {
@@ -147,6 +168,8 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
 
 #[derive(Clone, Copy)]
 pub struct NativeTables {
+    #[cfg(feature = "gtk-live")]
+    pub(crate) live_delivery: bool,
     mask: u8,
     #[cfg(any(not(exact_native), target_os = "linux"))]
     pub(crate) host: crate::AdmissionHost,
@@ -178,6 +201,13 @@ impl NativeTables {
         ..Self::select::<{ u8::MAX }>()
     };
 
+    /// Only a GTK presenter with a signed update store can check for a replacement.
+    #[cfg(feature = "gtk-live")]
+    pub const GTK_LIVE: Self = Self {
+        live_delivery: true,
+        ..Self::GTK
+    };
+
     /// The test runner can admit a native scene without installing a presenter.
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {
@@ -187,6 +217,8 @@ impl NativeTables {
 
     pub const fn select<const MASK: u8>() -> Self {
         Self {
+            #[cfg(feature = "gtk-live")]
+            live_delivery: false,
             mask: MASK,
             #[cfg(any(not(exact_native), target_os = "linux"))]
             host: crate::AdmissionHost::CURRENT,
@@ -630,6 +662,82 @@ mod rows {
             let cover = viewport_cover(&value)?;
             let row = exact_scene::ViewportFit::new(node, cover);
             exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
+        }
+        if let Some(set) = props.carried() {
+            // Columns are ordered by schema ordinal. Most viewport nodes have no
+            // scroll overrides, so skip all five lookups on the common path.
+            if set
+                .rows()
+                .last()
+                .is_some_and(|(key, _)| *key >= PropId::ScrollInsetAdjustment as u16)
+            {
+                use exact_schema::safe_area::{scroll_value, ScrollValue, SCROLL_PROPERTIES};
+                let values = SCROLL_PROPERTIES.map(|key| {
+                    let Value::Str(text) = set.get(key as u16)? else {
+                        return None;
+                    };
+                    text.with_str(|value| scroll_value(key, value))
+                        .filter(|v| *v != ScrollValue::Unset)
+                });
+                if values.iter().any(Option::is_some) {
+                    let [mode, indicators, content, vertical, horizontal] = values;
+                    let choice = |value| match value {
+                        Some(ScrollValue::Policy(n)) => n,
+                        _ => 0,
+                    };
+                    let edges = |value| match value {
+                        Some(ScrollValue::Edges(edges)) => edges,
+                        _ => [0.; 4],
+                    };
+                    let [ct, cr, cb, cl] = edges(content);
+                    let [vt, vr, vb, vl] = edges(vertical);
+                    let [ht, hr, hb, hl] = edges(horizontal);
+                    let row = exact_scene::ScrollPolicy::new(
+                        node,
+                        choice(mode),
+                        choice(indicators),
+                        ct,
+                        cr,
+                        cb,
+                        cl,
+                        vt,
+                        vr,
+                        vb,
+                        vl,
+                        ht,
+                        hr,
+                        hb,
+                        hl,
+                    );
+                    exact_scene::ScrollPolicy::of_mut(sides)
+                        .insert(row.key(), (row, String::new()));
+                }
+            }
+            let code = |key: PropId, choices: &[&str]| {
+                let Some(Value::Str(text)) = set.get(key as u16) else {
+                    return 0;
+                };
+                text.with_str(|s| {
+                    choices
+                        .iter()
+                        .position(|&v| s == v)
+                        .map_or(0, |i| i as u32 + 1)
+                })
+            };
+            let style = code(
+                PropId::StatusBarStyle,
+                &["auto", "light-content", "dark-content"],
+            );
+            let visibility = match set.get(PropId::SystemBarsHidden as u16) {
+                Some(Value::Bool(false)) => 1,
+                Some(Value::Bool(true)) => 2,
+                _ => 0,
+            };
+            if style != 0 || visibility != 0 {
+                let fade = code(PropId::StatusBarAnimation, &["fade"]);
+                let row = exact_scene::SystemBars::new(node, style, visibility, fade);
+                exact_scene::SystemBars::of_mut(sides).insert(row.key(), (row, String::new()));
+            }
         }
         Ok(())
     }

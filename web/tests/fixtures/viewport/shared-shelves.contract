@@ -1,0 +1,31 @@
+component App:
+  resource time = exactTime()
+  state picked = ""
+  action pick(shelf: number, book: number):
+    picked = `${shelf}.${book}`
+  view:
+    column:
+      text `UTC offset: ${time.utcOffset}`
+      text picked testId="picked"
+      Books(shelf=99, pick=pick):
+        for label in ["New","Featured"] key=label:
+          text label
+      list listStyle="none" virtualized=true height=200 estimated-item-height=100 testId="shelves":
+        for shelf in range(16) key=shelf:
+          column height=100:
+            text `Shelf ${shelf}`
+            Books(shelf=shelf, pick=pick):
+              for book in (picked == `${shelf}.2` ? [3] : [3,4]) key=book:
+                text `Book ${shelf}.${book}`
+
+component Books:
+  slot
+  props:
+    shelf: number
+    pick: action(number, number)
+  view:
+    row testId="books":
+      for book in [1,2] key=book:
+        button press=pick(shelf, book):
+          text `Book ${shelf}.${book}`
+      children

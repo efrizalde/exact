@@ -422,17 +422,17 @@ const exposeKeptRows = source => {
 };
 const keptReads = page => page.evaluate(() => window.keptReadCount);
 
-async function confirmKeptRead(page) {
+async function recreateDraft(page) {
+  await press(page, 'pushA');
   await traverse(page, -1, 0);
   const previous = await keptReads(page);
   await traverse(page, 1, 1);
   assert.equal(await keptReads(page) - previous, 1, 'a recreated visit reads one kept row');
+  return shownDraft(page);
 }
 
 async function visitLive(page) {
-  const field = shownDraft(page);
-  await press(page, 'pushA');
-  await confirmKeptRead(page);
+  const field = await recreateDraft(page);
   await field.fill('home');
   await press(page, 'tab-other');
   await field.fill('old other');
@@ -453,9 +453,7 @@ async function visitLive(page) {
 }
 
 async function visitMismatched(page) {
-  const field = shownDraft(page);
-  await press(page, 'pushA');
-  await confirmKeptRead(page);
+  const field = await recreateDraft(page);
   await field.fill('wrong address');
   await press(page, 'pushB');
   const wrong = () => page.evaluate(() => {
@@ -481,9 +479,7 @@ async function visitMismatched(page) {
 }
 
 async function visitAcrossDocument(page, outside, evicted, requiresCache) {
-  const field = shownDraft(page);
-  await press(page, 'pushA');
-  await confirmKeptRead(page);
+  const field = await recreateDraft(page);
   await field.fill('lower');
   await press(page, 'pushB');
   await field.fill('upper');
@@ -728,6 +724,8 @@ async function visitRefusal(page) {
     navigation.updateCurrentEntry = function({state}) {
       if (Object.values(state.kept ?? {}).some(row => row[0] === 'refused draft')) {
         window.keptWriteRefused = true;
+        // Refusing every write would also hide a stale draft on the next turn.
+        navigation.updateCurrentEntry = native;
         return native.call(this, {state:{...state, uncloneable:Symbol()}});
       }
       return native.call(this, {state});
@@ -737,15 +735,16 @@ async function visitRefusal(page) {
   assert.equal(await page.evaluate(() => window.keptWriteRefused), true, 'the edited row reached the refusing writer');
   assert.deepEqual(await records(), before, 'a refused write preserves every entry');
   await press(page, 'idle');
-  assert.equal(await shownDraft(page).inputValue(), 'accepted draft', 'a refused write restores the live own value');
+  assert.equal(await shownDraft(page).inputValue(), 'accepted draft', 'a refused write restores the field');
+  const state = await page.evaluate(() => navigation.currentEntry.getState());
+  assert.equal(state.kept[state.router.stack.at(-1)[0]][0], 'accepted draft', 'a refused write restores the live own value');
   await page.reload();
   assert.equal(await shownDraft(page).inputValue(), 'accepted draft', 'a refused value cannot return after reload');
   return {refused:true, restored:'accepted draft'};
 }
 
 async function keptWork(page, visits, development) {
-  await press(page, 'pushA');
-  await confirmKeptRead(page);
+  await recreateDraft(page);
   await traverse(page, -1, 0);
   const roots = await page.evaluate(() => navigation.currentEntry.getState().router.tabs.length);
   for (let i = roots; i < visits; i++) await press(page, i % 2 ? 'pushA' : 'pushB');
@@ -1079,7 +1078,8 @@ export function redoBrowserTests({test, afterAll}) {
           if (refusal) {
             await assert.rejects(() => journey(page, outside, job), error =>
               error.code === 'ERR_ASSERTION' && error.message.split('\n',1)[0] === refusal &&
-              (!copies || error.actual[5] === copies));
+              (!copies || error.actual[5] === copies) &&
+              (label !== 'visit-refusal-seed' || (error.actual === 'refused draft' && error.expected === 'accepted draft')));
             assert.deepEqual([...errors, ...host.failures.slice(firstFailure)], []);
             console.info('ROUTE_KEPT_SEED', JSON.stringify({mode, label, refusal, copies}));
             return;

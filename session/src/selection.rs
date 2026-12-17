@@ -11,6 +11,7 @@ struct Edit {
     after: (usize, usize),
     digest: u64,
     mount: Option<Identity>,
+    outer: Vec<u32>,
     caller_graph: Option<String>,
     plan_digest: Option<[u8; 32]>,
 }
@@ -35,11 +36,15 @@ impl History {
         &mut self,
         after: (usize, usize),
         mount: Option<Identity>,
+        outer: Vec<u32>,
         caller_graph: Option<String>,
         plan_digest: Option<[u8; 32]>,
     ) {
         let prior = self.0.last().map_or(0, |edit| edit.digest);
         let digest = crate::digest(prior, format!("{after:?} {mount:?}").as_bytes());
+        let digest = outer.iter().fold(digest, |digest, id| {
+            crate::digest(digest, &id.to_le_bytes())
+        });
         let digest = caller_graph.as_deref().map_or(digest, |revision| {
             crate::digest(digest, revision.as_bytes())
         });
@@ -47,6 +52,7 @@ impl History {
             after,
             digest,
             mount,
+            outer,
             caller_graph,
             plan_digest,
         });
@@ -206,36 +212,41 @@ impl<E: Carries + Resolved + Provenance> State<E> {
             }
             Query::Deselect => {
                 if current.is_some() {
-                    self.selection
-                        .push((self.journal.len(), self.between.len()), None, None, None);
+                    self.selection.push(
+                        (self.journal.len(), self.between.len()),
+                        None,
+                        Vec::new(),
+                        None,
+                        None,
+                    );
                 }
                 return Ok(Selection::unselected());
             }
         };
-        let picked =
-            self.selected_node(target.as_ref(), held.as_ref(), changed_graph, plan_digest)?;
-        if target.is_some() {
-            if let Selection::Mounted(selected) = &picked {
-                let (identity, caller_graph) = self.mounted_identity(selected)?;
-                let plan_digest = identity
-                    .use_id
-                    .and_then(|_| self.engine.development_locations())
-                    .map(|(table, _)| table.plan_digest());
-                if !self.selection.0.last().is_some_and(|last| {
-                    last.mount.as_ref() == Some(&identity)
-                        && last.caller_graph == caller_graph
-                        && last.plan_digest == plan_digest
-                }) {
-                    self.selection.push(
-                        (self.journal.len(), self.between.len()),
-                        Some(identity),
-                        caller_graph,
-                        plan_digest,
-                    );
-                }
-            }
+        self.selected_node(target.as_ref(), held.as_ref(), changed_graph, plan_digest)
+    }
+
+    fn remember_selection(&mut self, selected: &Selected, outer: Vec<u32>) -> Result<(), String> {
+        let (identity, caller_graph) = self.mounted_identity(selected)?;
+        let plan_digest = identity
+            .use_id
+            .and_then(|_| self.engine.development_locations())
+            .map(|(table, _)| table.plan_digest());
+        if !self.selection.0.last().is_some_and(|last| {
+            last.mount.as_ref() == Some(&identity)
+                && last.outer == outer
+                && last.caller_graph == caller_graph
+                && last.plan_digest == plan_digest
+        }) {
+            self.selection.push(
+                (self.journal.len(), self.between.len()),
+                Some(identity),
+                outer,
+                caller_graph,
+                plan_digest,
+            );
         }
-        Ok(picked)
+        Ok(())
     }
 
     /// The authored identity of a mounted selection at the current sources, with the
@@ -320,12 +331,9 @@ impl<E: Carries + Resolved + Provenance> State<E> {
             let _ = self.engine.resolved()?;
         }
         let scene = self.engine.selection_scene();
-        let (keys, place, use_id) = if let Some(target) = target {
-            let mut candidates = scene
-                .iter()
-                .map(|(node, _)| node)
-                .filter(|node| target.matches(node));
-            let picked = match (candidates.next(), candidates.next()) {
+        let (keys, place, use_id, path) = if let Some(target) = target {
+            let mut candidates = scene.iter().filter(|(node, _, _)| target.matches(node));
+            let (picked, _, outer) = match (candidates.next(), candidates.next()) {
                 (None, _) => {
                     return Ok(Selection::Absent {
                         reason: Absence::NotMounted,
@@ -351,10 +359,18 @@ impl<E: Carries + Resolved + Provenance> State<E> {
                 .keys
                 .clone()
                 .ok_or("the selected node has no row keys; reopen the app")?;
-            (keys, place, picked.use_id)
+            (keys, place, picked.use_id, Some(outer.clone()))
         } else {
             let held = held.expect("a current read carries a declaration");
-            (held.keys.clone(), held.place.clone(), use_id)
+            // Only a unique authored expansion can follow a renumbered plan.
+            // held_use has already rejected a changed plan for a shared expansion.
+            let outer = self
+                .selection
+                .0
+                .last()
+                .filter(|_| held.enclosing.is_none())
+                .map(|edit| edit.outer.clone());
+            (held.keys.clone(), held.place.clone(), use_id, outer)
         };
         let sites: std::collections::HashSet<_> = table
             .node_locations()
@@ -367,23 +383,24 @@ impl<E: Carries + Resolved + Provenance> State<E> {
         let mut picked = None;
         let mut matching_ancestry = std::collections::HashSet::new();
         // Preorder lets a generated descendant inherit the match of its authored ancestor.
-        for (node, parent) in scene {
+        for (node, parent, outer) in scene {
             #[cfg(test)]
             self.count_selection_work(1);
             let matches = node.use_id == use_id
+                && path.as_ref().is_none_or(|wanted| *wanted == outer)
                 && node.keys.as_ref() == Some(&keys)
                 && sites.contains(&node.site);
             let nested = parent.is_some_and(|id| matching_ancestry.contains(&id));
             if nested || matches {
                 matching_ancestry.extend(node.node);
             }
-            if matches && !nested && picked.replace(node).is_some() {
+            if matches && !nested && picked.replace((node, outer)).is_some() {
                 return Ok(Selection::Absent {
                     reason: Absence::Ambiguous,
                 });
             }
         }
-        let Some(node) = picked else {
+        let Some((node, outer)) = picked else {
             return Ok(Selection::Absent {
                 reason: Absence::NotMounted,
             });
@@ -391,12 +408,16 @@ impl<E: Carries + Resolved + Provenance> State<E> {
         if node.node.is_none() {
             return Err("the node has no mounted identity; rebuild with development sites".into());
         }
-        Ok(Selection::Mounted(Selected {
+        let selected = Selected {
             node,
             place,
             source_revision: self.authored()?.revision().to_owned(),
             presented_revision: self.seen.presented,
-        }))
+        };
+        if target.is_some() {
+            self.remember_selection(&selected, outer)?;
+        }
+        Ok(Selection::Mounted(selected))
     }
 
     fn held_use(

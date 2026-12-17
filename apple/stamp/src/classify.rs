@@ -628,6 +628,15 @@ pub fn unlinked_wakelock(plan: &Plan) -> Option<(&'static str, &'static str)> {
     ))
 }
 
+/// Only a linked UIKit host installs controller preferences (LLP 1105).
+pub fn system_bars(plan: &Plan) -> bool {
+    use exact_schema::PropId;
+    plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && (b.id == PropId::StatusBarStyle as u16 || b.id == PropId::SystemBarsHidden as u16)
+    })
+}
+
 fn classify_plan(
     plan: &Plan,
     app_dir: &Path,
@@ -641,6 +650,29 @@ fn classify_plan(
         if let Some((_, message)) = unsupported {
             push(reasons, kind, message, Some("app.contract"), None);
         }
+    }
+    if plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && exact_schema::safe_area::SCROLL_PROPERTIES
+                .iter()
+                .any(|&prop| prop as u16 == b.id)
+    }) {
+        push(
+            reasons,
+            "scroll_policy_unlinked",
+            "Authored scroll insets require a per-app UIKit link.",
+            Some("app.contract"),
+            None,
+        );
+    }
+    if system_bars(plan) {
+        push(
+            reasons,
+            "system_bars_unlinked",
+            "Status bar style and system bar visibility require a per-app UIKit link.",
+            Some("app.contract"),
+            None,
+        );
     }
     if crate::gesture::needs_gesture_bridge(plan) {
         push(

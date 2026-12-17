@@ -276,7 +276,7 @@ pub fn bind_scalar_style(
 
 pub(crate) use exact_num::css_f64 as parse_css_number_open;
 
-fn parse_pixel_length_open(token: &str) -> Option<f32> {
+pub(crate) fn parse_pixel_length_open(token: &str) -> Option<f32> {
     let pixels = token
         .get(token.len().saturating_sub(2)..)
         .is_some_and(|unit| unit.eq_ignore_ascii_case("px"));
@@ -445,10 +445,66 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                         _ => unreachable!(),
                     }));
                 }
+                PaintField::Shadows => {
+                    use crate::paint::{ShadowColour, ShadowLayer, ShadowList};
+                    use exact_core::style_ir::{literal, StylePropId};
+                    let raw = value.as_str()?.trim();
+                    if raw.eq_ignore_ascii_case("none") {
+                        return Some(Declaration::EmptyShadow);
+                    }
+                    // The open form accepts up to eight outer shadows with fixed colors.
+                    let mut layers = alloc::vec::Vec::new();
+                    for layer in raw.split(',') {
+                        if layers.len() == 8 {
+                            return None;
+                        }
+                        let mut parts = layer.split_ascii_whitespace();
+                        let x = parse_pixel_length_open(parts.next()?)?;
+                        let y = parse_pixel_length_open(parts.next()?)?;
+                        let blur = parse_pixel_length_open(parts.next()?)?;
+                        let color = parts.next()?;
+                        if blur < 0. || parts.next().is_some() {
+                            return None;
+                        }
+                        let StyleValue::Color(c) = literal::value_in(
+                            StylePropId::COLOR,
+                            literal::Literal::Str(color),
+                            None,
+                        )?
+                        else {
+                            return None;
+                        };
+                        layers.push(ShadowLayer {
+                            geometry: [x, y, blur, 0.].map(f32::to_bits),
+                            colour: ShadowColour::Fixed(c),
+                            inset: false,
+                        });
+                    }
+                    return Some(Declaration::Shadows(ShadowList::new(
+                        layers.into_boxed_slice(),
+                    )));
+                }
                 PaintField::Background
+                | PaintField::AccentColor
+                | PaintField::GlassTint
+                | PaintField::Tint
                 | PaintField::PressBackgroundColor
                 | PaintField::Border(_) => {
                     let raw = value.as_str()?.trim();
+                    use crate::paint::{ScopeColor, Tint};
+                    if matches!(
+                        field,
+                        PaintField::AccentColor | PaintField::GlassTint | PaintField::Tint
+                    ) && (raw.is_empty() || raw.eq_ignore_ascii_case("unset"))
+                    {
+                        return Some(Declaration::Clear);
+                    }
+                    if field == PaintField::AccentColor && raw.eq_ignore_ascii_case("auto") {
+                        return Some(Declaration::Paint(PaintOp::accent_color(ScopeColor::Auto)));
+                    }
+                    if field == PaintField::Tint && raw.eq_ignore_ascii_case("currentcolor") {
+                        return Some(Declaration::Paint(PaintOp::tint(Tint::Current)));
+                    }
                     let resolved = crate::theme::colour(_p, raw).unwrap_or(raw);
                     let lit = exact_core::style_ir::literal::Literal::Str(resolved);
                     let pair = match exact_core::style_ir::literal::value_in(
@@ -462,6 +518,9 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                     };
                     return Some(Declaration::Paint(match field {
                         PaintField::Background => PaintOp::background(pair),
+                        PaintField::AccentColor => PaintOp::accent_color(ScopeColor::Pair(pair)),
+                        PaintField::GlassTint => PaintOp::glass_tint(pair),
+                        PaintField::Tint => PaintOp::tint(Tint::Pair(pair)),
                         PaintField::PressBackgroundColor => PaintOp::press_background_color(pair),
                         PaintField::Border(i) => PaintOp::border(i, pair),
                         _ => unreachable!(),

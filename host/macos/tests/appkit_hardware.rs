@@ -1214,6 +1214,7 @@ fn appkit_reports_title_and_toolbar_bands_at_fixed_size() {
     fs::write(
         &source,
         concat!(
+            include_str!("../swift/ViewInsets.swift"),
             include_str!("../swift/Viewport.swift"),
             "\n",
             include_str!("Viewport.swift")

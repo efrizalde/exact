@@ -21,6 +21,8 @@ const NON_APPLIER: &[&str] = &[
     "WindowHost.swift",
     "SplitHost.swift",
     "ArrangementHost.swift",
+    "SessionChain.swift",
+    "NativeChain.swift",
     "FoldHost.swift",
     "FoldHinge.swift",
     "FoldContinuous.swift",

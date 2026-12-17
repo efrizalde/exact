@@ -40,3 +40,22 @@ int32_t exact_session_update_controller_regions(void *s, ExactContentOwnerId id,
     g_regions = *regions;
     return exact_session_update_controller(s, id, sample, left, right, keyboard);
 }
+
+static ExactNativeBand g_chain[16];
+static size_t g_count;
+ExactNativeBand probe_band(size_t i) {
+    return i < g_count ? g_chain[i] : (ExactNativeBand){0};
+}
+int32_t exact_session_update_controller_chain(void *s, ExactContentOwnerId id, const ExactOwnerSample *sample, float left, float right, const float *keyboard, const ExactLayoutRegions *regions, const ExactNativeBand *chain, size_t count) {
+    if (count > 16 || !chain || !count) return -1;
+    g_count = count;
+    memcpy(g_chain, chain, count * sizeof(*chain));
+    return exact_session_update_controller_regions(s, id, sample, left, right, keyboard, regions);
+}
+
+int32_t exact_session_resize_placed_chain(void *s, const ExactViewportSample *sample, float gap, const ExactNativeBand *chain, size_t count) {
+    if (count > 16 || !chain || !count) return -1;
+    g_count = count;
+    memcpy(g_chain, chain, count * sizeof(*chain));
+    return exact_session_resize_placed(s, sample, gap);
+}

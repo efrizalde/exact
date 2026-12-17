@@ -4,14 +4,14 @@ component Pickup:
   action edit(value: string):
     note = value
   view:
-    column height="100%" box-sizing="border-box" padding=22 gap=8 background-color="light-dark(#eef4f1, #11241e)":
-      text "RIVER MARKET   /   SATURDAY" color="light-dark(#276150, #93d9bc)" font-size=13 height=18
-      text "Seedling pickup" color="light-dark(#163e34, #f0faf6)" font-size=28 height=38
-      column gap=8 padding=14 background-color="light-dark(#ffffff, #1d332b)" border-radius=12:
-        text "Pickup code" color="light-dark(#26483f, #d4efe3)" font-size=15 height=20
-        input readonly=true value=code aria-label="Pickup code" height=40
-        text "Directions" color="light-dark(#26483f, #d4efe3)" font-size=15 height=20
-        textarea readonly=true value="Meet at the east gate by the river. Look for the green tent and show your pickup code." aria-label="Directions" height=90
-      text "Your note" color="light-dark(#163e34, #f0faf6)" font-size=16 height=22
+    scroll display="flex" flex-direction="column" width="100%" height="100%" box-sizing="border-box" padding=22 padding-top=14 padding-bottom=12 gap=8 background-color="light-dark(#eef4f1, #11241e)":
+      text "RIVER MARKET / SATURDAY" color="light-dark(#276150, #93d9bc)" font-size="0.8125rem" flex-shrink=0 white-space="pre-wrap" min-height="1.125rem"
+      text "Seedling pickup" color="light-dark(#163e34, #f0faf6)" font-size="1.75rem" font-weight=600 flex-shrink=0 white-space="pre-wrap" min-height="2.375rem"
+      column gap=8 padding=12 background-color="light-dark(#ffffff, #1d332b)" border-radius=12:
+        text "Pickup code" color="light-dark(#26483f, #d4efe3)" font-size="0.9375rem" flex-shrink=0 height="1.25rem"
+        input readonly=true value=code aria-label="Pickup code" height=40 min-height="1.5625rem"
+        text "Directions" color="light-dark(#26483f, #d4efe3)" font-size="0.9375rem" flex-shrink=0 height="1.25rem"
+        textarea readonly=true value="Meet at the east gate by the river. Look for the green tent and show your pickup code." aria-label="Directions" height=90 min-height="4rem"
+      text "Your note" color="light-dark(#163e34, #f0faf6)" font-size="1rem" flex-shrink=0 height="1.375rem"
       textarea value=note input=edit aria-label="Your note" placeholder="Paste the pickup code here" flex=1 min-height=58
-      text "Closing the window clears your note." color="light-dark(#416459, #bfd9cc)" font-size=14 height=22
+      text "Closing the window clears your note." color="light-dark(#416459, #bfd9cc)" font-size="0.875rem" flex-shrink=0 white-space="pre-wrap" min-height="1.375rem"

@@ -138,6 +138,7 @@ pub trait Book: Any {
         scope: &mut dyn Scope,
         demand: Demand,
         prior: Option<&Question>,
+        layout: Option<Value>,
     ) -> Result<Option<Question>, Trap>;
     fn state(&self, cap: Capability) -> TicketState;
     /// The target of a live capability, from its issuing record.
@@ -385,12 +386,15 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
         scope: &mut dyn Scope,
         demand: Demand,
         prior: Option<&Question>,
+        layout: Option<Value>,
     ) -> Result<Option<Question>, Trap> {
-        let sample = self
-            .viewport
-            .as_ref()
-            .filter(|v| v.rows.binary_search(&index).is_ok())
-            .and_then(|v| (v.project)(plan, self.resources[index].ty, &v.sample))
+        let sample = layout
+            .or_else(|| {
+                self.viewport
+                    .as_ref()
+                    .filter(|v| v.rows.binary_search(&index).is_ok())
+                    .and_then(|v| (v.project)(plan, self.resources[index].ty, &v.sample))
+            })
             .or_else(|| {
                 self.terminal_surface
                     .as_ref()

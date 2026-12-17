@@ -102,7 +102,7 @@ impl Lowerer<'_> {
             .collect();
         let styles = |name: &str| self.styles.get(name).map(Vec::as_slice);
         let primary = tag == "scroll" && self.nav_place.primary_scroll(attrs);
-        let cover = (tag == "list" || primary) && grouped::covers_viewport(&self.root.view);
+        let cover = (tag == "list" || primary) && grouped::may_cover_viewport(&self.root.view);
         let mut class_choices = std::collections::BTreeMap::new();
         let (class_label, mut expanded) = crate::class::rows_mapped(
             attrs,
@@ -153,17 +153,14 @@ impl Lowerer<'_> {
                 }
             }
         }
-        let button = self.button_appearance(
-            tag,
-            expanded.as_deref().unwrap_or(&[]),
-            attrs,
-            children,
-            button_context,
-            *span,
-        )?;
+        let class = expanded.as_deref().unwrap_or(&[]);
+        let button = self.button_appearance(tag, class, attrs, children, button_context, *span)?;
         let native_button = button.as_ref().is_some_and(|b| b.native);
-        let painted_group =
-            self.painted_radio_group(attrs, expanded.as_deref().unwrap_or(&[]), children, *span)?;
+        let painted_group = if tag == "list" {
+            None
+        } else {
+            self.painted_radio_group(attrs, class, children, *span)?
+        };
         // A `button` part as the platform draws it (LLP 1139 D6).
         if let Some(b) = button.as_ref() {
             self.button_part(*span, b.native, b.bare_reason.as_deref());

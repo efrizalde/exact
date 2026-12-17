@@ -59,3 +59,10 @@ suspension_receiver_follows_in_flight_work = "Select the receiver by link for a 
 legacy_wake_refusal_does_not_leave_a_stale_interval = "Refuse a suspended wake without posting its old interval. The first wake after Running uses the new reading and leaves no second clock input queued."
 
 [collection_window]
+hello = "The default release session holds the record with every engine link, so it links the list window whatever its registry selects (LLP 1047.001.002 D2)."
+images = "The default release session holds the record with every engine link, so it links the list window whatever its registry selects (LLP 1047.001.002 D2)."
+navigation = "The default release session holds the record with every engine link, so it links the list window whatever its registry selects (LLP 1047.001.002 D2)."
+notes = "The default release session holds the record with every engine link, so it links the list window whatever its registry selects (LLP 1047.001.002 D2)."
+
+[input_roots]
+image_only = "The image archive holds the engine with every link, so an image-only probe reaches the clock arm and list feedback (LLP 1047.001.002 D2)."

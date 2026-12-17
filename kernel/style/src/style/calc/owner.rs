@@ -12,6 +12,7 @@ pub(crate) fn substitutes(text: &str) -> Result<bool, Refused> {
 pub(super) fn expression(text: &str, bind_keyboard: bool) -> Option<Node> {
     if !text.contains(env::KEYBOARD_BOTTOM)
         && !env::reads_local_region(text)
+        && !env::reads_window_insets(text)
         && !(text.contains(env::LOCAL_PREFIX) && text.contains(','))
     {
         return None;

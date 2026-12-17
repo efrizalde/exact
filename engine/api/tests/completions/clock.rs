@@ -498,6 +498,10 @@ fn completion_clock_refuses_an_arm_cancelled_by_a_viewport_commit() {
     check(&timer, |engine, viewport| {
         engine.resize_with_insets(viewport, SafeAreaInsets::default())
     });
+    #[cfg(exact_native)]
+    check(&timer, |engine, viewport| {
+        engine.resize_with_window_insets(viewport, SafeAreaInsets::default(), Default::default())
+    });
 }
 
 #[test]

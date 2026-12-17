@@ -17,7 +17,7 @@ use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
 #[cfg(feature = "gpu-fields")]
 pub use line::FieldDevice;
-pub use line::{Decoration, Line};
+pub use line::{field_offscreen, Contrast, Decoration, Line};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -64,6 +64,10 @@ pub enum Motion {
 enum Reveal {
     #[default]
     Pinned,
+    Reading {
+        revision: u64,
+        at: usize,
+    },
     Caret,
     Page(f32),
     Text(usize, bool),
@@ -118,6 +122,7 @@ mod object {
         pub(super) implicit_direction: Cell<Option<u64>>,
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
+        pub(super) text_scale: Cell<f32>,
         pub(super) column: Cell<Option<f32>>,
         pub(super) trailing: Cell<bool>,
         pub(super) reveal: Cell<Reveal>,
@@ -204,6 +209,7 @@ impl Store {
             multiline,
             read_only,
             wrap_dips: Cell::default(),
+            text_scale: Cell::new(1.),
             column: Cell::default(),
             trailing: Cell::default(),
             reveal: Cell::default(),
@@ -305,6 +311,24 @@ impl Store {
         self.document.borrow_mut().set_limit(units);
     }
 
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale.get()
+    }
+
+    /// Install the Windows text preference with the field's new bounds.
+    pub fn set_text_scale(&self, factor: f32) -> Result<()> {
+        require((1.0..=2.25).contains(&factor))?;
+        if self.text_scale.get() != factor {
+            unsafe {
+                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
+            };
+            self.text_scale.set(factor);
+            self.column.take();
+            self.invalidate_layout();
+        }
+        Ok(())
+    }
+
     /// Keep the authored content width separate from the device pixel clip.
     pub fn set_wrap_width(&self, dips: i32) -> Result<()> {
         require(self.multiline && dips > 0)?;
@@ -386,6 +410,11 @@ impl Store {
         };
         self.enable_history();
         self.service_write(|| self.host_edit(0..units, text, Kind::Atomic))
+    }
+
+    pub fn replacement_fits(&self, text: &str) -> bool {
+        let doc = self.document.borrow();
+        doc.fits(doc.selection().len(), text.encode_utf16().count())
     }
 
     pub fn selected_text(&self) -> Result<String> {
@@ -964,7 +993,7 @@ impl ITextStoreACP_Impl for Store_Impl {
         if !self.visible() {
             return Ok(RECT::default());
         }
-        self.with_layout(|l| Ok(l.bounds))
+        self.with_layout(|l| Ok(l.visible))
     }
     fn GetTextExt(
         &self,

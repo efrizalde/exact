@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { cargoArtifact } from '../../scripts/artifact.mjs';
 import { optimizeWasm, ownCopy } from '../../scripts/optimizer.mjs';
-import { deviceFeatures, games, readPage } from '../build.mjs';
+import { deviceFeatures, games, readPage, withoutWarmup } from '../build.mjs';
 import { compile, gameWorker } from './lifecycle-cases.mjs';
 import { test } from 'bun:test';
 import { devicePage, element, pointer, route } from './device-harness.mjs';
@@ -114,7 +114,9 @@ async function play({ description, shapes, wire, refusalSource, module }, mutate
     touch, virtual, pointerLock, wheel, actions: shapes.actions, now: () => now,
     bridge: true, devices: description.devices, startText: description.startText,
     connect(built, receive) {
-      const port = gameWorker(mutate(built['./worker.mjs']), { receive, refusalSource, sidecars: true, flags: { BRIDGE: true } });
+      const worker = built['./worker.mjs'];
+      const source = 'pipeline_hints' in wasm ? worker : withoutWarmup(worker);
+      const port = gameWorker(mutate(source), { receive, refusalSource, sidecars: true, flags: { BRIDGE: true } });
       Object.assign(port.env, shapes, wire, { bindEncoder: () => ({ wasm, pointer, device: port.device, draw() {} }) });
       return port;
     },

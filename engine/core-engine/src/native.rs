@@ -13,6 +13,10 @@ use exact_schema::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) fn sheet_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
+    (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
+}
+
 #[derive(Clone, Default)]
 struct NavNode {
     facts: u32,
@@ -47,7 +51,7 @@ pub(super) struct NavUpdate {
 
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
-    split_routes: Box<[u32]>,
+    column_routes: Box<[u32]>,
     nodes: BTreeMap<u32, NavNode>,
     routes: BTreeMap<u32, NavRoute>,
     names: BTreeMap<String, BTreeSet<u32>>,
@@ -73,7 +77,12 @@ impl Tree for RouteTree<'_> {
 impl Navigation {
     pub fn new(plan: &exact_plan::Plan) -> Self {
         Self {
-            split_routes: plan.route_splits.iter().map(|s| s.route.0 + 1).collect(),
+            column_routes: plan
+                .route_splits
+                .iter()
+                .map(|s| s.route.0 + 1)
+                .chain(plan.route_inspectors.iter().map(|i| i.route.0 + 1))
+                .collect(),
             ..Self::default()
         }
     }
@@ -407,9 +416,7 @@ impl Navigation {
                 if r.key
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
-                        entry.node == r.node
-                            && (entry.presentation == exact_scene::Presentation::Inspector as u32
-                                || self.split_routes.contains(&entry.route))
+                        entry.node == r.node && self.column_routes.contains(&entry.route)
                     })
                 {
                     let implicit =
@@ -1196,6 +1203,13 @@ pub(super) fn present<const SELECT: u32>(
             side(sides, exact_scene::TextColour::new(node, light, dark));
         }
     }
+    if presentation.slop != [0.; 4] {
+        let [top, right, bottom, left] = presentation.slop;
+        side(
+            sides,
+            exact_scene::Slop::new(node, top, right, bottom, left),
+        );
+    }
     if let Some(enabled) = presentation.selection {
         side(sides, exact_scene::TextSelection::new(node, enabled.into()));
     }
@@ -1346,39 +1360,34 @@ pub(super) fn record_colour_scope(
 ) {
     use exact_core_plan::paint::ScopeColor;
     use exact_scene::{ColourScope, ScopeAccent, ScopeScheme};
-    let Some(paint) = paint else {
+    let Some(scope) = paint.and_then(exact_core_plan::paint::PaintInputs::colour_scope) else {
         return;
     };
-    let scheme = match paint.color_scheme {
-        Some(1) => ScopeScheme::Light,
-        Some(2) => ScopeScheme::Dark,
-        _ => ScopeScheme::Inherit,
+    let scheme = match scope.dark {
+        Some(false) => ScopeScheme::Light,
+        Some(true) => ScopeScheme::Dark,
+        None => ScopeScheme::Inherit,
     };
     let resolve = |color| match color {
-        Some(ScopeColor::Auto) => (ScopeAccent::Auto, 0, 0),
-        Some(ScopeColor::Pair([l, d])) => (ScopeAccent::Rgba, l, d),
-        Some(ScopeColor::Inherit) | None => (ScopeAccent::Inherit, 0, 0),
+        ScopeColor::Auto => (ScopeAccent::Auto, 0, 0),
+        ScopeColor::Pair([l, d]) => (ScopeAccent::Rgba, l, d),
+        ScopeColor::Inherit => (ScopeAccent::Inherit, 0, 0),
     };
-    let (accent, light, dark) = resolve(paint.accent_color);
-    let (caret, caret_light, caret_dark) = resolve(paint.caret_color);
-    if scheme != ScopeScheme::Inherit
-        || accent != ScopeAccent::Inherit
-        || caret != ScopeAccent::Inherit
-    {
-        side(
-            sides,
-            ColourScope::new(
-                node,
-                scheme as u32,
-                accent as u32,
-                light,
-                dark,
-                caret as u32,
-                caret_light,
-                caret_dark,
-            ),
-        );
-    }
+    let (accent, light, dark) = resolve(scope.accent);
+    let (caret, caret_light, caret_dark) = resolve(scope.caret);
+    side(
+        sides,
+        ColourScope::new(
+            node,
+            scheme as u32,
+            accent as u32,
+            light,
+            dark,
+            caret as u32,
+            caret_light,
+            caret_dark,
+        ),
+    );
 }
 
 #[cfg(all(test, not(exact_host_appkit)))]

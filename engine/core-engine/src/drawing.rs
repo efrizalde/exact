@@ -8,6 +8,14 @@ use super::draw_resources::Resources;
 use super::*;
 use std::collections::BTreeSet;
 
+/// Inert until the owner commits the verified drawing release.
+pub struct DrawingPresentation<const DATA: bool, const SELECT: u32> {
+    session: u64,
+    edit: exact_core_plan::presentation::literals::Edit,
+    admitted: Admitted<DATA, SELECT>,
+    sites: publication::Sites<SELECT>,
+}
+
 /// Authority for HTTP, app calls, or a Canvas 2D draw on [`CoreDrawing`].
 #[derive(Clone, Debug)]
 pub struct DrawingCapability(pub(super) Door);
@@ -52,6 +60,7 @@ pub struct CoreDrawing<
     drawers: BTreeSet<String>,
     incarnation: DrawIncarnation,
     scale: f64,
+    platform_accent: Option<u32>,
     draws: DrawRecords,
     scene: Option<SceneHead>,
     issued: u64,
@@ -82,6 +91,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 }
 
+fn check_scale(scale: f64) -> Result<(), String> {
+    if !scale.is_finite() || scale <= 0. {
+        return Err("supply a positive finite Canvas 2D scale".into());
+    }
+    Ok(())
+}
+
 fn draw_ticket(identity: &DrawIdentity) -> Ticket {
     u64::MAX - identity.version
 }
@@ -91,6 +107,72 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// Check the complete candidate without disturbing the current frame or its work.
+    pub fn prepare_presentation(
+        &self,
+        plan: Plan,
+    ) -> Result<DrawingPresentation<DATA, SELECT>, String> {
+        let shared = exact_core_plan::PlanRef::new(plan);
+        let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), self.core.links)?;
+        let sites = publication::Sites::new(shared.clone(), admitted.used(), self.core.links)?;
+        let edit = exact_core_plan::presentation::literals::Edit::prepare::<SELECT>(
+            self.core.plan.clone(),
+            shared,
+            self.core.links,
+        )?;
+        Ok(DrawingPresentation {
+            session: self.core.session_id(),
+            edit,
+            admitted,
+            sites,
+        })
+    }
+
+    /// Retain service capabilities and retire every pre-edit drawing version.
+    pub fn apply_presentation(
+        &mut self,
+        prepared: DrawingPresentation<DATA, SELECT>,
+    ) -> Result<(), String> {
+        let DrawingPresentation {
+            session,
+            edit,
+            admitted,
+            mut sites,
+        } = prepared;
+        if session != self.core.session_id() || self.flight.is_some() {
+            return Err("Apply a drawing edit to its owner after the current frame.".into());
+        }
+        let core = &mut self.core;
+        core.session
+            .as_mut()
+            .ok_or("Open the drawing first.")?
+            .apply_presentation(edit, core.links, &core.view.sites.roots)?;
+        sites.back_guards = core.view.sites.back_guards;
+        #[cfg(exact_canvas_images)]
+        {
+            sites.portable_symbols = core.view.sites.portable_symbols;
+        }
+        sites.roots = core::mem::take(&mut core.view.sites.roots);
+        core.plan = sites.plan.clone();
+        core.admitted = admitted;
+        core.view.sites = sites;
+        core.view.last = None;
+        core.view.status.changed(true);
+        self.draws.rescale();
+        self.committed_inputs();
+        Ok(())
+    }
+
+    /// Replace the backing pixels without changing layout or withdrawing a frame in flight.
+    pub fn set_backing_scale(&mut self, scale: f64) -> Result<(), String> {
+        check_scale(scale)?;
+        if self.scale != scale {
+            self.scale = scale;
+            self.draws.rescale();
+        }
+        Ok(())
+    }
+
     /// Borrow the underlying [`CoreEngine`] (matches `Drawing::calling`).
     pub fn calling(&self) -> &CoreEngine<DATA, EDITS, ROUTES, SELECT> {
         &self.core
@@ -113,9 +195,7 @@ where
                 "select Canvas 2D before boot, for a plan that names a registered drawer".into(),
             );
         }
-        if !scale.is_finite() || scale <= 0. {
-            return Err("supply a positive finite Canvas 2D scale".into());
-        }
+        check_scale(scale)?;
         #[cfg(exact_app_calls)]
         let resources = Resources::new(&core.plan, drawers);
         Ok(Self {
@@ -123,6 +203,7 @@ where
             drawers: drawers.iter().map(|name| (*name).to_owned()).collect(),
             incarnation,
             scale,
+            platform_accent: None,
             draws: DrawRecords::default(),
             scene: None,
             issued: 0,
@@ -138,7 +219,17 @@ where
 
     /// Follow the window's appearance unless the app asks for a scheme.
     pub fn set_platform_dark(&mut self, dark: bool) -> Result<bool, String> {
-        let changed = self.core.set_platform_dark(dark);
+        self.set_platform_appearance(dark, self.platform_accent)
+    }
+
+    /// The desktop accent is read by views that reset their accent to auto.
+    pub fn set_platform_appearance(
+        &mut self,
+        dark: bool,
+        accent: Option<u32>,
+    ) -> Result<bool, String> {
+        let changed = self.core.set_platform_dark(dark) || self.platform_accent != accent;
+        self.platform_accent = accent;
         if changed {
             self.committed_inputs();
         }
@@ -160,6 +251,27 @@ where
 
     pub fn drawing_only(&self) -> bool {
         self.flight.is_some_and(|flight| flight.scene.is_none())
+    }
+
+    /// Terminal image sizes describe the acknowledged drawing revision.
+    /// A draw alone can advance it without changing the core scene.
+    pub fn terminal_image_sizes(&mut self, sizes: &[exact_image_api::ImageSize]) -> Verdict {
+        let Some(shown) = self.shown else {
+            return Verdict::Dropped;
+        };
+        if sizes.iter().any(|size| size.revision != shown.outer) {
+            return Verdict::Dropped;
+        }
+        let verdict = self.core.image_sizes_for_scene(
+            self.core.view.scene.session(),
+            shown.outer,
+            self.scene_generation(),
+            sizes,
+        );
+        if verdict == Verdict::Accepted {
+            self.committed_inputs();
+        }
+        verdict
     }
 
     #[cfg(exact_canvas_images)]
@@ -300,6 +412,7 @@ where
     fn drawing_inputs_for(
         engine: &CoreEngine<DATA, EDITS, ROUTES, SELECT>,
         key: CanvasKey,
+        system_accent: Option<u32>,
     ) -> Option<(DrawBox, DrawEnvironment)> {
         let session = engine.session.as_ref()?;
         let slot = session.shown_target(&engine.view.numbers, key.0, key.1)?;
@@ -313,8 +426,55 @@ where
             width,
             height,
         };
-        let dark = engine.platform_dark();
-        let colour = if layout.text.paired_ink() {
+        use exact_core_plan::paint::ScopeColor;
+        let role = layout.text.role_ink()
+            && engine.links.style_column == Some(exact_core_plan::StyleColumn::Neutral);
+        let mut scheme = None;
+        let mut accent = ScopeColor::Inherit;
+        let styles = session.style_reader();
+        if styles.has_canvas_colour_scopes() && (layout.text.paired_ink() || role) {
+            // Read the current ancestors here as well as when issuing the request.
+            // A style-only turn can retire a reply before the next scene is taken.
+            let mut at = Some(slot);
+            while let Some(id) = at {
+                let ancestor = session.reader().get(id)?;
+                let [_, _, w, h] = core.host_frame(&ancestor);
+                if let Some(scope) = engine
+                    .view
+                    .sites
+                    .site(core, id)
+                    .and_then(|(_, site)| styles.paint(site.declaration, &ancestor, [w, h]))
+                    .and_then(|paint| paint.colour_scope())
+                {
+                    scheme = scheme.or(scope.dark);
+                    if accent == ScopeColor::Inherit {
+                        accent = scope.accent;
+                    }
+                    if scheme.is_some() && (!role || accent != ScopeColor::Inherit) {
+                        break;
+                    }
+                }
+                at = ancestor.layout.and_then(|l| l.parent);
+            }
+        }
+        let dark = scheme.unwrap_or_else(|| engine.platform_dark());
+        let colour = if role {
+            #[cfg(any(target_os = "ios", exact_no_scene_colours))]
+            {
+                let _ = system_accent;
+                None
+            }
+            #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
+            {
+                let accent = match accent {
+                    ScopeColor::Pair(pair) => Some(pair[usize::from(dark)]),
+                    ScopeColor::Auto => system_accent,
+                    ScopeColor::Inherit => None,
+                };
+                let role = exact_scene::ColourRole::of(layout.color)?;
+                TerminalCompanion::neutral_role(role, dark, accent).map(u32::to_be_bytes)
+            }
+        } else if layout.text.paired_ink() {
             let rgba = if dark { layout.dark } else { layout.color };
             Some(rgba.to_be_bytes())
         } else if layout.text.colour() {
@@ -363,7 +523,7 @@ where
         self.committed_inputs();
         let core = &self.core;
         self.draws.laid_out(core.platform_dark(), |key| {
-            Self::drawing_inputs_for(core, key)
+            Self::drawing_inputs_for(core, key, self.platform_accent)
         });
     }
 
@@ -383,7 +543,7 @@ where
         if let Err(verdict) = self.draws.check(key, identity.version) {
             return self.core.record_external_delivery(ticket, verdict);
         }
-        let inputs = Self::drawing_inputs_for(&self.core, key);
+        let inputs = Self::drawing_inputs_for(&self.core, key, self.platform_accent);
         if let Err(verdict) = self.draws.check_layout(key, inputs) {
             return self.core.record_external_delivery(ticket, verdict);
         }
@@ -645,6 +805,15 @@ where
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
         self.update_viewport(|core| core.resize_with_insets(viewport, insets))
     }
+
+    fn resize_with_window_insets(
+        &mut self,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        window: exact_engine_api::WindowInsets,
+    ) -> Verdict {
+        self.update_viewport(|core| core.resize_with_window_insets(viewport, insets, window))
+    }
 }
 
 #[cfg(exact_native)]
@@ -666,6 +835,15 @@ where
     /// Apply native placement before drawing the committed frame.
     pub fn resize_placed(&mut self, sample: exact_engine_api::ViewportSample, gap: f32) -> Verdict {
         self.update_viewport(|core| core.resize_placed(sample, gap))
+    }
+
+    pub fn resize_placed_chain(
+        &mut self,
+        sample: exact_engine_api::ViewportSample,
+        gap: f32,
+        bands: &[exact_core_plan::NativeBand],
+    ) -> Verdict {
+        self.update_viewport(|core| core.resize_placed_chain(sample, gap, bands))
     }
 
     pub fn keyboard_settled(&mut self, height: f32) -> Verdict {
@@ -809,6 +987,9 @@ where
             return Ok(None);
         }
         self.refresh();
+        if self.draws.waiting_for_scale() {
+            return Ok(None);
+        }
         #[cfg(exact_canvas_images)]
         if self.waiting_on_canvas_mount() {
             return Ok(None);

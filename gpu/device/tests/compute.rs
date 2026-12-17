@@ -285,18 +285,18 @@ fn seeded_compute_ordering_hazards_and_format_refusals() {
             .contains("compute binding stage")
     );
 
-    // 7. ReadBuffer with unaligned offset or missing COPY_SRC -> refused.
+    // 7. ReadBuffer fits exactly but lacks COPY_SRC.
     let bad_read = Frame {
         commands: vec![
             Command::CreateBuffer(
-                h(0),
+                h(7),
                 BufferDesc {
                     size: 16,
                     usage: BufferUsage::STORAGE,
                 },
             ),
             Command::ReadBuffer {
-                buffer: h(0),
+                buffer: h(7),
                 offset: 0,
                 size: 16,
                 into: 1,
@@ -304,11 +304,10 @@ fn seeded_compute_ordering_hazards_and_format_refusals() {
         ],
         bytes: Vec::new(),
     };
-    assert!(
-        validate(&bad_read, &table)
-            .unwrap_err()
-            .reason
-            .contains("buffer usage or bounds")
+    assert_eq!(
+        validate(&bad_read, &table).unwrap_err().reason,
+        "buffer usage or bounds for handle 7 in generation 1: requested usage 0x1, declared usage 0x20, \
+         offset 0, length 16, capacity 16; fix: declare usage and keep the range inside the buffer"
     );
 }
 

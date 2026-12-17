@@ -76,52 +76,7 @@ where
                 Err(_) => return,
             },
         };
-        let reader = session.reader();
-        let mut origins = BTreeMap::new();
-        let mut frames = BTreeMap::new();
-        for node in tables.items.iter().map(|item| &item.node) {
-            let Some(row) = reader.resolve(node.node).and_then(|id| reader.get(id)) else {
-                continue;
-            };
-            let parent = row.layout.and_then(|layout| layout.parent);
-            let origin = parent.and_then(|parent| origins.get(&parent).copied());
-            let (left, top): (f64, f64) = origin.unwrap_or_default();
-            let (x, y) = (left + f64::from(node.x), top + f64::from(node.y));
-            // The port stays in place. Only its children travel with the document.
-            let [across, down] = match node.flags & exact_scene::flag::SCROLLS {
-                0 => [0.; 2],
-                _ => Self::travel(session, &view.numbers, row.id),
-            };
-            origins.insert(row.id, (x - across, y - down));
-            if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
-                if !id.is_empty() {
-                    let size = [node.width, node.height].map(f64::from);
-                    frames.insert(id, [x, y, size[0], size[1]]);
-                }
-            }
-        }
-        session.set_geometry_frames(frames);
-    }
-
-    /// How far a scroller's content has travelled across and down.
-    fn travel(
-        session: &Session<DATA, SELECT>,
-        numbers: &exact_core::scene_names::NodeNumbers,
-        id: exact_core::SlotId,
-    ) -> [f64; 2] {
-        if let Some((top, _)) = session.observed_window_position(id) {
-            return [0., top];
-        }
-        let offset = numbers.scroll_offset(id);
-        let horizontal = offset != 0.
-            && session
-                .core()
-                .computed_style(id)
-                .is_some_and(|style| Self::horizontal_scroll(&style));
-        match horizontal {
-            true => [offset, 0.],
-            false => [0., offset],
-        }
+        Self::read_action_frames(session, &view.numbers, tables);
     }
 
     /// Move each scroller to a `scrollLeft` or `scrollTop` request that is new since it

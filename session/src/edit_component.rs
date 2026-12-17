@@ -13,11 +13,11 @@ impl Compiled<'_> {
         calls: &Calls<'_>,
         files: &SourceFiles<'_>,
         id: &str,
-        slots: &IdSlots,
+        excluded: &IdExclusions,
         targets: &mut Targets,
     ) {
         let views = UseViews::new(self.plan);
-        let excluded = files
+        let excluded_sites = files
             .iter()
             .flat_map(|(path, (_, file))| {
                 test_ids(file)
@@ -37,7 +37,9 @@ impl Compiled<'_> {
             if self
                 .map
                 .node(view.node.0 as usize)
-                .is_some_and(|(path, (head, _))| excluded.contains(&(path, head.line, head.col)))
+                .is_some_and(|(path, (head, _))| {
+                    excluded_sites.contains(&(path, head.line, head.col))
+                })
             {
                 continue;
             }
@@ -64,7 +66,7 @@ impl Compiled<'_> {
                 }
                 Some(value)
                     if !may_name(value, id)
-                        || alias.is_some_and(|(_, code)| self.id_excludes(code, id, slots)) => {}
+                        || alias.is_some_and(|(_, code)| self.id_excludes(code, id, excluded)) => {}
                 _ => targets.computed.push(target()),
             }
         }
@@ -227,7 +229,13 @@ impl Compiled<'_> {
         })
     }
 
-    pub(super) fn excludes_id(&self, path: &Path, head: Span, id: &str, slots: &IdSlots) -> bool {
+    pub(super) fn excludes_id(
+        &self,
+        path: &Path,
+        head: Span,
+        id: &str,
+        excluded: &IdExclusions,
+    ) -> bool {
         let views = UseViews::new(self.plan);
         let mut nodes = self.nodes_at(path, head).peekable();
         nodes.peek().is_some()
@@ -238,7 +246,7 @@ impl Compiled<'_> {
                         .is_some_and(|view| {
                             view.test_id().is_some_and(|literal| literal != id)
                                 || view.id_binding().is_some_and(|binding| {
-                                    self.id_excludes(binding.expr, id, slots)
+                                    self.id_excludes(binding.expr, id, excluded)
                                 })
                         })
             })
@@ -251,19 +259,22 @@ impl Compiled<'_> {
         single_value(self.plan.read_code(self.plan.code(expr)).0)
     }
 
-    fn id_excludes(&self, expr: exact_plan::Code, id: &str, slots: &IdSlots) -> bool {
+    fn id_excludes(&self, expr: exact_plan::Code, id: &str, excluded: &IdExclusions) -> bool {
         use exact_plan::{Opcode, StrId};
-        if let Some(value) = self.value_instruction(expr) {
-            return match value.op {
-                Opcode::Str => self.plan.str(StrId(value.args[0] as u32)) != id,
-                Opcode::LoadSlot => slots
-                    .0
-                    .get(&(value.args[0] as u32))
-                    .is_some_and(|texts| !texts.iter().any(|text| text == id)),
-                _ => false,
-            };
+        // A forwarded prop reads as a placeholder after read_code follows the derive.
+        if let Some(load) =
+            single_value(self.plan.code(expr)).filter(|op| op.op == Opcode::LoadDerive)
+        {
+            if let Some(&different) = excluded.props.get(&(load.args[0] as u32)) {
+                return different;
+            }
         }
-        false
+        self.value_instruction(expr)
+            .is_some_and(|value| match value.op {
+                Opcode::Str => self.plan.str(StrId(value.args[0] as u32)) != id,
+                Opcode::LoadSlot => excluded.slots.contains(&(value.args[0] as u32)),
+                _ => false,
+            })
     }
 
     pub(super) fn literal(
@@ -346,20 +357,23 @@ impl Compiled<'_> {
     }
 }
 
-/// The compiler identifies which state is read and which slots actions write.
-/// The declared enum survives in the source mapped to that slot.
+/// Slots and forwarded props proven to exclude the requested test id.
+/// A single computed or matching argument prevents exclusion for the whole body.
 #[derive(Default)]
-pub(super) struct IdSlots(BTreeMap<u32, Vec<String>>);
+pub(super) struct IdExclusions {
+    slots: BTreeSet<u32>,
+    props: BTreeMap<u32, bool>,
+}
 
-impl IdSlots {
-    pub(super) fn new(compiled: &Compiled<'_>, files: &SourceFiles<'_>) -> Self {
+impl IdExclusions {
+    pub(super) fn new(compiled: &Compiled<'_>, files: &SourceFiles<'_>, id: &str) -> Self {
         let writes: BTreeSet<_> = compiled
             .plan
             .writes
             .iter()
             .map(|write| write.slot)
             .collect();
-        let mut domains = BTreeMap::new();
+        let mut slots = BTreeSet::new();
         for (i, slot) in compiled.plan.slots.iter().enumerate() {
             if slot.late || slot.persist {
                 continue;
@@ -376,25 +390,34 @@ impl IdSlots {
                 .chain(&source.members)
                 .flat_map(|component| &component.states)
                 .find(|state| (state.span.line, state.span.col) == (at.line, at.col));
-            let domain = match state.map(|state| &state.expr) {
-                Some(Expr::Typed(_, TypeExpr::Enum(values, _), _)) => values.clone(),
-                Some(_) if !writes.contains(&exact_plan::SlotsId(i as u32)) => {
-                    let Some(value) = compiled
-                        .value_instruction(slot.init)
-                        .filter(|value| value.op == exact_plan::Opcode::Str)
-                    else {
-                        continue;
-                    };
-                    vec![compiled
-                        .plan
-                        .str(exact_plan::StrId(value.args[0] as u32))
-                        .to_owned()]
+            let different = match state.map(|state| &state.expr) {
+                Some(Expr::Typed(_, TypeExpr::Enum(values, _), _)) => {
+                    !values.iter().any(|v| v == id)
                 }
-                _ => continue,
+                Some(_) if !writes.contains(&exact_plan::SlotsId(i as u32)) => {
+                    compiled.value_instruction(slot.init).is_some_and(|v| {
+                        v.op == Opcode::Str
+                            && compiled.plan.str(exact_plan::StrId(v.args[0] as u32)) != id
+                    })
+                }
+                _ => false,
             };
-            domains.insert(i as u32, domain);
+            if different {
+                slots.insert(i as u32);
+            }
         }
-        Self(domains)
+        let plan = compiled.plan;
+        let mut props = BTreeMap::new();
+        for call in plan.component_uses.iter() {
+            let def = plan.component_def(call.def);
+            for (prop, arg) in def.props.iter().zip(call.args.iter()) {
+                let excluded = single_value(plan.code(plan.arg(arg).expr)).is_some_and(|v| {
+                    v.op == Opcode::Str && plan.str(exact_plan::StrId(v.args[0] as u32)) != id
+                });
+                *props.entry(prop.0).or_insert(true) &= excluded;
+            }
+        }
+        Self { slots, props }
     }
 }
 
@@ -465,7 +488,7 @@ mod tests {
             let calls = Calls::new(&files, || visits.set(visits.get() + 1));
             let id = format!("badge-{}", count - 1);
             let mut targets = Targets::default();
-            compiled.component_targets(&calls, &files, &id, &IdSlots::default(), &mut targets);
+            compiled.component_targets(&calls, &files, &id, &IdExclusions::default(), &mut targets);
             let target = targets
                 .only(&id, |path| graph.name_at(path).unwrap().into())
                 .unwrap();

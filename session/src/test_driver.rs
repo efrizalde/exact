@@ -5,12 +5,15 @@ use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, Verdict};
+use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
 pub use crate::test_faults::{Failure, Hit};
+
+mod unarranged;
 
 /// The source records kept by the hostless test session.
 #[derive(Clone, Copy)]
@@ -160,6 +163,48 @@ impl exact_core_plan::RootSettings for Settings {
 pub(super) struct Case {
     pub(super) faults: Faults,
     pub(super) settings: Option<Arc<Settings>>,
+    pub(super) clock: Option<(WallTime, String)>,
+}
+
+fn launch_time(test: &TestDecl) -> Result<Option<(WallTime, String)>, String> {
+    use chrono::{DateTime, NaiveDate, NaiveTime, Offset, Utc};
+    let (mut epoch, mut zone) = (None, None);
+    for step in test
+        .steps
+        .iter()
+        .take_while(|s| contract_syntax::is_launch(s))
+    {
+        match step {
+            Step::Epoch { value, .. } => epoch = Some(value.as_str()),
+            Step::TimeZone { zone: name, .. } => zone = Some(name.as_str()),
+            _ => {}
+        }
+    }
+    if epoch.is_none() && zone.is_none() {
+        return Ok(None);
+    }
+    let value = epoch.unwrap_or("0");
+    let instant = match value {
+        "now" => Some(DateTime::<Utc>::from(std::time::SystemTime::now())),
+        _ if value.contains('T') => value.parse().ok(),
+        _ if value.contains('-') => value
+            .parse::<NaiveDate>()
+            .ok()
+            .map(|d| d.and_time(NaiveTime::MIN).and_utc()),
+        _ => value.parse().ok().and_then(DateTime::from_timestamp_millis),
+    }
+    .filter(|t| t.timestamp_millis() >= 0)
+    .ok_or_else(|| format!("invalid test epoch {value:?}"))?;
+    let name = zone.unwrap_or("UTC");
+    let tz = name
+        .parse::<chrono_tz::Tz>()
+        .map_err(|_| format!("unknown time zone {name:?}"))?;
+    let offset = instant.with_timezone(&tz).offset().fix().local_minus_utc();
+    let time = WallTime {
+        epoch_at_zero: instant.timestamp_millis() as f64,
+        utc_offset: f64::from(offset) / 60.0,
+    };
+    Ok(Some((time, name.into())))
 }
 
 pub(super) fn reloads(test: &TestDecl) -> bool {
@@ -184,7 +229,12 @@ pub(crate) fn run_case<T>(
     let case = Case {
         faults: Faults::default(),
         settings: reloads(test).then(Arc::default),
+        clock: launch_time(test)?,
     };
+    case.faults.lock().watch_failures = test
+        .steps
+        .iter()
+        .any(|step| matches!(step, Step::ExpectNoFailures { .. }));
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
         let ended = crate::close(&dir.0).map_err(|refusal| refusal.message)?;
@@ -361,7 +411,7 @@ fn run_lines(
     for step in launch {
         match step {
             Step::At { location: at, .. } => location = at,
-            Step::BeforeData { .. } => {}
+            Step::BeforeData { .. } | Step::Epoch { .. } | Step::TimeZone { .. } => {}
             Step::Size { width, height, .. } => viewport = Some((*width, *height)),
             _ if faults.lock().arm(step) => {}
             _ => {
@@ -387,6 +437,7 @@ fn run_lines(
     });
     let mut observed_hits = 0;
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
+    let mut watch = unarranged::Unarranged::default();
     for step in steps {
         if faults.lock().arm(step) {
             continue;
@@ -395,8 +446,12 @@ fn run_lines(
             |client: &mut Client| take_work_requests(client, faults, &mut observed_hits);
         match step {
             Step::Reload { .. } => {
+                if faults.lock().watch_failures {
+                    watch.observe(client, faults)?;
+                }
                 *client = restart()?;
                 observed_hits = faults.lock().hits.len();
+                watch.reload(observed_hits);
                 open_at_size(client, viewport)?;
             }
             Step::ExpectTree {
@@ -406,6 +461,16 @@ fn run_lines(
                 if *present != node.is_some() {
                     let verb = if *present { "have" } else { "omit" };
                     assertions.push(format!("expected tree to {verb} {target:?}"));
+                }
+            }
+            Step::ExpectFocused { target, .. } => {
+                let Answer::TestFocus(read) = call(client, Op::TestFocus(target.clone()))? else {
+                    return Err(format!("could not read focus for {target:?}"));
+                };
+                match read {
+                    Ok(true) => {}
+                    Ok(false) => assertions.push(format!("expected {target:?} to be focused")),
+                    Err(why) => assertions.push(why),
                 }
             }
             Step::ExpectDrag {
@@ -566,6 +631,10 @@ fn run_lines(
                     ));
                 }
             }
+            Step::ExpectNoFailures { .. } => {
+                watch.observe(client, faults)?;
+                watch.report(assertions);
+            }
             Step::ExpectNoRequests { .. } => {
                 let issued = take_requests(client)?;
                 if !issued.is_empty() {
@@ -598,21 +667,18 @@ fn run_lines(
                 }
             }
             _ => {
-                if has_request_assertions
-                    && matches!(
-                        step,
-                        Step::Tap { .. } | Step::Type { .. } | Step::Back { .. }
-                    )
+                let target = match step {
+                    Step::Tap { target, .. }
+                    | Step::TapRefusal { target, .. }
+                    | Step::Type { target, .. }
+                    | Step::TypeRefusal { target, .. } => Some(target.as_str()),
+                    _ => None,
+                };
+                if has_request_assertions && (target.is_some() || matches!(step, Step::Back { .. }))
                 {
                     let _ = take_requests(client)?;
                 }
                 if let Err(err) = run_step(client, step) {
-                    let target = match step {
-                        Step::Tap { target, .. } | Step::Type { target, .. } => {
-                            Some(target.as_str())
-                        }
-                        _ => None,
-                    };
                     let hint = target
                         .filter(|_| {
                             err.contains("found no control") || err.contains("found no field")
@@ -694,28 +760,37 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         },
         Step::Resize { width, height, .. } => return resize(client, *width, *height),
         Step::Tap {
-            form: TapForm::Contextmenu,
+            form,
             target,
             modifiers,
             ..
-        } if modifiers.is_empty() => {
-            let node = find(client, target)?
-                .ok_or_else(|| format!("the Contract test found no context target {target:?}"))?;
-            Event::ContextMenu { node }
         }
-        Step::Tap {
-            form: TapForm::Press,
+        | Step::TapRefusal {
+            form,
             target,
             modifiers,
             ..
-        } if modifiers.is_empty() => {
-            let node = match find(client, target)? {
-                Some(node) => node,
-                None => named(client, target)?,
-            };
-            Event::Press { node }
+        } if modifiers.is_empty() && matches!(form, TapForm::Contextmenu | TapForm::Press) => {
+            if *form == TapForm::Contextmenu {
+                let node = find(client, target)?.ok_or_else(|| {
+                    format!("the Contract test found no context target {target:?}")
+                })?;
+                Event::ContextMenu { node }
+            } else {
+                let node = match find(client, target)? {
+                    Some(node) => node,
+                    None => named(client, target)?,
+                };
+                Event::Press { node }
+            }
         }
         Step::Type {
+            target,
+            text,
+            append,
+            ..
+        }
+        | Step::TypeRefusal {
             target,
             text,
             append,
@@ -736,6 +811,15 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         }
         Step::Back { .. } => Event::Back,
         Step::Clock { arg, .. } if arg == "data" || arg == "settle" => return settle(client),
+        Step::Clock { arg, .. } if arg.starts_with("until ") => {
+            return clock_until(client, arg);
+        }
+        Step::Clock { arg, .. } if arg == "held" || arg.starts_with("held ") => {
+            return Err("the hostless test cannot wait for held requests with `clock held`".into());
+        }
+        Step::Clock { arg, .. } if !arg.starts_with('+') => {
+            return Err(format!("the hostless test cannot seek to `clock {arg}`. Advance by an interval with `clock +N`."));
+        }
         Step::Clock { arg, .. } => {
             let (ms, real) =
                 interval(arg).ok_or("the test needs a finite nonnegative clock advance")?;
@@ -756,9 +840,26 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
 fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
     use exact_core_plan::TIMER_FIRE_LIMIT;
 
+    let expected_refusal = match step {
+        Step::TapRefusal { .. } => Some("Tap"),
+        Step::TypeRefusal { .. } => Some("Type"),
+        _ => None,
+    };
     let before = matches!(event, Event::Clock { .. }).then(|| client.checkpoint());
+    let answer = call(client, Op::Input(event))?;
+    if let Some(kind) = expected_refusal {
+        return match answer {
+            Answer::Verdict(Verdict::CommitRefused | Verdict::Dropped) => Ok(()),
+            Answer::Verdict(Verdict::Accepted) => Err(format!(
+                "the Contract test expected {kind} to be refused, but it was accepted"
+            )),
+            other => Err(format!(
+                "the Contract test expected {kind} to be refused, got {other:?}"
+            )),
+        };
+    }
     let refused = || format!("the Contract test's {} was refused", step.kind());
-    let since = match (call(client, Op::Input(event))?, before) {
+    let since = match (answer, before) {
         (Answer::Verdict(Verdict::Accepted), _) => return Ok(()),
         (Answer::Verdict(Verdict::CommitRefused), Some(id)) => Range::Since(Some(id)),
         _ => return Err(refused()),
@@ -783,6 +884,50 @@ fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
         ));
     }
     Err(refused())
+}
+
+/// The parser writes the scalar as JSON. It can itself contain ` == ` or ` within `.
+fn clock_until(client: &Client, arg: &str) -> Result<(), String> {
+    use crate::api::{TestValue, Until};
+
+    let (path, rest) = arg
+        .strip_prefix("until state ")
+        .and_then(|s| s.split_once(" == "))
+        .ok_or("`clock until` takes `state <path> == <literal> within <ms>`")?;
+    let (literal, bound) = rest
+        .rsplit_once(" within ")
+        .ok_or("missing `within <ms>`")?;
+    let within_ms = bound
+        .parse::<u64>()
+        .ok()
+        .filter(|ms| (1..=3_600_000).contains(ms))
+        .ok_or("`within` takes positive whole milliseconds up to an hour")?;
+    let expected = match serde_json::from_str(literal) {
+        Ok(serde_json::Value::Null) => TestValue::None,
+        Ok(serde_json::Value::Bool(b)) => TestValue::Bool(b),
+        Ok(serde_json::Value::String(s)) => TestValue::Text(s),
+        Ok(serde_json::Value::Number(n)) => {
+            TestValue::Number(n.as_f64().ok_or("expected a finite number")?)
+        }
+        _ => return Err("`clock until state` needs a scalar literal".into()),
+    };
+
+    // The session checks on admission, on committed turns and at the wall-clock bound.
+    // Posting a clock event here would fire app timers while the test waits.
+    let until = Until::TestState {
+        path: path.into(),
+        expected,
+    };
+    let wait = Op::Wait {
+        until,
+        within_ms,
+        host: None,
+    };
+    match call(client, wait) {
+        Ok(Answer::Held(_)) => Ok(()),
+        Ok(_) => Err("the session did not answer the state wait".into()),
+        Err(why) => Err(format!("clock {arg}: {why}")),
+    }
 }
 
 /// The interval of a `clock +N` or `clock +N real` argument, spelled as the parser writes

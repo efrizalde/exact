@@ -256,3 +256,78 @@ fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
         }
     }
 }
+
+/// A collapsing title repeats its report with the entire stack still mounted.
+#[cfg(not(exact_native))]
+#[test]
+fn controller_reports_read_only_their_own_visit() {
+    use super::failure_tests::{Host, Op};
+    use exact_engine_api::{ContentOwnerId, Engine, OwnerSample, SafeAreaInsets, Verdict};
+
+    let plan = contract::compile(
+        r#"
+routes nav
+  home "/"
+    item "/i/:id"
+  notfound
+component App
+  state n = 0
+  action deeper
+    let next = n + 1
+    n = next
+    nav = push(nav, path("item", `${next}`))
+  action back
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0
+          button press=deeper testId="deeper"
+            text "Deeper"
+"#,
+    )
+    .unwrap();
+    let mut h = Host::new(&plan);
+    h.engine.open("/").unwrap();
+    for depth in 1..=64 {
+        if depth > 1 {
+            assert!(h.apply(&Op::Press("deeper")).contains("Accepted"));
+        }
+        while h.apply(&Op::Present).starts_with("taken") {}
+        if ![1, 8, 64].contains(&depth) {
+            continue;
+        }
+        let entries = h.scene.entries();
+        assert_eq!(entries.len(), depth);
+        let node = entries.last().unwrap().0.node;
+        let id = ContentOwnerId {
+            node,
+            generation: h.scene.item(node).unwrap().node.generation,
+        };
+        for top in [106., 98., 98.] {
+            let sample = OwnerSample {
+                width: 320.,
+                height: 640.,
+                safe_area: SafeAreaInsets {
+                    top,
+                    ..Default::default()
+                },
+                cover: 0,
+            };
+            let before = h.engine.tests.entries_read.get();
+            let result = h.engine.update_controller(id, sample, None, [16., 16.]);
+            assert!(matches!(result, Verdict::Accepted | Verdict::Idle));
+            let read = h.engine.tests.entries_read.get() - before;
+            assert_eq!(read, 1, "{depth} visits, top {top}");
+            while h.apply(&Op::Present).starts_with("taken") {}
+        }
+        // Withdraw the projection as a design replacement does. This
+        // forces the scan and proves the counter catches it.
+        let held = h.engine.view.last.take().unwrap();
+        let reads = &h.engine.tests.entries_read;
+        let before = reads.get();
+        assert_eq!(h.engine.view.owner_modal_route(&h.scene, node, reads), None);
+        assert_eq!(reads.get() - before, depth as u64);
+        h.engine.view.last = Some(held);
+    }
+}

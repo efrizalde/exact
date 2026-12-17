@@ -841,23 +841,62 @@ A paragraph's artifacts are items, bidi levels with their checkpoints, break opp
 
 **Locating a preparation window.** A paragraph can contain the same words at several offsets. A host that stores resolved faces by source position can use [`ParagraphState::apply_located`](../text/engine/src/edit.rs). Before preparing each window, including a wider retry, it reports the UTF-8 byte range in the edited source. Whitespace processing can change offsets within that range. Add the start directly to a fallback target only if the bytes correspond one to one. The host still has to establish that fallback outside the replacement is unchanged before claiming edit locality.
 
-**Bounding retries.** Start with three old lines of lookahead beyond the
-affected range and extend to a certified boundary. If the lines have
-yet to converge, request at least four times as many source bytes in
-the edited document, or the rest of the paragraph. Advancing the end
-by three times the current length works in old or new offsets because
-both ends of that advance lie after the edit. Round up to the next
-certified boundary. Keep the original restart point.
+**Break storage.** As the [CSS breaker](../text/engine/src/linebreak/css.rs)
+emits each break, [store its byte offset and kind](../text/engine/src/lines/prepare.rs).
+For an editable paragraph append the restart states before and after
+lookahead at the same index. Where paint positions were removed, restore
+the original offsets first. Scheduled preparation gathers compact points
+in bounded steps. For synchronous preparation with one style and emergency
+wrapping, reserve one entry per grapheme. One more letter can otherwise
+double the space for restart states.
 
-Together, partial attempts may cover at most the bytes from that
-restart point to the end of the edited paragraph. If the next partial
-attempt would exceed this allowance, prepare the rest in one pass.
-Even if no lines converge, the sum of the window lengths is at most
-twice that span. The bound counts source bytes before whitespace
-processing. It does not bound the cost of shaping or painting.
-[Check a paste](../text/engine/tests/streaming_edits.rs) that shifts
-all later wraps, a short tail and a nearby line that restores the
-old breaks. Compare every resulting line with fresh layout.
+[Measure the peak Rust heap](../text/engine/tests/prepared_footprint.rs)
+during editable preparation with preserved spaces and emergency wrapping.
+Use 256 copies of `Latin עברית كتب ` with and without a final `x`.
+Allow 216 bytes per scalar above the live heap before preparation.
+On arm64 macOS with the deterministic shaper, peaks fell from 982,764
+to 736,496 bytes at 4,096 scalars and from 983,045 to 736,781 at 4,097.
+A second list of full break records would exceed both limits. Compare
+every offset, kind and pair of states with the public CSS break result.
+
+**Restarting after a numbered word.** A line can start after
+`L0042 ` even when the last bidi checkpoint is just after `L`.
+[UAX #9 W7](https://www.unicode.org/reports/tr9/#W7) resolves
+adjacent ASCII digits after a strong left-to-right character to
+the same class. Require at least one separating space and a strong
+successor with a known script. [Keep the other restart checks](../text/engine/src/edit.rs),
+including empty bidi stacks, matching levels, committed script and
+a safe shaping boundary. [Reject](../text/engine/src/edit/tests.rs)
+a right-to-left prefix, intervening marks or punctuation, and
+digits outside ASCII. Scan back from the boundary so an unclosed
+bracket cannot make every line scan a long numeric prefix.
+
+**Bounding retries.** Start with three old lines of lookahead beyond the
+affected range and extend to a certified boundary. Count UTF-8 bytes
+after the edit and before whitespace processing, including pasted text.
+Keep the restart point fixed. On each of the first two retries, request
+four times the current span. Double it on later retries. Round the end
+up to a certified line boundary. Advancing the end uses the same byte
+distance in either revision because both positions follow the edit.
+
+The tail runs from the restart point to the end of the edited paragraph.
+Allow the first two partial attempts together to cover its length.
+After two or more failed attempts, divide that length by the number
+of failures. If the sum of partial attempts including the proposed one
+would exceed this budget, prepare the full tail. The third attempt can
+therefore recover the old wraps within half the tail. A shorter step
+can still fit a fourth attempt into a third of the tail. If the wraps
+return just outside the budget, preparing the full tail can cost more.
+Stop emitting lines at the first compatible restart in either case.
+
+Even when no lines converge, the total length of all windows is at most
+twice the tail. This bound excludes shaping and painting. [Check](../text/engine/tests/streaming_edits.rs)
+a long paste, a short tail and a one-word edit that shifts every later
+wrap. Insert one word among 200 short words followed by 490 words that
+each fill a line. The first three windows cover 133, 532 and 2,139 bytes.
+They recover the old wraps without preparing the full 7,959-byte tail.
+Require recovery on the fourth attempt with 600 short words followed
+by 1,400 wide ones. Compare every line with fresh layout.
 
 **The streaming case** is the special case the replay exercises, and its bound holds only under its conditions: the append is at the paragraph's end and starts at a break opportunity; it adds no paired bracket, no European or Arabic digit or terminator, no strong class absent from the paragraph's last level run and no bidi control; the paragraph has no unclosed bracket and is not balanced; the append leaves the existing lines' metrics unchanged; and no exclusion band is in force. At most two retained lines are revisited per append in the single-paragraph fixture. The preparation-window law counts scalars included in each window, including lookahead and each retry, with a cap of 40 retained scalars per append and newly included scalars bounded by the token length. The host probe independently caps scalars sent for shaping at 40 plus the token length. A seed that prepares from paragraph start exceeds the same bounds. Adversarial edit fixtures compare the result with fresh layout. The paragraph's box then takes a new epoch: its fragment is recomputed from its lines, its ancestors re-place it, and everything else comes back (§2.2).
 
@@ -955,6 +994,8 @@ What an author leaves unsaid is the platform's own behaviour: the precedence is 
 Today the kernel settles and then publishes every moved node's absolute frame, and the scene reads `layouts_since`; on a 10,001-node resize the work after the solver is 26.8 M instructions in one run (LLP 1177.018 §5).
 
 - **A receipt is a transition between two roots.** When a job's last frame finishes, a final, budgeted phase diffs the accepted root against the new root. Two fragments with the same id are the same immutable subtree, so the diff prunes there; elsewhere it emits, keyed by (node, fragment index): a node inserted, updated (size, overflow, padding, border, lines or baselines), re-placed, removed, or its children reordered. A fragment taken from the cache that the accepted root does not hold, such as a size that returns or a subtree computed by a cancelled job, differs in id and is emitted in full.
+- **Unmatched edges share a small table.** A moving list can leave one edge on each of many pages. A diff holds up to 32 unmatched edges together, keyed by node, generation and fragment index. If the first five pending edges share a page, they use the paged index immediately. Otherwise the 33rd pending edge moves the group there. The index then serves the rest of the diff.
+- **Expand waiting parents before their children.** Build a heap from the surviving edges before the first expansion or the switch to pages. A shift that matches all edges in the small table needs no heap. A popped entry checks its fragment id and removes its edge in one lookup. A comparison reads the keys together and reuses those fragments for geometry when the keys match. A matching id and placement permit skipping a subtree only when it holds no live replacement. Each budget charge admits up to 256 visits. Creating or releasing a page spends three additional visits, counted separately even when one page replaces another. The diff yields after the visit that exhausts the charge. Finishing or cancelling hands the paged index to the arena for incremental release.
 - **Inline pieces.** A non-atomic inline publishes a fragment for each rectangle it generates, in order: line order, and left to right within a line, so a line can hold several. The indices start at zero and follow that order for the node. Its offsets are relative to the block containing the paragraph. A box that generates its own box (one with padding, border or margin on any side, a relatively positioned one, or one with an inline child that has an inline margin, another font or a shifted baseline) publishes a border rectangle for each visually contiguous part of a line (CSS Writing Modes 3 §2.4.5), its own font's content area extended by its own block-axis padding and border (it does not enclose a descendant's), with its inline-start and inline-end decorations on the first and last pieces respectively, following the box's direction (CSS 2 §8.6). Any other box is culled and publishes its contents' rectangles: each run of its own or one culled descendant's text, broken where the bidi level changes and before a space hanging at a soft wrap, in its font at its baseline; each tab; each descendant box that generates a rectangle (one with edges, or an empty one), as that box's border rectangles; and each atomic inline's border box. Inline margins advance the line outside the border rectangle. Relative positioning moves a box's pieces and the text inside it after the line is laid out. Inline pieces use the same receipt ops and acceptance point as other fragments.
 - **Other changes keep their path.** Paint, stacking and every non-layout fact keep reaching the scene through the kernel's structural and property receipts (`receipts_since`); the layout receipt replaces only `layouts_since`.
 - **Publication is a root swap.** The receipt names its base root; the producer accepts the new root and hands the receipt on in one step. A consumer whose revision is not the base gets a whole snapshot, by LLP 1172.023.000 R5's catch-up.

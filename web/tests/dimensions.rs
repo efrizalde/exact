@@ -1145,10 +1145,12 @@ fn generated_length_contexts() {
       box padding-left=(on ? length : "30px")
 "#
             );
+            // Contract rejects the name hole before evaluating the derive.
+            // Literal fallbacks above still have to identify the unknown token.
             publish_case(
                 format!("fallback-interpolated-{name}"),
                 source,
-                Some("--external"),
+                Some("a `var()` names its token whole"),
             );
         }
         for count in [1, 3] {

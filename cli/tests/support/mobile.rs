@@ -1,7 +1,7 @@
 //! Sign the two prepared generations at the delivery boundary (LLP 1209.002.000 D3).
 #[allow(dead_code)]
 #[path = "../../../delivery/tests/common/mod.rs"]
-mod common;
+pub(super) mod common;
 
 use common::{blob, Fixture, SCHEMA};
 use exact_delivery::host::{HostSession, SignedUpdateMetadata};
@@ -11,7 +11,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CHECK: &str = "exact push --check --bootstrap delivery.json --recovery prior/update.json --candidate next/manifest.json";
-const STAGE: &str = "exact push --stage --bootstrap delivery.json --recovery prior/update.json --candidate next/update.json --out stage";
+pub(super) const STAGE: &str = "exact push --stage --bootstrap delivery.json --recovery prior/update.json --candidate next/update.json --out stage";
 const STATE: &[u8] = br#"{"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}"#;
 const PLAN: &[u8] = b"updated plan";
 
@@ -26,6 +26,23 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs()
+}
+
+pub(super) fn linux_bootstrap(f: &mut Fixture) -> serde_json::Value {
+    let now = now();
+    f.root.issued_at = now - 15;
+    f.root.expires_at = now + 3600;
+    serde_json::json!({
+        "domain": f.root.domain,
+        "channel": f.root.channel,
+        "origin": "https://updates.example/app",
+        "root_version": f.root.version,
+        "root_text": String::from_utf8(f.bootstrap().root_bytes).unwrap(),
+        "target": "linux",
+        "runtime_abi": 1,
+        "plan_format": exact_plan::FORMAT_VERSION,
+        "schema_version": SCHEMA
+    })
 }
 
 impl Pair {
@@ -55,8 +72,33 @@ impl Pair {
             "linked_capabilities": f.envelope.linked_capabilities
         }))
         .unwrap();
+        let initial: &[u8] = if wrong_base {
+            b"other plan"
+        } else {
+            b"initial plan"
+        };
+        Self::signed(
+            &f,
+            now,
+            bootstrap,
+            [
+                (
+                    recovery_seq,
+                    &[("evolution.json", STATE), ("hello.plan", initial)],
+                ),
+                (sequence, &[("evolution.json", state), ("hello.plan", PLAN)]),
+            ],
+        )
+    }
+
+    pub(super) fn signed(
+        f: &Fixture,
+        now: u64,
+        bootstrap: Vec<u8>,
+        generations: [(u64, &[(&str, &[u8])]); 2],
+    ) -> Self {
         let mut files = vec![("delivery.json".into(), bootstrap.clone())];
-        let mut add = |dir: &str, seq: u64, assets: &[(&str, &[u8])]| {
+        for (dir, (seq, assets)) in ["prior", "next"].into_iter().zip(generations) {
             let then = if dir == "prior" { now - 10 } else { now };
             let signed = f.signed_with(
                 seq,
@@ -87,28 +129,7 @@ impl Pair {
                     data.to_vec(),
                 ));
             }
-        };
-        add(
-            "prior",
-            recovery_seq,
-            &[
-                ("evolution.json", STATE),
-                (
-                    "hello.plan",
-                    if wrong_base {
-                        b"other plan"
-                    } else {
-                        b"initial plan"
-                    },
-                ),
-            ],
-        );
-
-        add(
-            "next",
-            sequence,
-            &[("evolution.json", state), ("hello.plan", PLAN)],
-        );
+        }
         Self { files, now }
     }
 

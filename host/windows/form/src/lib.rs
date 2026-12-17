@@ -17,6 +17,7 @@ pub struct Face {
     pub label: String,
     pub placeholder: Option<(String, u32)>,
     pub read_only: bool,
+    pub spellcheck: bool,
     pub secure: bool,
     pub multiline: bool,
     pub submit: bool,
@@ -43,11 +44,32 @@ pub struct Label {
     pub area: Rect,
     pub text: String,
     pub size: f32,
+    pub weight: u16,
+    pub wrap: bool,
     pub color: u32,
+}
+
+#[cfg(windows)]
+impl Label {
+    pub fn style(&self) -> exact_windows::LabelStyle {
+        use exact_scene::text::WhiteSpace;
+        exact_windows::LabelStyle {
+            size: self.size,
+            weight: self.weight,
+            italic: false,
+            rtl: false,
+            space: if self.wrap {
+                WhiteSpace::PreWrap
+            } else {
+                WhiteSpace::Pre
+            },
+        }
+    }
 }
 
 pub struct Page {
     pub painted: Painted,
+    pub content_height: i32,
     pub fields: Vec<Face>,
     pub buttons: Vec<Button>,
     pub labels: Vec<Label>,
@@ -74,18 +96,34 @@ type FormHost = Host<(), (), false, false, { cfg!(feature = "apps") }>;
 
 pub struct Form {
     host: FormHost,
+    #[cfg(windows)]
+    measure: exact_windows::LabelMeasurer,
     fields: Vec<Mount>,
     buttons: Vec<(ButtonId, usize, u64)>,
     conditional: bool,
     mounted: Option<u64>,
     shown: Option<u64>,
-    desired: (u32, u32),
+    desired: ((u32, u32), f32),
+    text_scale: f32,
 }
 
 impl FormPlan {
     pub fn open(self, size: (u32, u32)) -> Result<Form, String> {
         let url = self.url.as_deref().unwrap_or("/");
         let conditional = !self.plan.regions.is_empty();
+        #[cfg(windows)]
+        let measure = exact_windows::LabelMeasurer::new().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let host = FormHost::boot_measured(
+            self.plan,
+            url,
+            (),
+            (),
+            size,
+            admit::LINKS,
+            Box::new(measure.clone()),
+        )?;
+        #[cfg(not(windows))]
         let host = FormHost::boot_product(self.plan, url, (), (), size, admit::LINKS)?;
         // The engine has evaluated every root slot, even for fields in hidden branches.
         for name in self.computed_inputs {
@@ -93,12 +131,15 @@ impl FormPlan {
         }
         let mut form = Form {
             host,
+            #[cfg(windows)]
+            measure,
             fields: Vec::new(),
             buttons: Vec::new(),
             conditional,
             mounted: None,
             shown: None,
-            desired: size,
+            desired: (size, 1.),
+            text_scale: 1.,
         };
         form.refresh()?;
         if !conditional && (form.fields.len() != self.fields || form.buttons.len() != self.buttons)
@@ -199,11 +240,28 @@ impl Form {
     }
 
     pub fn resize(&mut self, size: (u32, u32)) -> Result<(), String> {
-        self.desired = size;
-        // Each published scene still needs a frame at its original dimensions.
-        if size != self.host.size() && self.shown == Some(self.host.snapshot().header.revision) {
-            self.host.resize(size)?;
+        self.resize_scaled(size, self.desired.1).map(|_| ())
+    }
+
+    pub fn resize_scaled(&mut self, size: (u32, u32), scale: f32) -> Result<bool, String> {
+        if !(1.0..=2.25).contains(&scale) {
+            return Err("unsupported Windows text size".into());
         }
+        self.desired = (size, scale);
+        // Each published scene still needs a frame at its original dimensions.
+        if self.desired != (self.size(), self.text_scale) {
+            if self.shown != Some(self.host.snapshot().header.revision) {
+                return Ok(false);
+            }
+            self.host.resize_scaled(size, scale)?;
+            self.text_scale = scale;
+        }
+        self.refresh()?;
+        Ok(true)
+    }
+
+    pub fn scroll_root(&mut self, offset: u32) -> Result<(), String> {
+        self.host.scroll_root(offset)?;
         self.refresh()
     }
 
@@ -317,6 +375,8 @@ impl Form {
     }
 
     pub fn stage(&self) -> Result<Page, String> {
+        #[cfg(windows)]
+        self.measure.check()?;
         let snap = self.host.snapshot();
         let mut fields = Vec::new();
         let mut labels = Vec::new();
@@ -362,6 +422,11 @@ impl Form {
                                 (hint.clone(), color)
                             }),
                         read_only: meta.preferences.as_ref().is_some_and(|p| p.read_only),
+                        spellcheck: !meta.secure
+                            && meta
+                                .preferences
+                                .as_ref()
+                                .is_some_and(|p| !p.read_only && p.spellcheck == Some(true)),
                         secure: meta.secure,
                         submit: meta.has_submit,
                         max_length: meta.preferences.as_ref().and_then(|prefs| prefs.max_length),
@@ -380,7 +445,23 @@ impl Form {
                             .map(|role| role.neutral_light)
                             .or_else(|| snap.row::<TextColour>(node).map(|(c, _)| c.light))
                             .unwrap_or(0x000000ff);
+                        let meta = self.host.companion().nodes.get(&node);
+                        // Only pre-wrap opts into paragraphs. Live summaries keep one line.
+                        let wrap = display::paint::white_space(meta)
+                            == exact_scene::text::WhiteSpace::PreWrap;
+                        let weight = if wrap {
+                            meta.and_then(|m| m.paragraph)
+                                .map(|p| p.weight)
+                                .filter(|w| *w != 0)
+                                .unwrap_or(400)
+                        } else if size >= 18. {
+                            600
+                        } else {
+                            400
+                        };
                         labels.push(Label {
+                            weight,
+                            wrap,
                             area,
                             text: text.clone(),
                             size,
@@ -412,15 +493,42 @@ impl Form {
             return Err("the form changed its controls".into());
         }
         let (width, height) = self.size();
+        let window = Rect {
+            x: 0,
+            y: 0,
+            w: width as i32,
+            h: height as i32,
+        };
+        let (content_height, offset) = match painted.scrollers.as_slice() {
+            [] => (window.h, 0),
+            [root]
+                if snap.roots() == [root.node]
+                    && snap.window_frame(root.node)
+                        == Some((0., 0., width as f32, height as f32))
+                    && root.content.is_finite() =>
+            {
+                (
+                    (root.content.round() as i32).max(window.h),
+                    root.offset.round() as i32,
+                )
+            }
+            _ => return Err("use one scroll area covering the window".into()),
+        };
         for (i, control) in painted.controls.iter().enumerate() {
             let r = control.rect;
+            let clipped = if content_height > window.h {
+                control.clip != window
+            } else {
+                r.intersect(control.clip) != r
+            };
             if r.w <= 20
                 || r.h <= 16
                 || r.x < 0
-                || r.y < 0
-                || r.x.saturating_add(r.w) > width as i32
-                || r.y.saturating_add(r.h) > height as i32
-                || r.intersect(control.clip) != r
+                || r.y < -offset
+                || r.h > window.h
+                || r.x.saturating_add(r.w) > window.w
+                || r.y.saturating_add(r.h) > content_height - offset
+                || clipped
                 || painted.controls[..i]
                     .iter()
                     .any(|other| !other.rect.intersect(r).is_empty())
@@ -431,6 +539,7 @@ impl Form {
             }
         }
         Ok(Page {
+            content_height,
             painted,
             fields,
             buttons,
@@ -444,7 +553,7 @@ impl Form {
     pub fn present(&mut self, painted: Painted) -> Result<bool, String> {
         self.shown = Some(self.host.snapshot().header.revision);
         self.host.present(painted)?;
-        self.resize(self.desired)?;
+        self.resize(self.desired.0)?;
         Ok(self.host.stale())
     }
 }

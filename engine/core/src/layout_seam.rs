@@ -101,7 +101,7 @@ pub struct FontSize {
     pub weight: u16,
     pub direction: Direction,
     pub alignment: u8,
-    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow, bit 5: single-line editor.
+    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow, bit 5: single-line editor, bit 6: Markdown.
     flags: u8,
     /// A named style's leading times the size; `None` is normal.
     leading_bits: u32,
@@ -116,6 +116,10 @@ impl FontSize {
     }
     pub fn field(self) -> bool {
         self.flags & 1 != 0
+    }
+    pub fn with_markdown(mut self, enabled: bool) -> Self {
+        self.flags = (self.flags & !64) | (u8::from(enabled) << 6);
+        self
     }
     pub fn white_space(self) -> u8 {
         (self.flags >> 1) & 0x7

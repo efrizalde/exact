@@ -192,30 +192,39 @@ extension FoldHostProbeMain {
     apply()
     checkTravel(40)
     // A split can withdraw its side bands before the new window width arrives.
-    func crossWindow(_ move: CGFloat? = nil, resize: Bool = false) {
-      let credit = host.sideCredit
-      host.sideCredit = nil
-      apply()
-      strip.frame.size.width = strip.contentSize.width - 1
-      apply()
-      check(strip.contentOffset.x == 1, "the interim width did not clamp the reader")
-      strip.frame = group.bounds
-      if resize { strip.contentSize.width += 8 }
-      if let move { strip.contentOffset.x = move }
-      host.sideCredit = credit
-      apply()
+    for together in [false, true] {
+      func crossWindow(_ move: CGFloat? = nil, resize: Bool = false) {
+        let credit = host.sideCredit
+        host.sideCredit = nil
+        if !together { apply() }
+        var rect = group.bounds
+        rect.size.width = strip.contentSize.width - 1
+        strip.frame = strip.stripFrame(rect)
+        apply()
+        check(strip.contentOffset.x == 1, "the interim width did not clamp the reader")
+        strip.frame = group.bounds
+        if resize { strip.contentSize.width += 8 }
+        if let move { strip.contentOffset.x = move }
+        host.sideCredit = credit
+        apply()
+      }
+      strip.contentOffset.x = 21 - left
+      crossWindow()
+      check(
+        strip.contentOffset.x == 21 - left,
+        together
+          ? "a simultaneous width change lost the reader"
+          : "the interim strip width became the reading position")
+      crossWindow(12)
+      check(strip.contentOffset.x == 12 - left, "a new scroll lost to an earlier position")
+      strip.contentOffset.x = 40 - left
+      crossWindow()
+      check(strip.contentOffset.x == 40 - left, "a clamped strip lost its last card")
+      strip.contentOffset.x = 21 - left
+      crossWindow(resize: true)
+      check(strip.contentOffset.x == 1 - left, "a replacement extent inherited the old position")
+      strip.contentSize.width = width + 40
     }
-    crossWindow()
-    check(strip.contentOffset.x == 21 - left, "the interim strip width became the reading position")
-    crossWindow(12)
-    check(strip.contentOffset.x == 12 - left, "a new scroll lost to an earlier position")
-    strip.contentOffset.x = 40 - left
-    crossWindow()
-    check(strip.contentOffset.x == 40 - left, "a clamped strip lost its last card")
-    strip.contentOffset.x = 21 - left
-    crossWindow(resize: true)
-    check(strip.contentOffset.x == 1 - left, "a replacement extent inherited the old position")
-    strip.contentSize.width = width + 40
     strip.contentOffset.x = 21 - left
     group.clipsToBounds = true
     apply()
@@ -365,9 +374,42 @@ extension FoldHostProbeMain {
       "returning the band to UIKit moved the list")
   }
 
+  private static func returningBar() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    host.snapshot?.header.revision = 9
+    let list = StripScroll(frame: host.bounds)
+    list.contentSize = CGSize(width: 320, height: 1000)
+    host.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: host)
+    list.contentOffset.y = 240
+    let prior = ViewportScrollInsets.Position(list)
+    // UIKit moved the origin before the document gained the same padding.
+    list.contentInset.top = 80
+    list.contentOffset.y = 160
+    host.padding.top = 80
+    list.contentSize.height += 80
+    host.applyReportedInsets([11: prior])
+    check(list.contentOffset.y == 240, "top padding counted the bar twice")
+
+    list.contentOffset.y = 680
+    let last = ViewportScrollInsets.Position(list)
+    list.contentOffset.y = 620
+    list.simulateDrag = true
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 620, "the returning bar moved a drag")
+    list.simulateDrag = false
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 680, "the returning bar lost the end")
+    list.contentSize.height += 80
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 680, "the returning bar followed an append")
+  }
+
   static func movingScrollGroup() {
     appendedRows()
     changedLeadingInsets()
+    returningBar()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     host.snapshot?.header.revision = 9
     host.terms.overlap.top = 64
@@ -572,5 +614,80 @@ extension FoldHostProbeMain {
     check(
       neighbor.policyWrites == neighborWrites && neighbor.originChanges == 0,
       "group move disturbed another list")
+  }
+}
+
+@MainActor func scrollPolicyHook(_ host: SessionView, _ id: UInt32) -> ViewportScrollInsets.Policy?
+{
+  id == 11 ? host.policy : nil
+}
+
+extension FoldHostProbeMain {
+  static func exerciseInsetPolicies(_ parent: UIView) {
+    let port = ProbeScroll(frame: parent.bounds, collectionViewLayout: UICollectionViewFlowLayout())
+    let rows = ProbeRows()
+    port.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+    port.dataSource = rows
+    port.alwaysBounceVertical = true
+    parent.addSubview(port)
+    defer {
+      port.removeFromSuperview()
+      withExtendedLifetime(rows) {}
+    }
+    parent.layoutIfNeeded()
+    port.layoutIfNeeded()
+    let host = SessionView(frame: parent.bounds)
+    host.snapshot?.header.revision = 9
+    host.views[11] = port
+    host.locateScrollInset(11, under: parent)
+    port.contentInset.top = 3
+    let band = port.safeAreaInsets
+    check(band.right >= 84, "missing controller side band")
+    host.terms.overlap = ExactSafeAreaInsets(
+      top: Float(band.top), right: Float(band.right), bottom: Float(band.bottom),
+      left: Float(band.left))
+    let extra = UIEdgeInsets(top: 20, left: 0, bottom: 10, right: -4)
+    let vertical = UIEdgeInsets(top: 6, left: 1, bottom: 5, right: 3)
+    let horizontal = UIEdgeInsets(top: 2, left: 4, bottom: 3, right: 1)
+    port.contentOffset.y = -port.adjustedContentInset.top
+    for mode: UIScrollView.ContentInsetAdjustmentBehavior in [
+      .automatic, .never, .always, .scrollableAxes,
+    ] {
+      host.policy = .init(
+        mode: mode, automaticIndicators: false, content: extra, vertical: vertical,
+        horizontal: horizontal)
+      host.applyReportedInsets()
+      port.layoutIfNeeded()
+      check(port.contentInsetAdjustmentBehavior == mode, "authored adjustment ignored")
+      let actual = port.adjustedContentInset
+      check(
+        abs(actual.top - band.top - 23) < 0.5 && abs(actual.right - band.right + 4) < 0.5,
+        "wrong content share under \(mode.rawValue): \(actual) against \(band)")
+      check(abs(port.contentOffset.y + actual.top) < 0.5, "mode moved the leading row")
+      check(!port.automaticallyAdjustsScrollIndicatorInsets, "automatic indicator policy still on")
+      check(
+        port.verticalScrollIndicatorInsets == vertical
+          && port.horizontalScrollIndicatorInsets == horizontal,
+        "indicator tracks shared a margin")
+      let writes = (port.contentWrites, port.indicatorWrites)
+      host.applyReportedInsets()
+      check((port.contentWrites, port.indicatorWrites) == writes, "repeat rewrote insets")
+    }
+    // A sibling can still have the previous bar's larger safe area.
+    host.policy?.mode = .always
+    host.terms.overlap.right = 12
+    host.applyReportedInsets()
+    check(port.adjustedContentInset.right == 8, "stale native band exceeded the owner")
+    host.terms.overlap.right = Float(band.right)
+    host.policy = nil
+    host.applyReportedInsets()
+    check(
+      port.contentInsetAdjustmentBehavior == .automatic
+        && port.automaticallyAdjustsScrollIndicatorInsets,
+      "removing a policy left stale settings")
+    check(
+      port.contentInset.top == 3 && port.verticalScrollIndicatorInsets == .zero
+        && port.horizontalScrollIndicatorInsets == .zero,
+      "withdrawal discarded another writer's contribution")
   }
 }

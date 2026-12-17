@@ -441,6 +441,11 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "let flags = row?.implicit_backgrounds ?? 0",
         "let flags: UInt32 = 0",
     )?;
+    let band_seed = collapse_seed(
+        "band-seed",
+        "color = UIColor(cgColor: fill)",
+        "color = .systemBackground",
+    )?;
     let release_seed = collapse_seed(
         "release-seed",
         "refreshInspectorPaint(host, panel, nil)",
@@ -684,6 +689,12 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             assert!(
                 fill.iter().any(|f| f == "opaque inspector defaults"),
                 "{fill:?}"
+            );
+            let band = run_probe(&mut device, &band_seed, &["--only=collapse"])?;
+            assert!(
+                band.iter()
+                    .any(|f| f == "sheet safe band lost default fill"),
+                "{band:?}"
             );
             let release = run_probe(&mut device, &release_seed, &["--only=collapse"])?;
             assert!(

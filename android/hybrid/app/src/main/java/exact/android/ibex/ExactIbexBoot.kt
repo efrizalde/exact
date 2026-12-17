@@ -65,13 +65,16 @@ internal object ExactIbexBoot {
         val ibcBytes = assets.open("app.ibc").use { it.readBytes() }
         check(ibcBytes.isNotEmpty()) { "assets/app.ibc is empty" }
         if (sharedApp != 0L) {
-            return IbexNative.createInAppWithIbc(
+            val created = IbexNative.createInAppWithIbc(
                 sharedApp, sidArg, primaryArg, rootedArg, initialUrl,
                 savedNav, keptBytes, ibcBytes,
                 width, height, font, top, right, bottom, left,
                 measurer, waker,
             )
+            if (ROOT_SETTINGS) check(created != 0L) { "Could not open the persisted app session" }
+            return created
         }
+        if (ROOT_SETTINGS) error("Persisted state requires a shared Android app session")
         return IbexNative.createWithKeptAndIbc(
             plan, keptBytes, ibcBytes,
             width, height, font, top, right, bottom, left,

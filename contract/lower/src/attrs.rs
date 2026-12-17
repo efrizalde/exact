@@ -398,6 +398,34 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
+        if let tags::AttrTarget::Prop(prop) = target {
+            use exact_kernel_style::safe_area::{scroll_value, SCROLL_PROPERTIES};
+            if SCROLL_PROPERTIES.contains(&prop) {
+                if !matches!(tag, "scroll" | "list") {
+                    return err(
+                        "lower-attr-tag",
+                        format!("`{}` belongs to a scroll port", a.name),
+                        a.span,
+                    );
+                }
+                if let Expr::Str(word, _) = &a.value {
+                    if scroll_value(prop, word).is_none() {
+                        let expected = match prop {
+                            exact_kernel_style::PropId::ScrollInsetAdjustment => {
+                                "automatic, scrollable-axes, always or never"
+                            }
+                            exact_kernel_style::PropId::ScrollIndicatorAdjustment => "auto or none",
+                            _ => "one to four signed px lengths or zero",
+                        };
+                        return err(
+                            "lower-attr-value",
+                            format!("`{}` takes {expected}, or unset", a.name),
+                            a.span,
+                        );
+                    }
+                }
+            }
+        }
         if a.name == "document" && tag != "scroll" {
             return err(
                 "lower-attr-tag",

@@ -113,18 +113,21 @@ impl<const DURABLE: bool> Calls for Worker<DURABLE> {
     }
 }
 
-pub fn run() -> Result<(), String> {
-    let Some((bytes, dev)) = package(api::Provider::Script)? else {
+pub fn run<const MOTION: bool>() -> Result<(), String> {
+    let provider = api::MotionWindow::Script.presenter(MOTION);
+    let Some((bundle, dev, entry)) = entry::package_for::<MOTION>(provider)? else {
         return Ok(());
     };
-    let (mut app, plan) = api::script::decode(&bytes)?;
+    let (mut app, plan) =
+        bundle.decode(|data| api::script::decode_window::<MOTION>(data, provider))?;
     if dev && !app.dev {
         return Err("Use a development build for --dev".into());
     }
+    entry.check(&plan)?;
     let Some(api::Payload::Script(module)) = app.payload.take() else {
         return Err("Missing app.ts module".into());
     };
-    windows::run(app, plan, dev, move |plan| {
+    windows::run::<MOTION, _>(app, plan, entry, dev, move |plan| {
         Worker::<false>::open(plan.clone(), module.clone(), None)
     })
 }

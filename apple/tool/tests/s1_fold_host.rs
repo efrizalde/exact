@@ -291,6 +291,7 @@ float probe_min_left(void);
 float probe_min_right(void);
 ExactOwnerSample probe_owner(void);
 ExactLayoutRegions probe_regions(void);
+ExactNativeBand probe_band(size_t);
 int probe_insets_calls(void);
 ExactViewportSample probe_last_sample(void);
 "#,
@@ -453,6 +454,7 @@ struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
   var observed: CGRect?
   var scrollInsets = ViewportScrollInsets()
+  var policy: ViewportScrollInsets.Policy?
   var reportsTerms = true
   var reportsPadding = true
   var paddingQueries = 0
@@ -685,7 +687,7 @@ struct FoldHostProbeMain {
 
     // 6. An older SDK builds the continuous fallback even on a newer simulator.
     let divisions = FoldHost.divisions(of: view)
-    let edge = FoldHost.verticalBarEdgeRaw(of: view)
+    let edge = FoldHost.verticalBarEdgeCode(of: view)
     let liveFold = FoldHost.ensure(on: view).sampleFold(of: view)
     if #available(iOS 27.1, *), hasHingeSDK {
       check(divisions != nil, "iOS 27.1 must read live divisions")
@@ -796,6 +798,8 @@ struct FoldHostProbeMain {
     content.layoutMarginsDidChange()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     check(probe_min_left() == 0 && probe_min_right() == 0, "explicit zero minimums")
+    verifyNativeChain(view, content)
+    verifyDocumentChain()
     let beforeBurst = probe_owner_calls()
     let beforeTakes = view.takes
     for i in 0..<8 {
@@ -913,6 +917,7 @@ struct FoldHostProbeMain {
     native.layoutIfNeeded()
     check(native.contentSize.height > native.bounds.height && native.safeAreaInsets.right >= 84,
       "grouped list must scroll under a side band")
+    exerciseInsetPolicies(parent.view)
     let initialTop = native.safeAreaInsets.top
     for depth: CGFloat in [8, 16, 24, 8] {
       child.additionalSafeAreaInsets.top = depth
@@ -1293,6 +1298,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     assert_ne!(backing, axis);
     let sheets = include_str!("navigation/SheetInsets.swift");
     let title = include_str!("navigation/TitleMotion.swift");
+    let chain = include_str!("navigation/NativeChain.swift");
     let (geometry, _) = include_str!("../../swift/GestureBridge.swift")
         .split_once("@MainActor\nprivate func resizeHeightDrag")
         .unwrap();
@@ -1315,7 +1321,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let hinge = source.ends_with("FoldHinge.swift");
     fs::write(
         &harness_path,
-        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{strips}\n{sheets}\n{title}\nprivate let hasHingeSDK = {hinge}\n"),
+        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{strips}\n{sheets}\n{title}\n{chain}\nprivate let hasHingeSDK = {hinge}\n"),
     )
     .unwrap();
     let compile = |fold: &Path, out: &Path| {
@@ -1328,6 +1334,8 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
                 fold,
                 &vp_path,
                 &owner_path,
+                &root.join("apple/swift/SessionChain.swift"),
+                &root.join("apple/swift/NativeChain.swift"),
                 &harness_path,
             ],
             out,
@@ -1341,55 +1349,57 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     compile(&fold_path, &backing_bin);
     fs::write(&harness_path, harness).unwrap();
 
+    let viewport_seed = |name: &str, target: &str, replacement: &str| {
+        let changed = vp_src.replace(target, replacement);
+        assert_ne!(changed, vp_src, "missing {name} mutation");
+        fs::write(&vp_path, changed).unwrap();
+        let path = tmp.path().join(name);
+        compile(&fold_path, &path);
+        path
+    };
     // Credited content can have zero insets underneath an obstructing keyboard.
-    let paid = vp_src.replacen(
+    let paid_bin = viewport_seed(
+        "credited_accessibility",
         "owner.scrollInsets.applied[id]?.indicators",
         "owner.scrollInsets.applied[id]?.content",
-        1,
     );
-    assert_ne!(paid, vp_src);
-    fs::write(&vp_path, paid).unwrap();
-    let paid_bin = tmp.path().join("credited_accessibility");
-    compile(&fold_path, &paid_bin);
-    let clipped = vp_src.replace(
+    let clipped_bin = viewport_seed(
+        "clipped_strip",
         "let sides = stripSides(port, revision, paid)",
         "let sides = UIEdgeInsets.zero",
     );
-    assert_ne!(clipped, vp_src);
-    fs::write(&vp_path, clipped).unwrap();
-    let clipped_bin = tmp.path().join("clipped_strip");
-    compile(&fold_path, &clipped_bin);
-    let lost = vp_src.replace("port.stripPosition(sides, &returning)", "");
-    assert_ne!(lost, vp_src);
-    fs::write(&vp_path, lost).unwrap();
-    let lost_bin = tmp.path().join("clamped_strip");
-    compile(&fold_path, &lost_bin);
-    let replay = vp_src.replace(
+    let late_bin = viewport_seed("late_strip", "rememberStripReader(.init(self))", "");
+    let lost_bin = viewport_seed("clamped_strip", "port.stripPosition(sides, &returning)", "");
+    let replay_bin = viewport_seed(
+        "replayed_strip",
         "abs(contentOffset.x + inset.left - saved.expected) <= 0.5",
         "true",
     );
-    assert_ne!(replay, vp_src);
-    fs::write(&vp_path, replay).unwrap();
-    let replay_bin = tmp.path().join("replayed_strip");
-    compile(&fold_path, &replay_bin);
-    let follow = vp_src.replace("position.bottom = false", "position.bottom = true");
-    assert_ne!(follow, vp_src);
-    fs::write(&vp_path, follow).unwrap();
-    let follow_bin = tmp.path().join("follow_rows");
-    compile(&fold_path, &follow_bin);
-    let stale = vp_src.replace("shift.y = position.leading.y - before.top", "shift.y = 0");
-    assert_ne!(stale, vp_src);
-    fs::write(&vp_path, stale).unwrap();
-    let stale_bin = tmp.path().join("stale_origin");
-    compile(&fold_path, &stale_bin);
-    let band = vp_src.replace(
+    let follow_bin = viewport_seed(
+        "follow_rows",
+        "position.bottom = false",
+        "position.bottom = true",
+    );
+    let stale_bin = viewport_seed(
+        "stale_origin",
+        "shift.y += position.leading.y - before.top",
+        "",
+    );
+    let doubled_bin = viewport_seed(
+        "double_bar",
+        "if followTop {",
+        "if followTop && shift.y == 0 {",
+    );
+    let end_bin = viewport_seed(
+        "lost_end",
+        "prior.bottom ? !live.bottom",
+        "prior.bottom ? false",
+    );
+    let band_bin = viewport_seed(
+        "interim_band",
         "prior == next || (paid == 0 && prior >= 0 && next >= 0)",
         "prior == next",
     );
-    assert_ne!(band, vp_src);
-    fs::write(&vp_path, band).unwrap();
-    let band_bin = tmp.path().join("interim_band");
-    compile(&fold_path, &band_bin);
     fs::write(&vp_path, &vp_src).unwrap();
 
     // W1 negative control 1: forgetting `out.present = true` MUST fail the iOS 26+ regions check.
@@ -1457,6 +1467,8 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
 
     for (seed, expected) in [
         (stale_bin, "trailing clearance undid the native adjustment"),
+        (doubled_bin, "top padding counted the bar twice"),
+        (end_bin, "the returning bar lost the end"),
         (follow_bin, "clearance followed appended rows"),
         (band_bin, "an interim owner band undid UIKit's move"),
         (paid_bin, "accessibility entered covered space"),
@@ -1465,6 +1477,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
             lost_bin,
             "the interim strip width became the reading position",
         ),
+        (late_bin, "a simultaneous width change lost the reader"),
         (replay_bin, "a new scroll lost to an earlier position"),
         (backing_bin, "the wider backing hid horizontal travel"),
         (window_bin, "wrong controller regions"),
