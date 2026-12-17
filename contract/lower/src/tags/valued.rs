@@ -4,6 +4,7 @@ use exact_kernel_style::StyleId;
 pub(super) fn insets(name: &str) -> Option<exact_kernel_style::PropId> {
     use exact_kernel_style::PropId::*;
     Some(match name {
+        "-exact-respects-system-minimum-layout-margins" => RespectsSystemMinimumLayoutMargins,
         "-exact-layout-margins" => LayoutMargins,
         "-exact-directional-layout-margins" => DirectionalLayoutMargins,
         "-exact-preserves-superview-layout-margins" => PreservesSuperviewLayoutMargins,

@@ -622,6 +622,7 @@ grow = [
   [16, "Require a linked UIKit controller for system bar declarations (LLP 1105)."],
   [14, "Require a linked host for authored scroll policies (LLP 1263.000 D5)."],
   [14, "Require a linked UIKit writer for authored margins (LLP 1263.000 D5.2)."],
+  [1, "Select the per-app controller margin writer (LLP 1263.000 D5.3)."],
 ]
 
 [[piece]]
@@ -1335,6 +1336,8 @@ grow = [
   [79, "Read the preferred vertical bar edge with its UIKit owner and omit the hierarchy walk for edge-only readers (LLP 1263.000 D5)."],
   [131, "Read requested margin regions and guide frames from mounted UIKit views (LLP 1263.000 D5)."],
   [81, "Apply native view margins on demand and restore original inputs on reuse (LLP 1263.000 D5.2)."],
+  [9, "Select UIKit view sampling and mounting for local margin and readable styles (LLP 1263.000 D2)."],
+  [23, "Apply controller minimums on demand and unify fixed-size and resized viewport samples (LLP 1263.000 D2 and D5.3)."],
 ]
 
 [[piece]]
@@ -2083,6 +2086,8 @@ grow = [
   [39, "Keep the measured controller edge separate from document preference and physical layout (LLP 1263.000 D5)."],
   [190, "Share native view measurements across geometry readers and retire stale mounts (LLP 1263.000 D5)."],
   [24, "Publish physical and directional margins together with the two UIKit inheritance settings (LLP 1263.000 D5.2)."],
+  [190, "Share mounted view measurements with local style readers and commit changed edges together (LLP 1263.000 D2)."],
+  [5, "Keep controller minimum policy independent of view promotion and layout (LLP 1263.000 D5.3)."],
 ]
 
 [[piece]]
@@ -3157,6 +3162,7 @@ grow = [
   [-2, "Keep the resolved label colour and stop inheritance at the native control in one step (LLP 1190 C10)."],
   [12, "Validate the two optional window and screen edge reports in the layout environment (LLP 1263.000 D2)."],
   [5, "Inspect pending scene work without discarding unobserved geometry changes (LLP 1263.000 D6)."],
+  [37, "Carry the view reader edge mask and generation through the layout driver (LLP 1263.000 D2)."],
 ]
 
 [[piece]]
@@ -3560,6 +3566,7 @@ grow = [
   [70, "Retire a shared Windows target and retry failed field draws without reusing its pixels (LLP 1197 D2 and D4)."],
   [18, "Keep wheel turns in order and resolve pointer hits during Windows text reflow (LLP 1197 D2)."],
   [45, "Bound pending wheel runs while DirectWrite measures a Windows field (LLP 1197 D2)."],
+  [27, "Reuse whole Windows font requests for more bilingual labels and Unicode separators (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3600,6 +3607,10 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [73, "Transfer decoded pixels to one shared window surface and retain the session byte charge (LLP 1231.000 D3)."],
+  [7, "Prepare native premultiplied pixels directly for the Linux image surface (LLP 1231.000 D3)."],
+  [520, "Retire sibling windows, pending frames and waiting submissions when a guarded route resets (LLP 1231.000 D25)."],
+  [13, "Keep a Cairo source for the life of a mounted raster drawing (LLP 1231.000 D3)."],
   [157, "Run gestures in command and data windows and reject contacts across worker replies (LLP 1231.000 D9)."],
   [25, "Keep the installed GTK drawing for an unchanged raster and fit (LLP 1231.000 D3)."],
   [9, "Consume the Linux package buffer at decode so windows retain only decoded inputs (LLP 1231.000 D2)."],
@@ -3768,6 +3779,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [-4, "Admit guarded window plans with a presenter that checks route resets (LLP 1231.000 D25)."],
   [11, "Validate bundled PNGs one row at a time and expand pixels for display (LLP 1231.000 D3)."],
   [47, "Index local images by path and byte count and check the binary section before opening a Linux package (LLP 1231.000 D2)."],
   [79, "Match each gesture protocol to its window service before admission (LLP 1231.000 D9)."],

@@ -667,9 +667,10 @@ fn classify_plan(
     }
     if plan.bindings.iter().any(|b| {
         b.kind == BindingKind::Prop
-            && exact_schema::safe_area::MARGIN_PROPERTIES
-                .iter()
-                .any(|&p| p as u16 == b.id)
+            && (b.id == exact_schema::PropId::RespectsSystemMinimumLayoutMargins as u16
+                || exact_schema::safe_area::MARGIN_PROPERTIES
+                    .iter()
+                    .any(|&p| p as u16 == b.id))
     }) {
         push(
             reasons,

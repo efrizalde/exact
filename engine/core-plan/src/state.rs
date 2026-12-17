@@ -179,6 +179,7 @@ pub struct Session<const DATA: bool = true, const SELECT: u32 = { u32::MAX }> {
     plan: crate::PlanRef,
     state: MountedState<SELECT>,
     mounted: Sites,
+    pending_views: Option<Box<geometry::PendingViews>>,
     journal: Vec<String>,
     now_ms: f64,
 }

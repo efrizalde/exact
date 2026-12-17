@@ -340,6 +340,10 @@ pub(super) fn populate_all_sides_for_node(
         sides
             .view_margins
             .insert(key, (ViewMargins { node, mode: 1, ..Default::default() }, String::new()));
+        sides.controller_margins.insert(
+            key,
+            (ControllerMargins { node, minimum: 1, ..Default::default() }, String::new()),
+        );
         sides
             .paragraph_links
             .insert(key, (ParagraphLinks::new(node), "0:1:https://example.org/".into()));

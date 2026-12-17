@@ -138,13 +138,14 @@ fn publications(dir: &Path) -> Vec<Value> {
 /// Seeds: each mutates the emitted pressable, and is judged through the same comparison.
 /// (name, the case that judges it, replacements in every document)
 type Seed<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+const NOTE_ROW: &str = r#"{tag:'button',key:'n4'+k,attrs:{type:"button",'data-testid':kept("#;
 const SEEDS: &[Seed<'static>] = &[
     (
         "not-focusable",
         "notes-list",
         &[(
-            "{tag:'button',key:'n2'+k,attrs:{type:\"button\",",
-            "{tag:'div',key:'n2'+k,attrs:{",
+            NOTE_ROW,
+            r#"{tag:'button',key:'n4'+k,attrs:{type:"button",tabindex:"-1",'data-testid':kept("#,
         )],
     ),
     (
@@ -159,8 +160,8 @@ const SEEDS: &[Seed<'static>] = &[
         "click-without-keys",
         "notes-list",
         &[(
-            "{tag:'button',key:'n2'+k,attrs:{type:\"button\",",
-            "{tag:'a',key:'n2'+k,attrs:{role:\"button\",",
+            NOTE_ROW,
+            r#"{tag:'a',key:'n4'+k,attrs:{role:"button",tabindex:"0",'data-testid':kept("#,
         )],
     ),
     (
@@ -229,24 +230,20 @@ fn copy(from: &Path, to: &Path) {
 
 #[test]
 fn seeded_keyboard_hostless_comparison() {
-    compare(false, true);
+    compare(false);
 }
 
 #[test]
 #[ignore = "Chrome keyboard comparison and its seeds run hourly"]
 fn routes_emitted_comparison_awaits_url_lowering_keyboard() {
-    compare(true, true);
+    compare(true);
 }
 
 /// Writes the comparison's input and runs one carrier over it.
-fn compare(browser: bool, seeds: bool) {
+fn compare(browser: bool) {
     let dir = tempfile::tempdir().unwrap();
     let cases = publications(dir.path());
-    let seeds = if seeds {
-        seeded(dir.path(), &cases)
-    } else {
-        json!({})
-    };
+    let seeds = seeded(dir.path(), &cases);
     let file = dir.path().join("keyboard.json");
     std::fs::write(
         &file,

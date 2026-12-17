@@ -95,7 +95,7 @@ import UIKit
             }
             let children = scene.children(id)
             if children.count > 1, let tail = children.last,
-              let source: ExactSceneImageSource = scene.row(tail, .imagesource), source.kind == 2,
+              let child = scene.node(tail), groupedSymbol(scene, child),
               host.currentImageSource(scene, tail) == "chevron.forward",
               let arrow = host.views[tail], !arrow.isHidden || disclosures[tail] === arrow
             {

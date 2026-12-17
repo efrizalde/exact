@@ -705,3 +705,144 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         assert_eq!(read(&mut engine, &scene), "as expected");
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn mounted_regions_drive_only_the_reading_boxes_even_under_a_scroll_view() {
+    use exact_scene::ViewMargins;
+    let plan = compile(
+        r#"
+component App
+  view
+    column
+      scroll height=220
+        column width=320 height=120 testId="card" box-sizing="border-box" padding-left="var(--exact-layout-margins-inset-left, 1px)" padding-right="var(--exact-readable-content-inset-right, 1px)" padding-top="var(--exact-layout-margins-corners-inset-top, 1px)" padding-bottom="var(--exact-readable-content-corners-inset-bottom, 1px)"
+          column flex=1 testId="inside"
+        column testId="other" height=80 width=320 box-sizing="border-box" padding-left="max(4px, var(--exact-readable-content-inset-left, 1px))"
+          column height=20 testId="second"
+        column testId="safe" height=36 padding-top="var(--exact-safe-area-corners-inset-top, 1px)"
+      column testId="window" height=36 padding-left="env(-exact-layout-margins-inset-left)"
+        column height=8 testId="unchanged"
+"#,
+    );
+    let mut env = sample_at(402., 874.);
+    env.regions = LayoutRegions::some([[51., 12., 9., 15.]; 5]);
+    let mut engine = CoreEngine::new(&plan, 1, host(env.viewport())).unwrap();
+    engine.resize_with_sample(env);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let card = mounted(&mut engine, &scene, "card");
+    let other = mounted(&mut engine, &scene, "other");
+    let mut cursor = 0;
+    let mut targets = Vec::new();
+    while let Some(pair) = engine.next_view_geometry(&mut cursor) {
+        targets.push(pair);
+    }
+    assert_eq!(targets.len(), 2);
+    for id in [card, other] {
+        assert!(targets.contains(&(id, 1)));
+        assert!(scene.row::<ViewMargins>(id.node).is_some());
+    }
+    assert_eq!(
+        node_frame(&mut engine, &scene, "inside"),
+        (0., 0., 320., 120.)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "second").0, 4.);
+    let document = node_frame(&mut engine, &scene, "unchanged");
+    assert_eq!(document.0, 15.);
+    let mut regions = LayoutRegions::some([[0.; 4]; 5]);
+    regions.edges[1][3] = 30.;
+    regions.edges[2][0] = 6.5;
+    regions.edges[3] = [0., 17.5, 0., 21.];
+    regions.edges[4][2] = 4.;
+    let report = |engine: &mut CoreEngine, revision, id, values| {
+        engine.update_view_geometry(revision, id, values, None)
+    };
+    let rev = scene.header.revision;
+    assert_eq!(
+        report(&mut engine, rev + 1, card, regions),
+        Verdict::StaleGeneration
+    );
+    for id in [card, other] {
+        assert_eq!(report(&mut engine, rev, id, regions), Verdict::Accepted);
+    }
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_frame(&mut engine, &scene, "inside"),
+        (30., 6.5, 272.5, 109.5)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "second").0, 21.);
+    assert_eq!(node_frame(&mut engine, &scene, "unchanged"), document);
+    let pass = engine.viewport_layout_pass();
+    let rev = scene.header.revision;
+    assert_eq!(report(&mut engine, rev, card, regions), Verdict::Idle);
+    regions.edges[1][2] = 91.;
+    assert_eq!(report(&mut engine, rev, card, regions), Verdict::Idle);
+    assert!(engine.take_revision().unwrap().is_none());
+    assert_eq!(engine.viewport_layout_pass(), pass);
+    assert_eq!(
+        report(&mut engine, rev, card, LayoutRegions::none()),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_frame(&mut engine, &scene, "inside"),
+        (0., 0., 320., 120.)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "second").0, 21.);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn mounted_regions_retire_with_the_style_even_if_the_guide_stays_live() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Guide = { readableContentGuide: Insets? }
+type Box = { observations: Guide? }
+style Read
+  padding-left="var(--exact-layout-margins-inset-left, 2px)"
+style Fixed
+  padding-left=7
+component App
+  state local = true
+  action toggle
+    local = !local
+  resource card = exactGeometry("card") as shape Box
+  view
+    column
+      column id="card" class=(local ? Read : Fixed) testId="card"
+        column height=20 testId="child"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(400., 800.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let id = mounted(&mut engine, &scene, "card");
+    let mut cursor = 0;
+    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 3)));
+    assert_eq!(engine.next_view_geometry(&mut cursor), None);
+    let actual = LayoutRegions::some([[0., 0., 0., 33.]; 5]);
+    assert_eq!(
+        engine.update_view_geometry(scene.header.revision, id, actual, None),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_frame(&mut engine, &scene, "child").0, 33.);
+    for (fields, x) in [(2, 7.), (3, 0.)] {
+        let node = node_id(&mut engine, "toggle");
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        let mut cursor = 0;
+        assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, fields)));
+        assert_eq!(engine.next_view_geometry(&mut cursor), None);
+        assert_eq!(node_frame(&mut engine, &scene, "child").0, x);
+    }
+}

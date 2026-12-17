@@ -22,6 +22,7 @@ pub(super) struct Observations {
     pub(super) queries: BTreeMap<SlotId, PaneQuery>,
     pub(super) owners: BTreeMap<SlotId, OwnerBlock>,
     pub(super) readers: BTreeMap<SlotId, Depths>,
+    pub(super) views: BTreeMap<SlotId, exact_core::layout_seam::driver::ViewRegions>,
 }
 
 impl CoreLayoutDriver {
@@ -129,8 +130,77 @@ impl CoreLayoutDriver {
         Ok(())
     }
 
-    pub(super) fn observe_reader(&mut self, slot: SlotId, regional: bool) {
+    pub(super) fn record_owner(
+        &mut self,
+        id: SlotId,
+        owner: Option<OwnerBlock>,
+        container: Option<(i32, Option<i32>)>,
+    ) {
+        let state = Rc::make_mut(self.observations.get_or_insert_with(Default::default));
+        if let Some(size) = container {
+            state.containers.insert(id, size);
+        } else {
+            state.containers.remove(&id);
+        }
+        if let Some(report) = owner {
+            state.owners.insert(id, report);
+        } else {
+            state.owners.remove(&id);
+        }
+    }
+
+    pub(super) fn restyle_reader(
+        &mut self,
+        id: SlotId,
+        kind: LayoutKind,
+        style: &ComputedStyle,
+    ) -> Result<(Rc<ComputedStyle>, Rc<BoxStyle>), CoreFault> {
+        let Some(state) = self
+            .observations
+            .as_mut()
+            .filter(|s| s.views.contains_key(&id))
+        else {
+            return self.styled_for(id, kind, style);
+        };
+        let views = &mut Rc::make_mut(state).views;
+        let old = core::mem::take(&mut views.get_mut(&id).unwrap().edges);
+        let result = self.styled_for(id, kind, style)?;
+        let views = &mut Rc::make_mut(self.observations.as_mut().unwrap()).views;
+        let reader = views.get_mut(&id).unwrap();
+        if reader.edges == 0 {
+            views.remove(&id);
+        } else if reader.edges & !old != 0 {
+            // UIKit may have changed an edge we previously ignored.
+            reader.measured = None;
+        }
+        Ok(result)
+    }
+
+    pub(super) fn record_view_regions(
+        &mut self,
+        id: SlotId,
+        generation: u32,
+        bands: Option<[[i32; 4]; 4]>,
+    ) {
+        let Some(state) = self.observations.as_mut() else {
+            return;
+        };
+        if let Some(reader) = Rc::make_mut(state).views.get_mut(&id) {
+            reader.generation = generation;
+            reader.measured = bands.map(Rc::new);
+        }
+    }
+
+    pub(super) fn observe_reader(&mut self, slot: SlotId, regional: bool, view_edges: u16) {
         let state = self.observations.get_or_insert_with(Default::default);
+        if view_edges != 0
+            && !state
+                .views
+                .get(&slot)
+                .is_some_and(|v| v.edges & view_edges == view_edges)
+        {
+            Rc::make_mut(state).views.entry(slot).or_default().edges |= view_edges;
+        }
         if state
             .readers
             .get(&slot)
@@ -160,6 +230,7 @@ impl CoreLayoutDriver {
                 state.expansions.remove(&slot);
                 state.padding.remove(&slot);
                 state.readers.remove(&slot);
+                state.views.remove(&slot);
             }
         }
     }
@@ -191,6 +262,13 @@ impl CoreLayoutDriver {
                 .keyboard
                 .unwrap_or_else(|| (f64::from(keyboard) * 64. + 0.5) as i32);
             local[4] = (i64::from(units) - gap).max(0) as i32;
+        }
+        // A scroll view consumes its owner's overlap. Its children still have
+        // their own UIKit margins, already in each child's coordinate space.
+        if let Some(view) = state.views.get(&slot).filter(|v| v.edges != 0) {
+            if let Some(measured) = view.measured.as_deref() {
+                regions[1..].copy_from_slice(measured);
+            }
         }
         let changed = old
             .regions

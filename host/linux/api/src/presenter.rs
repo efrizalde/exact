@@ -22,34 +22,34 @@ impl MotionWindow {
         match self {
             Self::Commands => (
                 Provider::Commands,
-                "commands-motion-v1",
+                "commands-motion-v2",
                 "exact-linux-commands-motion",
             ),
             Self::Local => (
                 Provider::LocalCommands,
-                "local-motion-v1",
+                "local-motion-v2",
                 "exact-linux-local-motion",
             ),
             Self::Reads => (
                 Provider::ReadsCommands,
-                "reads-motion-v1",
+                "reads-motion-v2",
                 "exact-linux-reads-motion",
             ),
             Self::Sends => (
                 Provider::SendsCommands,
-                "sends-motion-v1",
+                "sends-motion-v2",
                 "exact-linux-sends-motion",
             ),
             #[cfg(feature = "script")]
             Self::Script => (
                 Provider::Script,
-                "script-motion-v1",
+                "script-motion-v2",
                 "exact-linux-script-motion",
             ),
             #[cfg(feature = "script")]
             Self::Documents => (
                 Provider::Documents,
-                "documents-motion-v1",
+                "documents-motion-v2",
                 "exact-linux-documents-motion",
             ),
         }
@@ -133,19 +133,19 @@ impl Provider {
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
             #[cfg(feature = "script")]
-            Self::Script => "script-v4",
+            Self::Script => "script-v5",
             #[cfg(feature = "script")]
-            Self::Documents => "documents-v2",
+            Self::Documents => "documents-v3",
             Self::Motion => "motion-v3",
             Self::MotionWindow(window) => window.identity().1,
             Self::Plain => "plain-v2",
-            Self::Commands => "commands-v5",
+            Self::Commands => "commands-v6",
             Self::Local => "local-v1",
             Self::Reads => "reads-v1",
             Self::Sends => "sends-v1",
-            Self::LocalCommands => "local-commands-v2",
-            Self::ReadsCommands => "reads-commands-v2",
-            Self::SendsCommands => "sends-commands-v2",
+            Self::LocalCommands => "local-commands-v3",
+            Self::ReadsCommands => "reads-commands-v3",
+            Self::SendsCommands => "sends-commands-v3",
         };
         format!(
             "linux-x86_64/gtk4-v13/{}/{:016x}/{:016x}/{flavor}",

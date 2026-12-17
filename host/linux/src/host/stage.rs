@@ -190,6 +190,29 @@ where
         self.stale = false;
     }
 
+    /// A guarded reset can retire a hidden frame that GTK will never paint.
+    #[cfg(all(target_os = "linux", feature = "commands"))]
+    pub(crate) fn revoke_presentation(&mut self) -> Result<(), String> {
+        self.cancel_height()?;
+        self.presented = None;
+        self.editor = None;
+        self.blur = None;
+        self.scroll.clear();
+        self.typed.clear();
+        self.menus.dismiss(0);
+        self.focus = None;
+        // An applied revision may still be waiting for its first staging.
+        // Refuse that revision too. Its controls refer to the previous visit.
+        self.awaiting_display = false;
+        if let Some(revision) = self.unshown.take() {
+            if self.engine.refuse(self.acknowledgement(revision)) != Verdict::Accepted {
+                return Err("Unable to retire the guarded window revision".into());
+            }
+        }
+        self.settle()?;
+        Ok(())
+    }
+
     pub(crate) fn view(&self) -> View<'_> {
         let (focus, caret) = self.painted_focus();
         View {

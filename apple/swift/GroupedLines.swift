@@ -93,7 +93,7 @@ import UIKit
   private func contentEdge(_ row: ExactSceneNode, _ snapshot: Snapshot, _ rtl: Bool) -> CGFloat {
     for id in snapshot.children(row.node) {
       guard let child = snapshot.node(id), !child.frame.isEmpty,
-        !groupedLeadingSymbol(snapshot, child)
+        !groupedSymbol(snapshot, child)
       else { continue }
       return rtl ? row.frame.width - child.frame.maxX : child.frame.minX
     }

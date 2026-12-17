@@ -381,7 +381,7 @@ fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
     assert!(
         wired.contains("func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }")
     );
-    assert!(wired.contains("func foldSampleNeedsReport(_ view: SessionView) -> Bool"));
+    assert!(wired.contains("insets: insets, changed: changed)"));
     assert!(wired.contains("func sendViewportSample(_ view: SessionView"));
     assert!(wired.contains("func engineSplitColumnFrames(_ view: SessionView"));
     assert!(

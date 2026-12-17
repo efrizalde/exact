@@ -221,7 +221,11 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         self.settle()
     }
 
-    fn finish(self, events: &Receiver<Action>) -> Result<(), String> {
+    fn finish(
+        self,
+        events: &Receiver<Action>,
+        #[cfg(feature = "commands")] _: &super::windows::Ticket,
+    ) -> Result<(), String> {
         if let Some(closing) = self.door.begin_close() {
             origin::drain(closing, events)?;
         }

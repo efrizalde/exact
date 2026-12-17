@@ -99,6 +99,7 @@ struct MacReveal {
       }
       next.x = min(range.width, max(0, next.x))
       next.y = min(range.height, max(0, next.y))
+      scroll.discardDeferredPlacement()
       if next != current {
         // A distant virtual window has no intermediate rows to animate through.
         if smooth && abs(current.y - next.y) < port.height && abs(current.x - next.x) < port.width {

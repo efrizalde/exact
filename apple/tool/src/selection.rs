@@ -558,10 +558,20 @@ fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
 }
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
-    selects_style(plan, |style, field| {
-        style["layout"] != true
-            || field.starts_with("border_")
-            || ["overflow_x", "overflow_y"].contains(&field)
+    view_region_styles(plan)
+        || native_property(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
+        || selects_style(plan, |style, field| {
+            style["layout"] != true
+                || field.starts_with("border_")
+                || ["overflow_x", "overflow_y"].contains(&field)
+        })
+}
+
+// These styles need a view even if the box has no other presentation.
+pub(crate) fn view_region_styles(plan: &exact_plan::Plan) -> bool {
+    style_reads(plan, |_, _, text| {
+        (text.contains("--exact-layout-margins-") || text.contains("--exact-readable-content-"))
+            && exact_kernel_style::style::env::reads_local_region(text)
     })
 }
 

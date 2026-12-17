@@ -137,3 +137,11 @@ pub(super) fn package_for<const MOTION: bool>(
 #[cfg(test)]
 #[path = "../../tests/desktop/entry.rs"]
 mod tests;
+
+pub(super) fn new_window(name: &str) -> gtk4::Window {
+    gtk4::Window::builder()
+        .title(name)
+        .default_width(540)
+        .default_height(480)
+        .build()
+}

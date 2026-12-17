@@ -113,7 +113,10 @@ pub enum InsetValue {
 pub fn inset_value(prop: crate::PropId, value: &str) -> Option<InsetValue> {
     use crate::PropId::*;
     let value = value.trim();
-    if value == "unset" && (SCROLL_PROPERTIES.contains(&prop) || MARGIN_PROPERTIES.contains(&prop))
+    if value == "unset"
+        && (SCROLL_PROPERTIES.contains(&prop)
+            || MARGIN_PROPERTIES.contains(&prop)
+            || prop == RespectsSystemMinimumLayoutMargins)
     {
         return Some(InsetValue::Unset);
     }
@@ -126,9 +129,9 @@ pub fn inset_value(prop: crate::PropId, value: &str) -> Option<InsetValue> {
     match prop {
         ScrollInsetAdjustment => policy(&["automatic", "scrollable-axes", "always", "never"]),
         ScrollIndicatorAdjustment => policy(&["auto", "none"]),
-        PreservesSuperviewLayoutMargins | InsetsLayoutMarginsFromSafeArea => {
-            policy(&["true", "false"])
-        }
+        PreservesSuperviewLayoutMargins
+        | InsetsLayoutMarginsFromSafeArea
+        | RespectsSystemMinimumLayoutMargins => policy(&["true", "false"]),
         LayoutMargins
         | DirectionalLayoutMargins
         | ScrollContentInset

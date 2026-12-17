@@ -38,6 +38,8 @@ pub(crate) struct Sends {
     service: Service,
     id: u64,
     closing: Arc<AtomicBool>,
+    #[cfg(feature = "commands")]
+    epoch: u64,
     queue: VecDeque<Request>,
     active: Option<(Ticket, thread::JoinHandle<()>)>,
     notices: UnboundedSender<Notice>,
@@ -177,6 +179,8 @@ impl Service {
             id,
             closing,
             notices,
+            #[cfg(feature = "commands")]
+            epoch: 0,
             queue: VecDeque::new(),
             active: None,
         })
@@ -393,6 +397,20 @@ impl Http for Sends {
         });
     }
 
+    #[cfg(feature = "commands")]
+    fn window_epoch(&mut self, epoch: u64) {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            // The active attempt owns its durable outcome. Nothing waiting
+            // behind it has crossed the handoff to the network.
+            for request in self.queue.drain(..) {
+                request
+                    .answer
+                    .give(reads::refused("submission canceled by sign-out"));
+            }
+        }
+    }
+
     fn finished(&mut self, cap: &Capability) {
         if self
             .active
@@ -577,6 +595,48 @@ component App:
             rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                 .unwrap();
         }
+    }
+
+    #[cfg(feature = "commands")]
+    #[test]
+    fn seeded_guarded_windows_reset_retires_a_waiting_submission() {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let source = include_str!("../tests/desktop/guarded.contract")
+            .replace("component App:", &format!(
+                "source change() -> number:\n  url \"http://{}/1\"\n  method \"POST\"\n\ncomponent App:\n  mutation saved as shape number\n  action save:\n    send saved = change()", server.local_addr().unwrap()
+            ))
+            .replace("      if signedIn:", "      if signedIn:\n        button \"Save\" press=save testId=\"save\"");
+        let plan = contract::compile(&source).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let service = Service::open(root.path(), &plan).unwrap();
+        let app = crate::host::ExactApp::new(plan);
+        let window = |id| {
+            let (tx, _) = futures_channel::mpsc::unbounded();
+            let sends = service.window(id, tx, Arc::default(), || {}).unwrap();
+            let host: Host<(), Sends> = Host::boot_window(
+                &app,
+                id,
+                "/note",
+                ((), sends),
+                (540, 480),
+                exact_linux_api::desktop_links(),
+                || {},
+            )
+            .unwrap();
+            host
+        };
+        let mut first = window(1);
+        let mut issuer = window(2);
+        save(&mut first);
+        let pending = receive(&server, "1");
+        save(&mut issuer);
+        assert_eq!(issuer.provider().queue.len(), 1);
+        issuer.frame().unwrap();
+        issuer.press(issuer.find("leave").unwrap()).unwrap();
+        drop(pending);
+        assert_eq!(app.auth_epoch(), 1);
+        assert!(issuer.provider().queue.is_empty());
+        assert_eq!(service.writer.lock().unwrap().sequence, 1);
     }
 
     #[test]

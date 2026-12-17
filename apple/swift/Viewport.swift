@@ -713,45 +713,21 @@ extension SessionView {
     guard size.width > 0, size.height > 0 else {
       return publish ? nil : "lay out a positive viewport before opening"
     }
-    if size == viewport && font == self.font && insets == viewportInsets
-      && foldSampleNeedsReport(self)
-    {
-      // Force the exact seed_patches anchor below to run when fold/region state changed at fixed size.
-      return reportFoldSample(
-        session: session, size: size, font: font, insets: insets, publish: publish)
-    }
-    guard size != viewport || font != self.font || insets != viewportInsets else { return nil }
+    let changed = size != viewport || font != self.font || insets != viewportInsets
     let sample = ExactSafeAreaInsets(
       top: Float(insets.top), right: Float(insets.right),
       bottom: Float(insets.bottom), left: Float(insets.left))
-    func send() -> Int32 {
+    func send() -> Int32? {
       #if DEVELOPMENT
-        operationWork["viewport-updates", default: 0] += 1
+        if changed { operationWork["viewport-updates", default: 0] += 1 }
       #endif
-      return sendViewportSample(self, session, size, font, sample)
+      return sendViewportSample(self, session, size, font, sample, changed)
     }
-    let result = send()
+    guard let result = send() else { return nil }
     guard result >= 0 else { return sessionError() }
     viewport = size
     self.font = font
     viewportInsets = insets
-    if publish && result > 0 { take() }
-    if publish { refreshScrollTerms(self) }
-    return nil
-  }
-
-  private func reportFoldSample(
-    session: UnsafeMutableRawPointer,
-    size: CGSize,
-    font: Float,
-    insets: UIEdgeInsets,
-    publish: Bool
-  ) -> String? {
-    let sample = ExactSafeAreaInsets(
-      top: Float(insets.top), right: Float(insets.right),
-      bottom: Float(insets.bottom), left: Float(insets.left))
-    let result = sendViewportSample(self, session, size, font, sample)
-    guard result >= 0 else { return sessionError() }
     if publish && result > 0 { take() }
     if publish { refreshScrollTerms(self) }
     return nil
@@ -764,17 +740,17 @@ extension SessionView {
 private func prepareFoldHost<T: UIView>(_: T) {}
 
 @inline(__always)
-private func foldSampleNeedsReport<T: UIView>(_: T) -> Bool { false }
-
-@inline(__always)
 private func sendViewportSample<T: UIView>(
   _: T,
   _ session: UnsafeMutableRawPointer,
   _ size: CGSize,
   _ font: Float,
-  _ insets: ExactSafeAreaInsets
-) -> Int32 {
-  exact_session_resize_with_insets(session, Float(size.width), Float(size.height), font, insets)
+  _ insets: ExactSafeAreaInsets,
+  _ changed: Bool
+) -> Int32? {
+  guard changed else { return nil }
+  return exact_session_resize_with_insets(
+    session, Float(size.width), Float(size.height), font, insets)
 }
 
 @inline(__always) func refreshScrollTerms<T: UIView>(_: T, within: UIView? = nil) {}

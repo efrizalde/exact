@@ -1,6 +1,11 @@
 import ObjectiveC
 import UIKit
 
+@inline(__always)
+private func applyControllerMinimum<T: UIView>(_: T, _: UInt32, _: UIViewController) -> Bool {
+  false
+}
+
 @MainActor
 func arrangementCapability(_ host: SessionView) -> UInt32 {
   if #available(iOS 27.1, *) { return 1 << 31 }
@@ -230,6 +235,9 @@ private final class Arrangements {
       }
       guard let pair = state.pairs[id] else { continue }
       let controller = pair.controller
+      for pane in pair.panes where applyControllerMinimum(host, pane.node, pane) {
+        pane.report()
+      }
       let initial = pair.bar.settings == nil
       if controller.view.superview !== target { target.addSubview(controller.view) }
       if controller.view.frame != frame { controller.view.frame = frame }

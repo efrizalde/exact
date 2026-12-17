@@ -2,11 +2,14 @@
 use super::*;
 use exact_core_engine::ImageNodeRow;
 use exact_image_api::ImageSize;
-use std::sync::Arc;
+use std::cell::OnceCell;
+use std::sync::{Arc, Mutex, Weak};
 
 #[derive(Clone)]
 enum Asset {
-    Pixels(Arc<api::Raster>),
+    Pixels(Arc<Decoded>),
+    #[cfg(feature = "canvas-trial")]
+    Canvas(Arc<api::Raster>),
     Illustration((f32, f32), vector::Graphic),
 }
 
@@ -14,6 +17,8 @@ impl Asset {
     fn dimensions(&self) -> (f32, f32) {
         match self {
             Self::Pixels(p) => (p.width as f32, p.height as f32),
+            #[cfg(feature = "canvas-trial")]
+            Self::Canvas(p) => (p.width as f32, p.height as f32),
             Self::Illustration(size, _) => *size,
         }
     }
@@ -71,6 +76,14 @@ impl Cache {
         }
     }
 
+    #[cfg(feature = "commands")]
+    pub fn revoke(&mut self) {
+        // Keep serials and the in-flight count until old callbacks retire.
+        self.current.clear();
+        self.notified.clear();
+        self.displayed.clear();
+    }
+
     pub fn outcomes(
         &mut self,
         scene: &exact_scene::Snapshot,
@@ -126,13 +139,13 @@ impl Cache {
             .current
             .values()
             .map(|v| match v {
-                State::Ready(Asset::Pixels(p)) => p.rgba.len(),
+                State::Ready(Asset::Pixels(p)) => p.bytes,
                 _ => 0,
             })
             .sum::<usize>();
         match image {
             Some(p) if held + p.rgba.len() <= 64 * 1024 * 1024 => {
-                State::Ready(Asset::Pixels(Arc::new(p)))
+                State::Ready(Asset::Pixels(Decoded::new(p)))
             }
             _ => State::Failed,
         }
@@ -252,36 +265,120 @@ impl Cache {
     }
 }
 
-impl AsRef<[u8]> for Pixels {
-    fn as_ref(&self) -> &[u8] {
-        &self.0.rgba
+fn prepare(pixels: &mut [[u8; 4]]) {
+    // One transparent pixel should only slow down the nearby pixels.
+    for block in pixels.chunks_mut(256) {
+        if block.iter().all(|p| p[3] == 255) {
+            for pixel in block {
+                let [r, g, b, a] = *pixel;
+                *pixel = u32::from_be_bytes([a, r, g, b]).to_ne_bytes();
+            }
+        } else {
+            for pixel in block {
+                let [r, g, b, a] = *pixel;
+                let scale = |channel: u8| {
+                    // Rounded division by 255 for an eight-bit channel product.
+                    let t = u16::from(channel) * u16::from(a) + 128;
+                    ((t + (t >> 8)) >> 8) as u8
+                };
+                *pixel = u32::from_be_bytes([a, scale(r), scale(g), scale(b)]).to_ne_bytes();
+            }
+        }
     }
 }
-struct Pixels(Arc<api::Raster>);
+
+struct Decoded {
+    width: u32,
+    height: u32,
+    bytes: usize,
+    rgba: Mutex<Option<Vec<u8>>>,
+}
+
+type Pattern = OnceCell<Result<cairo::SurfacePattern, cairo::Error>>;
+
+impl Decoded {
+    fn new(p: api::Raster) -> Arc<Self> {
+        Arc::new(Self {
+            width: p.width,
+            height: p.height,
+            bytes: p.rgba.len(),
+            rgba: Mutex::new(Some(p.rgba)),
+        })
+    }
+
+    fn paint(&self, cr: &cairo::Context, source: &Pattern) -> Result<(), cairo::Error> {
+        paint_pixels(cr, source, self.width, self.height, || {
+            self.rgba
+                .lock()
+                .unwrap()
+                .take()
+                .expect("one source per decoded image")
+        })
+    }
+}
+
+// One worker feeds one window. The weak reference keeps the address
+// unique while GTK owns the pattern, without keeping the image live.
+#[derive(Default)]
+pub(super) struct Sources(HashMap<*const Decoded, (Weak<Decoded>, Rc<Pattern>)>);
+
+impl Sources {
+    fn for_image(&mut self, image: &Arc<Decoded>) -> Rc<Pattern> {
+        self.0
+            .entry(Arc::as_ptr(image))
+            .or_insert_with(|| (Arc::downgrade(image), Rc::default()))
+            .1
+            .clone()
+    }
+
+    pub(super) fn retire(&mut self) {
+        self.0.retain(|_, (image, _)| image.strong_count() != 0);
+    }
+}
+
+fn paint_pixels(
+    cr: &cairo::Context,
+    source: &Pattern,
+    width: u32,
+    height: u32,
+    take: impl FnOnce() -> Vec<u8>,
+) -> Result<(), cairo::Error> {
+    let pattern = source.get_or_init(|| {
+        let mut data = take();
+        prepare(data.as_chunks_mut::<4>().0);
+        let surface = cairo::ImageSurface::create_for_data(
+            data,
+            cairo::Format::ARgb32,
+            width as i32,
+            height as i32,
+            (4 * width) as i32,
+        )?;
+        let pattern = cairo::SurfacePattern::create(&surface);
+        pattern.set_extend(cairo::Extend::Pad);
+        pattern.status()?;
+        Ok(pattern)
+    });
+    cr.set_source(pattern.as_ref().map_err(|e| *e)?)?;
+    cr.paint()
+}
 
 impl Photo {
     #[cfg(feature = "canvas-trial")]
     pub(super) fn canvas(bitmap: Option<Arc<api::Raster>>) -> Self {
         Self {
-            asset: bitmap.map(Asset::Pixels),
+            asset: bitmap.map(Asset::Canvas),
             failed: false,
             fit: 0,
         }
     }
 
-    pub fn apply(&self, widget: &Widget, dark: bool) {
+    pub fn apply(&self, widget: &Widget, dark: bool, sources: &mut Sources) {
         let area = super::drawing_area(widget);
         let asset = self.asset.clone();
-        let pixbuf = match &asset {
-            Some(Asset::Pixels(p)) => Some(gtk4::gdk_pixbuf::Pixbuf::from_bytes(
-                &glib::Bytes::from_owned(Pixels(p.clone())),
-                gtk4::gdk_pixbuf::Colorspace::Rgb,
-                true,
-                8,
-                p.width as i32,
-                p.height as i32,
-                (4 * p.width) as i32,
-            )),
+        let source = match &asset {
+            Some(Asset::Pixels(p)) => Some(sources.for_image(p)),
+            #[cfg(feature = "canvas-trial")]
+            Some(Asset::Canvas(_)) => Some(Rc::default()),
             _ => None,
         };
         let (fit, failed) = (self.fit, self.failed);
@@ -303,12 +400,19 @@ impl Photo {
             cr.scale(width / iw, height / ih);
             cr.rectangle(0., 0., iw, ih);
             cr.clip();
-            if let Some(image) = &pixbuf {
-                cr.set_source_pixbuf(image, 0., 0.);
-                cr.source().set_extend(cairo::Extend::Pad);
-                let _ = cr.paint();
-            } else if let Asset::Illustration(_, graphic) = image {
-                let _ = graphic.draw(cr, iw, ih, dark, area.color());
+            match image {
+                Asset::Pixels(p) => {
+                    let _ = p.paint(cr, source.as_ref().unwrap());
+                }
+                #[cfg(feature = "canvas-trial")]
+                Asset::Canvas(p) => {
+                    let _ = paint_pixels(cr, source.as_ref().unwrap(), p.width, p.height, || {
+                        p.rgba.clone()
+                    });
+                }
+                Asset::Illustration(_, graphic) => {
+                    let _ = graphic.draw(cr, iw, ih, dark, area.color());
+                }
             }
         });
         area.queue_draw();
@@ -316,20 +420,27 @@ impl Photo {
 }
 
 #[derive(Default)]
-pub(super) struct Drawing(Option<Box<(Arc<api::Raster>, u32)>>);
+pub(super) struct Drawing(Option<Box<(Asset, u32)>>);
 
 impl Drawing {
     pub(super) fn changed(&mut self, photo: &Photo) -> bool {
-        let Some(Asset::Pixels(image)) = &photo.asset else {
+        let Some(image) = &photo.asset else {
             self.0 = None;
             return true;
         };
         if let Some((shown, fit)) = self.0.as_deref() {
-            if Arc::ptr_eq(shown, image) && *fit == photo.fit {
+            let same = match (shown, image) {
+                (Asset::Pixels(a), Asset::Pixels(b)) => Arc::ptr_eq(a, b),
+                #[cfg(feature = "canvas-trial")]
+                (Asset::Canvas(a), Asset::Canvas(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if same && *fit == photo.fit {
                 return false;
             }
         }
-        self.0 = Some(Box::new((image.clone(), photo.fit)));
+        self.0 = (!matches!(image, Asset::Illustration(..)))
+            .then(|| Box::new((image.clone(), photo.fit)));
         true
     }
 }

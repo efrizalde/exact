@@ -215,7 +215,7 @@ fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
             top_light: 0xffffffff,
             ..Default::default()
         });
-        button.apply(c, 0);
+        button.apply(c, 0, &mut Default::default());
         let snapshot = gtk4::Snapshot::new();
         snapshot.render_background(&button.widget.style_context(), 0., 0., 96., 32.);
         assert_eq!(
@@ -269,7 +269,7 @@ fn seeded_pressable_owns_its_face_and_keyboard_focus() {
             &views::Registry::default(),
         )
         .unwrap();
-        control.apply(c, 0);
+        control.apply(c, 0, &mut Default::default());
         let button = control.widget.downcast_ref::<Button>().unwrap();
         assert_eq!(button.css_name().as_str() == "button", themed);
         assert_eq!(button.has_frame(), kind == Kind::Button);
@@ -332,7 +332,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         c.title = title.into();
         c.symbol = icon;
         assert!(control.reusable(c));
-        control.apply(c, 0);
+        control.apply(c, 0, &mut Default::default());
         let button = control.widget.downcast_ref::<Button>().unwrap();
         assert_eq!(button.child().is_some(), child, "{title}");
         assert_eq!(button.accessible_role(), gtk4::AccessibleRole::Button);
@@ -342,7 +342,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
     }
     c.title = "Open ticket".into();
     c.name = "Open     ticket".into();
-    control.apply(c, 0);
+    control.apply(c, 0, &mut Default::default());
     assert!(control
         .widget
         .downcast_ref::<Button>()
@@ -351,7 +351,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         .is_none());
     c.title = "Café".into();
     c.name = "Advance".into();
-    control.apply(c, 0);
+    control.apply(c, 0, &mut Default::default());
     let button = control.widget.downcast_ref::<Button>().unwrap();
     let label = button.child().and_downcast::<Label>().unwrap();
     assert_eq!(label.text().as_str(), "Café");
@@ -372,7 +372,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         c.rect.h = height;
         let mut pixels = |name: &str| {
             c.name = name.into();
-            control.apply(c, 0);
+            control.apply(c, 0, &mut Default::default());
             control.widget.allocate(width, height, -1, None);
             let snapshot = gtk4::Snapshot::new();
             window.snapshot_child(&control.widget, &snapshot);
@@ -467,24 +467,24 @@ fn seeded_button_drops_its_pressed_state_when_toggle_ends() {
         |w: &Widget| gtk4::test_accessible_has_state(w, gtk4::AccessibleState::Pressed);
     c.meta.toggle = true;
     c.state = exact_scene::state::PRESSED;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     assert!(button.widget.has_css_class("suggested-action"));
     c.state = 0;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     assert!(!button.widget.has_css_class("suggested-action"));
     c.meta.toggle = false;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(
         !has_pressed(&button.widget),
         "ordinary button still exposes pressed"
     );
     c.state = exact_scene::state::PRESSED;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     c.state = 0;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(!has_pressed(&button.widget));
     button
         .widget
@@ -1330,17 +1330,17 @@ fn seeded_local_caret_repaints_the_retained_editor_and_resets() {
                 .max()
                 .unwrap()
         };
-        field.apply(c, 0);
+        field.apply(c, 0, &mut Default::default());
         let initial = pixels();
         c.palette.caret = Some([0xa92d21ff, 0xff9b90ff]);
         for (dark, expected) in [(false, 0xffa92d21), (true, 0xffff9b90)] {
             c.palette.dark = dark;
-            field.apply(c, 0);
+            field.apply(c, 0, &mut Default::default());
             assert_eq!(pixels(), expected, "multiline={multiline}, dark={dark}");
         }
         c.palette.caret = None;
         c.palette.dark = false;
-        field.apply(c, 0);
+        field.apply(c, 0, &mut Default::default());
         assert_eq!(pixels(), initial);
         window.close();
     }
