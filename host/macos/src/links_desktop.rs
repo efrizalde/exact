@@ -856,7 +856,7 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
     }
 
     if selected.replace_text {
-        swift.push_str(include_str!("../../../apple/swift/TextReplacement.swift"));
+        swift.push_str(include_str!("../../../apple/selection/TextReplacement.swift"));
         swift.push_str(include_str!("../swift/ReplaceText.swift"));
     } else {
         swift.push_str("struct MacTextReplacement { @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false } }\n");

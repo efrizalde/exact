@@ -105,7 +105,7 @@ pub(super) fn emit(
     swift: &mut String,
 ) {
     if commands.field_drain && commands.replace_text {
-        sources.push(crate::root().join("apple/swift/TextReplacement.swift"));
+        sources.push(crate::root().join("apple/selection/TextReplacement.swift"));
         sources.push(crate::root().join("apple/swift/ReplaceText.swift"));
     }
     if commands.field_drain && commands.select_text {

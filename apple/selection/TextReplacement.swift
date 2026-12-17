@@ -7,6 +7,7 @@ struct TextReplacement {
   private var end: Int?
   private(set) var text = ""
   private var mode: UInt32 = 0
+  private var complete: Bool { start == nil || end != nil }
 
   @discardableResult static func consume(
     _ pending: inout Self?, _ kind: UInt32, _ argument: UInt32,
@@ -19,19 +20,16 @@ struct TextReplacement {
       pending?.start = Int(argument)
     case 63 where pending?.start != nil && pending?.end == nil:
       pending?.end = Int(argument)
-    case 64 where (pending?.start == nil) == (pending?.end == nil):
-      guard let scalar = Unicode.Scalar(argument) else {
+    case 64 where pending?.complete == true:
+      if let scalar = Unicode.Scalar(argument) {
+        pending?.text.unicodeScalars.append(scalar)
+      } else {
         pending = nil
-        return true
       }
-      pending?.text.unicodeScalars.append(scalar)
-    case 65:
-      defer { pending = nil }
-      guard var edit = pending, argument < 4, (edit.start == nil) == (edit.end == nil) else {
-        return true
-      }
-      edit.mode = argument
-      apply(edit)
+    case 65 where pending?.complete == true && argument < 4:
+      pending?.mode = argument
+      if let edit = pending { apply(edit) }
+      pending = nil
     default:
       pending = nil
       return (61...65).contains(kind)
@@ -42,7 +40,8 @@ struct TextReplacement {
   // Source and editor offsets count UTF-16 units. Never split a surrogate pair.
   func ranges(in source: String, selected: NSRange) -> (target: NSRange, selection: NSRange)? {
     let value = source as NSString
-    guard selected.location <= value.length, selected.length <= value.length - selected.location
+    guard (0...value.length).contains(selected.location),
+      (0...(value.length - selected.location)).contains(selected.length)
     else { return nil }
     let lower = min(start ?? selected.location, value.length)
     let upper = min(end ?? NSMaxRange(selected), value.length)
@@ -50,11 +49,11 @@ struct TextReplacement {
       offset == value.length || !(0xDC00...0xDFFF).contains(value.character(at: offset))
     }
     guard lower <= upper, boundary(lower), boundary(upper) else { return nil }
-    let target = NSRange(location: lower, length: upper - lower)
+    let target = NSRange(lower..<upper)
     let after = lower + text.utf16.count
     let next: NSRange
     switch mode {
-    case 1: next = NSRange(location: lower, length: after - lower)
+    case 1: next = NSRange(lower..<after)
     case 2: next = NSRange(location: lower, length: 0)
     case 3: next = NSRange(location: after, length: 0)
     default:
@@ -64,7 +63,7 @@ struct TextReplacement {
       }
       let first = move(selected.location, inside: lower)
       let last = move(NSMaxRange(selected), inside: after)
-      next = NSRange(location: first, length: last - first)
+      next = NSRange(first..<last)
     }
     return (target, next)
   }
