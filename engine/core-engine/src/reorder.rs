@@ -42,14 +42,8 @@ where
         else {
             return Verdict::Dropped;
         };
-        let session = self.session.as_mut().expect("mounted session");
-        let sample = {
-            #[cfg(not(exact_core_no_std))]
-            let cached = self.timing.arm.turn_sample;
-            #[cfg(exact_core_no_std)]
-            let cached = None;
-            cached.or_else(|| self.timing.clock.as_mut().map(|clock| clock()))
-        };
+        let sample = self.prepare_input();
+        let session = self.session.as_mut().expect("mounted target");
         let changed = match session
             .dispatch_reorder_drop(target_id, item_val, before_val, record_val, sample)
         {

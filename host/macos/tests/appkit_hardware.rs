@@ -1419,6 +1419,7 @@ fn build_window_fixture(
         compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
     }
     if selected.tier2 {
+        compile.arg(ws.join("apple/selection/GlyphLayout.swift"));
         compile.arg(work.join("ExglWire.swift"));
     }
     if selected.transport {

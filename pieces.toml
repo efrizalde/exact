@@ -620,7 +620,6 @@ grow = [
   [83, "Check guarded bar menus and present sibling groups with live radio choices (LLP 1245.000 S4)."],
   [20, "Publish native controls beside the selected tab without duplicating the page (LLP 1172.007 E7)."],
   [29, "Load fixed Rust answers for Duo Lab and retain UIKit checks on all potentially active arms (LLP 1245.000 S4)."],
-  [59, "Validate the mounted editor after a selection change and link the observer only for opted-in textareas (LLP 1253.000 D3)."],
   [3, "Use dynamic Core links in the AppKit module preview archive (LLP 1172.008.002 D5)."],
   [3, "Resolve macOS host sources from the installed compiler core (LLP 1172.008.002 D5)."],
   [3, "Keep Swift provider source lines in device dSYMs (LLP 1265.000 D1)."],
@@ -1355,7 +1354,6 @@ grow = [
   [2, "Carry bar settings with the selected pane layout (LLP 1245.000 S4)."],
   [47, "Bind a measured scroll pair to the current pane controller and publish its layout (LLP 1245.000 S4)."],
   [26, "Resolve sibling menu groups and their closing actions within one mounted visit (LLP 1245.000 S4)."],
-  [79, "Deliver validated UTF-16 selections to a multiline field handler without changing its text (LLP 1253.000 D3)."],
   [35, "Keep typed provider delivery and conditional clipboard admission alongside native list feedback and its checks (LLP 1172.008.003 D4)."],
   [120, "Select development evaluation while preserving platform-specific admission, settings and measurements (LLP 1172.008.002 D1)."],
   [2, "Guard the terminal wake and dispose of caught callback payloads."],
@@ -3645,7 +3643,6 @@ interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
   [86, "Match installed development and release archives to the native recipe (LLP 1172.008.002 D5)."],
-  [43, "Observe AppKit text selection and map attachment positions back to the source range (LLP 1253.000 D3)."],
   [5, "Bind delivery to the compiled local providers (LLP 1172.008.003 D6)."],
   [2, "Link the clipboard adapter separately from the reusable host (LLP 1172.008.002 D5)."],
   [28, "Reuse Swift and C host objects for local providers and verify a signed provider edit (LLP 1172.008.002 D2)."],
