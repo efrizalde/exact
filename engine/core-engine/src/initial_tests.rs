@@ -205,58 +205,6 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
     );
 }
 
-#[test]
-fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
-    use super::{failure_tests::test_host, CoreEngine, KeyboardPolicy};
-    use exact_engine_api::Viewport;
-    for (decl, expected) in [
-        ("", None),
-        (
-            " interactive-widget=\"overlays-content\"",
-            Some(KeyboardPolicy::Overlay),
-        ),
-        (
-            " interactive-widget=\"resizes-content\"",
-            Some(KeyboardPolicy::ResizeContent),
-        ),
-        (
-            " interactive-widget=\"resizes-visual\"",
-            Some(KeyboardPolicy::ResizeVisual),
-        ),
-    ] {
-        let src = format!("component App\n  view\n    main{decl} width=390 height=844\n");
-        let plan = contract::compile(&src).unwrap();
-        let host = test_host(Viewport {
-            width: 390.,
-            height: 844.,
-            font: 16.,
-        });
-        let engine = CoreEngine::new(&plan, 7, host).unwrap();
-        assert_eq!(engine.tests.policy_scans.get(), 0);
-        for _ in 0..64 {
-            assert_eq!(engine.keyboard_policy(), expected);
-        }
-        assert_eq!(engine.tests.policy_scans.get(), 1, "{decl:?}");
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        {
-            use exact_engine_api::Engine;
-            let mut engine = engine;
-            engine.open("/").unwrap();
-            let different = contract::compile(&format!("{src}      text \"extra\"\n")).unwrap();
-            assert!(engine.replace_design_plan(&different.encode()).is_err());
-            assert_eq!(engine.keyboard_policy(), expected);
-            assert_eq!(engine.tests.policy_scans.get(), 1);
-            engine.replace_design_plan(&plan.encode()).unwrap();
-            assert_eq!(engine.keyboard_policy(), expected);
-            assert_eq!(engine.tests.policy_scans.get(), 2);
-        }
-    }
-}
-
 #[cfg(any(exact_host_appkit, target_os = "ios"))]
 fn mounted_editor_commands(actions: &str) -> (u32, Vec<super::HostCommand>) {
     use super::*;
@@ -329,4 +277,56 @@ fn selection_follows_focus_when_the_editor_mounts() {
             HostCommand::SelectionRange(id, [1, 3])
         ]
     );
+}
+
+#[test]
+fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
+    use super::{failure_tests::test_host, CoreEngine, KeyboardPolicy};
+    use exact_engine_api::Viewport;
+    for (decl, expected) in [
+        ("", None),
+        (
+            " interactive-widget=\"overlays-content\"",
+            Some(KeyboardPolicy::Overlay),
+        ),
+        (
+            " interactive-widget=\"resizes-content\"",
+            Some(KeyboardPolicy::ResizeContent),
+        ),
+        (
+            " interactive-widget=\"resizes-visual\"",
+            Some(KeyboardPolicy::ResizeVisual),
+        ),
+    ] {
+        let src = format!("component App\n  view\n    main{decl} width=390 height=844\n");
+        let plan = contract::compile(&src).unwrap();
+        let host = test_host(Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        });
+        let engine = CoreEngine::new(&plan, 7, host).unwrap();
+        assert_eq!(engine.tests.policy_scans.get(), 0);
+        for _ in 0..64 {
+            assert_eq!(engine.keyboard_policy(), expected);
+        }
+        assert_eq!(engine.tests.policy_scans.get(), 1, "{decl:?}");
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        {
+            use exact_engine_api::Engine;
+            let mut engine = engine;
+            engine.open("/").unwrap();
+            let different = contract::compile(&format!("{src}      text \"extra\"\n")).unwrap();
+            assert!(engine.replace_design_plan(&different.encode()).is_err());
+            assert_eq!(engine.keyboard_policy(), expected);
+            assert_eq!(engine.tests.policy_scans.get(), 1);
+            engine.replace_design_plan(&plan.encode()).unwrap();
+            assert_eq!(engine.keyboard_policy(), expected);
+            assert_eq!(engine.tests.policy_scans.get(), 2);
+        }
+    }
 }
