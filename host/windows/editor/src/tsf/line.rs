@@ -3,7 +3,7 @@
 mod bounds;
 mod caret;
 mod visible;
-use super::{prepare::Preparation, require, viewport::Layout, Motion, Store, VIEW};
+use super::{prepare::Preparation, require, viewport::Layout, Decoration, Motion, Store, VIEW};
 use std::{
     cell::Cell,
     ops::Range,
@@ -21,14 +21,6 @@ use windows::Win32::{
 };
 use windows_core::Result;
 use windows_numerics::Vector2;
-
-/// The range is relative to a hard paragraph, in UTF-16 units.
-#[derive(PartialEq)]
-pub struct Decoration {
-    pub range: Range<usize>,
-    pub rgba: u32,
-    pub italic: bool,
-}
 
 #[derive(PartialEq)]
 struct Composition {
@@ -334,20 +326,15 @@ impl Line {
             self.target.EndDraw(None, None)?;
             return Ok(false);
         }
-        let paint =
-            |target: &ID2D1DCRenderTarget, ink: &ID2D1SolidColorBrush, area, frame: &mut Ink| {
-                ink.SetColor(&color(foreground.0));
-                self.paint_text(target, ink, view, field, area, frame)
-            };
         #[cfg(feature = "gpu-fields")]
         let hardware = self.device.as_ref().and_then(|device| {
             if frame.hardware.ptr_eq(&Weak::new()) {
                 return None;
             }
-            let result = frame
-                .hardware
-                .upgrade()
-                .and_then(|h| paint(&h.target, &h.brush, local, frame).ok());
+            let result = frame.hardware.upgrade().and_then(|h| {
+                self.paint_text(&h.target, &h.brush, view, field, local, frame)
+                    .ok()
+            });
             if device
                 .0
                 .borrow_mut()
@@ -365,7 +352,7 @@ impl Line {
         let hardware = None;
         let colored = match hardware {
             Some(colored) => colored,
-            None => paint(&self.target, &self.ink, local, frame)?,
+            None => self.paint_text(&self.target, &self.ink, view, field, local, frame)?,
         };
         if let Some(mark) = &frame.marked {
             let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
@@ -404,7 +391,13 @@ impl Line {
                 height as u32,
             )
         };
-        let draw = |dc: HDC, brush: &ID2D1SolidColorBrush, paper, local| -> Result<bool> {
+        let draw = |dc: HDC, selected: Option<&Selection>, local| -> Result<bool> {
+            let (paper, tint) = match selected {
+                Some(s) => (s.background, Some(s.foreground)),
+                None => (self.paper(), self.contrast().map(|c| c.text.0)),
+            };
+            let tint = tint.map(color);
+            ink.SetColor(&tint.unwrap_or_else(|| color(0)));
             target.BindDC(dc, &local)?;
             target.BeginDraw();
             let mut visible_only = interactive;
@@ -420,7 +413,7 @@ impl Line {
                     if visible_only
                         && (local != field || row.height > height as f32 || row.x < -(width as f32))
                     {
-                        match visible::draw(target, brush, row, local) {
+                        match visible::draw(target, ink, row, local) {
                             Ok(color) => colored |= color,
                             Err(_) => {
                                 // A callback can fail after drawing. Clear
@@ -430,6 +423,13 @@ impl Line {
                             }
                         }
                     } else {
+                        // DirectWrite gives each span's brush precedence over the
+                        // default ink. Restore its authored color on a normal pass.
+                        for (span, brush) in row.effects() {
+                            if span.rgba as u8 != 0 {
+                                brush.SetColor(&tint.unwrap_or_else(|| span.color()));
+                            }
+                        }
                         // Only the run visitor can rule out color glyphs.
                         colored = true;
                         target.DrawTextLayout(
@@ -438,7 +438,7 @@ impl Line {
                                 Y: row.y - local.top as f32,
                             },
                             &row.layout,
-                            brush,
+                            ink,
                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         );
                     }
@@ -468,7 +468,7 @@ impl Line {
                 }
                 frame.colored
             }
-            _ => draw(memory, ink, self.paper(), local)?,
+            _ => draw(memory, None, local)?,
         };
         if let Some(selection) = &frame.selected {
             let mut boxes = view.boxes(selection.range.clone())?;
@@ -503,11 +503,10 @@ impl Line {
                 };
                 let source = layer.surface.GetMemoryDC();
                 if let Some(strip) = bounds::highlight(&mut layer.covered, requested, field) {
-                    let brush = target.CreateSolidColorBrush(&color(selection.foreground), None)?;
                     // Keep selected text grayscale without changing the next field.
                     let mode = target.GetTextAntialiasMode();
                     target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                    let result = draw(source, &brush, selection.background, strip);
+                    let result = draw(source, Some(selection), strip);
                     target.SetTextAntialiasMode(mode);
                     result?;
                 }

@@ -1263,3 +1263,53 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
         ]
     );
 }
+
+#[cfg(exact_native)]
+fn moved(node: u32, x: u32) -> Event {
+    Event::Shown {
+        revision: 4,
+        generation: 1,
+        input: Box::new(Event::Native {
+            target: exact_scene::Target::new(4, node, 1),
+            kind: exact_scene::NativeEvent::PointerMove,
+            request: 0,
+            value: x.to_string(),
+        }),
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
+    let h = harness(6, true, Seed::None);
+    h.worker.post(Event::Back).unwrap();
+    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    // More moves than the queue holds keep one slot and the newest position.
+    let (first, _) = h.worker.post_pointer_coalesced(moved(7, 0)).unwrap();
+    for x in 1..128 {
+        let posted = h.worker.post_pointer_coalesced(moved(7, x));
+        assert_eq!(posted, Ok((first, true)));
+    }
+    let press = Event::Shown {
+        revision: 4,
+        generation: 1,
+        input: Box::new(Event::Press { node: 7 }),
+    };
+    let (pressed, _) = h.worker.post_pointer_coalesced(press.clone()).unwrap();
+    let after = h.worker.post_pointer_coalesced(moved(7, 128)).unwrap();
+    let other = h.worker.post_pointer_coalesced(moved(8, 129)).unwrap();
+    assert!(first < pressed && pressed < after.0 && after.0 < other.0);
+    assert!(
+        !after.1 && !other.1,
+        "a move passed a press or another node"
+    );
+    // Presses never replace, so a full queue still refuses one.
+    let full = h.worker.post_pointer_coalesced(press.clone());
+    assert_eq!(full, Err(Verdict::QueueFull));
+    h.release.send(()).unwrap();
+    barrier(&h.worker);
+    let order = [moved(7, 127), press, moved(7, 128), moved(8, 129)];
+    let mut expected = vec!["Back".to_string()];
+    expected.extend(order.iter().map(|e| format!("{e:?}")));
+    assert_eq!(h.log.try_iter().collect::<Vec<_>>(), expected);
+}

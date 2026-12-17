@@ -336,6 +336,8 @@ where
                     },
                 );
                 let mut options = Options {
+                    #[cfg(feature = "transfers")]
+                    photos: app.images.photos.clone(),
                     member: Some(member),
                     commands: Some(commands::Policy::read(&plan)),
                     dev: dev && id == 1,

@@ -44,7 +44,8 @@ pub(crate) struct Ops {
     renew: fn(&Msaa) -> Box<Msaa>,
 }
 
-type PostDepth = fn(&mut Renderer, &[ScheduledPass], &[Vec<Plan>]) -> Option<(usize, PassTarget)>;
+type PostDepth =
+    fn(&mut Renderer, &[ScheduledPass], &[Vec<Plan>]) -> Option<(usize, Option<PassTarget>)>;
 
 static OPS: Ops = Ops {
     attach,

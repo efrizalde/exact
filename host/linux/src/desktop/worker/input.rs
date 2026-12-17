@@ -29,7 +29,7 @@ pub(in crate::desktop) enum Action {
     Activity(activity::Event),
     #[cfg(feature = "providers")]
     Child(Target, views::Message),
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     Transfer(Box<drag::Event>),
     #[cfg(feature = "world-trial")]
     Canvas(world::Event),

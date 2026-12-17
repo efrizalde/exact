@@ -20,7 +20,7 @@
 //! 4. `SceneButton` and `LinkTextControl` attributed -> plain transitions and button recycling
 //!    drop stale `NSAttributedString` lineHeight/baselineOffset/underline.
 //! 5. Paired W1 negative controls (omitting `resetRecycledLabel`, omitting `attributedText = nil`
-//!    separately for `PlainTypographyLabel` and `TypographyLabel`,
+//!    separately for `PlainTypographyLabel` and `TypographyLabel`, reading before clearing,
 //!    omitting `clearAttributedForTypography` before `textAlignment`, and omitting
 //!    `clearAttributedWithoutKernScan` before `lineBreakMode`) MUST each fail independently.
 
@@ -232,6 +232,17 @@ func resetRecycledLabel(_ view: SessionView, _ child: UIView) {
   view.resetRecycledTypography(child)
 }
 
+final class RecycleProbeLabel: PlainTypographyLabel {
+  var reads = 0
+  override var attributedText: NSAttributedString? {
+    get {
+      reads += 1
+      return super.attributedText
+    }
+    set { super.attributedText = newValue }
+  }
+}
+
 @main
 @MainActor
 struct RecycledLabelMain {
@@ -317,6 +328,17 @@ struct RecycledLabelMain {
     snap.styles[8] = ExactSceneTextStyle(
       line_height: 36, line_height_set: 1, clamp: 1, overflow: 1)
     snap.texts[8] = "Clamped Default Tall"
+
+    if shouldRun("reset") {
+      let label = RecycleProbeLabel()
+      host.applyLabel(label, 5)
+      label.reads = 0
+      host.resetRecycledTypography(label)
+      check(label.reads == 0, "recycling must not request an attributed copy of plain text")
+      check(label.text == nil && label.attributedText == nil, "recycled text must be empty")
+      host.applyLabel(label, 5)
+      check(label.text == "Plain Default", "same title must be restored after recycling")
+    }
 
     // --- Case 1: PlainTypographyLabel attributed -> attributed(align change) -> pool -> plain ---
     if shouldRun("pool") {
@@ -700,6 +722,28 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
         &mode_seed_bin,
     );
 
+    let reset = "    label.attributedText = nil\n";
+    assert_eq!(typo_src.matches(reset).count(), 1);
+    let read_first = typo_src.replace(
+        reset,
+        "    if label.attributedText != nil { label.attributedText = nil }\n",
+    );
+    let read_path = tmp.path().join("TypographyReadFirst.swift");
+    fs::write(&read_path, read_first).unwrap();
+    let read_bin = tmp.path().join("recycled_label_read_first");
+    compile_swift(
+        &[
+            &recycle_path,
+            &read_path,
+            &text_style_path,
+            &button_path,
+            &href_path,
+            &harness_path,
+        ],
+        &defines,
+        &read_bin,
+    );
+
     let plain = button_src.replace("guard button.configuration == nil else { return }", "");
     assert_ne!(plain, button_src);
     fs::write(&button_path, plain).unwrap();
@@ -728,6 +772,14 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     assert!(
         stdout.contains("RECYCLED_LABEL_PASSED"),
         "missing pass sentinel in stdout:\n{stdout}"
+    );
+
+    let read_err = run(&read_bin, &["--only=reset"])
+        .expect_err("reading attributedText before resetting plain text must fail")
+        .to_string();
+    assert!(
+        read_err.contains("recycling must not request an attributed copy"),
+        "unexpected reset error: {read_err}"
     );
 
     let recycle_err = run(&recycle_seed_bin, &["--only=pool"])

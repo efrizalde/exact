@@ -1,5 +1,5 @@
 {
-  "version": 64,
+  "version": 221,
   "paint_styles": [
     "BackgroundColor",
     "BorderWidthTop",
@@ -3656,6 +3656,14 @@
             0,
             4
           ]
+        ],
+        [
+          "report_axis",
+          "u32",
+          [
+            0,
+            2
+          ]
         ]
       ]
     },
@@ -5276,8 +5284,8 @@
       ]
     }
   ],
-  "core_version": 63,
-  "typography_version": 107,
+  "core_version": 220,
+  "typography_version": 222,
   "uikit_decoration": {
     "none": [],
     "underline": [
@@ -5291,8 +5299,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 145,
-  "admission_version": 146,
+  "native_version": 242,
+  "admission_version": 243,
   "field_traits": {
     "content": [
       [
@@ -5920,10 +5928,10 @@
       }
     ]
   },
-  "vector_version": 206,
-  "typography_vector_version": 207,
-  "native_vector_version": 236,
-  "admission_vector_version": 237,
+  "vector_version": 225,
+  "typography_vector_version": 226,
+  "native_vector_version": 244,
+  "admission_vector_version": 245,
   "vector_kinds": [
     {
       "name": "Svg",

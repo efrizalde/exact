@@ -16,6 +16,7 @@ bench = false
 
 [features]
 apps = []
+markdown = ["exact-windows-editor/markdown"]
 gpu-fields = ["exact-windows-editor/gpu-fields", "windows/Win32_System_RemoteDesktop"]
 
 [build-dependencies]

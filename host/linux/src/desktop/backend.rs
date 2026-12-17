@@ -76,7 +76,7 @@ pub(super) trait Backend {
     }
     fn settle(&mut self) -> Result<(), String>;
     fn input(&mut self, action: Action) -> Result<(), String>;
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, _: &mut drag::Session, _: drag::Event) -> Result<(), String> {
         Ok(())
     }
@@ -176,7 +176,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn settle(&mut self) -> Result<(), String> {
         self.settle()
     }
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, session: &mut drag::Session, event: drag::Event) -> Result<(), String> {
         session.apply(&mut self.engine, event)?;
         self.settle()

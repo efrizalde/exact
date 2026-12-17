@@ -1,4 +1,5 @@
-//! Session-local GTK drag and drop trial (LLP 1231.000 D21).
+//! Session-local GTK drag and drop (LLP 1231.000 D21).
+mod provider;
 use super::*;
 use exact_core_engine::{
     drag::{DragSource, DropReceiver, LocalDrag},
@@ -13,7 +14,7 @@ use std::sync::{
 
 #[derive(Clone)]
 pub(super) struct Site {
-    source: Option<DragSource>,
+    pub(super) source: Option<DragSource>,
     receiver: Option<DropReceiver>,
 }
 impl Site {
@@ -94,9 +95,10 @@ impl Session {
                 ..
             } => {
                 if let Some((_, drag)) = self.0.as_mut().filter(|(key, _)| *key == id) {
-                    if open.claim() {
-                        let _ = answer.send(engine.drop_item(drag, &receiver, point)?);
-                    }
+                    let accepted = engine.drop_item_if(drag, &receiver, point, || {
+                        !answer.is_canceled() && open.claim()
+                    })?;
+                    let _ = answer.send(accepted);
                 }
             }
             Event::Preview { id, path, .. } => {
@@ -136,12 +138,14 @@ struct Aim {
 
 struct Held {
     pending: Option<Arc<Permission>>,
-    previewing: Cell<bool>,
+    hover: Option<(gdk::Drop, f64, f64)>,
+    preview: Option<(u64, Vec<(DropReceiver, [f64; 4])>)>,
     id: u64,
     drag: gdk::Drag,
     source: DragSource,
 }
 struct Display {
+    photos: api::photos::Photos,
     frame: Cell<u64>,
     serial: Cell<u64>,
     sites: RefCell<Vec<Hit>>,
@@ -174,17 +178,16 @@ impl Display {
             .is_some_and(|h| drop.drag().as_ref() == Some(&h.drag))
     }
 
-    fn aim(&self, target: &gtk4::DropTargetAsync, drop: &gdk::Drop, x: f64, y: f64) -> Option<Aim> {
+    fn aim(&self, root: &Widget, drop: &gdk::Drop, x: f64, y: f64) -> Option<Aim> {
         if !self.owns(drop) || !drop.actions().contains(DragAction::COPY) {
             return None;
         }
-        let root = target.widget()?;
         let held = self.held.borrow();
         let held = held.as_ref()?;
         let mut path = Vec::new();
         let mut chosen = None;
         let sites = self.sites.borrow();
-        for (i, w) in Self::hits(&sites, &root, x, y) {
+        for (i, w) in Self::hits(&sites, root, x, y) {
             let hit = &sites[i];
             let Some(receiver) = &hit.site.receiver else {
                 continue;
@@ -212,12 +215,65 @@ impl Display {
         })
     }
 
-    fn leave(&self, drop: &gdk::Drop) {
-        if let Some(h) = self.held.borrow().as_ref() {
-            if drop.drag().as_ref() == Some(&h.drag) && h.previewing.replace(false) {
-                self.send(Event::Exit(h.id));
+    fn status(&self, root: &Widget, drop: &gdk::Drop, x: f64, y: f64) -> DragAction {
+        let aim = self.aim(root, drop, x, y);
+        let mut held = self.held.borrow_mut();
+        let Some(h) = held
+            .as_mut()
+            .filter(|h| h.pending.is_none() && drop.drag().as_ref() == Some(&h.drag))
+        else {
+            return DragAction::empty();
+        };
+        h.hover = Some((drop.clone(), x, y));
+        let action = if aim.is_some() {
+            DragAction::COPY
+        } else {
+            DragAction::empty()
+        };
+        if let Some(aim) = aim.filter(|a| a.path.iter().any(|(site, _)| site.observes())) {
+            let frame = self.frame.get();
+            if h.preview
+                .as_ref()
+                .is_none_or(|(f, p)| *f != frame || *p != aim.path)
+            {
+                h.preview = Some((frame, aim.path.clone()));
+                self.send(Event::Preview {
+                    id: h.id,
+                    frame,
+                    target: aim.target,
+                    path: aim.path,
+                });
             }
+        } else if h.preview.take().is_some() {
+            self.send(Event::Exit(h.id));
         }
+        action
+    }
+
+    // Scrolling and a listener's own writes can move or revoke a target
+    // without another native motion event.
+    fn watch(self: &Rc<Self>, root: &Widget, id: u64) {
+        let ui = self.clone();
+        root.add_tick_callback(move |root, _| {
+            let hover = {
+                let held = ui.held.borrow();
+                let Some(h) = held.as_ref().filter(|h| h.id == id && h.pending.is_none()) else {
+                    return glib::ControlFlow::Break;
+                };
+                h.hover.clone()
+            };
+            if let Some((drop, x, y)) = hover {
+                let action = ui.status(root, &drop, x, y);
+                if action
+                    != drop
+                        .drag()
+                        .map_or(DragAction::empty(), |d| d.selected_action())
+                {
+                    drop.status(action, action);
+                }
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     fn lift(self: &Rc<Self>, root: &gtk4::Overlay) {
@@ -240,7 +296,7 @@ impl Display {
                 return None;
             }
             let source = hit.site.source.clone()?;
-            let public = gdk::ContentProvider::for_value(&source.text().to_value());
+            let public = provider::prepare(source.public(), &ui.photos)?;
             preparing.replace(Some((ui.frame.get(), hit.target, source)));
             Some(public)
         });
@@ -254,12 +310,16 @@ impl Display {
             ui.serial.set(id);
             ui.held.replace(Some(Held {
                 pending: None,
-                previewing: Cell::new(false),
+                hover: None,
+                preview: None,
                 id,
                 drag: drag.clone(),
                 source: source.clone(),
             }));
             let (answer, result) = oneshot::channel();
+            if let Some(root) = controller.widget() {
+                ui.watch(&root, id);
+            }
             ui.send(Event::Begin {
                 id,
                 frame,
@@ -298,29 +358,26 @@ impl Display {
         target.connect_accept(move |_, drop| ui.owns(drop));
         let ui = self.clone();
         let status = move |controller: &gtk4::DropTargetAsync, drop: &gdk::Drop, x, y| {
-            let Some(aim) = ui.aim(controller, drop, x, y) else {
-                ui.leave(drop);
-                return DragAction::empty();
-            };
-            if aim.path.iter().any(|(site, _)| site.observes()) {
-                if let Some(held) = ui.held.borrow().as_ref() {
-                    held.previewing.set(true);
-                }
-                ui.send(Event::Preview {
-                    id: aim.id,
-                    frame: ui.frame.get(),
-                    target: aim.target,
-                    path: aim.path,
-                });
-            } else {
-                ui.leave(drop);
-            }
-            DragAction::COPY
+            controller
+                .widget()
+                .map_or(DragAction::empty(), |w| ui.status(&w, drop, x, y))
         };
         target.connect_drag_enter(status.clone());
         target.connect_drag_motion(status);
         let ui = self.clone();
-        target.connect_drag_leave(move |_, drop| ui.leave(drop));
+        target.connect_drag_leave(move |_, drop| {
+            if let Some(h) = ui
+                .held
+                .borrow_mut()
+                .as_mut()
+                .filter(|h| drop.drag().as_ref() == Some(&h.drag))
+            {
+                h.hover = None;
+                if h.preview.take().is_some() {
+                    ui.send(Event::Exit(h.id));
+                }
+            }
+        });
         let ui = self.clone();
         target.connect_drop(move |controller, drop, x, y| {
             let Some(Aim {
@@ -329,7 +386,7 @@ impl Display {
                 receiver,
                 point,
                 ..
-            }) = ui.aim(controller, drop, x, y)
+            }) = controller.widget().and_then(|w| ui.aim(&w, drop, x, y))
             else {
                 return false;
             };
@@ -356,7 +413,10 @@ impl Display {
             });
             let drop = drop.clone();
             glib::spawn_future_local(async move {
-                let limit = glib::timeout_future(std::time::Duration::from_secs(3));
+                let limit = glib::timeout_future(
+                    open.deadline
+                        .saturating_duration_since(std::time::Instant::now()),
+                );
                 let accepted = match select(result, limit).await {
                     Either::Left((verdict, _)) => verdict.unwrap_or(false),
                     Either::Right(((), pending)) => {
@@ -376,8 +436,9 @@ impl Display {
 }
 
 impl Controller {
-    pub fn new(root: &gtk4::Overlay, tx: Sender<Action>) -> Self {
+    pub fn new(root: &gtk4::Overlay, tx: Sender<Action>, photos: api::photos::Photos) -> Self {
         let ui = Rc::new(Display {
+            photos,
             frame: Cell::new(0),
             serial: Cell::new(0),
             sites: RefCell::default(),
@@ -404,15 +465,32 @@ impl Controller {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Permission(AtomicU8);
+pub(super) struct Permission {
+    state: AtomicU8,
+    deadline: std::time::Instant,
+}
+
+impl Default for Permission {
+    fn default() -> Self {
+        Self {
+            state: AtomicU8::new(Self::PENDING),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(3),
+        }
+    }
+}
+
 impl Permission {
     const PENDING: u8 = 0;
     const CLAIMED: u8 = 1;
     const CANCELLED: u8 = 2;
 
     fn claim(&self) -> bool {
-        self.0
+        // A busy GTK loop can deliver its timeout after the worker resumes.
+        if std::time::Instant::now() >= self.deadline {
+            self.cancel();
+            return false;
+        }
+        self.state
             .compare_exchange(
                 Self::PENDING,
                 Self::CLAIMED,
@@ -424,7 +502,7 @@ impl Permission {
 
     // Once the worker owns the release, only its result may finish the drop.
     fn cancel(&self) -> bool {
-        self.0.compare_exchange(
+        self.state.compare_exchange(
             Self::PENDING,
             Self::CANCELLED,
             Ordering::AcqRel,
@@ -435,6 +513,11 @@ impl Permission {
 
 #[test]
 fn seeded_transfer_withdraws_pending_authority_before_a_late_worker() {
+    let expired = Permission {
+        deadline: std::time::Instant::now(),
+        ..Default::default()
+    };
+    assert!(!expired.claim());
     let before = Permission::default();
     assert!(before.cancel());
     assert!(!before.claim());

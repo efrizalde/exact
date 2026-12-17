@@ -310,6 +310,61 @@ component App
     );
 }
 
+#[test]
+fn scroll_reports_follow_the_listener_axis_even_without_layout_overflow() {
+    let plan = compile(
+        r#"
+component App
+  state vertical = false
+  state left = 0
+  action toggle
+    vertical = !vertical
+  action moved(x: number, y: number)
+    left = x + y
+  action settled
+    left = 0
+  view
+    column
+      scroll testId="port" width=240 height=40 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(vertical ? "column" : "row") scroll=moved
+        -exact-scroll-content-inset="10px 84px 10px 16px"
+        column width=220 height=40
+      scroll testId="completion" width=240 height=40 overflow-x="auto" overflow-y="hidden" scrollend=settled
+        column width=220 height=40
+      scroll testId="plain" width=240 height=40
+        column width=220 height=40
+      list testId="list" virtualized=true listStyle="none" estimated-item-height=40 height=120 scroll=moved
+        for i in range(20) key=i
+          row width=720 height=40
+            text `Row ${i}`
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let port = node_id(&mut engine, "port");
+    let list = node_id(&mut engine, "list");
+    let plain = node_id(&mut engine, "plain");
+    let toggle = node_id(&mut engine, "toggle");
+    let completion = node_id(&mut engine, "completion");
+    for horizontal in [true, false, true] {
+        assert_eq!(engine.reports_scroll_x(port), horizontal);
+        let axis = |id| {
+            scene
+                .row::<exact_scene::ScrollExtent>(id)
+                .map(|(row, _)| row.report_axis)
+        };
+        assert_eq!(axis(port), Some(if horizontal { 1 } else { 2 }));
+        assert_eq!(axis(list), Some(2));
+        assert_eq!(axis(completion), Some(1));
+        assert_eq!(axis(plain).unwrap_or(0), 0);
+        engine.post(exact_engine_api::Event::Press { node: toggle });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+    }
+}
+
 #[cfg(exact_native)]
 #[test]
 fn authored_scroll_policy_is_local_signed_and_reactive_without_a_layout_edit() {

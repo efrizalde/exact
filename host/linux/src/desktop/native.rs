@@ -233,6 +233,7 @@ pub(super) struct Native {
     kind: Kind,
     role: Role,
     pressed_state: bool,
+    expanded_state: bool,
     applying: Rc<Cell<bool>>,
     edit: Option<Rc<FieldEdit>>,
     tint: Option<gtk4::CssProvider>,
@@ -293,6 +294,94 @@ fn captioned_symbol(button: &Button, c: &Control) {
     text::apply(&text, c);
 }
 
+// A semantic container must leave its empty space available to controls
+// underneath it. Disabling targeting on the whole widget also blocks children.
+glib::wrapper! {
+    struct Group(ObjectSubclass<GroupData>)
+        @extends Fixed, Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+#[derive(Default)]
+struct GroupData {
+    passive: Cell<bool>,
+}
+
+#[glib::object_subclass]
+impl ObjectSubclass for GroupData {
+    const NAME: &'static str = "ExactDesktopGroup";
+    type Type = Group;
+    type ParentType = Fixed;
+}
+
+impl ObjectImpl for GroupData {}
+impl FixedImpl for GroupData {}
+impl WidgetImpl for GroupData {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        !self.passive.get() && self.parent_contains(x, y)
+    }
+}
+
+pub(super) fn structure(role: Role) -> Option<Ar> {
+    Some(match role {
+        Role::Alert => Ar::Alert,
+        Role::Alertdialog => Ar::AlertDialog,
+        Role::Application => Ar::Application,
+        Role::Article => Ar::Article,
+        Role::Banner => Ar::Banner,
+        Role::Blockquote => Ar::BlockQuote,
+        Role::Caption => Ar::Caption,
+        Role::Cell => Ar::Cell,
+        Role::Columnheader => Ar::ColumnHeader,
+        Role::Comment => Ar::Comment,
+        Role::Dialog => Ar::Dialog,
+        Role::Document => Ar::Document,
+        Role::Feed => Ar::Feed,
+        Role::Form => Ar::Form,
+        Role::Grid => Ar::Grid,
+        Role::Gridcell => Ar::GridCell,
+        Role::Group => Ar::Group,
+        Role::Heading => Ar::Heading,
+        Role::List => Ar::List,
+        Role::Listbox => Ar::ListBox,
+        Role::Listitem => Ar::ListItem,
+        Role::Log => Ar::Log,
+        Role::Main => Ar::Main,
+        Role::Marquee => Ar::Marquee,
+        Role::Math => Ar::Math,
+        Role::Menu => Ar::Menu,
+        Role::Menubar => Ar::MenuBar,
+        Role::Navigation => Ar::Navigation,
+        Role::Note => Ar::Note,
+        Role::Option => Ar::Option,
+        Role::Paragraph => Ar::Paragraph,
+        Role::Radiogroup => Ar::RadioGroup,
+        Role::Row => Ar::Row,
+        Role::Rowgroup => Ar::RowGroup,
+        Role::Rowheader => Ar::RowHeader,
+        Role::Search => Ar::Search,
+        Role::Separator => Ar::Separator,
+        Role::Status => Ar::Status,
+        Role::Table => Ar::Table,
+        Role::Tablist => Ar::TabList,
+        Role::Tabpanel => Ar::TabPanel,
+        Role::Time => Ar::Time,
+        Role::Timer => Ar::Timer,
+        Role::Toolbar => Ar::Toolbar,
+        Role::Tooltip => Ar::Tooltip,
+        Role::Tree => Ar::Tree,
+        Role::Treegrid => Ar::TreeGrid,
+        Role::Treeitem => Ar::TreeItem,
+        Role::Complementary
+        | Role::Code
+        | Role::Contentinfo
+        | Role::Region
+        | Role::Searchbox
+        | Role::Meter => Ar::Group,
+        _ => return None,
+    })
+}
+
 fn role(c: &Control) -> Option<Ar> {
     #[cfg(feature = "canvas-trial")]
     if c.kind == Kind::Canvas {
@@ -305,17 +394,15 @@ fn role(c: &Control) -> Option<Ar> {
     }
     Some(match c.role {
         Role::Tab => Ar::Tab,
-        Role::Tablist => Ar::TabList,
-        Role::Tabpanel => Ar::TabPanel,
-        Role::Menu => Ar::Menu,
         Role::Menuitem => Ar::MenuItem,
+        Role::Menuitemcheckbox => Ar::MenuItemCheckbox,
         Role::Menuitemradio => Ar::MenuItemRadio,
         Role::Radio => Ar::Radio,
-        Role::Radiogroup => Ar::RadioGroup,
-        Role::Group => Ar::Group,
         Role::Link => Ar::Link,
-        Role::Alertdialog => Ar::AlertDialog,
-        Role::Heading => Ar::Heading,
+        Role::Searchbox if c.kind == Kind::Field && !c.multiline => Ar::SearchBox,
+        Role::Meter if c.kind == Kind::Progress && c.state & state::VALUED != 0 => Ar::Meter,
+        Role::Treeitem | Role::Option => return structure(c.role),
+        role if matches!(c.kind, Kind::Box | Kind::Text | Kind::Scroll) => return structure(role),
         _ => return None,
     })
 }
@@ -806,7 +893,7 @@ impl Native {
                 spinner.upcast()
             }
             _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
-                Fixed::new().upcast()
+                glib::Object::new::<Group>().upcast()
             }
             _ if c.symbol.is_some() && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
@@ -902,6 +989,7 @@ impl Native {
             menu: c.menu.clone(),
             role: c.role,
             pressed_state: false,
+            expanded_state: false,
             applying,
             edit,
             tint: None,
@@ -915,7 +1003,15 @@ impl Native {
         if let (Some(mount), Some(handle)) = (&self.handle, &c.handle) {
             mount.displayed.set((handle.height, handle.deliveries));
         }
-        if c.meta.height_owner {
+        if let Some(group) = w.downcast_ref::<Group>() {
+            group.imp().passive.set(c.passive);
+            // Fixed clips by default, including a child's shadow and focus ring.
+            w.set_overflow(if c.passive && !c.meta.height_owner {
+                gtk4::Overflow::Visible
+            } else {
+                gtk4::Overflow::Hidden
+            });
+        } else if c.meta.height_owner {
             w.set_overflow(gtk4::Overflow::Hidden);
         }
         if let (Some(scroll), Some(port)) = (&self.scroll, &c.port) {
@@ -1036,14 +1132,46 @@ impl Native {
             State::Hidden(c.hidden),
             State::Busy(c.state & state::BUSY != 0),
         ]);
-        let selected = c.state & (state::SELECTED | state::CHECKED | state::PRESSED) != 0;
-        let tri = if selected { Tri::True } else { Tri::False };
+        // GTK 4.14 collapses several distinct roles in the AT-SPI bridge.
+        // Changing a region's name must not replace the editors it contains.
         match c.role {
-            Role::Tab => w.update_state(&[State::Selected(Some(selected))]),
-            Role::Radio | Role::Menuitemradio => w.update_state(&[State::Checked(tri)]),
-            _ if c.meta.toggle || c.state & state::PRESSED != 0 => {
+            Role::Region if name.trim().is_empty() => {
+                w.reset_property(gtk4::AccessibleProperty::Description)
+            }
+            Role::Columnheader => w.update_property(&[Property::Description("column header")]),
+            Role::Contentinfo => w.update_property(&[Property::Description("content info")]),
+            Role::Main
+            | Role::Navigation
+            | Role::Banner
+            | Role::Complementary
+            | Role::Code
+            | Role::Region
+            | Role::Feed => {
+                w.update_property(&[Property::Description(c.role.name())]);
+            }
+            _ => {}
+        }
+        let selected = c.state & state::SELECTED != 0;
+        let checked = c.state & state::CHECKED != 0;
+        let pressed = c.state & state::PRESSED != 0;
+        let tri = |yes| if yes { Tri::True } else { Tri::False };
+        if c.state & (state::EXPANDED | state::COLLAPSED) != 0 {
+            self.expanded_state = true;
+            w.update_state(&[State::Expanded(Some(c.state & state::EXPANDED != 0))]);
+        } else if self.expanded_state {
+            w.reset_state(gtk4::AccessibleState::Expanded);
+            self.expanded_state = false;
+        }
+        match c.role {
+            Role::Tab | Role::Treeitem | Role::Option => {
+                w.update_state(&[State::Selected(Some(selected))])
+            }
+            Role::Radio | Role::Menuitemradio | Role::Menuitemcheckbox => {
+                w.update_state(&[State::Checked(tri(checked))])
+            }
+            _ if c.meta.toggle || pressed => {
                 self.pressed_state = true;
-                w.update_state(&[State::Pressed(tri)]);
+                w.update_state(&[State::Pressed(tri(pressed))]);
             }
             _ if self.pressed_state => {
                 // An unpressed toggle still has a state. An ordinary button has none.
@@ -1053,7 +1181,7 @@ impl Native {
             _ => {}
         }
         for (class, on) in [
-            ("suggested-action", selected),
+            ("suggested-action", selected || checked || pressed),
             ("destructive-action", c.meta.destructive),
         ] {
             if on {

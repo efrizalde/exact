@@ -410,6 +410,54 @@ In a 130-point reader with a 40-point bottom safe area, WebKit reported no obscu
 
 At an outer width of 800, side insets of 40 and 60 reduced the page width to 700. The same document’s media query changed its height from 312 to 145 points and back on withdrawal, in both direct and worker sessions. During a separate refused delivery, a side inset change made a queued height of 75 obsolete. Retrying it before the new 40-point measurement gave two heights for the same outer width. Cancel the stale delivery when the available width changes (LLP 1253.002 D6).
 
+### R61. Fixed content and full bleed on iOS
+
+With the WebView embed adapter mounted in a controller, adding 40 points of bottom clearance changed the scroll view’s adjusted inset. A fixed box still ended at 669 on the Duo simulator and 647 on the SE simulator. Supplying the local obstruction to WebKit gave heights of 635, 595 and 615 on Duo and 647, 607 and 627 on SE for additional insets of 0, 40 and 20. At the last step the large and small viewport heights still differed by 40.
+
+Applying that obstruction to a `viewport-fit=cover` page also shrank its box and erased the CSS safe-area values. Following WebKit’s scroll adjustment restored the whole 951 by 669 viewport on Duo. CSS reported 84 on the right and 74 at the bottom with the extra 40. The scroll delegate matters when navigating at fixed size. Layout alone left the old page’s clearance until the next resize. In-place edits of the viewport declaration did not always change WebKit’s adjustment immediately, even in a plain web view. Follow the native change when it arrives (LLP 1263.000 D2).
+
+### R62. The document can reflow at a fixed frame size
+
+Adding 60 points of left clearance narrowed the Duo reader from 867 to 807 points and the SE reader from 375 to 315. A media query changed the document height from 910 to 1234 CSS pixels on Duo and from 810 to 1155 on SE. The synchronous snapshot kept the first height. At 1.5× zoom the Duo scroll view reported 1851 points for the 1234 pixel document. Copying its height would have changed the unit.
+
+Across automatic, full-bleed, desktop-width, zoomed and short documents, the snapshot agreed with the rendered scroll height at 44 of 70 settled positions before following WebKit’s content size and all 70 afterward. The first desktop-width reading on SE could still arrive at 1743 before settling to 1691. Reading on the first visible frame gave 1691 directly in the repeat run. The `webview-embed` simulator probe checks both directions of reflow, document replacement and teardown (LLP 1263.000 D2).
+
+### R63. Separate the visible scroll region from travel
+
+In the expanded Duo detail, the title and description started at 331.7 and 367.7 points in both builds. The first dark rows of the two labels moved by one physical pixel in opposite directions. Moving the page cannot align both. A standalone UIKit split with a 320-point sidebar exposed the full 951 by 669 scroll view to accessibility. The mounted controller gave the detail 24 points of top clearance. The accessible frame in LLP 1245.000 S3 excludes that band as well as the sidebar, toolbar and home indicator.
+
+A separate 360 by 400 list with a controller and keyboard had a visible rectangle of (24, 64, 320, 196). Content margins of −14 at the top, −9 on the right, −21 at the bottom and −5 on the left enlarged the drop target to (19, 50, 334, 231). Compensate at the covered edges while keeping the native scroll range. The simulator checks the same target with and without the document paying the full clearance through padding (LLP 1263.000 D5.1).
+
+### R64. A heading can move under the Mac toolbar at an unchanged offset
+
+At 50 points of top clearance and 14 points of matching padding, applying a −3-point margin preserved the logical scroll position. The clip inset shrank from 36 to 33. The header used the padding alone to find the remaining clearance and pinned at 47. In a grouped list with a −12-point margin, the first header began at document coordinate 90 when the safe edge was 102.
+
+Keep the full clearance for visible placement while letting AppKit clamp the clip inset at zero. A nested reveal checks the row’s leading and trailing corners in the outer clip against the pane’s converted safe rectangle. The inner list gets no second copy of the band (LLP 1263.000 D5.1).
+
+### R65. A short document can scroll on both axes
+
+A 220 by 40 document in a 240 by 40 view has no layout overflow. Add 16 points on the left and 84 on the right. On the iOS 26.5 simulator the document reached a native horizontal offset of 64, or 80 from rest. The app saw no horizontal change. Its enclosing vertical page still reported the expected 800 points at the end.
+
+Add 10 points at the top and bottom on AppKit. The clip had 80 points of horizontal travel and 20 of vertical travel. Inferring the axis from the document size sent the horizontal listener a maximum of 20. Switching the same port from row to column and back should report maxima of 80, 20 and 80. The native clip retains both ranges throughout.
+
+The iOS 26.5 simulator now reports 80 points of horizontal travel in both release and development builds. The release fixture listens only for `scroll`, so it also checks that reporting works without the animation tracking used by `scrollend`. The AppKit fixture reports 80, 20 and 80 through the same mounted view.
+
+The listener's axis is a property of its computed style and list ownership. The reachable range comes from the mounted scroll view. Publish the former even on a short document and sample the latter at delivery (LLP 1172.002 E7).
+
+### R66. A compact strip can regain travel with both side insets at zero
+
+In the Duo simulator, withdraw the side clearance from a strip with 40 points of travel. Widen the viewport until UIKit limits the reading position to one point. Narrow the viewport while keeping both side insets at zero. Waiting for a side inset to return left the reader at one point even when the original 21 points were reachable.
+
+Use the adjusted native range on each resize. Keep the original distance or trailing attachment separate from the last reachable position. Check that position against UIKit before restoring again so a new scroll wins (LLP 1245.000 S3).
+
+### R67. The pane can gain clearance without a new padding value
+
+An 868 by 278 document starts in a 580 by 140 pane. Expand the pane to 830 by 240 under controls that occupy the last 84 points on the right and bottom. AppKit can limit both offsets to 38 before the clip receives those insets. The final limit on each axis is 122.
+
+With the navigation refresh first, a reader at (91, 91) jumped to (122, 122). With native layout first, the reader stayed at (91, 91). The earlier refresh discarded the saved position because the document's safe area credit had stayed at zero. The temporary limit then looked like a choice to read the end.
+
+Use the mounted view's safe area while the original position is still available. Keep an attached end through a clearance change. Growing the document by another 90 points on each axis without changing clearance must leave that reader at (122, 122). Check the native clip and the report delivered to the app (LLP 1252 D3).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

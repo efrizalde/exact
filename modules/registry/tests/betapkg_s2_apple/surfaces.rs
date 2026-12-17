@@ -53,7 +53,7 @@ pub const PROBES: &[Probe] = &[
         swift: "webview-embed.swift",
         support: &[],
         rust_core: None,
-        checks: 33,
+        checks: 47,
     },
 ];
 

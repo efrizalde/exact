@@ -20,6 +20,7 @@ test('a member builds in the engine\'s place, against the engine\'s records', ()
   const place = placeOf({ own: false, dir: 'game/fixtures/bridge', looks: 'content' }, ENGINE_RECORD);
   assert.deepEqual([place.manifest, place.scratch, place.target('game/web/target'), place.target('game/target/web-nightly-x', 'nightly-x'), place.record, place.remap, place.command], ['game/Cargo.toml', 'game/target', 'game/web/target', 'game/target/web-nightly-x', ENGINE_RECORD, [], null]);
   assert.equal(place.checker, place.manifest);
+  assert.deepEqual(place.mixer, { manifest: 'game/Cargo.toml', pkg: 'exact-game-audio-web' });
   assert.deepEqual(place.records(), { 'drift-nightly': { total: 1, grow: [] } });
 });
 
@@ -30,6 +31,7 @@ test('a standalone page keys native examples and both Wasm builds by pin, keepin
   const place = placeOf({ own: true, dir }, ENGINE_RECORD, pinned(line));
   assert.deepEqual([place.manifest, place.scratch, place.target('game/web/target'), place.target('game/target/web-nightly-x', 'nightly-x'), place.record, place.remap, place.command], [join(dir, 'Cargo.toml'), target, join(target, 'web'), join(target, 'web-nightly-x'), join(dir, 'page-records.json'), [`--remap-path-prefix=${dir}=/game`], './game ship']);
   assert.equal(place.env.CARGO_TARGET_DIR, target);
+  assert.deepEqual(place.mixer, { manifest: join(dir, 'engine/game/Cargo.toml'), pkg: 'exact-game-audio-web' });
   const moved = placeOf({ own: true, dir }, ENGINE_RECORD, pinned('b'.repeat(40)));
   assert.equal(moved.record, place.record);
   assert.notEqual(moved.env.CARGO_TARGET_DIR, target);

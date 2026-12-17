@@ -175,7 +175,7 @@ pub(super) fn populate_all_sides_for_node(
         key,
         (ClipRect { node, x: 0.0, y: 0.0, width: 100.0, height: 40.0 }, String::new()),
     );
-    sides.scroll_extents.insert(key, (ScrollExtent::new(node, 100., 80., 1), String::new()));
+    sides.scroll_extents.insert(key, (ScrollExtent::new(node, 100., 80., 1, 2), String::new()));
     sides
         .headings
         .insert(key, (Heading { node, level: 2, size: 20.0, weight: 600 }, String::new()));

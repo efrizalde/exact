@@ -1,9 +1,25 @@
 //! A focused field owns its text on the window thread (LLP 1197 D2).
 use ropey::Rope;
+#[cfg(any(windows, feature = "markdown"))]
+use ropey::RopeSlice;
 use std::{borrow::Cow, ops::Range};
 
+#[cfg(feature = "markdown")]
+mod markdown;
 #[cfg(windows)]
 pub mod tsf;
+#[cfg(feature = "markdown")]
+pub use markdown::Markdown;
+
+/// The range is relative to a hard paragraph, in UTF-16 units.
+#[derive(Debug, PartialEq, Default)]
+pub struct Decoration {
+    pub range: Range<usize>,
+    pub rgba: u32,
+    pub italic: bool,
+    pub bold: bool,
+    pub strike: bool,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Field {
@@ -45,10 +61,22 @@ pub struct Document {
     displayed: u64,
     revision: u64,
     text: Rope,
+    #[cfg(feature = "markdown")]
+    markdown: Option<markdown::Index>,
     selection: Range<usize>,
     marked: Option<Range<usize>>,
     baseline: Option<Baseline>,
     limit: usize,
+}
+
+#[cfg(any(windows, feature = "markdown"))]
+fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
+    let mut tail = line.chars_at(line.len_chars());
+    if tail.prev() != Some('\n') {
+        return line;
+    }
+    let breaks = 1 + usize::from(tail.prev() == Some('\r'));
+    line.slice(..line.len_chars() - breaks)
 }
 
 impl Document {
@@ -62,6 +90,8 @@ impl Document {
             displayed,
             revision: 0,
             text,
+            #[cfg(feature = "markdown")]
+            markdown: None,
             selection: 0..0,
             marked: None,
             baseline: None,
@@ -344,8 +374,20 @@ impl Document {
             old.prefix = old.prefix.min(at.start);
             old.suffix = old.suffix.min(self.text.len_utf16_cu() - at.end);
         }
+        #[cfg(feature = "markdown")]
+        let changed = self.markdown.as_mut().map(|index| {
+            let lines = (
+                self.text.char_to_line(chars.start),
+                self.text.char_to_line(chars.end),
+            );
+            (index, lines)
+        });
         self.text.remove(chars.clone());
         self.text.insert(chars.start, inserted);
+        #[cfg(feature = "markdown")]
+        if let Some((index, lines)) = changed {
+            index.update(&self.text, lines);
+        }
         self.selection = end..end;
         if let Some(mark) = &mut self.marked {
             // Windows keeps an interior anchor at its offset until the
@@ -397,6 +439,10 @@ impl Document {
                 return false;
             }
             self.text = replacement;
+            #[cfg(feature = "markdown")]
+            if self.markdown.is_some() {
+                self.markdown = Some(markdown::Index::new(&self.text));
+            }
             self.selection = end..end;
             self.revision += 1;
         }

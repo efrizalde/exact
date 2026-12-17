@@ -509,6 +509,25 @@ distinct string state for each field, even in mutually exclusive branches.
 The form preview rejects repeated rows, styled or disabled buttons,
 other controls, services and password fields in supplied plans.
 
+## Edit Markdown source
+
+In a copy of [Letter](form/letter.contract), add `markup="markdown"` to
+the editable `textarea`. Leave the value and input action in place.
+Save the copy as `target/Markdown.contract`.
+
+```powershell
+cargo run -p contract --bin contract -- build target/Markdown.contract --target windows -o target/Markdown.plan
+cargo run -p exact-windows-form --features apps,markdown,exact-windows/directwrite -- target/Markdown.plan
+```
+
+In **Message**, type `*future*` on the third line. Enter three backticks
+on the first line. The word changes from italics to code. Press Ctrl+Z
+to restore italics. All the punctuation stays visible and editable.
+Links are text and never open a browser. Markdown uses software drawing
+even with `gpu-fields`. In long notes, keep blank lines between
+paragraphs. An unfinished link, an unmatched marker or a code fence
+can make the editor recheck a large block as you type.
+
 ## Compare hardware and software field painting
 
 To try hardware Direct2D for ordinary editable fields, run

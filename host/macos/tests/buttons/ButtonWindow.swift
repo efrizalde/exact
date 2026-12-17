@@ -67,7 +67,35 @@ extension ExactMacAppDelegate {
         fatalError("title \(title) reaches the edge of the intrinsic bezel \(bezel)")
       }
     }
+    func checkBezelReuse() {
+      var fonts = MacUpdateFonts()
+      let regular = NSFont.systemFont(ofSize: 14)
+      let large = NSFont.boldSystemFont(ofSize: 22)
+      var reads = 0
+      func fit(_ title: String, _ font: NSFont, _ expected: NSButton.BezelStyle) {
+        let style = fonts.bezel(title, font) {
+          reads += 1
+          return expected
+        }
+        precondition(style == expected)
+      }
+      for _ in 0..<24 {
+        fit("Open", regular, .push)
+        fit("Open", large, .flexiblePush)
+        fit("j\u{30c}", regular, .push)
+        fit("\u{1f0}", regular, .flexiblePush)
+      }
+      precondition(reads == 4, "expected one measurement per title spelling and font")
+      for i in 0..<6 { fit(String(i), regular, .push) }
+      fit("5", regular, .push)
+      precondition(reads == 11, "retained more than eight button measurements")
+      fonts = MacUpdateFonts()
+      fit("Open", regular, .push)
+      precondition(reads == 12, "retained a bezel after the update")
+    }
+    checkBezelReuse()
     func checkCaptionUpdates() {
+      var fonts = MacUpdateFonts()
       let button = CaptionControl(nodeId: 0, frame: trail.bounds)
       let owner = NSWindow(
         contentRect: button.bounds, styleMask: [.titled], backing: .buffered, defer: false)
@@ -75,7 +103,8 @@ extension ExactMacAppDelegate {
       defer { owner.contentView = nil }
       let font = NSFont.systemFont(ofSize: 14)
       let ink = ExactSceneTextColour(node: 0, light: 0xff00_00ff, dark: 0x00ff_00ff)
-      let caption = button.applyNativeButton(title: "Trail", font: font, ink: nil, drawBezel: true)
+      let caption = button.applyNativeButton(
+        title: "Trail", font: font, ink: nil, drawBezel: true, fonts: &fonts)
       owner.display()
       guard let layer = caption.layer else { fatalError("missing caption layer") }
       func update(
@@ -85,13 +114,47 @@ extension ExactMacAppDelegate {
         layer.displayIfNeeded()
         precondition(!layer.needsDisplay(), "caption remained dirty")
         precondition(
-          button.applyNativeButton(title: title, font: font, ink: ink, drawBezel: bezel) === caption
+          button.applyNativeButton(
+            title: title, font: font, ink: ink, drawBezel: bezel, fonts: &fonts) === caption
         )
         precondition(layer.needsDisplay() == redraw, "unexpected redraw for \(title)")
       }
       update("Trail", font, nil, true, redraw: false)
       let originalSize = caption.cell.cellSize
       let large = NSFont.systemFont(ofSize: 22, weight: .heavy)
+      func checkState(
+        pressed: Bool = false, disabled: Bool = false, selected: Bool = false,
+        tinted: Bool = false, bordered: Bool = true
+      ) {
+        var batch = MacUpdateFonts()
+        let title = "High pq"
+        for _ in 0..<2 {
+          let item = CaptionControl(nodeId: 0, frame: trail.bounds)
+          item.isDisabled = disabled
+          item.setPressed(pressed)
+          item.setAccessibilitySelected(selected)
+          let face = item.applyNativeButton(
+            title: title, font: large, ink: tinted ? ink : nil, drawBezel: bordered, fonts: &batch)
+          let cell = face.cell
+          precondition(cell.isHighlighted == pressed && cell.isBordered == (bordered && !selected))
+          let style = cell.bezelStyle
+          let size = cell.cellSize
+          face.fitBezel()
+          precondition(cell.bezelStyle == style && cell.cellSize == size)
+        }
+        var shared = true
+        _ = batch.bezel(title, large) {
+          shared = false
+          return .push
+        }
+        precondition(shared == (bordered && !selected && !pressed && !tinted))
+      }
+      checkState()
+      checkState(pressed: true)
+      checkState(disabled: true)
+      checkState(selected: true)
+      checkState(tinted: true)
+      checkState(bordered: false)
       update("High pq", large, nil, true, redraw: true)
       checkTitleHeight(caption.cell)
       update("High pq", large, nil, true, redraw: false)
@@ -113,7 +176,8 @@ extension ExactMacAppDelegate {
       button.resetForRecycle(newId: 1)
       guard !button.isAccessibilitySelected() else { fatalError("reused button remained selected") }
       button.reads = 0
-      let next = button.applyNativeButton(title: "Next", font: font, ink: nil, drawBezel: true)
+      let next = button.applyNativeButton(
+        title: "Next", font: font, ink: nil, drawBezel: true, fonts: &fonts)
       precondition(!next.selectedBezel && next.cell.isBordered && button.reads == 0)
     }
     checkCaptionUpdates()

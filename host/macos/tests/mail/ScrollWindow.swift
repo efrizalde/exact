@@ -608,18 +608,37 @@ extension ExactMacAppDelegate {
     // The chapter spans 137...159 with margins. Within the visible 6...38
     // band, scroll padding (10% of 60 and 2) leaves 12...36.
     let chapters = host.views[find("chapters")!] as! SceneScrollView
-    chapters.contentInsets = NSEdgeInsets(top: 8, left: 0, bottom: 12, right: 0)
-    chapters.scrollerInsets = NSEdgeInsets(top: 6, left: 0, bottom: 2, right: 0)
+    // The authored margins reduce travel insets, but the chapter must
+    // still clear both bands even with the track at the clip edges.
+    chapters.additionalSafeAreaInsets = NSEdgeInsets(top: 14, left: 0, bottom: 14, right: 0)
+    chapters.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets())
     chapters.layoutSubtreeIfNeeded()
+    let travel = chapters.contentView.contentInsets
+    precondition(travel.top == 8 && travel.bottom == 12, "chapter travel \(travel)")
+    precondition(chapters.scrollerInsets.top == -8 && chapters.scrollerInsets.bottom == -12)
+    // Both axes have travel from margins alone. A change of reporting
+    // axis must take effect even if neither document dimension changes.
+    let rail = host.views[find("inset-strip")!] as! SceneScrollView
+    func checkAxis(_ across: Bool) {
+      let axis = rail.mainAxis()
+      let range = rail.contentView.scrollRange
+      precondition(range.width == 80 && range.height == 20, "inset range \(range)")
+      precondition(axis.across == across && axis.maximum == (across ? 80 : 20), "axis \(axis)")
+      move("inset-strip", axis.maximum)
+      expect("page", across ? "80:0:80:320:240" : "0:20:0:240:240")
+    }
+    checkAxis(true)
     snap("chapters", 150, 125)
     press("advance")
     expect("stage", "1")
+    checkAxis(false)
     snap("chapters", 150, 124)
     snap("pages", 230, 400)
     snap("other-pages", 170, 182)
     snap("other-pages", 220, 200)
     press("advance")
     expect("stage", "2")
+    checkAxis(true)
     snap("chapters", 150, 123)
     snap("pages", 420, 600)
     snap("other-pages", 220, 205)

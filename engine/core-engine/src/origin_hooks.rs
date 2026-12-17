@@ -212,7 +212,7 @@ where
             && session
                 .core()
                 .computed_style(id)
-                .is_some_and(|style| Self::horizontal_scroll(&style));
+                .is_some_and(|style| style.horizontal_scroll());
         match horizontal {
             true => [offset, 0.],
             false => [0., offset],
