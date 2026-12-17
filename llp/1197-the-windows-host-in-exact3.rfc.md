@@ -303,10 +303,19 @@ selection out of view, remember the document revision and the UTF-16
 position of the cluster at the upper left of the field. If wrapping,
 scale or fonts change, put the row containing that position at the
 top when space permits. Keep the original position through successive
-resizes to avoid drifting backward by part of a row each time. Apply
-any wheel movement waiting for reflow to the new rows once. A pointer
-hit needs the displayed passage. A keyboard movement needs the caret's
-rows. Leave the selection unchanged until the user or a service moves it.
+resizes to avoid drifting backward by part of a row each time.
+
+Keep wheel turns in order while waiting for new rows, including across
+a font change. Apply each turn once at the new line height. Limit each
+turn to one page and stop at the document edges before applying the
+next turn. A turn toward the start when already there must leave the
+next downward turn intact. Retain only the view and its row margins
+between steps. Finish synchronously on the 64th turn, as for queued
+keys. Paint and publish only the final view.
+
+Resolve pending scrolling before a pointer hit. A keyboard movement
+or edit needs the caret's rows and takes precedence over pending scroll.
+Leave the selection unchanged until the user or a service moves it.
 
 [Scroll twelve rows](../host/windows/tests/multiline/reflow/jumps.rs)
 and resize at 96, 144 and 120 DPI. Check the same text service hit
@@ -315,6 +324,10 @@ same pixels without measuring again. Invalidate fonts, type and check
 the original insertion point. At 150% text size keep an empty row
 after emoji and CRLF. Compare a wheel turn during reflow with one
 afterward, including visible ranges, pixels and a click in mixed text.
+Repeat with three turns spanning more than a page, full pages and
+reversals at each document edge. Compare a burst of 64 turns with
+64 separate paints. Click during reflow, type and undo at that hit.
+Without the click, typing must return to the original insertion point.
 
 In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
 Draw the existing layouts once more in those colors for a visible

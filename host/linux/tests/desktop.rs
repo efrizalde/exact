@@ -82,12 +82,12 @@ fn seeded_mixed_package_cannot_launch() {
     assert_eq!(info.id, copy.id);
     assert_eq!(plan.encode(), restored.encode());
     let mut obsolete = bytes.clone();
-    let marker = b"gtk4-v12";
+    let marker = b"gtk4-v13";
     let at = obsolete
         .windows(marker.len())
         .position(|chunk| chunk == marker)
         .unwrap();
-    obsolete[at + marker.len() - 1] = b'0';
+    obsolete[at + marker.len() - 1] = b'2';
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(&obsolete[32..]);
     obsolete[..32].copy_from_slice(&digest);

@@ -108,7 +108,10 @@ extension SessionView {
       result = submit(nil)
     }
     if result < 0 { self.refuse(self.sessionError()) }
-    if result > 0 { self.take() }
+    if result >= 0 {
+      let measured = sampleViewGeometry(self)
+      if result > 0 || measured { self.take() }
+    }
     // Cover can change only the inset terms, with no new scene to take.
     if result == 0 { refreshScrollTerms(self, within: content) }
   }
@@ -132,3 +135,5 @@ private func reportController<T: UIView>(
 
 @inline(__always) private func usesOwnerRegions<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func usesOwnerKeyboard<T: UIView>(_: T) -> Bool { false }
+
+@inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }

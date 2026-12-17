@@ -1284,23 +1284,33 @@ impl Binding {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Header {
+struct Header<A = App> {
     schema: Option<String>,
     protocol: String,
-    app: App,
+    app: A,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<(String, usize)>,
 }
 
 pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
-    let mut body = serde_json::to_vec(&Header {
-        protocol: app.provider(plan).protocol(),
-        schema: app
-            .regions
-            .map(|p| p.digest().to_string())
-            .or_else(|| app.binding.as_ref().map(Binding::fingerprint)),
-        app: app.clone(),
-    })
+    let mut body = vec![0; 32];
+    serde_json::to_writer(
+        &mut body,
+        &Header {
+            protocol: app.provider(plan).protocol(),
+            schema: app
+                .regions
+                .map(|p| p.digest().to_string())
+                .or_else(|| app.binding.as_ref().map(Binding::fingerprint)),
+            app,
+            files: app.images.index()?,
+        },
+    )
     .map_err(|e| e.to_string())?;
     body.push(b'\n');
+    for bytes in app.images.files.values() {
+        body.extend_from_slice(bytes);
+    }
     match &app.payload {
         #[cfg(feature = "providers")]
         Some(Payload::Providers(id)) => {
@@ -1342,9 +1352,9 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         }
         None => body.extend_from_slice(&plan.encode()),
     }
-    let mut out = Sha256::digest(&body).to_vec();
-    out.extend(body);
-    Ok(out)
+    let digest = Sha256::digest(&body[32..]);
+    body[..32].copy_from_slice(&digest);
+    Ok(body)
 }
 
 pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
@@ -1375,8 +1385,10 @@ fn unpack(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
         .iter()
         .position(|&b| b == b'\n')
         .ok_or("missing package header")?;
-    let header: Header = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
-    Ok((header, &body[split + 1..]))
+    let mut header: Header = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
+    let files = std::mem::take(&mut header.files);
+    let payload = header.app.images.install(files, &body[split + 1..])?;
+    Ok((header, payload))
 }
 
 fn validate_header<const MOTION: bool, const DATA: bool>(

@@ -300,6 +300,12 @@ enough to hide the caret, then resize the window or change the text
 size in Windows. The passage at the top should stay in view. Type a
 letter to return to the insertion point. Press **Ctrl+Z** to undo.
 
+Try several quick wheel turns while a long note is wrapping. Each
+turn counts, even when the total passes a full screen. At the top
+of the note, scroll up and then down. The first downward turn should
+move the text. Click a word while the text wraps and type a letter.
+Check the insertion point and undo the edit.
+
 In Notes, separate two long paragraphs by several screens of short
 lines. Jump between them with **Ctrl+Home** and **Ctrl+End**. Try
 this with two copies of the same paragraph. The editor can reuse

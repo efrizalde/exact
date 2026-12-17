@@ -174,3 +174,44 @@ component App
         assert_eq!(selection::appkit_window_insets(&plan), (false, false));
     }
 }
+
+#[test]
+fn view_observations_select_only_requested_native_measurements() {
+    for (field, selected) in [
+        ("safeArea", false),
+        ("systemMinimumLayoutMargins", false),
+        ("layoutMargins", true),
+        ("layoutMarginsCorners", true),
+        ("readableContent", true),
+        ("readableContentCorners", true),
+        ("readableContentGuide", true),
+    ] {
+        let plan = contract::compile(
+            &r#"
+type Insets = { left: number }
+type Facts = { FIELD: Insets? }
+type Box = { observations: Facts? }
+component App
+  resource box = exactGeometry("card") as shape Box
+  view
+    column id="card"
+      text "Contents"
+"#
+            .replace("FIELD", field),
+        )
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: owner_policy(&plan),
+            viewport: true,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("exact_session_update_view_geometry("),
+            selected,
+            "{field}"
+        );
+        assert!(!out.contains("class GeometryScroll:"));
+    }
+}

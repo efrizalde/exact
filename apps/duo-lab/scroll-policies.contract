@@ -4,10 +4,12 @@ type Hierarchy = { entries: Controller[]? }
 type ScrollReading = { adjustedContentInset: Edges }
 type PortFrame = { y: number, height: number }
 type BarPreference = { verticalBarEdge: string? }
-type PortReading = { scroll: ScrollReading?, frame: PortFrame?, chrome: BarPreference? }
+type ViewRegions = { layoutMargins: Edges?, readableContent: Edges?, readableContentGuide: Edges? }
+type PortReading = { scroll: ScrollReading?, frame: PortFrame?, chrome: BarPreference?, observations: ViewRegions? }
 
 fn points(n: number) -> number = round(n * 10) / 10
 fn describe(e: Edges) -> string = `${points(e.top)}  ${points(e.right)}  ${points(e.bottom)}  ${points(e.left)}`
+fn measured(e: Edges?) -> string = match e { case some(i) => describe(i), case none => "unavailable" }
 fn routeEdges(c: Hierarchy) -> Edges? = match c.entries { case some(rows) => match rows.at(0) { case some(first) => first.insets, case none => none }, case none => none }
 fn closeTo(a: number, b: number) -> bool = max(a - b, b - a) <= 0.5
 fn verdict(raw: Edges, actual: Edges, extra: number) -> string = closeTo(raw.top + extra, actual.top) && closeTo(raw.bottom + extra, actual.bottom) ? "as expected" : "insets differ"
@@ -31,6 +33,7 @@ component ScrollPolicies:
   resource hierarchy = exactNativeChain("sa-scroll-list") as shape Hierarchy
   resource port = exactGeometry("sa-scroll-list") as shape PortReading
   derive owner = routeEdges(hierarchy)
+  derive regions = match port.observations { case some(r) => r, case none => ViewRegions(layoutMargins=none, readableContent=none, readableContentGuide=none) }
   derive edge = match port.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unavailable" }, case none => "unavailable" }
   derive reading = match port.scroll { case some(s) => some(s.adjustedContentInset), case none => none }
   derive margin = extra ? 20 : 0
@@ -67,5 +70,8 @@ component ScrollPolicies:
             text (match owner { case some(o) => `Expected top ${points(o.top + margin)}, bottom ${points(o.bottom + margin)}`, case none => "Needs a native scroll view" }) testId="sa-scroll-adjusted-expected"
             text result color=(result == "insets differ" ? "-exact-system-red" : "-exact-label") testId="sa-scroll-adjusted-verdict"
             text (match port.frame { case some(f) => `List top ${points(f.y)}, height ${points(f.height)}`, case none => "Frame unavailable" }) testId="sa-scroll-frame-value"
+            text `View margins  ${measured(regions.layoutMargins)}` testId="sa-scroll-margins"
+            text `Readable region  ${measured(regions.readableContent)}` testId="sa-scroll-readable"
+            text `Readable guide  ${measured(regions.readableContentGuide)}` testId="sa-scroll-guide"
           for n in range(20) key=n:
             text `Row ${n + 1}` padding=12 background-color="-exact-secondary-background" testId=`sa-scroll-row-${n + 1}`

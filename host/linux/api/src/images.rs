@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const MIB: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Images {
+    /// Installed from the binary section before checking the plan.
+    #[serde(skip)]
     pub files: BTreeMap<String, Vec<u8>>,
     urls: BTreeSet<String>,
     origins: BTreeSet<String>,
@@ -85,7 +88,48 @@ fn row_images(
     }
 }
 
+fn charge(remaining: &mut usize, name: &str, len: usize) -> Result<(), String> {
+    if len > 8 * MIB {
+        return Err(format!("{name} exceeds 8 MiB"));
+    }
+    *remaining = remaining.checked_sub(len).ok_or("images exceed 16 MiB")?;
+    Ok(())
+}
+
 impl Images {
+    pub(super) fn index(&self) -> Result<Vec<(String, usize)>, String> {
+        let mut remaining = 16 * MIB;
+        self.files
+            .iter()
+            .map(|(name, bytes)| {
+                charge(&mut remaining, name, bytes.len())?;
+                Ok((name.clone(), bytes.len()))
+            })
+            .collect()
+    }
+
+    pub(super) fn install<'a>(
+        &mut self,
+        files: Vec<(String, usize)>,
+        mut body: &'a [u8],
+    ) -> Result<&'a [u8], String> {
+        let mut remaining = 16 * MIB;
+        let mut previous = None;
+        for (name, len) in &files {
+            if previous.is_some_and(|path| path >= name) {
+                return Err("unordered Linux image paths".into());
+            }
+            previous = Some(name);
+            charge(&mut remaining, name, *len)?;
+        }
+        for (name, len) in files {
+            let (data, tail) = body.split_at_checked(len).ok_or("truncated Linux image")?;
+            self.files.insert(name, data.to_vec());
+            body = tail;
+        }
+        Ok(body)
+    }
+
     pub fn remote(&self) -> bool {
         !self.urls.is_empty() || !self.origins.is_empty()
     }
@@ -257,12 +301,7 @@ impl Images {
         let mut pixels = 8 * MIB;
         let mut remaining = 16 * MIB;
         for (name, data) in &self.files {
-            remaining = remaining
-                .checked_sub(data.len())
-                .ok_or("images exceed 16 MiB")?;
-            if data.len() > 8 * MIB {
-                return Err(format!("{name} exceeds 8 MiB"));
-            }
+            charge(&mut remaining, name, data.len())?;
             if name.starts_with("symbol:") {
                 let glyph = exact_vector::record::decode_runtime(data)?;
                 if !glyph.rows.is_empty() || glyph.nodes.is_empty() {

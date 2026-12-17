@@ -601,19 +601,23 @@ impl Line {
             }
             let cursor = caret_width(width)?;
             require(self.prepare.as_ref().is_none_or(|p| p.hwnd == store.hwnd))?;
-            let scroll = scroll.saturating_add(store.waiting.get().unwrap_or_default());
+            let mut turns = store.wheel.take();
             store.ready_rows.take();
             let view = match Layout::build(
                 self,
                 store,
                 (bounds, visible),
                 dpi,
-                scroll,
+                (&turns, scroll),
                 cursor,
                 navigation,
             ) {
                 Err(e) if e.code() == TS_E_NOLAYOUT => {
-                    store.waiting.set(Some(scroll));
+                    if scroll != 0 {
+                        turns.push(scroll);
+                    }
+                    store.wheel.set(turns);
+                    store.waiting.set(true);
                     store.clear_caret()?;
                     return Err(e);
                 }
@@ -641,7 +645,7 @@ impl Line {
                 store.ready_rows.replace(Some(view.clone()));
                 return Ok(view.shaped);
             }
-            let pin = view.pin(store.reveal.get(), scroll)?;
+            let pin = view.pin(store.reveal.get(), scroll != 0 || !turns.is_empty())?;
             let focused = GetFocus() == store.hwnd;
             let caret = if focused && selection.is_empty() {
                 view.caret(store.active_end(&selection))?
@@ -763,7 +767,7 @@ impl Line {
                 result
             })?;
             store.reveal.set(pin);
-            let resumed = store.waiting.take().is_some();
+            let resumed = store.waiting.take();
             store.moved.set(false);
             let previous = self.keep_layout(store, &view);
             if resumed || previous.is_none_or(|old| view.changed(&old)) {
@@ -824,7 +828,7 @@ impl Store {
     }
 
     pub fn preparing(&self) -> bool {
-        self.waiting.get().is_some()
+        self.waiting.get()
     }
 
     /// Position and size changes retire screen coordinates immediately.
@@ -840,7 +844,6 @@ impl Store {
         if let Some(history) = self.history.borrow_mut().as_mut() {
             history.saved = [None, None];
         }
-        self.waiting.take();
         self.ready_rows.take();
         self.layout.take();
     }

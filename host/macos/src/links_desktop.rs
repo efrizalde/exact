@@ -1140,13 +1140,9 @@ struct MacPointerInput {
 "#,
         );
     }
+    swift.push_str("extension ExactWindow {\n  override func sendEvent(_ event: NSEvent) {\n");
     if selected.opening_keys || selected.editor_keys || selected.pointer || selected.shortcuts {
-        swift.push_str(
-            r#"extension ExactWindow {
-  override func sendEvent(_ event: NSEvent) {
-    if let host = sessionView, let session = host.session {
-"#,
-        );
+        swift.push_str("    if let host = sessionView, let session = host.session {\n");
         if selected.opening_keys {
             swift.push_str("      if host.openingKeys.hold(event, host) { return }\n");
         }
@@ -1167,12 +1163,16 @@ struct MacPointerInput {
       if host.pointerInput.route(host, event) { return }
       if routeAppEditorKey(host, self, event) { return }
     }
+"#,
+        );
+    }
+    swift.push_str(
+        r#"    if let host = sessionView, handleContentTab(event, host, from: host) { return }
     super.sendEvent(event)
   }
 }
 "#,
-        );
-    }
+    );
     if selected.editor_keys {
         if selected.key_capture {
             swift.push_str(r#"@MainActor func macEditorHasKeyCapture(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> Bool {

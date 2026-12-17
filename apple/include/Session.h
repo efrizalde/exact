@@ -173,6 +173,8 @@ typedef struct {
     bool present;
     float edges[5][4];
 } ExactLayoutRegions;
+uint8_t exact_session_next_view_geometry(void *, size_t *cursor, ExactContentOwnerId *);
+int32_t exact_session_update_view_geometry(void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *);
 typedef struct {
     uint32_t relation;
     uint16_t kinds, vertical_bar_edge;

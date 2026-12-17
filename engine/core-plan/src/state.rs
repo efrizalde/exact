@@ -197,7 +197,7 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
-pub use geometry::{geometry_keyboard, geometry_vertical_bar, NativeBand};
+pub use geometry::{geometry_keyboard, geometry_vertical_bar, geometry_view, NativeBand};
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;

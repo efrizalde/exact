@@ -17,6 +17,7 @@ pub(crate) struct Reading {
     minimum: Option<[i32; 4]>,
     keyboard: Option<Keyboard>,
     adjusted: Option<[f32; 4]>,
+    guide: Option<[i32; 4]>,
     vertical_bar_edge: u16,
     generation: u64,
 }
@@ -25,6 +26,40 @@ pub(crate) struct Reading {
 struct Keyboard {
     occupancy: [i32; 4],
     bottom: i32,
+}
+
+// Only a mounted view knows its own margins and readable layout guide.
+// Keep these observations separate from controller-based layout inputs.
+fn view_fields(plan: &Plan, row: &ResourcesRow) -> u8 {
+    if plan.str(row.source) != "exactGeometry" {
+        return 0;
+    }
+    let Some(field) = plan
+        .type_(row.ty)
+        .fields
+        .iter()
+        .map(|i| plan.field(i))
+        .find(|f| plan.str(f.name) == "observations")
+    else {
+        return 0;
+    };
+    let Some(ty) = plan.type_(field.ty).elem else {
+        return 0;
+    };
+    plan.type_(ty).fields.iter().fold(0, |mask, i| {
+        mask | match plan.str(plan.field(i).name) {
+            "layoutMargins"
+            | "layoutMarginsCorners"
+            | "readableContent"
+            | "readableContentCorners" => 1,
+            "readableContentGuide" => 2,
+            _ => 0,
+        }
+    })
+}
+
+pub fn geometry_view(plan: &Plan) -> bool {
+    plan.resources.iter().any(|row| view_fields(plan, row) != 0)
 }
 
 fn wants_vertical_bar(plan: &Plan, row: &ResourcesRow) -> bool {
@@ -190,7 +225,8 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
                     "readableContentCorners" => reading.regions.map(|r| r[4]),
                     "systemMinimumLayoutMargins" => reading.minimum,
                     "keyboard" => reading.keyboard.map(|k| [0, 0, k.bottom, 0]),
-                    "readableContentGuide" | "keyboardUndocked" | "bar" => None,
+                    "readableContentGuide" => reading.guide,
+                    "keyboardUndocked" | "bar" => None,
                     _ => return None,
                 };
                 fields.optional(edges, band.is_some(), |ty| {
@@ -241,7 +277,23 @@ pub(crate) fn checked(plan: &Plan, row: &ResourcesRow, project: Option<Project>)
     project?(plan, row, None)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct ViewMeasurement {
+    slot: SlotId,
+    generation: u32,
+    regions: Option<[[i32; 4]; 5]>,
+    guide: Option<[i32; 4]>,
+}
+
+// One sample per literal id, even when several resources read the view.
+struct ViewRequest {
+    first: usize,
+    fields: u8,
+    measured: Option<ViewMeasurement>,
+}
+
 struct Entry {
+    view: Option<usize>,
     target: Option<SlotId>,
     wants_scroll: bool,
     wants_edge: bool,
@@ -256,6 +308,7 @@ pub(super) struct Samples {
     keyboard: bool,
     chain: bool,
     entries: BTreeMap<usize, Entry>,
+    views: Vec<ViewRequest>,
     generation: u64,
 }
 
@@ -265,6 +318,8 @@ impl Samples {
             return Ok(None);
         };
         let mut entries = BTreeMap::new();
+        let mut requests = BTreeMap::new();
+        let mut views = Vec::new();
         let mut safe = false;
         let mut chain = false;
         for (index, row) in plan.resources.iter().enumerate() {
@@ -278,10 +333,28 @@ impl Samples {
                     .any(|i| plan.str(plan.field(i).name) == "observations");
                 let answer = project(plan, row, Some(&Reading::default()))
                     .ok_or("invalid geometry shape")?;
+                let fields = view_fields(plan, row);
+                let request = if fields == 0 {
+                    None
+                } else {
+                    let name = exact_core_data::host_facts::literal_target(plan, row)
+                        .ok_or("missing geometry target")?;
+                    let id = *requests.entry(name).or_insert_with(|| {
+                        views.push(ViewRequest {
+                            first: index,
+                            fields: 0,
+                            measured: None,
+                        });
+                        views.len() - 1
+                    });
+                    views[id].fields |= fields;
+                    Some(id)
+                };
                 entries.insert(
                     index,
                     Entry {
                         target: None,
+                        view: request,
                         wants_edge,
                         wants_scroll: plan.str(row.source) == "exactGeometry"
                             && plan
@@ -300,6 +373,7 @@ impl Samples {
             Box::new(Self {
                 project,
                 entries,
+                views,
                 safe,
                 keyboard: geometry_keyboard(plan),
                 chain,
@@ -384,6 +458,50 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .is_some_and(|g| g.safe)
     }
 
+    /// Combine readers of the same element before sampling its native view.
+    pub fn next_view_target(&self, cursor: &mut usize) -> Option<(SlotId, u8)> {
+        let samples = self.state.as_ref()?.geometry.as_ref()?;
+        while let Some(request) = samples.views.get(*cursor) {
+            *cursor += 1;
+            if let Some(slot) = samples.entries.get(&request.first)?.target {
+                return Some((slot, request.fields));
+            }
+        }
+        None
+    }
+
+    pub fn set_view_geometry(
+        &mut self,
+        slot: SlotId,
+        generation: u32,
+        regions: Option<[[i32; 4]; 5]>,
+        guide: Option<[i32; 4]>,
+    ) -> bool {
+        let Some(samples) = self.state.as_mut().and_then(|s| s.geometry.as_mut()) else {
+            return false;
+        };
+        let Some(view) = samples
+            .views
+            .iter_mut()
+            .find(|v| samples.entries[&v.first].target == Some(slot))
+        else {
+            return false;
+        };
+        let regions = regions.filter(|_| view.fields & 1 != 0);
+        let guide = guide.filter(|_| view.fields & 2 != 0);
+        let next = (regions.is_some() || guide.is_some()).then_some(ViewMeasurement {
+            slot,
+            generation,
+            regions,
+            guide,
+        });
+        if view.measured == next {
+            return false;
+        }
+        view.measured = next;
+        true
+    }
+
     /// Walk only requested boxes. A reader may name an unmounted or non-scroll node.
     pub fn next_scroll_target(&self, cursor: &mut usize) -> Option<(SlotId, Option<[f32; 4]>)> {
         let samples = self.state.as_ref()?.geometry.as_ref()?;
@@ -428,6 +546,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(Reading {
             chain: None,
             adjusted: None,
+            guide: None,
             vertical_bar_edge: 0,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
@@ -501,7 +620,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .unwrap_or_default();
                 }
                 // A recycled row can retain its slot while changing mount generation.
-                let adjustment = entry.adjustment.filter(|(generation, _)| {
+                let current = |generation: u32| {
                     let Some(slot) = target else { return false };
                     if entry.target != target || reading.frame.is_none() {
                         return false;
@@ -512,8 +631,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         None
                     };
                     stamp.or_else(|| reader.get(slot).map(|node| node.mount_generation))
-                        == Some(*generation)
-                });
+                        == Some(generation)
+                };
+                let view = entry
+                    .view
+                    .and_then(|i| samples.views[i].measured.as_ref())
+                    .filter(|v| target == Some(v.slot) && current(v.generation));
+                if let Some(v) = view {
+                    reading.guide = v.guide;
+                    if let Some(mut measured) = v.regions {
+                        if let Some(projected) = reading.regions {
+                            measured[0] = projected[0];
+                        }
+                        reading.regions = Some(measured);
+                    }
+                }
+                let adjustment = entry
+                    .adjustment
+                    .filter(|(generation, _)| current(*generation));
                 reading.adjusted = adjustment.map(|(_, edges)| edges);
                 reading.generation = entry.reading.generation;
                 let project = |reading: &Reading| {
@@ -529,6 +664,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     index,
                     Entry {
                         target,
+                        view: entry.view,
                         wants_scroll: entry.wants_scroll,
                         wants_edge: entry.wants_edge,
                         adjustment,
@@ -566,13 +702,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 install(self.state.as_mut().unwrap(), &mut updates);
                 return Err(format!("geometry commit refused: {error:?}"));
             }
-            self.state
-                .as_mut()
-                .unwrap()
-                .geometry
-                .as_mut()
-                .unwrap()
-                .generation = generation;
+            let samples = self.state.as_mut().unwrap().geometry.as_mut().unwrap();
+            for (index, prior) in updates {
+                if let Some(view) = prior.view {
+                    if samples.views[view].first == index
+                        && prior.target != samples.entries[&index].target
+                    {
+                        samples.views[view].measured = None;
+                    }
+                }
+            }
+            samples.generation = generation;
         }
         Ok(())
     }

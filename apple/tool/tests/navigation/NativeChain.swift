@@ -1,5 +1,9 @@
 import UIKit
 
+extension SessionView {
+  var acknowledgement: UInt64? { nil }
+}
+
 let readsNativeHierarchy = true
 let readsVerticalBarEdge = true
 
@@ -90,6 +94,7 @@ extension FoldHostProbeMain {
         && probe_band(3).insets.bottom == Float(window.safeAreaInsets.bottom)
         && probe_band(3).insets.top == Float(window.safeAreaInsets.top),
       "wrong document relations")
+    verifyViewGeometry(host)
     let calls = probe_sample_calls()
     let top = probe_band(2).insets.top
     root.additionalSafeAreaInsets.top = 23
@@ -105,5 +110,38 @@ extension FoldHostProbeMain {
       "session translation did not move the raw frame")
     report()
     check(probe_sample_calls() == calls + 2, "duplicate document report")
+  }
+}
+
+extension FoldHostProbeMain {
+  static func verifyViewGeometry(_ host: SessionView) {
+    let card = UIScrollView(frame: CGRect(x: 8, y: 28, width: 210, height: 80))
+    card.contentSize = CGSize(width: 480, height: 620)
+    card.layoutMargins = UIEdgeInsets(top: 8, left: 30, bottom: 5, right: 5)
+    host.addSubview(card)
+    host.views[93] = card
+    defer { host.views.removeValue(forKey: 93) }
+    for offset in [CGPoint.zero, CGPoint(x: 10, y: 55)] {
+      card.contentOffset = offset
+      card.layoutIfNeeded()
+      check(sampleViewGeometry(host), "missing view geometry")
+      let guide = probe_guide()
+      check(
+        guide.top == 8 && guide.right == 5 && guide.bottom == 5 && guide.left == 30,
+        "readable guide followed the document")
+      if #available(iOS 26.0, *) {
+        let regions = probe_view_regions()
+        check(
+          regions.present && regions.edges.1.1 == 5 && regions.edges.3.1 == 17.5,
+          "view margins and readable region collapsed")
+      }
+    }
+    card.frame.size.height = 6
+    card.layoutIfNeeded()
+    check(sampleViewGeometry(host) && probe_guide().bottom == 0, "empty readable guide lost")
+    card.removeFromSuperview()
+    check(
+      sampleViewGeometry(host) && !probe_view_regions().present && probe_guide().left == 0,
+      "detached view retained its measurements")
   }
 }

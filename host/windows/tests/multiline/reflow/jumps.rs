@@ -857,3 +857,159 @@ fn seeded_wheel_turn_during_reflow_moves_the_new_rows() -> Result<()> {
     assert_eq!(store.selection(), at..at);
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_pending_wheel_turns_keep_distance_and_direction() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text: String = (0..700).map(|i| format!("Word{i} ")).collect();
+    let text = format!("First row\r\n{text}\r\nLast row");
+    for (turns, dpi, font, from_end) in [
+        ([3, 3, 3], 96, false, false),
+        ([-3, 2, 1], 96, false, false),
+        ([i32::MAX, i32::MAX, -1], 144, false, false),
+        ([3, 1, -2], 120, true, false),
+        ([3, -3, -2], 96, false, true),
+        ([-3, -3, -2], 144, true, true),
+    ] {
+        let (store, binding, line) = shown(hwnd, &text)?;
+        if from_end {
+            store.navigate(Motion::End, false)?;
+            draw(hwnd, &line, &store)?;
+        }
+        let selection = store.selection();
+        // A new width defers the first measurement without starting
+        // the worker. No race with its reply determines the input order.
+        for (i, turn) in turns.into_iter().enumerate() {
+            if font && i == 1 {
+                store.invalidate_layout();
+            }
+            store.invalidate_geometry();
+            let rect = RECT {
+                right: 342 - i as i32,
+                ..RECTANGLE
+            };
+            assert_eq!(
+                line.draw(&store, rect, dpi, turn).unwrap_err().code(),
+                TS_E_NOLAYOUT
+            );
+            assert!(store.painted_selection().is_none());
+        }
+        let area = RECT {
+            right: 340,
+            ..RECTANGLE
+        };
+        finish(hwnd, &line, &store, area, dpi)?;
+        let rows = store.visible_spans()?;
+        let pixels = pixels_across(hwnd, area, 326)?;
+        let at = rows[0].start + 1;
+        let hit = query(&binding, at as i32)?;
+        assert_eq!(store.selection(), selection);
+        assert!(store.take_edits().is_empty());
+
+        // Replay the same turns after reflow, including any motion
+        // clipped by either document edge or the height of a page.
+        store.select_span(selection)?;
+        line.paint(&store, area, dpi)?;
+        for turn in turns {
+            line.draw(&store, area, dpi, turn)?;
+        }
+        assert_eq!(rows, store.visible_spans()?, "turns {turns:?} at {dpi} DPI");
+        assert!(pixels_across(hwnd, area, 326)? == pixels);
+        assert_eq!(query(&binding, at as i32)?, hit);
+        assert_eq!(hit.2, Some(at as i32));
+        assert!(store.owned_caret()?.is_none());
+        let click = Motion::ScreenPoint(POINT {
+            x: hit.0.left + 1,
+            y: hit.0.top + 5,
+        });
+        store.navigate(click, false)?;
+        assert_eq!(store.selection(), at..at);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_pointer_hit_finishes_the_pending_wheel_turn() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let (store, binding, line) = shown(hwnd, &"English letters ".repeat(512))?;
+    line.draw(&store, RECTANGLE, 96, 3)?;
+    let at = store.visible_spans()?[0].start + 1;
+    let (rect, _, hit) = query(&binding, at as i32)?;
+    assert_eq!(hit, Some(at as i32));
+    let click = Motion::ScreenPoint(POINT {
+        x: rect.left + 1,
+        y: rect.top + 5,
+    });
+    store.select_span(2..2)?;
+    line.paint(&store, RECTANGLE, 96)?;
+    store.invalidate_layout();
+    assert_eq!(
+        line.draw(&store, RECTANGLE, 96, 3).unwrap_err().code(),
+        TS_E_NOLAYOUT
+    );
+    line.paint_for_navigation(&store, RECTANGLE, 96, click)?;
+    store.navigate(click, false)?;
+    assert_eq!(store.selection(), at..at);
+    binding.character(u16::from(b'X'))?;
+    draw(hwnd, &line, &store)?;
+    assert_eq!(store.value()?.as_bytes()[at], b'X');
+    assert!(store.undo()?);
+    assert_eq!(store.selection(), at..at);
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_wheel_burst_is_bounded_and_yields_to_typing() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text: String = (0..1000).map(|i| format!("Word{i} ")).collect();
+    let (store, binding, line) = shown(hwnd, &text)?;
+    let area = RECT {
+        right: 300,
+        ..RECTANGLE
+    };
+    for i in 1..64 {
+        let rect = RECT {
+            right: area.right + i,
+            ..area
+        };
+        store.invalidate_geometry();
+        assert_eq!(
+            line.draw(&store, rect, 96, 1).unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+    }
+    store.invalidate_geometry();
+    line.draw(&store, area, 96, 1)?;
+    assert!(!store.preparing());
+    let rows = store.visible_spans()?;
+    store.select_span(2..2)?;
+    line.paint(&store, area, 96)?;
+    for _ in 0..64 {
+        line.draw(&store, area, 96, 1)?;
+    }
+    assert_eq!(rows, store.visible_spans()?);
+    store.invalidate_layout();
+    assert_eq!(
+        line.draw(&store, area, 96, 2).unwrap_err().code(),
+        TS_E_NOLAYOUT
+    );
+    binding.character(u16::from(b'X'))?;
+    draw_at(hwnd, &line, &store, area, 96)?;
+    assert_eq!(store.selection(), 3..3);
+    assert!(store.value()?.starts_with("WoXrd0 "));
+    assert!(store.owned_caret()?.is_some());
+    assert_eq!(store.visible_spans()?[0].start, 0);
+    Ok(())
+}

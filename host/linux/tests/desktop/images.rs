@@ -158,3 +158,68 @@ fn seeded_clipboard_writes_require_an_active_foreground_press() {
     schema.operations[0].requires_user_activation = false;
     assert!(codegen::generate_linux(&schema).is_err());
 }
+
+#[test]
+fn seeded_bundled_files_are_binary_ordered_and_bounded() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let root = app("apple-images").0;
+    let plan = contract::compile(
+        "component App:\n  view:\n    row:\n      image \"symbol:bag-fill\"\n      image \"assets/sample.png\"\n",
+    ).unwrap();
+    let info = describe(&root, &plan, false).unwrap();
+    let files = &info.images.files;
+    let package = encode(&info, &plan).unwrap();
+    let (copy, _) = decode(&package).unwrap();
+    assert_eq!(&copy.images.files, files);
+    let mut parts = package[32..].splitn(2, |&b| b == b'\n');
+    let header: serde_json::Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+    let body = parts.next().unwrap();
+    let png = &files["assets/sample.png"];
+    let glyph = &files["symbol:bag-fill"];
+    let expected = json!([
+        ["assets/sample.png", png.len()],
+        ["symbol:bag-fill", glyph.len()]
+    ]);
+    assert_eq!(header["files"], expected);
+    assert!(header["app"]["images"].get("files").is_none());
+    assert_eq!(
+        body,
+        [png.as_slice(), glyph.as_slice(), &plan.encode()].concat()
+    );
+
+    let mut damaged = package.clone();
+    damaged[package.len() - body.len()] ^= 1;
+    assert_eq!(decode(&damaged).err().unwrap(), "damaged Linux application");
+
+    let reject = |h: serde_json::Value, data: &[u8]| {
+        let mut body = serde_json::to_vec(&h).unwrap();
+        body.push(b'\n');
+        body.extend_from_slice(data);
+        let mut stamped = Sha256::digest(&body).to_vec();
+        stamped.extend(body);
+        decode(&stamped).err().unwrap()
+    };
+    let mut inline = header.clone();
+    inline["app"]["images"]["files"] = json!({"assets/sample.png": [1]});
+    reject(inline, body);
+    assert!(reject(header.clone(), &body[..png.len() - 1]).contains("truncated"));
+    let mut reversed = header.clone();
+    reversed["files"].as_array_mut().unwrap().reverse();
+    let swapped = [glyph.as_slice(), png.as_slice(), &plan.encode()].concat();
+    reject(reversed, &swapped);
+    let mut duplicate = header.clone();
+    duplicate["files"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, expected[0].clone());
+    reject(duplicate, &[png.as_slice(), body].concat());
+    let mut oversized = header.clone();
+    oversized["files"][0][1] = json!(8 * 1024 * 1024 + 1);
+    assert!(reject(oversized, body).contains("8 MiB"));
+    let mut excessive = header;
+    let limit = 8 * 1024 * 1024;
+    excessive["files"] = json!([["a", limit], ["b", limit], ["c", 1]]);
+    assert!(reject(excessive, body).contains("16 MiB"));
+}

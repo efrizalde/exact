@@ -457,6 +457,12 @@ extension ExactMacAppDelegate {
     checkKey("k", 40, "KKPKPPKKPK")
     checkKey("\t", 48, "KKPKPPKKPKK", .control)
     precondition(window.firstResponder === keys)
+    // A bare shortcut takes its key before the list's `keydown` listener.
+    let log = text("log")
+    precondition(window.makeFirstResponder(host))
+    type("\u{1b}", 53)
+    until("bare Escape shortcut") { text("escapes") == "E" }
+    precondition(text("log") == log)
     print("Checked key owners \(expected), worker=\(macCoreOffMain)")
   }
 }
