@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 
-const STABILITY_MS: u64 = 30_000;
+pub const STABILITY_MS: u64 = 30_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BootId(pub(crate) u64);

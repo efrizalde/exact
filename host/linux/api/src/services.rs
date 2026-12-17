@@ -57,7 +57,14 @@ pub(super) fn check(app: &App, plan: &Plan) -> Result<bool, String> {
         Some(Payload::ActivityQueries(..)) => {}
         _ => return Ok(false),
     }
-    if select(plan) != Some(app.provider(plan)) {
+    let provider = app.provider(plan);
+    #[cfg(feature = "drawing-activities")]
+    let provider = if provider.has_drawing() {
+        Provider::ActivityQueries
+    } else {
+        provider
+    };
+    if select(plan) != Some(provider) {
         return Err("Linux presenter does not match the plan's services".into());
     }
     Ok(needs_clock(plan))

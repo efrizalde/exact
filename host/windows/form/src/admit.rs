@@ -1,5 +1,4 @@
-//! The editor owns each live value until support for authored replacements
-//! and conditional field lifetimes is available.
+//! A field owns its value while mounted. Check every branch before launch.
 use exact_core_plan::{
     direct,
     vocab::{NodeType, PropId, StyleId},
@@ -11,8 +10,16 @@ use std::collections::BTreeSet;
 pub(super) const LINKS: Links = Links {
     data: None,
     fetches: None,
-    regions: None,
-    routes: None,
+    regions: if cfg!(feature = "apps") {
+        exact_core_link::dynamic(StyleColumn::Neutral).regions
+    } else {
+        None
+    },
+    routes: if cfg!(feature = "apps") {
+        Some(exact_core_plan::ROUTES)
+    } else {
+        None
+    },
     ..exact_core_link::dynamic(StyleColumn::Neutral)
 };
 
@@ -57,10 +64,7 @@ impl AppPlan {
             .iter()
             .any(|node| node.node_type == NodeType::TextInput as u8)
         {
-            if url != "/" {
-                return Err("a fixed Windows form opens only at /".into());
-            }
-            FormPlan::admit(plan, false).map(|form| Self::Form(Box::new(form)))
+            FormPlan::admit(plan, Entry::App(url)).map(|form| Self::Form(Box::new(form)))
         } else {
             exact_windows::Program::admit(plan, url).map(Self::Display)
         }
@@ -72,33 +76,63 @@ fn decode_plan(bytes: &[u8]) -> Result<Plan, String> {
         .map_err(|e| format!("rebuild with contract build --target windows: {e:?}"))
 }
 
+enum Entry<'a> {
+    Profile,
+    Fixed,
+    App(&'a str),
+}
+
 pub struct FormPlan {
+    pub(super) url: Option<String>,
     pub(super) plan: Plan,
     pub(super) fields: usize,
     pub(super) buttons: usize,
+    pub(super) computed_inputs: Vec<String>,
 }
 
 impl FormPlan {
     pub fn profile() -> Result<Self, String> {
         Self::admit(
             decode_plan(include_bytes!(concat!(env!("OUT_DIR"), "/profile.plan")))?,
-            true,
+            Entry::Profile,
         )
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        Self::admit(decode_plan(bytes)?, false)
+        Self::admit(decode_plan(bytes)?, Entry::Fixed)
     }
 
-    fn admit(plan: Plan, embedded: bool) -> Result<Self, String> {
-        if !plan.regions.is_empty()
-            || !plan.routes.is_empty()
-            || !plan.component_uses.is_empty()
-            || !plan.surfaces.is_empty()
-            || plan.router.is_some()
-        {
-            return Err("use a fixed form without regions, routes or embedded components".into());
+    pub fn routed(&self) -> bool {
+        self.url.is_some()
+    }
+
+    fn admit(plan: Plan, entry: Entry<'_>) -> Result<Self, String> {
+        if !plan.component_uses.is_empty() || !plan.surfaces.is_empty() {
+            return Err("use a form without embedded components".into());
         }
+        if !plan.regions.is_empty() {
+            if !cfg!(feature = "apps") || !matches!(entry, Entry::App(_)) {
+                return Err("use a fixed form or enable apps for conditional regions".into());
+            }
+            if plan
+                .regions
+                .iter()
+                .any(|r| r.kind != exact_plan::RegionKind::When)
+            {
+                return Err("form regions support only if and else".into());
+            }
+        }
+        let embedded = matches!(entry, Entry::Profile);
+        let url = match entry {
+            Entry::App(url) if cfg!(feature = "apps") && plan.router.is_some() => Some(url.into()),
+            _ if plan.router.is_some() || !plan.routes.is_empty() => {
+                return Err("open a routed form with the apps feature".into());
+            }
+            Entry::App(url) if url != "/" => {
+                return Err("a Windows form without routes opens only at /".into())
+            }
+            _ => None,
+        };
         if !plan.sources.is_empty()
             || !plan.resources.is_empty()
             || !plan.fetches.is_empty()
@@ -115,6 +149,7 @@ impl FormPlan {
         let mut fields = 0;
         let mut buttons = 0;
         let mut captions = BTreeSet::new();
+        let mut computed_inputs = Vec::new();
         for node in plan.nodes.iter() {
             if node.node_type == NodeType::TextInput as u8 {
                 fields += 1;
@@ -129,7 +164,9 @@ impl FormPlan {
             } else if node.node_type == NodeType::Control as u8 && !embedded {
                 actions.insert(button_action(&plan, node)?);
                 buttons += 1;
-            } else if let Some(slot) = field_slot(&plan, node, embedded, &mut actions)? {
+            } else if let Some(slot) =
+                field_slot(&plan, node, embedded, &mut actions, &mut computed_inputs)?
+            {
                 if !slots.insert(slot) {
                     return Err("use a distinct state slot for each field".into());
                 }
@@ -153,9 +190,11 @@ impl FormPlan {
         }
         LINKS.admit_selected::<false>(&plan)?.require_supported()?;
         Ok(Self {
+            url,
             plan,
             fields,
             buttons,
+            computed_inputs,
         })
     }
 }
@@ -211,11 +250,19 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<exact_plan::ActionsId, S
     Ok(handler.action)
 }
 
+pub(super) fn check_input(text: &str) -> Result<(), String> {
+    if text.contains(['\r', '\n']) {
+        return Err("remove line breaks from the initial value of a single-line input".into());
+    }
+    Ok(())
+}
+
 fn field_slot(
     plan: &Plan,
     node: NodesRow,
     embedded: bool,
     actions: &mut BTreeSet<exact_plan::ActionsId>,
+    computed_inputs: &mut Vec<String>,
 ) -> Result<Option<SlotsId>, String> {
     let field = match NodeType::from_wire(node.node_type) {
         Some(NodeType::View | NodeType::Text) if node.handlers.is_empty() => false,
@@ -224,6 +271,7 @@ fn field_slot(
     };
     let mut value = None;
     let mut read_only = None;
+    let mut multiline = false;
     for id in node.bindings.iter() {
         let b = plan.binding(id);
         let code = plan.code(b.expr);
@@ -264,6 +312,10 @@ fn field_slot(
                     _ => return Err("use plain text fields in a supplied plan".into()),
                 }
             }
+            Some(SemanticTag) if field => {
+                let id = direct(code, Opcode::Str).ok_or("use a constant field tag")?;
+                multiline = plan.str(exact_plan::StrId(id)) == "textarea";
+            }
             Some(AccessibilityLabel | TestId | Id | SemanticTag | Maxlength)
                 if exact_plan::is_literal(plan, code) => {}
             Some(prop) => {
@@ -284,15 +336,26 @@ fn field_slot(
         if !node.handlers.is_empty() {
             return Err("omit input and submit actions on a read-only field".into());
         }
-        if direct(value, Opcode::Str).is_some() {
+        if let Some(id) = direct(value, Opcode::Str) {
+            if !multiline {
+                check_input(plan.str(exact_plan::StrId(id)))?;
+            }
             return Ok(None);
         }
     }
     let slot = SlotsId(
         direct(value, Opcode::LoadSlot).ok_or("bind the field value directly to a state slot")?,
     );
-    if plan.type_(plan.slot(slot).ty).kind != TypeKind::String {
+    let state = plan.slot(slot);
+    if plan.type_(state.ty).kind != TypeKind::String {
         return Err("bind the field to a string".into());
+    }
+    if !multiline {
+        if let Some(id) = direct(plan.code(state.init), Opcode::Str) {
+            check_input(plan.str(exact_plan::StrId(id)))?;
+        } else {
+            computed_inputs.push(plan.str(state.name).to_owned());
+        }
     }
     if read_only {
         return Ok(Some(slot));

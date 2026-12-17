@@ -980,7 +980,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         if let Some(columns) = links.selected_columns::<SELECT>() {
             (columns.store.lines)(turn, &mut journal);
         }
-        if !p.route_splits.is_empty() {
+        if p.router.is_some() && used.contains_key("prop.navigationPresentation") {
+            state.split_saved_styles.requests = Some(Default::default());
+        }
+        if !p.route_splits.is_empty() || state.split_saved_styles.requests.is_some() {
             splits::apply_column_styles(p, &mut state, router.as_ref(), turn, split_geom)?;
         }
         let live_times = if let Some(lt) = state.live_times.as_deref() {

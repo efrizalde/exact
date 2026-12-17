@@ -18,7 +18,7 @@ private final class TabBarHostAssocKey {
 /// - Tab selection always returns `false` in `UITabBarControllerDelegate` and dispatches a native
 ///   `Press` onto the authored `role="tab"` control so the engine remains the single state owner.
 /// - Mirrors `testId` onto `UITab.accessibilityIdentifier` / `UITabBarItem.accessibilityIdentifier`
-///   and exposes the visible `tabBar` in `SessionView.rootAccessibility` (`app.tabBars.buttons[id]`).
+///   and exposes the tab controller’s visible controls in `SessionView.rootAccessibility`.
 @MainActor
 final class TabBarHost: NSObject, UITabBarControllerDelegate {
   private struct ItemSpec: Equatable {
@@ -101,10 +101,30 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate {
     tabController != nil && accessoryWrapper != nil && accessoryNode != 0 && accessoryNode == id
   }
 
-  /// Return the visible native `UITabBar` for inclusion in `SessionView.rootAccessibility`.
-  func accessibleTabBar() -> UIView? {
-    guard let tbc = tabController, !hidden, !tbc.tabBar.isHidden else { return nil }
-    return tbc.tabBar
+  func accessibleChrome() -> [UIView] {
+    guard let tbc = tabController else { return [] }
+    guard let root = tbc.viewIfLoaded,
+      var branch = activeContainerController(in: tbc)?.viewIfLoaded,
+      branch.isDescendant(of: root)
+    else { return hidden || tbc.tabBar.isHidden ? [] : [tbc.tabBar] }
+
+    // UIKit can place Back and tabs together outside the tab bar. The session
+    // already publishes page content, including during a tab transition.
+    let pages = slotControllers.compactMap(\.viewIfLoaded)
+    var chrome: [UIView] = []
+    while branch !== root, let parent = branch.superview {
+      for sibling in parent.subviews where sibling !== branch {
+        if sibling.isHidden || sibling.accessibilityElementsHidden || sibling.alpha <= 0.01 {
+          continue
+        }
+        if hidden && sibling === tbc.tabBar { continue }
+        if !pages.contains(where: { $0.isDescendant(of: sibling) }) {
+          chrome.append(sibling)
+        }
+      }
+      branch = parent
+    }
+    return chrome
   }
 
   func attachToHostController(_ owner: UIViewController) {
@@ -944,8 +964,8 @@ extension SessionView {
     TabBarHost.attached(to: self)?.contentSafeRect(in: self)
   }
 
-  func tabBarAccessibleView() -> UIView? {
-    TabBarHost.attached(to: self)?.accessibleTabBar()
+  func tabBarAccessibleViews() -> [UIView] {
+    TabBarHost.attached(to: self)?.accessibleChrome() ?? []
   }
 
   func updateTabBarTestIdentifier(_ id: UInt32, _ identifier: String?) {

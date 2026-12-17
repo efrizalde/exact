@@ -703,6 +703,15 @@ fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<G
     gesture_dataset::<PRESENCE>(plan, node.arm, dataset.expr)
 }
 
+pub fn pane_layout(dataset: &str) -> Option<String> {
+    exact_core_eval::native_props::string_property(dataset, "pane-layout").filter(|mode| {
+        matches!(
+            mode.as_str(),
+            "split" | "horizontal" | "vertical" | "overlay"
+        )
+    })
+}
+
 pub fn gesture_spec(dataset: &str) -> Option<String> {
     exact_core_eval::native_props::string_property(dataset, "exact-gesture")
 }

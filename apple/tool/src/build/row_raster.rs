@@ -264,9 +264,6 @@ pub(crate) fn attach_optional_bridges(
     sources: &mut Vec<PathBuf>,
 ) -> bool {
     let (gestures, layout_pan, reports, development, simulator) = flags;
-    if gestures || layout_pan {
-        sources.push(root.join("apple/swift/GestureScroll.swift"));
-    }
     if layout_pan {
         sources.push(root.join("apple/transform/LayoutPan.swift"));
     }

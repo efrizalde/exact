@@ -74,6 +74,10 @@ pub(super) struct Paragraph {
 }
 
 impl Paragraph {
+    fn origin(&self) -> (usize, f32, f32) {
+        (self.start, self.x, self.y)
+    }
+
     fn end(&self) -> usize {
         self.start + self.text.len()
     }
@@ -170,8 +174,7 @@ pub(super) struct Layout {
 
 struct Builder<'a> {
     source: Rope,
-    old: Option<&'a Layout>,
-    saved: Option<&'a Layout>,
+    cache: [Option<&'a Layout>; 3],
     renderer: &'a Line,
     format: IDWriteTextFormat,
     width: f32,
@@ -186,7 +189,7 @@ impl Builder<'_> {
         number: usize,
         accepts: impl Fn(&Paragraph, bool) -> bool,
     ) -> Option<&Paragraph> {
-        self.old.into_iter().chain(self.saved).find_map(|l| {
+        self.cache.into_iter().flatten().find_map(|l| {
             // A splice leaves the prefix at its old index and the suffix
             // at its old distance from the end, even across hard breaks.
             let find = |index: usize| {
@@ -396,7 +399,8 @@ impl Layout {
             .history
             .borrow()
             .as_ref()
-            .and_then(|h| h.saved.clone());
+            .map_or([None, None], |h| h.saved.clone());
+        let [recent, older] = saved.each_ref().map(|l| l.as_deref().filter(compatible));
         let pinned = old
             .filter(|l| {
                 store.multiline
@@ -413,8 +417,7 @@ impl Layout {
         };
         let mut builder = Builder {
             source,
-            old,
-            saved: saved.as_deref().filter(compatible),
+            cache: [old, recent, older],
             renderer,
             format,
             width: wrap_width.unwrap_or(width),
@@ -897,12 +900,16 @@ impl Layout {
         }
         let retained = next.paragraphs[0].number..=next.paragraphs.back().unwrap().number;
         let unchanged = moving && same_size(self, next);
-        self.paragraphs.len() <= 64
+        self.fits_with(None)
             && self.paragraphs.iter().any(|p| {
                 (!unchanged || !retained.contains(&p.number)) && matches!(p.text, Text::Deferred(_))
             })
-            && self.paragraphs.iter().map(|p| p.text.len()).sum::<usize>()
-                <= super::prepare::SAVED_UNITS
+    }
+
+    pub fn fits_with(&self, other: Option<&Self>) -> bool {
+        let count = self.paragraphs.len() + other.map_or(0, |l| l.paragraphs.len());
+        let units = |l: &Self| l.paragraphs.iter().map(|p| p.text.len()).sum::<usize>();
+        count <= 64 && units(self) + other.map_or(0, units) <= super::prepare::SAVED_UNITS
     }
 
     // The bitmap can scroll only when one tall paragraph owns the view.
@@ -941,7 +948,7 @@ impl Layout {
             return None;
         }
         let (a, b) = (&old.paragraphs[0], &self.paragraphs[0]);
-        (a.x == b.x && a.height.min(b.height) > 2. * (self.bounds.bottom - self.bounds.top) as f32)
+        (a.x == b.x && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32)
             .then_some((a, b))
     }
 
@@ -956,7 +963,7 @@ impl Layout {
                 .paragraphs
                 .iter()
                 .zip(&old.paragraphs)
-                .all(|(a, b)| a.layout == b.layout && (a.start, a.x, a.y) == (b.start, b.x, b.y))
+                .all(|(a, b)| a.layout == b.layout && a.origin() == b.origin())
     }
 
     pub fn changed(&self, old: &Self) -> bool {
@@ -964,15 +971,7 @@ impl Layout {
             || self.bounds != old.bounds
             || self.dpi != old.dpi
             || self.wrap_width != old.wrap_width
-            || (
-                self.paragraphs[0].start,
-                self.paragraphs[0].x,
-                self.paragraphs[0].y,
-            ) != (
-                old.paragraphs[0].start,
-                old.paragraphs[0].x,
-                old.paragraphs[0].y,
-            )
+            || self.paragraphs[0].origin() != old.paragraphs[0].origin()
     }
 }
 

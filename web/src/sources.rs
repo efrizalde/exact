@@ -17,7 +17,9 @@ pub(crate) use topology::paint_guard;
 #[path = "viewport_rows.rs"]
 mod viewport_rows;
 use viewport_rows::platform_wire;
-pub(crate) use viewport_rows::{platform_row, preserve_viewport_rows, viewport_admit};
+pub(crate) use viewport_rows::{
+    platform_row, preserve_viewport_rows, viewport_admit, viewport_field,
+};
 
 /// A fixed view with no handlers or gates asks once and only renders on reply.
 pub(crate) fn can_reask(plan: &Plan) -> bool {
@@ -1324,11 +1326,6 @@ pub(crate) fn viewport_placeholder(row: &exact_plan::ResourcesRow) -> bool {
     row.placeholder.is_some() || row.placeholder_value.len != 0
 }
 
-pub(crate) fn viewport_field(name: &str) -> bool {
-    viewport_size(name).is_some()
-        || matches!(name, "pointer" | "accessibilityTextSize")
-        || topology::Field::named(name).is_some()
-}
 fn viewport_size(name: &str) -> Option<&'static str> {
     match name {
         "width" => Some("Math.round(innerWidth)"),

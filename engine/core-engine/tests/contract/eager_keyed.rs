@@ -381,7 +381,13 @@ fn native_document_reverts_to_short_content_when_overflow_ends() {
 
 #[test]
 fn overflowing_axes_keep_the_other_native_span() {
-    for child_height in [50., 180.] {
+    for (overflow, child_height, expected_height) in [
+        ("scroll", 50., 50.),
+        ("scroll", 180., 180.),
+        ("hidden", 50., 50.),
+        ("hidden", 100.65625, 100.),
+        ("clip", 180., 100.),
+    ] {
         let source = format!(
             r#"component App:
   state wide = false
@@ -389,7 +395,7 @@ fn overflowing_axes_keep_the_other_native_span() {
     wide = !wide
   view:
     column:
-      scroll display="flex" flex-direction="column" height=100 width=200 overflow-x="scroll" overflow-y="scroll":
+      scroll display="flex" flex-direction="column" height=100 width=200 overflow-x="scroll" overflow-y="{overflow}":
         view width=(wide ? 300 : 150) height={child_height} flex-shrink=0
       button "Toggle" press=toggle
 "#
@@ -416,7 +422,7 @@ fn overflowing_axes_keep_the_other_native_span() {
             unsafe {
                 exact_apple_session::exact_snapshot_scroll_extent(raw, id, &mut width, &mut height)
             };
-            assert_eq!((width, height), (expected_width, child_height));
+            assert_eq!((width, height), (expected_width, expected_height));
             if child_height == 50. {
                 let adjusted_vertical_insets = 30.;
                 assert_eq!((height + adjusted_vertical_insets - 100.).max(0.), 0.);
@@ -631,7 +637,8 @@ fn vertical_feed_cannot_pan_sideways_but_its_carousel_can() {
     scroll height=300 width=200 overflow-x="hidden":
       view width=310 height=450 flex-shrink=0
       scroll width=200 height=100 overflow-x="scroll" overflow-y="hidden" flex-shrink=0:
-        view width=360 height=100 flex-shrink=0
+        view width=360 height=100 flex-shrink=0 position="relative":
+          view position="absolute" top=99.65625 height=1 width=1
 "#,
     )
     .unwrap();

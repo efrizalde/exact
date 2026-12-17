@@ -832,6 +832,7 @@ pub(crate) fn style_refusals_for_product(
                 .extend(ancestor_nodes(plan, Some(exact_plan::NodesId(site)), None).map(|id| id.0));
         }
     }
+    let menus = std::cell::OnceCell::new();
     exact_apple_stamp::classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
@@ -839,6 +840,7 @@ pub(crate) fn style_refusals_for_product(
                 exact_apple_stamp::classify::uikit_node_style(plan, exact_plan::NodesId(i as u32));
             let reorder_handle = has_reorder_handle(plan, &n);
             let (parents, promoted) = (&parents, &promoted);
+            let menus = &menus;
             let competing_pan = n
                 .handlers
                 .iter()
@@ -878,6 +880,10 @@ pub(crate) fn style_refusals_for_product(
                         return Some((i as u32, name));
                     }
                     let carried = carried
+                        // UIKit positions only admitted menu popovers itself.
+                        || (id == StyleId::PositionArea as u32
+                            && n.node_type == NodeType::View as u8
+                            && menus.get_or_init(|| crate::admit::bar_menu_nodes(plan)).contains(&exact_plan::NodesId(i as u32)))
                         || (tier2 && tier2_carried_style(id))
                         || (gesture && gesture_carried_style(id))
                         || (reorder_handle && id == StyleId::TouchAction as u32)
@@ -886,6 +892,7 @@ pub(crate) fn style_refusals_for_product(
                 })
                 .chain(competing_pan.then_some((i as u32, "pan")))
         })
+        .filter(|&(id, _)| !crate::admit::inactive_site(plan, exact_plan::NodesId(id)))
         .chain(exact_core_plan::presentation::invalid_handles(plan))
         .collect()
 }

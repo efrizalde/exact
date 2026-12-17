@@ -23,8 +23,12 @@ mod commands;
 mod drag;
 #[cfg(feature = "providers")]
 pub mod editor;
+#[cfg(feature = "facts")]
+mod facts;
 #[cfg(feature = "commands")]
 mod forms;
+#[cfg(feature = "facts")]
+pub use facts::run_facts;
 mod gesture;
 mod height;
 mod layers;
@@ -40,6 +44,8 @@ pub mod regions;
 mod reorder;
 mod scroll;
 mod text;
+#[cfg(feature = "signed-updates")]
+pub mod updates;
 mod vector;
 #[cfg(feature = "providers")]
 pub mod views;
@@ -835,56 +841,11 @@ fn queries(provider: api::Provider) -> Result<(), String> {
     }
     let catalogue = vector::decode(&app)?;
     let (calls, supervisor) = crate::live::Queries::start(file)?;
-    let result = resource_window(app, plan, dev, catalogue, calls);
+    let result = facts::resource_window(app, plan, dev, catalogue, calls);
     supervisor
         .join()
         .map_err(|_| "Linux query supervisor failed")?;
     result
-}
-
-#[cfg(feature = "facts")]
-pub fn run_facts(provider: api::Provider) -> Result<(), String> {
-    let Some((bytes, dev)) = package(provider)? else {
-        return Ok(());
-    };
-    let (app, plan) = api::delivery::decode_for(&bytes, provider)?;
-    if dev && !app.dev {
-        return Err("wrong Linux launch mode".into());
-    }
-    let catalogue = vector::decode(&app)?;
-    resource_window(app, plan, dev, catalogue, ())
-}
-
-#[cfg(feature = "facts")]
-fn resource_window(
-    app: api::App,
-    plan: exact_plan::Plan,
-    dev: bool,
-    catalogue: vector::Catalogue,
-    calls: impl crate::Calls + Send + 'static,
-) -> Result<(), String> {
-    let installed = api::delivery::installed(&app).cloned();
-    window(
-        app.name,
-        Options {
-            dev,
-            ..Default::default()
-        },
-        move |font, channels| {
-            worker::work_session::<false, _>(
-                plan,
-                false,
-                (calls, ()),
-                catalogue,
-                app.images,
-                font,
-                channels,
-                installed.as_ref(),
-                #[cfg(feature = "activities")]
-                None,
-            )
-        },
-    )
 }
 
 #[cfg(feature = "providers")]
@@ -1038,6 +999,8 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
+    #[cfg(feature = "signed-updates")]
+    witness: Option<updates::Witness>,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     canvas_exit: Option<Rc<Cell<canvas::Exit>>>,
     #[cfg(feature = "activities")]
@@ -1084,6 +1047,8 @@ fn new_window(name: &str) -> Window {
 async fn session(
     name: String,
     Options {
+        #[cfg(feature = "signed-updates")]
+        witness,
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
         canvas_exit,
         #[cfg(feature = "activities")]
@@ -1234,6 +1199,8 @@ async fn session(
         });
     }
     let (close, mut closed) = unbounded();
+    #[cfg(feature = "signed-updates")]
+    let first = Cell::new(witness.map(|w| (w, close.clone())));
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     let projected = canvas::Display::new(close.clone(), canvas_exit.is_some());
     #[cfg(feature = "commands")]
@@ -1379,6 +1346,12 @@ async fn session(
                 scroll::reveal(&widget, focus);
             }
             if let Some(receipt) = clock.pending.take() {
+                #[cfg(feature = "signed-updates")]
+                if ground.is_mapped() {
+                    if let Some((witness, close)) = first.take() {
+                        witness.painted(&ground, close);
+                    }
+                }
                 let _ = receipt_tx.send(Action::Presented(receipt));
                 if dev && !clock.first.replace(true) {
                     println!("ready")

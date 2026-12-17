@@ -31,6 +31,12 @@ exact-scene = { path = "../../scene" }
 exact-schema = { path = "../../kernel/schema" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+exact-delivery = { path = "../../delivery", optional = true }
+exact-canvas = { path = "../../canvas", optional = true }
+exact-canvas-painter = { path = "../../canvas-painter", optional = true }
+exact-gpu-device = { path = "../../gpu/device", optional = true }
+exact-gpu-painter = { path = "../../gpu/painter", optional = true }
+exact-gpu-vulkan = { path = "../../gpu/vulkan", optional = true }
 bytemuck = { version = "1", default-features = false }
 contract = { path = "../../contract/cli", optional = true }
 gstreamer = { version = "0.24", optional = true }
@@ -68,7 +74,14 @@ wayland-client = "0.31"
 # `staging` and `unstable` hold the protocol that gives the pointer its image.
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
+[build-dependencies]
+exact-gpu-bake = { path = "../../gpu/bake", optional = true, features = ["vulkan"] }
+exact-gpu-manifest = { path = "../../gpu/manifest", optional = true }
+exact-gpu-painter = { path = "../../gpu/painter", optional = true }
+
 [dev-dependencies]
+exact-trust = { path = "../../trust" }
+ring = "0.17"
 exact-module-door = { path = "../../modules/door" }
 exact-module-schema = { path = "../../modules/schema" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
@@ -86,8 +99,20 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+signed-updates = ["desktop", "facts", "dep:exact-delivery", "dep:serde_json", "rustix/process", "dep:sha2"]
 activities = ["query-clock", "dep:serde_json", "exact-linux-api/activities"]
 activity-queries = ["activities", "exact-linux-api/activity-queries"]
+vulkan-canvas = [
+    "drawing-activities",
+    "dep:exact-canvas",
+    "dep:exact-canvas-painter",
+    "dep:exact-gpu-bake",
+    "dep:exact-gpu-device",
+    "dep:exact-gpu-painter",
+    "dep:exact-gpu-vulkan",
+    "dep:exact-gpu-manifest",
+]
+drawing-activities = ["commands", "canvas-trial", "activity-queries", "exact-linux-api/drawing-activities"]
 activity-trial = ["activity-queries", "dep:contract", "exact-linux-api/activity-compiler"]
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
@@ -101,7 +126,8 @@ showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
 drag-trial = ["desktop", "exact-core-engine/typed-drag"]
 reader-trial = ["desktop", "exact-core-engine/document-reader", "dep:tempfile", "dep:webkit6"]
-guest-trial = ["reader-trial", "dep:getrandom"]
+guest-trial = ["reader-trial", "dep:getrandom", "exact-linux-api/bundled-page"]
+page-activities = ["vulkan-canvas", "guest-trial", "exact-linux-api/page-activities"]
 world-trial = ["desktop"]
 canvas-trial = ["query-clock", "exact-core-engine/canvas-draw"]
 world-provider = ["world-trial"]

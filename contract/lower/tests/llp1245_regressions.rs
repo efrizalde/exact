@@ -842,3 +842,25 @@ component App
         );
     }
 }
+
+#[test]
+fn safe_area_ignore_switches_edges_without_inverting_none_or_allowing_route_alignment() {
+    let source = |fallback: &str| {
+        format!(
+            r#"component App
+  state wide = true
+  state hero = false
+  view
+    main:
+      column navigationKey="feed" -exact-safe-area-ignore=(wide ? "container left right" : hero ? "top" : "{fallback}")
+"#
+        )
+    };
+    let (plan, _) = lower_all_with_design(&source("none"), None).unwrap();
+    for policy in ["auto", "container left right", "container keyboard top"] {
+        assert!(plan.strings.iter().any(|s| s == policy), "{policy}");
+    }
+    for invalid in ["container bottom align bottom", "container top top"] {
+        assert!(lower_all_with_design(&source(invalid), None).is_err());
+    }
+}

@@ -6,7 +6,8 @@ app host have separate release criteria.
 
 For remote checks, [reuse one SSH connection](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
 for the build, tests and file transfers. Wait on Windows. Interactive
-tests need the signed-in desktop and run one at a time.
+tests need the signed-in desktop and run one at a time. Record
+[private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
 ## Open a form and a routed app with one executable
 
@@ -16,9 +17,13 @@ Use a fresh build of each plan from this checkout.
 ```powershell
 cargo run -p contract --bin contract -- build host/windows/form/letter.contract --target windows -o target/Letter.plan
 cargo run -p contract --bin contract -- build host/windows/tests/reading-list.contract --target windows -o target/Reading.plan
+cargo run -p contract --bin contract -- build host/windows/form/journal.contract --target windows -o target/Journal.plan
+cargo run -p contract --bin contract -- build host/windows/form/packing.contract --target windows -o target/Packing.plan
 cargo build --release -p exact-windows-form --features apps,exact-windows/directwrite
 .\target\release\exact-windows-form.exe .\target\Letter.plan
 .\target\release\exact-windows-form.exe .\target\Reading.plan /read/navigation
+.\target\release\exact-windows-form.exe .\target\Journal.plan /stop/Bay
+.\target\release\exact-windows-form.exe .\target\Packing.plan
 ```
 
 Edit Subject and check the draft heading. Close that window and open
@@ -26,15 +31,28 @@ the reading list at **Navigate by keyboard**. Choose **Bookmark** and
 return to the list. The app keeps each session in memory. With no
 arguments the same executable opens Profile.
 
+[Trip Journal](form/journal.contract) opens at **Bay**. Type a few words
+in **Notes for the whole trip**. In **Next stop**, enter **Lake** and
+press Enter. Try another stop with **Visit**. Press Alt+Left or Browser
+Back to retrace the trip. Only the heading changes. The two fields keep
+their text, selection and undo history.
+
+In [Packing List](form/packing.contract), type a destination and press
+Enter. Tab to **Reminder**, replace **Bring water** with **Bring tea**
+and press Enter again. Focus moves to **Show reminder**. Press Enter to
+reopen it. The reminder keeps your text and starts a new undo history.
+The destination and packing list keep their existing undo histories.
+
 Add `exact-windows/quads` to the feature list to try hardware D3D11
 for the reading list. Forms keep their native fields and DirectWrite
-layouts. A fixed form accepts only the root URL. A plan with any
+layouts. A form without routes accepts only the root URL. A plan with any
 field, including an inactive one, must meet the [form requirements](#open-a-compiled-form).
 The preview shows an error if it cannot open a plan.
 
-In a signed-in Windows session, [check both launches](form/tests/desktop/runner.rs)
-alone on a private desktop. The test edits Subject through UI Automation
-from another process. It sends no system input.
+In a signed-in Windows session, [check the launcher](form/tests/desktop/runner.rs)
+alone on a private desktop. The test edits fields through UI Automation
+from another process and checks the heading after Back. It sends no
+system input.
 
 ```powershell
 cargo test -p exact-windows-form --features apps,exact-windows/directwrite --test mixed runner::seeded_launch -- --ignored
@@ -406,15 +424,20 @@ keyboard. Use `text`, `numeric`, `decimal`, `email`, `tel`, `url` or `search`.
 The hint leaves typing and paste unrestricted. The preview rejects
 `none` because it cannot suppress the touch keyboard.
 
-For your own form, use a fixed layout of views, text labels, plain
+For your own form, use views, text labels, plain
 text fields and buttons. Give each editable input or textarea its own
 string state and one input action that assigns the incoming value to
 that state. For a read-only field, give `value` a string literal or its
 own string state, set `readonly=true` and omit the input and submit
-actions. Labels can show expressions. Keep styles and field settings constant. Leave
+actions. Use a textarea for a value with line breaks. The host checks
+initial values even in hidden branches. Labels can show expressions.
+Keep styles and field settings constant. Leave
 room for every control at the smallest window size, 420 × 446 logical
 pixels. A layout that clips or overlaps controls will close with an error.
-The preview rejects conditional fields, styled or disabled buttons,
+With `apps`, a submit or press action can navigate. Use `if` and `else`
+to show fields and buttons as the route or a draft changes. Use a
+distinct string state for each field, even in mutually exclusive branches.
+The form preview rejects repeated rows, styled or disabled buttons,
 other controls, services and password fields in supplied plans.
 
 ## Compare hardware and software field painting
@@ -467,10 +490,16 @@ cargo test -p exact-windows-form --bin exact-windows-form seeded_edit_keys_wait 
 ```
 
 On a dedicated, unlocked Windows desktop, leave the keyboard and mouse idle
-and run the following test by itself. A separate process opens the draft
-from a Unicode path, edits both fields and checks undo. It tracks text
-and selection events, compares the visible lines with the field bounds
-and checks a held text range after the window closes. In a second draft,
+and run the following test by itself. It sends system input. If it stops
+at `waiting for Subject focus`, check that the draft can reach the
+foreground before investigating UI Automation. The first focus check
+uses Win32 alone. A hosted runner can pass the editing key test above
+and still lack foreground access.
+
+A separate process opens the draft from a Unicode path, edits both
+fields and checks undo. It tracks text and selection events, compares
+the visible lines with the field bounds and checks a held text range
+after the window closes. In a second draft,
 it jumps to the end of a long paragraph, types a letter and undoes the
 edit. At each selection event it checks the system caret before reading
 the visible text. It also verifies the error for a truncated plan.
@@ -798,7 +827,8 @@ cargo test --release -p exact-windows-editor --test shaping -- --include-ignored
 Use trusted local plans. The preview checks the plan before creating a
 window, including controls behind conditions and unopened routes.
 `exact-windows` omits the editor. The default `exact-windows-form` build
-opens fixed forms. Enable `apps` to include the general display.
+opens fixed forms. Enable `apps` for routes, conditional fields and
+the general display.
 Images, application functions, HTTP, host commands, native modules and
 explicit link targets remain outside the preview.
 

@@ -852,6 +852,7 @@ fn fit_sheet_keeps_owner_and_refreshes_its_measurement_only_on_selected_routes()
     output.clear();
     hooks.emit(&mut output);
     assert!(output.contains("paintFitSheet") && output.contains("applyFitSheetGround"));
+    assert!(output.contains("entry.presentation != ScenePresentation.fullscreen.rawValue"));
     hooks.route_detents.pop();
     output.clear();
     hooks.emit(&mut output);

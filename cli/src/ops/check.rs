@@ -151,6 +151,16 @@ pub(super) fn check_source(
             let compiled = session.check_target(&path, platform, &mut report.files);
             match compiled {
                 Ok(ported) => match ported {
+                    contract::PortCompiled::Ordinary(plan, map) if host == "ios" => {
+                        match exact_apple_tool::build::fixed_answers(map.compiled_app_root(), plan)
+                        {
+                            Ok(plan) => Some((host, plan, map, false)),
+                            Err(why) => {
+                                target_findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
+                                None
+                            }
+                        }
+                    }
                     contract::PortCompiled::Ordinary(plan, map) => Some((host, plan, map, false)),
                     contract::PortCompiled::Collection(coll) if host == "ios" => {
                         match exact_apple_tool::build::admit_ios_collection(&path, coll) {

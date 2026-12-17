@@ -5,7 +5,7 @@ use windows_core::PCWSTR;
 
 pub(super) struct PushButton {
     pub hwnd: HWND,
-    id: ButtonId,
+    pub id: ButtonId,
     displayed: Cell<u64>,
     area: Cell<RECT>,
     font: Cell<HFONT>,
@@ -101,8 +101,13 @@ impl Drop for PushButton {
 }
 
 impl Window {
-    fn button(&self, hwnd: HWND) -> Option<&PushButton> {
-        self.buttons.get()?.iter().find(|b| b.hwnd == hwnd)
+    pub(super) fn button(&self, hwnd: HWND) -> Option<Rc<PushButton>> {
+        self.children
+            .borrow()
+            .buttons
+            .iter()
+            .find(|b| b.hwnd == hwnd)
+            .cloned()
     }
 
     pub(super) fn command(&self, w: WPARAM, l: LPARAM) -> Result<()> {

@@ -829,6 +829,20 @@ component App:
         let (dir, plan) = compile_ios_plan(&fixture);
         admit_ios_plan(&plan, dir.path(), false).unwrap();
     }
+    let radio = source.replace("menuitemcheckbox", "menuitemradio");
+    let (dir, plan) = compile_ios_plan(&radio);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    for invalid in [
+        radio.replace("aria-checked=checked ", ""),
+        radio.replace(
+            "role=\"menu\"",
+            "role=\"group\" position-area=\"right span-bottom\"",
+        ),
+        radio.replace("action=\"hide\"", "action=\"show\""),
+    ] {
+        let (dir, plan) = compile_ios_plan(&invalid);
+        assert!(admit_ios_plan(&plan, dir.path(), false).is_err());
+    }
     for (from, to) in [
         ("popover=\"auto\"", "popover=\"manual\""),
         ("press=toggle ", ""),

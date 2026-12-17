@@ -76,7 +76,7 @@ pub(super) unsafe fn typing(
     view: Viewport,
     show: impl Fn(&mut Form, Page, Option<Viewport>, bool) -> bool,
 ) -> Result<()> {
-    let name = &window.fields.get().unwrap()[0];
+    let name = &window.children().fields[0];
     let hwnd = name.hwnd;
     let _ = SetForegroundWindow(window.hwnd);
     window.activate(0);
@@ -116,7 +116,7 @@ pub(super) unsafe fn typing(
         assert!(held.elapsed() >= Duration::from_millis(200));
         final_caret = caret(hwnd)?;
         window.activate(1);
-        caret(window.fields.get().unwrap()[1].hwnd)?;
+        caret(window.children().fields[1].hwnd)?;
         // Exercise DPI invalidation without changing the monitor's scale.
         let mut outer = RECT::default();
         GetWindowRect(window.hwnd, &mut outer)?;
@@ -151,7 +151,7 @@ pub(super) unsafe fn typing(
                 repaint = true;
             }
             Event::Press { .. } | Event::Submit { .. } => panic!("typing submitted the form"),
-            Event::Close => panic!("form closed during local echo"),
+            Event::Back | Event::Close => panic!("unexpected navigation during local echo"),
         }
     }
     assert!(expected.next().is_none(), "lost an edit");
@@ -365,11 +365,11 @@ unsafe fn adjacent(window: &Window, field: &Control, events: &Receiver<Event>) -
     let low = queued.next().expect("read past the input budget");
     assert!(queued.next().is_none());
     let mut other = Some(MSG {
-        hwnd: window.fields.get().unwrap()[2].hwnd,
+        hwnd: window.children().fields[2].hwnd,
         ..unit('z' as u16)
     });
     let returned = field.characters(window, low, || other.take())?.unwrap();
-    assert_eq!(returned.hwnd, window.fields.get().unwrap()[2].hwnd);
+    assert_eq!(returned.hwnd, window.children().fields[2].hwnd);
     assert_eq!(returned.wParam.0, 'z' as usize);
     for i in 0..32 {
         let Event::Edit(edit) = events.try_recv().unwrap() else {
@@ -394,7 +394,7 @@ pub(super) unsafe fn burst(
     show: impl Fn(&mut Form, Page, Option<Viewport>, bool) -> bool,
 ) -> Result<()> {
     window.activate(0);
-    let field = &window.fields.get().unwrap()[0];
+    let field = &window.children().fields[0];
     field.transfer_with(window, WM_PASTE, |store| {
         store.navigate(Motion::SelectAll, false)?;
         Ok(None)
@@ -425,7 +425,7 @@ pub(super) unsafe fn burst(
                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                 )?;
                 window.activate(1);
-                caret(window.fields.get().unwrap()[1].hwnd)?;
+                caret(window.children().fields[1].hwnd)?;
                 window.activate(0);
             }
             for unit in ch.encode_utf16(&mut [0; 2]) {

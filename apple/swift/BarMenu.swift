@@ -39,7 +39,7 @@ func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMe
 @MainActor
 func menuElements(
   _ host: SessionView, _ snapshot: Snapshot, _ menu: ExactSceneNode,
-  valid: @escaping @MainActor (Snapshot) -> Bool
+  allowsGroup: Bool = true, valid: @escaping @MainActor (Snapshot) -> Bool
 ) -> [UIMenuElement] {
   snapshot.children(menu.node).compactMap { child -> UIMenuElement? in
     guard let row = snapshot.node(child),
@@ -66,14 +66,19 @@ func menuElements(
       else { return false }
       return true
     }
-    if let binding: ExactSceneInvocation = snapshot.row(child, .invocation),
-      binding.command == 6, let inner = snapshot.node(binding.target),
-      snapshot.parent(inner.node) == Int64(menu.node)
-    {
+    if let binding: ExactSceneInvocation = snapshot.row(child, .invocation) {
+      guard allowsGroup, binding.command == 6, let inner = snapshot.node(binding.target)
+      else { return nil }
+      // A link nests its group. A bar can own sibling popovers in the same visit.
+      let owner = snapshot.parent(menu.node)
+      let groupOwner = snapshot.parent(inner.node)
+      guard groupOwner == Int64(menu.node) || (owner >= 0 && groupOwner == owner)
+      else { return nil }
       let items =
         enabled
-        ? menuElements(host, snapshot, inner) { live in
-          guard valid(live), current(live), live.parent(inner.node) == Int64(menu.node),
+        ? menuElements(host, snapshot, inner, allowsGroup: false) { live in
+          guard valid(live), current(live), live.parent(menu.node) == owner,
+            live.parent(inner.node) == groupOwner,
             let opener: ExactSceneInvocation = live.row(child, .invocation)
           else { return false }
           return opener.command == 6 && opener.target == inner.node

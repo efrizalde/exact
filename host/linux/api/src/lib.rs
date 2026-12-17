@@ -10,6 +10,8 @@ pub mod delivery;
 pub mod documents;
 mod images;
 mod metadata;
+#[cfg(feature = "bundled-page")]
+pub mod page;
 #[cfg(feature = "wall-clock")]
 pub mod services;
 pub use metadata::check_dataset;
@@ -97,6 +99,8 @@ pub enum Provider {
     Activities,
     #[cfg(feature = "activity-queries")]
     ActivityQueries,
+    #[cfg(feature = "drawing-activities")]
+    DrawingActivities,
     #[cfg(feature = "wall-clock")]
     TimedFacts,
     #[cfg(feature = "facts")]
@@ -135,6 +139,10 @@ fn viewport_only(plan: &Plan) -> bool {
 }
 
 fn interactions(plan: &Plan) -> (bool, bool) {
+    presenter_interactions(plan, false)
+}
+
+fn presenter_interactions(plan: &Plan, drawing: bool) -> (bool, bool) {
     use PropId::*;
     let mut motion = false;
     let mut commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
@@ -142,9 +150,8 @@ fn interactions(plan: &Plan) -> (bool, bool) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
             Some(ReorderFor | ReorderGroup | HeightDragFor) => motion = true,
-            Some(MenuPlacement | MenuRemove | MenuKeys | AccessibilityKeyShortcuts | Title) => {
-                commands = true
-            }
+            Some(AccessibilityKeyShortcuts) => commands |= !drawing,
+            Some(MenuPlacement | MenuRemove | MenuKeys | Title) => commands = true,
             Some(Type) => {
                 if let Some(id) =
                     exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
@@ -181,6 +188,10 @@ impl App {
             Some(Payload::Providers(_)) => return Provider::Providers,
             #[cfg(feature = "activities")]
             Some(Payload::Activities(_)) => return Provider::Activities,
+            #[cfg(feature = "drawing-activities")]
+            Some(Payload::ActivityQueries(_, r)) if r.drawing.is_some() => {
+                return Provider::DrawingActivities
+            }
             #[cfg(feature = "activity-queries")]
             Some(Payload::ActivityQueries(..)) => return Provider::ActivityQueries,
             #[cfg(feature = "wall-clock")]
@@ -236,7 +247,15 @@ impl Provider {
 
     #[cfg(feature = "activity-queries")]
     pub fn has_activities(self) -> bool {
-        matches!(self, Self::Activities | Self::ActivityQueries)
+        self.has_drawing() || matches!(self, Self::Activities | Self::ActivityQueries)
+    }
+
+    fn has_drawing(self) -> bool {
+        #[cfg(feature = "drawing-activities")]
+        if self == Self::DrawingActivities {
+            return true;
+        }
+        false
     }
 
     pub fn protocol(self) -> String {
@@ -247,6 +266,8 @@ impl Provider {
             Self::Activities => "local-activities-v1",
             #[cfg(feature = "activity-queries")]
             Self::ActivityQueries => "activity-queries-v1",
+            #[cfg(feature = "drawing-activities")]
+            Self::DrawingActivities => "drawing-activities-v1",
             #[cfg(feature = "wall-clock")]
             Self::TimedFacts => "timed-facts-v1",
             #[cfg(feature = "facts")]
@@ -287,6 +308,8 @@ impl Provider {
             Self::Activities => "exact-linux-activities",
             #[cfg(feature = "activity-queries")]
             Self::ActivityQueries => "exact-linux-activity-queries",
+            #[cfg(feature = "drawing-activities")]
+            Self::DrawingActivities => "exact-linux-drawing-activities",
             #[cfg(feature = "wall-clock")]
             Self::TimedFacts => "exact-linux-timed-facts",
             #[cfg(feature = "facts")]
@@ -343,7 +366,7 @@ fn describe_inner(
     dev: bool,
     payload: Option<Payload>,
 ) -> Result<App, String> {
-    if exact_core_link::reader::selected(plan) {
+    if exact_core_link::reader::selected(plan) && !metadata::has_page(payload.as_ref()) {
         exact_core_link::reader::documents(plan, root, payload.is_some(), "Linux", false)?;
         return Err(
             "The Linux local HTML reader is unqualified. Use native content for this build.".into(),
@@ -684,7 +707,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("use a lowercase dotted app id and a single-line app name".into());
     }
     app.images.check(p)?;
-    let (motion, commands) = interactions(p);
+    #[cfg(feature = "drawing-activities")]
+    let drawing = app.provider(p).has_drawing();
+    #[cfg(not(feature = "drawing-activities"))]
+    let drawing = false;
+    let (motion, commands) = presenter_interactions(p, drawing);
     if let Some(workspace) = &app.workspace {
         workspace.validate(p)?;
     }
@@ -764,7 +791,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("Linux needs native implementations of the app-owned modules. Use an entry without those packages on this host.".into());
     }
     if !p.tools.is_empty()
-        || (app.world.is_none() && !p.surfaces.is_empty())
+        || (app.world.is_none() && !drawing && !p.surfaces.is_empty())
         || !p.sounds.is_empty()
         || !p.keyframes.is_empty()
         || !p.looks.is_empty()
@@ -777,7 +804,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let sheets = sheet_transitions(p)?;
     let mut grips = std::collections::BTreeSet::new();
     let mut photo_scales = std::collections::BTreeSet::new();
-    let mut vector_bindings = std::collections::BTreeSet::new();
+    let page = metadata::has_page(app.payload.as_ref());
+    let mut checked_bindings = std::collections::BTreeSet::new();
     for (site, n) in p.nodes.iter().enumerate() {
         let kind = NodeType::from_wire(n.node_type).ok_or("unknown node kind")?;
         let mut control = None;
@@ -916,7 +944,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             }
             // The shared vector compiler checks the SVG vocabulary and
             // emits bounded geometry. No shape is a separate GTK widget.
-            vector_bindings.extend(n.bindings.iter().map(|id| id.0));
+            checked_bindings.extend(n.bindings.iter().map(|id| id.0));
+            continue;
+        }
+        if page && kind == NodeType::WebView {
+            checked_bindings.extend(metadata::page_bindings(p, n));
             continue;
         }
         if !matches!(
@@ -931,7 +963,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                 | NodeType::Image
                 | NodeType::Head
         ) && !(linked && kind == NodeType::NativeView)
-            && !(app.world.is_some() && kind == NodeType::Canvas)
+            && !((app.world.is_some() || drawing) && kind == NodeType::Canvas)
         {
             return Err(format!("Linux alpha does not support {}", kind.name()));
         }
@@ -942,7 +974,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let gesture_translations =
         MOTION && motion && !exact_core_link::plan_uses_standalone_translate(p);
     for (index, b) in p.bindings.iter().enumerate() {
-        if vector_bindings.contains(&(index as u32)) {
+        if checked_bindings.contains(&(index as u32)) {
             continue;
         }
         match b.kind {

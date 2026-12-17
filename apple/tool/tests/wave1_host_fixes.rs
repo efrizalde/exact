@@ -1090,7 +1090,7 @@ struct TabBarAccentMain {
 
     // 1. Initial sync propagates white accent-color and dark color-scheme onto UITabBar.
     session.syncTabBarHost()
-    let tabBar = session.tabBarAccessibleView() as? UITabBar
+    let tabBar = session.subviews.compactMap { ($0.next as? UITabBarController)?.tabBar }.first
     check(tabBar != nil, "TabBarHost must create a visible UITabBar")
     let tbcView = tabBar?.superview
     let (r1, g1, b1, a1) = rgbaComponents(tabBar?.tintColor, dark: true)
@@ -1275,15 +1275,15 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
         // UIKit shows the selected slot while the stack is still in the previous one.
         "selects-empty-slot",
-        "    let entered = adoptOutletNav(\n      outlet: bar.outlet, into: slotControllers[selectedTabIndex], on: session)\n    selectTab(tbc: tbc, index: selectedTabIndex)\n",
-        "    selectTab(tbc: tbc, index: selectedTabIndex)\n    let entered = adoptOutletNav(\n      outlet: bar.outlet, into: slotControllers[selectedTabIndex], on: session)\n",
+        "    let entered = adoptOutletNav(",
+        "    selectTab(tbc: tbc, index: selectedTabIndex)\n    let entered = adoptOutletNav(",
         "switch: UIKit selected a tab before its slot held the navigation controller",
     ),
     (
         "animates-selection",
         "    UIView.performWithoutAnimation(select)",
         "    select()",
-        "switch: UIKit selected a tab with animations on",
+        "hidden switch: unexpected tab selection animation",
     ),
     (
         "drops-duo-show",

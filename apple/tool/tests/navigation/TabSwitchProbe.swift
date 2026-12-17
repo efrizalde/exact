@@ -105,12 +105,13 @@ struct TabSwitchMain {
     func tabs() -> UITabBarController? {
       owner.children.compactMap { $0 as? UITabBarController }.first
     }
-    func checkSelections(_ step: String) {
+    func checkSelections(_ step: String, animated: Bool = false) {
       for selection in window.selections {
         window.check(
           selection.holdsNav,
           "\(step): UIKit selected a tab before its slot held the navigation controller")
-        window.check(!selection.animated, "\(step): UIKit selected a tab with animations on")
+        window.check(
+          selection.animated == animated, "\(step): unexpected tab selection animation")
       }
     }
     func checkShown(_ step: String) {
@@ -145,7 +146,11 @@ struct TabSwitchMain {
     sync(selected: 1, hidden: false)
     window.check(window.selections.count == 1, "switch: \(window.selections.count) selections")
     window.check(window.barCalls.isEmpty, "switch: the bar was hidden or shown: \(window.barCalls)")
-    checkSelections("switch")
+    if #available(iOS 26.0, *) {
+      checkSelections("switch", animated: !UIAccessibility.isReduceMotionEnabled)
+    } else {
+      checkSelections("switch")
+    }
     checkShown("switch")
 
     // 4. Switching to a tab whose route hides the bar hides it once.

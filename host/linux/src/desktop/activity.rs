@@ -396,18 +396,27 @@ pub fn installed() -> Result<(), String> {
 }
 
 #[cfg(feature = "activity-queries")]
-pub fn installed_queries() -> Result<(), String> {
-    use std::os::fd::AsRawFd;
+pub(super) fn pin(path: &std::path::Path) -> Result<(std::fs::File, std::path::PathBuf), String> {
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+    let worker = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", api::live::FILE))?;
+    let info = worker.metadata().map_err(|e| e.to_string())?;
+    if !info.is_file() || info.permissions().mode() & 0o111 == 0 {
+        return Err("the Linux query worker must be executable".into());
+    }
+    // An upgrade can replace the sibling between worker generations or sessions.
+    let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", worker.as_raw_fd()));
+    Ok((worker, pinned))
+}
 
+#[cfg(feature = "activity-queries")]
+pub fn installed_queries() -> Result<(), String> {
     let Some((bytes, dev)) = super::package(api::Provider::ActivityQueries)? else {
         return Ok(());
     };
     let path = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(api::live::FILE);
-    let worker = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", api::live::FILE))?;
-    // An upgrade can replace the sibling between worker generations.
-    let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", worker.as_raw_fd()));
+    let (worker, pinned) = pin(&path)?;
     let local = api::activity::decode_queries(&bytes, &pinned)?;
     let (calls, supervisor) = crate::live::Queries::start(pinned)?;
     let result = show(local, dev, calls);
@@ -419,7 +428,7 @@ pub fn installed_queries() -> Result<(), String> {
 }
 
 #[cfg(feature = "activity-trial")]
-fn compile_plan(root: &Path) -> Result<exact_plan::Plan, String> {
+pub(super) fn compile_plan(root: &Path) -> Result<exact_plan::Plan, String> {
     let compiled = contract::CompileSession::new()
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
         .map_err(|e| contract::format_compile_errors(&e))?;
@@ -441,20 +450,52 @@ pub fn run(root: &Path) -> Result<(), String> {
     show(load(root)?, false, ())
 }
 
+pub(super) fn connect(placements: Vec<Placement>) -> (Display, impl FnOnce() -> Box<Service>) {
+    let (output, inbox) = futures_channel::mpsc::unbounded();
+    (Display::new(inbox), move || {
+        Box::new(Service::new(placements, output))
+    })
+}
+
+/// A local send consumes the reply. Only other calls may reach the application.
+pub(crate) fn dispatch(
+    service: Option<&mut Service>,
+    name: &str,
+    args: &[Value],
+    answer: Answer,
+) -> Option<Answer> {
+    if !api::activity::is_send(name) {
+        return Some(answer);
+    }
+    match service {
+        Some(service) => service.call(name, args, answer),
+        None => answer.give(Err("local activities require a presenter".into())),
+    }
+    None
+}
+
+pub(super) fn next_deadline(service: Option<&mut Service>, due: Option<f64>) -> Option<f64> {
+    match service.and_then(Service::deadline) {
+        Some(next) => Some(due.map_or(next, |at| at.min(next))),
+        None => due,
+    }
+}
+
 fn show(
     Local {
         name,
         plan,
         placements,
         installed,
+        ..
     }: Local,
     dev: bool,
     calls: impl crate::Calls + Send + 'static,
 ) -> Result<(), String> {
-    let (output, inbox) = futures_channel::mpsc::unbounded();
+    let (display, service) = connect(placements);
     let options = super::Options {
         dev,
-        activities: Some(Display::new(inbox)),
+        activities: Some(display),
         ..Default::default()
     };
     super::window(name, options, move |font, channels| {
@@ -466,8 +507,8 @@ fn show(
             Default::default(),
             font,
             channels,
-            installed.as_ref(),
-            Some(Box::new(Service::new(placements, output))),
+            installed.map(|v| v.facts()),
+            Some(service()),
         )
     })
 }
