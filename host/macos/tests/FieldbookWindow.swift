@@ -209,6 +209,13 @@ extension ExactMacAppDelegate {
       timer.accessibilityLabel() == "Timer duration", timer.segmentCount == 3,
       timer.selectedSegment == 0, timer !== picker
     else { fatalError("missing timer duration control") }
+    func checkTimerIdentifiers() {
+      let modes = timer.cell?.accessibilityChildren()?.compactMap {
+        ($0 as? NSAccessibilityProtocol)?.accessibilityIdentifier()
+      }
+      precondition(modes == ["mode-focus", "mode-short", "mode-long"], "timer segment identifiers")
+    }
+    checkTimerIdentifiers()
     if macCoreOffMain {
       until { macDraftReady(host) }
       let snapshot = host.snapshot!
@@ -228,6 +235,7 @@ extension ExactMacAppDelegate {
       precondition(timer.sendAction(timer.action, to: timer.target))
       until { host.snapshot?.text(find("timer-display")!) == display }
       precondition(timer.selectedSegment == selection && picker.selectedSegment == 0)
+      checkTimerIdentifiers()
     }
     for name in ["sidebar-size", "list-size"] {
       let range = host.views[find(name)!] as! SceneRangeView

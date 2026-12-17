@@ -11,6 +11,11 @@ pub mod desktop;
 pub mod font;
 pub mod frame;
 pub mod host;
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "reads", feature = "signed-network")
+))]
+mod http_agent;
 pub mod keymap;
 pub mod keys;
 #[cfg(all(target_os = "linux", feature = "queries"))]

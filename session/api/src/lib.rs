@@ -31,6 +31,17 @@ pub enum TestValue {
     None,
     EmptyList,
     NonemptyList,
+    /// The path is valid but its value is absent, for example an item in an empty list.
+    Unavailable(String),
+}
+
+/// One failed reply. Retries have distinct tickets even when the message repeats.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestFailure {
+    pub ticket: Ticket,
+    pub target: String,
+    pub send: bool,
+    pub message: String,
 }
 
 /// A drag assertion reads data or an export name. File bytes stay with the host.
@@ -69,12 +80,15 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    /// Take failed resource and send deliveries since the preceding authored assertion read.
+    TestFailures,
     Screen,
     /// Read the requested test IDs and dimensions from one settled hostless scene.
     Layout(Vec<(String, String)>),
     /// The controls with this accessible name that a person could press in the settled
     /// hostless scene, in reading order.
     Named(String),
+    TestFocus(String),
     DragOffer(String),
     Show(Option<String>),
     /// Deliver a completion through the capability it answers, as the work named it.
@@ -216,6 +230,8 @@ pub enum Until {
         names: Vec<String>,
         read: exact_session_host::StateRead,
     },
+    /// Compare a committed leaf in an authored hostless test.
+    TestState { path: String, expected: TestValue },
     /// The last produced revision at admission, or a named revision.
     Presented(Option<u64>),
     /// A text node or field under the first node with this test id shows exactly `text`.
@@ -252,9 +268,11 @@ pub enum Answer {
     PublishedSite(Result<(String, exact_engine_api::Site, String), String>),
     State(Result<Vec<String>, String>),
     TestValue(Result<TestValue, String>),
+    TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
     Layout(Result<Vec<f64>, String>),
     Named(Result<Vec<u32>, String>),
+    TestFocus(Result<bool, String>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),
     Handle(WorkHandle),

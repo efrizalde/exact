@@ -155,6 +155,11 @@ where
     /// where only a walk can publish it, then compared against the producer's tables.
     #[cfg(exact_native)]
     pub(super) fn walk_native(&mut self, allowed: bool) -> Result<Option<Revision>, String> {
+        self.walk_navigation(allowed, false)
+    }
+
+    #[cfg(exact_native)]
+    fn walk_navigation(&mut self, allowed: bool, retry: bool) -> Result<Option<Revision>, String> {
         let allowed = self.view.delta_allowed(
             allowed,
             #[cfg(test)]
@@ -311,33 +316,51 @@ where
                 .sites
                 .project::<EDITS>(core, &self.view.entries, &mut numbers)?,
         };
+        let session = self.session.as_mut().expect("a booted session");
         if SELECT & exact_core_plan::NATIVE_BAR != 0 && self.view.sites.navigation {
             let reader = session.reader();
-            let next_covered: alloc::collections::BTreeSet<exact_core::SlotId> = projection
-                .tables
-                .sides
+            let sides = &projection.tables.sides;
+            // The projection has already resolved each scroll selector within its visit.
+            let bars = sides.entries.values().filter_map(|(entry, _)| {
+                if entry.modal_group == 0
+                    || entry.presentation == exact_scene::Presentation::FullScreen as u32
+                {
+                    return None;
+                }
+                let slot = numbers.resolve(&reader, entry.node)?;
+                let bar = sides
+                    .chrome
+                    .get(&u64::from(entry.node))
+                    .and_then(|(bar, _)| crate::native::sheet_scroll_bar(bar));
+                Some((slot, bar))
+            });
+            let next_covered: alloc::collections::BTreeSet<exact_core::SlotId> = sides
                 .covered
                 .keys()
                 .filter_map(|&node| numbers.resolve(&reader, node as u32))
                 .collect();
-            if next_covered != self.view.covered_headers {
-                let leaving: Vec<exact_core::SlotId> = self
-                    .view
-                    .covered_headers
-                    .difference(&next_covered)
-                    .copied()
-                    .collect();
-                let entering: Vec<exact_core::SlotId> = next_covered
-                    .difference(&self.view.covered_headers)
-                    .copied()
-                    .collect();
+            let prior = &self.view.covered_headers;
+            let (leaving, entering) = if *prior == next_covered {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    prior.difference(&next_covered).copied().collect(),
+                    next_covered.difference(prior).copied().collect(),
+                )
+            };
+            if session
+                .set_navigation_coverage(&leaving, &entering, bars)
+                .map_err(|error| format!("navigation coverage: {error:?}"))?
+            {
                 self.view.covered_headers = next_covered;
-                if let Some(session) = &mut self.session {
-                    let _ = session.set_covered_headers(&leaving, &entering);
+                if retry {
+                    return Err("navigation coverage did not settle".into());
                 }
-                return self.walk_native(allowed);
+                drop(projection);
+                return self.walk_navigation(allowed, true);
             }
         }
+        let core = session.core();
         // A live design edit can discard the projection while the acknowledged
         // scene stays on screen. Recover that base only when the cache is gone.
         if self.view.last.is_none()

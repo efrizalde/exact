@@ -26,17 +26,17 @@ use windows::{
 use windows_numerics::{Matrix3x2, Vector2};
 
 #[derive(Clone)]
-struct Measurer {
+pub struct Measurer {
     factory: IDWriteFactory,
     failure: Rc<Cell<Option<HRESULT>>>,
 }
 
-struct Style {
-    size: f32,
-    weight: u16,
-    italic: bool,
-    rtl: bool,
-    space: WhiteSpace,
+pub struct Style {
+    pub size: f32,
+    pub weight: u16,
+    pub italic: bool,
+    pub rtl: bool,
+    pub space: WhiteSpace,
 }
 
 fn content(text: &str, space: WhiteSpace) -> Vec<u16> {
@@ -64,7 +64,52 @@ fn content(text: &str, space: WhiteSpace) -> Vec<u16> {
     chars
 }
 
+impl Style {
+    pub fn format(&self, factory: &IDWriteFactory) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let format = factory.CreateTextFormat(
+                w!("Segoe UI"),
+                None,
+                DWRITE_FONT_WEIGHT(i32::from(self.weight)),
+                if self.italic {
+                    DWRITE_FONT_STYLE_ITALIC
+                } else {
+                    DWRITE_FONT_STYLE_NORMAL
+                },
+                DWRITE_FONT_STRETCH_NORMAL,
+                self.size.max(0.01),
+                w!(""),
+            )?;
+            if self.rtl {
+                format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
+            }
+            format.SetWordWrapping(
+                if matches!(self.space, WhiteSpace::Pre | WhiteSpace::Nowrap) {
+                    DWRITE_WORD_WRAPPING_NO_WRAP
+                } else {
+                    DWRITE_WORD_WRAPPING_WHOLE_WORD
+                },
+            )?;
+            Ok(format)
+        }
+    }
+}
+
 impl Measurer {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            factory: unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? },
+            failure: Rc::default(),
+        })
+    }
+
+    pub fn check(&self) -> std::result::Result<(), String> {
+        match self.failure.get() {
+            Some(code) => Err(format!("Windows label failed: {code:?}")),
+            None => Ok(()),
+        }
+    }
+
     fn layout(
         &self,
         text: &str,
@@ -74,29 +119,7 @@ impl Measurer {
     ) -> Result<IDWriteTextLayout> {
         let chars = content(text, style.space);
         unsafe {
-            let format = self.factory.CreateTextFormat(
-                w!("Segoe UI"),
-                None,
-                DWRITE_FONT_WEIGHT(i32::from(style.weight)),
-                if style.italic {
-                    DWRITE_FONT_STYLE_ITALIC
-                } else {
-                    DWRITE_FONT_STYLE_NORMAL
-                },
-                DWRITE_FONT_STRETCH_NORMAL,
-                style.size.max(0.01),
-                w!(""),
-            )?;
-            if style.rtl {
-                format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
-            }
-            format.SetWordWrapping(
-                if matches!(style.space, WhiteSpace::Pre | WhiteSpace::Nowrap) {
-                    DWRITE_WORD_WRAPPING_NO_WRAP
-                } else {
-                    DWRITE_WORD_WRAPPING_WHOLE_WORD
-                },
-            )?;
+            let format = style.format(&self.factory)?;
             self.factory
                 .CreateTextLayout(&chars, &format, width.max(1.), height.max(1.))
         }
@@ -178,10 +201,7 @@ impl Labels {
             Ok(Self {
                 grid: Grid::ONE,
                 shown: Grid::ONE,
-                measure: Measurer {
-                    factory: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
-                    failure: Rc::default(),
-                },
+                measure: Measurer::new()?,
                 software: None,
                 pending: Vec::new(),
                 _apartment: apartment,
@@ -194,10 +214,7 @@ impl Labels {
     }
 
     pub(super) fn check(&self) -> std::result::Result<(), String> {
-        match self.measure.failure.get() {
-            Some(code) => Err(format!("Windows label failed: {code:?}")),
-            None => Ok(()),
-        }
+        self.measure.check()
     }
 
     fn prepare(&self, view: &View<'_>, frame: &Frame, label: Label<'_>) -> Result<Option<Ink>> {

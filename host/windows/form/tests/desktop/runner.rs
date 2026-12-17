@@ -73,9 +73,14 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
         CloseHandle(info.hThread)?;
         Ok((process, info.dwProcessId))
     };
-    let close = |app: Process, hwnd, success| -> Result<()> {
+    let close = |stage: &str, app: Process, hwnd, success| -> Result<()> {
         PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
-        assert_eq!(WaitForSingleObject(*app.0, 8000), WAIT_OBJECT_0);
+        assert_eq!(
+            WaitForSingleObject(*app.0, 8000),
+            WAIT_OBJECT_0,
+            "closing {stage}, window still exists = {}",
+            IsWindow(Some(hwnd)).as_bool()
+        );
         let mut status = 0;
         GetExitCodeProcess(*app.0, &mut status)?;
         assert_eq!(status == 0, success);
@@ -84,7 +89,7 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     let (reading, pid) = start("/read/navigation")?;
     let root = until("reading list", || find(pid));
     assert!(FindWindowExW(Some(root), None, w!("ExactField"), None).is_err());
-    close(reading, root, true)?;
+    close("Reading list", reading, root, true)?;
 
     fs::write(&fixture.0, encode(include_str!("../../letter.contract"))).unwrap();
     let (draft, pid) = start("/")?;
@@ -101,20 +106,20 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     assert!(!value.CurrentIsReadOnly()?.as_bool());
     value.SetValue(&"東京 🦊".into())?;
     assert_eq!(value.CurrentValue()?.to_string(), "東京 🦊");
-    close(draft, root, true)?;
+    close("Letter", draft, root, true)?;
     assert!(value.CurrentValue().is_err());
 
     fs::write(&fixture.0, encode(include_str!("../../journal.contract"))).unwrap();
     let (journal, pid) = start("/stop/Bay")?;
     let root = until("journal", || find(pid));
     check_journal(&client, root)?;
-    close(journal, root, true)?;
+    close("Journal", journal, root, true)?;
 
     fs::write(&fixture.0, encode(include_str!("../../packing.contract"))).unwrap();
     let (packing, pid) = start("/")?;
     let root = until("packing list", || find(pid));
     check_packing(&client, root)?;
-    close(packing, root, true)?;
+    close("Packing", packing, root, true)?;
 
     let review = r#"routes nav:
   edit "/":
@@ -159,7 +164,7 @@ component Review:
         .ElementFromHandle(current)?
         .GetCurrentPatternAs(UIA_ValuePatternId)?;
     assert_eq!(field.CurrentValue()?.to_string(), "First");
-    close(preview, root, true)?;
+    close("restored draft", preview, root, true)?;
 
     fs::write(&fixture.0, encode(include_str!("../../pickup.contract"))).unwrap();
     let (copy, pid) = start("/")?;
@@ -192,14 +197,14 @@ component Review:
         full.Select()?;
         assert_eq!(text.GetSelection()?.GetElement(0)?.GetText(-1)?, expected);
     }
-    close(copy, root, true)?;
+    close("Pickup", copy, root, true)?;
 
     let (bad, pid) = start("/read/navigation")?;
     let dialog = until("refused form URL", || {
         assert!(find(pid).is_none());
         owned(pid, w!("#32770"))
     });
-    close(bad, dialog, false)
+    close("invalid URL dialog", bad, dialog, false)
 }
 
 unsafe fn focused(root: HWND, target: HWND) {

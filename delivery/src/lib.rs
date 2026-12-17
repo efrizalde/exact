@@ -43,7 +43,7 @@ pub use assets::{Asset, Generation};
 #[cfg(not(target_arch = "wasm32"))]
 pub use boot::{BootId, CrashMarker, Launch, PriorTermination, SuspendError, SuspendedLaunch};
 #[cfg(not(target_arch = "wasm32"))]
-pub use store::Delivery;
+pub use store::{Delivery, Selection};
 #[cfg(not(target_arch = "wasm32"))]
 mod assets;
 
@@ -227,6 +227,8 @@ pub enum Error {
     Quarantined,
     #[error("release is no longer staged; discard its late completion")]
     StaleRelease,
+    #[error("the selected release refused the launch input; check the requested destination")]
+    LaunchRefused,
     #[error("staging predates accepted trust metadata; refresh the signed head before activation")]
     StaleTrust,
     #[error("blob is outside this staging or embedded receipt")]
@@ -283,7 +285,7 @@ pub struct DeliveryBootstrap {
     pub embedded_bundle_id: Option<String>,
 }
 
-const BOOTSTRAP_LIMIT: usize = 32 * 1024;
+pub const BOOTSTRAP_LIMIT: usize = 32 * 1024;
 
 /// Validates an update origin URL: HTTPS-only by default, with plaintext `http://`
 /// permitted only on literal loopback IP addresses (`127.0.0.1` / `[::1]`).

@@ -23,6 +23,24 @@ clear the size. For example, a switch can report its natural size when created
 and leave both Contract dimensions automatic. A fixed width or height still
 applies. With one automatic dimension, layout uses the natural aspect ratio.
 
+## Choosing a value on iOS
+
+Use a native segmented control when the app only needs a change of value.
+Pass the selection down as a prop and bind the change handler by name.
+
+```text
+settings-scope mode=scope change=selectScope width="100%" height=44
+```
+
+In the [UIKit module](../../../../apple/tool/tests/settings_rows/modules/apple/SettingsRows.swift),
+each segment has a `UIAction` with a stable accessibility identifier. Its action
+sends the key with `events.change(key)`. Read `mode` on creation and in `setProps`
+so the control reflects a reset or a return from another screen. Applying the
+prop must leave the change handler silent.
+
+Tapping the selected segment again leaves the value unchanged. Keep individual
+buttons when a second press should run an action, such as scrolling back to the top.
+
 ## Activating an iOS settings row
 
 An app can register an inset-grouped `UITableView` as a native view. Give the table

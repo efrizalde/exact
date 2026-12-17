@@ -31,6 +31,9 @@ impl IRawElementProviderSimple_Impl for Provider_Impl {
             | UIA_IsKeyboardFocusablePropertyId
             | UIA_IsControlElementPropertyId
             | UIA_IsContentElementPropertyId => true.into(),
+            UIA_IsOffscreenPropertyId => {
+                exact_windows_editor::tsf::field_offscreen(self.hwnd)?.into()
+            }
             UIA_NamePropertyId => self.label.as_str().into(),
             UIA_ValueValuePropertyId => return Err(E_ACCESSDENIED.into()),
             _ => VARIANT::default(),

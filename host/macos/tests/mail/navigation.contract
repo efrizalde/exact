@@ -145,6 +145,8 @@ component App:
               text "Choose address"
             button commandfor="send-review" command="show-modal" testId="review-send":
               text "Review"
+            button press=cover testId="sheet-fit" position="absolute" top=16 left=220:
+              text "Fit"
             text keys testId="sheet-keys"
             button press=edge("P") pan=slide pancancel=cancelSlide pointerdown=contact pointermove=edge("M") pointerup=edge("U") position="absolute" left=220 top=168 width=160 height=40 testId="picker-row":
               text "Select landmark"
@@ -180,6 +182,9 @@ component App:
                 text "Close"
             scroll id="choices" testId="options-list" position="absolute" inset=0 padding-top="max(96px, var(--exact-safe-area-inset-top, 0px))":
               column height=1200 testId="option-row"
+            column testId="options-window-top" position="absolute" top=0 left=0 width=4 height="env(safe-area-inset-top)" pointer-events="none"
+            button press=cover testId="options-fit" position="absolute" top=16 left=24:
+              text "Fit"
         if e.name == "sent":
           column navigationKey=`${e.id}` position="absolute" inset=0 testId="receipt":
             header:
@@ -247,7 +252,8 @@ component App:
               if editing:
                 button press=edit testId="done":
                   text "Done"
-            scroll id="conversation" testId="contents" width=320 height=200 padding-top=(fixed ? "32px" : minimum ? "max(140px, env(safe-area-inset-top))" : "env(safe-area-inset-top)"):
+            // Switching to fixed top padding leaves this scroll view with no inset readers.
+            scroll id="conversation" testId="contents" width=320 height=200 padding-inline=0 padding-top=(fixed ? "32px" : minimum ? "max(140px, env(safe-area-inset-top))" : "env(safe-area-inset-top)"):
               column height=600:
                 text "Message body" testId="body"
                 textarea(value=draft, input=compose, aria-label="Draft", testId="draft", width=220, height=50)
