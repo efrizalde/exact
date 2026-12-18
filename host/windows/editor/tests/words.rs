@@ -132,9 +132,24 @@ fn seeded_word_steps_match_rich_edit_at_grapheme_stops() -> Result<()> {
     let text = "今日は東京です".encode_utf16().collect::<Vec<_>>();
     let segmenter = japanese::segmenter("und")?;
     assert!(japanese::spans(&segmenter, &text)?.is_empty());
+    let block = "A\n今日は東京です\r\nB";
+    let chars = block.chars();
+    assert_eq!(japanese::prefix(chars.clone(), Some(&segmenter), 5), 5);
+    assert_eq!(japanese::prefix(chars.clone(), None, 500), 4);
+    assert_eq!(japanese::prefix(chars.clone().rev(), None, 500), 3);
+    assert_eq!(
+        japanese::prefix(chars.clone(), Some(&segmenter), 500),
+        chars.count()
+    );
+    assert_eq!(
+        japanese::prefix("あ".repeat(4097).chars(), Some(&segmenter), 4097),
+        4096
+    );
     let neutral = |language: &str| -> Result<bool> {
-        let segmenter = japanese::segmenter(language)?;
-        Ok(segmenter.ResolvedLanguage()? == "und")
+        Ok(matches!(
+            japanese::segmenter(language)?,
+            japanese::Rules::Neutral
+        ))
     };
     let chinese = neutral("zh-CN")?;
     let japanese = neutral("ja-JP")?;
@@ -300,6 +315,60 @@ fn seeded_paragraph_stops_ignore_wraps_and_preserve_hard_breaks() -> Result<()> 
 }
 
 #[test]
+fn seeded_paragraph_steps_match_the_keyboard() -> Result<()> {
+    let text = "🦊\r\n\nab\r\n";
+    let store = at(text, 0);
+    assert!(store.span_paragraphs(1, 1, false).is_err());
+    for (point, count, dest, moved) in [
+        (0, i32::MAX, 9, 3),
+        (9, i32::MIN, 0, -3),
+        (3, 2, 5, 2),
+        (3, -1, 0, -1),
+        (4, 1, 5, 1),
+        (5, -1, 4, -1),
+        (6, -2, 4, -2),
+        (8, 6, 9, 1),
+        (9, 1, 9, 0),
+        (0, -1, 0, 0),
+    ] {
+        assert_eq!(store.span_paragraphs(point, count, false)?, (dest, moved));
+        assert_eq!(store.span_lines(point, count, false)?, (dest, moved));
+        store.select_span(point..point)?;
+        let motion = if count > 0 {
+            Motion::ParagraphDown
+        } else {
+            Motion::ParagraphUp
+        };
+        let presses = count.unsigned_abs().min(u16::MAX as u32) as u16;
+        store.advance(motion, true, presses)?;
+        assert_eq!(store.selection(), point.min(dest)..point.max(dest));
+        assert_eq!(store.caret_offset(), dest);
+    }
+    // A nonempty range needs text at its destination.
+    assert_eq!(store.span_paragraphs(0, i32::MAX, true)?, (5, 2));
+    assert_eq!(store.span_paragraphs(5, 1, true)?, (5, 0));
+    assert_eq!(store.span_paragraphs(6, 0, false)?, (6, 0));
+    let last = at(&(text.to_owned() + "界"), 0);
+    assert_eq!(last.span_paragraphs(0, i32::MAX, true)?, (9, 3));
+    assert_eq!(last.span_paragraphs(0, i32::MAX, false)?, (10, 4));
+    assert_eq!(at("", 0).span_paragraphs(0, i32::MAX, true)?, (0, 0));
+    Ok(())
+}
+
+#[test]
+fn seeded_document_move_keeps_a_nonempty_range_at_the_end() -> Result<()> {
+    let store = at("ab\n🦊", 0);
+    let jump = |at, count, expand| store.span_move(at, SpanUnit::Document, count, expand);
+    assert_eq!(jump(0, i32::MAX, true)?, (0, 0));
+    assert_eq!(jump(0, i32::MAX, false)?, (5, 1));
+    assert_eq!(jump(2, 0, false)?, (2, 0));
+    assert_eq!(jump(5, 1, false)?, (5, 0));
+    assert_eq!(jump(5, i32::MIN, false)?, (0, -1));
+    assert!(jump(4, 1, false).is_err());
+    Ok(())
+}
+
+#[test]
 fn seeded_word_stops_track_same_length_edits_and_undo() -> Result<()> {
     let store = at("one abc", 7);
     store.enable_history();
@@ -415,7 +484,12 @@ fn seeded_word_counts_cross_whole_lines_like_individual_steps() -> Result<()> {
         "a".repeat(4500),
         rows.repeat(90)
     );
-    let single = at(&text, 0);
+    compare_counts(&text)?;
+    compare_counts(&kana_note().repeat(4))
+}
+
+fn compare_counts(text: &str) -> Result<()> {
+    let single = at(text, 0);
     let mut stops = vec![0];
     let end = text.encode_utf16().count();
     while *stops.last().unwrap() != end {
@@ -425,7 +499,7 @@ fn seeded_word_counts_cross_whole_lines_like_individual_steps() -> Result<()> {
         stops.push(next);
     }
     for first in [0, 1, stops.len() / 2, stops.len() - 2, stops.len() - 1] {
-        let store = at(&text, stops[first]);
+        let store = at(text, stops[first]);
         for n in [i32::MIN, -1601, -257, 257, 1601, i32::MAX] {
             for expand in [false, true] {
                 let last = stops.len() - 1 - usize::from(expand);

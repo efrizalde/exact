@@ -337,15 +337,26 @@ fn is_widget_fence_lang(lang: &str) -> bool {
 /// are their own segments; text between them is one segment, or several of at most `limit`
 /// bytes where a block boundary allows it (zero is no limit).
 pub fn segments<'a>(source: &'a str, limit: usize) -> Vec<Segment<'a>> {
-    segments_inner(source, limit, false)
+    segments_inner::<false>(source, limit, false)
 }
 
 /// Like [`segments`], and also splits non-widget fenced code blocks into [`Segment::Fence`].
 pub fn segments_with_fences<'a>(source: &'a str, limit: usize) -> Vec<Segment<'a>> {
-    segments_inner(source, limit, true)
+    segments_inner::<false>(source, limit, true)
 }
 
-fn segments_inner<'a>(source: &'a str, limit: usize, split_fences: bool) -> Vec<Segment<'a>> {
+/// Split out only tables. Figures and fences stay in the surrounding Markdown
+/// so a text reader can render their captions, code and paragraph breaks.
+pub fn table_segments(source: &str) -> Vec<Segment<'_>> {
+    segments_inner::<true>(source, 0, false)
+}
+
+// Specialize the web reader so it need not link the figure and widget exporters.
+fn segments_inner<'a, const TABLES_ONLY: bool>(
+    source: &'a str,
+    limit: usize,
+    split_fences: bool,
+) -> Vec<Segment<'a>> {
     let blocks = crate::block::scan(source);
     let mut out = Vec::new();
     let mut text: Option<std::ops::Range<usize>> = None;
@@ -357,8 +368,8 @@ fn segments_inner<'a>(source: &'a str, limit: usize, split_fences: bool) -> Vec<
     let mut idx = 0usize;
     while idx < blocks.len() {
         let block = &blocks[idx];
-        // Handle fenced widget blocks (always) and generic fenced blocks (when `split_fences`).
-        if block.kind == BlockKind::Fence && block.group.start == block.range.start {
+        if !TABLES_ONLY && block.kind == BlockKind::Fence && block.group.start == block.range.start
+        {
             let open_line = &source[block.range.clone()];
             let info = open_line
                 .trim_start_matches(' ')
@@ -397,6 +408,10 @@ fn segments_inner<'a>(source: &'a str, limit: usize, split_fences: bool) -> Vec<
         }
         let line = block.content.first().map(|r| source[r.clone()].trim());
         let alone = match (&block.kind, line) {
+            (BlockKind::Table, _) => Some(Segment::Table {
+                rows: table_rows(source, block).collect(),
+            }),
+            _ if TABLES_ONLY => None,
             (BlockKind::Embed, Some(line)) => figure(line).and_then(|(caption, target, _)| {
                 embed(&target).map(|embed| Segment::Embed { caption, embed })
             }),
@@ -406,9 +421,6 @@ fn segments_inner<'a>(source: &'a str, limit: usize, split_fences: bool) -> Vec<
             (BlockKind::Image, Some(line)) => {
                 figure(line).map(|(caption, src, _)| Segment::Image { caption, src })
             }
-            (BlockKind::Table, _) => Some(Segment::Table {
-                rows: table_rows(source, block).collect(),
-            }),
             _ => None,
         };
         if let Some(segment) = alone {
@@ -534,6 +546,24 @@ fn plain_in(source: &str, within: std::ops::Range<usize>, atoms: &crate::Atoms) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_segments_keep_other_blocks_in_their_source_context() {
+        let intro = "![chart](plot.png)\n\nA paragraph";
+        let table = "| A | B |\n| - | - |\n| 1 | 2 |";
+        let end = "```widget\n| x | y |\n| - | - |\n```\n\n![clip](file.mp4)";
+        let source = format!("{intro}\n\n{table}\n\n{end}");
+        assert_eq!(
+            table_segments(&source),
+            [
+                Segment::Text(intro),
+                Segment::Table {
+                    rows: vec![vec!["A", "B"], vec!["1", "2"]]
+                },
+                Segment::Text(end),
+            ]
+        );
+    }
 
     #[test]
     fn standalone_figure_and_inline_image_decode_escaped_destination_identically() {

@@ -1,4 +1,4 @@
-check = "cargo test --release -p exact-text --test walk_and_tight -- --ignored --exact bench_walk_vs_layout --nocapture"
+check = "cargo test --release -p exact-text --test walk_and_tight --test unicode_conformance -- --ignored --exact bench_walk_vs_layout all_grapheme_restarts_forget_the_prefix --nocapture"
 
 gate = false
 daily = true
@@ -7,4 +7,4 @@ platform = "linux"
 package = "exact-text"
 paths = ["text/engine", "layout"]
 
-reason = "Compare the cost of walking line breaks with the cost of laying out the same paragraphs."
+reason = "Compare the cost of walking line breaks with the cost of laying out the same paragraphs. Check grapheme restarts for every scalar and reachable state."

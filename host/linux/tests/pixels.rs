@@ -162,7 +162,7 @@ fn seeded_distant_text_never_computes_pixels_outside_the_clip() {
     let mut paper = Frame::new(80, 48, 0xffffffff);
     let clip = Clip::to(paper.bounds().inset([5, 5, 5, 5]));
     let blank = paper.clone();
-    for (x, y) in [(0, i32::MAX), (i32::MAX, 6), (i32::MAX, -48)] {
+    for (x, y) in [(0, i32::MAX), (i32::MAX, 6), (i32::MAX, -48), (i32::MIN, 6)] {
         paper.text("Ticket 9", x, y, 2, clip, 0x123456ff);
         assert_eq!(paper, blank);
     }
@@ -211,7 +211,8 @@ fn seeded_opaque_text_agrees_with_individual_clipped_dots() {
     let text = "Guest 718 gJy AZ! ?";
     for round in [None, Some((area, [(14, 14); 4]))] {
         let clip = Clip { rect: area, round };
-        for (x, y) in [(3, 1), (4, 11), (-5, -4), (60, 3)] {
+        // At -16 the G is hidden, but the last column of the e reaches the clip.
+        for (x, y) in [(3, 1), (4, 11), (-5, -4), (60, 3), (-16, 1)] {
             for ink in [0x445566ff, 0x12345680] {
                 let mut expected = Frame::new(147, 32, 0xbaf011ff);
                 let mut actual = expected.clone();
@@ -239,6 +240,51 @@ fn seeded_opaque_text_agrees_with_individual_clipped_dots() {
                     "glyph mismatch at ({x}, {y}), {ink:x}, {round:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn seeded_corner_cuts_match_pixel_centres() {
+    use exact_linux::frame::{Clip, Rect};
+
+    for (rx, ry) in [
+        (1, 1),
+        (17, 17),
+        (35, 12),
+        (12, 35),
+        (128, 128),
+        (129, 129),
+        (129, 13),
+        (13, 129),
+        (13, 65536),
+        (65536, 65536),
+        (65536, 48000),
+    ] {
+        let rect = Rect {
+            x: -rx,
+            y: 0,
+            w: 2 * rx,
+            h: 2 * ry,
+        };
+        let clip = Clip {
+            rect,
+            round: Some((rect, [(rx, ry); 4])),
+        };
+        let mut above = clip;
+        above.rect.y = -1;
+        assert_eq!(above.columns(-1, -rx, rx), (0, 0));
+        for y in 0..2 * ry {
+            let (left, right) = clip.columns(y, -rx, rx);
+            let inside = |x: i32| {
+                let dx = i128::from(2 * x + 1) * i128::from(ry);
+                let dy = i128::from(2 * (y - ry) + 1) * i128::from(rx);
+                dx * dx + dy * dy <= (2 * i128::from(rx) * i128::from(ry)).pow(2)
+            };
+            assert!((0..=rx).contains(&right));
+            assert_eq!(left, -right);
+            assert!(!inside(right));
+            assert!(right == 0 || inside(right - 1));
         }
     }
 }

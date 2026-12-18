@@ -12,6 +12,7 @@
 | Id | Statement | Check | Status |
 |---|---|---|---|
 | `1231/pixels` | Where exact2's CPU painter drew a flat colour this host draws that colour, and where it blended an edge this host draws a flat colour beside it (D3). | `cargo test -p exact-linux --test pixels frames_agree_with_exact2s_cpu_painter` | holds |
+| `1231/corner-cut` | The first and last pixel centres on each rounded row are inside the ellipse even when the visible corner is a small part of the box (D3). | `cargo test -p exact-linux --test pixels seeded_corner_cuts` | holds |
 | `1231/compact-fill` | A desktop ground stored in one word agrees with a full image on reads, export, scaling and subsequent drawing (D3). | `cargo test -p exact-linux --test pixels seeded_compact_fill` | holds |
 | `1231/remote` | The arrows move the focus by the rules of LLP 1115.001.003 D4, on the cases exact2 holds its own remote to (D4). | `cargo test -p exact-linux --test remote` | holds |
 | `1231/shown` | A key reaches only what the presented frame shows (D2). | `cargo test -p exact-linux --test session a_button_not_yet_shown_takes_no_key` | holds |
@@ -80,7 +81,7 @@ These are the system interface's own rules, from its guide to writing an app (`d
     Compare the collected fills with software pixels at odd and even
     sizes (`seeded_projected_circles_fit_before_clipping_and_preserve_empty_scrollers`).
   - Borrow the children when their paint ranks are nondecreasing. A missing rank is zero. On an inversion, sort a copy stably so ties keep source order. Check the fill sequence with and without an inversion.
-  - Text below the clip needs no line breaking. Wrapped text can overflow the box above the clip. Each extra line consumes at least one byte. Skip wrapping when even one line per byte plus the first line, at the scaled cell height, cannot reach the clip. Otherwise test each scaled line against the clip. Stop looking up glyphs once the pen reaches the clip's right edge. Partially visible lines keep the same pixels as a full draw cropped to the clip.
+  - Text below the clip needs no line breaking. Wrapped text can overflow the box above the clip. Each extra line consumes at least one byte. Skip wrapping when even one line per byte plus the first line, at the scaled cell height, cannot reach the clip. Otherwise test each scaled line against the clip. If all 16 scaled columns of a glyph lie left of the clip, advance the pen without painting its dots. Stop looking up glyphs once the pen reaches the clip's right edge. Partially visible lines keep the same pixels as a full draw cropped to the clip.
   - For opaque text at scale one, a glyph cell that fits wholly inside a rectangular clip writes its ink bits directly. Compare the result with single-dot fills, including the fallback at clipped edges, rounded corners, and partial alpha.
   - Each edge of a box is moved to the nearest pixel boundary, so boxes that share an edge in layout share it on the display. A pixel is in a shape when its centre is. Nothing is antialiased.
     Round edges, corner radii and border widths to whole layout pixels,
@@ -88,6 +89,11 @@ These are the system interface's own rules, from its guide to writing an app (`d
     widening to add the signed half pixel. The next smaller value than
     half a pixel must still round to zero
     (`seeded_pixel_snap_preserves_half_steps_and_saturates`).
+  - Scan at most 128 columns to find a corner's inset. For a wider
+    corner or a vertical radius above 65,535 pixels, solve the ellipse
+    at the row centre with a 128-bit integer square root. Count odd
+    half-pixel distances up to that reach. A small clip on a large box
+    then costs bounded work per visible row and the products fit.
   - For opaque fills with four equal corners under a rectangular clip, fit the radii once. Each row has equal insets on both sides. Write the intersection of that span and the visible rectangle. The filled pixels must match those selected by inversion, including a clipped or oversized corner.
   - A presenter can collect opaque fills with equal circular corners under rectangular clips. Keep the fitted radius, unclipped box and visible edges in paint order. Cap the list at 65,536 and the longest box edge at 16,384 pixels so doubled distances fit the shader's integer arithmetic. At the first unsupported draw or exceeded bound, replay the prefix into the frame and finish there in the same walk. Input and scroll records are collected on either path.
   - A window can pair its own measurer with a [native label painter](../host/linux/src/paint.rs).

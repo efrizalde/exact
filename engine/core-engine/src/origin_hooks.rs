@@ -100,21 +100,32 @@ where
 
     /// Only actions that read geometry need the current root-relative frames.
     pub(super) fn sync_geometry_frames(&mut self) {
-        let Some(session) = &self.session else {
-            return;
-        };
-        if !session.needs_geometry(self.admitted.used()) {
+        if let Some(session) = &mut self.session {
+            Self::refresh_frames(session, &mut self.view, &self.inspect, &self.admitted);
+        }
+    }
+
+    pub(super) fn refresh_frames(
+        session: &mut Session<DATA, SELECT>,
+        view: &mut PublicationState<SELECT>,
+        _inspect: &InspectionState,
+        admitted: &Admitted<DATA, SELECT>,
+    ) {
+        use exact_core::scene_delta::StringProperty;
+        use std::collections::BTreeMap;
+        let epoch = session.core().scene_base().head;
+        if !session.needs_geometry(admitted.used()) {
             return;
         }
         // A hostless session can run actions without ever taking a revision.
-        // Read the same settled boxes as a layout assertion in that case.
         #[cfg(all(feature = "development", not(exact_core_product)))]
         let walked;
-        let tables = match &self.view.last {
-            Some(view) => &view.tables,
+        let tables = match &view.last {
+            Some(_) if view.frame_epoch == Some(epoch) => return,
+            Some(last) => &last.tables,
             #[cfg(all(feature = "development", not(exact_core_product)))]
-            None if self.inspect.dev.is_some() => {
-                let Ok(Some(current)) = self.walk() else {
+            None if _inspect.dev.is_some() => {
+                let Ok(current) = Self::walked(session, view, _inspect.dev.as_deref()) else {
                     return;
                 };
                 walked = current;
@@ -122,17 +133,6 @@ where
             }
             None => return,
         };
-        let session = self.session.as_mut().expect("open session");
-        Self::read_action_frames(session, &self.view.numbers, tables);
-    }
-
-    pub(crate) fn read_action_frames(
-        session: &mut Session<DATA, SELECT>,
-        numbers: &exact_core::scene_names::NodeNumbers,
-        tables: &exact_scene::Tables,
-    ) {
-        use exact_core::scene_delta::StringProperty;
-        use std::collections::BTreeMap;
         let reader = session.reader();
         let mut origins = BTreeMap::new();
         let mut layout = BTreeMap::new();
@@ -185,7 +185,7 @@ where
             }
             // Only descendants travel with the document, in the port's own axes.
             let [across, down] = if node.flags & exact_scene::flag::SCROLLS != 0 {
-                Self::travel(session, numbers, row.id)
+                Self::travel(session, &view.numbers, row.id)
             } else {
                 [0.; 2]
             };
@@ -196,6 +196,7 @@ where
             }
         }
         session.set_action_frames(layout, transformed);
+        view.frame_epoch = view.last.as_ref().map(|_| epoch);
     }
 
     /// How far a scroller's content has travelled across and down.
@@ -260,8 +261,8 @@ where
                 &self.view.covered,
             );
         }
-        let webpage_origin = self.window.webpage_origin.clone();
-        let (did_reset, opened) = Self::collect_window_commit(session, webpage_origin.as_deref());
+        let (did_reset, opened) =
+            Self::collect_window_commit(session, &mut self.view, &self.window);
         self.view.status.changed(routed);
         self.apply_window_commit(routed, did_reset, opened);
         Ok(())
@@ -324,7 +325,6 @@ where
             return Verdict::Ended;
         };
         let index = self.log.forgotten + self.log.turns.len() as u64;
-        let webpage_origin = self.window.webpage_origin.clone();
         match session.write_slots(writes, journal_lines) {
             Ok(changed) => {
                 let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
@@ -339,7 +339,7 @@ where
                     );
                 }
                 let (did_reset, opened) =
-                    Self::collect_window_commit(session, webpage_origin.as_deref());
+                    Self::collect_window_commit(session, &mut self.view, &self.window);
                 self.view.status.changed(routed);
                 let recorded: Vec<Write> = changed
                     .into_iter()
@@ -476,73 +476,45 @@ where
         }
     }
 
-    /// Return all currently mounted scrollable (`List` or `ScrollView`) host node IDs in preorder.
-    pub fn scrollable(&self) -> Vec<u32> {
-        let Some(session) = self.session.as_ref() else {
-            return Vec::new();
-        };
-        let core = session.core();
-        let reader = session.reader();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        let mut out = Vec::new();
-        while let Some(slot) = stack.pop() {
-            let is_scroll = self
-                .view
-                .sites
-                .site(core, slot)
-                .filter(|(_, s)| s.declaration != exact_core_plan::lists::VIEW)
-                .is_some_and(|(_, s)| {
-                    let kind = self.plan.node(exact_plan::NodesId(s.declaration)).node_type;
-                    kind == exact_core_plan::vocab::NodeType::List as u8
-                        || kind == exact_core_plan::vocab::NodeType::ScrollView as u8
-                });
-            if is_scroll {
-                if let Some(host_id) = reader.number(slot) {
-                    out.push(host_id);
-                }
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
-        }
-        out
+    pub(super) fn mounted_slots<'a>(
+        &self,
+        reader: &'a exact_core::scene_delta::ReaderProjection,
+    ) -> impl Iterator<Item = exact_core::SlotId> + 'a {
+        let mut stack: Vec<_> = self.view.sites.roots.iter().rev().copied().collect();
+        std::iter::from_fn(move || {
+            let slot = stack.pop()?;
+            let children = reader.child_order(slot);
+            stack.extend((0..children.len()).rev().filter_map(|i| children.get(i)));
+            Some(slot)
+        })
     }
 
-    /// Return all currently mounted image (`NodeType::Image`) host node IDs in preorder.
-    pub fn image_nodes(&self) -> Vec<u32> {
+    fn mounted_nodes(&self, kinds: &[u8]) -> Vec<u32> {
         let Some(session) = self.session.as_ref() else {
             return Vec::new();
         };
-        let core = session.core();
         let reader = session.reader();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        let mut out = Vec::new();
-        while let Some(slot) = stack.pop() {
-            let is_image = self
-                .view
-                .sites
-                .site(core, slot)
-                .filter(|(_, s)| s.declaration != exact_core_plan::lists::VIEW)
-                .is_some_and(|(_, s)| {
-                    self.plan.node(exact_plan::NodesId(s.declaration)).node_type
-                        == exact_core_plan::vocab::NodeType::Image as u8
-                });
-            if is_image {
-                if let Some(host_id) = reader.number(slot) {
-                    out.push(host_id);
+        self.mounted_slots(&reader)
+            .filter_map(|slot| {
+                let (_, site) = self.view.sites.site(session.core(), slot)?;
+                if kinds.contains(&site.node_type) {
+                    reader.number(slot)
+                } else {
+                    None
                 }
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
-        }
-        out
+            })
+            .collect()
+    }
+
+    /// Return mounted lists and scroll views in display order.
+    pub fn scrollable(&self) -> Vec<u32> {
+        use exact_core_plan::vocab::NodeType;
+        self.mounted_nodes(&[NodeType::List as u8, NodeType::ScrollView as u8])
+    }
+
+    /// Return mounted images in display order.
+    pub fn image_nodes(&self) -> Vec<u32> {
+        self.mounted_nodes(&[exact_core_plan::vocab::NodeType::Image as u8])
     }
 
     /// Replay a journaled event (preserving admitted observation generation mapping when active).

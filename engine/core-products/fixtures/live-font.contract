@@ -1,0 +1,13 @@
+component App:
+  state shown = false
+  state n = 23
+  action show:
+    shown = true
+  action change:
+    n = 21.375
+  view:
+    column:
+      button "Open" press=show testId="open"
+      button "Change" press=change testId="change"
+      if shown:
+        text "Today" testId="title" font-size=`min(2rem, clamp(20px, 6vw, ${n}px))`

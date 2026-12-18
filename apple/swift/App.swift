@@ -106,6 +106,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
     }
     prepareAppTransport(controller)
+    observeWallClock(controller)
     #if FIELD_KEYS
       let window = KeyWindow(windowScene: scene)
     #else
@@ -134,6 +135,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
   func sceneWillEnterForeground(_ scene: UIScene) {
     guard let screen = window?.rootViewController as? ScreenController else { return }
+    refreshWallClock(screen)
     screen.sessions.forEach { $0.syncWindowAuthFence() }
     observeLaunchForeground(screen)
   }
@@ -214,6 +216,9 @@ func openKeyboardMinY(in host: UIView) -> CGFloat? {
   dockedKeyboardFrame(in: host)?.minY
 }
 
+@MainActor @inline(__always) private func observeWallClock<T: UIViewController>(_: T) {}
+@MainActor @inline(__always) private func refreshWallClock<T: UIViewController>(_: T) {}
+
 @MainActor private func makeWindowScreen<T: UIScene>(_: T) -> ScreenController {
   ScreenController()
 }
@@ -224,6 +229,8 @@ class ScreenController: LaunchScreen {
   var rootedLaunch = false
   var restorationActivity: NSUserActivity?
   var sessions: [SessionView] = []
+  // The first session can paint before its sibling has been added.
+  var soleSession: SessionView? { count == 1 && sessions.count == 1 ? sessions.first : nil }
   #if RESIDENT
     var listener: ResidentListener?
   #endif
@@ -261,7 +268,11 @@ class ScreenController: LaunchScreen {
     // Every later layout carries the platform's size, safe area and text size to the sessions.
     guard sessions.isEmpty else {
       #if VIEWPORT
-        sessions.forEach { fitViewport($0, cover: $0.viewportCover) }
+        for session in sessions {
+          let size = session.bounds.size
+          fitViewport(session, cover: session.viewportCover)
+          if session.bounds.size != size { flushWindowOwner(session) }
+        }
         return
       #else
         return resized(
@@ -327,6 +338,22 @@ class ScreenController: LaunchScreen {
     }
   }
   #if VIEWPORT
+    override func viewWillTransition(
+      to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator
+    ) {
+      super.viewWillTransition(to: size, with: coordinator)
+      guard
+        rotatesViewport(from: view.bounds.size, to: size, transform: coordinator.targetTransform)
+      else { return }
+      for session in sessions where usesOwnerViewport(session) {
+        let prior = session.bounds.size
+        session.rotatingFrom = prior
+        coordinator.animate(alongsideTransition: nil) { [weak session] _ in
+          if session?.rotatingFrom == prior { session?.rotatingFrom = nil }
+        }
+      }
+    }
+
     func fitViewport(_ session: SessionView, cover: Bool) {
       let raw =
         cover || usesOwnerViewport(session) ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
@@ -497,6 +524,15 @@ class ScreenController: LaunchScreen {
   }
 #endif
 #if NAVIGATION || ALERTS
+  extension UIViewController {
+    var inPresentedSheet: Bool {
+      // UIKit can supply sheet configuration before anything is presented.
+      guard let nav = navigationController else { return false }
+      return nav.presentingViewController?.presentedViewController === nav
+        && nav.presentationController is UISheetPresentationController
+    }
+  }
+
   final class SceneContent: UIView {
     weak var host: SessionView? {
       didSet {
@@ -518,6 +554,27 @@ class ScreenController: LaunchScreen {
       }
     #endif
     #if NAVIGATION
+      override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window == nil, let host,
+          let nav = (next as? UIViewController)?.navigationController,
+          let group = host.modals.group(of: nav),
+          let root = host.snapshot?.entries.first(where: { $0.modal_group == group }),
+          root.presentation == ScenePresentation.sheet.rawValue,
+          let generation = host.snapshot?.node(root.node)?.generation
+        else { return }
+
+        // UIKit can detach a sheet without reporting dismissal. A covered sheet also
+        // leaves the window, but keeps its presenter after the transition.
+        let owner = host.modals.dismissalOwners[group] ?? (root.visit, root.node, generation)
+        DispatchQueue.main.async { [weak host, weak nav] in
+          guard let host, let nav, host.modals.navigation[group] === nav,
+            nav.presentingViewController == nil, nav.viewIfLoaded?.window == nil
+          else { return }
+          host.finishSheetDismissal(group, owner)
+        }
+      }
+
       override func layoutSubviews() {
         super.layoutSubviews()
         if let host { sceneContentDidLayoutHook(host, self) }
@@ -578,6 +635,7 @@ private func sceneContentDidLayoutHook<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func keepsViewportHeight<T: UIView>(_: T) -> Bool { false }
 @inline(__always)
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
+@inline(__always) private func flushWindowOwner<T: UIView>(_: T) {}
 @inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
 @inline(__always)
 private func prepareKeyboardHost<S: UIViewController>(_: S) {}

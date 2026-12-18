@@ -53,14 +53,7 @@ fn is_route_each(node: &Node, slot: &str) -> bool {
     let Node::Each { list, body, .. } = node else {
         return false;
     };
-    let stack = match list {
-        Expr::Call(f, args, _) => {
-            f == "stack" && matches!(args.as_slice(), [Expr::Ident(name, _)] if name == slot)
-        }
-        Expr::Member(_, field, _) => field == "stack",
-        _ => false,
-    };
-    stack && holds_route(body)
+    crate::inline::routes::is_stack_list(list, slot) && holds_route(body)
 }
 
 fn holds_route(nodes: &[Node]) -> bool {

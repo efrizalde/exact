@@ -2,7 +2,7 @@
 
 Generated from `cli/tables/operations.toml`; do not edit. `exact help <verb>` prints a verb's entry and `exact ops <verb> --json` its input and output schemas. Refusals are explained in [the diagnostic reference](../diag/REFERENCE.md).
 
-## exact
+### exact
 
 ```text
 exact: Exact's one command.
@@ -77,11 +77,45 @@ Exit codes: 0 pass, 1 findings, 2 usage, 3 environment, 4 internal error.
 
 The parser's refusals, for every verb: [`cli.missing-verb`](../diag/REFERENCE.md#cli.missing-verb), [`cli.unknown-verb`](../diag/REFERENCE.md#cli.unknown-verb), [`cli.host-unsupported`](../diag/REFERENCE.md#cli.host-unsupported), [`cli.unexpected-argument`](../diag/REFERENCE.md#cli.unexpected-argument), [`cli.missing-argument`](../diag/REFERENCE.md#cli.missing-argument), [`cli.unknown-flag`](../diag/REFERENCE.md#cli.unknown-flag), [`cli.argument-encoding`](../diag/REFERENCE.md#cli.argument-encoding), [`cli.argument-malformed`](../diag/REFERENCE.md#cli.argument-malformed), [`cli.output-failed`](../diag/REFERENCE.md#cli.output-failed), [`cli.internal`](../diag/REFERENCE.md#cli.internal).
 
-## Build for the web
+### Build for the web
 
 Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [website guide](../web/AUTHORING.md).
 
-## `help`
+### Terminal apps
+
+`exact tui dev terminal.contract app.ts` runs a terminal app with live reload, and `exact tui build terminal.contract app.ts -o my-app` writes it as one executable. Follow the [terminal guide](https://exact.expo.dev/docs/platforms/terminal) to install `exact-tui-build`, the runner for `exact tui`.
+
+### The Contract compiler
+
+`contract` compiles and inspects Contract files without a host. From the root of the checkout, run `cargo run --locked -p contract -- <verb>`. `contract --help` lists every verb.
+
+| Verb | What it does |
+| --- | --- |
+| `contract build <file.contract> --json` | Compiles a file and its imports and prints the diagnostics. `[]` means there are none. |
+| `contract vocab [<name>]` | Prints the [Contract lookup card](../contract/reference/CARD.md), or the entry for one function, tag, style or concept. |
+| `contract migrate <file.contract>` | Rewrites the Exact 2 spellings in one file in place. See [Migrate from Exact 2](https://exact.expo.dev/docs/migrate#update-contract-files). |
+| `contract forma check <app>` | Checks the app's design tokens. See [Forma's commands](https://exact.expo.dev/docs/learn/forma#commands). |
+| `contract types <file.contract> [-o app.d.ts]` | Writes the TypeScript types of the file's data shapes. |
+| `contract rust <file.contract> [-o shapes.rs]` | Writes the Rust structs of the file's data shapes. |
+| `contract symbols <file.contract>` | Prints each definition and reference in the file and its imports, with its file, line and column, as JSON. |
+| `contract preflight <app-directory> [--target <host>]` | Checks offline that `app.json` lists each package the app uses, with the grants, configuration and permissions it needs. |
+| `contract verify <file.contract>` | Checks the properties in the app’s test file during tests and generated runs. See [State properties](https://exact.expo.dev/docs/learn/testing#state-properties). |
+
+### Verbs by section
+
+- [Help and feedback](#help-and-feedback): [`help`](#help), [`version`](#version), [`ops`](#ops), [`explain`](#explain), [`governs`](#governs), [`feedback`](#feedback)
+- [Set up and develop](#set-up-and-develop): [`setup`](#setup), [`update`](#update), [`dev`](#dev), [`module`](#module), [`migrate`](#migrate)
+- [Check, format and fix](#check-format-and-fix): [`check`](#check), [`fmt`](#fmt), [`fix`](#fix)
+- [Drive a session](#drive-a-session): [`open`](#open), [`press`](#press), [`type`](#type), [`back`](#back), [`scroll`](#scroll), [`clock`](#clock), [`wait`](#wait), [`show`](#show), [`close`](#close)
+- [Inspect and edit](#inspect-and-edit): [`select`](#select), [`deselect`](#deselect), [`provenance`](#provenance), [`lookup`](#lookup), [`inspect`](#inspect), [`style`](#style), [`set-token`](#set-token), [`set-style`](#set-style), [`undo`](#undo)
+- [Requests, records and checkpoints](#requests-records-and-checkpoints): [`requests`](#requests), [`answer`](#answer), [`record`](#record), [`why`](#why), [`checkpoint`](#checkpoint), [`reopen`](#reopen), [`leases`](#leases), [`handles`](#handles)
+- [Studio scenarios](#studio-scenarios): [`studio declare`](#studio-declare), [`studio select`](#studio-select), [`studio deselect`](#studio-deselect), [`studio input`](#studio-input), [`studio edit`](#studio-edit), [`studio tick`](#studio-tick), [`studio show`](#studio-show)
+- [Test and verify](#test-and-verify): [`test`](#test), [`verify`](#verify)
+- [Build and release](#build-and-release): [`build`](#build), [`release`](#release), [`push`](#push), [`symbolicate`](#symbolicate)
+
+## Help and feedback
+
+### `help`
 
 ```text
 exact help: Print help for exact or for one verb.
@@ -127,7 +161,7 @@ Its result, when it passes:
 }
 ```
 
-## `version`
+### `version`
 
 ```text
 exact version: Print exact's version.
@@ -181,7 +215,7 @@ Its result, when it passes:
 }
 ```
 
-## `ops`
+### `ops`
 
 ```text
 exact ops: Print the operation table and each operation's schemas.
@@ -415,7 +449,7 @@ Its result, when it passes:
 }
 ```
 
-## `explain`
+### `explain`
 
 ```text
 exact explain: Explain a diagnostic id, with a failing and a repaired example.
@@ -529,181 +563,7 @@ Its result, when it passes:
 }
 ```
 
-## `fix`
-
-```text
-exact fix: Apply the machine-applicable fixes in a file of records.
-
-Usage: exact fix <records> [--dry-run]
-
-Reads a result envelope (any `exact <verb> --json`) or a JSON array of
-diagnostic records, and applies every machine-applicable edit, consequences'
-included. Each file is decided on its own: replaced atomically with all its
-edits, or left as it was. Every edit is listed with its outcome and reason.
-Command fixes are not run; they are next commands, with their applicability.
-
-Hosts: none; it takes no host.
-Target: <records>, required. The file of records, or of an envelope, to apply (`-` reads stdin).
-Flags:
-  --dry-run  Rehearse every step but the rename; change no file.
-Global flags: --json, --strict, --help.
-Side effects: writes-files.
-Progress: none. Cancellation: per-file.
-Refusals: fix.records-malformed, fix.io-failed, fix.stale-revision, fix.edit-invalid, fix.not-machine-applicable, fix.unrepaired, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "$defs": {
-    "fix_outcome": {
-      "enum": [
-        "applied",
-        "would-apply",
-        "skipped",
-        "failed"
-      ]
-    },
-    "fix_reason": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "detail": {
-              "type": "string"
-            },
-            "id": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "id",
-            "detail"
-          ],
-          "type": "object"
-        }
-      ],
-      "description": "Why it was skipped or failed; null when applied or it would be."
-    }
-  },
-  "additionalProperties": false,
-  "description": "`exact fix` lists every edit of every record, consequences included, as one item with one outcome: applied, would-apply, skipped or failed, with a reason that names a diagnostic id. An edit that is not machine-applicable is skipped. Each file is decided on its own, all its edits or none: one that is not a regular file (a directory, FIFO, socket, device, or nothing) is skipped without being opened, as is one with a second hard link (Unix only: on Windows the standard library does not give the count, and there is no check); one whose content is not the revision its edits name is skipped as stale; one whose edits do not fit or overlap is skipped. Otherwise the new content is written into a copy of the file, which keeps its mode (and on macOS its ACLs and extended attributes; the owner only when the process may set it), checked, and renamed over it: interrupted, the file is wholly old or wholly new. An I/O error fails the file and leaves it as it was. A dry run rehearses every step but the rename. The verdict is findings when any item is skipped or failed, or when an error record is left that no applied edit repairs.",
-  "properties": {
-    "counts": {
-      "additionalProperties": false,
-      "description": "How many items had each outcome.",
-      "properties": {
-        "applied": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "failed": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "skipped": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "would_apply": {
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "applied",
-        "would_apply",
-        "skipped",
-        "failed"
-      ],
-      "type": "object"
-    },
-    "dry_run": {
-      "type": "boolean"
-    },
-    "files": {
-      "description": "The items grouped by file and outcome, in order of first appearance: a file has two rows only when it holds edits that need a reader beside machine-applicable ones.",
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "description": "How many items it groups.",
-            "minimum": 1,
-            "type": "integer"
-          },
-          "outcome": {
-            "$ref": "#/$defs/fix_outcome"
-          },
-          "path": {
-            "description": "The first spelling of the file among its items.",
-            "type": "string"
-          },
-          "reason": {
-            "$ref": "#/$defs/fix_reason"
-          }
-        },
-        "required": [
-          "path",
-          "outcome",
-          "reason",
-          "items"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "items": {
-      "description": "One per edit of every record, consequences included: records depth first, in file order.",
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "file": {
-            "description": "The path as the edit writes it.",
-            "type": "string"
-          },
-          "fix": {
-            "description": "The fix's title.",
-            "type": "string"
-          },
-          "outcome": {
-            "$ref": "#/$defs/fix_outcome"
-          },
-          "reason": {
-            "$ref": "#/$defs/fix_reason"
-          },
-          "record": {
-            "description": "The id of the record whose fix it is.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "record",
-          "fix",
-          "file",
-          "outcome",
-          "reason"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    }
-  },
-  "required": [
-    "dry_run",
-    "items",
-    "files",
-    "counts"
-  ],
-  "type": "object"
-}
-```
-
-## `governs`
+### `governs`
 
 ```text
 exact governs: Print the LLPs, properties, decisions and checks that govern a path.
@@ -959,7 +819,849 @@ Its result, when it passes:
 }
 ```
 
-## `open`
+### `feedback`
+
+```text
+exact feedback: Capture, audit, stage, and submit Authoring Diaries v2 feedback.
+
+Usage: exact feedback [action] [--kind <string>] [--area <string>] [--capability <string>] [--status <string>] [--code <string>] [--seam <string>] [--for <string>] [--cost-min <integer>] [--expected <string>] [--observed <string>] [--workaround <string>] [--detail <string>] [--summary <string>] [--receipt <string>] [--reason <string>] [--label <string>] [--staged <string>] [--repro-url <string>] [--repro-input <string>] [--agent <string>] [--endpoint <string>] [--id <string>] [--surface] [--include-surface] [--yes]
+
+Record feedback locally and preview it before sending (LLP 1172.025 A10).
+Actions: status, begin, note, need, checkpoint, ack, audit, preview, stage,
+send, delete, ask, local, always, never, allow-source-disclosure,
+disallow-source-disclosure, cohort, reset-id, clear.
+
+`send` submits without asking. In this project, `ask` confirms each send;
+`local` and `never` refuse it. If the secret scan flags a diary, confirm it
+in a terminal.
+
+Hosts: none; it takes no host.
+Target: <action>, optional. Feedback subcommand (defaults to `status`).
+Arguments:
+  --kind <string>  optional. Note kind: workaround | rough | win.
+  --area <string>  optional. Feature area or checkpoint stage.
+  --capability <string>  optional. Needed capability name.
+  --status <string>  optional. Status: provided|by-hand|missing or smooth|rough.
+  --code <string>  optional. Documented diagnostic code.
+  --seam <string>  optional. Cross-product seam: snapback6 | exact3 | ibex3.
+  --for <string>  optional. Blocking audit receipt id this note explains.
+  --cost-min <integer>  optional. Time cost in minutes.
+  --expected <string>  optional. What you expected.
+  --observed <string>  optional. What happened.
+  --workaround <string>  optional. What you did instead.
+  --detail <string>  optional. Optional multi-line narrative detail.
+  --summary <string>  optional. One factual summary line.
+  --receipt <string>  optional. Command id to attach to a note, or receipt id to acknowledge.
+  --reason <string>  optional. Factual reason for acknowledgement.
+  --label <string>  optional. Cohort project label.
+  --staged <string>  optional. Staged session id to send.
+  --repro-url <string>  optional. HTTPS fixture URL for this note or submission.
+  --repro-input <string>  optional. Sample input for this note, up to 4096 bytes. Redacted like detail.
+  --agent <string>  optional. Caller label (e.g. agent, human, ci).
+  --endpoint <string>  optional. Override collector endpoint URL.
+  --id <string>  optional. Diary id for delete.
+Flags:
+  --surface          Attach compiler-emitted identifier-free Tier 2 structural summary.
+  --include-surface  With `always`, allow unattended Tier 2 structural summary.
+  --yes              Accepted for scripts. Does not override `ask` or the secret scan.
+Global flags: --json, --strict, --help.
+Side effects: writes-files, network.
+Progress: none. Cancellation: per-file.
+Refusals: feedback.audit-incomplete, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "type": "string"
+    },
+    "data": {},
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "action",
+    "ok",
+    "data"
+  ],
+  "type": "object"
+}
+```
+
+## Set up and develop
+
+### `setup`
+
+```text
+exact setup: Check host prerequisites.
+
+Usage: exact setup [--check]
+
+Checks SDKs and installed hosts, including Linux presenters. Signing is unprobed.
+
+Hosts: none; it takes no host.
+Target: none.
+Flags:
+  --check  Verify readiness without installing packs.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_only": {
+      "type": "boolean"
+    },
+    "host": {
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "host-prerequisites"
+      ]
+    },
+    "targets": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "host",
+    "check_only",
+    "targets",
+    "scope"
+  ],
+  "type": "object"
+}
+```
+
+### `update`
+
+```text
+exact update: Move the app's toolchain pin to the qualified release.
+
+Usage: exact update [--trust-root <path>] [--check] [--releases] [--all-pages]
+
+Uses the HTTPS origin in EXACT_TOOLCHAIN_ORIGIN; for a directory, run exact-bootstrap
+APP DIRECTORY CACHE --airgapped-origin -- update. Verifies the pack before changing
+app.json. A check reads no pack.
+
+Hosts: none; it takes no host.
+Target: none.
+Arguments:
+  --trust-root <path>  optional. Root trust file or enrolled directory for read-only --releases verification.
+Flags:
+  --check      Report the qualified pin without changing app.json.
+  --releases   Verify and list qualified releases from the signed release catalog (read-only; requires --check).
+  --all-pages  Walk hash-chained catalog history pages back to sequence 1 (requires --releases).
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "head_age_seconds": {
+          "type": "integer"
+        },
+        "head_age_warning": {
+          "type": "boolean"
+        },
+        "head_future_seconds": {
+          "type": "integer"
+        },
+        "previous": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "available",
+            "current",
+            "updated"
+          ]
+        },
+        "toolchain": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "previous",
+        "toolchain",
+        "commit",
+        "sequence",
+        "head_age_seconds",
+        "head_future_seconds",
+        "head_age_warning"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "integer"
+        },
+        "has_more_pages": {
+          "type": "boolean"
+        },
+        "head_sequence": {
+          "type": "integer"
+        },
+        "head_targets_sha256": {
+          "type": "string"
+        },
+        "issued_at": {
+          "type": "integer"
+        },
+        "pages_fetched": {
+          "type": "integer"
+        },
+        "releases": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "commit": {
+                "type": "string"
+              },
+              "core_bytes": {
+                "type": "integer"
+              },
+              "core_sha256": {
+                "type": "string"
+              },
+              "parts": {
+                "additionalProperties": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "archive_bytes": {
+                      "type": "integer"
+                    },
+                    "sha256": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "sha256",
+                    "archive_bytes"
+                  ],
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              "record_sha256": {
+                "type": "string"
+              },
+              "sequence": {
+                "type": "integer"
+              },
+              "signed_at": {
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "active",
+                  "withdrawn"
+                ]
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sequence",
+              "signed_at",
+              "commit",
+              "status",
+              "record_sha256",
+              "core_sha256",
+              "core_bytes",
+              "parts"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "root_version": {
+          "type": "integer"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain",
+        "channel",
+        "target",
+        "root_version",
+        "head_sequence",
+        "head_targets_sha256",
+        "issued_at",
+        "expires_at",
+        "pages_fetched",
+        "has_more_pages",
+        "releases"
+      ],
+      "type": "object"
+    }
+  ]
+}
+```
+
+### `dev`
+
+```text
+exact dev: Serve the app locally with live reload and interactive platform launch keys.
+
+Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once]
+
+Watches the app in the current directory and rebuilds with live reload. For
+web or iOS, serves its development web build on loopback HTTP and offers
+single-key TTY shortcuts (w web, i iOS Simulator, Shift+I pick simulator,
+m macOS, r rebuild, l logs, q quit). For `macos`, stamps and launches the
+native macOS dev host without starting the web server unless `w` is pressed.
+Linux opens a native window and restarts it after a valid edit. Saved
+data uses a separate dev directory. Pass `--once` to build and return.
+
+Hosts: web, ios, macos, linux; optional (with none, serves the app interactively).
+Target: none.
+Arguments:
+  --port <integer>  optional. Loopback HTTP port (0 selects an ephemeral port; omitted scans 8765..=8864).
+  --sim <string>  optional. iOS Simulator UDID, exact name, or unambiguous iOS substring.
+Flags:
+  --pick            Open an interactive iOS Simulator picker before launching iOS.
+  --no-interactive  Disable TTY single-key controls and interactive pickers.
+  --once            Build once (and resolve the target simulator if `ios`), return the envelope, and exit.
+Global flags: --json, --strict, --help.
+Side effects: writes-files, network, spawns, device.
+Progress: events. Cancellation: instant.
+Refusals: dev.no-app, dev.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "host": {
+      "description": "Requested immediate launch host, or null.",
+      "enum": [
+        "web",
+        "ios",
+        "macos",
+        "linux",
+        null
+      ]
+    },
+    "interactive": {
+      "description": "Whether interactive TTY controls were enabled.",
+      "type": "boolean"
+    },
+    "product_path": {
+      "description": "Movable Linux executable under --once.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rebuilds": {
+      "description": "Number of builds completed.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "simulator": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "runtime": {
+              "type": "string"
+            },
+            "udid": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "udid",
+            "name",
+            "runtime"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "url": {
+      "description": "Loopback URL served by `exact dev`, or null under `--once`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "url",
+    "host",
+    "rebuilds",
+    "simulator",
+    "interactive"
+  ],
+  "type": "object"
+}
+```
+
+### `module`
+
+```text
+exact module: Create or inspect app-owned native modules.
+
+Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
+
+`exact module new barcode` adds local/barcode to app.json and writes
+module.contract and web, iOS, Android and macOS providers in modules/barcode.
+`exact module inspect ios` lists public members and grants.
+Add --receipt candidate.json to export a candidate for push.
+
+Hosts: none; it takes no host.
+Target: <action>, required. Use new or inspect.
+Arguments:
+  <name>  required. Slug for new or ios, android, macos or web for inspect.
+  --receipt <string>  optional. Write the candidate to a new file.
+  --app <string>  optional. The app directory.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: instant.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "files": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "link": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "linked_capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "package": {
+      "type": "string"
+    },
+    "surface": {
+      "type": "object"
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "files"
+  ],
+  "type": "object"
+}
+```
+
+### `migrate`
+
+```text
+exact migrate: Emit the exact2-to-exact3 migration checklist or 1.0 stability inventory.
+
+Usage: exact migrate [path] [--from-exact2] [--stability-inventory]
+
+Prints the per-store-class exact2 migration checklist (LLP 1209.008 D4), or
+with `--stability-inventory` prints the generated P15 1.0 GA stability inventory
+and OS/SDK support policy (LLP 1209.008 D1, D3).
+
+Hosts: none; it takes no host.
+Target: <path>, optional. Optional project directory.
+Flags:
+  --from-exact2          Produce the exact2-to-exact3 migration checklist.
+  --stability-inventory  Emit the P15 1.0 GA stability inventory and OS support policy.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checklist": {
+      "type": "array"
+    },
+    "from_exact2": {
+      "type": "boolean"
+    },
+    "os_support_policy": {
+      "type": "object"
+    },
+    "stability_inventory": {}
+  },
+  "required": [
+    "from_exact2",
+    "stability_inventory",
+    "os_support_policy",
+    "checklist"
+  ],
+  "type": "object"
+}
+```
+
+## Check, format and fix
+
+### `check`
+
+```text
+exact check: Check Contract files and host admission or emit editor grammars.
+
+Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
+
+Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
+type, analysis, assertion and lowering diagnostics with `exact fix` edits.
+A named host checks target admission. Without a host, `--strict` checks preview
+session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
+For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
+
+Hosts: web, ios, macos, android, linux; optional (with none, checks Contract and skips target admission).
+Target: <path>, optional. Contract file to check (default app.contract).
+Arguments:
+  --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
+Flags:
+  --stdin               Read the root Contract file from stdin.
+  --overlays-stdin      For web, read unsaved Contract buffers as JSON from stdin.
+  --grammar-textmate    Emit the P15 table-generated TextMate grammar JSON.
+  --grammar-treesitter  Emit the P15 table-generated Tree-sitter grammar.js.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: check.finding, check.warning, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "errors": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "file": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "grammar": {},
+    "holes": {
+      "type": "array"
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "file",
+    "ok",
+    "errors",
+    "holes",
+    "grammar"
+  ],
+  "type": "object"
+}
+```
+
+### `fmt`
+
+```text
+exact fmt: Format a Contract source file without changing literal spelling.
+
+Usage: exact fmt [path] [--canonical] [--check] [--stdout]
+
+Formats a Contract source file (default `app.contract`) using the compiler's
+source-preserving formatter (LLP 1209.009 D3, LLP 1223.003 D2). Pass `--canonical`
+to normalize into canonical Contract Slate v1 syntax, `--check` to exit nonzero
+with `fmt.unformatted` if formatting would change the file, or `--stdout` to
+return formatted text.
+
+Hosts: none; it takes no host.
+Target: <path>, optional. Contract file to format (default app.contract).
+Flags:
+  --canonical  Normalize into canonical Contract Slate v1 syntax.
+  --check      Check formatting without writing files.
+  --stdout     Return formatted source in the result without writing.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: fmt.unformatted, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "type": "boolean"
+    },
+    "file": {
+      "type": "string"
+    },
+    "formatted": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "file",
+    "changed",
+    "formatted"
+  ],
+  "type": "object"
+}
+```
+
+### `fix`
+
+```text
+exact fix: Apply the machine-applicable fixes in a file of records.
+
+Usage: exact fix <records> [--dry-run]
+
+Reads a result envelope (any `exact <verb> --json`) or a JSON array of
+diagnostic records, and applies every machine-applicable edit, consequences'
+included. Each file is decided on its own: replaced atomically with all its
+edits, or left as it was. Every edit is listed with its outcome and reason.
+Command fixes are not run; they are next commands, with their applicability.
+
+Hosts: none; it takes no host.
+Target: <records>, required. The file of records, or of an envelope, to apply (`-` reads stdin).
+Flags:
+  --dry-run  Rehearse every step but the rename; change no file.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: fix.records-malformed, fix.io-failed, fix.stale-revision, fix.edit-invalid, fix.not-machine-applicable, fix.unrepaired, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "fix_outcome": {
+      "enum": [
+        "applied",
+        "would-apply",
+        "skipped",
+        "failed"
+      ]
+    },
+    "fix_reason": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Why it was skipped or failed; null when applied or it would be."
+    }
+  },
+  "additionalProperties": false,
+  "description": "`exact fix` lists every edit of every record, consequences included, as one item with one outcome: applied, would-apply, skipped or failed, with a reason that names a diagnostic id. An edit that is not machine-applicable is skipped. Each file is decided on its own, all its edits or none: one that is not a regular file (a directory, FIFO, socket, device, or nothing) is skipped without being opened, as is one with a second hard link (Unix only: on Windows the standard library does not give the count, and there is no check); one whose content is not the revision its edits name is skipped as stale; one whose edits do not fit or overlap is skipped. Otherwise the new content is written into a copy of the file, which keeps its mode (and on macOS its ACLs and extended attributes; the owner only when the process may set it), checked, and renamed over it: interrupted, the file is wholly old or wholly new. An I/O error fails the file and leaves it as it was. A dry run rehearses every step but the rename. The verdict is findings when any item is skipped or failed, or when an error record is left that no applied edit repairs.",
+  "properties": {
+    "counts": {
+      "additionalProperties": false,
+      "description": "How many items had each outcome.",
+      "properties": {
+        "applied": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "would_apply": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "applied",
+        "would_apply",
+        "skipped",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "files": {
+      "description": "The items grouped by file and outcome, in order of first appearance: a file has two rows only when it holds edits that need a reader beside machine-applicable ones.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "How many items it groups.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/$defs/fix_outcome"
+          },
+          "path": {
+            "description": "The first spelling of the file among its items.",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/$defs/fix_reason"
+          }
+        },
+        "required": [
+          "path",
+          "outcome",
+          "reason",
+          "items"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "items": {
+      "description": "One per edit of every record, consequences included: records depth first, in file order.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "description": "The path as the edit writes it.",
+            "type": "string"
+          },
+          "fix": {
+            "description": "The fix's title.",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/$defs/fix_outcome"
+          },
+          "reason": {
+            "$ref": "#/$defs/fix_reason"
+          },
+          "record": {
+            "description": "The id of the record whose fix it is.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record",
+          "fix",
+          "file",
+          "outcome",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "dry_run",
+    "items",
+    "files",
+    "counts"
+  ],
+  "type": "object"
+}
+```
+
+## Drive a session
+
+### `open`
 
 ```text
 exact open: Open a URL in the app's session, starting the session if none runs.
@@ -1068,7 +1770,7 @@ Its result, when it passes:
 }
 ```
 
-## `press`
+### `press`
 
 ```text
 exact press: Press the node with a test id, as one turn.
@@ -1165,7 +1867,7 @@ Its result, when it passes:
 }
 ```
 
-## `type`
+### `type`
 
 ```text
 exact type: Set a field's text, as one turn.
@@ -1263,7 +1965,7 @@ Its result, when it passes:
 }
 ```
 
-## `back`
+### `back`
 
 ```text
 exact back: Go Back, as the platform's Back does.
@@ -1359,7 +2061,519 @@ Its result, when it passes:
 }
 ```
 
-## `show`
+### `scroll`
+
+```text
+exact scroll: Scroll a container to an edge or by pixels.
+
+Usage: exact scroll [host] <test-id> [--to <string>] [--by <string>]
+
+Move the container and deliver its edge observations. Refuse a target that does not scroll. The checkpoint replays the movement.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <test-id>, required. The scroll container test id.
+Arguments:
+  --to <string>  optional. start, end or px.
+  --by <string>  optional. Signed logical pixels.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.conflicting-arguments, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "now_ms": {
+      "type": "number"
+    },
+    "position": {
+      "additionalProperties": false,
+      "properties": {
+        "maximum": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "offset",
+        "maximum"
+      ],
+      "type": "object"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "through": {
+      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled",
+    "position"
+  ],
+  "type": "object"
+}
+```
+
+### `clock`
+
+```text
+exact clock: Advance the session clock.
+
+Usage: exact clock [host] <advance>
+
+Advance virtual time by +<ms>, firing deadlines in order, or settle to the next deadline. iOS moves its development clock.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <advance>, required. +<ms> or settle.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.conflicting-arguments, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "now_ms": {
+      "type": "number"
+    },
+    "position": {
+      "additionalProperties": false,
+      "properties": {
+        "maximum": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "offset",
+        "maximum"
+      ],
+      "type": "object"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "through": {
+      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled",
+    "now_ms"
+  ],
+  "type": "object"
+}
+```
+
+### `wait`
+
+```text
+exact wait: Wait for a condition or handle.
+
+Usage: exact wait [host] [test-id] [--state <string>] [--shows <string>] [--settled <integer>] --within <integer> [--presented]
+
+Check after each turn. A miss gives the last value or the running stage
+and elapsed time. Handles return open results or verify receipts.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <test-id>, optional. Handle, test id, or revision.
+Arguments:
+  --state <string>  optional. Boolean Contract expression.
+  --shows <string>  optional. A text the node shows.
+  --settled <integer>  optional. A ticket, answered or cancelled.
+  --within <integer>  required. The bound, in milliseconds.
+Flags:
+  --presented  Wait for presentation (default: latest revision).
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, session.refused, verify.false, verify.incomplete, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "claim": {
+      "additionalProperties": false,
+      "properties": {
+        "assumes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counterexample": {
+          "$ref": "#/$defs/counterexample"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fact": {
+          "enum": [
+            "no-runtime-error",
+            "termination",
+            "urls",
+            "reachability",
+            "controls",
+            "requests",
+            "single-results"
+          ]
+        },
+        "obligation": {
+          "description": "What would decide an unknown fact.",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "held",
+            "false",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "verdict",
+        "detail",
+        "assumes"
+      ],
+      "type": "object"
+    },
+    "counterexample": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "inputs": {
+          "description": "From launch, as the session's record names them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "test_contract": {
+          "description": "A failing Contract test replayed by the session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "inputs",
+        "checkpoint"
+      ],
+      "type": "object"
+    },
+    "evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "proved",
+            "checked",
+            "exhaustive",
+            "tested"
+          ]
+        },
+        "walk": {
+          "description": "The bound and what the walk reached and held fixed.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "walk"
+      ],
+      "type": "object"
+    },
+    "property": {
+      "additionalProperties": false,
+      "properties": {
+        "assumes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counterexample": {
+          "$ref": "#/$defs/counterexample"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fact": {
+          "description": "The authored test name.",
+          "type": "string"
+        },
+        "obligation": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "held",
+            "false",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "verdict",
+        "detail",
+        "assumes"
+      ],
+      "type": "object"
+    },
+    "verification_receipt": {
+      "additionalProperties": false,
+      "description": "One claim per fact, with its verdict and evidence.",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/claim"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "description": "Whether every in-scope claim has evidence.",
+          "enum": [
+            "complete",
+            "incomplete"
+          ]
+        },
+        "execution": {
+          "description": "Whether any claim was falsified.",
+          "enum": [
+            "zero-defects",
+            "failed"
+          ]
+        },
+        "properties": {
+          "items": {
+            "$ref": "#/$defs/property"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "enum": [
+            "hostless"
+          ]
+        },
+        "verdict": {
+          "description": "The verdict is `verified (hostless)` only when execution is zero-defects and coverage is complete. Otherwise it is `incomplete` or `not verified`, with the counts.",
+          "type": "string"
+        },
+        "world": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "app",
+        "scope",
+        "execution",
+        "coverage",
+        "verdict",
+        "world",
+        "claims"
+      ],
+      "type": "object"
+    }
+  },
+  "anyOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "held": {
+          "description": "What satisfied the condition.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "checkpoint",
+        "held"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "type": "array"
+        },
+        "checkpoint": {
+          "type": "string"
+        },
+        "released": {
+          "type": "array"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "checkpoint",
+        "url",
+        "released",
+        "cancelled"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/verification_receipt"
+    }
+  ]
+}
+```
+
+### `show`
 
 ```text
 exact show: Read screen or node text.
@@ -1409,7 +2623,67 @@ Its result, when it passes:
 }
 ```
 
-## `select`
+### `close`
+
+```text
+exact close: End the session, or close one of its hosts.
+
+Usage: exact close [host]
+
+With no host, closes every host, each releasing what it holds, and ends the
+session, removing its socket and directory. With a host, closes it alone; the
+next verb aimed at it launches it fresh. An app with an origin collection waits
+up to 10 s for its writer to answer the edits it took. Each edit not saved as
+the session ends is a finding: refused by the writer, not confirmed by it, or
+unanswered, which the writer may still have saved as it stopped.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: writes-files, device.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed": {
+      "description": "The hosts it closed, each having released what it held; `engine` when the session ended.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "session": {
+      "description": "`closed`: its socket and directory are gone, and a session verb is refused until `exact open`.",
+      "enum": [
+        "closed",
+        "running"
+      ]
+    },
+    "unsaved": {
+      "description": "Edits the app took that its origin collection did not save as the session ended: refused, unconfirmed or unanswered; 0 for an app without one and for a host's close. Over 0 is a finding.",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "closed",
+    "session",
+    "unsaved"
+  ],
+  "type": "object"
+}
+```
+
+## Inspect and edit
+
+### `select`
 
 ```text
 exact select: Select a mounted node in the development session.
@@ -1527,7 +2801,7 @@ Its result, when it passes:
 }
 ```
 
-## `deselect`
+### `deselect`
 
 ```text
 exact deselect: Clear the development session's selection.
@@ -1575,312 +2849,7 @@ Its result, when it passes:
 }
 ```
 
-## `requests`
-
-```text
-exact requests: List the work the app released that is not yet answered.
-
-Usage: exact requests [host]
-
-Each request the session holds for an answer, by ticket. Nothing goes to a
-network; `exact answer` gives each its reply. Then each app call, settled or not.
-
-Hosts: web, ios; or none, for the session's engine.
-Target: none.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "$defs": {
-    "app_call": {
-      "additionalProperties": false,
-      "properties": {
-        "args": {
-          "description": "The arguments, as JSON.",
-          "type": "string"
-        },
-        "settled": {
-          "description": "`outstanding`, `answered`, `failed: <message>`, `refused: <cause>` or `cancelled`.",
-          "type": "string"
-        },
-        "source": {
-          "description": "The app source's name.",
-          "type": "string"
-        },
-        "target": {
-          "description": "The resource or mutation that asked.",
-          "type": "string"
-        },
-        "ticket": {
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "ticket",
-        "target",
-        "source",
-        "args",
-        "settled"
-      ],
-      "type": "object"
-    },
-    "released_request": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "type": "string"
-        },
-        "forced": {
-          "type": "boolean"
-        },
-        "method": {
-          "type": "string"
-        },
-        "target": {
-          "description": "The resource or mutation that asked.",
-          "type": "string"
-        },
-        "ticket": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "url": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "ticket",
-        "target",
-        "method",
-        "url",
-        "forced",
-        "body"
-      ],
-      "type": "object"
-    }
-  },
-  "additionalProperties": false,
-  "properties": {
-    "calls": {
-      "items": {
-        "$ref": "#/$defs/app_call"
-      },
-      "type": "array"
-    },
-    "checkpoint": {
-      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
-      "type": "string"
-    },
-    "outstanding": {
-      "items": {
-        "$ref": "#/$defs/released_request"
-      },
-      "type": "array"
-    }
-  },
-  "required": [
-    "checkpoint",
-    "outstanding",
-    "calls"
-  ],
-  "type": "object"
-}
-```
-
-## `answer`
-
-```text
-exact answer: Answer one outstanding request with a response file or a failure.
-
-Usage: exact answer [host] <ticket> [--body <path>] [--status <integer>] [--failed <string>]
-
-Delivers the response file (HTTP 200 by default) or a failure to the named ticket.
-Reports settlement, including any reply or commit refusal.
-
-Hosts: web, ios; or none, for the session's engine.
-Target: <ticket>, required. The request's ticket, from `exact requests`.
-Arguments:
-  --body <path>  optional. The response's body.
-  --status <integer>  optional. The response's status.
-  --failed <string>  optional. Why the request failed.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.refused, session.stale-generation, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "$defs": {
-    "released_request": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "type": "string"
-        },
-        "forced": {
-          "type": "boolean"
-        },
-        "method": {
-          "type": "string"
-        },
-        "target": {
-          "description": "The resource or mutation that asked.",
-          "type": "string"
-        },
-        "ticket": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "url": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "ticket",
-        "target",
-        "method",
-        "url",
-        "forced",
-        "body"
-      ],
-      "type": "object"
-    }
-  },
-  "additionalProperties": false,
-  "description": "The delivered reply and the work it released and cancelled.",
-  "properties": {
-    "cancelled": {
-      "description": "Tickets the app let go.",
-      "items": {
-        "type": "integer"
-      },
-      "type": "array"
-    },
-    "checkpoint": {
-      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
-      "type": "string"
-    },
-    "commit": {
-      "additionalProperties": false,
-      "description": "A spent reply was refused as invalid or its commit was refused.",
-      "properties": {
-        "cause": {
-          "type": "string"
-        },
-        "verdict": {
-          "enum": [
-            "CommitRefused",
-            "ReplyRefused"
-          ],
-          "type": "string"
-        }
-      },
-      "required": [
-        "verdict"
-      ],
-      "type": "object"
-    },
-    "released": {
-      "items": {
-        "$ref": "#/$defs/released_request"
-      },
-      "type": "array"
-    },
-    "url": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "checkpoint",
-    "url",
-    "released",
-    "cancelled"
-  ],
-  "type": "object"
-}
-```
-
-## `wait`
-
-```text
-exact wait: Wait for a condition or handle.
-
-Usage: exact wait [host] [test-id] [--state <string>] [--shows <string>] [--settled <integer>] --within <integer> [--presented]
-
-Check after turns; a miss names the last value. A handle miss names its stage and elapsed time and leaves it running. Completed handles return the open answer.
-
-Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, optional. Handle, test id, or revision.
-Arguments:
-  --state <string>  optional. Boolean Contract expression.
-  --shows <string>  optional. A text the node shows.
-  --settled <integer>  optional. A ticket, answered or cancelled.
-  --within <integer>  required. The bound, in milliseconds.
-Flags:
-  --presented  Wait for presentation (default: latest revision).
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, session.refused, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "anyOf": [
-    {
-      "required": [
-        "checkpoint",
-        "held"
-      ]
-    },
-    {
-      "required": [
-        "checkpoint",
-        "url",
-        "released",
-        "cancelled"
-      ]
-    }
-  ],
-  "description": "The condition answer, or the completed open answer unchanged.",
-  "properties": {
-    "cancelled": {
-      "type": "array"
-    },
-    "checkpoint": {
-      "type": "string"
-    },
-    "held": {
-      "type": "string"
-    },
-    "released": {
-      "type": "array"
-    },
-    "url": {
-      "type": "string"
-    }
-  },
-  "type": "object"
-}
-```
-
-## `provenance`
+### `provenance`
 
 ```text
 exact provenance: Look up the compiler nodes at a source place or test id.
@@ -1975,7 +2944,7 @@ Its result, when it passes:
 }
 ```
 
-## `lookup`
+### `lookup`
 
 ```text
 exact lookup: List the nodes on screen a source place's declaration made.
@@ -2076,7 +3045,7 @@ Its result, when it passes:
 }
 ```
 
-## `inspect`
+### `inspect`
 
 ```text
 exact inspect: Print where a node was declared and the tokens its style read.
@@ -2324,7 +3293,63 @@ Its result, when it passes:
 }
 ```
 
-## `set-token`
+### `style`
+
+```text
+exact style: Print the value a style property has on a node.
+
+Usage: exact style [host] [test-id] <property>
+
+The resolved value and source chain for any schema style property. Reading moves no checkpoint. Use --property with no target to read the selected node.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <test-id>, optional. The node's test id.
+Arguments:
+  <property>  required. A schema style property.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "chain": {
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "origin": {
+      "type": "object"
+    },
+    "property": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "value": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "target",
+    "property",
+    "value"
+  ],
+  "type": "object"
+}
+```
+
+### `set-token`
 
 ```text
 exact set-token: Set a Forma token or dial.
@@ -2390,7 +3415,7 @@ Its result, when it passes:
 }
 ```
 
-## `set-style`
+### `set-style`
 
 ```text
 exact set-style: Set or remove an authored style literal on an element.
@@ -2484,7 +3509,7 @@ Its result, when it passes:
 }
 ```
 
-## `undo`
+### `undo`
 
 ```text
 exact undo: Undo the session's last accepted source edit.
@@ -2578,23 +3603,24 @@ Its result, when it passes:
 }
 ```
 
-## `reopen`
+## Requests, records and checkpoints
+
+### `requests`
 
 ```text
-exact reopen: Reopen a checkpoint: a fresh engine replayed to it.
+exact requests: List the work the app released that is not yet answered.
 
-Usage: exact reopen [host] <checkpoint>
+Usage: exact requests [host]
 
-Builds the app's engine again and replays the session's journal to the
-checkpoint. It stands only if the replay gives the same turn records; the
-session then continues from there.
+Each request the session holds for an answer, by ticket. Nothing goes to a
+network; `exact answer` gives each its reply. Then each app call, settled or not.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <checkpoint>, required. A checkpoint id, from any session verb's result.
+Target: none.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.unknown-checkpoint, session.not-reproduced, and the parser's.
+Refusals: session.no-app, session.not-running, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -2602,15 +3628,205 @@ Its result, when it passes:
 
 ```json
 {
+  "$defs": {
+    "app_call": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "description": "The arguments, as JSON.",
+          "type": "string"
+        },
+        "settled": {
+          "description": "`outstanding`, `answered`, `failed: <message>`, `refused: <cause>` or `cancelled`.",
+          "type": "string"
+        },
+        "source": {
+          "description": "The app source's name.",
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "source",
+        "args",
+        "settled"
+      ],
+      "type": "object"
+    },
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
   "additionalProperties": false,
   "properties": {
+    "calls": {
+      "items": {
+        "$ref": "#/$defs/app_call"
+      },
+      "type": "array"
+    },
     "checkpoint": {
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
     },
-    "text_verified": {
-      "description": "Whether scoped replay verified any recorded text at this checkpoint.",
-      "type": "boolean"
+    "outstanding": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "outstanding",
+    "calls"
+  ],
+  "type": "object"
+}
+```
+
+### `answer`
+
+```text
+exact answer: Answer one outstanding request with a response file or a failure.
+
+Usage: exact answer [host] <ticket> [--body <path>] [--status <integer>] [--failed <string>]
+
+Delivers the response file (HTTP 200 by default) or a failure to the named ticket.
+Reports settlement, including any reply or commit refusal.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <ticket>, required. The request's ticket, from `exact requests`.
+Arguments:
+  --body <path>  optional. The response's body.
+  --status <integer>  optional. The response's status.
+  --failed <string>  optional. Why the request failed.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.refused, session.stale-generation, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The delivered reply and the work it released and cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "commit": {
+      "additionalProperties": false,
+      "description": "A spent reply was refused as invalid or its commit was refused.",
+      "properties": {
+        "cause": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "CommitRefused",
+            "ReplyRefused"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
     },
     "url": {
       "type": "string"
@@ -2618,127 +3834,15 @@ Its result, when it passes:
   },
   "required": [
     "checkpoint",
-    "url"
+    "url",
+    "released",
+    "cancelled"
   ],
   "type": "object"
 }
 ```
 
-## `style`
-
-```text
-exact style: Print the value a style property has on a node.
-
-Usage: exact style [host] [test-id] <property>
-
-The resolved value and source chain for any schema style property. Reading moves no checkpoint. Use --property with no target to read the selected node.
-
-Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, optional. The node's test id.
-Arguments:
-  <property>  required. A schema style property.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "chain": {
-      "type": "array"
-    },
-    "checkpoint": {
-      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
-      "type": "string"
-    },
-    "origin": {
-      "type": "object"
-    },
-    "property": {
-      "type": "string"
-    },
-    "target": {
-      "type": "string"
-    },
-    "value": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "checkpoint",
-    "target",
-    "property",
-    "value"
-  ],
-  "type": "object"
-}
-```
-
-## `close`
-
-```text
-exact close: End the session, or close one of its hosts.
-
-Usage: exact close [host]
-
-With no host, closes every host, each releasing what it holds, and ends the
-session, removing its socket and directory. With a host, closes it alone; the
-next verb aimed at it launches it fresh. An app with an origin collection waits
-up to 10 s for its writer to answer the edits it took. Each edit not saved as
-the session ends is a finding: refused by the writer, not confirmed by it, or
-unanswered, which the writer may still have saved as it stopped.
-
-Hosts: web, ios; or none, for the session's engine.
-Target: none.
-Global flags: --json, --strict, --help.
-Side effects: writes-files, device.
-Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.refused, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "closed": {
-      "description": "The hosts it closed, each having released what it held; `engine` when the session ended.",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "session": {
-      "description": "`closed`: its socket and directory are gone, and a session verb is refused until `exact open`.",
-      "enum": [
-        "closed",
-        "running"
-      ]
-    },
-    "unsaved": {
-      "description": "Edits the app took that its origin collection did not save as the session ended: refused, unconfirmed or unanswered; 0 for an app without one and for a host's close. Over 0 is a finding.",
-      "minimum": 0,
-      "type": "integer"
-    }
-  },
-  "required": [
-    "closed",
-    "session",
-    "unsaved"
-  ],
-  "type": "object"
-}
-```
-
-## `record`
+### `record`
 
 ```text
 exact record: Print what turns did, from the session's record.
@@ -2796,14 +3900,14 @@ Its result, when it passes:
 }
 ```
 
-## `why`
+### `why`
 
 ```text
 exact why: Explain a request, state, node, style or build target from its record.
 
 Usage: exact why [host] <subject> [<property>]
 
-Read the causal record, or give a property for a node's style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged.
+Read the causal record or a node’s style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `macos/publication` explains the last dev host build. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <subject>, required. A ticket, state path, test id, `node <n>`, `<host>/publication` or `./output`.
@@ -2892,24 +3996,21 @@ Its result, when it passes:
 }
 ```
 
-## `scroll`
+### `checkpoint`
 
 ```text
-exact scroll: Scroll a container to an edge or by pixels.
+exact checkpoint: Read the session checkpoint.
 
-Usage: exact scroll [host] <test-id> [--to <string>] [--by <string>]
+Usage: exact checkpoint
 
-Move the container and deliver its edge observations. Refuse a target that does not scroll. The checkpoint replays the movement.
+Read the journal position without moving it.
 
-Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, required. The scroll container test id.
-Arguments:
-  --to <string>  optional. start, end or px.
-  --by <string>  optional. Signed logical pixels.
+Hosts: none; it takes no host.
+Target: none.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.no-target, session.conflicting-arguments, session.refused, and the parser's.
+Refusals: session.no-app, session.not-running, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -2917,115 +4018,36 @@ Its result, when it passes:
 
 ```json
 {
-  "$defs": {
-    "released_request": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "type": "string"
-        },
-        "forced": {
-          "type": "boolean"
-        },
-        "method": {
-          "type": "string"
-        },
-        "target": {
-          "description": "The resource or mutation that asked.",
-          "type": "string"
-        },
-        "ticket": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "url": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "ticket",
-        "target",
-        "method",
-        "url",
-        "forced",
-        "body"
-      ],
-      "type": "object"
-    }
-  },
   "additionalProperties": false,
-  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
   "properties": {
-    "cancelled": {
-      "description": "Tickets the app let go.",
-      "items": {
-        "type": "integer"
-      },
-      "type": "array"
-    },
     "checkpoint": {
-      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
-      "type": "string"
-    },
-    "now_ms": {
-      "type": "number"
-    },
-    "position": {
-      "additionalProperties": false,
-      "properties": {
-        "maximum": {
-          "type": "number"
-        },
-        "offset": {
-          "type": "number"
-        }
-      },
-      "required": [
-        "offset",
-        "maximum"
-      ],
-      "type": "object"
-    },
-    "released": {
-      "items": {
-        "$ref": "#/$defs/released_request"
-      },
-      "type": "array"
-    },
-    "through": {
-      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
-      "type": "string"
-    },
-    "url": {
       "type": "string"
     }
   },
   "required": [
-    "checkpoint",
-    "url",
-    "released",
-    "cancelled",
-    "position"
+    "checkpoint"
   ],
   "type": "object"
 }
 ```
 
-## `clock`
+### `reopen`
 
 ```text
-exact clock: Advance the session clock.
+exact reopen: Reopen a checkpoint: a fresh engine replayed to it.
 
-Usage: exact clock [host] <advance>
+Usage: exact reopen [host] <checkpoint>
 
-Advance virtual time by +<ms>, firing deadlines in order, or settle to the next deadline. iOS moves its development clock.
+Builds the app's engine again and replays the session's journal to the
+checkpoint. It stands only if the replay gives the same turn records; the
+session then continues from there.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <advance>, required. +<ms> or settle.
+Target: <checkpoint>, required. A checkpoint id, from any session verb's result.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.no-target, session.conflicting-arguments, session.refused, and the parser's.
+Refusals: session.no-app, session.not-running, session.unknown-checkpoint, session.not-reproduced, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -3033,84 +4055,15 @@ Its result, when it passes:
 
 ```json
 {
-  "$defs": {
-    "released_request": {
-      "additionalProperties": false,
-      "properties": {
-        "body": {
-          "type": "string"
-        },
-        "forced": {
-          "type": "boolean"
-        },
-        "method": {
-          "type": "string"
-        },
-        "target": {
-          "description": "The resource or mutation that asked.",
-          "type": "string"
-        },
-        "ticket": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "url": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "ticket",
-        "target",
-        "method",
-        "url",
-        "forced",
-        "body"
-      ],
-      "type": "object"
-    }
-  },
   "additionalProperties": false,
-  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
   "properties": {
-    "cancelled": {
-      "description": "Tickets the app let go.",
-      "items": {
-        "type": "integer"
-      },
-      "type": "array"
-    },
     "checkpoint": {
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
     },
-    "now_ms": {
-      "type": "number"
-    },
-    "position": {
-      "additionalProperties": false,
-      "properties": {
-        "maximum": {
-          "type": "number"
-        },
-        "offset": {
-          "type": "number"
-        }
-      },
-      "required": [
-        "offset",
-        "maximum"
-      ],
-      "type": "object"
-    },
-    "released": {
-      "items": {
-        "$ref": "#/$defs/released_request"
-      },
-      "type": "array"
-    },
-    "through": {
-      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
-      "type": "string"
+    "text_verified": {
+      "description": "Whether scoped replay verified any recorded text at this checkpoint.",
+      "type": "boolean"
     },
     "url": {
       "type": "string"
@@ -3118,16 +4071,95 @@ Its result, when it passes:
   },
   "required": [
     "checkpoint",
-    "url",
-    "released",
-    "cancelled",
-    "now_ms"
+    "url"
   ],
   "type": "object"
 }
 ```
 
-## `studio declare`
+### `leases`
+
+```text
+exact leases: List machine leases across sessions and worktrees.
+
+Usage: exact leases
+
+Read every resource, holder session and app, taken time, expiry and holder liveness. A dead holder stays visible until the next claim reclaims its lease.
+
+Hosts: none; it takes no host.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "leases": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "leases"
+  ],
+  "type": "object"
+}
+```
+
+### `handles`
+
+```text
+exact handles: List this session's long work and its verdicts.
+
+Usage: exact handles
+
+List handles with kind, host, URL, start time, state, named stage and stage elapsed time. Finished handles retain the blocking operation's result or refusal. Reading moves no checkpoint.
+
+Hosts: none; it takes no host.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "type": "string"
+    },
+    "handles": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "handles"
+  ],
+  "type": "object"
+}
+```
+
+## Studio scenarios
+
+### `studio declare`
 
 ```text
 exact studio declare: Declare scenarios from a JSON file without launching them.
@@ -3169,7 +4201,7 @@ Its result, when it passes:
 }
 ```
 
-## `studio select`
+### `studio select`
 
 ```text
 exact studio select: Make a declared scenario live.
@@ -3208,7 +4240,7 @@ Its result, when it passes:
 }
 ```
 
-## `studio deselect`
+### `studio deselect`
 
 ```text
 exact studio deselect: Close a live scenario and keep its preview.
@@ -3247,7 +4279,7 @@ Its result, when it passes:
 }
 ```
 
-## `studio input`
+### `studio input`
 
 ```text
 exact studio input: Send an input to a live scenario, selecting it first.
@@ -3290,7 +4322,7 @@ Its result, when it passes:
 }
 ```
 
-## `studio edit`
+### `studio edit`
 
 ```text
 exact studio edit: Check one token edit and send it to every live copy.
@@ -3331,7 +4363,7 @@ Its result, when it passes:
 }
 ```
 
-## `studio tick`
+### `studio tick`
 
 ```text
 exact studio tick: Finish and start stale previews within the refresh bound.
@@ -3372,7 +4404,7 @@ Its result, when it passes:
 }
 ```
 
-## `studio show`
+### `studio show`
 
 ```text
 exact studio show: Read the board as the Studio interface JSON.
@@ -3411,122 +4443,9 @@ Its result, when it passes:
 }
 ```
 
-## `checkpoint`
+## Test and verify
 
-```text
-exact checkpoint: Read the session checkpoint.
-
-Usage: exact checkpoint
-
-Read the journal position without moving it.
-
-Hosts: none; it takes no host.
-Target: none.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "checkpoint": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "checkpoint"
-  ],
-  "type": "object"
-}
-```
-
-## `leases`
-
-```text
-exact leases: List machine leases across sessions and worktrees.
-
-Usage: exact leases
-
-Read every resource, holder session and app, taken time, expiry and holder liveness. A dead holder stays visible until the next claim reclaims its lease.
-
-Hosts: none; it takes no host.
-Target: none.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: session.refused, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "leases": {
-      "items": {
-        "type": "object"
-      },
-      "type": "array"
-    }
-  },
-  "required": [
-    "leases"
-  ],
-  "type": "object"
-}
-```
-
-## `handles`
-
-```text
-exact handles: List this session's long work and its verdicts.
-
-Usage: exact handles
-
-List handles with kind, host, URL, start time, state, named stage and stage elapsed time. Finished handles retain the blocking operation's result or refusal. Reading moves no checkpoint.
-
-Hosts: none; it takes no host.
-Target: none.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "checkpoint": {
-      "type": "string"
-    },
-    "handles": {
-      "items": {
-        "type": "object"
-      },
-      "type": "array"
-    }
-  },
-  "required": [
-    "checkpoint",
-    "handles"
-  ],
-  "type": "object"
-}
-```
-
-## `test`
+### `test`
 
 ```text
 exact test: Run authored Contract tests in fresh hostless sessions.
@@ -3605,7 +4524,7 @@ Its result, when it passes:
 }
 ```
 
-## `verify`
+### `verify`
 
 ```text
 exact verify: Check hostless app facts and print a receipt.
@@ -3772,11 +4691,56 @@ Its result, when it passes:
         "assumes"
       ],
       "type": "object"
-    }
-  },
-  "additionalProperties": false,
-  "anyOf": [
-    {
+    },
+    "verification_receipt": {
+      "additionalProperties": false,
+      "description": "One claim per fact, with its verdict and evidence.",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/claim"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "description": "Whether every in-scope claim has evidence.",
+          "enum": [
+            "complete",
+            "incomplete"
+          ]
+        },
+        "execution": {
+          "description": "Whether any claim was falsified.",
+          "enum": [
+            "zero-defects",
+            "failed"
+          ]
+        },
+        "properties": {
+          "items": {
+            "$ref": "#/$defs/property"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "enum": [
+            "hostless"
+          ]
+        },
+        "verdict": {
+          "description": "The verdict is `verified (hostless)` only when execution is zero-defects and coverage is complete. Otherwise it is `incomplete` or `not verified`, with the counts.",
+          "type": "string"
+        },
+        "world": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "required": [
         "app",
         "scope",
@@ -3785,259 +4749,28 @@ Its result, when it passes:
         "verdict",
         "world",
         "claims"
-      ]
+      ],
+      "type": "object"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/verification_receipt"
     },
     {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "description": "The walk leaves the session at this checkpoint.",
+          "type": "string"
+        },
+        "handle": {
+          "type": "object"
+        }
+      },
       "required": [
         "checkpoint",
         "handle"
-      ]
-    }
-  ],
-  "description": "One claim per fact, each with its verdict and the evidence it rests on; or the walk's handle.",
-  "properties": {
-    "app": {
-      "type": "string"
-    },
-    "checkpoint": {
-      "description": "Where the session stands; the walk does not move it.",
-      "type": "string"
-    },
-    "claims": {
-      "items": {
-        "$ref": "#/$defs/claim"
-      },
-      "type": "array"
-    },
-    "coverage": {
-      "description": "Whether every in-scope claim has evidence.",
-      "enum": [
-        "complete",
-        "incomplete"
-      ]
-    },
-    "execution": {
-      "description": "Whether any claim was falsified.",
-      "enum": [
-        "zero-defects",
-        "failed"
-      ]
-    },
-    "handle": {
-      "type": "object"
-    },
-    "properties": {
-      "items": {
-        "$ref": "#/$defs/property"
-      },
-      "type": "array"
-    },
-    "scope": {
-      "enum": [
-        "hostless"
-      ]
-    },
-    "verdict": {
-      "description": "`verified (hostless)` only when execution is zero-defects and coverage is complete; otherwise `incomplete` or `not verified`, with the counts.",
-      "type": "string"
-    },
-    "world": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    }
-  },
-  "type": "object"
-}
-```
-
-## `update`
-
-```text
-exact update: Move the app's toolchain pin to the qualified release.
-
-Usage: exact update [--trust-root <path>] [--check] [--releases] [--all-pages]
-
-Uses the HTTPS origin in EXACT_TOOLCHAIN_ORIGIN; for a directory, run exact-bootstrap
-APP DIRECTORY CACHE --airgapped-origin -- update. Verifies the pack before changing
-app.json. A check reads no pack.
-
-Hosts: none; it takes no host.
-Target: none.
-Arguments:
-  --trust-root <path>  optional. Root trust file or enrolled directory for read-only --releases verification.
-Flags:
-  --check      Report the qualified pin without changing app.json.
-  --releases   Verify and list qualified releases from the signed release catalog (read-only; requires --check).
-  --all-pages  Walk hash-chained catalog history pages back to sequence 1 (requires --releases).
-Global flags: --json, --strict, --help.
-Side effects: writes-files.
-Progress: none. Cancellation: per-file.
-Refusals: the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "oneOf": [
-    {
-      "additionalProperties": false,
-      "properties": {
-        "commit": {
-          "type": "string"
-        },
-        "head_age_seconds": {
-          "type": "integer"
-        },
-        "head_age_warning": {
-          "type": "boolean"
-        },
-        "head_future_seconds": {
-          "type": "integer"
-        },
-        "previous": {
-          "type": "string"
-        },
-        "sequence": {
-          "type": "integer"
-        },
-        "status": {
-          "enum": [
-            "available",
-            "current",
-            "updated"
-          ]
-        },
-        "toolchain": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "status",
-        "previous",
-        "toolchain",
-        "commit",
-        "sequence",
-        "head_age_seconds",
-        "head_future_seconds",
-        "head_age_warning"
-      ],
-      "type": "object"
-    },
-    {
-      "additionalProperties": false,
-      "properties": {
-        "channel": {
-          "type": "string"
-        },
-        "domain": {
-          "type": "string"
-        },
-        "expires_at": {
-          "type": "integer"
-        },
-        "has_more_pages": {
-          "type": "boolean"
-        },
-        "head_sequence": {
-          "type": "integer"
-        },
-        "head_targets_sha256": {
-          "type": "string"
-        },
-        "issued_at": {
-          "type": "integer"
-        },
-        "pages_fetched": {
-          "type": "integer"
-        },
-        "releases": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "commit": {
-                "type": "string"
-              },
-              "core_bytes": {
-                "type": "integer"
-              },
-              "core_sha256": {
-                "type": "string"
-              },
-              "parts": {
-                "additionalProperties": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "archive_bytes": {
-                      "type": "integer"
-                    },
-                    "sha256": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "sha256",
-                    "archive_bytes"
-                  ],
-                  "type": "object"
-                },
-                "type": "object"
-              },
-              "record_sha256": {
-                "type": "string"
-              },
-              "sequence": {
-                "type": "integer"
-              },
-              "signed_at": {
-                "type": "integer"
-              },
-              "status": {
-                "enum": [
-                  "active",
-                  "withdrawn"
-                ]
-              },
-              "version": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "sequence",
-              "signed_at",
-              "commit",
-              "status",
-              "record_sha256",
-              "core_sha256",
-              "core_bytes",
-              "parts"
-            ],
-            "type": "object"
-          },
-          "type": "array"
-        },
-        "root_version": {
-          "type": "integer"
-        },
-        "target": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "domain",
-        "channel",
-        "target",
-        "root_version",
-        "head_sequence",
-        "head_targets_sha256",
-        "issued_at",
-        "expires_at",
-        "pages_fetched",
-        "has_more_pages",
-        "releases"
       ],
       "type": "object"
     }
@@ -4045,391 +4778,9 @@ Its result, when it passes:
 }
 ```
 
-## `dev`
+## Build and release
 
-```text
-exact dev: Serve the app locally with live reload and interactive platform launch keys.
-
-Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once]
-
-Watches the app in the current directory and rebuilds with live reload. For
-web or iOS, serves its development web build on loopback HTTP and offers
-single-key TTY shortcuts (w web, i iOS Simulator, Shift+I pick simulator,
-m macOS, r rebuild, l logs, q quit). For `macos`, stamps and launches the
-native macOS dev host without starting the web server unless `w` is pressed.
-Linux opens a native window and restarts it after a valid edit. Saved
-data uses a separate dev directory. Pass `--once` to build and return.
-
-Hosts: web, ios, macos, linux; optional (with none, serves the app interactively).
-Target: none.
-Arguments:
-  --port <integer>  optional. Loopback HTTP port (0 selects an ephemeral port; omitted scans 8765..=8864).
-  --sim <string>  optional. iOS Simulator UDID, exact name, or unambiguous iOS substring.
-Flags:
-  --pick            Open an interactive iOS Simulator picker before launching iOS.
-  --no-interactive  Disable TTY single-key controls and interactive pickers.
-  --once            Build once (and resolve the target simulator if `ios`), return the envelope, and exit.
-Global flags: --json, --strict, --help.
-Side effects: writes-files, network, spawns, device.
-Progress: events. Cancellation: instant.
-Refusals: dev.no-app, dev.refused, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "host": {
-      "description": "Requested immediate launch host, or null.",
-      "enum": [
-        "web",
-        "ios",
-        "macos",
-        "linux",
-        null
-      ]
-    },
-    "interactive": {
-      "description": "Whether interactive TTY controls were enabled.",
-      "type": "boolean"
-    },
-    "product_path": {
-      "description": "Movable Linux executable under --once.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "rebuilds": {
-      "description": "Number of builds completed.",
-      "minimum": 0,
-      "type": "integer"
-    },
-    "simulator": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "name": {
-              "type": "string"
-            },
-            "runtime": {
-              "type": "string"
-            },
-            "udid": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "udid",
-            "name",
-            "runtime"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "url": {
-      "description": "Loopback URL served by `exact dev`, or null under `--once`.",
-      "type": [
-        "string",
-        "null"
-      ]
-    }
-  },
-  "required": [
-    "url",
-    "host",
-    "rebuilds",
-    "simulator",
-    "interactive"
-  ],
-  "type": "object"
-}
-```
-
-## `fmt`
-
-```text
-exact fmt: Format a Contract source file without changing literal spelling.
-
-Usage: exact fmt [path] [--canonical] [--check] [--stdout]
-
-Formats a Contract source file (default `app.contract`) using the compiler's
-source-preserving formatter (LLP 1209.009 D3, LLP 1223.003 D2). Pass `--canonical`
-to normalize into canonical Contract Slate v1 syntax, `--check` to exit nonzero
-with `fmt.unformatted` if formatting would change the file, or `--stdout` to
-return formatted text.
-
-Hosts: none; it takes no host.
-Target: <path>, optional. Contract file to format (default app.contract).
-Flags:
-  --canonical  Normalize into canonical Contract Slate v1 syntax.
-  --check      Check formatting without writing files.
-  --stdout     Return formatted source in the result without writing.
-Global flags: --json, --strict, --help.
-Side effects: writes-files.
-Progress: none. Cancellation: per-file.
-Refusals: fmt.unformatted, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "changed": {
-      "type": "boolean"
-    },
-    "file": {
-      "type": "string"
-    },
-    "formatted": {
-      "type": [
-        "string",
-        "null"
-      ]
-    }
-  },
-  "required": [
-    "file",
-    "changed",
-    "formatted"
-  ],
-  "type": "object"
-}
-```
-
-## `check`
-
-```text
-exact check: Check Contract files and host admission or emit editor grammars.
-
-Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
-
-Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
-type, analysis, assertion and lowering diagnostics with `exact fix` edits.
-A named host checks target admission. Without a host, `--strict` checks preview
-session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
-For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
-
-Hosts: web, ios, macos, android, linux; optional (with none, serves the app interactively).
-Target: <path>, optional. Contract file to check (default app.contract).
-Arguments:
-  --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
-Flags:
-  --stdin               Read the root Contract file from stdin.
-  --overlays-stdin      For web, read unsaved Contract buffers as JSON from stdin.
-  --grammar-textmate    Emit the P15 table-generated TextMate grammar JSON.
-  --grammar-treesitter  Emit the P15 table-generated Tree-sitter grammar.js.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: check.finding, check.warning, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "errors": {
-      "minimum": 0,
-      "type": "integer"
-    },
-    "file": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "grammar": {},
-    "holes": {
-      "type": "array"
-    },
-    "ok": {
-      "type": "boolean"
-    }
-  },
-  "required": [
-    "file",
-    "ok",
-    "errors",
-    "holes",
-    "grammar"
-  ],
-  "type": "object"
-}
-```
-
-## `setup`
-
-```text
-exact setup: Check host prerequisites.
-
-Usage: exact setup [--check]
-
-Checks SDKs and installed hosts, including Linux presenters. Signing is unprobed.
-
-Hosts: none; it takes no host.
-Target: none.
-Flags:
-  --check  Verify readiness without installing packs.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "check_only": {
-      "type": "boolean"
-    },
-    "host": {
-      "type": "string"
-    },
-    "scope": {
-      "enum": [
-        "host-prerequisites"
-      ]
-    },
-    "targets": {
-      "type": "object"
-    }
-  },
-  "required": [
-    "host",
-    "check_only",
-    "targets",
-    "scope"
-  ],
-  "type": "object"
-}
-```
-
-## `release`
-
-```text
-exact release: Inspect, sign or stage a mobile release.
-
-Usage: exact release <host> [--store-input <string>] [--eas <string>] [--from-export <string>] [--expect <string>] [--out <string>] [--version <string>] [--build-number <string>]
-
-Offline. Omit --out to inspect. Choose --store-input to sign
-or --from-export with --eas to reuse an export.
-
-Hosts: ios, android; it needs one.
-Target: none.
-Arguments:
-  --store-input <string>  optional. Worker directory.
-  --eas <string>  optional. EAS Submit destination JSON.
-  --from-export <string>  optional. Signed export directory.
-  --expect <string>  optional. Approved SHA-256 of input.json or receipt.json.
-  --out <string>  optional. New output directory.
-  --version <string>  optional. Require this version.
-  --build-number <string>  optional. Require this build number.
-Global flags: --json, --strict, --help.
-Side effects: writes-files, spawns.
-Progress: events. Cancellation: per-file.
-Refusals: build.producer-unavailable, check.finding, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "build_mode": {
-      "type": "string"
-    },
-    "bundle": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "format": {
-      "enum": [
-        "ipa",
-        "aab"
-      ]
-    },
-    "permits_native_code_ota": {
-      "type": "boolean"
-    },
-    "plan_digest": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "privacy_manifest": {
-      "type": "null"
-    },
-    "profile": {
-      "enum": [
-        "app-store",
-        "play"
-      ]
-    },
-    "release": {
-      "type": "boolean"
-    },
-    "signed": {
-      "type": "boolean"
-    },
-    "state": {
-      "enum": [
-        "inspection",
-        "exported",
-        "handoff"
-      ]
-    },
-    "store": {
-      "type": "object"
-    },
-    "symbol_archive": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "target": {
-      "enum": [
-        "ios",
-        "android"
-      ]
-    }
-  },
-  "required": [
-    "target",
-    "profile",
-    "state",
-    "signed",
-    "store"
-  ],
-  "type": "object"
-}
-```
-
-## `build`
+### `build`
 
 ```text
 exact build: Build Web, Mac or Linux, stamp iOS, or export mobile packages.
@@ -4442,7 +4793,7 @@ Linux stamps a movable GTK 4 application. With --release it also builds
 an unsigned Debian package for x86-64. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK.
 
-Hosts: web, ios, android, macos, windows, linux; optional (with none, serves the app interactively).
+Hosts: web, ios, android, macos, windows, linux; optional (with none, builds for the web).
 Target: none.
 Arguments:
   --store-input <string>  optional. Prepared Play module or App Store archive directory.
@@ -4690,7 +5041,113 @@ Its result, when it passes:
 }
 ```
 
-## `push`
+### `release`
+
+```text
+exact release: Inspect, sign or stage a mobile release.
+
+Usage: exact release <host> [--store-input <string>] [--eas <string>] [--from-export <string>] [--expect <string>] [--out <string>] [--version <string>] [--build-number <string>]
+
+Offline. Omit --out to inspect. Choose --store-input to sign
+or --from-export with --eas to reuse an export.
+
+Hosts: ios, android; it needs one.
+Target: none.
+Arguments:
+  --store-input <string>  optional. Worker directory.
+  --eas <string>  optional. EAS Submit destination JSON.
+  --from-export <string>  optional. Signed export directory.
+  --expect <string>  optional. Approved SHA-256 of input.json or receipt.json.
+  --out <string>  optional. New output directory.
+  --version <string>  optional. Require this version.
+  --build-number <string>  optional. Require this build number.
+Global flags: --json, --strict, --help.
+Side effects: writes-files, spawns.
+Progress: events. Cancellation: per-file.
+Refusals: build.producer-unavailable, check.finding, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "build_mode": {
+      "type": "string"
+    },
+    "bundle": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "format": {
+      "enum": [
+        "ipa",
+        "aab"
+      ]
+    },
+    "permits_native_code_ota": {
+      "type": "boolean"
+    },
+    "plan_digest": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "privacy_manifest": {
+      "type": "null"
+    },
+    "profile": {
+      "enum": [
+        "app-store",
+        "play"
+      ]
+    },
+    "release": {
+      "type": "boolean"
+    },
+    "signed": {
+      "type": "boolean"
+    },
+    "state": {
+      "enum": [
+        "inspection",
+        "exported",
+        "handoff"
+      ]
+    },
+    "store": {
+      "type": "object"
+    },
+    "symbol_archive": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target": {
+      "enum": [
+        "ios",
+        "android"
+      ]
+    }
+  },
+  "required": [
+    "target",
+    "profile",
+    "state",
+    "signed",
+    "store"
+  ],
+  "type": "object"
+}
+```
+
+### `push`
 
 ```text
 exact push: Check, stage or publish local updates.
@@ -4825,7 +5282,7 @@ Its result, when it passes:
 }
 ```
 
-## `symbolicate`
+### `symbolicate`
 
 ```text
 exact symbolicate: Resolve a release fault record offline against a sidecar symbol archive.
@@ -4866,197 +5323,6 @@ Its result, when it passes:
     "release_id",
     "summary",
     "frames"
-  ],
-  "type": "object"
-}
-```
-
-## `migrate`
-
-```text
-exact migrate: Emit the exact2-to-exact3 migration checklist or 1.0 stability inventory.
-
-Usage: exact migrate [path] [--from-exact2] [--stability-inventory]
-
-Prints the per-store-class exact2 migration checklist (LLP 1209.008 D4), or
-with `--stability-inventory` prints the generated P15 1.0 GA stability inventory
-and OS/SDK support policy (LLP 1209.008 D1, D3).
-
-Hosts: none; it takes no host.
-Target: <path>, optional. Optional project directory.
-Flags:
-  --from-exact2          Produce the exact2-to-exact3 migration checklist.
-  --stability-inventory  Emit the P15 1.0 GA stability inventory and OS support policy.
-Global flags: --json, --strict, --help.
-Side effects: none.
-Progress: none. Cancellation: instant.
-Refusals: the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "checklist": {
-      "type": "array"
-    },
-    "from_exact2": {
-      "type": "boolean"
-    },
-    "os_support_policy": {
-      "type": "object"
-    },
-    "stability_inventory": {}
-  },
-  "required": [
-    "from_exact2",
-    "stability_inventory",
-    "os_support_policy",
-    "checklist"
-  ],
-  "type": "object"
-}
-```
-
-## `feedback`
-
-```text
-exact feedback: Capture, audit, stage, and submit Authoring Diaries v2 feedback.
-
-Usage: exact feedback [action] [--kind <string>] [--area <string>] [--capability <string>] [--status <string>] [--code <string>] [--seam <string>] [--for <string>] [--cost-min <integer>] [--expected <string>] [--observed <string>] [--workaround <string>] [--detail <string>] [--summary <string>] [--receipt <string>] [--reason <string>] [--label <string>] [--staged <string>] [--repro-url <string>] [--repro-input <string>] [--agent <string>] [--endpoint <string>] [--id <string>] [--surface] [--include-surface] [--yes]
-
-Local-first Authoring Diaries v2 capture for exact3 (snapback6 LLP 5000.033).
-Actions: status, begin, note, need, checkpoint, ack, audit, preview, stage,
-send, delete, ask, local, always, never, allow-source-disclosure,
-disallow-source-disclosure, cohort, reset-id, clear.
-
-`send` submits without asking. In this project, `ask` confirms each send;
-`local` and `never` refuse it. If the secret scan flags a diary, confirm it
-in a terminal.
-
-Hosts: none; it takes no host.
-Target: <action>, optional. Feedback subcommand (defaults to `status`).
-Arguments:
-  --kind <string>  optional. Note kind: workaround | rough | win.
-  --area <string>  optional. Feature area or checkpoint stage.
-  --capability <string>  optional. Needed capability name.
-  --status <string>  optional. Status: provided|by-hand|missing or smooth|rough.
-  --code <string>  optional. Documented diagnostic code.
-  --seam <string>  optional. Cross-product seam: snapback6 | exact3 | ibex3.
-  --for <string>  optional. Blocking audit receipt id this note explains.
-  --cost-min <integer>  optional. Time cost in minutes.
-  --expected <string>  optional. What you expected.
-  --observed <string>  optional. What happened.
-  --workaround <string>  optional. What you did instead.
-  --detail <string>  optional. Optional multi-line narrative detail.
-  --summary <string>  optional. One factual summary line.
-  --receipt <string>  optional. Command id to attach to a note, or receipt id to acknowledge.
-  --reason <string>  optional. Factual reason for acknowledgement.
-  --label <string>  optional. Cohort project label.
-  --staged <string>  optional. Staged session id to send.
-  --repro-url <string>  optional. HTTPS fixture URL for this note or submission.
-  --repro-input <string>  optional. Sample input for this note, up to 4096 bytes. Redacted like detail.
-  --agent <string>  optional. Caller label (e.g. agent, human, ci).
-  --endpoint <string>  optional. Override collector endpoint URL.
-  --id <string>  optional. Diary id for delete.
-Flags:
-  --surface          Attach compiler-emitted identifier-free Tier 2 structural summary.
-  --include-surface  With `always`, allow unattended Tier 2 structural summary.
-  --yes              Accepted for scripts. Does not override `ask` or the secret scan.
-Global flags: --json, --strict, --help.
-Side effects: writes-files, network.
-Progress: none. Cancellation: per-file.
-Refusals: feedback.audit-incomplete, and the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "action": {
-      "type": "string"
-    },
-    "data": {},
-    "ok": {
-      "type": "boolean"
-    }
-  },
-  "required": [
-    "action",
-    "ok",
-    "data"
-  ],
-  "type": "object"
-}
-```
-
-## `module`
-
-```text
-exact module: Create or inspect app-owned native modules.
-
-Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
-
-`exact module new barcode` adds local/barcode to app.json and writes
-module.contract and web, iOS, Android and macOS providers in modules/barcode.
-`exact module inspect ios` lists public members and grants.
-Add --receipt candidate.json to export a candidate for push.
-
-Hosts: none; it takes no host.
-Target: <action>, required. Use new or inspect.
-Arguments:
-  <name>  required. Slug for new or ios, android, macos or web for inspect.
-  --receipt <string>  optional. Write the candidate to a new file.
-  --app <string>  optional. The app directory.
-Global flags: --json, --strict, --help.
-Side effects: writes-files.
-Progress: none. Cancellation: instant.
-Refusals: the parser's.
-`exact explain <id>` explains a refusal.
-```
-
-Its result, when it passes:
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "files": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "link": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "linked_capabilities": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "package": {
-      "type": "string"
-    },
-    "surface": {
-      "type": "object"
-    },
-    "target": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "files"
   ],
   "type": "object"
 }

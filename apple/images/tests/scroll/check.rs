@@ -793,3 +793,65 @@ fn malformed_scroll_refuses_before_running_earlier_input() {
     assert_eq!(host.session().pending.len(), 1);
     assert!(host.session().base.image_error().contains("finite offset"));
 }
+
+#[test]
+fn reading_ahead_accepts_a_current_noninteractive_photo_without_a_turn() {
+    let rows = (0..40)
+        .map(|i| format!(r#"Item(id={i}, photo="https://cdn.example/{i}")"#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = r#"type Item = { id: number, photo: string }
+component App:
+  state items: Item[] = [ROWS]
+  view:
+    list virtualized=true width=320 height=180 estimated-item-height=120 testId="list":
+      for row in items key=row.id:
+        image row.photo width=300 height=120 testId=`p${row.id}`
+"#
+    .replace("ROWS", &rows);
+    let plan = contract::compile(&source).unwrap().encode();
+    let mut host = Host(
+        ImageSession::build::<true>(SESSION, || engine_for(&plan))
+            .unwrap()
+            .into_raw(),
+    );
+    host.publish();
+    let list = host.target("list");
+    let photo = host.target("p0");
+    extern "C" fn copy(raw: *mut c_void, bytes: *const u8, count: usize) {
+        unsafe {
+            (*raw.cast::<Vec<String>>())
+                .push(String::from_utf8(slice::from_raw_parts(bytes, count).to_vec()).unwrap())
+        }
+    }
+    let read = |list, target: Target| {
+        let mut output = Vec::<String>::new();
+        unsafe {
+            exact_images_ahead(
+                host.0,
+                list,
+                &target,
+                true,
+                (&mut output as *mut Vec<String>).cast(),
+                copy,
+            )
+        };
+        output
+    };
+    let urls = read(list.node, photo);
+    assert_eq!(urls.len(), 4);
+    assert!(urls.iter().all(|u| u.starts_with("https://cdn.example/")));
+    assert!(read(photo.node, photo).is_empty());
+    assert!(read(list.node, list).is_empty());
+    assert!(read(
+        list.node,
+        Target::new(photo.revision, photo.node, photo.generation + 1)
+    )
+    .is_empty());
+    assert!(read(
+        list.node,
+        Target::new(photo.revision + 1, photo.node, photo.generation)
+    )
+    .is_empty());
+    assert!(unsafe { exact_images_take(host.0) }.is_null());
+}

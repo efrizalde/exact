@@ -640,6 +640,27 @@ component Panel:
         }
 
         #[test]
+        fn photo_release_distinguishes_zero_rotation_from_an_unbound_angle() {
+            let (mut engine, scene) = open_ios(
+                r#"component App:
+  state size = 1
+  action released(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    size = s
+  view:
+    column:
+      view testId="free" gesture="photo-transform()" transformrelease=released scale=size
+      view testId="upright" gesture="photo-transform()" transformrelease=released scale=size rotate=0
+"#,
+            );
+            for (name, bound) in [("free", false), ("upright", true)] {
+                let id = find_by_test_id(&mut engine, name);
+                let row = scene.row::<exact_scene::Gesture>(id).unwrap().0;
+                assert_eq!(row.style_mask & 4 != 0, bound, "{name}");
+                assert_eq!(row.rotate, 0.);
+            }
+        }
+
+        #[test]
         fn uikit_rotation_selects_numeric_degrees_and_resets_a_gesture() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:
@@ -669,6 +690,35 @@ component Panel:
                 let row = scene.row::<exact_scene::Gesture>(pan).unwrap().0;
                 assert_ne!(row.style_mask & 4, 0);
                 assert_eq!(row.rotate, gesture);
+            }
+        }
+
+        #[test]
+        fn uikit_rotation_turns_only_the_expanded_keyed_disclosure() {
+            let (mut engine, mut scene) = open_ios(
+                r#"component App:
+  state rows = ["a", "b"]
+  state selected = ""
+  action toggle(key: string):
+    selected = selected == key ? "" : key
+  view:
+    column:
+      for r in rows key=r:
+        button r testId=`toggle-${r}` press=toggle(r)
+        Disclosure(label=r, expanded=(r == selected))
+component Disclosure(label: string, expanded: bool):
+  view:
+    image "symbol:forward-chevron" width=10 height=10 testId=label rotate=(expanded ? "90deg" : "0deg")
+"#,
+            );
+            let [toggle, a, b] = ["toggle-b", "a", "b"].map(|id| find_by_test_id(&mut engine, id));
+            let poses = |scene: &Snapshot| [a, b].map(|node| rotation(scene, node));
+            assert_eq!(poses(&scene), [None, None]);
+            for expected in [Some(([0., 0., 1.], 90.)), None] {
+                assert_eq!(engine.post(Event::Press { node: toggle }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                assert_eq!(poses(&scene), [None, expected]);
             }
         }
 

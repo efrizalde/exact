@@ -186,6 +186,10 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
     /// None is handed out while another holder has the store's lease.
     pub fn take_sign_in(&mut self) -> Vec<SignInWork> {
         self.pump();
+        self.drain_sign_in()
+    }
+
+    pub(crate) fn drain_sign_in(&mut self) -> Vec<SignInWork> {
         if self.contended {
             return Vec::new();
         }

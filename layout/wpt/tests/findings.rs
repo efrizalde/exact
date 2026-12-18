@@ -11,6 +11,8 @@ use crate::{
 mod alignment;
 mod baselines;
 mod sizing;
+mod stretch;
+mod tables;
 
 const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
@@ -549,6 +551,7 @@ fn grid_template_auto_repeat_rechecks_each_item_after_collapsing_tracks() {
         ("item.x);", "item.x); box.style.width = item.x;"),
         ("gridColumn =", "opacity ="),
         ("function tracks", "function done"),
+        ("tracks(", "Math("),
         ("move('b', '3');", "move('b');"),
         ("'repeat(auto-fit, 20px)'", "getTracks()"),
         ("checkLayout('#board', false)", "checkLayout('#board')"),

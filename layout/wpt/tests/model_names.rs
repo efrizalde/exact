@@ -12,12 +12,13 @@ pub fn display_from(value: &str) -> Display {
         "inline-flex" => Display::InlineFlex,
         "grid" => Display::Grid,
         "inline-grid" => Display::InlineGrid,
+        "table" => Display::Table,
         "contents" => Display::Contents,
         _ => unreachable!(),
     }
 }
 
-pub fn display_name(display: Display) -> &'static str {
+pub fn display_name(name: &str, display: Display) -> &'static str {
     match display {
         Display::None => "none",
         Display::Block => "block",
@@ -28,6 +29,10 @@ pub fn display_name(display: Display) -> &'static str {
         Display::InlineFlex => "inline-flex",
         Display::Grid => "grid",
         Display::InlineGrid => "inline-grid",
+        Display::Table => "table",
+        Display::TableRow if name == "tbody" => "table-row-group",
+        Display::TableRow => "table-row",
+        Display::TableCell => "table-cell",
         Display::Contents => "contents",
         _ => unreachable!(),
     }
@@ -74,7 +79,7 @@ pub fn heading(name: &str) -> Option<(f32, f32)> {
 /// The style adapter's declarations, written as the browser parses them.
 /// Every element states every property the converter models, so no user-agent
 /// default or author sheet supplies a value the converter did not use.
-pub fn browser_css(css: &str, inherits_size: bool) -> String {
+pub fn browser_css(css: &str, inherits_size: bool, display: &str) -> String {
     let mut out = String::new();
     for declaration in css.split(';').filter(|d| !d.is_empty()) {
         let (name, value) = declaration.split_once(':').expect("adapter declaration");
@@ -89,6 +94,7 @@ pub fn browser_css(css: &str, inherits_size: bool) -> String {
             continue;
         }
         let value = match (name.as_str(), value) {
+            ("display", _) => display.to_owned(),
             ("font-size", _) if inherits_size => "inherit".into(),
             ("font-size", size) => format!("{size}px"),
             ("max-width" | "max-height", "auto") => "none".into(),

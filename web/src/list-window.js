@@ -20,7 +20,7 @@ function windowRows(node,row){
       state.scrollTime=event.timeStamp;
       // Only a scroll can demand a new band before paint. Replacing slots
       // during ResizeObserver delivery can invalidate that same delivery.
-      const y=port===node?port.scrollTop:scrollY;
+      const y=port===node?port.scrollTop/*control.queue-inset*/:scrollY;
       const h=port.clientHeight||innerHeight;
       if(h&&state.rows&&Math.abs(y-state.offset)>h*0.35){
         if(state.frame){cancelAnimationFrame(state.frame);state.frame=0;}
@@ -29,7 +29,7 @@ function windowRows(node,row){
       }
       queue();
     };
-    state={rail,node,port,pitch,slots:new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,/*control.item-selection*//*control.recycle-selection*/
+    state={rail,node,port,pitch,slots:new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,/*control.item-selection*//*control.recycle-selection*//*control.padding-selection*/
       /*control.make-extent*//*control.scroll-record*//*control.edge-margin*/
       close(){/*control.keep-leading*//*control.close-scopes*/abort.abort();observer.disconnect();cancelAnimationFrame(state.frame);/*control.fragment-close*/}
     };
@@ -74,15 +74,21 @@ function windowRemoveSlot(state,i,slot){
   for(let i=end-1;i>=Math.max(first,keepEnd);i--)visit(i);
   for(let i=Math.min(end,keepFirst)-1;i>=first;i--)visit(i);
 }
+// The patcher compares style text. CSSOM writes reformat the whole attribute.
+function windowSlotStyle(top,slot){
+  const style='position:absolute;inset-inline:0;top:'+top+'px';
+  if(slot&&slot.getAttribute('style')!==style)slot.setAttribute('style',style);
+  return style;
+}
 function windowSlot(state,i){
   const row=state.next[i];
   return {tag:'div',key:'w:'+row.key,attrs:{role:'listitem','aria-posinset':i+1,'aria-setsize':state.next.length,
-    style:'position:absolute;inset-inline:0;top:'+state.offsetAt(i)+'px'},/*control.slot-item*/};
+    style:windowSlotStyle(state.offsetAt(i))},/*control.slot-item*/};
 }
 function windowBand(node,state/*control.fragment-argument*//*control.placement-argument*/){
   const {rail,port,slots,next:rows,rowAt,offsetAt}=state;
   if(!node.isConnected/*control.detached-pins*/)return;
-  const height=/*control.edge-height*/port.clientHeight;/*control.port-rect*/
+  const height=/*control.edge-height*/port.clientHeight;/*control.port-rect*//*control.read-padding*/
   let actual=/*control.read-offset*/;
   /*control.work-frame*/
   if(!height/*control.hidden-pins*//*control.hidden-document-rail*/)return;

@@ -38,11 +38,18 @@ fn closed_input(event: exact_engine_api::Event) {
         Event::KeyboardHeight { points } => {
             let _ = points;
         }
-        Event::Press { node } | Event::ContextMenu { node } => {
+        Event::Press { node } | Event::ContextMenu { node } | Event::Enter { node } => {
             let _ = node;
         }
-        Event::Text { node, text } => {
+        Event::Text { node, text } | Event::Paste { node, text } => {
             let _ = (node, text);
+        }
+        #[cfg(not(exact_core_no_std))]
+        Event::Pick { node, wire } => {
+            let _ = (node, wire);
+        }
+        Event::Field { node, action } => {
+            let _ = (node, action);
         }
         Event::Back => {}
         Event::DismissModal { modal_root_visit } => {

@@ -15,6 +15,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
+    pub(super) fn test_name(&mut self, target: &str) -> Result<String, String> {
+        self.require_test()?;
+        let node = self.test_node(target)?;
+        let name = self.engine.read_engine().control_name(node)?;
+        name.ok_or_else(|| format!("no accessible control has test ID {target:?}"))
+    }
+
     pub(super) fn test_focus(&mut self, target: &str) -> Result<bool, String> {
         self.require_test()?;
         let node = self.test_node(target)?;
@@ -47,7 +54,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
-    fn require_test(&self) -> Result<(), String> {
+    pub(super) fn require_test(&self) -> Result<(), String> {
         self.test_work
             .as_ref()
             .map(|_| ())
@@ -85,9 +92,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
 
 fn export(root: &std::path::Path, path: &str, name: &str) -> Option<(&'static str, String)> {
     let relative = path.strip_prefix("assets/")?;
-    if relative.contains(['\\', '\0'])
-        || relative.split('/').any(|s| matches!(s, "" | "." | ".."))
-        || name.is_empty()
+    if name.is_empty()
         || name.starts_with('.')
         || name.contains(['/', ':', '\\'])
         || name.chars().any(char::is_control)
@@ -95,27 +100,11 @@ fn export(root: &std::path::Path, path: &str, name: &str) -> Option<(&'static st
         return None;
     }
     let assets = root.canonicalize().ok()?.join("assets");
-    let file = assets.join(relative).canonicalize().ok()?;
-    if !file.starts_with(&assets) {
-        return None;
-    }
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() == 0 {
-        return None;
-    }
-    let ext = std::path::Path::new(path)
-        .extension()?
-        .to_str()?
-        .to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        _ => return None,
-    };
-    let suffix = std::path::Path::new(name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
+    let (_, mime, _) = crate::test_driver::photo(&assets, relative)?;
+    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    let suffix = name
+        .rsplit_once('.')
+        .map_or("", |(_, suffix)| suffix)
         .to_ascii_lowercase();
     let named =
         if suffix == ext || (mime == "image/jpeg" && matches!(suffix.as_str(), "jpg" | "jpeg")) {

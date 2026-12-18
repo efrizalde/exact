@@ -241,9 +241,11 @@ final class Observe: XCTestCase {
       XCTAssertEqual(a.latitude, b.latitude, accuracy: 0.0001)
       XCTAssertEqual(a.longitude, b.longitude, accuracy: 0.0001)
     }
-    let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
-    let mid = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-    let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+    // After a fold the application's axes can differ from the displayed window's.
+    let window = app.windows.firstMatch
+    let left = window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+    let mid = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let right = window.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
     // Use MapKit’s fitted latitude within the requested span as the baseline.
     let start = try sample("closed") {
       abs($0.longitude + 122.4) < 0.001 && abs($0.latitude - 37.79) < 0.1
@@ -263,6 +265,18 @@ final class Observe: XCTestCase {
     let closed = try sample("closed")
     checkCenter(middle, closed)
     _ = badge("Show badges", at: closed)
+
+    let change = app.buttons["Change insets"]
+    change.tap()
+    let covered = try sample("covered")
+    XCTAssertEqual(covered.right, closed.right - 23, accuracy: 0.5)
+    XCTAssertEqual(covered.bottom, closed.bottom - 31, accuracy: 0.5)
+    _ = badge("Show badges", at: covered)
+    change.tap()
+    let restored = try sample("closed")
+    XCTAssertEqual(restored.right, closed.right, accuracy: 0.5)
+    XCTAssertEqual(restored.bottom, closed.bottom, accuracy: 0.5)
+    _ = badge("Show badges", at: restored)
   }
 
   @MainActor

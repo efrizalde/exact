@@ -117,11 +117,19 @@ const SNAP: u8 = 64;
 #[cfg(not(exact_core_no_std))]
 const PRESENTATION: u8 = 128;
 
-/// The literal fit is available before any view has been mounted.
-pub fn literal_viewport_cover(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
-    b.kind == BindingKind::Prop
-        && b.id == crate::vocab::PropId::ViewportFit as u16
-        && crate::literal_value(plan, b).is_some_and(|value| value.as_str() == Some("cover"))
+/// Before the first scene, only a literal on the unconditional root can request cover.
+pub fn opening_viewport_cover(plan: &Plan) -> bool {
+    let Some(root) = plan.nodes.iter().find(|node| {
+        node.parent.is_none() && node.arm.is_none() && node.surface.is_none() && node.order == 0
+    }) else {
+        return false;
+    };
+    root.bindings.iter().any(|id| {
+        let b = plan.binding(id);
+        b.kind == BindingKind::Prop
+            && b.id == crate::vocab::PropId::ViewportFit as u16
+            && crate::literal_value(plan, &b).is_some_and(|v| v.as_str() == Some("cover"))
+    })
 }
 
 /// A hostless native scene run can explicitly request the iOS column.
@@ -139,6 +147,10 @@ pub(crate) fn handlers(plan: &Plan) -> u8 {
     }
     let _ = plan;
     0
+}
+
+pub fn uses_scroll_snap(plan: &Plan) -> bool {
+    selection_for_native(plan, false) & SNAP != 0
 }
 
 pub fn selection(plan: &Plan) -> u8 {
@@ -206,7 +218,7 @@ pub struct NativeTables {
     #[cfg(exact_native)]
     pub field: Option<rows::Field>,
     #[cfg(exact_native)]
-    pub viewport: Option<rows::Reader>,
+    pub viewport: Option<rows::Viewport>,
     #[cfg(all(exact_native, exact_scene_admission))]
     pub title: Option<rows::Reader>,
     #[cfg(exact_native)]
@@ -312,9 +324,9 @@ impl NativeTables {
     }
 
     #[cfg(exact_native)]
-    pub(crate) fn admit(self, plan: &Plan, uikit: bool, admission: &mut crate::Admission) {
+    pub(crate) fn admit(self, plan: &Plan, apple: bool, admission: &mut crate::Admission) {
         if let Some(check) = self.check {
-            check(plan, uikit, admission);
+            check(plan, apple, admission);
         }
     }
 }
@@ -329,13 +341,13 @@ fn grabber(value: &str) -> Option<u32> {
     }
 }
 
-/// The build tool checks the same closed choices as the mounted UIKit reader.
+/// The build tool checks the same closed choices as the mounted Apple readers.
 #[cfg(not(exact_core_no_std))]
 pub(crate) fn check_sheet(
     plan: &Plan,
     node: &exact_plan::NodesRow,
     binding: &exact_plan::BindingsRow,
-    uikit: bool,
+    apple: bool,
     admission: &mut crate::Admission,
 ) {
     use exact_schema::PropId;
@@ -344,7 +356,7 @@ pub(crate) fn check_sheet(
         Some(PropId::NavigationGrabber) => |s| grabber(s).is_some(),
         _ => return,
     };
-    if !uikit
+    if !apple
         || !crate::sites::dialog_block(plan, node)
         || node.bindings.iter().any(|id| {
             let b = plan.binding(id);
@@ -409,7 +421,7 @@ mod rows {
 
     pub(super) fn check<const MASK: u8>(
         plan: &super::Plan,
-        uikit: bool,
+        apple: bool,
         admission: &mut crate::Admission,
     ) {
         let mut targets = None;
@@ -459,7 +471,7 @@ mod rows {
                     Some(PropId::NavigationDetent | PropId::NavigationGrabber)
                         if MASK & super::DIALOG != 0 =>
                     {
-                        super::check_sheet(plan, &node, &binding, uikit, admission);
+                        super::check_sheet(plan, &node, &binding, apple, admission);
                         continue;
                     }
                     Some(PropId::Closedby) if MASK & super::DIALOG != 0 => {
@@ -545,6 +557,8 @@ mod rows {
         }
     }
 
+    pub type Viewport = fn(&Properties, u32, bool, &mut Sides) -> Result<(), String>;
+    #[cfg(exact_scene_admission)]
     pub type Reader = fn(&Properties, u32, &mut Sides) -> Result<(), String>;
     pub type Field = fn(&Properties, &str, &mut FieldHints) -> Result<(), String>;
     pub type Effect = fn(u32, Option<f32>, Option<bool>, bool, &mut Sides);
@@ -685,11 +699,18 @@ mod rows {
         Ok((content, off))
     }
 
-    pub(super) fn viewport(props: &Properties, node: u32, sides: &mut Sides) -> Result<(), String> {
+    pub(super) fn viewport(
+        props: &Properties,
+        node: u32,
+        root: bool,
+        sides: &mut Sides,
+    ) -> Result<(), String> {
         if let Some(value) = word(props, PropId::ViewportFit)? {
             let cover = viewport_cover(&value)?;
-            let row = exact_scene::ViewportFit::new(node, cover);
-            exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
+            if root {
+                let row = exact_scene::ViewportFit::new(node, cover);
+                exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
+            }
         }
         if let Some(set) = props.carried() {
             // Skip inset declarations for the common case without native inset overrides.

@@ -5,6 +5,7 @@
 //! hook intact while skipping empty-parent `Map` allocations, `Object.entries()` array allocations,
 //! and fresh `getAttribute` / `firstChild` / `textContent` reads, and preserving `node.dataset.k`.
 use crate::active::events;
+use crate::resource::range_rows::{PRESS, WRITE_KEY};
 
 /// Wire single-pass settled cold activation (`coldPatch`), lazy `_door` allocation,
 /// dead-before-place keyed reconciliation, and in-place single-loop fresh specialization
@@ -13,6 +14,7 @@ pub(crate) fn wire_cold_patch(
     dom: String,
     has_head: bool,
     routed_rows: bool,
+    fixed_buttons: Option<bool>,
     mount: &str,
     placement: &str,
     remove: &str,
@@ -51,35 +53,70 @@ pub(crate) fn wire_cold_patch(
 
     // 1. Add `coldPatch` flag, fast positional cold-adoption preamble, and empty-parent check
     // (skipping `new Map()` and `new Set()` whenever `!coldKids && !parent.firstElementChild`).
+    // A single label needs no live children collection. Restrict this to
+    // buttons because named form controls can mask firstElementChild.
+    let routed_buttons = fixed_buttons.is_some() && routed_rows && !has_head;
+    let (children, key) = if routed_buttons {
+        // Keep a distinct callable per element without a closure environment.
+        // Controls and retirement have their own checks at this site.
+        if out.contains(PRESS) {
+            out = events::replace_once(&out, PRESS, "node._door=pressDoor.bind(node);")?;
+            out.insert_str(0, "function pressDoor(e){return r.contains(this)&&this._press?this._press(e):'Dropped'}");
+        }
+        (
+            "parent.localName==='button'&&parent.childElementCount===1?[parent.firstElementChild]:parent.children",
+            WRITE_KEY.1,
+        )
+    } else {
+        ("parent.children", WRITE_KEY.0)
+    };
     let graph_preamble = "function patch(parent,rows){if(parent._rows===rows)return;parent._rows=rows;const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);let cursor=parent.firstElementChild;";
     let plain_preamble = "function patch(parent,rows){const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));let cursor=parent.firstElementChild;";
     let is_graph = out.contains(graph_preamble);
+    let keyed = "node=old.get(row.key);fresh=!node;old.delete(row.key);";
+    let (direct, lookup, remaining, ordered) = if is_graph
+        && routed_buttons
+        && fixed_buttons == Some(true)
+    {
+        // Snapshot all matches before changing a button. A handler can
+        // move the next sibling, and a mismatch needs ordinary retirement.
+        out.insert_str(
+            0,
+            "function buttonOrder(node,rows){const press=rows[0].press;if(!press)return;\
+             const nodes=[];for(const row of rows){\
+             if(!node||node._k!==row.key||row.press!==press)return;\
+             nodes.push(node);node=node.nextElementSibling;}if(!node)return nodes;}",
+        );
+        (
+            "&&!(rows.length===1&&!(cursor=parent.firstElementChild).nextElementSibling&&cursor._k===rows[0].key\
+             ||rows.length>1&&(ordered=buttonOrder(cursor=parent.firstElementChild,rows)))",
+            "node=old?old.get(row.key):ordered?ordered[coldIdx++]:cursor;fresh=!node;old?.delete(row.key);if(!old)node._k=row.key;",
+            "old",
+            ",ordered",
+        )
+    } else {
+        ("", keyed, "!empty", "")
+    };
     if is_graph {
         let preamble_to = format!(
-            "let coldPatch=false;function patch(parent,rows){{if(parent._rows===rows)return;parent._rows=rows;let coldKids=null,coldHeads=null,coldIdx=0;if(coldPatch){{const k=parent===r?Array.from(parent.children).filter(n=>n.localName!=='script'):parent.children;{head_filter}if(k.length===live.length){{coldKids=k;rows=live;}}}}let old,cursor,empty=false;if(!coldKids){{empty=!parent.firstElementChild;if(!empty){{old=new Map();for(const n of parent.children){{const k=n._k??n.dataset.k;old.set(old.has(k)?Symbol():k,n);}}{dead_before_place}}}}}"
+            "let coldPatch=false;function patch(parent,rows){{if(parent._rows===rows)return;parent._rows=rows;let coldKids=null,coldHeads=null,coldIdx=0;if(coldPatch){{const k=parent===r?Array.from(parent.children).filter(n=>n.localName!=='script'):{children};{head_filter}if(k.length===live.length){{coldKids=k;rows=live;}}}}let old,cursor{ordered},empty=false;if(!coldKids){{empty=!parent.firstElementChild;if(!empty{direct}){{old=new Map();for(const n of parent.children){{const k=n._k??n.dataset.k;old.set(old.has(k)?Symbol():k,n);}}{dead_before_place}}}}}"
         );
         out = events::replace_once(&out, graph_preamble, &preamble_to)?;
     } else {
         let preamble_to = format!(
-            "let coldPatch=false;function patch(parent,rows){{let coldKids=null,coldHeads=null,coldIdx=0;if(coldPatch){{const k=parent===r?Array.from(parent.children).filter(n=>n.localName!=='script'):parent.children;{head_filter}if(k.length===live.length){{coldKids=k;rows=live;}}}}let old,cursor,empty=false;if(!coldKids){{empty=!parent.firstElementChild;if(!empty){{old=new Map(Array.from(parent.children,n=>[n._k??n.dataset.k,n]));{dead_before_place}}}}}"
+            "let coldPatch=false;function patch(parent,rows){{let coldKids=null,coldHeads=null,coldIdx=0;if(coldPatch){{const k=parent===r?Array.from(parent.children).filter(n=>n.localName!=='script'):{children};{head_filter}if(k.length===live.length){{coldKids=k;rows=live;}}}}let old,cursor,empty=false;if(!coldKids){{empty=!parent.firstElementChild;if(!empty){{old=new Map(Array.from(parent.children,n=>[n._k??n.dataset.k,n]));{dead_before_place}}}}}"
         );
         out = events::replace_once(&out, plain_preamble, &preamble_to)?;
     }
 
     // 2. Single row loop: positional cold path vs empty-parent / keyed live path, keeping ONE
     // `document.createElement(row.tag)` site and writing both `node._k` and `node.dataset.k`.
-    let loop_head_from = if is_graph {
-        format!(
-            "for(const row of rows){{let node=old.get(row.key);const fresh=!node;old.delete(row.key);if(node&&node._row===row){{{placement}continue;}}if(!node){{node=document.createElement(row.tag);node.dataset.k=row.key;}}if(!node._door){{"
-        )
-    } else {
-        "for(const row of rows){let node=old.get(row.key);const fresh=!node;old.delete(row.key);if(!node){node=document.createElement(row.tag);node.dataset.k=row.key;}if(!node._door){".to_owned()
-    };
-    let identity_check = if is_graph {
-        format!("if(node&&node._row===row){{{placement}continue;}}")
-    } else {
-        String::new()
-    };
+    let identity_check = is_graph
+        .then(|| format!("if(node&&node._row===row){{{placement}continue;}}"))
+        .unwrap_or_default();
+    let loop_head_from = format!(
+        "for(const row of rows){{let node=old.get(row.key);const fresh=!node;old.delete(row.key);{identity_check}if(!node){{node=document.createElement(row.tag);node.dataset.k=row.key;}}if(!node._door){{"
+    );
     // A retained scroller can have no input handlers. Mount it on adoption or
     // creation and record its enclosing frame before skipping passive rows.
     let frame = if mount.is_empty() {
@@ -90,13 +127,15 @@ pub(crate) fn wire_cold_patch(
     // Cold markup carries the static key. Focus and scroll paths also need
     // the repetition keys and the frame that owns the visit.
     let route_keys = if routed_rows {
-        "if(row.key.includes('['))node.dataset.k=row.key;\
+        format!(
+            "if(row.key.includes('[')){key}\
          if(row.attrs?.['data-route-frame']!==undefined)node.setAttribute('data-route-frame',row.attrs['data-route-frame']);"
+        )
     } else {
-        ""
+        String::new()
     };
     let loop_head_to = format!(
-        "for(const row of rows){{let node,fresh;if(coldKids){{node=coldKids[coldIdx++];fresh=false;node._k=row.key;{route_keys}{mount}if(row.keep){{node._row=row;continue;}}if(row.text===undefined)patch(node,row.children);if(!row.press&&!row.events&&!row.event&&!row.control{frame}){{node._row=row;continue;}}}}else{{if(empty){{node=null;fresh=true;}}else{{node=old.get(row.key);fresh=!node;old.delete(row.key);if(row.keep&&node){{{placement}continue;}}{identity_check}}}if(!node){{node=document.createElement(row.tag);node._k=row.key;node.dataset.k=row.key;{mount}}}}}if((row.press||row.events||row.event||row.control)&&!node._door){{"
+        "for(const row of rows){{let node,fresh;if(coldKids){{node=coldKids[coldIdx++];fresh=false;node._k=row.key;{route_keys}{mount}if(row.keep){{node._row=row;continue;}}if(row.text===undefined)patch(node,row.children);if(!row.press&&!row.events&&!row.event&&!row.control{frame}){{node._row=row;continue;}}}}else{{if(empty){{node=null;fresh=true;}}else{{{lookup}if(row.keep&&node){{{placement}continue;}}{identity_check}}}if(!node){{node=document.createElement(row.tag);node._k=row.key;{key}{mount}}}}}if((row.press||row.events||row.event||row.control)&&!node._door){{"
     );
     out = events::replace_once(&out, &format!("{loop_head_from}{mount}"), &loop_head_to)?;
 
@@ -130,7 +169,7 @@ pub(crate) fn wire_cold_patch(
         out = events::replace_once(
             &out,
             text_graph,
-            "if(row.text!==undefined){const value=String(row.text);if(fresh){node.textContent=value;node._text=node.firstChild;}else{node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}}",
+            "if(row.text!==undefined){const value=String(row.text);if(fresh)node.textContent=value;else{node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}}",
         )?;
     }
 
@@ -153,7 +192,7 @@ pub(crate) fn wire_cold_patch(
     let guard_remove = if remove.is_empty() {
         String::new()
     } else {
-        format!("if(!empty){{{remove}}}")
+        format!("if({remaining}){{{remove}}}")
     };
     let replacement = format!(
         "if(!coldKids){{if(empty)parent.appendChild(node);else{{{placement}}}{after_place}}}}}if(coldKids){{{head_append}}}else{{{guard_remove}{after_patch}}}}}"
@@ -198,50 +237,21 @@ mod tests {
             ),
             pad = pad,
         );
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out");
-        std::fs::write(
-            dir.path().join("app.json"),
-            r#"{"name":"Patch","app":{"id":"test.patch","name":"Patch"}}"#,
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("app.contract"), &src).unwrap();
-        let built = crate::build(&crate::Build {
-            app: dir.path().into(),
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(
-            html.contains("empty=!parent.firstElementChild;"),
-            "fresh mount specialization must detect empty parent"
-        );
-        assert!(
-            html.contains("for(const name in row.attrs){const value=row.attrs[name];"),
-            "attribute loop must use zero-allocation `for..in` instead of `Object.entries`"
-        );
-        assert!(
-            !html.contains("Object.entries(row.attrs)"),
-            "Object.entries(row.attrs) must not remain in specialized patch()"
-        );
-        assert!(
-            html.contains("node.dataset.k=row.key"),
-            "node.dataset.k assignment must be preserved on every created element"
-        );
-        assert!(
-            html.contains("document.createElementNS(row.ns,row.tag)"),
-            "single-loop patch() must preserve SVG namespace hook"
-        );
-        assert!(
-            html.contains("if(value===null)node.removeAttribute(name);else if(fresh||node.getAttribute(name)!==String(value))node.setAttribute(name,value);"),
-            "boolean presence-attribute hook must handle null on fresh and update paths"
-        );
+        let html = crate::expr_tests::build(&src).unwrap();
+        for step in [
+            "empty=!parent.firstElementChild;",
+            "for(const name in row.attrs){const value=row.attrs[name];",
+            "node.dataset.k=row.key",
+            "document.createElementNS(row.ns,row.tag)",
+            "if(value===null)node.removeAttribute(name);else if(fresh||node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
+        ] {
+            assert!(html.contains(step), "missing fresh patch step: {step}");
+        }
+        assert!(!html.contains("Object.entries(row.attrs)"));
         // Seeded refusal: corrupting the patch() anchor causes wire_cold_patch to return Err.
         let invalid = "function patch(parent,rows){}".to_owned();
         assert!(
-            wire_cold_patch(invalid, false, false, "", "", "", "").is_err(),
+            wire_cold_patch(invalid, false, false, None, "", "", "", "").is_err(),
             "wire_cold_patch must fail closed on missing patch() anchor"
         );
     }

@@ -718,6 +718,9 @@ mod captures;
 #[path = "support/questions.rs"]
 mod questions;
 
+#[path = "support/stretch.rs"]
+mod stretch;
+
 #[test]
 fn a_border_box_basis_inside_its_padding_has_a_zero_content_base() {
     // CSS Box Sizing 3 §3.1 floors the content box at zero, so the padded
@@ -1293,4 +1296,98 @@ fn growth_keeps_non_growing_items_at_their_clamped_sizes() {
         .map(|(_, size)| size.width)
         .collect();
     assert_eq!(widths, [px(30.), px(50.), px(20.)]);
+}
+
+#[test]
+fn flex_rows_export_the_group_at_each_physical_edge() {
+    let child = |align_self, height| BoxStyle {
+        size: [LengthValue::Auto, LengthValue::Px(height)],
+        align_self,
+        ..item(10.)
+    };
+    let items = [
+        child(AlignSelf::Baseline, 40.),
+        child(AlignSelf::LastBaseline, 20.),
+    ];
+    for (flex_wrap, first) in [(FlexWrap::Nowrap, 40.), (FlexWrap::WrapReverse, 20.)] {
+        let parent = BoxStyle {
+            flex_wrap,
+            size: [LengthValue::Px(100.); 2],
+            ..container()
+        };
+        for slice in [1, u32::MAX] {
+            let (tree, root) = flat(parent.clone(), &items);
+            let (result, _) = run(tree, root, ConstraintSpace::default(), flex_factory, slice);
+            let lines = result.fragments[result.root.0 as usize].baselines;
+            assert_eq!(lines.first, Some(px(first)));
+            assert_eq!(lines.last, Some(px(100.)));
+        }
+    }
+}
+
+#[test]
+fn a_cross_axis_auto_margin_excludes_the_item_from_baseline_sharing() {
+    let row = BoxStyle {
+        flex_direction: FlexDirection::RowReverse,
+        size: [LengthValue::Px(100.); 2],
+        ..container()
+    };
+    let mut end = BoxStyle {
+        align_self: AlignSelf::Baseline,
+        size: [LengthValue::Auto, LengthValue::Px(20.)],
+        ..item(20.)
+    };
+    end.margin[0] = LengthValue::Auto;
+    let start = BoxStyle {
+        align_self: AlignSelf::FlexStart,
+        size: [LengthValue::Auto, LengthValue::Px(40.)],
+        ..item(20.)
+    };
+    let result = solve(row, &[end, start]);
+    let lines = result.fragments[result.root.0 as usize].baselines;
+    assert_eq!(lines.first, Some(px(40.)));
+    assert_eq!(lines.last, Some(px(100.)));
+}
+
+#[test]
+fn a_capped_row_offers_its_used_width_to_a_fit_content_item() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            size: [LengthValue::Auto; 2],
+            max_size: [LengthValue::Px(150.), LengthValue::Auto],
+            ..container()
+        },
+    );
+    let row = tree.insert(
+        Some(root),
+        BoxStyle {
+            size: [
+                LengthValue::Keyword(SizeKeyword::FitContent),
+                LengthValue::Auto,
+            ],
+            flex_shrink: 0.,
+            flex_wrap: FlexWrap::Wrap,
+            gap: [LengthValue::Px(8.); 2],
+            ..container()
+        },
+    );
+    for width in [80., 120.] {
+        tree.insert(
+            Some(row),
+            BoxStyle {
+                size: [LengthValue::Px(width), LengthValue::Px(37.)],
+                ..container()
+            },
+        );
+    }
+    let result = run(tree, root, ConstraintSpace::default(), flex_factory, 1).0;
+    assert_eq!(
+        children(&result)[0].1,
+        LayoutSize {
+            width: px(150.),
+            height: px(82.)
+        }
+    );
 }

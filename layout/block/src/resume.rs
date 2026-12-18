@@ -10,14 +10,6 @@ use exact_layout::*;
 const BASELINE_SCAN: usize = 16;
 
 #[inline]
-pub(crate) fn plain_align(a: GridAlignment) -> bool {
-    matches!(
-        a,
-        GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-    )
-}
-
-#[inline]
 fn plain_flow(s: &BoxStyle, space: &ConstraintSpace) -> bool {
     s.display == Display::Block
         && s.writing == Writing::default()
@@ -65,7 +57,8 @@ pub(crate) fn scroll_container(
             [Some((_, Definite(true))), Some((_, Definite(true)))]
         )
         && ctx.tree.children(ctx.node).len() <= CHUNK_SIZE * 64
-        && ctx.tree.deps(ctx.node).percentage[1] == 0
+        // The parent has resolved the port's own height. No row may read that basis.
+        && ctx.tree.deps(ctx.node).percentage[1] == u32::from(s.size[1].is_percentage())
         && ctx.tree.deps(ctx.node).calc[1] == 0
 }
 

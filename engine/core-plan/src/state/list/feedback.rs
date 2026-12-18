@@ -10,11 +10,16 @@ use crate::lists::index::Window;
 use crate::vocab::no_std_prelude::*;
 
 const APPKIT_OPENING_RESERVE: f64 = 0.125;
+// Two 600 point clip movements can arrive before the first reply (LLP 1270.005).
+const APPKIT_OPENING_TRAVEL: f64 = 1200.;
+const APPKIT_OPENING_ROWS: usize = 24;
 const JUMP_THRESHOLD: f64 = 0.45;
 
 #[derive(Clone, Copy)]
 pub(super) enum JumpBuffer {
     Fixed,
+    // Nearest alignment moves a measured window within its existing row budget.
+    Reveal,
     ShiftAtEdges { retain: bool },
 }
 
@@ -157,6 +162,92 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.list(id).map(List::len)
     }
 
+    /// Return sources from a direct item field on the same unconditional image
+    /// declaration. Reading the records runs no row body and mounts no nodes.
+    pub fn next_image_sources(
+        &self,
+        id: SlotId,
+        image: SlotId,
+        forward: bool,
+    ) -> Option<Vec<&str>> {
+        use crate::vocab::{NodeType, PropId, StyleId};
+        use exact_plan::{BindingKind, Opcode};
+        let list = self.list(id)?;
+        let p = &self.plan;
+        let node = p.nodes.get(self.core().declaration(image)? as usize)?;
+        let arm = node.arm?;
+        if node.node_type != NodeType::Image as u8
+            || p.arm(arm).region.0 != list.site.region
+            || !list.mounts.live.contains_key(&image)
+            || !node.handlers.is_empty()
+        {
+            return None;
+        }
+        for parent in core::iter::successors(Some(node), |n| n.parent.map(|i| p.node(i))) {
+            if parent.arm != Some(arm)
+                || parent.bindings.iter().any(|b| {
+                    let binding = p.binding(b);
+                    binding.kind == BindingKind::Style
+                        && binding.id == StyleId::Display as u16
+                        && !crate::direct(p.code(binding.expr), Opcode::Str).is_some_and(|key| {
+                            matches!(p.str(exact_plan::StrId(key)), "flex" | "block")
+                        })
+                })
+            {
+                return None;
+            }
+        }
+        let mut field = None;
+        for binding in node
+            .bindings
+            .iter()
+            .map(|i| p.binding(i))
+            .filter(|b| b.kind == BindingKind::Prop)
+        {
+            if binding.id == PropId::Loading as u16 {
+                return None;
+            }
+            if binding.id == PropId::ImageSource as u16 {
+                let [first, 0, 0, get, lo, hi, end] = *p.code(binding.expr) else {
+                    return None;
+                };
+                if first != Opcode::LoadItem as u8
+                    || get != Opcode::Field as u8
+                    || end != Opcode::Return as u8
+                    || field.is_some()
+                {
+                    return None;
+                }
+                field = Some(u16::from_le_bytes([lo, hi]) as usize);
+            }
+        }
+        let field = field?;
+        let mut rows = list.mounted_row_indices();
+        let edge = if forward {
+            rows.next_back()
+        } else {
+            rows.next()
+        };
+        Some(
+            (1..=4)
+                .filter_map(|n| {
+                    let i = if forward {
+                        edge?.checked_add(n)?
+                    } else {
+                        edge?.checked_sub(n)?
+                    };
+                    let Value::Record(record) = &list.get_row(i)?.item else {
+                        return None;
+                    };
+                    let source = record.get(field)?.as_str()?;
+                    (source.len() <= 4096
+                        && (source.starts_with("https://") || source.starts_with("http://")))
+                    .then_some(source)
+                })
+                .collect(),
+        )
+    }
+
     pub fn list_placement(&self, id: SlotId) -> Option<crate::ListPlacement> {
         let list = self.list(id)?;
         Some(crate::ListPlacement {
@@ -174,7 +265,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// When multiple sibling or nested windows share `list_id`, resolves `(list_id, key)` together
     /// before moving any window so an unrelated sibling is never scrolled or misrouted.
     pub fn seek_window_by_id(&mut self, list_id: &str, key: &Value) -> Result<bool, ActionError> {
-        Ok(self.seek_row(list_id, key, "start", None, true)?.is_some())
+        Ok(self
+            .seek_row(list_id, key, "start", None, 0., true)?
+            .is_some())
     }
 
     /// Return the mounted wrapper, materializing a distant list window when needed.
@@ -185,7 +278,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         block: &str,
         outer: Option<&Value>,
     ) -> Result<Option<SlotId>, ActionError> {
-        self.seek_row(list_id, key, block, outer, false)
+        self.seek_row(list_id, key, block, outer, 0., false)
     }
 
     fn seek_row(
@@ -194,49 +287,22 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         key: &Value,
         block: &str,
         outer: Option<&Value>,
+        offset: f64,
         force: bool,
     ) -> Result<Option<SlotId>, ActionError> {
-        if const { SELECT & crate::WINDOWS == 0 } {
-            return Ok(None);
-        }
-        let identity = |key: &Value| {
-            Some(match key {
-                Value::Number(n) if n.is_finite() => {
-                    let n = if *n == 0. { 0. } else { *n };
-                    format!("n:{}", exact_num::Shortest(n))
-                }
-                Value::Bool(b) => format!("b:{b}"),
-                v if v.is_str() => format!("s:{}", v.text()),
-                _ => return None,
-            })
-        };
-        let Some(ident) = identity(key) else {
-            return Ok(None);
-        };
-        let owner = match outer {
-            Some(value) => match identity(value) {
-                Some(key) => Some(key),
-                None => return Ok(None),
-            },
-            None => None,
-        };
-        let resolved = {
-            let Some(windows) = self.window_reader() else {
-                return Ok(None);
+        use exact_core::scene_delta::StringProperty;
+        use exact_core_regions::key_identity;
+        let resolve = || {
+            let windows = self.window_reader()?;
+            let ident = key_identity(key)?;
+            let owner = match outer {
+                Some(value) => Some(key_identity(value)?),
+                None => None,
             };
             let reader = self.core.reader();
-            let matches_id = |slot: SlotId| {
-                reader.get(slot).is_some_and(|row| {
-                    row.properties
-                        .owned(exact_core::scene_delta::StringProperty::Id)
-                        .ok()
-                        .flatten()
-                        .as_deref()
-                        == Some(list_id)
-                })
-            };
-            let resolve_slot = |slot: SlotId| -> Option<(SlotId, usize, f64)> {
-                if !matches_id(slot) {
+            let resolve_slot = |slot| {
+                let name = reader.get(slot)?.properties.string(StringProperty::Id)?;
+                if !name.with_str(|name| name == list_id) {
                     return None;
                 }
                 let (list, _) = windows.get(slot)?;
@@ -250,36 +316,45 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         return None;
                     }
                 }
-                let index = list.index.borrow();
-                let pos = index.position(&ident)?;
-                let top = index.prefix(pos)?;
-                let port = self.core.scroll_port(slot)?;
-                let max_offset = physical_max(&index, &port);
-                if !top.is_finite() || !max_offset.is_finite() {
-                    return None;
-                }
-                let height = f64::from(port.height);
-                let top = top + f64::from(port.padding[0]);
-                let extent = index.height(pos)?;
-                let target = match block {
-                    "center" => top - (height - extent) / 2.,
-                    "end" => top + extent - height,
-                    "nearest" if top >= list.offset + index.leading() => top + extent - height,
-                    _ => top,
-                };
-                Some((slot, pos, target.clamp(0.0, max_offset)))
+                Some((slot, list.index.borrow().position(&ident)?))
             };
             match windows {
                 WindowReader::Single(parent, ..) => resolve_slot(parent),
                 WindowReader::Forest(windows) => windows.slots().find_map(resolve_slot),
             }
         };
-        let Some((slot, pos, target_offset)) = resolved else {
+        let Some((slot, pos)) = resolve() else {
+            return Ok(None);
+        };
+        let target = |session: &Self| {
+            let list = session.list(slot)?;
+            let index = list.index.borrow();
+            let top = index.prefix(pos)?;
+            let port = session.core.scroll_port(slot)?;
+            let max_offset = physical_max(&index, &port);
+            if !top.is_finite() || !max_offset.is_finite() {
+                return None;
+            }
+            let height = f64::from(port.height);
+            let top = top + f64::from(port.padding[0]);
+            let end = top + index.height(pos)? - height;
+            let target = match block {
+                "center" => (top + end) / 2.,
+                "end" => end,
+                "nearest" if session.hostless_lists() => {
+                    list.observed_offset.clamp(top.min(end), top.max(end))
+                }
+                "nearest" if top >= list.offset + index.leading() => end,
+                _ => top + offset,
+            };
+            Some(target.clamp(0., max_offset))
+        };
+        let Some(target_offset) = target(self) else {
             return Ok(None);
         };
         // A directed reveal supersedes passive follow and anchors for its turn.
         if let Some((list, _)) = self.window_mut(slot) {
-            list.placement.reveal();
+            list.placement.reveal(!force && block == "nearest");
         }
         let mounted = |session: &Self| {
             session
@@ -296,8 +371,74 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 return Ok(Some(row));
             }
         }
-        self.report_window(slot, target_offset)?;
+        if self.hostless_lists() {
+            self.settle_window(slot, target)?;
+        } else {
+            self.report_window(slot, target_offset)?;
+        }
         Ok(mounted(self))
+    }
+
+    pub fn hostless_lists(&self) -> bool {
+        self.state
+            .as_ref()
+            .and_then(|s| s.region.as_ref())
+            .is_some_and(|r| r.links.hostless_lists())
+    }
+
+    /// With no presenter, apply the measured offset directly. A newly mounted
+    /// row can replace an estimate, changing both its own target and the range.
+    fn settle_window(
+        &mut self,
+        id: SlotId,
+        target: impl Fn(&Self) -> Option<f64>,
+    ) -> Result<(), ActionError> {
+        for _ in 0..10_000 {
+            let Some(at) = target(self) else {
+                return Ok(());
+            };
+            let frame = self.measure_window(id, at, false)?;
+            if frame.measured && target(self) == Some(frame.offset) {
+                self.observe_native_offset(id, frame.offset);
+                return Ok(());
+            }
+        }
+        Err(ActionError::Trap(Trap::Constraint(
+            "list.window-settlement",
+        )))
+    }
+
+    #[cfg(not(exact_core_product))]
+    pub fn place_authored_lists(&mut self) -> Result<bool, ActionError> {
+        let reveals = self.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 7);
+        let mut moved = !reveals.is_empty();
+        for (_, args) in reveals {
+            if let [id, key, block, _, _, outer, offset] = args.as_slice() {
+                let Some(id) = id.as_str() else { continue };
+                let outer = (!matches!(outer, Value::Option(None))).then_some(outer);
+                let block = block.as_str().unwrap_or("start");
+                let offset = offset.as_number().unwrap_or(0.);
+                self.seek_row(id, key, block, outer, offset, true)?;
+            }
+        }
+        for id in self.virtualized_list_slots() {
+            let Some(list) = self.list(id) else { continue };
+            if list.port.is_none() {
+                if self.list_end_pending(id).is_none() {
+                    continue;
+                }
+                self.settle_window(id, |s| s.window_position(id).map(|(_, max)| max))?;
+            } else if list.remeasure
+                || list.offset + list.index.borrow().leading() != list.observed_offset
+                || self.unmeasured_window_offset(id).is_some()
+            {
+                self.settle_window(id, |s| s.window_position(id).map(|(at, max)| at.min(max)))?;
+            } else {
+                continue;
+            }
+            moved = true;
+        }
+        Ok(moved)
     }
 
     pub(super) fn window_mut(&mut self, id: SlotId) -> Option<(&mut List, &mut Instances<Value>)> {
@@ -402,11 +543,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Scroll offset interval along the main axis over which the currently mounted,
-    /// measured window keeps at least half a viewport of mounted buffer on both sides
-    /// and crosses no active end-edge threshold.
+    /// measured window keeps its buffer and crosses no active end-edge threshold.
     pub fn window_quiet_interval(&self, id: SlotId) -> Option<(f64, f64)> {
         let list = self.list(id)?;
-        if list.jump_buffer.is_some() || self.handler(id, EventKind::Scroll).is_some() {
+        let margin = match list.jump_buffer {
+            None => 0.65,
+            // Reserve the smaller side of the compact window for a reversal.
+            Some(JumpBuffer::Reveal) => 0.25,
+            Some(_) => return None,
+        };
+        if self.handler(id, EventKind::Scroll).is_some() {
             return None;
         }
         let port = self.core.scroll_port(id)?;
@@ -438,7 +584,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             // if every live wrapper still matches its indexed extent. The next
             // report must measure normally and record the current readers.
             let reader = self.core.reader();
-            for m in &list.mounted {
+            for m in list.mounted.iter() {
                 if let Child::Row(i) = m.child {
                     let height = reader.get(m.slot?)?.frame()[3];
                     if f64::from(height) != index.height(i)? {
@@ -453,7 +599,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let bottom_last = index.prefix(last + 1)?;
         // Keep the opening reserve available for a large first movement.
         // Counting it as quiet space delays the refill during acceleration.
-        let mut guard = height * 0.65;
+        let mut guard = height * margin;
         if cfg!(exact_host_appkit) {
             if let Some(side) = list.opening_side(&index, height) {
                 let extra = list.lead_mult[side] - 1.;
@@ -543,6 +689,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         let armed = IndexTurn::arm(old);
         let mut next = old.clone();
+        #[cfg(not(exact_core_product))]
+        {
+            next.keep_initial_page = self.hostless_lists();
+        }
         // Measure movement between row windows. The host can be farther
         // along than the last full window while resting in a trailing inset.
         let step = offset - (old.offset + before.0);
@@ -550,11 +700,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let same_landing = old.jump_buffer.is_some() && step == 0.;
         let shift_at_edges =
             cfg!(exact_host_appkit) && !handles_start && !handles_end && !next.options.follow_end;
-        next.jump_buffer = (is_teleport || same_landing).then_some(if shift_at_edges {
-            JumpBuffer::ShiftAtEdges { retain: true }
+        // A run of nearest reveals can cross the fling threshold while
+        // advancing one row at a time inside the quiet interval.
+        let reveal = next.placement.take_mac_reveal() && step.abs() < height
+            || same_landing && matches!(old.jump_buffer, Some(JumpBuffer::Reveal));
+        next.jump_buffer = if reveal
+            && shift_at_edges
+            && old.port == Some((height, width, body))
+            && self.handler(id, EventKind::Scroll).is_none()
+        {
+            Some(JumpBuffer::Reveal)
+        } else if !is_teleport && !same_landing {
+            None
+        } else if shift_at_edges {
+            Some(JumpBuffer::ShiftAtEdges { retain: true })
         } else {
-            JumpBuffer::Fixed
-        });
+            Some(JumpBuffer::Fixed)
+        };
         // A coalesced report can just cross the jump threshold. Grow the
         // forward buffer continuously from one viewport to one and a half
         // before switching to the fast-fling lead.
@@ -608,6 +770,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 index.set_trailing(trailing);
             }
             let previous_leading = index.leading();
+            if old.port != Some((height, width, body))
+                || previous_leading != leading
+                || index.trailing() != trailing
+                || !shift_at_edges
+                || is_teleport
+            {
+                next.opening_reserve = None;
+            }
             let anchor = index.capture_anchor(
                 offset - previous_leading,
                 old.port.map_or(height, |s| s.0),
@@ -630,7 +800,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let size = f64::from(reader.get(slot).expect("live wrapper").frame()[3]);
                     let token = index.measurement_token_at(i).expect("mounted position");
                     index.set_measured_height_at(i, token, size)?;
-                    next.measured_reads.record(i, &m.reads);
+                    next.measured_reads.record(i, &m.facts.reads);
                     let key = &old.row(i).identity;
                     let mut zeroes = zeroes.borrow_mut();
                     if size == 0. && !zeroes.contains(key) {
@@ -658,6 +828,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 if old.port.is_none() && next.options.estimate <= height * APPKIT_OPENING_RESERVE {
                     if let Some(side) = next.opening_side(&index, height) {
                         next.lead_mult[side] += APPKIT_OPENING_RESERVE;
+                        if self.handler(id, EventKind::Scroll).is_some() {
+                            next.opening_reserve = Some(side as u8);
+                        }
                     }
                 } else if old.port == next.port
                     && step.abs() >= 1.
@@ -667,6 +840,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let reports = self.handler(id, EventKind::Scroll).is_some();
                     next.appkit_scroll_lead(&index, old, step, reports);
                 }
+            }
+            if next.opening_extension(&index, height).is_none() {
+                next.opening_reserve = None;
             }
             next.remeasure = false;
             Ok(())
@@ -682,37 +858,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             self.styles.as_ref().and_then(|s| s.paint()),
             region.links.descriptions,
         );
-        let program = rows::Program {
-            member_questions: None,
-            page_append: None,
-            links: region
-                .rows
-                .as_ref()
-                .map(|(links, _)| *links)
-                .or(region.links.kept)
-                .ok_or_else(|| fault(CoreFault::InvalidPlan))?,
-            program: region.program::<SELECT>(),
-            theme: state.theme,
-            positions: region.positions,
-            publish: &publish_row,
-            hook: None,
-            enclosing: &[],
-        };
+        let kept = region
+            .rows
+            .as_ref()
+            .map(|(links, _)| *links)
+            .or(region.links.kept)
+            .ok_or_else(|| fault(CoreFault::InvalidPlan))?;
+        let program = rows::Program::new(
+            state,
+            kept,
+            region.program::<SELECT>(),
+            region.positions,
+            &publish_row,
+        );
         let changes = BTreeMap::new();
         let mut image = Image::<DATA>::new(state, &changes);
         let baked = self.styles.as_ref().and_then(|s| s.values());
         let windows = region.windows();
-        // Measuring the new wrappers often confirms the entire window. No
-        // keys, panel facts or subscriptions change when the same rows and
-        // spacers stand. The core turn still owns refusal and rollback.
-        let confirmed = cfg!(any(exact_host_appkit, target_os = "windows"))
-            && step == 0.
-            && old.port == next.port
-            && !next.measured_reads.reset
-            && next.measured_reads.toggled.is_empty()
-            && next
-                .children()
-                .is_ok_and(|children| children.into_iter().eq(old.mounted.iter().map(|m| m.child)));
         let handles_start = report && handles_start;
         let handles_end = report && handles_end;
         let mut diagnostic = None;
@@ -723,21 +885,29 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let mut outer = None;
                     let writes = LocalWrites::new();
                     let changed = BTreeSet::new();
-                    let (change, feedback) = if confirmed {
-                        let feedback = next.feedback(height, before, handles_start, handles_end)?;
-                        let patch = Patch {
+                    // A scroll cannot reorder keys. Even after a move, the same
+                    // rows and spacers can stay if subscriptions still match.
+                    let (window, overscan) = next.window_children()?;
+                    let confirmed = old.port == next.port
+                        && !next.measured_reads.reset
+                        && next.measured_reads.toggled.is_empty()
+                        && window
+                            .iter()
+                            .copied()
+                            .eq(old.mounted.iter().map(|m| m.child));
+                    let mut change = if confirmed {
+                        FeedbackChange::Window(Patch {
                             index_turn: Some(armed),
                             #[cfg(test)]
                             rendered: 0,
                             list: next,
                             live: live.clone(),
-                        };
-                        (FeedbackChange::Window(patch), feedback)
+                        })
                     } else if let Some(windows) = windows {
                         let kept = region.rows.as_ref().map(|(_, kept)| kept.as_ref());
                         let mut sites = windows.sites(program, &changed, &writes, kept);
-                        sites.scroll(id, next, armed, &self.plan, &mut image)?;
-                        let (mut change, _) = region.finish_windows::<DATA, SELECT>(
+                        sites.scroll(id, next, window, armed, &self.plan, &mut image)?;
+                        let (change, _) = region.finish_windows::<DATA, SELECT>(
                             &self.plan,
                             program,
                             &mut image,
@@ -747,28 +917,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             &mut outer,
                             false,
                         )?;
-                        let feedback = change.edited_list(id).feedback(
-                            height,
-                            before,
-                            handles_start,
-                            handles_end,
-                        )?;
-                        (FeedbackChange::Windows(change, outer), feedback)
+                        FeedbackChange::Windows(change, outer)
                     } else {
                         let realized = within(&next.site.frames, &mut image, |scope| {
                             next.realize(
-                                old, &program, &self.plan, scope, &changed, live, &writes, false,
-                                MAX_STRING,
+                                window, old, &program, &self.plan, scope, &changed, live, &writes,
+                                false, MAX_STRING,
                             )
                         })?;
                         let mut patch = next.place(old, &program, turn, id, live, realized)?;
                         patch.index_turn = Some(armed);
-                        let feedback =
-                            patch
-                                .list
-                                .feedback(height, before, handles_start, handles_end)?;
-                        (FeedbackChange::Window(patch), feedback)
+                        FeedbackChange::Window(patch)
                     };
+                    let list = match &mut change {
+                        FeedbackChange::Window(patch) => &mut patch.list,
+                        FeedbackChange::Windows(changes, _) => changes.edited_list(id),
+                    };
+                    let feedback =
+                        list.feedback(height, before, overscan, handles_start, handles_end)?;
                     let mut journal = core::mem::take(&mut image.journal);
                     if let Some(columns) = state.columns::<SELECT>() {
                         (columns.store.lines)(turn, &mut journal);
@@ -865,6 +1031,19 @@ impl List {
                     }
                 }
             }
+            if let Some((side, reach)) = self.opening_extension(index, height) {
+                let count = |w: &Window| w.segments.iter().map(|r| r.len()).sum::<usize>();
+                let limit = count(&window(lead)?) + APPKIT_OPENING_ROWS;
+                let mut extended = lead;
+                extended[side] = reach;
+                let wider = window(extended)?;
+                let rows = count(&wider);
+                if rows > limit {
+                    let skip = if side == 0 { rows - limit } else { 0 };
+                    return Ok(Self::trim_window(wider, skip, limit));
+                }
+                return Ok(wider);
+            }
             return window(lead);
         };
         let compact = [height * 0.25, height * 0.35];
@@ -881,8 +1060,8 @@ impl List {
         // Try a jump threshold on each side when both extensions can fit a row.
         let side = height * JUMP_THRESHOLD;
         if side - compact[1] >= self.options.estimate {
-            // At either edge, use spare slots for the same return as on first layout.
-            let reach = if head == 0. || tail == 0. {
+            // A reveal can reuse the opening slots even in the middle of the list.
+            let reach = if matches!(jump, JumpBuffer::Reveal) || head == 0. || tail == 0. {
                 height * (1. + APPKIT_OPENING_RESERVE) / 2.
             } else {
                 side
@@ -924,7 +1103,7 @@ impl List {
                     } else {
                         full.segments.iter().map(|r| r.len()).sum::<usize>() - take
                     };
-                    return Ok(Self::trim_jump(full, skip, take));
+                    return Ok(Self::trim_window(full, skip, take));
                 }
             }
             if needed <= slots {
@@ -949,12 +1128,12 @@ impl List {
                 .sum::<usize>();
             let spare = slots - required;
             let skip = ((needed - slots) / 2).clamp(above.saturating_sub(spare), above);
-            return Ok(Self::trim_jump(wider, skip, slots));
+            return Ok(Self::trim_window(wider, skip, slots));
         }
         window(shifted(compact))
     }
 
-    fn trim_jump(mut wider: Window, mut skip: usize, mut take: usize) -> Window {
+    fn trim_window(mut wider: Window, mut skip: usize, mut take: usize) -> Window {
         wider.segments.retain_mut(|r| {
             let cut = skip.min(r.len());
             skip -= cut;
@@ -972,6 +1151,19 @@ impl List {
             Child::Row(i) => Some(i),
             Child::Space(..) => None,
         })
+    }
+
+    // A wider opening is not evidence of a fling. Only extend the normal
+    // window by the unspent distance from the original edge.
+    fn opening_extension(&self, index: &SizeIndex, height: f64) -> Option<(usize, f64)> {
+        let side = usize::from(self.opening_reserve?);
+        let travelled = if side == 1 {
+            self.offset
+        } else {
+            index.total_height() - height - self.offset
+        };
+        let reach = (2. * height).min(APPKIT_OPENING_TRAVEL) - travelled.max(0.);
+        (reach > height * self.lead_mult[side]).then_some((side, reach))
     }
 
     // Row coordinates can run into either padding band at a resting clip edge.
@@ -1128,27 +1320,31 @@ impl List {
         &mut self,
         height: f64,
         before: (f64, f64),
+        overscan: Range<usize>,
         handles_start: bool,
         handles_end: bool,
     ) -> Result<WindowFeedback, CoreFault> {
         let index = self.index.borrow();
-        let window = self
-            .row_window(&index, height)
-            .map_err(|_| CoreFault::InvalidPlan)?;
-        let measured = window.overscan.is_empty() || index.range_measured(window.overscan);
-        let range = index
-            .window_led(
-                self.offset,
-                height,
-                self.options.margin.resolve(height),
-                [None, None],
-            )
-            .map_err(|_| CoreFault::InvalidPlan)?;
-        let within_start = index.len() > 0 && range.segments.iter().any(|r| r.contains(&0));
-        let within_end = index
-            .len()
-            .checked_sub(1)
-            .is_some_and(|i| range.segments.iter().any(|r| r.contains(&i)));
+        let measured = overscan.is_empty() || index.range_measured(overscan);
+        // Preparation can rearm a consumed edge even when it cannot fire one.
+        let (within_start, within_end) =
+            if handles_start || handles_end || !self.start_armed || !self.edge_armed {
+                let range = index
+                    .window_led(
+                        self.offset,
+                        height,
+                        self.options.margin.resolve(height),
+                        [None, None],
+                    )
+                    .map_err(|_| CoreFault::InvalidPlan)?;
+                let includes = |i| range.segments.iter().any(|r| r.contains(&i));
+                (
+                    includes(0),
+                    index.len().checked_sub(1).is_some_and(includes),
+                )
+            } else {
+                (false, false)
+            };
         if measured && !within_start {
             self.start_armed = true;
         }

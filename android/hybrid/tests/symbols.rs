@@ -145,9 +145,12 @@ fn decode_images_from_delta(buf: &[u8]) -> Vec<DecodedImage> {
             image_url = read_str(&mut off);
             let _placeholder = read_str(&mut off);
             let has_hints = read_u8(&mut off);
-            if has_hints == 1 {
+            if matches!(has_hints, 1..=3) {
                 let _packed = read_u32(&mut off);
                 let _color = read_u32(&mut off);
+                if has_hints == 3 {
+                    off += 16;
+                }
             } else {
                 assert_eq!(has_hints, 0, "unexpected field_hints tag {has_hints}");
             }
@@ -307,4 +310,44 @@ fn seeded_apple_mode_collapses_forma_icon_while_portable_mode_preserves_it() {
     let encoded = exact_android::symbols::encode_symbol(coin_token)
         .expect("Android encoder must resolve portable icon token");
     assert!(encoded.starts_with("exact-vec:0,0,24,24,3:"));
+}
+
+#[test]
+fn history_draws_from_a_literal_and_a_bound_source() {
+    let plan = contract::compile(
+        r#"component App:
+  state icon = "symbol:history"
+  view:
+    column:
+      image "symbol:history"
+      image icon
+"#,
+    )
+    .unwrap();
+    for (portable, expected) in [(false, "clock.arrow.circlepath"), (true, "history")] {
+        let host = HostInputs {
+            viewport: Viewport {
+                width: 390.,
+                height: 844.,
+                font: 16.,
+            },
+            platform: Box::new(FixedStyled),
+            column: StyleColumn::Web,
+        };
+        let mut engine = CoreEngine::new(plan.clone(), 1, host).unwrap();
+        engine.set_portable_symbols(portable);
+        engine.open("/").unwrap();
+        let revision = engine.take_revision().unwrap().unwrap();
+        let mut scene = Snapshot::default();
+        scene.apply(&revision).unwrap();
+        assert_eq!(revision.images.len(), 2);
+        for image in &revision.images {
+            assert_eq!(image.kind, 2);
+            let (_, name) = scene.row::<ImageSource>(image.node).unwrap();
+            assert_eq!(name, expected);
+            if portable {
+                assert!(exact_android::symbols::encode_symbol(name).is_some());
+            }
+        }
+    }
 }

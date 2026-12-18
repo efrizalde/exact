@@ -29,8 +29,8 @@ test "the clock is the driver's":
 after "chooseScheme" "chooseScheme writes only none":
   writes none
 
-after clock "the clock writes only nowMs":
-  only writes nowMs
+after clock "the clock writes only alertStarted following nowMs":
+  only writes alertStarted following nowMs
 
 always "material is one of 3 values":
   expect state material in "crt" "glass" "ink"

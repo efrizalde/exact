@@ -49,8 +49,18 @@ pub(crate) fn site_scope(
     parent: Option<exact_plan::NodesId>,
     arm: Option<exact_plan::ArmsId>,
 ) -> Scope {
+    site_scope_cached(plan, parent, arm, &mut [])
+}
+/// Sites in one analysis pass share a failure classification per match region.
+/// Keep the cache local to the pass so script emission still selects its helpers.
+pub(crate) fn site_scope_cached(
+    plan: &Plan,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+    failures: &mut [Option<bool>],
+) -> Scope {
     arm.or_else(|| parent.and_then(|node| crate::projection::enclosing_arm(plan, node)))
-        .map(|a| Scope::at_arm(plan, a))
+        .map(|a| Scope::with_arm_cache(plan, a, failures))
         .unwrap_or_default()
 }
 pub(crate) fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
@@ -104,8 +114,8 @@ fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
 }
 // An injective template of the list key names one possible row. Other data
 // expressions cannot prove a unique target and retain the named refusal.
-fn keyed_template(plan: &crate::plan::Plan, site: usize) -> Option<(String, String)> {
-    let binding = binding(plan, site, PropId::Id)?;
+fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, String)> {
+    let binding = binding(plan, site, id)?;
     let context = arms(plan, site);
     let region = plan.region(plan.arm(*context.last()?).region);
     if region.kind != exact_plan::RegionKind::Each {
@@ -142,7 +152,7 @@ fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
     if literal(plan, site, PropId::Id).as_deref() == Some(name) {
         return true;
     }
-    if let Some((prefix, suffix)) = keyed_template(plan, site) {
+    if let Some((prefix, suffix)) = keyed_template(plan, site, PropId::Id) {
         return name
             .strip_prefix(&prefix)
             .and_then(|s| s.strip_suffix(&suffix))
@@ -177,7 +187,7 @@ fn existing_target(
         .filter(|&i| {
             let target = arms(plan, i);
             (target.is_empty()
-                || keyed_template(plan, i).is_some()
+                || keyed_template(plan, i, PropId::Id).is_some()
                 || (from.is_some() && context.starts_with(&target)))
                 && from.is_none_or(|source| {
                     route_owner(plan, i).is_none()
@@ -229,7 +239,7 @@ impl IdText {
 pub(crate) struct Declarations {
     dynamic: Vec<usize>,
     constants: BTreeMap<String, Vec<usize>>,
-    open: Vec<IdText>,
+    open: Vec<(usize, IdText)>,
 }
 
 fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
@@ -250,14 +260,52 @@ fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
                 Some(IdText::Constant(text)) => {
                     declarations.constants.entry(text).or_default().push(site);
                 }
-                proof => declarations.open.push(proof.unwrap_or(IdText::Edges {
-                    prefix: String::new(),
-                    suffix: String::new(),
-                })),
+                proof => declarations.open.push((
+                    site,
+                    proof.unwrap_or(IdText::Edges {
+                        prefix: String::new(),
+                        suffix: String::new(),
+                    }),
+                )),
             }
         }
         declarations
     })
+}
+
+// Two unconditional walks of the router's tabs have the same unique names.
+// Check the actual IDs against every other declaration, including open templates.
+fn tab_panel_reference(plan: &Plan, site: usize) -> bool {
+    let tab_row = |site| match arms(plan, site).as_slice() {
+        [arm] => crate::route_scroll::router_tabs(plan, plan.arm(*arm).region),
+        _ => false,
+    };
+    if !tab_row(site) || literal(plan, site, PropId::AccessibilityRole).as_deref() != Some("tab") {
+        return false;
+    }
+    let Some(template) = keyed_template(plan, site, PropId::AccessibilityControls) else {
+        return false;
+    };
+    let ids = declarations(plan);
+    let Some((target, _)) = ids.open.iter().find(|(target, _)| {
+        tab_row(*target)
+            && crate::output::is_tabpanel(plan, *target)
+            && keyed_template(plan, *target, PropId::Id).as_ref() == Some(&template)
+    }) else {
+        return false;
+    };
+    let (prefix, suffix) = template;
+    let mut tabs = plan.routes.iter().filter(|route| route.tab).peekable();
+    tabs.peek().is_some()
+        && tabs.all(|route| {
+            let name = format!("{prefix}{}{suffix}", plan.str(route.name));
+            !name.bytes().any(|b| b.is_ascii_whitespace())
+                && !ids.constants.contains_key(&name)
+                && ids
+                    .open
+                    .iter()
+                    .all(|(other, text)| other == target || !text.could_be(&name))
+        })
 }
 
 fn conditional(plan: &Plan, site: usize) -> bool {
@@ -300,7 +348,11 @@ fn unique_constant(plan: &Plan, name: &str) -> Result<usize, String> {
         }
         _ => return Err(duplicate(plan, name, sites)),
     };
-    if declarations.open.iter().any(|text| text.could_be(name)) {
+    if declarations
+        .open
+        .iter()
+        .any(|(_, text)| text.could_be(name))
+    {
         return Err(format!("id reference {name:?} non-constant id could take the same value; use a constant id or distinct literal prefix or suffix"));
     }
     Ok(site)
@@ -600,14 +652,20 @@ pub(super) fn expression(
                 Err(why) if why.starts_with("id reference ") || why.starts_with("property ") => {
                     return Err(why);
                 }
+                Err(_)
+                    if id == PropId::AccessibilityControls && tab_panel_reference(plan, site) =>
+                {
+                    retained()?
+                }
                 Err(_) => {
+                    let context = arms(plan, site);
                     let matches = declarations(plan)
                         .dynamic
                         .iter()
                         .copied()
                         .filter(|&target| {
-                            keyed_template(plan, target).is_some()
-                                && arms(plan, target) == arms(plan, site)
+                            arms(plan, target) == context
+                                && keyed_template(plan, target, PropId::Id).is_some()
                                 && super::binding(plan, target, PropId::Id).is_some_and(|b| {
                                     crate::expr::lower(plan, b.expr, scope).as_deref()
                                         == Ok(reference.as_str())

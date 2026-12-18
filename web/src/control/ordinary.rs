@@ -2,6 +2,10 @@
 use super::{compact_parts, owned, pick, Hooks, RowHooks};
 
 impl Hooks {
+    pub(crate) fn ordinary_inputs_only(&self) -> bool {
+        self.ordinary && self.text_reader_only() && self.all_read()
+    }
+
     pub(super) fn ordinary_activation(&self) -> Result<String, String> {
         if !self.selected {
             return Ok(String::new());
@@ -33,12 +37,12 @@ impl Hooks {
         let shown = pick(!text_only, "n._shown=null;");
         let bound = pick(self.unbound_text, "n.model!==undefined&&");
         let write_value = self.write_value();
-        let paint = if text_only {
-            if self.text_writer {
-                format!("if({bound}(write||n.value!==n.model)){{{write_value}}}")
-            } else {
-                format!("if({bound}(write||n.value!==n.model))n.value=n.model;")
-            }
+        let paint = if text_only && self.text_writer && !self.unbound_text {
+            write_value.to_owned()
+        } else if text_only && self.text_writer {
+            format!("if({bound}(write||n.value!==n.model)){{{write_value}}}")
+        } else if text_only {
+            format!("if({bound}(write||n.value!==n.model))n.value=n.model;")
         } else if values {
             format!("if({bound}(write||n.value!==(n._painted??n.model))){{{write_value}{range}{shown}}}")
         } else {
@@ -179,9 +183,19 @@ impl Hooks {
             ("blur", pick(text_offer, "n.addEventListener('focus',controlNextEdit);n.addEventListener('blur',()=>{if(n._retired||!r.contains(n))return;if(n._offer){controlRetire(n);controlRepair(n);}});")),
         ])).transpose()?.unwrap_or_default();
         let early_activate = if hold {
+            let (focused, queued, fields, guard) = if self.ordinary_inputs_only() {
+                ("last=[n,p];", "[n,p]", "[n,p]", "")
+            } else {
+                (
+                    "if(n._input)last=[n,true,false,p];",
+                    "[n,!!n._input,!!n._change,p]",
+                    "[n,in_,ch,p]",
+                    pick(self.input, "if(in_)"),
+                )
+            };
             let run_input = pick(
                 self.input,
-                "if(in_)controlRun(n,{type:'input',_early:true,stopPropagation(){}},n._input,p);",
+                "controlRun(n,{type:'input',_early:true,stopPropagation(){}},n._input,p);",
             );
             let run_change = pick(
                 self.change,
@@ -218,12 +232,12 @@ impl Hooks {
                      if(cur===cold){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}\
                      {editable_guard}\
                      {unread}\
-                     if(n===active){{n._hold=true;n.addEventListener('keyup',e=>{{if(!e.isComposing)controlRelease(n);}});n.addEventListener('blur',()=>controlRelease(n));if(cur!==value){{if(n._input)last=[n,true,false,p];{hold_offer}}}continue;}}\
+                     if(n===active){{n._hold=true;n.addEventListener('keyup',e=>{{if(!e.isComposing)controlRelease(n);}});n.addEventListener('blur',()=>controlRelease(n));if(cur!==value){{{focused}{hold_offer}}}continue;}}\
                      if(cur===value)continue;\
-                     deliveries.push([n,!!n._input,!!n._change,p]);\
+                     deliveries.push({queued});\
                    }}\
                    if(last)deliveries.push(last);\
-                   for(const [n,in_,ch,p]of deliveries){{{run_input}{run_change}}}\
+                   for(const {fields}of deliveries){{{guard}{run_input}{run_change}}}\
                  }}"
             )
         } else {
@@ -232,7 +246,7 @@ impl Hooks {
         #[rustfmt::skip]
         let script = [
             pick(self.range_reader, include_str!("../range-number.js")),
-            pick(self.text_writer, include_str!("textarea.js")),
+            &self.text_writer_script(),
             &choices,
             &editor,
             &hold_helper,
@@ -267,15 +281,13 @@ impl Hooks {
             String::new()
         };
         let deliver = if restore {
-            let input = pick(
-                self.input,
-                "if(n._input)controlRun(n,{type:'input',stopPropagation(){}},n._input,p);",
-            );
+            let guard = pick(self.input && !self.ordinary_inputs_only(), "if(n._input)");
+            let input = pick(self.input, "controlRun(n,{type:'input',stopPropagation(){}},n._input,p);");
             let change = pick(
                 self.change,
                 "if(n._change)controlRun(n,{type:'change',stopPropagation(){}},n._change,p);",
             );
-            format!("{last}for(const [n,p] of pending){{{input}{change}}}")
+            format!("{last}for(const [n,p] of pending){{{guard}{input}{change}}}")
         } else {
             String::new()
         };

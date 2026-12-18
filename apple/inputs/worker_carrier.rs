@@ -263,8 +263,29 @@ pub unsafe extern "C" fn exact_worker_live_clock(
         return false;
     }
     let s = &mut *raw.cast::<WorkerSession>();
-    s.clock.lock().unwrap().set_host(now);
-    true
+    let result = s.clock.lock().unwrap().set_host(now);
+    match result {
+        Ok(()) => true,
+        Err(message) => {
+            s.error = message.into();
+            false
+        }
+    }
+}
+
+/// # Safety
+/// The caller exclusively owns this worker handle during the post.
+#[cfg(exact_wall_clock)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_refresh_wall_clock(raw: *mut c_void) -> bool {
+    let session = &mut *raw.cast::<WorkerSession>();
+    match session.queue_signal(WorkerSignal::WallClock) {
+        Ok(_) => true,
+        Err(error) => {
+            session.error = format!("wall clock refresh refused ({error:?})");
+            false
+        }
+    }
 }
 
 #[no_mangle]
@@ -280,13 +301,7 @@ pub unsafe extern "C" fn exact_worker_deadline(
     let Some(arm) = m.armed_deadline else {
         return false;
     };
-    let clock = s.clock.lock().unwrap();
-    let engine_now = clock.to_engine_ms(now);
-    let Some((engine_at, tol)) = crate::entries::arm(Some(arm.time), engine_now) else {
-        return false;
-    };
-    let host_at = clock.to_host_ms(engine_at);
-    drop(clock);
+    let (host_at, tol) = s.clock.lock().unwrap().project_deadline(arm.time, now);
     if !when.is_null() {
         *when = host_at;
     }

@@ -2970,8 +2970,9 @@ processes".
 
 A `tool` line offers a root action to callers outside the app: the agent
 driver, and, through its face in `app.json` `intents.tools`, Siri and
-Shortcuts (App Intents) and a browser's agent
-([WebMCP](https://webmachinelearning.github.io/webmcp/)). Every door
+Shortcuts (App Intents), Android's assistants
+([AppFunctions](https://developer.android.com/ai/appfunctions)) and a
+browser's agent ([WebMCP](https://webmachinelearning.github.io/webmcp/)). Every door
 answers one envelope (LLP 1111 D4), and `state.intents.calls` keeps the
 last twenty with their `door`:
 
@@ -2999,8 +3000,7 @@ cancelling an intent's task, cancels the call (the door sends
 commit has landed and what it started is the app's to finish; its record
 says `cancelled: true`, and the journal that the caller left.
 
-**A face's doors.** `doors` defaults to `apple`, `android` (AppFunctions: not
-built yet) and `web`; a `destroys` tool's is `apple` alone. `mcp` (MCP clients
+**A face's doors.** `doors` defaults to `apple`, `android` and `web`; a `destroys` tool's is `apple` alone. `mcp` (MCP clients
 on the same Mac) is never a default, and a `destroys` tool may name it. A face
 that names `apple`, `android` or `web` takes and returns only strings, numbers,
 bools and enums, else `intents-face-type`; a face that names only `mcp` keeps the
@@ -3057,6 +3057,26 @@ offers to open the app.
   a scanner that reads the page's scripts without running them finds every
   tool's schemas and annotations there.
 
+**On Android 16 and later**, the APK's generated `AppFunctionService`
+offers one function per tool whose face names `android`. An assistant
+with permission to call app functions uses `exact.app.ExactAppFunctions#<tool>`.
+
+- The assistant sees the face's title and the tool's description, plus each
+  parameter's title and description. An integer parameter uses `Long` and
+  other numbers use `Double`.
+- For an entity, supply an id or title. An exact id wins. Otherwise the text
+  must occur in the title or description of exactly one indexed entry of
+  that kind (`@exact/search-index`), ignoring case and accents. The tool
+  receives its id. An ambiguous argument returns up to five matching titles.
+- A call uses the running session or starts one without a window. Cancelling
+  its coroutine cancels the call. The function is disabled while the tool's
+  `available when` is false.
+- `ok` returns the value. An `AppFunctionException` carries the message for
+  other outcomes. The reasons `arguments`, `unavailable`, `busy` and
+  `cancelled` map to invalid argument, disabled, limit exceeded and cancelled
+  respectively. Other failures use the app's unknown error. A tool that
+  fails through `fails when` can return a nonblank string as the message.
+
 An app may also declare its own `AppIntent` in `modules/apple/*.swift` or a module's
 `apple/launch/*.swift`. Apple builds extract those modules' constants and combine their
 metadata with generated faces in the app's `Metadata.appintents`, even with no faced tools.
@@ -3090,7 +3110,7 @@ The generated action copies the file before calling the tool; only the path cros
 The tool receives an `app:/tmp/picked/…` path, as a file input does. Each file is at most 64 MiB;
 the copy lasts until the next process launch, including after the caller cancels. Read it under
 `fs.read app:/tmp/picked`, or copy it to durable app storage before returning if it must survive.
-WebMCP takes JSON arguments with no file handoff, and AppFunctions' door is not built;
+WebMCP and AppFunctions take their arguments as values, with no file handoff;
 a file face naming either is refused at build time. The call's existing time bounds stay the same.
 
 ### Global shortcuts

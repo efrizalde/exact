@@ -2,6 +2,7 @@ use crate::support;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
+use exact_core::layout_seam::eligibility::BoxSummary;
 use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan};
 
 /// The core operand for a schema style row, from the same table admission and mount read.
@@ -236,6 +237,13 @@ fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
         .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
 }
 
+/// Additional literal resets that match the UIKit control's own appearance.
+pub fn uikit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Style
+        && support::UIKIT_NONE.contains(&(node.node_type, b.id))
+        && literal_none(p, b)
+}
+
 pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == crate::vocab::StyleId::OutlineStyle as u16
@@ -373,7 +381,7 @@ pub(super) fn centered_caption<'a>(
 pub(super) fn solver_gaps(
     plan: &Plan,
     styles: Option<&crate::StyleUnit>,
-    boxes: &[exact_core::layout_seam::eligibility::BoxStyle],
+    boxes: &[BoxSummary],
     parent: impl Fn(usize) -> Option<usize>,
     gap: impl FnMut(&'static str),
 ) {
@@ -732,7 +740,7 @@ fn plain_viewport_root(p: &Plan, id: exact_plan::NodesId) -> bool {
         })
 }
 
-fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxStyle]) -> Vec<bool> {
+fn viewport_roots(p: &Plan, boxes: &[BoxSummary]) -> Vec<bool> {
     use crate::vocab::{PropId, StyleId};
     use exact_core::style_ir::{literal, StylePropId as P};
     // A descendant's block margin can collapse through its ancestors and move the
@@ -787,7 +795,7 @@ fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxSt
 pub(super) fn positioned_gaps<const SELECT: u32>(
     p: &Plan,
     links: crate::Links,
-    boxes: &[exact_core::layout_seam::eligibility::BoxStyle],
+    boxes: &[BoxSummary],
     children: &[usize],
     layout_parent: impl Fn(usize) -> Option<usize>,
     mut gap: impl FnMut(&'static str),

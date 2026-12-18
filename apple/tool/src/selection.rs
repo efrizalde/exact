@@ -2,7 +2,7 @@ use crate::Result;
 use exact_apple_stamp::classify::{container_nodes, has_heading};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::collection::{Admission, CollectionPlan};
-use exact_schema::{NodeType, PropId};
+use exact_schema::{NodeType, PropId, StyleId, StyleMask};
 include!("../../link_table.rs");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -489,26 +489,6 @@ fn emit_registry(
 #[path = "selection_account_tests.rs"]
 mod account_tests;
 
-#[test]
-fn separator_keys_follow_the_authored_handler_without_selecting_fields() {
-    let plan = |body| {
-        contract::compile(&format!(
-            "component App\n  state last = \"\"\n  action move(k: string)\n    last = k\n  view\n    column\n      {body}\n"
-        )).unwrap()
-    };
-    let passive = plan(r#"view role="separator" aria-label="Resize""#);
-    assert!(accessibility(&passive));
-    assert!(!separator_keys(&passive));
-    let active = plan(r#"view role="separator" tabindex=0 keydown=move"#);
-    assert!(separator_keys(&active));
-    assert!(!field_handles(&active, exact_plan::EventKind::Key));
-    assert!(separator_keys(&plan("view role=last keydown=move")));
-    assert!(!separator_keys(&plan(
-        "view role=\"separator\"\n      input aria-label=\"Edit\" keydown=move"
-    )));
-    assert!(!separator_keys(&plan("view role=\"region\" keydown=move")));
-}
-
 #[cfg(test)]
 #[path = "selection_tests.rs"]
 mod tests;
@@ -523,6 +503,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         || field_insets(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
+        || window_keys(plan)
         || fields::content_insets(plan, exact_schema::NodeType::Text)
         || exact_core_link::plan_uses_foreground_blur(plan)
         || plan
@@ -537,30 +518,20 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
 }
 
 fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
-    let kernel: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json")).unwrap();
-    plan.bindings.iter().any(|b| match b.kind {
-        exact_plan::BindingKind::Prop => kernel["props"].as_array().unwrap().iter().any(|p| {
-            p["id"] == b.id
-                && scene["native_props"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&p["name"])
-        }),
-        exact_plan::BindingKind::Style => kernel["styles"].as_array().unwrap().iter().any(|p| {
-            p["bit"] == b.id
-                && scene["native_style_groups"][p["field"].as_str().unwrap()] == "fields"
-        }),
-    })
+    plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && PropId::from_wire(b.id)
+                .is_some_and(|p| exact_scene::NATIVE_PROPS.contains(&p.name()))
+    }) || native_style_group(plan, "fields")
 }
+
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
     view_region_styles(plan)
         || native_property(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
-        || selects_style(plan, |style, field| {
-            style["layout"] != true
+        || selects_style(plan, |style| {
+            let field = style.name();
+            !StyleMask::LAYOUT.has(style)
                 || field.starts_with("border_")
                 || ["overflow_x", "overflow_y"].contains(&field)
         })
@@ -575,25 +546,17 @@ pub(crate) fn view_region_styles(plan: &exact_plan::Plan) -> bool {
 }
 
 pub(crate) fn emits_paint(plan: &exact_plan::Plan) -> bool {
-    selects_style(plan, |_, field| {
+    selects_style(plan, |style| {
+        let field = style.name();
         matches!(field, "background_color" | "background_image") || field.starts_with("border_")
     })
 }
 
-fn selects_style(
-    plan: &exact_plan::Plan,
-    selects: impl Fn(&serde_json::Value, &str) -> bool,
-) -> bool {
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
-            .expect("kernel schema");
+fn selects_style(plan: &exact_plan::Plan, selects: impl Fn(StyleId) -> bool) -> bool {
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
             && !exact_core_plan::visibility::declaration(&b)
-            && schema["styles"].as_array().unwrap().iter().any(|s| {
-                let field = s["field"].as_str().unwrap();
-                s["bit"].as_u64() == Some(u64::from(b.id)) && selects(s, field)
-            })
+            && StyleId::from_bit(b.id.into()).is_some_and(&selects)
     })
 }
 
@@ -674,11 +637,6 @@ pub(crate) fn file_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: b
     !canvas && (all_controls || native(plan, "File"))
 }
 
-/// Whether this Apple product links the date and time picker.
-pub fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
-    !canvas && (all_controls || native(plan, "Date") || native(plan, "Time"))
-}
-
 /// Select Swift sources with the complete catalogue. The base catalogue omits Image.
 pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
     let Some(want) = exact_scene_images::Kind::named(kind).filter(|k| k.name() == kind) else {
@@ -690,10 +648,11 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 }
 
 mod fields;
+pub use fields::{date_picker, growing_textarea, textarea};
 pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
+    DatePickers,
 };
-pub use fields::{growing_textarea, textarea};
 
 fn scene_table() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")
@@ -708,7 +667,6 @@ pub(crate) struct KindRefusal {
 }
 
 pub(crate) fn kind_refusals(plan: &exact_plan::Plan, draws: bool) -> Vec<KindRefusal> {
-    let scene = scene_table();
     let mut sites = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (index, node) in plan.nodes.iter().enumerate() {
         if let Some(kind) =
@@ -720,6 +678,10 @@ pub(crate) fn kind_refusals(plan: &exact_plan::Plan, draws: bool) -> Vec<KindRef
                 .push(exact_plan::NodesId(index as u32));
         }
     }
+    if sites.is_empty() {
+        return Vec::new();
+    }
+    let scene = scene_table();
     scene["kinds"]
         .as_array()
         .unwrap()
@@ -946,20 +908,12 @@ pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
         })
 }
 
+pub(crate) mod symbols;
+pub use symbols::SymbolIndex;
+
 /// Optional native image roots are absent from an app that selects no image.
-pub fn image_roots(symbols: &str) -> Vec<&'static str> {
-    [
-        "SceneImageView",
-        "ImageLoader",
-        "ImageDecodeScheduler",
-        "ImageDiskCache",
-        "ImagePixels",
-        "exact_images_clock_shown_create",
-        "exact_images_snapshot_source",
-    ]
-    .into_iter()
-    .filter(|name| symbols.contains(name))
-    .collect()
+pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
+    Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
 /// An accessibility role or state selects the accessibility presenter and the reader of state
@@ -974,51 +928,33 @@ pub fn landmarks(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("LANDMARKS"))
 }
 
-// Keyboard-backed separators have no text editor. Select a key receiver without
-// bringing in the editing window or field handlers for a standalone divider.
-pub(crate) fn separator_keys(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::{BindingKind, EventKind};
-
-    let roles = ["separator".to_owned()];
-    plan.nodes.iter().any(|node| {
-        node.handlers
-            .iter()
-            .any(|h| plan.handler(h).event == EventKind::Key)
-            && node.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                b.kind == BindingKind::Prop
-                    && b.id == PropId::AccessibilityRole as u16
-                    && names_role(plan, b.expr, &roles)
-            })
-    })
-}
+mod keys;
+pub(crate) use keys::{separator_keys, window_keys};
 
 pub(crate) fn status_announcements(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))
 }
 
+pub fn status_role(plan: &exact_plan::Plan) -> bool {
+    let roles = ["status".to_owned()];
+    plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == exact_schema::PropId::AccessibilityRole as u16
+            && names_role(plan, b.expr, &roles)
+    })
+}
+
 fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
-            .expect("scene schema");
-    let kernel: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
-            .expect("kernel schema");
-    let id = |name: &str| {
-        kernel["props"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == name)
-            .and_then(|p| p["id"].as_u64())
-    };
-    let rows = |key: &str| scene[key].as_array().unwrap().clone();
-    let props: Vec<u64> = rows("states")
+    if flag.is_some() && !native_property(plan, &[PropId::AccessibilityRole]) {
+        return false;
+    }
+    let scene = scene_table();
+    let rows = |key: &str| scene[key].as_array().unwrap();
+    let props: Vec<_> = rows("states")
         .iter()
         .filter(|_| flag.is_none())
-        .filter_map(|s| s["prop"].as_str().and_then(id))
+        .filter_map(|s| s["prop"].as_str().and_then(PropId::from_name))
         .collect();
-    let role = id("accessibilityRole").expect("role property");
     let mut names = vec![];
     for r in rows("roles")
         .iter()
@@ -1034,15 +970,13 @@ fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
                 .map(|a| a.as_str().unwrap().to_string()),
         );
     }
-    plan.bindings
-        .iter()
-        .filter(|b| b.kind == exact_plan::BindingKind::Prop)
-        .any(|b| {
-            props.contains(&u64::from(b.id))
-                || (!names.is_empty()
-                    && u64::from(b.id) == role
-                    && names_role(plan, b.expr, &names))
-        })
+    native_property(plan, &props)
+        || (!names.is_empty()
+            && plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == PropId::AccessibilityRole as u16
+                    && names_role(plan, b.expr, &names)
+            }))
 }
 
 /// Whether a role binding's code can name one of `roles`: a string it pushes has one as a
@@ -1099,9 +1033,6 @@ pub fn requires_label_breaks(plan: &exact_plan::Plan) -> bool {
 
 /// Optional typography fields select a separate catalogue; unused styles change no core records.
 pub fn typography(plan: &exact_plan::Plan) -> bool {
-    let table: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
-            .expect("scene schema");
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
             if n.node_type == NodeType::Text as u8
@@ -1114,11 +1045,7 @@ pub fn typography(plan: &exact_plan::Plan) -> bool {
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
                     !(r.2 && !b.written && has_heading(plan, &n))
-                        && table["uikit_styles"]["typography"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|name| name == r.0)
+                        && exact_scene::TYPOGRAPHY_STYLES.contains(&r.0)
                 })
         })
     })
@@ -1160,12 +1087,10 @@ pub(crate) fn prompt_fields(plan: &exact_plan::Plan) -> bool {
 }
 
 fn native_style_group(plan: &exact_plan::Plan, group: &str) -> bool {
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
             && exact_scene::uikit_style(b.id.into())
-                .is_some_and(|r| scene["native_style_groups"][r.0] == group)
+                .is_some_and(|r| exact_scene::NATIVE_STYLE_GROUPS.contains(&(r.0, group)))
     })
 }
 pub fn colour_scopes(plan: &exact_plan::Plan) -> bool {
@@ -1200,7 +1125,8 @@ pub fn appearance_effects(plan: &exact_plan::Plan) -> bool {
     visual_effects(plan) || snap(plan)
 }
 
-pub(crate) fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
+/// Whether the plan binds any of these native properties.
+pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
     })

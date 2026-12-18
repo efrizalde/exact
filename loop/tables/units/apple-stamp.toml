@@ -9,6 +9,7 @@ package = "exact-apple-stamp"
 
 paths = [
     "apple/stamp",
+    "apple/popovers.rs",
     "tools/browser/app.schema.json",
     "apple/app.schema.json",
     "engine/core-plan/tables/admission.in",

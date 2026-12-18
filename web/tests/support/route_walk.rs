@@ -1,7 +1,27 @@
-use super::{emit_url_prelude, parameter_prelude, url_prelude_with, ParameterName, Plan};
+use super::{codec, emit_url_prelude, Plan};
 use std::{cell::Cell, fmt::Write, time::Instant};
 
 const SIZES: [usize; 3] = [8, 64, 512];
+
+struct ParameterName<'a> {
+    text: &'a str,
+    comparisons: &'a Cell<usize>,
+}
+
+impl std::hash::Hash for ParameterName<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.text.hash(state);
+    }
+}
+
+impl PartialEq for ParameterName<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.comparisons.set(self.comparisons.get() + 1);
+        self.text == other.text
+    }
+}
+
+impl Eq for ParameterName<'_> {}
 
 fn tables() -> impl Iterator<Item = (usize, exact_plan::Plan)> {
     SIZES.into_iter().map(|count| {
@@ -30,13 +50,14 @@ fn law(comparisons: [usize; 3]) -> Result<(), String> {
     Ok(())
 }
 
-fn measure(select: impl Fn(&Plan<'_>, &Cell<usize>) -> String) -> [usize; 3] {
+fn measure(select: impl Fn(&codec::CodecSpec, &Cell<usize>) -> Vec<String>) -> [usize; 3] {
     let mut counts = [0; 3];
     for (i, (count, plan)) in tables().enumerate() {
         let plan = Plan::new(&plan);
+        let spec = codec::CodecSpec::from_plan(&plan);
         let comparisons = Cell::new(0);
         let start = Instant::now();
-        let prelude = select(&plan, &comparisons);
+        let selected = select(&spec, &comparisons);
         counts[i] = comparisons.get();
         println!(
             "{count} routes: {} comparisons in {:?}",
@@ -45,6 +66,8 @@ fn measure(select: impl Fn(&Plan<'_>, &Cell<usize>) -> String) -> [usize; 3] {
         );
         let mut expected = vec!["value1".into(), "shared".into()];
         expected.extend((2..count).map(|n| format!("value{n}")));
+        assert_eq!(selected, expected);
+        let prelude = super::url_prelude(&plan);
         let names = format!(
             "\"paramNames\":{}",
             serde_json::to_string(&expected).unwrap()
@@ -59,21 +82,26 @@ fn measure(select: impl Fn(&Plan<'_>, &Cell<usize>) -> String) -> [usize; 3] {
 
 #[test]
 fn route_parameter_walk_is_linear() {
-    law(measure(parameter_prelude)).unwrap();
+    law(measure(|spec, comparisons| {
+        spec.param_names_by(|text| ParameterName { text, comparisons })
+    }))
+    .unwrap();
 }
 
 #[test]
 fn seeded_quadratic_route_parameter_walk_is_refused() {
-    let comparisons = measure(|plan, comparisons| {
+    let comparisons = measure(|spec, comparisons| {
         let mut seen = Vec::new();
-        url_prelude_with(plan, |text| {
-            let name = ParameterName { text, comparisons };
-            if seen.contains(&name) {
-                return false;
+        for param in spec.routes.iter().flat_map(|r| &r.path_params) {
+            let name = ParameterName {
+                text: &param.name,
+                comparisons,
+            };
+            if !seen.contains(&name) {
+                seen.push(name);
             }
-            seen.push(name);
-            true
-        })
+        }
+        seen.into_iter().map(|name| name.text.to_owned()).collect()
     });
     assert!(law(comparisons)
         .unwrap_err()

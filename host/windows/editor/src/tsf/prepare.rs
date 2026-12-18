@@ -1,5 +1,6 @@
-// Plain fields can defer whole paragraphs. The worker
-// owns no store, TSF object, drawing target or window-thread brush.
+// Attach every effect before measurement. Adding a brush later
+// makes DirectWrite measure the paragraph again on the window thread.
+use super::Decoration;
 use ropey::Rope;
 use std::{
     cell::{Cell, RefCell},
@@ -12,14 +13,55 @@ use std::{
 };
 use windows::Win32::{
     Foundation::*,
-    Graphics::{DirectWrite::*, Gdi::InvalidateRect},
+    Graphics::{Direct2D::ID2D1SolidColorBrush, DirectWrite::*, Gdi::InvalidateRect},
     UI::TextServices::TS_E_NOLAYOUT,
 };
 use windows_core::Result;
 
 pub(super) const SAVED_UNITS: usize = 131_072;
 
-type Shape = (IDWriteTextLayout, f32);
+pub(super) type Effect = (Decoration, ID2D1SolidColorBrush);
+pub(super) type Effects = Option<Arc<[Effect]>>;
+type Shape = (IDWriteTextLayout, f32, Effects);
+
+pub(super) fn layout(
+    factory: &IDWriteFactory,
+    format: &IDWriteTextFormat,
+    width: f32,
+    text: &[u16],
+    effects: Effects,
+    interactive: bool,
+    stop: Option<&Arc<AtomicBool>>,
+) -> Result<Shape> {
+    let boundary = |i| i <= text.len() && !matches!(text.get(i), Some(0xdc00..=0xdfff));
+    unsafe {
+        let layout = factory.CreateTextLayout(text, format, width, f32::MAX)?;
+        for (span, brush) in effects.as_deref().unwrap_or_default() {
+            if span.range.is_empty() || !boundary(span.range.start) || !boundary(span.range.end) {
+                return Err(E_INVALIDARG.into());
+            }
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: span.range.start as u32,
+                length: span.range.len() as u32,
+            };
+            layout.SetDrawingEffect(brush, range)?;
+            if span.bold {
+                layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range)?;
+            }
+            if span.strike {
+                layout.SetStrikethrough(true, range)?;
+            }
+            if span.italic {
+                layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
+            }
+        }
+        let sample = if interactive { text } else { &[] };
+        let metrics = super::fallback::measure(factory, &layout, sample, stop)?;
+        (metrics.height > 0.)
+            .then_some((layout, metrics.height, effects))
+            .ok_or_else(|| E_INVALIDARG.into())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Key {
@@ -30,14 +72,22 @@ pub(super) struct Key {
 }
 
 #[derive(Clone)]
-struct Request {
-    key: Key,
-    number: usize,
-    text: Rope,
-    format: IDWriteTextFormat,
+pub(super) struct Request {
+    pub key: Key,
+    pub number: usize,
+    pub text: Rope,
+    pub format: IDWriteTextFormat,
+    pub effects: Effects,
 }
 
 impl Request {
+    fn matches(&self, other: &Self) -> bool {
+        fn styles(effects: &Effects) -> impl Iterator<Item = &Decoration> {
+            effects.iter().flat_map(|list| list.iter().map(|e| &e.0))
+        }
+        self.text == other.text && styles(&self.effects).eq(styles(&other.effects))
+    }
+
     fn shape(&self, factory: &IDWriteFactory, stop: Option<&Arc<AtomicBool>>) -> Result<Shape> {
         let mut text = Vec::with_capacity(self.text.len_utf16_cu());
         for chunk in self.text.chunks() {
@@ -46,14 +96,15 @@ impl Request {
             }
             text.extend(chunk.encode_utf16());
         }
-        unsafe {
-            let width = self.key.wrap_width.unwrap_or(f32::MAX);
-            let layout = factory.CreateTextLayout(&text, &self.format, width, f32::MAX)?;
-            let metrics = super::fallback::measure(factory, &layout, &text, stop)?;
-            (metrics.height > 0.)
-                .then_some((layout, metrics.height))
-                .ok_or_else(|| E_INVALIDARG.into())
-        }
+        layout(
+            factory,
+            &self.format,
+            self.key.wrap_width.unwrap_or(f32::MAX),
+            &text,
+            self.effects.clone(),
+            true,
+            stop,
+        )
     }
 }
 
@@ -94,23 +145,24 @@ impl Worker {
         })
     }
 
-    fn collect(&mut self, current: Option<(Key, usize, &Rope)>) -> Result<()> {
+    fn collect(&mut self, current: Option<&Request>) -> Result<()> {
         let mut spare = false;
         let mut keep = |job: &mut Request, can_spare: bool| {
-            let Some((key, number, text)) = current else {
+            let Some(current) = current else {
                 return false;
             };
+            let (key, number) = (current.key, current.number);
             if job.key == key {
                 return true;
             }
-            let updated = Key {
+            let same_view = Key {
                 revision: key.revision,
                 ..job.key
             };
-            if updated != key {
+            if same_view != key {
                 return false;
             }
-            if &job.text == text {
+            if job.matches(current) {
                 job.key = key;
                 job.number = number;
                 return true;
@@ -124,7 +176,7 @@ impl Worker {
             }
             false
         };
-        self.ready.retain_mut(|(job, _)| keep(job, true));
+        self.ready.retain_mut(|(job, ..)| keep(job, true));
         if let Some((mut job, stop)) = self.busy.take() {
             match self.replies.try_recv() {
                 Ok(result) => {
@@ -176,54 +228,45 @@ impl Preparation {
 
     pub fn paragraph(
         &self,
-        key: Key,
-        number: usize,
-        text: &Rope,
+        job: Request,
         factory: &IDWriteFactory,
-        format: &IDWriteTextFormat,
         queued_span: Option<usize>,
     ) -> Result<Shape> {
-        let defer = queued_span.is_some();
+        let key = job.key;
         let mut slot = self.worker.borrow_mut();
         if let Some(worker) = slot.as_mut() {
-            worker.collect(Some((key, number, text)))?;
-            if let Some((_, shape)) = worker.ready.iter().find(|(job, _)| &job.text == text) {
+            worker.collect(Some(&job))?;
+            if let Some((_, shape)) = worker.ready.iter().find(|(ready, _)| ready.matches(&job)) {
                 return Ok(shape.clone());
             }
             // A jump can change the destination without changing the revision.
             // Leave finished replies and possible neighbors available.
-            if let (Some(span), Some((job, stop))) = (queued_span, &worker.busy) {
-                if job.key == key && job.number.abs_diff(number) > span && &job.text != text {
+            if let (Some(span), Some((pending, stop))) = (queued_span, &worker.busy) {
+                if pending.key == key
+                    && pending.number.abs_diff(job.number) > span
+                    && !pending.matches(&job)
+                {
                     stop.store(true, Relaxed);
                 }
             }
         }
         // A paste and the next keystroke can arrive in one input burst.
         // Let the update region collect them before submitting the job.
-        if defer && self.requested.replace(Some(key)) != Some(key) {
+        if queued_span.is_some() && self.requested.replace(Some(key)) != Some(key) {
             drop(slot);
             unsafe { InvalidateRect(Some(self.hwnd), None, false).ok()? };
             return Err(TS_E_NOLAYOUT.into());
         }
-        let worker = match slot.as_mut() {
-            Some(worker) => worker,
-            None => slot.insert(Worker::start(self.hwnd, factory.clone())?),
-        };
-        // The store already holds the latest edit. Re-read it at the
-        // next paint instead of queuing obsolete copies during typing.
-        if defer && worker.busy.is_some() {
-            return Err(TS_E_NOLAYOUT.into());
-        }
-        let job = Request {
-            key,
-            number,
-            text: text.clone(),
-            format: format.clone(),
-        };
-        if !defer {
+        if queued_span.is_none() {
             drop(slot);
             return job.shape(factory, None);
         }
+        // The next paint reads the latest edit. Never queue obsolete copies.
+        let worker = match slot.as_mut() {
+            Some(worker) if worker.busy.is_some() => return Err(TS_E_NOLAYOUT.into()),
+            Some(worker) => worker,
+            None => slot.insert(Worker::start(self.hwnd, factory.clone())?),
+        };
         let work = (job, Arc::new(AtomicBool::new(false)));
         worker.request.send(work.clone()).map_err(|_| E_FAIL)?;
         worker.busy = Some(work);

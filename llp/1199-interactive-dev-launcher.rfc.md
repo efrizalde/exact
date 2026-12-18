@@ -40,11 +40,13 @@ This RFC adds `exact dev` to `cli/tables/operations.toml` and separates human in
 
 ### D1 — `exact dev` in `cli/tables/operations.toml` and `diag/tables/diagnostics.toml`
 
-Add an explicit `host_optional = true` attribute to `cli/tables/operations.toml` (distinct from `engine = true`, which means "none: the session's engine" in `cli/src/help.rs:46-52`, `cli/src/schema.rs:19-28`, and `cli/src/parse.rs:493-497`). When `host_optional = true` and `engine = false`:
+In `cli/tables/operations.toml`, `without_host` makes the host optional and describes what the verb does when the host is omitted. Session verbs use `engine = true` to default to the session's engine. A row can set only one of these fields.
+
+For `dev`, the table drives all four uses of the optional host.
 
 - `OpSpec::usage()` prints `exact dev [host] ...`.
-- `help.rs` renders `Hosts: web, ios; optional (with none, serves the app interactively).`.
-- `schema.rs` allows `hosts` plus `null` with description `"Optional host to launch immediately; null starts the interactive launcher."`.
+- `help.rs` appends `optional (with none, serves the app interactively).` to the list of hosts.
+- `schema.rs` allows the listed hosts and `null`. Its description reads “When the host is null, the command serves the app interactively.”
 - `parse.rs` accepts omitted host (`request.host == None`), refuses unsupported registered host names (e.g. `exact dev android`) with `cli.host-unsupported` and a fix suggesting `exact help dev` (never `"Run it on the session's engine"`), and leaves arbitrary non-host words refused by `cli.unexpected-argument`.
 
 Add two `dev.*` diagnostic IDs (with fixtures in `diag/fixtures/`) to `diag/tables/diagnostics.toml` (raising `budget.ids` by 2):
@@ -57,7 +59,7 @@ Using `dev.*` rather than `session.*` ensures `cli/tests/table.rs:157-168` does 
 Row in `cli/tables/operations.toml` (raising `budget.verbs` from 41 to 42, raising `budget.help_bytes` by the exact rendered delta, and regenerating `cli/REFERENCE.md`):
 
 - **Verb:** `dev`
-- **Hosts:** `["web", "ios"]`, `host_optional = true`
+- **Hosts:** `["web", "ios", "macos", "linux"]`, `without_host = "serves the app interactively"`
 - **Flags:**
   - `--pick`: open an interactive iOS Simulator picker on a TTY before launching iOS (refused with `dev.refused` when non-interactive, `--once`, `--json`, or `host = web`).
   - `--no-interactive`: disable TTY single-key controls and interactive pickers.
@@ -68,7 +70,7 @@ Row in `cli/tables/operations.toml` (raising `budget.verbs` from 41 to 42, raisi
 - **Side effects, progress, cancellation, refusals:**
   - `side_effects = ["writes-files", "network", "spawns", "device"]`
   - `progress = "events"` (all live human progress, keybar, rebuild timing, and log lines go strictly to **stderr** so stdout remains exclusively the final JSON/text envelope)
-  - `cancellation = "instant"` (note: stopping `exact dev` leaves `.exact/dev-web/` build cache directories and leaves any booted user simulator running)
+  - `cancellation = "instant"` (note: stopping `exact dev` leaves web build cache directories and leaves any booted user simulator running)
   - `refusals = ["dev.no-app", "dev.refused"]`
 - **Output schema (`result`):**
   - `url`: string or null (`http://127.0.0.1:<port>/`, or `null` under `--once`)
@@ -141,8 +143,9 @@ Add a dedicated interactive simulator module in `exact-apple-tool`, keeping `app
     - For an app-source carrier, point to `exact open ios` for a deterministic carrier session.
     - The interactive host has no network transport or socket client to answer HTTP requests. If the compiled plan needs an HTTP source, name the first such source, omit its URL and point to a standalone simulator build. A deterministic session can still answer the request over its socket.
     - Warm Core cache hits stamp without recompiling Exact's Rust or Swift. The first run after editing `App.swift` or Swift host sources rebuilds the resident cache once (or surfaces the publisher error when `cache:apple-resident` is declared absent); `ResidentKind::Canvas` compiles a per-app binary per `prebuilt.rs:851-879`.
+- **Development cache locations.** For apps under the checkout’s `apps/`, use `target/dev-<platform>/<checkout-relative app path>/host` for web, iOS and macOS. This keeps generated files outside the source paths the gate fingerprints. Other apps use `<app>/.exact/dev-<platform>`.
 - **Rotating generation directories for re-stamping (no `Publication` lock deadlock):**
-  - Each `Publication` holds an exclusive lock on its output directory (`apple/tool/src/build/publication.rs:25-55`). `exact dev` therefore stamps into invocation-unique rotating generation directories `<app>/.exact/dev-ios/run-<pid>-<ms>/gen-<n>/`, retaining the previous `Publication` until the new generation stamps and installs cleanly, then dropping and pruning older generations.
+  - Each `Publication` holds an exclusive lock on its output directory (`apple/tool/src/build/publication.rs:25-55`). `exact dev` therefore stamps into invocation-unique rotating generation directories `<iOS cache>/run-<pid>-<ms>/gen-<n>/`, retaining the previous `Publication` until the new generation stamps and installs cleanly, then dropping and pruning older generations.
   - Serializes watch-triggered and key-triggered stamps so concurrent edits coalesce into one follow-up stamp.
 - **PID-scoped simulator log streaming:**
   - Pressing `l` spawns `xcrun simctl spawn <udid> log stream --style compact --predicate 'processID == <pid> OR eventMessage BEGINSWITH "Exact refused"'` using the exact PID returned by `simctl launch` (never filtering on the shared resident executable name `"Hello"` or `#if OBSERVATION`-gated `org.exact.skeleton`), and automatically restarts the stream with the new PID after each edit-triggered relaunch.
@@ -152,7 +155,7 @@ Add a dedicated interactive simulator module in `exact-apple-tool`, keeping `app
 Implemented in `cli/src/ops/dev/` using Rust standard library `std::net::TcpListener` (no new external Cargo crates, no process-wide mutable state per P12).
 
 - **Run-unique generation directories and verdict handling:**
-  - Creates a run-unique root `<app>/.exact/dev-web/run-<pid>-<ms>/` (cleaning stale directories from dead prior runs on start) and builds each generation into `gen-<n>/` (always a fresh non-existent directory, satisfying `web/src/output.rs:77`).
+  - Creates a run-unique root `<web cache>/run-<pid>-<ms>/` (cleaning stale directories from dead prior runs on start) and builds each generation into `gen-<n>/` (always a fresh non-existent directory, satisfying `web/src/output.rs:77`).
   - Calls `exact_static_web::build(&Build { app, out, development: true, fragment: None })`.
   - Branches on `envelope.verdict == Verdict::Pass` (not `envelope.findings.is_empty()`, so builds with warnings still serve normally while printing warnings to stderr).
   - Retains the current and previous generation directories while active HTTP connections finish, pruning older generations safely.
@@ -168,6 +171,7 @@ Implemented in `cli/src/ops/dev/` using Rust standard library `std::net::TcpList
   - For all `text/html` responses served by `exact dev` (including `404.html` and the error page), injects a script that reloads when the token changes. A visible page polls `/__exact_dev/version?<token>`. If the token still matches, the server waits up to 400 ms for a new revision. Hidden pages poll without holding a connection open.
   - Because `exact-static-web` itself is unmodified, shipped release builds carry zero dev-server bytes (P9, LLP 1172.011 E1).
 - **App input watching:**
+  - When the Mac host is active and an idle input scan takes at most 1 ms, check for saves every 100 ms. Keep the 300 ms interval for slower scans and other hosts. Measure the clean scan after a rebuild separately from compilation.
   - Compares sorted file paths and metadata across polls (walking files under `<app>` excluding `.exact/`, `target/`, `node_modules/`, and VCS `.git/` — covering `app.contract`, imported `.contract` files, `app.forma`, `app.json`, `strings/`, `assets/`, `packages/`, and `app.ts`), plus tracking missing optional files so newly created files trigger a rebuild. On Windows the watcher reads the volume serial number and file index from the same handle as the size and write time. If the handle cannot be opened, the watcher still compares size and write time.
   - Web and macOS watch the SVG files that icon tokens name in app and package designs. A failed read still records the path so creating or repairing the file rebuilds the preview.
   - Starting macOS directly or pressing `m` enables TypeScript dependency tracking. On startup and each rebuild the TypeScript resolver records the files, package manifests and missing candidates it checks for `app.ts`. For each package, the Mac build uses the nearest `node_modules` installation containing that package in the app or an ancestor. Installing a local version shadows the shared package until the local copy is removed. Idle polls check metadata at those paths. They skip recursive walks of dependency directories.

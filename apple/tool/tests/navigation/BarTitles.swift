@@ -43,7 +43,7 @@ extension ChromeBarItemsMain {
       "one route styled the whole bar")
     // The destination has no parent when UIKit first reads the item.
     let pending = UIViewController()
-    session.projectChromeTitle(pending, 20, in: snap, on: bar)
+    let pendingChrome = session.projectChromeTitle(pending, 20, in: snap, on: bar)
     let pendingItem = pending.navigationItem
     check(pending.title == "Detail", "push began without its heading")
     check(
@@ -55,6 +55,22 @@ extension ChromeBarItemsMain {
     if #available(iOS 26, *) {
       check(pendingItem.subtitle == "Build\u{a0}7", "push began without its subtitle")
     }
+    let prePush = UIViewController()
+    let prePushSnap = Snapshot()
+    prePushSnap.kids[91] = [92]
+    prePushSnap.chromes[90] = ExactSceneChrome(
+      node: 90, bar: 1, mode: 1, large: 0, scroll: 0, header: 91)
+    prePushSnap.chromeItems[92] = ExactSceneChromeItem(
+      node: 92, route: 90, header: 91, ordinal: 0, flags: 1)
+    prePushSnap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 92] = "4:Save0:0:"
+    let prePushSession = SessionView(frame: .zero)
+    prePushSession.snapshot = prePushSnap
+    let preBar = prePushSession.projectChromeTitle(prePush, 90, in: prePushSnap, on: bar)
+    prePushSession.applyChromeBarItems(prePush, routeNode: 90, chrome: preBar, in: prePushSnap)
+    check(
+      prePush.navigationItem.rightBarButtonItems?.first?.title == "Save",
+      "push began without its bar items")
+    _ = pendingChrome
     let previous = item.standardAppearance
     session.applyNavigationChrome(changed: true, coverage: [])
     check(item.standardAppearance === previous, "an unchanged title rewrote its appearance")
@@ -62,6 +78,80 @@ extension ChromeBarItemsMain {
     snap.chromes[20]?.large = 1
     snap.chromes[20]?.title_weight = 700
     session.applyNavigationChrome(changed: true, coverage: [])
+    let key = (UInt64(SceneTable.chrome.rawValue) << 32) | 20
+    for blank in ["", "\u{00A0}", "   ", "\u{200B}"] {
+      snap.store.texts[key] = blank
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(
+        session.controllers[2]?.title == "",
+        "a blank title must stay empty for accessibility")
+      if #available(iOS 26, *) {
+        check(
+          item.largeTitle == (blank.isEmpty ? nil : blank),
+          "reserve the blank large title line")
+      }
+    }
+    // Transition directly from a non-empty blank large title to inline mode.
+    snap.chromes[20]?.large = 0
+    session.applyNavigationChrome(changed: true, coverage: [])
+    if #available(iOS 26, *) {
+      check(item.largeTitle == nil, "clearing large title must drop blank largeTitle")
+    }
+    // Restore a non-empty blank large title, then transition directly to a visible large title.
+    snap.chromes[20]?.large = 1
+    snap.store.texts[key] = "\u{00A0}"
+    session.applyNavigationChrome(changed: true, coverage: [])
+    if #available(iOS 26, *) {
+      check(
+        item.largeTitle == "\u{00A0}", "restoring blank large title must keep nonbreaking space")
+    }
+    snap.store.texts[key] = "Detail"
+    session.applyNavigationChrome(changed: true, coverage: [])
+    check(session.controllers[2]?.title == "Detail", "restore native title fallback")
+    if #available(iOS 26, *) {
+      check(item.largeTitle == nil, "restore native title fallback")
+    }
+    if #available(iOS 27.1, *) {
+      guard let owner = session.controllers[2] else {
+        check(false, "missing route owner for arrangement blank title check")
+        return
+      }
+      let arr = ArrangementBar()
+      let largeSettings = try! JSONDecoder().decode(
+        ArrangementSettings.self,
+        from: Data("{\"pane-layout\":\"horizontal\",\"title-display\":\"large\"}".utf8))
+      let inlineSettings = try! JSONDecoder().decode(
+        ArrangementSettings.self,
+        from: Data("{\"pane-layout\":\"horizontal\",\"title-display\":\"inline\"}".utf8))
+      snap.chromes[20]?.large = 0
+      snap.store.texts[key] = "\u{00A0}"
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(
+        owner.title == "" && item.largeTitle == nil, "inline blank must start with nil largeTitle")
+      arr.apply(largeSettings, to: owner, primary: nil, secondary: nil)
+      syncBlankLargeTitle(session, owner, 20)
+      check(
+        owner.title == "" && item.largeTitle == "\u{00A0}",
+        "arrangement large mode must reserve blank largeTitle")
+      arr.apply(inlineSettings, to: owner, primary: nil, secondary: nil)
+      syncBlankLargeTitle(session, owner, 20)
+      check(
+        owner.title == "" && item.largeTitle == nil,
+        "arrangement inline mode must clear blank largeTitle")
+      arr.apply(largeSettings, to: owner, primary: nil, secondary: nil)
+      syncBlankLargeTitle(session, owner, 20)
+      check(
+        owner.title == "" && item.largeTitle == "\u{00A0}",
+        "arrangement large mode restore must reserve blank largeTitle")
+      arr.release(owner)
+      syncBlankLargeTitle(session, owner, 20)
+      check(
+        owner.title == "" && item.largeTitle == nil,
+        "arrangement release must restore nil largeTitle")
+      snap.store.texts[key] = "Detail"
+    } else {
+      print("CHROME_ARRANGEMENT_REQUIRES_IOS_27_1")
+    }
     let large = UIFont.systemFont(
       ofSize: UIFont.preferredFont(forTextStyle: .largeTitle, compatibleWith: bar.traitCollection)
         .pointSize,

@@ -266,10 +266,14 @@ enum ShadowWire {{
 
   static func decode(_ wire: String) -> [ShadowLayer]? {{
     guard let data = Data(base64Encoded: wire) else {{ return nil }}
-    return decodeBytes([UInt8](data))
+    return data.withUnsafeBytes(decodeBuffer)
   }}
 
   static func decodeBytes(_ bytes: [UInt8]) -> [ShadowLayer]? {{
+    bytes.withUnsafeBytes(decodeBuffer)
+  }}
+
+  private static func decodeBuffer(_ bytes: UnsafeRawBufferPointer) -> [ShadowLayer]? {{
     guard bytes.count >= headerBytes else {{ return nil }}
     guard bytes[0] == magic[0], bytes[1] == magic[1], bytes[2] == magic[2], bytes[3] == magic[3] else {{ return nil }}
     guard bytes[4] == version else {{ return nil }}
@@ -278,10 +282,7 @@ enum ShadowWire {{
     guard bytes.count == headerBytes + count * layerBytes else {{ return nil }}
 
     func readU32(_ off: Int) -> UInt32 {{
-      UInt32(bytes[off])
-        | (UInt32(bytes[off + 1]) << 8)
-        | (UInt32(bytes[off + 2]) << 16)
-        | (UInt32(bytes[off + 3]) << 24)
+      UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: off, as: UInt32.self))
     }}
 
     var out: [ShadowLayer] = []

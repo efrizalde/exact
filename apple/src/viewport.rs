@@ -235,6 +235,25 @@ pub unsafe extern "C" fn exact_session_viewport_layout_pass(raw: *mut c_void) ->
 macro_rules! appkit_inset_entry {
     ($prefix:literal, $session:ty) => {
         /// # Safety
+        /// The caller owns the live session.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "inspector_column")]
+        pub unsafe extern "C" fn exact_session_inspector_column(
+            raw: *mut c_void,
+        ) -> $crate::ColumnRectC {
+            let s = &mut *raw.cast::<$session>();
+            let Some(r) = s.engine().ok().and_then(|e| e.engine.inspector_column()) else {
+                return Default::default();
+            };
+            $crate::ColumnRectC {
+                column: u32::from(r.column),
+                x_px: r.x_px,
+                width_px: r.width_px,
+                visible: r.visible,
+            }
+        }
+
+        /// # Safety
         /// The session is live and exclusive.
         /// Both reports are readable for this call.
         #[cfg(not(exact_apple_canvas))]
@@ -252,6 +271,30 @@ macro_rules! appkit_inset_entry {
             let result = s
                 .engine()
                 .map(|e| e.engine.update_sheet(owner, report, geometry));
+            s.record_resize_with_insets(result)
+        }
+
+        /// # Safety
+        /// The session is live and exclusive.
+        /// All reports are readable for this call.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "update_column")]
+        pub unsafe extern "C" fn exact_session_update_column(
+            raw: *mut c_void,
+            owner: $crate::ContentOwnerId,
+            report: *const $crate::OwnerSample,
+            geometry: *const exact_engine_api::SheetGeometry,
+            frames: *const exact_engine_api::WindowFrames,
+        ) -> i32 {
+            let (Some(&report), Some(&geometry), Some(&frames)) =
+                (report.as_ref(), geometry.as_ref(), frames.as_ref())
+            else {
+                return -1;
+            };
+            let s = &mut *raw.cast::<$session>();
+            let result = s
+                .engine()
+                .map(|e| e.engine.update_column(owner, report, geometry, frames));
             s.record_resize_with_insets(result)
         }
 

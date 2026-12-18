@@ -28,7 +28,7 @@ impl Lowerer<'_> {
             origin.set_action(action);
         }
         let mut asm = Asm::new();
-        self.block(action, &mut asm, body, scope, &mut 0)?;
+        self.block(action, &mut asm, body, scope, &mut 0, 0)?;
         let code = self.b.code(asm);
         if let Some(sites) = &mut self.sites {
             // The runtime identifies a write by its action and instruction offset.
@@ -62,11 +62,21 @@ impl Lowerer<'_> {
         stmts: &[Stmt],
         scope: &Scope,
         locals: &mut u16,
+        arguments: usize,
     ) -> Result<(), LowerError> {
         let mut scope = scope.clone();
         let mut bound = 0;
         for (i, stmt) in stmts.iter().enumerate() {
             if let Stmt::Let { name, expr, .. } = stmt {
+                // Expanded calls start with a let for each capture and argument.
+                // Collection write sites address those locals outside the plan.
+                if i < arguments && self.origin.is_none() {
+                    if let Some((source, ty)) = expr::immutable_binding(self, expr, &scope, *locals)
+                    {
+                        scope.push(vec![(name.clone(), source, ty.clone())]);
+                        continue;
+                    }
+                }
                 let ty = expr::compile(self, asm, expr, &scope, locals)?;
                 asm.bind_local();
                 let at = crate::next_local(locals, expr.span())?;
@@ -244,7 +254,9 @@ impl Lowerer<'_> {
             // A call (LLP 1089 D8): its callee's statements, its parameters'
             // `let`s first, as a block of their own, whose locals drop before
             // the next statement. No call opcode: the plan never sees one.
-            Stmt::Call { body, .. } => self.block(action, asm, body, scope, locals)?,
+            Stmt::Call { args, body, .. } => {
+                self.block(action, asm, body, scope, locals, args.len())?
+            }
             // Hosts receive records positionally, so the field names are sent
             // as arguments: `observe(name, Shape(a=x), sev)` becomes
             // `name, sev, "a", x`, and `observeAttributes(Shape(a=x))` becomes `"a", x`.
@@ -356,10 +368,10 @@ impl Lowerer<'_> {
                 let els = asm.label();
                 let end = asm.label();
                 asm.jump_if_false(els);
-                self.block(action, asm, then, scope, locals)?;
+                self.block(action, asm, then, scope, locals, 0)?;
                 asm.jump(end);
                 asm.place(els);
-                self.block(action, asm, otherwise, scope, locals)?;
+                self.block(action, asm, otherwise, scope, locals, 0)?;
                 asm.place(end);
             }
             Stmt::Match {
@@ -384,13 +396,13 @@ impl Lowerer<'_> {
                     Ref::Local(u32::from(index)),
                     bound_ty,
                 )]);
-                self.block(action, asm, &some.1, &inner, locals)?;
+                self.block(action, asm, &some.1, &inner, locals, 0)?;
                 *locals -= 1;
                 asm.drop_local();
                 asm.jump(end);
                 asm.place(is_none);
                 asm.simple(Opcode::Pop);
-                self.block(action, asm, none, scope, locals)?;
+                self.block(action, asm, none, scope, locals, 0)?;
                 asm.place(end);
             }
             Stmt::MatchArms {
@@ -466,7 +478,7 @@ impl Lowerer<'_> {
                     if !bound_entries.is_empty() {
                         inner.push(bound_entries);
                     }
-                    self.block(action, asm, &arm.body, &inner, locals)?;
+                    self.block(action, asm, &arm.body, &inner, locals, 0)?;
                     for _ in 0..bound_count {
                         *locals -= 1;
                         asm.drop_local();

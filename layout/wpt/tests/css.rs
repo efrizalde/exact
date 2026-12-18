@@ -17,6 +17,7 @@ type Specificity = (usize, usize, usize);
 #[derive(Clone)]
 pub struct Selectors {
     reads_style: bool,
+    reads_later_siblings: bool,
     normal: Vec<(Selector, Specificity)>,
     before: Vec<(Selector, Specificity)>,
     reads_attributes: bool,
@@ -25,6 +26,27 @@ pub struct Selectors {
 impl Selectors {
     pub fn parse(source: &str) -> Result<Self, String> {
         Self::parse_inner(source, false)
+    }
+
+    /// The harness can append its log during the first check. Restrict both
+    /// selectors to the loop class or an unchanged size expectation.
+    pub fn recheck(source: &str, query: &str, guard: Option<&str>) -> Option<Self> {
+        let base = match guard {
+            Some(name) => source.strip_suffix(&format!(":not([{name}])"))?,
+            None => source,
+        };
+        if base != query && !matches!(base, "[data-expected-width]" | "[data-expected-height]") {
+            return None;
+        }
+        let selector = Selector::parse(source).ok()?;
+        let weight = (0, 1 + usize::from(guard.is_some()), 0);
+        Some(Self {
+            normal: vec![(selector, weight)],
+            before: Vec::new(),
+            reads_style: false,
+            reads_later_siblings: false,
+            reads_attributes: source.contains('['),
+        })
     }
 
     pub fn parse_sheet(source: &str) -> Result<Self, String> {
@@ -92,6 +114,9 @@ impl Selectors {
             normal,
             before,
             reads_style: STYLE.is_match(source),
+            reads_later_siblings: source.contains(":last-")
+                || source.contains(":only-")
+                || source.contains(":nth-last-"),
             reads_attributes: source.contains('['),
         })
     }
@@ -240,6 +265,10 @@ impl Rule {
 
     pub fn reads_style(&self) -> bool {
         self.0.reads_style
+    }
+
+    pub fn reads_later_siblings(&self) -> bool {
+        self.0.reads_later_siblings
     }
 }
 

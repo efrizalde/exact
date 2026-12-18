@@ -321,6 +321,7 @@ enum GateLaunch: ExactLaunchPart {
                 "{scene}"
             );
             assert_eq!(scene["script"]["steps"], 3, "{scene}");
+            assert_eq!(scene["script"]["missed"], serde_json::json!([]), "{scene}");
             assert_eq!(scene["window_count"], 2, "{scene}");
             let recovery = if mode == "--refuse-props" {
                 "panel recovered\n"
@@ -369,4 +370,41 @@ pub(super) fn check_image_results(app: &Path, out: &Path) {
     let probe = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
     let texts = probe_texts(&probe);
     assert!(texts.contains(&"error 1, photo 1, symbol 1"), "{texts:?}");
+}
+
+#[test]
+#[ignore = "builds and launches fresh and reused AppKit hosts"]
+fn fresh_and_reused_hosts_render_the_same_plan() {
+    use exact_macos::build::build_or_stamp_dev_host;
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path();
+    let apps = workspace_root().join("apps");
+    let render = |phase: &str| {
+        let app = build_or_stamp_dev_host(&apps.join("apple-vectors"), cache).unwrap();
+        let decision: serde_json::Value =
+            serde_json::from_slice(&fs::read(cache.join("host-decision.json")).unwrap()).unwrap();
+        assert_eq!(decision["action"], phase, "{decision}");
+        let probe = run_with_probe(&app.executable, &cache.join(format!("{phase}.json")));
+        assert!(probe["view_count"].as_u64().unwrap() >= 10);
+        (
+            app.plan_digest,
+            probe["view_count"].clone(),
+            probe["texts"].clone(),
+        )
+    };
+    let fresh = render("rebuilt");
+    let hello = build_or_stamp_dev_host(&apps.join("hello"), cache).unwrap();
+    let plan = hello.bundle.join("Contents/Resources/plan.bin");
+    let original = fs::read(&plan).unwrap();
+    let record = cache.join("host-decision.json");
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    assert!(build_or_stamp_dev_host(&apps.join("apple-vectors"), cache).is_err());
+    assert_eq!(
+        fs::read(plan).unwrap(),
+        original,
+        "failed publication replaced Hello"
+    );
+    fs::remove_dir(record).unwrap();
+    assert_eq!(render("reused"), fresh);
 }

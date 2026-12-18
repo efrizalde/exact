@@ -1,5 +1,7 @@
-use std::{env, fmt::Write, fs, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 
+#[path = "tests/support/indexed_plans.rs"]
+mod indexed_plans;
 #[path = "tests/support/selection_cases.rs"]
 mod selection_cases;
 
@@ -48,14 +50,7 @@ fn main() {
         fs::write(output.join(format!("apple-form-{name}.rs")), links).unwrap();
     }
 
-    let mut source = String::from("component App:\n  state n = 0\n  action pick(v: number):\n    n = v\n  view:\n    column:\n");
-    for i in (0..320).rev().chain([42, 42]) {
-        writeln!(source, "      button \"Pick\" press=pick({i})").unwrap();
-    }
-    let plan = contract::compile(&source).unwrap();
-    fs::write(output.join("indexed.plan"), plan.encode()).unwrap();
-    let links = exact_core_link::emit(&plan).unwrap();
-    fs::write(output.join("indexed.links.rs"), links).unwrap();
+    indexed_plans::write(&output);
 
     for (name, source) in [
         ("hello", "../../apps/hello/app.contract"),
@@ -68,6 +63,8 @@ fn main() {
             "../core-link/tests/fixtures/line-clamp.contract",
         ),
         ("colour", "../core-link/tests/fixtures/colour.contract"),
+        ("live-font", "fixtures/live-font.contract"),
+        ("grouped-button", "fixtures/grouped-button.contract"),
         ("list", "fixtures/list-product.contract"),
         (
             "display-fill",
@@ -82,10 +79,14 @@ fn main() {
         println!("cargo:rerun-if-changed={source}");
         let plan = contract::compile(&fs::read_to_string(source).unwrap())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        let links = if name == "line-clamp" {
-            exact_core_link::emit_uikit(&plan, false, false, true, false)
-        } else {
-            exact_core_link::emit(&plan)
+        let links = match name {
+            "line-clamp" | "grouped-button" => {
+                exact_core_link::emit_uikit(&plan, false, false, true, false)
+            }
+            "live-font" => {
+                exact_core_link::emit_uikit_development(&plan, false, false, true, false)
+            }
+            _ => exact_core_link::emit(&plan),
         }
         .unwrap_or_else(|e| panic!("{name}: {e}"));
         fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
@@ -94,20 +95,7 @@ fn main() {
     for &(name, source, fragment, replacement) in selection_cases::CASES {
         let without = source.replace(fragment, replacement);
         for (variant, source) in [("with", source), ("without", without.as_str())] {
-            let mut plan = if name == "theme" && variant == "with" {
-                let folder = output.join("selection-theme");
-                fs::create_dir_all(&folder).unwrap();
-                fs::write(folder.join("app.contract"), source).unwrap();
-                fs::write(
-                    folder.join("app.forma"),
-                    "forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n",
-                )
-                .unwrap();
-                contract::compile_path(&folder.join("app.contract"))
-            } else {
-                contract::compile(source)
-            }
-            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let mut plan = selection_cases::compile(&output, name, variant, source);
             if name == "display-length" {
                 let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
                 builder.theme_entry("flex", "", "#123456");

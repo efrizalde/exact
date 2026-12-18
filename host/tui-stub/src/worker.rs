@@ -251,6 +251,14 @@ fn plan_source_sets(plan: &Plan) -> (HashSet<String>, HashSet<String>) {
 
 impl TsWorkerBridge {
     pub fn spawn(cfg: WorkerConfig) -> Result<Self, String> {
+        Self::spawn_with_policy(cfg, Arc::default())
+    }
+
+    /// The launcher supplies the worker's grants before either boot path runs guest code.
+    pub fn spawn_with_policy(
+        cfg: WorkerConfig,
+        policy: Arc<ibex_standalone::capabilities::Policy>,
+    ) -> Result<Self, String> {
         let wake = Arc::new(WakePipe::new().map_err(|e| format!("create wake pipe: {e}"))?);
         let coalescer = Arc::new(Mutex::new(CoalescerState::default()));
         let surfaces = Arc::new(SurfaceStore::new());
@@ -283,6 +291,10 @@ impl TsWorkerBridge {
         let worker = thread::Builder::new()
             .name("exact-tui-ts".to_string())
             .spawn(move || {
+                if let Err(error) = ibex_standalone::capabilities::install(policy) {
+                    let _ = init_tx.send(Err(error));
+                    return;
+                }
                 run_worker_thread(
                     cfg,
                     cmd_rx,

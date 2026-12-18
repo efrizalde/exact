@@ -132,6 +132,42 @@ fn a_list_populated_and_revealed_in_one_turn_publishes_the_requested_row() {
     );
 }
 
+#[cfg(any(exact_host_appkit, target_os = "ios"))]
+#[test]
+fn select_text_targets_the_newly_presented_field_and_then_the_unchanged_field() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+
+    let plan = contract::compile(
+        r#"component App:
+  state searching = false
+  action find:
+    searching = true
+    selectText("query")
+  view:
+    column:
+      button "Find" press=find testId="find"
+      if searching:
+        input id="query" testId="editor" value="Soup" aria-label="Search"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    host.apply(&Op::Press("find"));
+    host.apply(&Op::Take);
+    assert!(host.engine.take_host_commands().is_empty());
+    let ack = host.last.take().unwrap();
+    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
+    let selection = [HostCommand::SelectText(host.node("editor"))];
+    assert_eq!(host.engine.take_acknowledged_host_commands(ack), selection);
+
+    host.apply(&Op::Press("find"));
+    assert!(host.engine.take_revision().unwrap().is_none());
+    assert_eq!(host.engine.take_host_commands(), selection);
+}
+
 #[cfg(exact_host_appkit)]
 #[test]
 fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
@@ -203,6 +239,53 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
         sources(&host),
         ["bubble.left", "star.fill", "star.fill", "star.fill"]
     );
+}
+
+#[cfg(any(exact_host_appkit, target_os = "ios"))]
+#[test]
+fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  state visible = false
+  state draft = "a🌊z"
+  action show:
+    visible = true
+    focus("note")
+    setRangeText("note", "x", 1, 3, "end")
+    setRangeText("missing", "skip")
+    setRangeText("note", "backwards", 2, 1)
+  view:
+    column:
+      button "Show" press=show testId="show"
+      if visible:
+        textarea id="note" testId="editor" bind=draft aria-label="Note"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    host.apply(&Op::Press("show"));
+    assert!(host.apply(&Op::Take).starts_with("taken"));
+    assert!(host.engine.take_host_commands().is_empty());
+    let ack = host.last.take().unwrap();
+    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
+    let id = host.node("editor");
+    let expected = [
+        HostCommand::Focus(id),
+        HostCommand::ReplaceText(
+            id,
+            Box::new(TextReplacement {
+                text: "x".into(),
+                range: Some([1, 3]),
+                selection: ReplacementSelection::End,
+            }),
+        ),
+    ];
+    assert_eq!(host.engine.take_acknowledged_host_commands(ack), expected);
+    assert!(host.engine.take_host_commands().is_empty());
 }
 
 #[test]

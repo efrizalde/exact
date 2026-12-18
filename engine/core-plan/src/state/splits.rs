@@ -557,9 +557,48 @@ fn set_placeholder_bounds(
     set_pane_bounds(turn, saved, slot, bounds, None)
 }
 
+pub(super) fn stage_columns(
+    plan: &Plan,
+    state: &mut super::State,
+    changes: &BTreeMap<usize, Value>,
+    has_demands: bool,
+    turn: &mut Turn<'_>,
+    before: &mut Option<PaneStyleState>,
+) -> Result<(), CoreFault> {
+    let staged_router = plan.router.and_then(|slot| changes.get(&(slot.0 as usize)));
+    let needs_pane_styles = !plan.route_splits.is_empty()
+        || (state.split_saved_styles.requests.is_some()
+            && turn.pane_requests_changed(crate::vocab::PropId::NavigationPresentation as u16))
+        || ((staged_router.is_some()
+            || has_demands
+            || state.split_saved_styles.any_saved_pane_overwritten(turn))
+            && (!state.split_saved_styles.modal_bounds.is_empty()
+                || !state.split_saved_styles.saved.is_empty()));
+    if needs_pane_styles {
+        if let Some(geom) = state.split_geometry {
+            *before = Some(state.split_saved_styles.clone());
+            route_columns(plan, state, staged_router, turn, geom)?;
+        }
+    }
+    Ok(())
+}
+
 /// Apply pre-flush column and modal container bounds to mounted/staged
 /// route panes and activate or hide native `empty=` placeholder boxes in the current `turn`.
 pub(super) fn apply_column_styles(
+    plan: &Plan,
+    state: &mut super::State,
+    router_override: Option<&Value>,
+    turn: &mut Turn<'_>,
+    geom: ViewportGeometry,
+) -> Result<(), CoreFault> {
+    let Some(link) = state.router else {
+        return Ok(());
+    };
+    (link.operations.columns)(plan, state, router_override, turn, geom)
+}
+
+pub(super) fn route_columns(
     plan: &Plan,
     state: &mut super::State,
     router_override: Option<&Value>,

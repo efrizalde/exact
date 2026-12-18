@@ -179,7 +179,7 @@ impl<'a> ColdContext<'a> {
     pub fn patched_fragment(&self, node: NodeKey) -> Option<FragmentId> {
         self.patched_live
             .and_then(|p| p.get(&node).map(|v| v.0))
-            .or_else(|| self.caches?.observation(&node).and_then(|o| o.accepted))
+            .or_else(|| self.caches?.observation(&node).and_then(|o| o.accepted()))
     }
 
     /// True iff `node` is a held patched boundary or has a held patched descendant whose
@@ -268,6 +268,12 @@ impl<'a> ColdContext<'a> {
             .observation(&node)
             .map(|o| o.run_serial)
             .filter(|&s| s != 0)
+    }
+
+    /// True iff this cold-inline pass has any cached node entries to probe.
+    #[inline]
+    pub fn has_caches(&self) -> bool {
+        self.caches.is_some()
     }
 
     /// Look up an already-cached `Layout` fragment for `node` at `(space, epoch)`,
@@ -485,6 +491,7 @@ impl<T: LayoutTree> LayoutJob<T> {
         let mut drained_q = 0u32;
         #[cfg(debug_assertions)]
         let mut drained_leaf = 0u32;
+        let mut last_parent: Option<(NodeKey, Epoch)> = None;
         for rec in records.drain(..) {
             drained_q = drained_q.saturating_add(1);
             #[cfg(debug_assertions)]
@@ -497,7 +504,14 @@ impl<T: LayoutTree> LayoutJob<T> {
                     .cache_for(&self.state.arena, rec.child)
                     .store(rec.child_solver, CacheKind::Layout, rec.fragment);
             }
-            let parent_epoch = self.tree.epoch(rec.parent);
+            let parent_epoch = match last_parent {
+                Some((p, ep)) if p == rec.parent => ep,
+                _ => {
+                    let ep = self.tree.epoch(rec.parent);
+                    last_parent = Some((rec.parent, ep));
+                    ep
+                }
+            };
             let child_epoch = self.tree.epoch(rec.child);
             let caller = Some((rec.parent, rec.parent_solver, parent_epoch, rec.parent_run));
             if let Some(sizes) = rec.intrinsic_sizes {
@@ -506,6 +520,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                     writing: self.tree.style(rec.child).writing,
                     env: space.env,
                     percent_basis: space.percent_basis,
+                    orthogonal_flow: space.orthogonal_flow,
                     epoch: child_epoch,
                     ..Default::default()
                 };
@@ -557,7 +572,9 @@ impl<T: LayoutTree> LayoutJob<T> {
                 rec.ineligible,
             );
         }
-        work.cold_obs.records = records;
+        if records.capacity() <= 64 {
+            work.cold_obs.records = records;
+        }
         work.cold_obs.drained_questions = work.cold_obs.drained_questions.saturating_add(drained_q);
         #[cfg(debug_assertions)]
         {
@@ -572,7 +589,9 @@ impl<T: LayoutTree> LayoutJob<T> {
                 .bookmarks
                 .keep(&self.state.arena, bnode, bfrag, bserial);
         }
-        work.cold_obs.bookmarks = bookmarks;
+        if bookmarks.capacity() <= 64 {
+            work.cold_obs.bookmarks = bookmarks;
+        }
         serial
     }
 
@@ -609,7 +628,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             self.state
                 .caches
                 .observation(&q.node)
-                .and_then(|o| o.accepted)
+                .and_then(|o| o.accepted())
         } else if work.dirty_prev.is_empty() {
             None
         } else {
@@ -633,53 +652,10 @@ impl<T: LayoutTree> LayoutJob<T> {
             inline_cache: None,
         };
         let any_patched = self.state.any_patched_descendant || !self.state.patched_live.is_empty();
-        if let Some(frame) = work.frame_pool[slot].pop() {
-            let allow_cold = allow_cold && frame.allows_cold_inline_dispatch();
-            if record_tx_cold && allow_cold {
-                work.cold_obs.reset(self.state.pass_serial);
-            } else {
-                work.cold_obs.clear();
-            }
-            let mut cold = ColdContext::new(
-                &mut self.state.leaf_memos,
-                prev_for_node,
-                &mut work.cold_declined,
-                &mut work.frame_pool,
-                &mut work.builtin_solvers,
-                &self.registry,
-                (!self.state.caches.is_empty()).then_some(&self.state.caches),
-                Some(&self.state.patched_live),
-                any_patched,
-                (!self.state.bookmarks.is_empty()).then_some(&self.state.bookmarks),
-                (record_tx_cold && allow_cold).then_some(&mut work.cold_obs),
-            );
-            let mut used_cold = false;
-            let inline_res = frame.try_answer_inline(&q.kind, &ctx, budget).or_else(|| {
-                if !allow_cold {
-                    return None;
-                }
-                let res = frame.try_answer_cold_inline(&q.kind, &ctx, &mut cold, budget);
-                let transient = cold.take_transient_decline();
-                match &res {
-                    Some(Ok(_)) => used_cold = true,
-                    None if !transient && can_memo_decline(&q.kind) => cold.mark_declined(q.node),
-                    _ => {}
-                }
-                res
-            });
-            drop(cold);
-            work.frame_pool[slot].push(frame);
-            if used_cold {
-                work.used_cold = true;
-            } else {
-                work.cold_obs.clear();
-            }
-            return Ok(match inline_res {
-                Some(res) => InlineOutcome::Answered(res),
-                None => InlineOutcome::Fallback(None),
-            });
-        }
-        let frame = self.registry.frame_non_leaf(q)?;
+        let (frame, from_pool) = match work.frame_pool[slot].pop() {
+            Some(f) => (f, true),
+            None => (self.registry.frame_non_leaf(q)?, false),
+        };
         let allow_cold = allow_cold && frame.allows_cold_inline_dispatch();
         if record_tx_cold && allow_cold {
             work.cold_obs.reset(self.state.pass_serial);
@@ -714,16 +690,21 @@ impl<T: LayoutTree> LayoutJob<T> {
             res
         });
         drop(cold);
-        if let Some(res) = inline_res {
-            if used_cold {
-                work.used_cold = true;
-            } else {
-                work.cold_obs.clear();
-            }
+        if used_cold {
+            work.used_cold = true;
+        } else {
+            work.cold_obs.clear();
+        }
+        if from_pool {
+            work.frame_pool[slot].push(frame);
+            Ok(match inline_res {
+                Some(res) => InlineOutcome::Answered(res),
+                None => InlineOutcome::Fallback(None),
+            })
+        } else if let Some(res) = inline_res {
             work.recycle_frame(q.solver, frame);
             Ok(InlineOutcome::Answered(res))
         } else {
-            work.cold_obs.clear();
             Ok(InlineOutcome::Fallback(Some(frame)))
         }
     }
@@ -842,7 +823,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             self.state
                 .caches
                 .observation(&top.node)
-                .and_then(|o| o.accepted)
+                .and_then(|o| o.accepted())
         } else if !self.state.txn.active && !self.state.any_patched_descendant {
             self.state
                 .accepted

@@ -71,14 +71,16 @@ impl<T> Pool<T> {
     /// pool keeps what an ordinary turn uses, as a turn's scratch lists do. The pending
     /// delta's records of a list's first revision are released when it is acknowledged,
     /// and nothing reads their pages again.
-    pub fn give_back(&self) {
+    pub fn give_back(&self) -> bool {
         let mut storage = self.0.borrow_mut();
         if storage.live == 0 && storage.next as usize * core::mem::size_of::<Entry<T>>() > RETAINED
         {
             storage.pages = Pages::default();
             storage.next = 0;
             storage.free = None;
+            return true;
         }
+        false
     }
     pub fn put(&self, value: T) -> Result<Handle<T>, CoreFault> {
         let mut storage = self.0.borrow_mut();
@@ -165,14 +167,19 @@ impl<T> Handle<T> {
         }
         Some(value)
     }
-    /// Change the value where it is. Only the holder of its sole handle may: no other
-    /// reader then sees the change. `f` neither reads nor releases from this pool.
+    /// Hold an exclusive borrow of the pool. Shared arenas use this to edit
+    /// their private paths while snapshots still hold other paths.
+    pub(crate) fn borrow_mut(&self) -> core::cell::RefMut<'_, T> {
+        core::cell::RefMut::map(self.pool.0.borrow_mut(), |storage| {
+            let Some(Entry::Live { value, .. }) = storage.pages.get_mut(self.slot) else {
+                unreachable!("owned pool entry")
+            };
+            value
+        })
+    }
+    /// Change a private value in place. The closure cannot borrow this pool.
     pub fn write<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let mut storage = self.pool.0.borrow_mut();
-        let Some(Entry::Live { value, .. }) = storage.pages.get_mut(self.slot) else {
-            unreachable!("owned pool entry")
-        };
-        f(value)
+        f(&mut self.borrow_mut())
     }
 }
 impl<T> Clone for Handle<T> {

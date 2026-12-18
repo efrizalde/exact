@@ -117,6 +117,7 @@ pub(crate) struct Census {
     pub layout_defaults: crate::projection::styles::LayoutDefaults,
     pub editable_button_layout: bool,
     pub input: bool,
+    pub(crate) shared_buttons: BTreeSet<usize>,
     pub(crate) view_functions: crate::shapes::ViewFunctions,
     pub(crate) emitted_component_defs: BTreeSet<u32>,
     pub(crate) member_tables: Option<String>,
@@ -447,6 +448,10 @@ impl Census {
                 d
             })
             .collect()
+    }
+    pub(crate) fn shared_press(&mut self, site: usize, press: &str) -> String {
+        self.shared_buttons.insert(site);
+        self.view_functions.constant(press, None)
     }
     pub fn one_handler(count: u32) -> Result<(), String> {
         if count > 1 {

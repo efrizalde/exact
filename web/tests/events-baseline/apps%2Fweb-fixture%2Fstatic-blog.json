@@ -1,8 +1,8 @@
 {
   "apps/web-fixture/static-blog": {
-    "404.html": "a19831c71d01751e88512c4c7b7ff706d9660e19496090c53f63738592301bc3",
-    "articles/layout-solvers/index.html": "55e80315aa51c6942d6df66737eae5fa2c27eca48556d37e0f7e4e3955069f5a",
-    "articles/state-machines/index.html": "e5c23aacaf2aa832add619795446c42bb495648cec304ca14e2038e4134b03cf",
+    "404.html": "346e6c572249c4df560cd23426c433ab2c37092e397d9f204e7939dacbdb9764",
+    "articles/layout-solvers/index.html": "326243013821c3b9bbc1b68266d87b6c58f66a69b95f5c5c63dce39467aa62b0",
+    "articles/state-machines/index.html": "cdbc28a43fbcd2e2134b63c3f9fd7a6ab9e6116d80192c985c306ade7e507a0f",
     "index.html": "e9f22f7d05322674723d0b70ba119cb530a6cd88c2ec8e1d5a41b18fc625cf91"
   }
 }

@@ -158,7 +158,7 @@ pub struct Command {
     pub capture_at: Vec<u64>,
 }
 
-const USAGE: &str = "fix: use --held [--window] [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--frames FILE] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T, --size WxH, --scale S";
+const USAGE: &str = "fix: use --held [--window] [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--frames FILE] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T [--input FILE], --size WxH, --scale S";
 
 impl Command {
     /// Reads the arguments after the program's name; refuses an unknown one.
@@ -226,11 +226,24 @@ impl Command {
             }
         }
         c.ticks = ticks.unwrap_or_default();
-        let script =
-            c.ticks > 0 || c.input.is_some() || c.screenshot.is_some() || c.report.is_some();
-        let script = script || c.frames.is_some();
-        if (script || c.hash || c.save.is_some() || c.load.is_some() || c.window) && !c.held {
-            return Err("a script needs a held clock; fix: add --held".into());
+        let capture =
+            ticks.is_some() || c.screenshot.is_some() || c.report.is_some() || c.frames.is_some();
+        if (capture || c.hash || c.save.is_some() || c.load.is_some() || c.window) && !c.held {
+            return Err(
+                "capture needs a held clock; fix: add --held and omit --seconds and --offscreen"
+                    .into(),
+            );
+        }
+        if c.input.is_some() && !c.held && c.seconds.is_none() {
+            return Err(
+                "--input needs a run length; fix: use --held --ticks N or --seconds T".into(),
+            );
+        }
+        #[cfg(debug_assertions)]
+        if c.reload_stdio && !c.held && c.input.is_some() {
+            return Err(
+                "reload controls its own input; fix: omit --reload-stdio to time a script".into(),
+            );
         }
         if c.held && (c.seconds.is_some() || c.offscreen) {
             return Err(
@@ -383,13 +396,35 @@ fn offscreen_by<G: Game<Args: Send>>(
     };
     let make = move |pixels, _: Option<()>| make(pixels);
     let world = spawn_by::<G, ()>(options, &command, make, rx, wake, tell, None, None)?;
-    if let Some(seconds) = command.seconds {
-        std::thread::sleep(Duration::from_secs_f64(seconds));
-        let _ = events.send(Event::Close);
-    }
-    let note = note.recv().ok();
+    let note = wait_offscreen(&events, &note, command.seconds);
     let _ = world.join();
     report(note.ok_or("the world ended without a note")?, started)
+}
+
+fn wait_offscreen(
+    events: &mpsc::Sender<Event>,
+    note: &Receiver<Note>,
+    seconds: Option<f64>,
+) -> Option<Note> {
+    let wait = seconds.map_or(Duration::MAX, Duration::from_secs_f64);
+    match note.recv_timeout(wait) {
+        Ok(ended) => Some(ended),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = events.send(Event::Close);
+            note.recv().ok()
+        }
+    }
+}
+
+#[test]
+fn a_refused_offscreen_run_ends_before_the_timer_requests_close() {
+    let (events, rx) = mpsc::channel();
+    let (notes, note) = mpsc::channel();
+    let stopped = Note::Stopped("invalid script".into());
+    notes.send(stopped.clone()).unwrap();
+    assert_eq!(wait_offscreen(&events, &note, Some(0.0)), Some(stopped));
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 
 fn drawable_sizes(times: &[Timed]) -> String {
@@ -409,6 +444,9 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
     let Note::Closed(summary) = note else {
         return Err(String::new());
     };
+    if let Some(hash) = summary.script_hash {
+        println!("script tick {}, hash {hash:016x}", summary.ticks);
+    }
     if summary.turns == 0 {
         return Ok(());
     }
@@ -547,7 +585,20 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
                 print!("{}", held::write(&command, &mut world, &drawn)?);
                 return Ok(Note::Closed(Summary::default()));
             }
+            let script = if let Some(path) = command.input.as_deref() {
+                if options.start.keeps_saves() {
+                    return Err("a timed script could overwrite a persistent save; fix: use a start without a store".into());
+                }
+                Some(held::timed_input(held::read_script(path)?)?)
+            } else {
+                None
+            };
             let mut world = live_world(&options, display, points, scale, seed)?;
+            if script.is_some() {
+                let [width, height] = points;
+                println!("script view --size {width}x{height} --scale {scale}");
+            }
+            world.script = script;
             if let Some(make) = options.start.consumes() {
                 let reader = world.reader();
                 let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;

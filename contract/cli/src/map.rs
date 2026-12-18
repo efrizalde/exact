@@ -12,6 +12,8 @@ use std::path::Path;
 mod component_costs;
 #[path = "omitted_sites.rs"]
 mod omitted_sites;
+#[path = "plan_map.rs"]
+mod plan_map;
 #[path = "selection_sites.rs"]
 mod selection_sites;
 #[path = "style_sites.rs"]
@@ -166,6 +168,19 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 }
 
 impl SourceMap {
+    pub(crate) fn check_mouse_detail(&self, target: &str) -> Result<(), Vec<CompileError>> {
+        if let Some(span) = self.sites.mouse_detail {
+            if !matches!(target, "web" | "macos") {
+                return Err(vec![self.sources.resolve(contract_lower::LowerError {
+                    id: "mouse-detail-target",
+                    message: format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
+                    span,
+                }.into())]);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn parts(&self) -> (&Sites, &Sources) {
         (&self.sites, &self.sources)
     }
@@ -549,10 +564,14 @@ impl SourceMap {
             .map(|&span| (self.sources.path(span), span))
     }
 
+    fn end(&self, span: Span) -> Span {
+        self.sites.extents.get(&span).copied().unwrap_or(span)
+    }
+
     /// The assignment identified by action index and relative StoreSlot offset.
     pub fn write(&self, pc: u64) -> Option<(&std::path::Path, (Span, Span))> {
         let (_, span) = self.sites.writes.iter().find(|(at, _)| *at == pc)?;
-        let end = self.sites.extents.get(span).copied().unwrap_or(*span);
+        let end = self.end(*span);
         Some((self.sources.path(*span), (*span, end)))
     }
 
@@ -638,7 +657,8 @@ impl SourceMap {
         &self,
         id: exact_plan::ComponentUsesId,
     ) -> Option<(&std::path::Path, (Span, Span))> {
-        let (span, end) = *self.sites.component_uses.get(id.0 as usize)?;
+        let (span, _) = *self.sites.component_uses.get(id.0 as usize)?;
+        let end = self.end(span);
         Some((self.sources.path(span), (span, end)))
     }
 
@@ -863,10 +883,8 @@ impl SourceMap {
             if let Some(reason) = node.button.as_ref().and_then(|b| b.bare_reason.as_deref()) {
                 out.extend_from_slice(b",\"bare_reason\":");
                 quote(&mut out, reason);
-                out.extend_from_slice(b",\"bindings\":[");
-            } else {
-                out.extend_from_slice(b",\"bindings\":[");
             }
+            out.extend_from_slice(b",\"bindings\":[");
             // Each row once: its base value's origin and place where a base row writes it
             // (none for a row only a state part writes, a press row among them), and each
             // state part that writes it, `:active`'s press paint and the looks' rows, keyed
@@ -962,7 +980,8 @@ impl SourceMap {
             .expect("the full map retains the compiler's paths");
         if !self.sites.component_uses.is_empty() {
             out.extend_from_slice(b",\"component_uses\":[");
-            for (i, &(span, end)) in self.sites.component_uses.iter().enumerate() {
+            for (i, &(span, _)) in self.sites.component_uses.iter().enumerate() {
+                let end = self.end(span);
                 if i != 0 {
                     out.push(b',');
                 }
@@ -1280,8 +1299,8 @@ impl SourceMap {
             let range = self.source_range(span, end, &mut lines)?;
             Ok((file, range))
         };
-        for &(span, end) in &self.sites.component_uses {
-            let call = location(span, end)?;
+        for &(span, _) in &self.sites.component_uses {
+            let call = location(span, self.end(span))?;
             let enclosing = (|| {
                 let mut parent = expansions.get(&span).copied().flatten()?;
                 let mut enclosing = Vec::new();
@@ -1300,8 +1319,7 @@ impl SourceMap {
                         instance = &instances[caller as usize];
                     }
                     let span = instance.span?;
-                    let end = self.sites.extents.get(&span).copied().unwrap_or(span);
-                    enclosing.push(location(span, end).ok()?);
+                    enclosing.push(location(span, self.end(span)).ok()?);
                     parent = instance.parent?;
                 }
                 Some(enclosing.into_boxed_slice())

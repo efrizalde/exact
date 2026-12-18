@@ -33,3 +33,4 @@ test "Retrying a failed read preserves the draft and the other error":
   tap "retry-list"
   expect tree missing "retry-list"
   expect text "title" == "Remember this"
+  expect name "title" == "Title"

@@ -345,6 +345,11 @@ fn emit(
                 return Ok(Ty::String);
             }
             let t = compile(l, asm, obj, scope, locals)?;
+            if field == "detail" && matches!(&t, Ty::Record(shape) if shape == "MouseEvent") {
+                if let Some(sites) = &mut l.sites {
+                    sites.mouse_detail.get_or_insert(*span);
+                }
+            }
             let Some((index, ty)) = l.types.shapes.member(&t, field) else {
                 let Ty::Record(shape) = t else {
                     return err("lower-not-a-record", format!("`{t}` has no fields"), *span);
@@ -506,6 +511,23 @@ fn compile_template(
     Ok(Ty::String)
 }
 
+pub(crate) fn immutable_binding<'a>(
+    l: &Lowerer<'_>,
+    arg: &Expr,
+    scope: &'a Scope,
+    locals: u16,
+) -> Option<(Ref, &'a Ty)> {
+    let Expr::Ident(name, _) = arg else {
+        return None;
+    };
+    let binding = scope.lookup(name)?;
+    match binding.0 {
+        Ref::Param(i) if l.origin.is_none() && u16::try_from(i).is_ok() => Some(binding),
+        Ref::Local(i) if i < u32::from(locals) => Some(binding),
+        _ => None,
+    }
+}
+
 fn argument_local(
     l: &mut Lowerer<'_>,
     asm: &mut Asm,
@@ -517,13 +539,10 @@ fn argument_local(
     let have = if let Some(ty) = prepare_value(l, asm, arg, scope)? {
         ty
     } else {
-        // A caller's immutable local stays live throughout the expansion.
         // Reading a slot or changing an ID carrier still needs a binding.
-        if let Expr::Ident(name, _) = arg {
-            if let Some((local @ Ref::Local(i), ty)) = scope.lookup(name) {
-                if i < u32::from(*locals) && ty == want {
-                    return Ok(local);
-                }
+        if let Some((source, ty)) = immutable_binding(l, arg, scope, *locals) {
+            if ty == want {
+                return Ok(source);
             }
         }
         emit(l, asm, arg, scope, locals, false)?

@@ -25,6 +25,7 @@ const addresses = {
   'string-key': '/',
 };
 let root, browser;
+const engine = process.env.EXACT_KEYED_STACK_BROWSER ?? 'chromium';
 const covers = name => name.startsWith('covering-');
 const fragmentCases = new Set(['hash-minimal', 'href-minimal', 'hash-view', 'href-slot']);
 
@@ -39,7 +40,7 @@ beforeAll(async () => {
     });
     expect(await cargo.exited).toBe(0);
   }
-  browser = await suiteBrowser(process.env.EXACT_KEYED_STACK_BROWSER ?? 'chromium');
+  browser = await suiteBrowser(engine);
 }, 180000);
 
 afterAll(async () => {
@@ -65,7 +66,7 @@ async function frame(page) {
       buttons: nodes('increment').map(node => [!!node.closest('[inert]'), !!node.onclick]),
       homeCount: shown('pane-home')?.querySelector('[data-testid=count]')?.textContent ?? null,
       sheets: [...document.head.querySelectorAll('style')].filter(node =>
-        node.textContent.includes('[data-route-pane][inert]{visibility:hidden}')).length,
+        node.textContent.includes('[data-route-pane=""][inert]')).length,
       rows: nodes('paint-row').filter(node => !node.closest('[inert],[hidden]')).length,
       panes: ['start', 'home', 'away'].flatMap(name => nodes('pane-' + name).map(node =>
         [name, !!node.closest('[inert]'), getComputedStyle(node).visibility])),
@@ -73,7 +74,7 @@ async function frame(page) {
   });
 }
 
-async function drive(name, change = (_path, text) => text, interruption, fixture = name) {
+async function drive(name, change = text => text, interruption, fixture = name) {
   const dir = join(root, fixture);
   const publication = await Bun.file(join(dir, 'publication.json')).json();
   if (!publication.accepted) return { publication };
@@ -91,19 +92,20 @@ async function drive(name, change = (_path, text) => text, interruption, fixture
       const url = new URL(request.url);
       if (url.pathname.startsWith('/regions/')) {
         chunks.push(url.pathname);
-        const code = await Bun.file(join(site, url.pathname)).text();
-        if (interrupt && code.startsWith('(function(r,regionState,')) {
+        let code = await Bun.file(join(site, url.pathname)).text();
+        if (interrupt && code.startsWith('const regionPaths=')) {
           const fault = interrupt;
           interrupt = null;
           requested.resolve();
           if (fault === 'refuse') return new Response('', {status: 503});
-          await release.promise;
+          if (fault === 'tamper') code = 'globalThis.tampered=true;' + code;
+          else await release.promise;
         }
-        return new Response(change(url.pathname, code));
+        return new Response(code, {headers: {'content-type': 'text/javascript'}});
       }
       const row = documentFor(table, url.pathname + url.search);
       const body = await Bun.file(join(site, row.document)).text();
-      return new Response(change(row.document, body), {
+      return new Response(change(body), {
         status: row.status ?? 200,
         headers: { 'content-type': 'text/html' },
       });
@@ -127,6 +129,8 @@ async function drive(name, change = (_path, text) => text, interruption, fixture
     let after, direct, sameDocument, abandoned, handoffMs;
     try {
       if (covers(name)) {
+        // A split page imports its navigation listener after DOMContentLoaded.
+        if (source.includes('const regionPress=')) await page.evaluate('import(regionPress).then(() => {})');
         if (interruption) {
           await page.evaluate(() => {
             window.departure = navigation.navigate('/').finished.then(
@@ -139,11 +143,24 @@ async function drive(name, change = (_path, text) => text, interruption, fixture
           }
           abandoned = {reason: await page.evaluate(() => window.departure), frame: await frame(page)};
           abandoned.errors = errors.splice(0);
+          if (interruption === 'refuse') {
+            interrupt = 'tamper';
+            const message = await page.evaluate(() => navigation.navigate('/').finished
+              .then(() => 'accepted', error => error.message));
+            expect(interrupt).toBeNull();
+            expect(message).toMatch(/^Region fetch failed: regions\//);
+            expect(await page.evaluate(() => !!globalThis.tampered)).toBe(false);
+            expect(await frame(page)).toEqual(before);
+            // WebKit also reports the rejected module as a page error.
+            expect(errors.splice(0)).toEqual(engine === 'webkit'
+              ? ['Cannot load script due to integrity mismatch'] : []);
+          }
         }
         const original = await page.evaluateHandle(() => document);
         const started = performance.now();
         await page.getByTestId('start').click();
         await page.waitForURL(new URL('/', server.url).href);
+        await page.evaluate(() => globalThis.navigation?.transition?.finished);
         after = await frame(page);
         handoffMs = performance.now() - started;
         sameDocument = await original.evaluate(documentBefore => documentBefore === document).catch(() => false);
@@ -267,22 +284,20 @@ const seeds = [
     "(row.press&&row.attrs['data-testid']==='increment'?r.querySelector('[data-testid=increment]'):node).onclick=row.press?node._door:null;",
     'increment'],
   ['query-shell', 'each(nav[1],', 'each((void 0)[1],', 'page error', /undefined/],
-  ['query-link', '.get("q")', '.get("")', 'query'],
+  ['query-link', '(routeTop()[2],"q")', '(routeTop()[2],"")', 'query'],
   ['row-key', "if(typeof value==='number'&&!Number.isFinite(value))", "if(name!=='key'&&typeof value==='number'&&!Number.isFinite(value))",
     'refused key write'],
   ['href-identity', '((routeTop()[2]+"#")+String(routeTop()[0]))', '((routeTop()[2]+"#")+String(0))',
     'visit identity link'],
-  ['covering-css',
-    "if(verdict==='Accepted'&&regionState.needsCover)document.head.insertAdjacentHTML('beforeend','<style>[data-route-pane][inert]{visibility:hidden}</style>');",
-    '', 'pane paint'],
+  ['covering-css', 'regionState.needsCover=true;', '', 'pane paint'],
+  ['covering-64', 'regionState.needsCover=true;',
+    "regionState.needsCover=true;document.head.insertAdjacentHTML('afterbegin','<style>[data-route-pane=\"\"][inert]{visibility:hidden}</style>');",
+    'one stylesheet'],
 ];
-const coverInstall = seeds.at(-1)[1];
-seeds.push(['covering-64', coverInstall, coverInstall + coverInstall, 'one stylesheet']);
 for (const [name, from, to, missed, pageError] of seeds) {
   test(`the ${name} check refuses its behavior mutation`, async () => {
     let applied = 0;
-    const reading = await drive(name, (path, source) => {
-      if (covers(name) ? !source.startsWith('(function(r,regionState,') : path.endsWith('.js')) return source;
+    const reading = await drive(name, source => {
       const count = source.split(from).length - 1;
       if (count !== 1) return source;
       applied++;
@@ -297,7 +312,7 @@ for (const [name, from, to, missed, pageError] of seeds) {
   });
 }
 
-for (const [interruption, reason] of [['refuse', /Region HTTP 503/], ['abort', /AbortError/]]) {
+for (const [interruption, reason] of [['refuse', /dynamically imported module|Importing a module script failed/i], ['abort', /AbortError/]]) {
   test(`an interrupted handoff leaves source styles unchanged (${interruption})`, async () => {
     const reading = await drive('covering-css', undefined, interruption);
     expect(reading.abandoned?.reason).toMatch(reason);

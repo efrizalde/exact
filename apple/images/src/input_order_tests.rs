@@ -66,6 +66,47 @@ impl Input {
     }
 }
 
+fn test_session(plan: &[u8], configure: impl FnOnce(&mut CoreEngine)) -> ImageSession {
+    ImageSession::build::<true>(7, || {
+        let mut engine =
+            exact_apple_session::core_engine(plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT)?;
+        configure(&mut engine);
+        Ok(engine)
+    })
+    .unwrap()
+}
+
+impl ImageSession {
+    fn publish(&mut self) -> Box<Revision> {
+        let raw = self.take(false);
+        assert!(!raw.is_null());
+        let rev = unsafe { Box::from_raw(raw.cast::<Revision>()) };
+        let h = rev.header;
+        assert_eq!(
+            self.images.acknowledge(
+                &mut self.base.engine().unwrap().engine,
+                Acknowledgement::new(h.session, h.revision, h.generation),
+            ),
+            Verdict::Accepted
+        );
+        rev
+    }
+
+    fn test_target(&mut self, name: &str) -> Target {
+        let Ok(Answered::Node(Some(node))) = self.base.engine().unwrap().sync(Question::Find {
+            test_id: name.into(),
+        }) else {
+            panic!("missing {name}");
+        };
+        let shown = self.images.producer.snapshot();
+        Target::new(
+            shown.header.revision,
+            node,
+            shown.item(node).unwrap().node.generation,
+        )
+    }
+}
+
 fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
     let plan = contract::compile(&format!(
         r#"component App
@@ -93,37 +134,17 @@ fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
     ))
     .unwrap()
     .encode();
-    let mut session = ImageSession::build::<true>(7, || {
-        let mut engine =
-            exact_apple_session::core_engine(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT)?;
+    let mut session = test_session(&plan, |engine| {
         engine.install_field_policy();
         engine.install_key_receiver();
         engine.install_hover_receiver();
-        Ok(engine)
-    })
-    .unwrap();
-    let revision = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
+    });
+    let revision = session.publish();
     assert!(revision.nodes.len() >= rows);
     let h = revision.header;
-    assert_eq!(
-        session.images.acknowledge(
-            &mut session.base.engine().unwrap().engine,
-            Acknowledgement::new(h.session, h.revision, h.generation),
-        ),
-        Verdict::Accepted
-    );
     let shown = unsafe { *Box::from_raw(capture(&mut session)) };
-    let mut find = |name: &str| {
-        let Ok(Answered::Node(Some(node))) = session.base.engine().unwrap().sync(Question::Find {
-            test_id: name.into(),
-        }) else {
-            panic!("missing {name}")
-        };
-        let item = session.images.producer.snapshot().item(node).unwrap();
-        Target::new(h.revision, node, item.node.generation)
-    };
-    let remove = find("remove");
-    let owner = find("owner");
+    let remove = session.test_target("remove");
+    let owner = session.test_target("owner");
     let raw = (&mut session as *mut ImageSession).cast();
     let mut queued = false;
     if matches!(input, Input::Key) {
@@ -191,7 +212,7 @@ fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
     assert_eq!(matches!(input, Input::Text), edit_queued());
     assert!(unsafe { exact_images_run(raw) });
     assert_eq!(overtakes && matches!(input, Input::Text), edit_queued());
-    let revision = session.take(None).cast::<Revision>();
+    let revision = session.take(false).cast::<Revision>();
     assert!(!revision.is_null());
     drop(unsafe { Box::from_raw(revision) });
     assert!(!edit_queued());
@@ -239,40 +260,18 @@ fn image_submit_reports_a_missing_receiver_at_post() {
         )
         .unwrap()
         .encode();
-        let mut session = ImageSession::build::<true>(7, || {
-            let mut engine =
-                exact_apple_session::core_engine(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT)?;
+        let mut session = test_session(&plan, |engine| {
             engine.install_field_policy();
             if installed {
                 engine.install_field_submit();
             }
-            Ok(engine)
-        })
-        .unwrap();
-        let publication = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
-        let h = publication.header;
-        assert_eq!(
-            session.images.acknowledge(
-                &mut session.base.engine().unwrap().engine,
-                Acknowledgement::new(h.session, h.revision, h.generation),
-            ),
-            Verdict::Accepted
-        );
+        });
+        session.publish();
         let shown = unsafe { *Box::from_raw(capture(&mut session)) };
-        let engine = session.base.engine().unwrap();
-        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
-            test_id: "owner".into(),
-        }) else {
-            panic!("missing field");
-        };
-        let before = engine.engine.next_turn_index();
+        let target = session.test_target("owner");
+        let before = session.base.engine().unwrap().engine.next_turn_index();
         let snapshot = session.images.producer.snapshot();
-        let target = Target::new(
-            h.revision,
-            node,
-            snapshot.item(node).unwrap().node.generation,
-        );
-        assert_eq!(snapshot.field_accepts_submit(node), installed);
+        assert_eq!(snapshot.field_accepts_submit(target.node), installed);
         let raw = (&mut session as *mut ImageSession).cast();
         let mut queued = true;
         let accepted =
@@ -325,43 +324,18 @@ fn ordinary_change_draft_survives_an_unrelated_image_publication_in_the_record()
     )
     .unwrap()
     .encode();
-    let mut session = ImageSession::build::<true>(7, || {
-        let mut engine =
-            exact_apple_session::core_engine(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT)?;
+    let mut session = test_session(&plan, |engine| {
         engine.install_field_policy();
-        Ok(engine)
-    })
-    .unwrap();
-    let publish = |session: &mut ImageSession| {
-        let revision = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
-        let h = revision.header;
-        assert_eq!(
-            session.images.acknowledge(
-                &mut session.base.engine().unwrap().engine,
-                Acknowledgement::new(h.session, h.revision, h.generation),
-            ),
-            Verdict::Accepted
-        );
-        h.revision
-    };
-    let revision = publish(&mut session);
+    });
+    session.publish();
     let shown = unsafe { *Box::from_raw(capture(&mut session)) };
-    let mut find = |name: &str| {
-        let Ok(Answered::Node(Some(node))) = session.base.engine().unwrap().sync(Question::Find {
-            test_id: name.into(),
-        }) else {
-            panic!("missing {name}");
-        };
-        let item = session.images.producer.snapshot().item(node).unwrap();
-        Target::new(revision, node, item.node.generation)
-    };
-    let owner = find("owner");
-    let tick = find("tick");
+    let owner = session.test_target("owner");
+    let tick = session.test_target("tick");
     let raw = (&mut session as *mut ImageSession).cast();
     let mut queued = false;
     assert!(unsafe { exact_images_press(raw, &tick, &shown, &mut queued) } && queued);
     assert!(unsafe { exact_images_run(raw) });
-    assert!(publish(&mut session) > owner.revision);
+    assert!(session.publish().header.revision > owner.revision);
     assert_eq!(
         session
             .images
@@ -386,6 +360,14 @@ fn ordinary_change_draft_survives_an_unrelated_image_publication_in_the_record()
         (&Cause::Event(Input::Text.event(owner)), "\"new\""),
         "an unrelated image publication must keep the ordinary cause and write public"
     );
+    assert!(session.field_edit_queued(owner));
+    assert!(!session.field_edit_queued(Target::new(
+        owner.revision,
+        owner.node,
+        owner.generation + 1
+    )));
+    session.publish();
+    assert!(!session.field_edit_queued(owner));
 }
 
 #[test]
@@ -409,37 +391,14 @@ fn image_field_capture_stays_secure_when_an_earlier_turn_reveals_the_field() {
     .encode();
     for (input, visible) in [(Input::Text, "new"), (Input::Key, "x")] {
         for forget in [false, true] {
-            let mut session = ImageSession::build::<true>(7, || {
-                let mut engine =
-                    exact_apple_session::core_engine(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT)?;
+            let mut session = test_session(&plan, |engine| {
                 engine.install_field_policy();
                 engine.install_key_receiver();
-                Ok(engine)
-            })
-            .unwrap();
-            let revision = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
-            let h = revision.header;
-            assert_eq!(
-                session.images.acknowledge(
-                    &mut session.base.engine().unwrap().engine,
-                    Acknowledgement::new(h.session, h.revision, h.generation),
-                ),
-                Verdict::Accepted
-            );
+            });
+            session.publish();
             let shown = unsafe { *Box::from_raw(capture(&mut session)) };
-            let mut find = |name: &str| {
-                let Ok(Answered::Node(Some(node))) =
-                    session.base.engine().unwrap().sync(Question::Find {
-                        test_id: name.into(),
-                    })
-                else {
-                    panic!("missing {name}");
-                };
-                let item = session.images.producer.snapshot().item(node).unwrap();
-                Target::new(h.revision, node, item.node.generation)
-            };
-            let reveal = find("reveal");
-            let owner = find("owner");
+            let reveal = session.test_target("reveal");
+            let owner = session.test_target("owner");
             let raw = (&mut session as *mut ImageSession).cast();
             let mut queued = false;
             assert!(unsafe { exact_images_press(raw, &reveal, &shown, &mut queued) } && queued);
@@ -491,30 +450,12 @@ fn a_shown_press_reads_the_already_due_timer() {
     )
     .unwrap()
     .encode();
-    let mut session = ImageSession::build::<true>(7, || {
-        exact_apple_session::core_engine(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT)
-    })
-    .unwrap();
-    let revision = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
-    let h = revision.header;
-    assert_eq!(
-        session.images.acknowledge(
-            &mut session.base.engine().unwrap().engine,
-            Acknowledgement::new(h.session, h.revision, h.generation),
-        ),
-        Verdict::Accepted
-    );
+    let mut session = test_session(&plan, |_| {});
+    session.publish();
     let shown = unsafe { *Box::from_raw(capture(&mut session)) };
     session.base.keep_turns();
+    let target = session.test_target("press");
     let engine = session.base.engine().unwrap();
-    let Answered::Node(Some(node)) = engine
-        .sync(Question::Find {
-            test_id: "press".into(),
-        })
-        .unwrap()
-    else {
-        panic!("missing press")
-    };
     let time = Rc::new(Cell::new(0.));
     let read = time.clone();
     assert_eq!(
@@ -524,18 +465,6 @@ fn a_shown_press_reads_the_already_due_timer() {
     let arm = engine.engine.armed_deadline().unwrap();
     assert_eq!(arm.time.at_ms, 5.);
     let before = engine.turns(0).len() as u64;
-    let target = Target::new(
-        h.revision,
-        node,
-        session
-            .images
-            .producer
-            .snapshot()
-            .item(node)
-            .unwrap()
-            .node
-            .generation,
-    );
     let raw = (&mut session as *mut ImageSession).cast();
     let mut queued = false;
     time.set(6.);
@@ -561,4 +490,51 @@ fn a_shown_press_reads_the_already_due_timer() {
         .collect();
     let copied = engine.engine.state(&["copied".into()]).unwrap();
     assert_eq!((order, copied), (vec![true, false], vec!["1".into()]));
+}
+
+#[test]
+fn unchanged_images_still_deliver_dialog_commands_once() {
+    use exact_engine_api::DialogAction::{Close, ShowModal};
+
+    let plan = contract::compile(
+        r#"component App
+  action open
+    showModal("details")
+  action dismiss
+    close("details")
+  view
+    column
+      image "symbol:star"
+      button "Details" press=open testId="open"
+      dialog id="details" testId="dialog"
+        button "Done" press=dismiss testId="dismiss"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut session = test_session(&plan, |engine| {
+        assert!(engine.select_dialog_commands().unwrap());
+    });
+    let mut base = session.publish().header.revision;
+    for (button, action) in [("open", ShowModal), ("dismiss", Close)] {
+        let dialog = session.test_target("dialog").node;
+        let node = session.test_target(button).node;
+        let engine = &mut session.base.engine().unwrap().engine;
+        let images = &mut session.images;
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let effect = images.take(engine).unwrap().expect("dialog publication");
+        let h = effect.header;
+        assert_eq!(h.base, base);
+        base = h.revision;
+        assert!(effect.nodes.is_empty());
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        let commands = images.acknowledge_dialogs(engine, ack).unwrap();
+        assert_eq!(commands.len(), 1);
+        assert_eq!((commands[0].action, commands[0].target), (action, dialog));
+        assert!(images.take(engine).unwrap().is_none());
+        if action == ShowModal {
+            images.set_presented_dialogs(engine, &[dialog]);
+        }
+    }
 }

@@ -1,5 +1,4 @@
 //! Static publications in the same mount order as the session.
-use crate::catalog;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -345,6 +344,26 @@ impl Site {
     }
 }
 
+pub(super) const BUTTON_METRICS: bool = cfg!(any(not(exact_core_product), exact_button_metrics));
+
+fn control_size(b: &exact_plan::BindingsRow) -> bool {
+    b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::ControlSize as u16
+}
+
+/// The grouped sheet carries a switch metric for the Mac. It never
+/// contributes a button operand, even in a plan with sized buttons.
+pub fn implicit_control_size(b: &exact_plan::BindingsRow) -> bool {
+    !b.written && control_size(b)
+}
+
+pub fn button_size_binding(b: &exact_plan::BindingsRow) -> bool {
+    b.written && control_size(b)
+}
+
+pub fn needs_button_metrics(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| button_size_binding(&b))
+}
+
 /// The layout operand of a directly authored button size.
 pub fn button_size(p: &Plan, b: &exact_plan::BindingsRow) -> Option<u32> {
     let id = crate::direct(p.code(b.expr), Opcode::Str)?;
@@ -374,25 +393,25 @@ fn button_size_word(p: &Plan, raw: &str) -> Option<u32> {
 }
 
 pub fn measured_button_style(word: &str) -> Option<u32> {
-    if !matches!(
-        word,
-        "plain" | "bordered" | "bordered-prominent" | "glass" | "prominent-glass" | "clear-glass"
-    ) {
-        return None;
-    }
-    exact_schema::BUTTON_STYLES
+    let index = exact_schema::BUTTON_STYLES
         .iter()
-        .position(|&s| s == word)
-        .map(|i| i as u32 + 1)
+        .position(|&s| s == word)?;
+    exact_core::layout_seam::measured_button_ordinal(index as u32 + 1)
 }
 
-#[cfg(any(not(exact_core_product), exact_button_metrics))]
-pub(super) fn button_sizing(
+pub(super) fn control_sizing<const SELECT: u32>(
     p: &Plan,
     n: &exact_plan::NodesRow,
     b: &exact_plan::BindingsRow,
 ) -> bool {
-    button(p, n)
+    if !b.written {
+        return SELECT & crate::LISTS != 0
+            && form_control(p, n) == Some(LayoutKind::Switch)
+            && crate::direct(p.code(b.expr), Opcode::Str)
+                .is_some_and(|id| p.str(StrId(id)) == "-exact-grouped-switch-size");
+    }
+    BUTTON_METRICS
+        && button(p, n)
         && button_sizes(p, b, |_| {})
         && n.bindings.iter().all(|id| {
             let style = p.binding(id);
@@ -456,30 +475,35 @@ pub(super) fn dialog_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     n.node_type == NodeType::View as u8
         && literal_prop(p, n, PropId::SemanticTag).is_some_and(|id| p.str(id) == "dialog")
 }
-pub(super) fn popover_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
-    if n.node_type != NodeType::View as u8 || literal_prop(p, n, PropId::Popover).is_none() {
-        return false;
-    }
-    let sticky = n
-        .bindings
-        .iter()
-        .map(|id| p.binding(id))
-        .filter(|b| {
-            b.written
-                && b.kind == BindingKind::Style
-                && b.id == crate::vocab::StyleId::PositionType as u16
-        })
-        .last()
-        .and_then(|b| crate::direct(p.code(b.expr), Opcode::Str))
-        .is_some_and(|s| p.str(StrId(s)) == "sticky");
-    !sticky
-}
-pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+pub(super) fn view_kind(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::View as u8 {
         return None;
     }
-    let tag = literal_prop(p, n, PropId::SemanticTag)?;
-    Some(match p.str(tag) {
+    let (mut tag, mut popover, mut sticky) = (None, false, false);
+    for b in n.bindings.iter().map(|id| p.binding(id)) {
+        if b.kind == BindingKind::Prop {
+            if b.id == PropId::SemanticTag as u16 {
+                tag = crate::direct(p.code(b.expr), Opcode::Str).map(StrId);
+            } else if b.id == PropId::Popover as u16 {
+                popover = crate::direct(p.code(b.expr), Opcode::Str).is_some();
+            }
+        } else if b.written
+            && b.kind == BindingKind::Style
+            && b.id == crate::vocab::StyleId::PositionType as u16
+        {
+            sticky = crate::direct(p.code(b.expr), Opcode::Str)
+                .is_some_and(|s| p.str(StrId(s)) == "sticky");
+        }
+    }
+    match tag.map(|id| p.str(id)) {
+        Some("dialog") => Some(LayoutKind::Dialog),
+        _ if popover && !sticky => Some(LayoutKind::Popover),
+        Some(tag) => table_tag(tag),
+        None => None,
+    }
+}
+fn table_tag(tag: &str) -> Option<LayoutKind> {
+    Some(match tag {
         "table" => LayoutKind::Table,
         "caption" => LayoutKind::TableCaption,
         "thead" => LayoutKind::TableHead,
@@ -489,6 +513,12 @@ pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKin
         "th" | "td" => LayoutKind::TableCell,
         _ => return None,
     })
+}
+pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+    (n.node_type == NodeType::View as u8)
+        .then(|| literal_prop(p, n, PropId::SemanticTag))
+        .flatten()
+        .and_then(|tag| table_tag(p.str(tag)))
 }
 pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8 {
@@ -508,6 +538,13 @@ pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutK
         _ if role == Some("switch") => LayoutKind::Switch,
         _ => LayoutKind::Checkbox,
     })
+}
+
+/// Products with a date control need the native calendar picker.
+pub fn needs_date_picker(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|n| form_control(p, &n) == Some(LayoutKind::Date))
 }
 
 /// File inputs need a document picker on the target host.
@@ -918,45 +955,29 @@ pub(super) fn selected_layout_kind<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
     n: &exact_plan::NodesRow,
 ) -> Option<LayoutKind> {
-    if crate::sites::button(p, n) {
-        return Some(LayoutKind::Button);
+    let ty = NodeType::from_wire(n.node_type);
+    let special = match ty {
+        Some(NodeType::Control) => button(p, n)
+            .then_some(LayoutKind::Button)
+            .or_else(|| progress(p, n))
+            .or_else(|| form_control(p, n)),
+        Some(NodeType::Pressable) => button_box(p, n).then_some(LayoutKind::ButtonBox),
+        Some(NodeType::View) => view_kind(p, n),
+        _ => None,
+    };
+    if special.is_some() {
+        return special;
     }
-    if let Some(kind) = crate::sites::progress(p, n) {
-        return Some(kind);
-    }
-    if let Some(kind) = crate::sites::form_control(p, n) {
-        return Some(kind);
-    }
-    if crate::sites::button_box(p, n) {
-        return Some(LayoutKind::ButtonBox);
-    }
-    if crate::sites::dialog_block(p, n) {
-        return Some(LayoutKind::Dialog);
-    }
-    if crate::sites::popover_block(p, n) {
-        return Some(LayoutKind::Popover);
-    }
-    if let Some(kind) = crate::sites::table_part(p, n) {
-        return Some(kind);
-    }
-    let key = super::ordinal("node", catalog::NODES, n.node_type.into());
-    let rule = crate::support::lookup(&key)
-        .or_else(|| {
-            if p.surface == "terminal" && key == "node.Image" {
-                Some(crate::support::Lower::Node(LayoutKind::Container))
-            } else if (crate::IMAGE_NODES || ROWS & crate::IMAGES != 0) && key == "node.Image" {
-                Some(crate::support::Lower::Node(LayoutKind::Image))
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            if LISTS {
-                crate::lists::lookup(&key)
-            } else {
-                None
-            }
-        });
+    let rule = crate::support::node(n.node_type).or_else(|| match ty {
+        Some(NodeType::Image) if p.surface == "terminal" => {
+            Some(crate::support::Lower::Node(LayoutKind::Container))
+        }
+        Some(NodeType::Image) if crate::IMAGE_NODES || ROWS & crate::IMAGES != 0 => {
+            Some(crate::support::Lower::Node(LayoutKind::Image))
+        }
+        Some(NodeType::List) if LISTS => crate::lists::lookup("node.List"),
+        _ => None,
+    });
     match rule {
         Some(crate::support::Lower::Node(kind)) => Some(kind),
         _ if ROWS & crate::CONTROLS != 0 => Some(LayoutKind::Container),

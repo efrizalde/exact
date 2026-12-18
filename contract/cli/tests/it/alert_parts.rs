@@ -5,8 +5,7 @@
 //! long message while the rest stays in view. A shape it cannot prove stays
 //! as written.
 
-use crate::exact_runner::{DataError, DataSource, Runner, Value};
-use crate::exact_runner::{Kernel, ViewId};
+use crate::exact_runner::{DataError, DataSource, Event, Kernel, Runner, Value, ViewId};
 use exact_kernel_style::PropId;
 
 struct NoData;
@@ -23,19 +22,27 @@ fn app(dialog: &str) -> String {
     format!("component App\n  state busy = false\n  state name = \"\"\n  action go\n    busy = !busy\n  action edit(v: string)\n    name = v\n  action pick(v: string)\n    name = v\n  view\n    column\n{body}")
 }
 
-/// The dialog `c`'s children by their test ids: a part as `message(…)` or
-/// `actions(…)` with its rows, a marked title as `title:…`, any other row
-/// by itself.
-fn parts(dialog: &str) -> String {
+#[track_caller]
+fn boot(dialog: &str) -> Runner<NoData> {
     let plan = contract::compile(&app(dialog)).unwrap_or_else(|e| panic!("{e}"));
-    let r = Runner::boot(
+    Runner::boot(
         plan,
         NoData,
         Kernel::with_monospace(),
         Default::default(),
         "/",
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[track_caller]
+fn parts(dialog: &str) -> String {
+    mounted_parts(&boot(dialog))
+}
+
+/// Show each part with its rows, a marked title as `title:…` and any
+/// ungrouped row by its test ID.
+fn mounted_parts(r: &Runner<NoData>) -> String {
     let k = r.kernel();
     let name = |id: ViewId| {
         k.node(id)
@@ -144,10 +151,11 @@ fn a_shape_the_source_does_not_prove_stays_as_written() {
     assert_eq!(parts(&dialog(LABELLED, &[ordered, OK])), "m ok");
     // A choice whose arms hold a text and a button belongs in no one part
     let mixed = "  if busy\n    text \"Busy\" testId=\"b\"\n  else\n    button press=go commandfor=\"c\" command=\"close\" testId=\"go\"\n      text \"Go\"";
-    assert_eq!(
-        parts(&dialog(LABELLED, &[&text("m"), mixed, OK])),
-        "m go ok"
-    );
+    let mut r = boot(&dialog(LABELLED, &[&text("m"), mixed, OK]));
+    assert_eq!(mounted_parts(&r), "m go ok");
+    let go = r.kernel().find_by_test_id("go")[0];
+    r.dispatch(go, Event::Press).unwrap();
+    assert_eq!(mounted_parts(&r), "m b ok");
     // A row after the buttons would move
     assert_eq!(parts(&dialog(LABELLED, &[OK, &text("m")])), "ok m");
     // With no label, the title must be a text outside control flow
@@ -239,18 +247,14 @@ fn rows_in_a_part_keep_their_keys_bindings_and_actions() {
             .collect::<Vec<_>>()
     };
     assert_eq!(rows(&r), ["a:a", "b:b", "c:c", "picked:Picked b"]);
-    let a = r.kernel().find_by_test_id("a")[0];
-    let flip = r
-        .kernel()
-        .node_by_key(r.kernel().find_by_test_id("flip")[0])
-        .unwrap()
-        .id;
-    r.dispatch(flip, crate::exact_runner::Event::Press).unwrap();
+    let a = r.core_node(r.kernel().find_by_test_id("a")[0]);
+    let flip = r.kernel().find_by_test_id("flip")[0];
+    r.dispatch(flip, Event::Press).unwrap();
     assert_eq!(rows(&r), ["c:c", "b:b", "a:a", "none:None picked"]);
     assert_eq!(
-        r.kernel().find_by_test_id("a")[0],
+        r.core_node(r.kernel().find_by_test_id("a")[0]),
         a,
-        "the keyed row moved, not rebuilt"
+        "the keyed row keeps its node across a move"
     );
 }
 
@@ -259,15 +263,7 @@ fn rows_in_a_part_keep_their_keys_bindings_and_actions() {
 #[test]
 fn the_message_box_is_a_group_named_by_the_title() {
     let named = |dialog: &str| {
-        let plan = contract::compile(&app(dialog)).unwrap_or_else(|e| panic!("{e}"));
-        let r = Runner::boot(
-            plan,
-            NoData,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let r = boot(dialog);
         let k = r.kernel();
         let dialog = k.node_by_key(k.find_by_test_id("c")[0]).unwrap();
         let message = dialog

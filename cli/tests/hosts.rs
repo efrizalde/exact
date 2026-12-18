@@ -1,5 +1,4 @@
-//! A session verb's host is optional (LLP 1172.025 A2a): with none it acts on the session's
-//! own engine, a host its row lists is read as one, and any other is refused by name.
+//! Host selection for session verbs (LLP 1172.025 A2a) and other verbs with optional hosts.
 use exact_cli::parse::{parse, Grammar};
 use exact_cli::spec::{Cancellation, OpSpec, Progress, TargetSpec};
 use exact_diag::Applicability;
@@ -24,7 +23,7 @@ fn session(verb: &'static str, hosts: &'static [&'static str]) -> OpSpec {
         handler: nothing,
         hosts,
         engine: true,
-        host_optional: false,
+        without_host: None,
         target: Some(target),
         flags: &[],
         args: &[],
@@ -114,4 +113,22 @@ fn session_rows_take_the_hosts_they_list() {
     assert_eq!(envelope.findings[0].id, missing_session);
     let envelope = run(&["set-token", "web", "note.ink", "--value", "#fff"]);
     assert_eq!(envelope.findings[0].id, missing_session);
+}
+
+#[test]
+fn help_and_input_schemas_explain_each_optional_host() {
+    for (verb, action) in [
+        ("check", "checks Contract and skips target admission"),
+        ("build", "builds for the web"),
+        ("dev", "serves the app interactively"),
+    ] {
+        let op = exact_cli::operation(verb).unwrap();
+        let help = exact_cli::help::verb(op);
+        let host = &exact_cli::schema::input(op)["properties"]["host"];
+        assert!(help.contains(action), "{verb}: {help}");
+        assert!(
+            host["description"].as_str().unwrap().contains(action),
+            "{verb}: {host}"
+        );
+    }
 }

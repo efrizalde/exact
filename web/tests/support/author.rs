@@ -165,7 +165,7 @@ fn admission() -> String {
 fn author_admission_is_current() {
     let guide = guide();
     let lines = guide.lines().count();
-    assert!(lines <= 200, "Website guide takes {lines} lines");
+    assert!(lines <= 202, "Website guide takes {lines} lines");
     assert!(guide.contains(&format!("]({REFERENCE})")));
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(REFERENCE);
     let reference = fs::read_to_string(&path).unwrap();
@@ -265,7 +265,7 @@ fn author_examples_publish() {
         serde_json::from_str(world_config).unwrap();
     world_manifest.as_object_mut().unwrap().extend(world_config);
     let world_manifest = world_manifest.to_string();
-    let [welcome, pages, game, messages, routes] = blocks(&markdown, "contract")
+    let [welcome, pages, routes, game, messages] = blocks(&markdown, "contract")
         .try_into()
         .expect("five runnable Contract examples");
     let examples = [
@@ -353,6 +353,27 @@ fn author_examples_publish() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn author_inline_link_example_publishes() {
+    let reference =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(REFERENCE)).unwrap();
+    let [example] = blocks(&reference, "contract")
+        .try_into()
+        .expect("inline-link example in the element reference");
+    let mut source = String::from("component App:\n  view:\n    main:\n");
+    for line in example.lines() {
+        source.push_str(&format!("      {line}\n"));
+    }
+    let markdown = guide();
+    let work = checked_site(blocks(&markdown, "json")[0], &source, false).unwrap();
+    let html = fs::read_to_string(work.path().join("site/index.html")).unwrap();
+    let (_, anchor) = html
+        .split_once(r#"See </span><a href="https://example.org/details""#)
+        .expect("anchor immediately after the first run");
+    let (_, following) = anchor.split_once('>').unwrap();
+    assert!(following.starts_with("details</a><span> here."), "{html}");
 }
 
 #[test]

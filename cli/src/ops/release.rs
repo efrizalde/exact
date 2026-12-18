@@ -322,7 +322,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     let archive = sdk == SdkTarget::Device && profile == DistributionProfile::AppDrop;
     if release || request.flag("plan") {
         let flavor = classification.flavor;
-        let summary = if module_link {
+        let mut summary = if module_link {
             format!("build ios --plan ({}): link local Swift providers with the installed module SDK and Xcode",sdk.as_str())
         } else if let Some(host) = classification
             .host
@@ -343,6 +343,14 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
                 classification.native_reasons.len()
             )
         };
+        for reason in &classification.native_reasons {
+            if reason.kind == "svg_bake_refused"
+                && reason.detail.contains(exact_vector::lower::SERIES_HINT)
+            {
+                summary.push('\n');
+                summary.push_str(&reason.detail);
+            }
+        }
         return Outcome::new(
             json!({
                 "target": "ios",
@@ -1453,11 +1461,15 @@ fn migration_checklist(project: &Path, checklist: &mut Vec<String>) -> std::io::
     }
     let (_, files, truncated) = policy.list_contract_files(None, usize::MAX, 128, usize::MAX)?;
     let mut session = contract::CompileSession::with_workspace_policy(policy.clone());
+    let mut edits = Vec::new();
+    let mut has_tasks = false;
     for file in files {
         let (path, _, source) = policy.read_relative_file(&file, policy.max_file_bytes())?;
+        has_tasks |= source.contains("task");
         match session.migrate_path_source(&path, &source) {
             Ok(after) if after != source => {
-                checklist.push(format!("{file}: ready for `contract migrate`."))
+                checklist.push(format!("{file}: ready for `contract migrate`."));
+                edits.push((path, source, after));
             }
             Err(errors) => checklist.extend(errors.into_iter().map(|error| {
                 format!(
@@ -1467,6 +1479,9 @@ fn migration_checklist(project: &Path, checklist: &mut Vec<String>) -> std::io::
             })),
             Ok(_) => {}
         }
+    }
+    if has_tasks {
+        checklist.extend(session.migration_task_warnings(policy.root(), edits));
     }
     if truncated {
         checklist.push("The directory walk reached its depth limit. Run the checklist in the remaining subdirectory.".into());

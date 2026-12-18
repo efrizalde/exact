@@ -1140,7 +1140,7 @@ component Badge
 }
 
 #[test]
-fn a_body_using_a_child_outside_its_retained_context_falls_back_to_inline() {
+fn a_body_using_a_child_outside_its_retained_context_falls_back_selectively() {
     let src = r#"component App:
   view:
     column:
@@ -1163,5 +1163,24 @@ component Badge:
 "#;
     let inline = contract::compile_inline(src).unwrap();
     let framed = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
-    assert_eq!(inline.encode(), framed.encode());
+    let defs: Vec<&str> = framed
+        .component_defs
+        .iter()
+        .map(|d| framed.str(d.name))
+        .collect();
+    assert_eq!(
+        defs,
+        vec!["Badge$pop"],
+        "only the unsupported nested parent BoxBadge should fall back while Badge$pop stays compiled"
+    );
+    assert_eq!(framed.component_uses.len(), 2);
+    super::compare(
+        "selective nested-parent fallback",
+        (
+            super::Outcome::Accepted(framed),
+            super::Outcome::Accepted(inline),
+        ),
+        &[],
+    )
+    .unwrap();
 }

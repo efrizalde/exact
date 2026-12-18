@@ -722,6 +722,51 @@ fn seeded_three_way_jumps_respect_the_shared_limit() -> Result<()> {
 
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_shorter_field_keeps_the_caret_or_the_reading_position() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let tall = RECT {
+        bottom: RECTANGLE.bottom + 27,
+        ..RECTANGLE
+    };
+    let line = Line::new()?;
+    for text in ["line\n".repeat(40) + "W", "🎶🤝 ".repeat(200) + "W"] {
+        let end = text.encode_utf16().count();
+        let doc = Document::new(FIELD, 1, &text).unwrap();
+        let store = Store::multiline(hwnd, doc);
+        let binding = Binding::focus(&store)?;
+        for dpi in [96, 144] {
+            store.navigate(Motion::End, false)?;
+            line.paint(&store, RECTANGLE, dpi)?;
+            let caret = store.owned_caret()?.unwrap();
+            let last = query(&binding, end as i32 - 1)?;
+            assert_eq!(last.2, Some(end as i32 - 1));
+            line.paint(&store, tall, dpi)?;
+            assert!(store.owned_caret()?.unwrap().top > caret.top);
+            line.paint(&store, RECTANGLE, dpi)?;
+            assert_eq!(store.owned_caret()?, Some(caret));
+            assert_eq!(query(&binding, end as i32 - 1)?, last);
+
+            line.paint(&store, tall, dpi)?;
+            line.draw(&store, tall, dpi, -4)?;
+            assert_eq!(store.owned_caret()?, None);
+            let top = store.visible_spans()?[0].start;
+            let first = query(&binding, top as i32)?;
+            assert!(top > 0 && first.1, "expected a clipped row after scrolling");
+            line.paint(&store, RECTANGLE, dpi)?;
+            assert_eq!(store.visible_spans()?[0].start, top);
+            assert_eq!(query(&binding, top as i32)?, first);
+            assert_eq!(store.owned_caret()?, None);
+            assert_eq!(store.selection(), end..end);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_wrapped_reading_position_survives_reflow() -> Result<()> {
     let _desktop = isolated::enter()?;
     let window = window()?;
@@ -1107,5 +1152,178 @@ fn seeded_distinct_turns_keep_the_pending_queue_bounded() -> Result<()> {
         line.draw(&store, area, 96, turn)?;
     }
     assert_eq!(store.visible_spans()?, rows);
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_backspace_restores_the_previous_wrapped_emoji() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text = "불🔥떡🍡호랑이🐯콩🌱".repeat(55);
+    let end = text.encode_utf16().count();
+    let store = Store::multiline(hwnd, Document::new(FIELD, 1, &text).unwrap());
+    store.enable_history();
+    let binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    let picture = || -> Result<_> {
+        let caret = store.owned_caret()?.unwrap();
+        store.clear_caret()?;
+        Ok((
+            caret,
+            query(&binding, end as i32 - 2)?,
+            store.selection(),
+            store.visible_spans()?,
+            pixels_across(hwnd, RECTANGLE, 406)?,
+        ))
+    };
+    for dpi in [96, 144] {
+        store.navigate(Motion::End, false)?;
+        assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (1, false));
+        let initial = picture()?;
+        assert!(initial.3[0].start > 0);
+        for letter in *b"WX" {
+            binding.character(u16::from(letter))?;
+            assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (1, false));
+            assert!(picture()?.4 != initial.4);
+            store.delete(false)?;
+            assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (0, true));
+            assert!(picture()? == initial);
+            assert_eq!(store.value()?, text);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_color_views_restore_pixels_without_painting_again() -> Result<()> {
+    use exact_windows_editor::tsf::Contrast;
+
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let (store, binding, line) = shown(hwnd, &"👍👍🏾👍🏻❤️🎶🤝".repeat(400))?;
+    let picture = |right| -> Result<_> {
+        let caret = store.owned_caret()?.unwrap();
+        store.clear_caret()?;
+        let area = RECT { right, ..RECTANGLE };
+        let image = pixels_across(hwnd, area, right - area.left)?;
+        assert!(image.windows(2).any(|p| p[0] != p[1]));
+        Ok((caret, query(&binding, 2)?, store.visible_spans()?, image))
+    };
+    let visit = |right, dpi| -> Result<_> {
+        store.invalidate_geometry();
+        assert_eq!(
+            draw_at(hwnd, &line, &store, RECT { right, ..RECTANGLE }, dpi)?,
+            1
+        );
+        picture(right)
+    };
+    let restore = |right, dpi, expected| -> Result<()> {
+        store.invalidate_geometry();
+        let area = RECT { right, ..RECTANGLE };
+        assert_eq!(line.draw_cost(&store, area, dpi, 0)?, (0, true));
+        assert!(
+            &picture(right)? == expected,
+            "changed pixels or geometry at {right}"
+        );
+        Ok(())
+    };
+    let first = picture(420)?;
+    visit(342, 96)?;
+    let middle = visit(310, 96)?;
+    let small = visit(248, 144)?;
+    restore(310, 96, &middle)?;
+    restore(420, 96, &first)?;
+    restore(248, 144, &small)?;
+
+    // A change of palette keeps layouts but must discard the saved pixels.
+    line.set_contrast(Some(Contrast {
+        paper: COLORREF(0x241100),
+        text: COLORREF(0xffffff),
+    }));
+    store.invalidate_geometry();
+    assert_eq!(line.draw_cost(&store, RECTANGLE, 96, 0)?, (0, false));
+    let dark = picture(420)?;
+    assert!(dark.3 != first.3);
+    binding.character(b'Z' as u16)?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    let typed = picture(420)?;
+    assert!(typed.3 != dark.3);
+    assert!(store.undo()?);
+    restore(420, 96, &dark)?;
+    assert!(store.redo()?);
+    restore(420, 96, &typed)?;
+    line.set_contrast(None);
+    assert!(store.undo()?);
+    assert_eq!(line.draw_cost(&store, RECTANGLE, 96, 0)?, (0, false));
+    assert!(picture(420)? == first);
+
+    // Clear the undo and redo views before testing the two resize slots.
+    store.invalidate_layout();
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    assert!(picture(420)? == first);
+
+    // The same paragraph layout at a different scroll position has different ink.
+    let tall = RECT {
+        right: 414,
+        bottom: RECTANGLE.top + 656,
+        ..RECTANGLE
+    };
+    store.invalidate_geometry();
+    assert_eq!(draw_at(hwnd, &line, &store, tall, 96)?, 1);
+    store.navigate(Motion::End, false)?;
+    store.invalidate_geometry();
+    assert_eq!(line.draw_cost(&store, RECTANGLE, 96, 0)?, (0, false));
+    let end = picture(420)?;
+    assert!(end.2 != first.2);
+    // The tall bitmap exceeds 1 MiB by 256 pixels. Return to its original origin.
+    store.select_span(2..2)?;
+    store.invalidate_geometry();
+    assert_eq!(line.draw_cost(&store, tall, 96, 0)?, (0, false));
+    store.invalidate_layout();
+    store.navigate(Motion::End, false)?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    assert!(picture(420)? == end);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop with TSF"]
+fn seeded_long_field_hits_and_clicks_follow_the_visible_letter() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(3000);
+    let text = format!("{} {}", &prefix[..131_072], "e\u{301}w".repeat(6));
+    let end = text.encode_utf16().count();
+    let mut doc = Document::new(FIELD, 1, &text).unwrap();
+    doc.select(end..end).unwrap();
+    let store = Store::new(hwnd, doc);
+    let binding = Binding::focus(&store)?;
+    Line::new()?.paint(&store, RECTANGLE, 120)?;
+    for at in (end - 18..end).step_by(3) {
+        let (rect, clipped, _) = geometry::query_span(&binding, at as i32, 2)?;
+        assert!(!clipped);
+        let next = at as i32 + 2;
+        assert_eq!(query(&binding, next)?.2, Some(next));
+        for (x, offset) in [
+            (rect.left + 2, at),
+            (rect.right - 2, at + 2),
+            (rect.right, at + 2),
+        ] {
+            let point = POINT {
+                x,
+                y: (rect.top + rect.bottom) / 2,
+            };
+            store.navigate(Motion::ScreenPoint(point), false)?;
+            assert_eq!(store.selection(), offset..offset);
+        }
+    }
     Ok(())
 }

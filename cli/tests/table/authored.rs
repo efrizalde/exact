@@ -266,7 +266,7 @@ fn check_pairs_unsupported_bindings_with_their_own_repairs() {
                 "scroll-start=\"start\"",
                 host != "ios",
             ),
-            ("prop.wakelock", "wakelock", "awake", host == "macos"),
+            ("prop.wakelock", "wakelock", "awake", false),
             (
                 "prop.orientationlock",
                 "orientationlock",

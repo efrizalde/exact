@@ -9,7 +9,7 @@ pub use handles::*;
 mod record;
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Event, Question, Reply as Completion, Revision,
-    Ticket, Turn, Verdict, Viewport, Work,
+    TestClock, Ticket, Turn, Verdict, Viewport, Work,
 };
 pub use record::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -21,7 +21,8 @@ pub struct Request {
     pub seq: u64,
     pub op: Op,
 }
-/// A single leaf observed by an authored test. A list reveals only whether it is empty.
+/// A scalar observation or an authored literal. A read reports only list
+/// emptiness. A comparison sends its literal to the session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TestValue {
@@ -31,8 +32,19 @@ pub enum TestValue {
     None,
     EmptyList,
     NonemptyList,
+    Some(Box<TestValue>),
+    List(Vec<TestValue>),
     /// The path is valid but its value is absent, for example an item in an empty list.
     Unavailable(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestComparison {
+    Equal(TestValue),
+    In(Vec<TestValue>),
+    AtLeast(f64),
+    AtMost(f64),
 }
 
 /// One failed reply. Retries have distinct tickets even when the message repeats.
@@ -80,6 +92,19 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    TestPreference {
+        name: String,
+        value: String,
+    },
+    /// Read the next deadline without advancing the authored test's clock.
+    TestDeadline,
+    /// Advance through the next release or the end of the authored interval.
+    TestClock(TestClock),
+    /// Match one committed value without exporting its contents.
+    TestMatches {
+        path: String,
+        comparison: TestComparison,
+    },
     /// Take failed resource and send deliveries since the preceding authored assertion read.
     TestFailures,
     Screen,
@@ -88,6 +113,7 @@ pub enum Op {
     /// The controls with this accessible name that a person could press in the settled
     /// hostless scene, in reading order.
     Named(String),
+    TestName(String),
     TestFocus(String),
     DragOffer(String),
     Show(Option<String>),
@@ -105,6 +131,9 @@ pub enum Op {
     TakeCancelled,
     TakeRevision,
     Resize(Viewport),
+    /// Set the authored size and optional top, right, bottom and left insets.
+    /// The host preference supplies the font size.
+    TestViewport(Viewport, Option<[f32; 4]>),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),
@@ -120,12 +149,7 @@ pub enum Op {
     /// Walk the session's app from launch with no host (LLP 1172.025 A8), to `depth` inputs
     /// after each open and `states` states (the walk's own bound where none), on a worker of
     /// its own: a handle at once, whose verdict is the receipt.
-    StartVerify {
-        depth: Option<u32>,
-        states: Option<u64>,
-        #[serde(default)]
-        merge: Option<String>,
-    },
+    StartVerify(VerifyRequest),
     Url,
     Turns(u64),
     /// Post one input and run it, before the session takes another request: the posted
@@ -268,10 +292,14 @@ pub enum Answer {
     PublishedSite(Result<(String, exact_engine_api::Site, String), String>),
     State(Result<Vec<String>, String>),
     TestValue(Result<TestValue, String>),
+    TestDeadline(Result<Option<exact_engine_api::Deadline>, String>),
+    TestClock(Result<Option<TestClock>, String>),
+    TestMatches(Result<(), String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
     Layout(Result<Vec<f64>, String>),
     Named(Result<Vec<u32>, String>),
+    TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),

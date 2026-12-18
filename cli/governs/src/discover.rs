@@ -1,13 +1,13 @@
 //! The `#[test]` functions of a package's own targets, each by the name the
 //! test harness gives it: its module path from the target's root, then the
 //! function. Modules are followed from each target's root file through its
-//! `mod` declarations, as the compiler finds them, so a file of a nested
-//! package or a file no target declares is never read.
+//! `mod` declarations and literal `include!("…")` paths.
 //!
 //! The sources are read with a small lexer that skips comments, strings and
 //! character literals. A test a macro generates is not found, so a check
 //! that relies on one is refused rather than accepted unread.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// A test function, by its harness name.
@@ -25,6 +25,7 @@ pub enum Kind {
     Lib,
     Bin,
     Test,
+    Example,
 }
 
 /// A target `cargo test` builds, with its tests.
@@ -34,128 +35,124 @@ pub struct Target {
     pub name: String,
     /// False for `harness = false`: its own `main` decides what runs.
     pub harness: bool,
+    pub by_default: bool,
+    pub required: Vec<String>,
     pub tests: Vec<Test>,
 }
 
-fn manifest(dir: &Path) -> Result<toml::Table, String> {
+pub struct Package {
+    pub targets: Vec<Target>,
+    pub features: BTreeMap<String, Vec<String>>,
+}
+
+pub(super) fn manifest(dir: &Path) -> Result<toml::Table, String> {
     let path = dir.join("Cargo.toml");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("`{}`: {e}", path.display()))?;
     toml::from_str(&text).map_err(|e| format!("`{}`: {}", path.display(), e.message()))
 }
 
-fn flag(table: Option<&toml::Value>, key: &str, default: bool) -> bool {
-    table
-        .and_then(|t| t.get(key))
-        .and_then(toml::Value::as_bool)
-        .unwrap_or(default)
+pub(super) fn string<'a>(table: Option<&'a toml::Value>, key: &str) -> Option<&'a str> {
+    table?.get(key)?.as_str()
 }
 
-/// The library, binary and integration-test targets of the package in
-/// `dir`, as its manifest and Cargo's layout declare them.
-pub fn targets(dir: &Path) -> Result<Vec<Target>, String> {
-    let m = manifest(dir)?;
+fn flag(table: Option<&toml::Value>, key: &str, default: bool) -> bool {
+    table.and_then(|t| t.get(key)?.as_bool()).unwrap_or(default)
+}
+
+/// The package's testable targets, from its manifest and Cargo's layout.
+pub fn package(dir: &Path) -> Result<Package, String> {
+    let mut m = manifest(dir)?;
+    let features = match m.remove("features") {
+        Some(value) => value
+            .try_into()
+            .map_err(|err| format!("invalid features: {err}"))?,
+        None => BTreeMap::new(),
+    };
     let package = m.get("package");
-    let package_name = package
-        .and_then(|p| p.get("name"))
-        .and_then(toml::Value::as_str)
-        .ok_or("the manifest names no package")?;
-    let mut roots: Vec<(Kind, String, PathBuf, bool)> = Vec::new();
-    let mut add = |kind: Kind, name: String, root: PathBuf, harness: bool| {
-        if !roots.iter().any(|(_, _, r, _)| *r == root) {
-            roots.push((kind, name, root, harness));
-        }
+    let package_name = string(package, "name").ok_or("the manifest names no package")?;
+    // Before the 2018 edition, declaring one target disabled automatic
+    // discovery of its kind. A missing edition defaults to 2015.
+    let edition = package.and_then(|p| p.get("edition"));
+    let modern = edition.is_some_and(|e| e.as_str() != Some("2015"));
+    let mut targets = Vec::new();
+    let mut add = |kind: Kind, name: String, root: &Path, table: Option<&toml::Value>| {
+        let mut tests = Vec::new();
+        read_module(root, &[], None, &mut tests, 0);
+        targets.push(Target {
+            kind,
+            name,
+            harness: flag(table, "harness", true),
+            by_default: flag(table, "test", kind != Kind::Example),
+            required: table
+                .and_then(|t| t.get("required-features")?.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .map(String::from)
+                .collect(),
+            tests,
+        });
     };
 
     let lib = m.get("lib");
-    let lib_root = lib
-        .and_then(|l| l.get("path"))
-        .and_then(toml::Value::as_str)
-        .map(|p| dir.join(p))
-        .or_else(|| Some(dir.join("src/lib.rs")).filter(|p| p.is_file()));
-    if let Some(root) = lib_root {
-        if flag(lib, "test", true) {
-            add(
-                Kind::Lib,
-                package_name.replace('-', "_"),
-                root,
-                flag(lib, "harness", true),
-            );
-        }
+    let root = dir.join(string(lib, "path").unwrap_or("src/lib.rs"));
+    if root.is_file() {
+        add(Kind::Lib, package_name.replace('-', "_"), &root, lib);
     }
 
-    let declared = |key: &str| -> Vec<toml::Value> {
-        m.get(key)
-            .and_then(toml::Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    for (key, kind, default_dir) in [("bin", Kind::Bin, "src/bin"), ("test", Kind::Test, "tests")] {
-        for t in declared(key) {
-            let Some(name) = t.get("name").and_then(toml::Value::as_str) else {
-                continue;
-            };
-            let root = match t.get("path").and_then(toml::Value::as_str) {
-                Some(p) => dir.join(p),
-                None if kind == Kind::Bin && name == package_name => dir.join("src/main.rs"),
-                None => dir.join(default_dir).join(format!("{name}.rs")),
-            };
-            if flag(Some(&t), "test", true) {
-                add(
-                    kind,
-                    name.to_string(),
-                    root,
-                    flag(Some(&t), "harness", true),
-                );
+    for (key, kind, default_dir) in [
+        ("bin", Kind::Bin, "src/bin"),
+        ("test", Kind::Test, "tests"),
+        ("example", Kind::Example, "examples"),
+    ] {
+        let mut inferred = auto_targets(&dir.join(default_dir));
+        if kind == Kind::Bin && dir.join("src/main.rs").is_file() {
+            inferred.insert(package_name.into(), dir.join("src/main.rs"));
+        }
+        // An inferred target yields to a declaration by name or path. Two
+        // declarations can share a source and have different requirements.
+        let mut paths = Vec::new();
+        let declared = m.get(key).and_then(toml::Value::as_array);
+        for t in declared.into_iter().flatten() {
+            let name = string(Some(t), "name").ok_or_else(|| format!("unnamed {key} target"))?;
+            let default_path = inferred.remove(name);
+            let root = string(Some(t), "path")
+                .map(|p| dir.join(p))
+                .or(default_path)
+                .ok_or_else(|| format!("no source for {key} target `{name}`"))?;
+            add(kind, name.into(), &root, Some(t));
+            paths.push(root);
+        }
+        let auto = modern || declared.is_none();
+        if flag(package, &format!("auto{key}s"), auto) {
+            inferred.retain(|_, root| !paths.contains(root));
+            for (name, root) in inferred {
+                add(kind, name, &root, None);
             }
         }
     }
-    if flag(package, "autobins", true) {
-        let main = dir.join("src/main.rs");
-        if main.is_file() {
-            add(Kind::Bin, package_name.to_string(), main, true);
-        }
-        for (name, root) in auto_targets(&dir.join("src/bin")) {
-            add(Kind::Bin, name, root, true);
-        }
-    }
-    if flag(package, "autotests", true) {
-        for (name, root) in auto_targets(&dir.join("tests")) {
-            add(Kind::Test, name, root, true);
-        }
-    }
-
-    Ok(roots
-        .into_iter()
-        .map(|(kind, name, root, harness)| {
-            let mut tests = Vec::new();
-            read_module(&root, &[], None, &mut tests, 0);
-            Target {
-                kind,
-                name,
-                harness,
-                tests,
-            }
-        })
-        .collect())
+    Ok(Package { targets, features })
 }
 
 /// Cargo's automatic targets in `dir`: each `<name>.rs`, and each
 /// `<name>/main.rs`.
-fn auto_targets(dir: &Path) -> Vec<(String, PathBuf)> {
+fn auto_targets(dir: &Path) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::new();
     let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return out;
     };
-    let mut out = Vec::new();
     for entry in read.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
         if path.is_dir() && path.join("main.rs").is_file() {
-            out.push((name, path.join("main.rs")));
+            out.insert(name, path.join("main.rs"));
         } else if let Some(stem) = name.strip_suffix(".rs") {
-            out.push((stem.to_string(), path));
+            out.insert(stem.to_string(), path);
         }
     }
-    out.sort();
     out
 }
 
@@ -188,76 +185,64 @@ fn read_module(
         }
     });
     let tokens = lex(&text);
-    let mut inline: Vec<(String, usize)> = Vec::new();
-    let mut attrs: Vec<String> = Vec::new();
+    let mut path = prefix.to_vec();
+    let mut inline = Vec::new();
+    let mut attrs = Vec::new();
     let mut braces = 0usize;
-    let mut i = 0;
-    while i < tokens.len() {
-        match &tokens[i] {
-            Token::Attr(a) => attrs.push(a.clone()),
-            Token::Open => {
-                braces += 1;
-                attrs.clear();
+    for i in 0..tokens.len() {
+        match &tokens[i..] {
+            [Token::Attr(a), ..] => {
+                attrs.push(a.clone());
+                continue;
             }
-            Token::Close => {
-                braces = braces.saturating_sub(1);
-                while inline.last().is_some_and(|(_, at)| *at > braces) {
+            [Token::Open, ..] => braces += 1,
+            [Token::Close, ..] => {
+                if inline.last() == Some(&braces) {
                     inline.pop();
+                    path.pop();
                 }
-                attrs.clear();
+                braces = braces.saturating_sub(1);
             }
-            Token::Semi | Token::Other => attrs.clear(),
-            Token::Ident(word) if word == "mod" => {
-                if let Some(Token::Ident(name)) = tokens.get(i + 1) {
-                    let mut path: Vec<String> = prefix.to_vec();
-                    path.extend(inline.iter().map(|(n, _)| n.clone()));
+            [Token::Include(file), ..] => {
+                let target = parent.join(file);
+                let dir = target.parent().map(Path::to_path_buf);
+                read_module(&target, &path, dir, out, depth + 1);
+            }
+            [Token::Ident(word), Token::Ident(name), Token::Open, ..] if word == "mod" => {
+                inline.push(braces + 1);
+                path.push(name.clone());
+            }
+            [Token::Ident(word), Token::Ident(name), Token::Semi, ..] if word == "mod" => {
+                let here = path[prefix.len()..]
+                    .iter()
+                    .fold(children.clone(), |d, n| d.join(n));
+                let (target, dir) = if let Some(p) = path_attribute(&attrs) {
+                    let target = if inline.is_empty() { &parent } else { &here }.join(p);
+                    let dir = target.parent().map(Path::to_path_buf);
+                    (target, dir)
+                } else {
+                    let flat = here.join(format!("{name}.rs"));
+                    let nested = here.join(name).join("mod.rs");
+                    (if flat.is_file() { flat } else { nested }, None)
+                };
+                path.push(name.clone());
+                read_module(&target, &path, dir, out, depth + 1);
+                path.pop();
+            }
+            [Token::Ident(word), Token::Ident(name), ..] if word == "fn" => {
+                if attrs.iter().any(|a| is_test(a)) {
                     path.push(name.clone());
-                    match tokens.get(i + 2) {
-                        Some(Token::Open) => {
-                            braces += 1;
-                            inline.push((name.clone(), braces));
-                            i += 2;
-                        }
-                        Some(Token::Semi) => {
-                            let here = inline.iter().fold(children.clone(), |d, (n, _)| d.join(n));
-                            match path_attribute(&attrs) {
-                                Some(p) => {
-                                    let base = if inline.is_empty() { &parent } else { &here };
-                                    let target = base.join(p);
-                                    let dir = target.parent().map(Path::to_path_buf);
-                                    read_module(&target, &path, dir, out, depth + 1);
-                                }
-                                None => {
-                                    let flat = here.join(format!("{name}.rs"));
-                                    let nested = here.join(name).join("mod.rs");
-                                    let found = if flat.is_file() { flat } else { nested };
-                                    read_module(&found, &path, None, out, depth + 1);
-                                }
-                            }
-                            i += 2;
-                        }
-                        _ => {}
-                    }
+                    out.push(Test {
+                        name: path.join("::"),
+                        ignored: attrs.iter().any(|a| attr_path(a) == "ignore"),
+                    });
+                    path.pop();
                 }
-                attrs.clear();
             }
-            Token::Ident(word) if word == "fn" => {
-                if let Some(Token::Ident(name)) = tokens.get(i + 1) {
-                    if attrs.iter().any(|a| is_test(a)) {
-                        let mut path: Vec<String> = prefix.to_vec();
-                        path.extend(inline.iter().map(|(n, _)| n.clone()));
-                        path.push(name.clone());
-                        out.push(Test {
-                            name: path.join("::"),
-                            ignored: attrs.iter().any(|a| attr_path(a) == "ignore"),
-                        });
-                    }
-                }
-                attrs.clear();
-            }
-            Token::Ident(_) => {}
+            [Token::Ident(_), ..] => continue,
+            _ => {}
         }
-        i += 1;
+        attrs.clear();
     }
 }
 
@@ -292,6 +277,7 @@ enum Token {
     Ident(String),
     /// An outer attribute's text, between `#[` and `]`.
     Attr(String),
+    Include(String),
     Open,
     Close,
     Semi,
@@ -338,14 +324,17 @@ fn lex(text: &str) -> Vec<Token> {
                 i += 1;
             }
             let word: String = s[start..i].iter().collect();
-            let raw_prefix = matches!(word.as_str(), "r" | "br" | "cr");
-            if raw_prefix && (s.get(i) == Some(&'"') || s.get(i) == Some(&'#')) {
-                let mut hashes = 0;
-                let mut j = i;
-                while s.get(j) == Some(&'#') {
-                    hashes += 1;
-                    j += 1;
+            if word == "include" && s[i..].starts_with(&['!', '(', '"']) {
+                let end = skip_string(&s, i + 3);
+                if s.get(end) == Some(&')') {
+                    out.push(Token::Include(s[i + 3..end - 1].iter().collect()));
+                    i = end + 1;
+                    continue;
                 }
+            }
+            if matches!(word.as_str(), "r" | "br" | "cr") {
+                let hashes = s[i..].iter().take_while(|&&c| c == '#').count();
+                let j = i + hashes;
                 if s.get(j) == Some(&'"') {
                     i = skip_raw_string(&s, j + 1, hashes);
                     continue;
@@ -500,9 +489,34 @@ mod tests {
     }
 
     #[test]
-    fn tests_are_named_by_their_module_path_and_nested_packages_are_not_read() {
+    fn cargo_selects_tests_by_target_and_module_path() {
         let dir = scratch(&[
-            ("Cargo.toml", "[package]\nname = \"p\"\n"),
+            (
+                "Cargo.toml",
+                r#"example = [
+  { name = "demo", test = true, required-features = ["base"] },
+  { name = "alt", path = "actual.rs", required-features = ["base", "trial"] },
+  { name = "alias", path = "examples/demo/main.rs", required-features = ["trial"] },
+]
+test = [{ name = "it", test = false }]
+[features]
+default = ["entry"]
+entry = ["base"]
+base = []
+trial = []
+[workspace]
+members = ["."]
+[package]
+name = "p"
+edition = "2021"
+"#,
+            ),
+            ("actual.rs", "mod suite { include!(\"support/cases.rs\"); }"),
+            ("support/cases.rs", "#[test] fn actual() {}"),
+            ("examples/alt.rs", "#[test] fn shadowed() {}"),
+            ("examples/demo/main.rs", "#[test] fn scheduled() {}"),
+            ("examples/extra.rs", "#[test] fn optional() {}"),
+            ("examples/.hidden.rs", "#[test] fn hidden() {}"),
             (
                 "src/lib.rs",
                 "mod a;\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn root_case() {}\n}\n\
@@ -519,20 +533,58 @@ mod tests {
             ("src/undeclared.rs", "#[test]\nfn never_compiled() {}\n"),
             ("tests/it/main.rs", "mod part;\n"),
             ("tests/it/part.rs", "#[test]\nfn integration() {}\n"),
-            ("nested/Cargo.toml", "[package]\nname = \"q\"\n"),
+            (
+                "nested/Cargo.toml",
+                "[package]\nname = \"q\"\n[[example]]\nname = \"one\"\n",
+            ),
             ("nested/src/lib.rs", "#[test]\nfn belongs_to_q() {}\n"),
+            ("nested/examples/one.rs", "#[test] fn declared() {}"),
+            ("nested/examples/two.rs", "#[test] fn implicit() {}"),
         ]);
-        let targets = targets(&dir).unwrap();
+        let legacy = package(&dir.join("nested")).unwrap();
+        assert_eq!(names(&legacy.targets, Kind::Example), ["declared"]);
+        let targets = package(&dir).unwrap().targets;
         let mut lib = names(&targets, Kind::Lib);
         lib.sort();
         assert_eq!(lib, ["a::b::waits", "a::inline::deep", "tests::root_case"]);
         assert_eq!(names(&targets, Kind::Test), ["part::integration"]);
-        let deep = targets[0]
+        let examples = names(&targets, Kind::Example);
+        assert_eq!(
+            examples,
+            ["scheduled", "suite::actual", "scheduled", "optional"]
+        );
+        let workspace = crate::checks::Workspace::read(&dir).unwrap();
+        let check = |args: &str| workspace.resolve(&format!("cargo test -p p {args}"));
+        assert!(check("--all-features --example alt shadowed").is_err());
+        assert!(check("--all-features actual").is_err());
+        assert!(check("--no-default-features scheduled").is_err());
+        assert!(check("--examples actual").is_err());
+        let missing = check("--example alt actual").unwrap_err();
+        assert!(missing.contains("--features base,trial"), "{missing}");
+        assert!(check("--example alt --lib root_case").is_err());
+        assert!(check("--no-default-features -F trial --examples actual").is_err());
+        check("--features trial --example alt actual").unwrap();
+        check("--no-default-features -Ftrial --example alias scheduled").unwrap();
+        check("--no-default-features -Fp/entry,trial --examples actual").unwrap();
+        check("--all-features --examples actual").unwrap();
+        check("scheduled").unwrap();
+        check("--tests scheduled").unwrap();
+        check("--test it integration").unwrap();
+        assert!(check("--all-targets integration").is_err());
+        assert!(check("--test it --tests integration").is_err());
+        check("--examples --example alt optional").unwrap();
+        check("--example missing --all-targets optional").unwrap();
+        check("--examples optional").unwrap();
+        check("--example extra optional").unwrap();
+        assert!(check("optional").is_err());
+        assert!(check("--tests optional").is_err());
+        let missing = check("--example missing").unwrap_err();
+        assert!(missing.contains("no example target `missing`"), "{missing}");
+        assert!(check("--example demo optional").is_err());
+        assert!(targets[0]
             .tests
             .iter()
-            .find(|t| t.name.ends_with("deep"))
-            .unwrap();
-        assert!(deep.ignored);
+            .any(|t| t.name == "a::inline::deep" && t.ignored));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

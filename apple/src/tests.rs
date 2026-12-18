@@ -123,7 +123,68 @@ fn standalone_wall_clock_matches_the_first_elapsed_reading() {
 
 #[cfg(unix)]
 #[test]
-fn standalone_wall_clock_projects_the_place_at_open() {
+fn standalone_wall_clock_refresh_preserves_the_armed_tick() {
+    use std::{cell::Cell, rc::Rc};
+    const WALL: f64 = 1_700_000_000_000.;
+    const UPTIME: f64 = 50_000.;
+    let plan = contract::compile(
+        r#"type Time = {
+  epochAtZero: number,
+  utcOffset: number,
+  timeZone: string,
+}
+component App:
+  resource time = exactTime() as shape Time
+  state stamp = 0
+  action sample:
+    stamp = time.epochAtZero + performanceNow()
+  task tick mount:
+    every(1000, sample)
+  view:
+    column:
+      text testId="stamp" `${stamp}`
+      text testId="zone" `${time.timeZone} ${time.utcOffset}`
+"#,
+    )
+    .unwrap();
+    let mut session =
+        Session::boot::<false>(&plan.encode(), 1, 390., 700., 17., Box::new(Measured)).unwrap();
+    let now = Rc::new(Cell::new(UPTIME));
+    let clock = now.clone();
+    let loaded = session.engine().unwrap();
+    loaded
+        .engine
+        .set_wall_clock(|_| Ok((WALL - 86_400_000., 0.)));
+    assert_eq!(
+        loaded.engine.live_clock(Box::new(move || clock.get())),
+        Verdict::Accepted
+    );
+    loaded.open("/").unwrap();
+    presented(&mut session);
+    let engine = &mut session.engine().unwrap().engine;
+    let arm = engine.armed_deadline().unwrap();
+    now.set(UPTIME + 500.);
+    engine.set_wall_clock(|facts| {
+        facts.time_zone = "Asia/Kathmandu".into();
+        Ok((WALL + 500., 345.))
+    });
+    let raw = (&mut session as *mut Session).cast();
+    assert!(unsafe { core_product::exact_session_refresh_wall_clock(raw) });
+    let zone = presented(&mut session);
+    assert_eq!(String::from_utf8_lossy(&zone.utf8), "Asia/Kathmandu 345");
+    let engine = &mut session.engine().unwrap().engine;
+    assert_eq!(engine.now_ms(), UPTIME);
+    assert_eq!(engine.armed_deadline().as_ref(), Some(&arm));
+    now.set(UPTIME + 1000.);
+    assert_eq!(engine.post_deadline(arm, now.get()), Verdict::Queued);
+    assert!(session.run(), "{}", session.error);
+    let update = presented(&mut session);
+    assert_eq!(String::from_utf8_lossy(&update.utf8), "1700000001000");
+}
+
+#[cfg(unix)]
+#[test]
+fn standalone_wall_clock_projects_the_place_without_a_timer() {
     use exact_plan::Value;
 
     let bytes = contract::compile(
@@ -151,6 +212,26 @@ component App:
     for field in &place[1..=3] {
         assert_eq!(*field, Value::str("en-CA"));
     }
+    presented(&mut session);
+    let engine = &mut session.engine().unwrap().engine;
+    engine.set_wall_clock(|facts| {
+        facts.time_zone = "UTC".into();
+        Err("clock unavailable")
+    });
+    assert_eq!(engine.refresh_wall_clock(), Err("clock unavailable"));
+    assert!(session.take().is_none());
+    let engine = &mut session.engine().unwrap().engine;
+    engine.set_wall_clock(|facts| {
+        assert_eq!(facts.time_zone, "America/St_Johns");
+        facts.time_zone = "Asia/Tokyo".into();
+        Ok((1_699_999_000_000., 540.))
+    });
+    engine.refresh_wall_clock().unwrap();
+    assert_eq!(engine.wall_time(), (1_699_999_000_000., 540.));
+    assert_eq!(
+        String::from_utf8_lossy(&presented(&mut session).utf8),
+        "Asia/Tokyo"
+    );
 }
 
 #[cfg(unix)]
@@ -1115,16 +1196,19 @@ fn list_reveal_wire_keeps_the_row_and_distinguishes_alignment_from_signed_offset
     }
 }
 
-/// LLP 1172.008.001 D2: the host reads the committed wake result after each take, and a
-/// session without an engine leaves the record it was given.
+/// LLP 1172.008.001 D2. Only hosts with a wake consumer admit the property.
 #[test]
 fn the_wake_record_follows_the_committed_result() {
     let plan = contract::compile(
         "component App\n  state on = false\n  action toggle\n    on = !on\n  view\n    button press=toggle wakelock=(on ? \"screen\" : \"none\")\n      text \"Play\"\n",
     )
     .unwrap();
-    let mut s =
-        Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured)).unwrap();
+    let boot = Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured));
+    if cfg!(all(exact_host_appkit, not(exact_wakelock))) {
+        assert!(matches!(boot, Err(message) if message.contains("prop.wakelock")));
+        return;
+    }
+    let mut s = boot.unwrap();
     let read = |session: &Session| {
         let mut record = WakeRecord::default();
         assert!(unsafe { exact_session_wakelock(session, &mut record) });
@@ -1147,11 +1231,88 @@ fn the_wake_record_follows_the_committed_result() {
         assert_eq!((record.held, record.revision), (held, revision));
         assert_eq!(record.incarnation, 1);
     }
+}
+
+#[test]
+fn a_missing_session_leaves_the_wake_record_untouched() {
     let mut kept = WakeRecord {
         incarnation: 7,
         revision: 7,
         held: true,
     };
     assert!(!unsafe { exact_session_wakelock(ptr::null(), &mut kept) });
-    assert_eq!(kept.revision, 7);
+    assert_eq!((kept.incarnation, kept.revision, kept.held), (7, 7, true));
+}
+
+#[cfg(feature = "ibex-carrier")]
+#[test]
+fn ibex_live_clock_anchors_at_construction_and_validates_samples() {
+    let mut session = hello(1);
+    assert!(
+        session.clock_origin.is_some(),
+        "ibex-carrier session must record clock_origin at construction"
+    );
+    let backdated = std::time::Instant::now() - std::time::Duration::from_millis(25);
+    session.clock_origin = Some(backdated);
+    let uptime = 250_000_000.;
+    let base = session.resolve_uptime_anchor(|| uptime, 0.).unwrap();
+    let elapsed = uptime - base;
+    let upper = backdated.elapsed().as_secs_f64() * 1000. + 5.;
+    assert!(
+        elapsed >= 25. && elapsed <= upper,
+        "anchor must include time since session creation: elapsed={elapsed} upper={upper}"
+    );
+    // Uncommitted resolve leaves uptime_at_zero unchanged (P13).
+    assert_eq!(session.uptime_at_zero(), 0.);
+    session.commit_uptime_anchor(base);
+    assert_eq!(session.uptime_at_zero(), base);
+    // Repeated finite resolve reuses the committed anchor instead of drifting.
+    assert_eq!(
+        session
+            .resolve_uptime_anchor(|| uptime + 50_000., 0.)
+            .unwrap(),
+        base
+    );
+    // Non-finite replacements must still fail after commit so active wakes stay intact (P13).
+    assert!(session.resolve_uptime_anchor(|| f64::NAN, 0.).is_err());
+    assert!(session.resolve_uptime_anchor(|| f64::INFINITY, 0.).is_err());
+    assert_eq!(session.uptime_at_zero(), base);
+
+    // Non-finite samples are rejected and leave a fresh session untouched.
+    let fresh = hello(2);
+    assert!(fresh.resolve_uptime_anchor(|| f64::NAN, 0.).is_err());
+    assert!(fresh.resolve_uptime_anchor(|| f64::INFINITY, 0.).is_err());
+    assert_eq!(fresh.uptime_at_zero(), 0.);
+
+    // Committed engine time floors elapsed so a late lend never moves time backward.
+    let floored = fresh.resolve_uptime_anchor(|| uptime, 5_000.).unwrap();
+    assert!(uptime - floored >= 5_000.);
+}
+
+#[cfg(not(feature = "ibex-carrier"))]
+#[test]
+fn non_ibex_session_keeps_zero_uptime_anchor() {
+    let mut session = hello(3);
+    assert_eq!(
+        session.resolve_uptime_anchor(|| 250_000_000., 0.).unwrap(),
+        0.
+    );
+    session.commit_uptime_anchor(123.);
+    assert_eq!(session.uptime_at_zero(), 0.);
+}
+
+static BUNDLE: &[u8] = b"immutable plan";
+
+#[no_mangle]
+extern "C" fn exact_mac_bundled_plan(count: &mut usize) -> *const u8 {
+    *count = BUNDLE.len();
+    BUNDLE.as_ptr()
+}
+
+#[test]
+fn only_the_complete_bundle_can_outlive_a_constructor() {
+    let bytes = bundled_plan(BUNDLE).unwrap();
+    assert!(core::ptr::eq(bytes, BUNDLE));
+    assert!(bundled_plan(&BUNDLE[..BUNDLE.len() - 1]).is_none());
+    assert!(bundled_plan(&BUNDLE.to_vec()).is_none());
 }

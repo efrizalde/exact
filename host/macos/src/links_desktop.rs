@@ -6,18 +6,67 @@ use crate::build::SelectedPlan;
 
 pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
 
+pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    swift.push_str(if selected.native_chain {
+        include_str!("../swift/SheetChain.swift")
+    } else {
+        include_str!("../swift/PlainSheet.swift")
+    });
+    swift.push_str(include_str!("../swift/RouteOwners.swift"));
+    swift.push_str(include_str!("../swift/RoutePlacement.swift"));
+    if selected.route_inspectors && selected.captured.is_some() {
+        let prefix = selected.session_prefix();
+        header.push_str(&format!(
+            "ExactColumnRect {prefix}inspector_column(void *);\n"
+        ));
+        swift.push_str(&format!(
+            "private let macInspectorColumn = {prefix}inspector_column\n"
+        ));
+    }
+    if selected.worker_engine && selected.route_inspectors {
+        header.push_str("bool exact_worker_owners_released(void *);\n");
+        swift.push_str("private let macOwnersReleased = exact_worker_owners_released\n");
+        header.push_str(
+            "int32_t exact_worker_attach_inspector(void *, uint64_t, ExactContentOwnerId, bool);\n",
+        );
+        swift.push_str("let exact_session_attach_inspector = exact_worker_attach_inspector\n");
+    } else {
+        swift.push_str(
+            "private func macOwnersReleased(_ session: UnsafeMutableRawPointer) -> Bool { true }\n",
+        );
+    }
+    if selected.route_inspectors && !selected.scroll {
+        swift.push_str("@MainActor func saveMacInspectorReader(_ host: SessionView, _ id: ExactContentOwnerId) {}\n");
+    }
+    swift.push_str(if selected.route_inspectors {
+        include_str!("../swift/Inspector.swift")
+    } else {
+        include_str!("../swift/NoInspector.swift")
+    });
+}
+
 pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
-    if selected.archive_plan.clipboard_writer {
-        let prefix = if selected.worker_engine {
-            "exact_worker_"
+    if selected.scroll {
+        swift.push_str(if selected.route_inspectors {
+            include_str!("../swift/InspectorReader.swift")
         } else {
-            selected.captured.map_or("exact_session_", |c| c.prefix())
-        };
+            include_str!("../swift/NoInspectorReader.swift")
+        });
+    }
+    let prefix = selected.session_prefix();
+    if selected.archive_plan.wakelock {
+        exact_apple_tool::build::wakelock::register(prefix, header, swift);
+        swift.push_str(include_str!("../../../apple/wakelock/WakeCombiner.swift"));
+        swift.push_str(include_str!("../swift/Wakelock.swift"));
+    } else {
+        swift.push_str("@inline(__always) func syncMacWakelock(_: SessionView) {}\n@inline(__always) func closeMacWakelock(_: SessionView) {}\n");
+    }
+    if selected.archive_plan.clipboard_writer {
         exact_apple_tool::build::clipboard::register(prefix, header, swift);
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
-    swift.push_str(if selected.mouse_press && !selected.origin {
+    swift.push_str(if selected.mouse_press {
         "let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"
     } else {
         "let macMouseActivation: UInt32? = nil\n"
@@ -28,13 +77,18 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     emit_box_shadow_links(selected, swift);
     if selected.inline_paragraphs || selected.origin {
         swift.push_str(include_str!("../swift/InlineRuns.swift"));
+        if selected.archive_plan.mac_markdown {
+            swift.push_str(include_str!("../swift/MarkdownRuns.swift"));
+        } else {
+            swift.push_str("@inline(__always) func macMarkdownRuns(_: SessionView, _: Snapshot, _: UInt32, _: String, _: inout MacUpdateFonts) -> [MacMarkdownSpan] { [] }\n");
+        }
     } else {
         swift.push_str(r#"
 struct MacInlineRuns: Hashable {
   static let enabled = false
   var joined: String? { nil }
   init() {}
-  init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ fonts: inout MacUpdateFonts) {}
+  init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ text: String, _ fonts: inout MacUpdateFonts) {}
   func attributed(_ style: NSParagraphStyle, _ fallback: Any, _ dark: Bool) -> NSAttributedString? { nil }
 }
 "#);
@@ -912,6 +966,14 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
         );
     }
 
+    if selected.replace_text {
+        swift.push_str(include_str!(
+            "../../../apple/selection/TextReplacement.swift"
+        ));
+        swift.push_str(include_str!("../swift/ReplaceText.swift"));
+    } else {
+        swift.push_str("struct MacTextReplacement { @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false } }\n");
+    }
     if selected.select_text {
         swift.push_str(
             r#"@MainActor func selectMacFieldText(_ host: SessionView, _ id: UInt32) {

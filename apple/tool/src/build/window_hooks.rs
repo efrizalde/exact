@@ -32,36 +32,163 @@ pub(super) fn route_detent_specs(plan: &exact_plan::Plan) -> Vec<(u32, Vec<Strin
         .collect()
 }
 
-fn swift_detent_expr(word: &str, route: u32, idx: usize) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetentKind {
+    FitContent,
+    Points,
+    Fraction,
+    Large,
+}
+
+struct SwiftDetent {
+    expr: String,
+    identifier: String,
+    kind: DetentKind,
+    value: f64,
+    declared: usize,
+}
+
+fn swift_detent_spec(word: &str, route: u32, idx: usize) -> Option<SwiftDetent> {
     if word == "medium" {
-        return Some(".medium()".into());
+        return Some(SwiftDetent {
+            expr: ".medium()".into(),
+            identifier: ".medium".into(),
+            kind: DetentKind::Fraction,
+            value: 50.0,
+            declared: idx,
+        });
     }
     if word == "large" {
-        return Some(".large()".into());
+        return Some(SwiftDetent {
+            expr: ".large()".into(),
+            identifier: ".large".into(),
+            kind: DetentKind::Large,
+            value: 100.0,
+            declared: idx,
+        });
     }
     if word == "fit-content" {
-        return Some(format!(
-            ".custom(identifier: .init(\"exact.route.{route}.fit.{idx}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
-        ));
+        let id = format!("exact.route.{route}.fit.{idx}");
+        return Some(SwiftDetent {
+            expr: format!(
+                ".custom(identifier: .init(\"{id}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
+            ),
+            identifier: format!(".init(\"{id}\")"),
+            kind: DetentKind::FitContent,
+            value: 0.0,
+            declared: idx,
+        });
     }
     if let Some(pct) = word.strip_suffix('%') {
         if let Ok(v) = pct.parse::<f64>() {
             if v.is_finite() && v > 0.0 && v <= 100.0 {
+                let id = format!("exact.route.{route}.pct.{idx}");
                 let frac = v / 100.0;
-                return Some(format!(
-                    ".custom(identifier: .init(\"exact.route.{route}.pct.{idx}\")) {{ ctx in max(1, ctx.maximumDetentValue * CGFloat({frac:e})) }}"
-                ));
+                return Some(SwiftDetent {
+                    expr: format!(
+                        ".custom(identifier: .init(\"{id}\")) {{ ctx in max(1, ctx.maximumDetentValue * CGFloat({frac:e})) }}"
+                    ),
+                    identifier: format!(".init(\"{id}\")"),
+                    kind: if v >= 100.0 {
+                        DetentKind::Large
+                    } else {
+                        DetentKind::Fraction
+                    },
+                    value: v,
+                    declared: idx,
+                });
             }
         }
     }
     if let Ok(h) = word.parse::<f64>() {
         if h.is_finite() && h > 0.0 {
-            return Some(format!(
-                ".custom(identifier: .init(\"exact.route.{route}.pt.{idx}\")) {{ ctx in min(max(1, CGFloat({h:e})), ctx.maximumDetentValue) }}"
-            ));
+            let id = format!("exact.route.{route}.pt.{idx}");
+            return Some(SwiftDetent {
+                expr: format!(
+                    ".custom(identifier: .init(\"{id}\")) {{ ctx in min(max(1, CGFloat({h:e})), ctx.maximumDetentValue) }}"
+                ),
+                identifier: format!(".init(\"{id}\")"),
+                kind: DetentKind::Points,
+                value: h,
+                declared: idx,
+            });
         }
     }
     None
+}
+
+/// Sort comparable detents into UIKit's ascending height order, giving `medium` a nominal 50%
+/// sort key and always placing `large` (and `100%`) last without reordering cross-kind detents
+/// across one another. Reports the first declared detent's identifier when sorting moves it out
+/// of index 0 (`LLP 1212`, `P18`). Actual system detent heights and availability remain UIKit's.
+fn ordered_route_detents(route: u32, words: &[String]) -> Option<(Vec<String>, Option<String>)> {
+    let mut specs: Vec<SwiftDetent> = words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| swift_detent_spec(w, route, i))
+        .collect();
+    if specs.is_empty() {
+        return None;
+    }
+    let first_declared = specs[0].declared;
+    let first_id = specs[0].identifier.clone();
+    let non_large_kind = specs
+        .iter()
+        .find(|s| s.kind != DetentKind::Large)
+        .map(|s| s.kind);
+    let comparable = non_large_kind.map_or(true, |kind| {
+        specs
+            .iter()
+            .all(|s| s.kind == DetentKind::Large || s.kind == kind)
+    });
+    if comparable {
+        specs.sort_by(|a, b| {
+            (a.kind == DetentKind::Large)
+                .cmp(&(b.kind == DetentKind::Large))
+                .then_with(|| a.value.total_cmp(&b.value))
+                .then_with(|| a.declared.cmp(&b.declared))
+        });
+    } else {
+        specs.sort_by(|a, b| {
+            (a.kind == DetentKind::Large)
+                .cmp(&(b.kind == DetentKind::Large))
+                .then_with(|| a.declared.cmp(&b.declared))
+        });
+    }
+    let initial = (specs[0].declared != first_declared).then_some(first_id);
+    let exprs = specs.into_iter().map(|s| s.expr).collect();
+    Some((exprs, initial))
+}
+
+/// Emit module-scope `routeInitialDetent` hook when any route's first declared detent
+/// is not its shortest ascending UIKit detent (`P9`: omitted when unused).
+pub(super) fn emit_initial_detent_hook(
+    out: &mut String,
+    window_host: bool,
+    route_detents: &[(u32, Vec<String>)],
+) {
+    if !window_host {
+        return;
+    }
+    let cases: Vec<String> = route_detents
+        .iter()
+        .filter_map(|(route, words)| {
+            let (_, Some(initial)) = ordered_route_detents(*route, words)? else {
+                return None;
+            };
+            Some(format!("  case {route}: return {initial}"))
+        })
+        .collect();
+    if cases.is_empty() {
+        return;
+    }
+    out.push_str(
+        "@MainActor func routeInitialDetent(_ view: SessionView, _ route: UInt32) -> UISheetPresentationController.Detent.Identifier? {\n  switch route {\n",
+    );
+    for line in cases {
+        let _ = writeln!(out, "{line}");
+    }
+    out.push_str("  default: return nil\n  }\n}\n");
 }
 
 #[cfg(test)]
@@ -154,13 +281,8 @@ pub(super) fn emit_session_hooks(
         let cases: Vec<String> = route_detents
             .iter()
             .filter_map(|(route, words)| {
-                let exprs: Vec<String> = words
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, w)| swift_detent_expr(w, *route, i))
-                    .collect();
-                (!exprs.is_empty())
-                    .then(|| format!("    case {route}: return [{}]", exprs.join(", ")))
+                let (exprs, _) = ordered_route_detents(*route, words)?;
+                Some(format!("    case {route}: return [{}]", exprs.join(", ")))
             })
             .collect();
         if cases.is_empty() {
@@ -624,8 +746,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         }
         out.push_str(r#"@MainActor func usesScrollPadding(_ view: SessionView) -> Bool { true }
 @MainActor func stripBacking(_ view: UIView, _ frame: CGRect) -> CGRect {
-  guard let strip = view as? ViewportScroll, strip.stripInsets != .zero else { return frame }
-  return strip.stripFrame(frame)
+  (view as? ViewportScroll)?.stripFrame(frame) ?? frame
 }
 @MainActor func stripClipWidth(_ view: UIView, _ width: CGFloat) -> CGFloat {
   guard let strip = view as? ViewportScroll else { return width }
@@ -713,6 +834,20 @@ fn no_chrome_badges(out: &mut String) {
     );
 }
 
+/// Give isolated fold tests the same hooks as a linked app.
+pub fn emit_fold_hooks(appearance: bool) -> String {
+    let mut out = String::from("import UIKit\n");
+    let hooks = super::SwiftHooks {
+        fold_env: true,
+        typography: true,
+        appearance,
+        ..Default::default()
+    };
+    hooks.emit_fold_hooks_body(&mut out);
+    hooks.emit_scroll_links(&mut out);
+    out
+}
+
 impl super::SwiftHooks {
     pub(crate) fn select_chrome_badges(&mut self, chrome: bool, sources: &mut Vec<PathBuf>) {
         self.chrome_badges = chrome && self.appearance;
@@ -721,6 +856,20 @@ impl super::SwiftHooks {
             if self.owner.inspector && self.window_host {
                 sources.push(crate::root().join("apple/swift/InspectorPaint.swift"));
             }
+        }
+    }
+
+    pub(crate) fn select_chrome_extras(
+        &mut self,
+        chrome: bool,
+        plan: &exact_plan::Plan,
+        reloadable: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
+        self.select_chrome_badges(chrome, sources);
+        self.chrome_readouts = chrome && (reloadable || crate::selection::status_role(plan));
+        if self.chrome_readouts {
+            sources.push(crate::root().join("apple/swift/ChromeReadout.swift"));
         }
     }
 
@@ -796,14 +945,75 @@ impl super::SwiftHooks {
         }
     }
 
+    fn emit_fold_hooks_body(&self, out: &mut String) {
+        let paint_lookup = if self.appearance {
+            "host.layers[node]"
+        } else {
+            "nil"
+        };
+        let paint_layers = if self.appearance {
+            "frames.compactMap { id in !replaced.contains(id) ? view.layers[id].map { (id, $0) } : nil }"
+        } else {
+            "[]"
+        };
+        let capture_layers = if self.appearance {
+            "view.layers"
+        } else {
+            "[:]"
+        };
+        let height_policy = if self.transform {
+            ", heightPolicy: { id in (view.snapshot?.row(id, .transform) as ExactSceneTransform?).map { ($0.transitions & 16) == 0 && ($0.transitions & 8) != 0 } ?? false }"
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            "@MainActor func prepareFoldHost(_ view: SessionView) {{ FoldHost.ensure(on: view) }}\n\
+             @MainActor func sendViewportSample(_ view: SessionView, _ session: UnsafeMutableRawPointer, _ size: CGSize, _ font: Float, _ insets: ExactSafeAreaInsets, _ changed: Bool) -> Int32? {{ FoldHost.ensure(on: view).sendSample(session: session, view: view, size: size, font: font, insets: insets, changed: changed) }}\n\
+             @MainActor func engineSplitColumnFrames(_ view: SessionView, activeCols: [UInt32], height: CGFloat) -> [CGRect] {{ FoldHost.columnFrames(session: view.session, activeCols: activeCols, height: height) }}\n\
+             @MainActor func settleFoldDisplay(_ view: SessionView) {{ FoldHost.attached(to: view)?.settleDisplayed() }}\n\
+             @MainActor func closeFoldHost(_ view: SessionView) {{ FoldHost.detach(from: view) }}\n\
+             @MainActor func foldInstantFrame(_ view: SessionView, _ id: UInt32, _ object: UIView, _ target: UIView) -> Bool {{ FoldHost.attached(to: view)?.instantFrame(id, object, target) ?? false }}\n\
+             @MainActor func foldFrameView(_ view: SessionView, _ id: UInt32, _ object: UIView, _ apply: () -> Void) {{ if let host = FoldHost.attached(to: view) {{ host.recordViewFrame(id, object, apply) }} else {{ apply() }} }}\n\
+             @MainActor func cancelFoldAnimations(_ host: SessionView, _ layer: CALayer, verticalOnly: Bool) {{ FoldHost.attached(to: host)?.cancelFoldAnimations(on: layer, verticalOnly: verticalOnly) }}\n\
+             @MainActor func cancelFoldViewAnimations(_ host: SessionView, _ view: UIView) {{ FoldHost.attached(to: host)?.cancelFoldAnimations(on: view.layer, verticalOnly: false) }}\n\
+             @MainActor func cancelFoldPaintTree(_ host: SessionView, _ layer: CALayer) {{ FoldHost.attached(to: host)?.cancelPaintTree(layer) }}\n\
+             @MainActor func captureFoldPaint(_ view: SessionView, enabled: Bool) {{ FoldHost.attached(to: view)?.capturePaint(for: view, enabled: enabled, views: view.views, layers: {capture_layers}) }}\n\
+             @MainActor func applyFoldLayout(_ view: SessionView, enabled: Bool, frames: [UInt32], replaced: Set<UInt32>, layout: () -> Void) {{\n\
+               guard let host = FoldHost.attached(to: view) else {{ return layout() }}\n\
+               host.applyLayout(view, enabled: enabled, replaced: replaced, layout: layout, viewForNode: {{ view.views[$0] }}{height_policy}) {{\n\
+                 {paint_layers}\n\
+               }}\n\
+             }}\n"
+        );
+        if self.gestures {
+            let _ = write!(
+                out,
+                "@MainActor func syncFoldGestureDrag(_ session: GestureSessionHost, _ recognizer: ExactGestureBridge, height: CGFloat) {{\n\
+                   guard let host = session.sessionView, let node = UInt32(exactly: recognizer.nodeId) else {{ return }}\n\
+                   let active = height.isFinite && height >= 0 && (recognizer.state == .began || recognizer.state == .changed)\n\
+                   FoldHost.attached(to: host)?.syncVerticalDrag(recognizer: recognizer, node: node, view: recognizer.view, active: active, paint: {paint_lookup})\n\
+                 }}\n\
+                 @MainActor func cancelFoldGestureHeight(_ session: GestureSessionHost, _ view: UIView, _ paint: CALayer?) {{\n\
+                   guard let host = session.sessionView, let fold = FoldHost.attached(to: host) else {{ return }}\n\
+                   fold.cancelFoldAnimations(on: view.layer, verticalOnly: true)\n\
+                   if let paint {{ fold.cancelFoldAnimations(on: paint, verticalOnly: true) }}\n\
+                 }}\n\
+                 @MainActor func clearFoldGestureDrag(_ session: GestureSessionHost, _ recognizer: AnyObject) {{\n\
+                   guard let host = session.sessionView else {{ return }}\n\
+                   FoldHost.attached(to: host)?.syncVerticalDrag(recognizer: recognizer, node: 0, view: nil, active: false, paint: nil)\n\
+                 }}\n\
+                 @MainActor func syncFoldHeightDrag(_ recognizer: ExactHeightDrag, node: UInt32, view: UIView?, active: Bool) {{\n\
+                   guard let host = recognizer.session?.sessionView else {{ return }}\n\
+                   FoldHost.attached(to: host)?.syncVerticalDrag(recognizer: recognizer, node: node, view: view, active: active, paint: active ? {paint_lookup} : nil)\n\
+                 }}\n"
+            );
+        }
+    }
+
     pub(super) fn emit_viewport_hooks(&self, out: &mut String) {
         if self.fold_env {
-            out.push_str(
-                "@MainActor func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }\n\
-                 @MainActor func sendViewportSample(_ view: SessionView, _ session: UnsafeMutableRawPointer, _ size: CGSize, _ font: Float, _ insets: ExactSafeAreaInsets, _ changed: Bool) -> Int32? { FoldHost.ensure(on: view).sendSample(session: session, view: view, size: size, font: font, insets: insets, changed: changed) }\n\
-                 @MainActor func engineSplitColumnFrames(_ view: SessionView, activeCols: [UInt32], height: CGFloat) -> [CGRect] { FoldHost.columnFrames(session: view.session, activeCols: activeCols, height: height) }\n\
-                 @MainActor func closeFoldHost(_ view: SessionView) { FoldHost.detach(from: view) }\n",
-            );
+            self.emit_fold_hooks_body(out);
         }
         if self.field && self.scroll {
             out.push_str(
@@ -901,6 +1111,7 @@ pub(crate) fn select_menus(
 ) {
     if menus {
         sources.push(crate::root().join("apple/swift/BarMenu.swift"));
+        out.push_str("@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n");
         out.push_str("@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? {\n");
         if contexts && images {
             out.push_str(

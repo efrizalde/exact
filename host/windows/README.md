@@ -131,7 +131,7 @@ use offscreen textures and leave the desktop alone.
 ```powershell
 cargo test -p exact-windows --test quads
 cargo test -p exact-windows --features quads --test shaders
-cargo test -p exact-windows --features quads --test shaders seeded_bitmap_labels_match_hardware_readback -- --ignored --nocapture
+cargo test -p exact-windows --features quads --test shaders -- --ignored --exact seeded_labels_match_hardware_readback --nocapture
 ```
 
 Repeat the pointer and keyboard steps at each scale. Resize, minimize
@@ -211,7 +211,7 @@ or right edge. Move back inside or release the button to stop scrolling.
 Try a long paragraph of color emoji in Notes. Scroll, select across
 a wrap and type at the end. Windows still lays out the entire paragraph.
 The editor can skip [drawing offscreen runs](editor/src/tsf/line/visible.rs)
-in a paragraph taller than twice the field or a single line scrolled
+in a paragraph taller than the field or a single line scrolled
 by more than the field width. Try alternating letters and emoji in
 Note, then select back across the left edge. Marks that reach the
 field should stay visible.
@@ -219,10 +219,19 @@ field should stay visible.
 In a wrapped paragraph with color emoji, the editor can keep pixels
 above and beside an edit. Type after Hebrew and English text on the
 same line until the text wraps and the field scrolls up. The editor
-can move unchanged rows up in the bitmap. Undo the last word and
-check the top and bottom edges for missing or duplicated text. Try
-resizing and changing scale. On Windows builds without the color
-drawing API, the editor uses the full layout.
+can move unchanged rows in either direction. Delete the last word.
+Scroll up two rows and back down. Check the top and bottom edges for
+missing or duplicated text, especially the skin tones of emoji.
+Make the field tall enough for ten rows. When a deletion brings
+back a row at the top, the editor can keep the rows between that
+edge and the last word. Try resizing and changing scale. On Windows
+builds without the color drawing API, the editor uses the full layout.
+
+In Notes, repeat `👍👍🏾👍🏻❤️🎶🤝` until the text wraps. Place the caret after
+the first thumb, type Z and resize the field. Check that the other
+thumbs keep their skin tones and the heart stays beside the musical
+notes. The [redraw tests](form/tests/desktop/device.rs) compare the
+caret, selection bounds and every pixel at four scales.
 
 In Notes, try a long Japanese or Khmer paragraph. Type in the
 middle, resize the window and undo. Check that the original characters
@@ -236,10 +245,20 @@ undo. Repeat with halfwidth katakana, or with a mix of English and
 Ethiopic labels. A zero-width space can affect wrapping. Check that
 the caret stays beside the letters you enter.
 
+Try 55 copies of `불🔥떡🍡호랑이🐯콩🌱` in Notes. Press **Ctrl+End** and
+type W, then X. Check that both letters appear after the last sprout.
+From 512 UTF-16 units, the editor can shorten [font searches](editor/src/tsf/fallback.rs)
+in paragraphs with many emoji while keeping layout on the window thread.
+
 Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
-alternate with Han or Hangul. Try a few hundred copies of
+alternate with Han or Hangul. Even shorter paragraphs use the worker
+when 256 UTF-16 units come from [scripts that can take longer to
+measure](editor/src/tsf/fallback.rs), including Sinhala, Tibetan,
+Mongolian, Nko, Mandaic, Adlam, Gurung Khema and Miao. One Adlam
+letter counts for two units. Try 128 copies of `ߞߊ߲ `, 80 copies of
+`བོད་ཡིག་ ` or a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
 `A 東京駅 B 新宿駅 C 品川駅 `, `第1区 第2区 第3区 第4区 ` or
 `1호선 2호선 3호선 4호선 `. Type two letters at the end, select
 across languages and check the selection after delete and undo.
@@ -281,6 +300,25 @@ check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
 Left and Shift+Right to select the first letter. Undo after typing
 should restore the word in either case.
 
+Try the same steps with “école”. Here the e and its accent are
+separate characters. Right moves over both. Shift+Left selects both.
+Typing X should give “Xcole”. Undo should restore the letter with
+its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
+and Shift+Right. Check that replacing or restoring the letter also
+replaces or restores its vowel mark.
+
+Repeat with a separate first paragraph containing a direction
+override. The edit can still go through while the word wraps.
+If the override is in the same paragraph as the word, the arrows
+wait for Windows to place the letters.
+
+An isolate keeps a passage from changing the direction of the text
+around it. For example, a pasted price can carry an isolate in a
+paragraph that mixes Hebrew and English. You can still step into
+the first letter of a word and select it as above while Windows
+wraps the paragraph. Moving past punctuation or collapsing a
+selection can require the new layout.
+
 In Notes, paste a long paragraph starting with a word in English.
 Press Ctrl+A, then Right and type X. The field can append X while
 the paragraph is still wrapping. Undo and try Left instead. X should
@@ -312,6 +350,18 @@ and Delete. The first character on the previous visual line disappears.
 Try Backspace, Ctrl+Delete, Ctrl+Backspace or Enter in place of Delete.
 These keys keep their order while Windows wraps the paragraph. Tab
 finishes the edits before moving focus.
+
+In a note with several screens of emoji, press **Ctrl+End**. Type W,
+press Backspace and repeat with X. Both times the last line and caret
+should return to their original positions. The editor can restore a
+saved drawing of the paragraph when the text matches.
+
+Place the caret at the end of a long note. Make the window taller,
+type until a word wraps and press Backspace to remove what you typed.
+Shorten the window again. The caret and the last word should stay
+visible. Scroll up until the caret leaves the field, then shorten the
+window again. The top line should stay in place even if part of it
+is out of view.
 
 Moving the window keeps a scrolled note in place. Try scrolling far
 enough to hide the caret, then resize the window or change the text
@@ -412,7 +462,10 @@ Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** for plain text. Windows line
 endings become line breaks in Notes. The other fields strip line breaks
 on paste. The private code allows paste and suppresses copy, cut and
 history. Text you copy from the ordinary fields goes to the system
-clipboard and can outlive the app.
+clipboard and can outlive the app. Copy and Cut allow up to 16 MiB
+of Windows text, including both units of each line break and the final
+zero. If the selection is too large, Cut leaves the draft and previous
+clipboard contents intact.
 
 The private trial uses Windows text services for the name and notes and
 DirectWrite for all three fields and the form labels. Enter an emoji
@@ -432,6 +485,12 @@ to show the email range. The page should reveal the email field
 while focus stays on **Review**. Check that `IsOffscreen` changes
 to false when the field appears. It should stay false while any part
 of the field is visible, including just the border.
+
+In a long draft, put **🦊Oak** near the start and **🦊OAK** near the
+end. Ask UI Automation for **🦊oak** with case ignored. Check that
+forward search returns the first spelling and backward search returns
+the second. Replace the first match and search again. Both directions
+should now find the second match. Undo should restore both spellings.
 
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite
@@ -538,11 +597,22 @@ to restore italics. All the punctuation stays visible and editable.
 Links are text and never open a browser. Markdown uses software drawing
 even with `gpu-fields`.
 
+Paste a long paragraph ending in `**Monday**`. Type two letters
+immediately. Windows can accept the letters while DirectWrite wraps
+the paragraph. The caret returns when the new rows are ready. Undo
+removes the letters together. In a very long paragraph with mixed
+writing directions, expect a visible delay.
+
 Inside a code block, edit a word or split a line. Only the changed
 lines need a style check. Three consecutive backticks or tildes can
 close the block and change the meaning of everything below it. In
 ordinary text, keep blank lines between paragraphs to limit how far
 the editor looks for a missing link bracket or emphasis marker.
+
+In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
+on one line and `the museum*` on the next. The words on both lines
+are italic. Start the second line with `- [ ] ` to make a separate
+task. The stars no longer pair. Undo to restore the continuation.
 
 ## Compare hardware and software field painting
 
@@ -580,6 +650,18 @@ cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin 
 ```
 
 ## Check the editor
+
+In Letter, type W after “Week” in the subject. Have a UI Automation
+client call `SetValue` with the current text. Type X at the new caret.
+Undo should remove X, then W. A text range over “plan” should still
+read “plan” after each step. Check [Undo and Redo](editor/tests/tsf.rs)
+and [vertical movement](tests/multiline/reflow/composition.rs)
+in a signed-in Windows session.
+
+```powershell
+cargo test -p exact-windows-editor --test tsf seeded_same_value_separates_backspaces
+cargo test -p exact-windows --test multiline seeded_unchanged_service_text_moves_the_caret -- --ignored
+```
 
 Run the [submission test](form/tests/desktop/actions.rs) alone in a
 signed-in Windows session. It checks the submitted value, Undo, tab
@@ -667,8 +749,9 @@ cargo test --release -p exact-windows-form --bin exact-windows-form seeded_servi
 The clipboard test needs a runner that can create a new noninteractive
 [window station](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations).
 It fails before touching a clipboard if it cannot isolate the test.
-Run it separately from the interactive checks. The history tests need
-only the native Windows build.
+Run it separately from the interactive checks. It covers the 16 MiB
+limit, padded allocations, invalid UTF-16 and the memory used to
+convert a selection. The history tests need only the native Windows build.
 
 ```powershell
 cargo test -p exact-windows-form --test clipboard -- --ignored --test-threads=1
@@ -742,6 +825,16 @@ layout and paint.
 ```powershell
 cargo test -p exact-windows-editor --test words -- --nocapture
 cargo test --release -p exact-windows-editor --test words repeated_word_movement_cost -- --ignored --nocapture
+```
+
+Compare one request to move across a Japanese note with pressing
+Ctrl+Right or Ctrl+Left one word at a time. Check both directions.
+Windows can supply different word counts depending on the installed
+dictionary. Each grouped move must reach the same word as the
+individual steps on that machine.
+
+```powershell
+cargo test --release -p exact-windows-editor --test words japanese_word_movement_cost -- --ignored --nocapture
 ```
 
 On an interactive Windows desktop, check composition, readback and the
@@ -860,11 +953,25 @@ alone, run this command in a signed-in Windows session. The test
 uses a separate desktop for its own window. It sends a second
 letter both before and after the first goes to the layout worker.
 It compares pixels, caret position, selection and text service hits
-with fresh layout at four scales. See [remote testing](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
+with fresh layout at four scales. It includes repeated Syriac and
+Thaana words next to Arabic. The [font checks](editor/tests/shaping/reference.rs)
+compare both caret positions at every UTF-16 offset, including after
+a middle insertion. See [remote testing](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
 when running over SSH.
 
 ```powershell
 cargo test --release -p exact-windows --test multiline seeded_dense_paragraph -- --ignored --nocapture
+```
+
+To compare [the edited field](tests/multiline/reflow/dense.rs)
+with a fresh layout, run this test in a signed-in session. It types
+one letter at a time, selects the paragraph and scrolls up twenty
+rows and back at four scales. It checks the pixels, caret, text
+service hits, selection bounds and the ranges used by UI Automation.
+It runs on its own desktop.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite,quads --test multiline seeded_edit_and_scroll_across_a_wrapped_word -- --ignored
 ```
 
 On an idle desktop, check wrapped lines, CRLF, range geometry after
@@ -881,11 +988,40 @@ and bounds at the top, middle and end. The test also times three queries
 together on a warm layout. It reads the visible text ranges, document
 rectangles and selection bounds.
 
+The [line range test](tests/multiline.rs) checks UI Automation
+movement against text service rectangles. It inserts an emoji above
+a wrapped line, changes CRLF to LF and widens the field. It also
+compares moving 4,096 rows one at a time with moving the full distance
+in one request. Run it on an isolated desktop in an optimized build.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_line_ranges -- --ignored --nocapture
+```
+
+In a long document, a UI Automation client can move a range by many
+paragraphs in one call. A line move counts the wraps in the current
+view even when both endpoints are several screens away. Check a jump
+to the middle of a wrapped paragraph from both ends of a note.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_paragraph_ranges -- --ignored --nocapture
+```
+
 The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
 after several widths and two scales. Check the caret, text service hit
-and sampled ink on each return. Then type, resize, restore and undo.
-The previous size can use the spare layout only while Undo and Redo
-leave it free.
+and sampled ink on each return. Reverse the drag by one step, then go
+back to the starting width. The field can remember both sizes when
+they fit and Undo and Redo leave both slots free. Then type, resize,
+restore and undo.
+
+For [color text](tests/multiline/reflow/jumps.rs), check the whole
+field after resize, Undo and Redo. A return can reuse pixels until
+a selection needs the same memory. A palette change, a new scroll
+position or a replacement hardware target requires fresh pixels.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_color_views -- --ignored
+```
 
 The decorated text measurement uses a 704 × 440 pixel area at 96 DPI with two decorated
 spans per paragraph. With history enabled, it times 200 local edits
@@ -924,6 +1060,10 @@ with [system fallback](editor/tests/shaping/reference.rs) over the
 entire remaining text. Check each UTF-16 range, face and scale.
 Repeating the same first character can still require a different font.
 Compare identical short sources within one analysis and across edits.
+For formatted paragraphs, [check glyphs and both sides of each caret](editor/tests/shaping/worker.rs)
+against full system lookup. The [Markdown field test](form/tests/desktop/device.rs)
+compares a fresh paint after changing a code fence, typing at the end
+and scrolling a strikethrough as text wraps.
 The [edit test](editor/tests/shaping/spans.rs) inserts and removes a
 letter in the middle of a paragraph. It checks every range after the
 shift and forces fresh requests when the language or font generation

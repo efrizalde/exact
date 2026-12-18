@@ -528,6 +528,13 @@ extension ExactMacAppDelegate {
       window.firstResponder === area && area.selectedRange() == NSRange(location: 0, length: 4)
     }
     precondition(window.makeFirstResponder(host))
+    window.sendEvent(stroke("r", 15))
+    until("replace the selection and then the emoji in the same turn") {
+      field.activeEditor?.string == "a🌴z"
+        && field.activeEditor?.selectedRange() == NSRange(location: 1, length: 2)
+    }
+    precondition(window.makeFirstResponder(host))
+    until("committed the replacement") { text("saved-subject") == "a🌴z" }
     // A shortcut without a focus command must return input to the list exactly once.
     precondition(host.performKeyEquivalent(with: stroke("u", 32, .command)))
     window.sendEvent(stroke("a", 0))

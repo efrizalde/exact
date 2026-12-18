@@ -1,9 +1,17 @@
 use super::*;
 
-fn format(factory: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat> {
+pub(super) fn format(factory: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat> {
+    family_format(factory, w!("Segoe UI"), scale)
+}
+
+fn family_format(
+    factory: &IDWriteFactory,
+    family: windows_core::PCWSTR,
+    scale: f32,
+) -> Result<IDWriteTextFormat> {
     unsafe {
         let format = factory.CreateTextFormat(
-            w!("Segoe UI"),
+            family,
             None,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
@@ -21,7 +29,7 @@ fn format(factory: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat> {
     }
 }
 
-fn rows(layout: &IDWriteTextLayout) -> Result<Vec<DWRITE_LINE_METRICS>> {
+pub(super) fn rows(layout: &IDWriteTextLayout) -> Result<Vec<DWRITE_LINE_METRICS>> {
     unsafe {
         let mut metrics = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut metrics)?;
@@ -73,7 +81,7 @@ fn restart(text: &[u16], changed: &[u16], rows: &[DWRITE_LINE_METRICS]) -> Optio
 }
 
 // Compare draws in visual order on both sides of the restart.
-fn draws(layout: &IDWriteTextLayout, start: usize, top: f32) -> Result<Vec<Draw>> {
+pub(super) fn draws(layout: &IDWriteTextLayout, start: usize, top: f32) -> Result<Vec<Draw>> {
     let capture = capture(&[]);
     unsafe {
         layout.Draw(
@@ -90,7 +98,7 @@ fn draws(layout: &IDWriteTextLayout, start: usize, top: f32) -> Result<Vec<Draw>
     Ok(draws)
 }
 
-fn caret(
+pub(super) fn caret(
     layout: &IDWriteTextLayout,
     at: usize,
     trailing: bool,
@@ -271,10 +279,32 @@ struct Ending {
     layout: IDWriteTextLayout,
 }
 
+// Symbol fonts can map the first word differently after a restart
+// even when every line breaks at the same position.
+fn text_font(format: &IDWriteTextFormat) -> Result<bool> {
+    unsafe {
+        let collection = format.GetFontCollection()?;
+        let mut name = vec![0; format.GetFontFamilyNameLength() as usize + 1];
+        format.GetFontFamilyName(&mut name)?;
+        let (mut index, mut found) = (0, BOOL::default());
+        collection.FindFamilyName(windows_core::PCWSTR(name.as_ptr()), &mut index, &mut found)?;
+        if !found.as_bool() {
+            return Ok(false);
+        }
+        let font = collection.GetFontFamily(index)?.GetFirstMatchingFont(
+            format.GetFontWeight(),
+            format.GetFontStretch(),
+            format.GetFontStyle(),
+        )?;
+        Ok(!font.IsSymbolFont().as_bool())
+    }
+}
+
 struct Paragraph {
     text: Vec<u16>,
     // Each style change gets a new format. Never mutate a shared one.
     format: IDWriteTextFormat,
+    text_font: bool,
     original: IDWriteTextLayout,
     lines: Vec<DWRITE_LINE_METRICS>,
     ending: Option<Ending>,
@@ -293,6 +323,7 @@ impl Paragraph {
             original,
             text,
             format: format.clone(),
+            text_font: text_font(format)?,
             ending: None,
         })
     }
@@ -303,7 +334,10 @@ impl Paragraph {
         format: &IDWriteTextFormat,
         width: f32,
     ) -> Option<(usize, usize)> {
-        if self.format != *format || unsafe { self.original.GetMaxWidth() } != width {
+        if !self.text_font
+            || self.format != *format
+            || unsafe { self.original.GetMaxWidth() } != width
+        {
             return None;
         }
         let mut cut = restart(&self.text, text, &self.lines)?;
@@ -507,4 +541,34 @@ fn seeded_late_layout_only_catches_up_with_appends() -> Result<()> {
     let end = p.ending.as_ref().unwrap();
     let full = unsafe { factory.CreateTextLayout(&current, &face, width, f32::MAX)? };
     check_reuse(&p, end, &full)
+}
+
+#[test]
+fn seeded_restarts_require_a_known_text_font() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    for (name, reuse) in [
+        (w!("Symbol"), false),
+        (w!("Segoe MDL2 Assets"), false),
+        (w!("Missing layout trial font"), false),
+        (w!("Segoe UI"), true),
+        (w!("Arial"), true),
+    ] {
+        let format = family_format(&factory, name, 1.)?;
+        let width = 42.;
+        let body = "אב ة مسجد لا רחל House אב ".repeat(23) + "draft";
+        let wide: Vec<_> = body.encode_utf16().collect();
+        let mut p = Paragraph::new(&factory, wide.clone(), &format, width)?;
+        assert!(restart(&wide, &wide, &p.lines).is_some());
+        let mut text = wide;
+        text.push(u16::from(b'X'));
+        p.update(&factory, text.clone(), &format, width)?;
+        assert_eq!(p.ending.is_some(), reuse);
+        let full = unsafe { factory.CreateTextLayout(&text, &format, width, f32::MAX)? };
+        if let Some(end) = &p.ending {
+            check_reuse(&p, end, &full)?;
+        } else {
+            assert_eq!(draws(&p.original, 0, 0.)?, draws(&full, 0, 0.)?);
+        }
+    }
+    Ok(())
 }

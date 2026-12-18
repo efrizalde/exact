@@ -13,7 +13,7 @@ function boxes(...types) {
   return out;
 }
 
-function makeMediaEnv(clockRef, { delayGetUserMedia = false, delayPhoto = false, throwOnInactiveStop = false, photoBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), recorded = [] } = {}) {
+function makeMediaEnv(clockRef, { delayGetUserMedia = false, delayPhoto = false, throwOnInactiveStop = false, photoBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), recorded = [boxes("mdat")] } = {}) {
   const tracks = [];
   const recorders = [];
   const createdUrls = [];
@@ -143,7 +143,8 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     expect(await recordedAs([fragmented.slice(0, 19), fragmented.slice(19)], "audio/mp4")).toBe(true);
     // WebM's EBML header is not box framing, whatever type the recorder names.
     expect(await recordedAs([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 1])], "audio/mp4")).toBe(false);
-    expect(await recordedAs([], "audio/mp4")).toBe(false);
+    await expect(recordedAs([], "audio/mp4")).rejects.toMatchObject({ code: "RecordingFailed" });
+    expect(await hasMovieFragment(new Blob())).toBe(false);
     // A 64-bit box size is read.
     const large = new Uint8Array(32);
     large.set([0, 0, 0, 1, 0x66, 0x72, 0x65, 0x65, 0, 0, 0, 0, 0, 0, 0, 16]);
@@ -369,8 +370,7 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     const s2 = createAudioMediaSession({ ...env, MediaRecorder: ThrowingStopRecorder });
     await s2.startAudioRecording();
     clock.now = 50;
-    const out2 = await s2.stopAudioRecording();
-    expect(out2.durationMs).toBe(50);
+    await expect(s2.stopAudioRecording()).rejects.toMatchObject({ code: "RecordingFailed" });
     s2.destroy();
 
     // 3. Recorder firing onerror instead of onstop settles without hanging.
@@ -390,9 +390,8 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     }
     const s3 = createAudioMediaSession({ ...env, MediaRecorder: ErrorRecorder });
     await s3.startAudioRecording();
-    const out3 = await s3.stopAudioRecording();
+    await expect(s3.stopAudioRecording()).rejects.toMatchObject({ code: "RecordingFailed" });
     expect(errRec).not.toBeNull();
-    expect(out3.fragmentedMp4).toBe(false);
     s3.destroy();
   });
 });

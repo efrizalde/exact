@@ -100,6 +100,26 @@ fn canonical_control_size(value: &mut Expr) {
     }
 }
 
+// Inlining leaves a typed `none` where an optional prop was omitted. Emit
+// the literal fallback alone for `??` and for a match that clears the row.
+// Keep the original attribute for validation and source locations.
+fn style_fallback(value: &Expr) -> Option<&Expr> {
+    let Expr::Match {
+        subject,
+        var,
+        some,
+        none,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    let absent = matches!(&**subject, Expr::Typed(e, ..) if matches!(**e, Expr::None(_)));
+    let identity = matches!(&**some, Expr::Ident(name, _) if name == var);
+    let clear = matches!(**some, Expr::None(_));
+    (absent && (identity || clear) && matches!(**none, Expr::Str(..))).then_some(none)
+}
+
 impl Lowerer<'_> {
     fn encode_drag_list(
         &mut self,
@@ -564,8 +584,15 @@ impl Lowerer<'_> {
                     )?;
                     self.typed_code(&wire_value, scope, locals)?.0
                 } else {
+                    // Preserve a shared derive when it already supplies the whole binding.
+                    let value = match style_fallback(&a.value) {
+                        Some(fallback) if self.shared_expression(&a.value, scope)?.is_none() => {
+                            fallback
+                        }
+                        _ => &a.value,
+                    };
                     let (code, ty) =
-                        self.typed_value(&a.value, scope, locals, syntax == StyleSyntax::Motion)?;
+                        self.typed_value(value, scope, locals, syntax == StyleSyntax::Motion)?;
                     self.check_style(a, rows, &ty, font, scope)?;
                     code
                 };

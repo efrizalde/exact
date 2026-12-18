@@ -8,8 +8,8 @@ use browser::Browser;
 #[path = "account_product.rs"]
 mod product;
 use exact_auth_door::{
-    AccountDoor, DoorCapability, DoorConfig, Exchanged, RefreshTicket, Refreshing, SharedStore,
-    SignInStep, SignInTicket,
+    AccountDoor, DoorCapability, DoorConfig, Exchanged, Phase, RefreshTicket, Refreshing,
+    SharedStore, SignInStep, SignInTicket,
 };
 use exact_auth_oauth::{AuthError, LoopbackHttpTransport};
 use exact_engine_api::{Engine, Reply};
@@ -17,22 +17,10 @@ use exact_engine_origin::{Collecting, Origin};
 use exact_origin_state::Draws;
 use exact_secrets::LeasedBackend;
 pub use product::run as run_product;
-use std::sync::{mpsc::Receiver, Arc, Weak};
+use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Default)]
-pub(super) enum Screen {
-    #[default]
-    Fixed,
-    Waiting,
-    Active(Weak<()>),
-}
-
-impl Screen {
-    pub(super) fn expired(&self) -> bool {
-        matches!(self, Self::Active(screen) if screen.upgrade().is_none())
-    }
-}
+pub(super) use super::opening::Screen;
 
 pub(super) fn wait(events: &Receiver<Action>, deadline: Option<f64>, now: f64) -> Action {
     let Some(at) = deadline else {
@@ -90,8 +78,8 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 Answer::Profile(cap, reply) => self.door.deliver(&cap, reply),
             };
         }
-        self.door.pump();
-        for step in self.door.take_sign_in() {
+        let outbound = self.door.take_outbound();
+        for step in outbound.sign_in {
             let authorize = self.authorize.clone();
             self.task(move || {
                 let ticket = step.ticket().clone();
@@ -104,7 +92,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 }
             });
         }
-        for work in self.door.take_refresh() {
+        for work in outbound.refresh {
             self.task(move || {
                 Answer::Refresh(
                     work.ticket().clone(),
@@ -112,7 +100,8 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 )
             });
         }
-        for work in self.door.take_work() {
+        let mut again = false;
+        for work in outbound.requests {
             if work.method() != "GET" || work.url() != self.endpoint || !work.body().is_empty() {
                 return Err("Unsupported account request".into());
             }
@@ -124,17 +113,24 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 }
                 request
             });
-            if let Ok(request) = sent {
-                self.task(move || {
+            match sent {
+                Err(exact_engine_api::Verdict::Delayed) => {}
+                Err(_) => again = true,
+                Ok(request) => self.task(move || {
                     let result = request
                         .call()
                         .and_then(reads::response)
                         .unwrap_or_else(reads::failure);
                     Answer::Profile(work.capability().clone(), result)
-                });
+                }),
             }
         }
-        if !self.door.take_calls().is_empty() {
+        // Dispatch can start a refresh or deliver a refusal synchronously.
+        // A busy store already has its own retry deadline.
+        if again {
+            let _ = self.input.send(Action::Wake);
+        }
+        if !outbound.calls.is_empty() {
             return Err("Unsupported account source".into());
         }
         if self.door.failure().is_some() {
@@ -146,6 +142,11 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         {
             self.born = None;
             self.view = origin::Display::default();
+        }
+        // Mount only once the first read can accompany the account. Later writes
+        // leave the current editor mounted while their replies are outstanding.
+        if self.born.is_none() && self.door.phase() == Phase::Inside && !self.door.read_landed() {
+            return Ok(());
         }
         if let Some(engine) = self.door.engine() {
             if self.born.is_none() {
@@ -178,6 +179,11 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         &()
     }
 
+    #[cfg(feature = "commands")]
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
+        std::mem::take(&mut self.view.aim)
+    }
+
     fn stale(&self) -> bool {
         self.view.dirty
     }
@@ -200,6 +206,21 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
 
     fn settle(&mut self) -> Result<(), String> {
         origin::timed(self.zero, || self.pump())?
+    }
+
+    fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
+        self.view.take_change(target, serial)
+    }
+
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let screen = self.screen();
+        let Some(engine) = self.door.engine() else {
+            return Ok(false);
+        };
+        let accepted = origin::timed(self.zero, || self.view.pick_files(engine, target, wire))??;
+        self.settle()?;
+        Ok(accepted && !screen.expired())
     }
 
     fn input(&mut self, action: Action) -> Result<(), String> {
@@ -235,10 +256,10 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
 
 fn present(
     config: DoorConfig,
-    store: SharedStore<exact_secrets::LinuxStore>,
+    open: impl FnOnce() -> Result<SharedStore<exact_secrets::LinuxStore>, String> + Send + 'static,
     browser: Browser,
     name: String,
-    dev: bool,
+    options: Options,
 ) -> Result<(), String> {
     let Browser {
         route,
@@ -250,12 +271,13 @@ fn present(
     let result = window(
         name,
         Options {
-            dev,
-            drain_on_close: true,
-            account_window: Some(target),
-            ..Default::default()
+            collection: Some(opening::Collection::Account(target)),
+            ..options
         },
         move |font, channels| {
+            let Some((store, size)) = open_at_size(&channels.events, open)? else {
+                return Ok(());
+            };
             let input = channels.input.clone();
             let _changes = store
                 .backend()
@@ -263,11 +285,35 @@ fn present(
                     let _ = input.send(Action::Wake);
                 })
                 .map_err(|e| e.to_string())?;
-            run(config, &store, authorize, font, channels)
+            run(config, &store, authorize, font, channels, size)
         },
     );
     dialogs.abort();
     result
+}
+
+// No controls are mounted yet. A wake can precede the first viewport, and
+// opening the provider can outlast a resize or a request to close.
+fn open_at_size<T>(
+    events: &Receiver<Action>,
+    open: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<(T, (u32, u32))>, String> {
+    let mut size = loop {
+        match events.recv() {
+            Ok(Action::Size(w, h)) => break worker::dimensions(w, h)?,
+            Ok(Action::End) | Err(_) => return Ok(None),
+            _ => {}
+        }
+    };
+    let store = open()?;
+    loop {
+        match events.try_recv() {
+            Ok(Action::Size(w, h)) => size = worker::dimensions(w, h)?,
+            Ok(Action::End) | Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+            Err(mpsc::TryRecvError::Empty) => return Ok(Some((store, size))),
+            _ => {}
+        }
+    }
 }
 
 fn run<B: LeasedBackend + 'static>(
@@ -276,12 +322,9 @@ fn run<B: LeasedBackend + 'static>(
     authorize: Authorize,
     font: text::Font,
     channels: worker::Channels,
+    size: (u32, u32),
 ) -> Result<(), String> {
     let endpoint = format!("{}/api/me", config.auth.issuer);
-    let Ok(Action::Size(w, h)) = channels.events.recv() else {
-        return Ok(());
-    };
-    let size = worker::dimensions(w, h)?;
     let zero = Instant::now();
     let row = font.row;
     let opener: exact_auth_door::Opener = Rc::new(move |selection, launch| {
@@ -319,14 +362,16 @@ fn run<B: LeasedBackend + 'static>(
         agent: reads::agent(),
     };
     session.settle()?;
-    worker::drive::<false>(
+    worker::drive::<false, _>(
         session,
         Default::default(),
         Default::default(),
-        Default::default(),
+        api::Images::default(),
         row,
         zero,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }
 

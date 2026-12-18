@@ -24,7 +24,22 @@ mod vocab {
 }
 
 macro_rules! admission {
-    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_readers { $(($bit:literal, [$($reader:ident),*]),)* } scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* } native_tables { $($shown:ident,)* } scene_nodes { $($node:ident => $kind:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } plain_text_none { $($none:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
+    (
+        lowered { $($prop:ident => $rule:expr,)* }
+        refused { $($no:ident,)* }
+        native_readers { $(($bit:literal, [$($reader:ident),*]),)* }
+        scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* }
+        native_tables { $($shown:ident,)* }
+        scene_nodes { $($node:ident => $kind:ident,)* }
+        constructs { $(($key:literal, $lower:expr),)* }
+        unread { $($unread:ident,)* }
+        plain_text_none { $($none:ident $(=> uikit($uikit_node:ident))?,)* }
+        guards { $(($guarded:ident, $call:ident),)* }
+        lists { $(($list:literal, $list_rule:expr),)* }
+        mutation_work { $($mutation:literal,)* }
+        native { $($native:literal,)* }
+        field_events { $($field:literal,)* }
+    ) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             let mut keys = Vec::new();
@@ -94,6 +109,7 @@ macro_rules! admission {
             out.push_str("];\n");
             binding_index(&mut out, &keys, "prop", &PropId::ALL.map(|v| (v as u16, v.name())));
             binding_index(&mut out, &keys, "style", &StyleId::ALL.map(|v| (v as u16, v.name())));
+            binding_index(&mut out, &keys, "node", &NodeType::ALL.map(|v| (v as u16, v.name())));
             writeln!(out, "pub(crate) const VISIBILITY_ID: u16 = {};\npub(crate) const VISIBILITY_KEY: &str = \"style.{}\";",
                 HIDDEN_TEXT_STYLE as u16, HIDDEN_TEXT_STYLE.name()).unwrap();
             out.push_str("#[cfg(exact_native)] pub(crate) fn native_reader(prop: u16) -> u8 { match prop {\n");
@@ -121,6 +137,10 @@ macro_rules! admission {
             }
             out.push_str("];\n");
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
+            let uikit_none: &[(u8, u16)] = &[
+                $($( (NodeType::$uikit_node as u8, StyleId::$none as u16), )?)*
+            ];
+            writeln!(out, "pub(crate) const UIKIT_NONE: &[(u8, u16)] = &{uikit_none:?};").unwrap();
             out.push_str("pub(crate) const GUARD_CALLS: &[(u16, exact_plan::Stdlib)] = &[\n");
             $(writeln!(out, "({}, exact_plan::Stdlib::{}),", StyleId::$guarded as u16, stringify!($call)).unwrap();)*
             out.push_str("];\n");

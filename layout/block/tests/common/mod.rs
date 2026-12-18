@@ -20,6 +20,7 @@ pub fn registry() -> SolverRegistry {
     exact_layout_block::register_block(&mut r);
     exact_layout_flex::register_flex(&mut r);
     exact_layout_grid::register_grid(&mut r);
+    r.table = r.grid;
     r
 }
 pub fn session(t: SimpleTree) -> LayoutSession {

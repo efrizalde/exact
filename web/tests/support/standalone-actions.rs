@@ -1038,6 +1038,16 @@ macro_rules! browser_case {
     };
 }
 
+#[test]
+#[ignore = "Chrome compares the button label before and after a press in both publications."]
+fn standalone_action_updates_the_day_label() {
+    compare_in_browser(press(
+        "day_label",
+        crate::regressions_tests::DAY_BUTTON,
+        &["label"],
+    ));
+}
+
 browser_case!(
     standalone_action_reads_the_turn_snapshot,
     snapshot_read,

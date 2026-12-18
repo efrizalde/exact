@@ -271,6 +271,46 @@ fn duo_panes_keep_the_policy_inside_the_first_scroll_and_clear_only_the_outer_si
     }
 }
 
+#[test]
+fn duo_panes_keep_the_hinge_fixed_as_the_keyboard_covers_each_segment() {
+    let (mut engine, mut scene) = panes();
+    let (_, laptop) = duo_poses();
+    assert_eq!(engine.resize_with_sample(laptop), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let page = mounted(&mut engine, &scene, "screen-panes");
+    let owner = OwnerSample {
+        width: laptop.width,
+        height: laptop.height,
+        safe_area: laptop.safe_area,
+        cover: 1,
+    };
+    for (keys, upper, lower) in [
+        (0., 455.5, 455.5),
+        (328., 455.5, 127.5),
+        (480., 455.5, 0.),
+        (520., 431., 0.),
+        (0., 455.5, 455.5),
+    ] {
+        assert_eq!(
+            engine.update_owner_with_keyboard(page, Some(owner), keys),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "panes-container").3,
+            laptop.height - keys
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "panes-workspace-pane"),
+            (0., 0., 669., upper)
+        );
+        assert_eq!(
+            node_frame(&mut engine, &scene, "panes-activity-pane"),
+            (0., 495.5, 669., lower)
+        );
+    }
+}
+
 #[cfg(exact_native)]
 #[test]
 fn duo_panes_bind_back_to_the_bar_and_keep_the_action_when_folded() {
@@ -602,7 +642,7 @@ component App
 fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     use exact_core_plan::NativeBand;
     use exact_engine_api::Event;
-    use exact_scene::ScrollPolicy;
+    use exact_scene::{ScrollPolicy, TabBar};
 
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
@@ -613,6 +653,8 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     sync_snapshot(&mut engine, &mut scene);
     let owner = mounted(&mut engine, &scene, "screen-sa-scroll-policies");
     let port = mounted(&mut engine, &scene, "sa-scroll-list");
+    let tabs = node_id(&mut engine, "tab-bar");
+    assert_eq!(scene.row::<TabBar>(tabs).unwrap().0.minimize, 2);
     let edge = |engine: &mut CoreEngine, scene: &Snapshot| {
         node_text(engine, scene, "sa-scroll-vertical-bar-edge")
     };
@@ -844,5 +886,53 @@ component App
         assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, fields)));
         assert_eq!(engine.next_view_geometry(&mut cursor), None);
         assert_eq!(node_frame(&mut engine, &scene, "child").0, x);
+    }
+}
+
+#[test]
+fn outside_overlay_reads_only_the_session_edges_it_overlaps() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Observed = { safeArea: Insets? }
+type Box = { observations: Observed? }
+fn edges(b: Box) -> string = match b.observations { case some(o) => match o.safeArea { case some(i) => `${i.top} ${i.right} ${i.bottom} ${i.left}`, case none => "unmeasured" }, case none => "absent" }
+component App
+  resource page = exactGeometry("page") as shape Box
+  resource bar = exactGeometry("bar") as shape Box
+  view
+    main id="page" viewport-fit="cover" width="100%" height="100%"
+      scroll width="100%" height="100%"
+        column height=1000
+      column id="bar" position="absolute" top=0 left=0 right=0 height="calc(env(safe-area-inset-top) + 56px)" testId="overlay"
+        text `${edges(bar)} / ${edges(page)}` testId="insets"
+"#,
+    );
+    let mut phone = sample_at(402., 874.);
+    phone.safe_area.top = 62.;
+    phone.safe_area.bottom = 34.;
+    let mut landscape = sample_at(874., 402.);
+    landscape.safe_area.left = 62.;
+    landscape.safe_area.right = 62.;
+    landscape.safe_area.bottom = 21.;
+    let mut strip = landscape;
+    strip.safe_area.right = 84.;
+    let mut engine = CoreEngine::new(&plan, 1, host(phone.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    for (sample, width, height, expected) in [
+        (phone, 402., 118., "62 0 0 0 / 62 0 34 0"),
+        (landscape, 874., 56., "0 62 0 62 / 0 62 21 62"),
+        (strip, 874., 56., "0 84 0 62 / 0 84 21 62"),
+        (phone, 402., 118., "62 0 0 0 / 62 0 34 0"),
+    ] {
+        assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "overlay"),
+            (0., 0., width, height)
+        );
+        assert_eq!(node_text(&mut engine, &scene, "insets"), expected);
     }
 }

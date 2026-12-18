@@ -176,10 +176,24 @@ pub type Radii = [(i32, i32); 4];
 /// Corners with no radius.
 pub const SQUARE: Radii = [(0, 0); 4];
 
+// Solve the ellipse at the row centre in doubled coordinates. The
+// horizontal reach includes one pixel per odd half-pixel distance.
+#[cold]
+fn large_cut(rx: i32, ry: i32, row: i32) -> i32 {
+    let (x, y, h) = (rx as u128, ry as u128, 2 * row as u128 + 1);
+    let reach = (h * (4 * y - h) * x * x).isqrt() / y;
+    rx - reach.div_ceil(2) as i32
+}
+
 /// How many pixels a corner of radii `(rx, ry)` cuts from the row `row` rows from its edge.
 fn cut((rx, ry): (i32, i32), row: i32) -> i32 {
-    if row >= ry || rx <= 0 {
-        return 0;
+    if !(0..ry).contains(&row) || rx <= 0 {
+        return if row < 0 { rx } else { 0 };
+    }
+    // A short scan is cheaper on ordinary corners. Bound both its length
+    // and the products squared below, even for a nearly hidden ellipse.
+    if rx > 128 || ry > 65_535 {
+        return large_cut(rx, ry, row);
     }
     // Centres are at half pixels: compare in doubled units, on the ellipse's own scale.
     let (rx, ry) = (i64::from(rx), i64::from(ry));
@@ -477,6 +491,7 @@ impl Frame {
             && clip.round.is_none()
             && y >= visible.y
             && bottom <= i64::from(visible.y + visible.h);
+        let cell_width = i64::from(u16::BITS) * i64::from(scale);
         let (scale, mut pen) = (scale as i32, x);
         for character in text.chars() {
             if pen >= visible.x + visible.w {
@@ -496,18 +511,17 @@ impl Frame {
                     }
                     base += self.width as usize;
                 }
-                pen += advance as i32;
-                continue;
-            }
-            for (line, bits) in rows.iter().enumerate().filter(|(_, bits)| **bits != 0) {
-                for column in (0..16).filter(|column| bits & 0x8000 >> column != 0) {
-                    let dot = Rect {
-                        x: pen + column * scale,
-                        y: y + line as i32 * scale,
-                        w: scale,
-                        h: scale,
-                    };
-                    self.fill(dot, SQUARE, clip, rgba);
+            } else if i64::from(pen) + cell_width > i64::from(visible.x) {
+                for (line, bits) in rows.iter().enumerate().filter(|(_, bits)| **bits != 0) {
+                    for column in (0..16).filter(|column| bits & 0x8000 >> column != 0) {
+                        let dot = Rect {
+                            x: pen + column * scale,
+                            y: y + line as i32 * scale,
+                            w: scale,
+                            h: scale,
+                        };
+                        self.fill(dot, SQUARE, clip, rgba);
+                    }
                 }
             }
             pen += advance as i32 * scale;
@@ -517,21 +531,22 @@ impl Frame {
     /// Draw `picture` over `rect`, each of the rectangle's pixels taking the picture's
     /// pixel nearest it: a picture the size of its box is drawn pixel for pixel.
     pub fn picture(&mut self, picture: &Picture, rect: Rect, clip: Clip) {
+        self.paint_picture(picture, rect, clip, 255);
+    }
+
+    pub(crate) fn paint_picture(&mut self, picture: &Picture, rect: Rect, clip: Clip, alpha: u32) {
         self.materialize();
-        let (pw, ph) = (picture.width as usize, picture.height as usize);
+        let (w, h) = (picture.width as usize, picture.height as usize);
         let seen = rect.intersect(clip.rect).intersect(self.bounds());
-        if seen.is_empty() || pw == 0 || ph == 0 || pw.checked_mul(ph) != Some(picture.pixels.len())
-        {
+        if seen.is_empty() || w == 0 || h == 0 || w.checked_mul(h) != Some(picture.pixels.len()) {
             return;
         }
-        let (rw, rh) = (rect.w as usize, rect.h as usize);
         for y in seen.y..seen.y + seen.h {
-            let from = (y - rect.y) as usize * ph / rh;
-            let row_base = from * pw;
+            let src_y = (y - rect.y) as usize * h / rect.h as usize;
+            let row = &picture.pixels[src_y * w..][..w];
             for x in seen.x..seen.x + seen.w {
-                let across = (x - rect.x) as usize * pw / rw;
-                let rgba = picture.pixels[row_base + across];
-                self.row(clip, y, x, x + 1, rgba);
+                let src_x = (x - rect.x) as usize * w / rect.w as usize;
+                self.row(clip, y, x, x + 1, faded(row[src_x], alpha));
             }
         }
     }

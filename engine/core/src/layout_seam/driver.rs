@@ -183,7 +183,10 @@ pub struct ScrollBounds {
 
 impl super::LayoutRow {
     pub(super) fn scroll_flags(&self) -> u8 {
-        let present = matches!(self.interior, Some(super::LayoutInterior::Scroll(_)));
+        let present = matches!(
+            self.interior.as_deref(),
+            Some([super::LayoutInterior::Scroll(_)])
+        );
         let mut flags = u8::from(present) << 1;
         if self.kind == LayoutKind::Scroll {
             use crate::style_ir::{StylePropId, StyleValue};

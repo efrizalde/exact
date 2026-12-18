@@ -14,15 +14,25 @@ function formatEditor(node,name,arg){
   if(!node.hasAttribute('data-exact-editor')||node.readOnly||node.disabled||node.composing||node._eventComposing)return;
   const edit=editorFacts(node,name,arg);
   if(!edit?.replacements?.length)return;
-  const first=edit.replacements[0][0],last=edit.replacements.at(-1)[1];
-  let text=node.value;
-  for(const [from,to,replacement] of edit.replacements.reverse())
-    text=text.slice(0,from)+replacement+text.slice(to);
-  replaceEditor(node,text,edit.selection,first,last);
+  const source=node.value,parts=[];
+  let at=0;
+  for(const [from,to,replacement] of edit.replacements){
+    parts.push(source.slice(at,from),replacement);
+    at=to;
+  }
+  parts.push(source.slice(at));
+  replaceEditor(node,parts.join(''),edit.selection,edit.replacements[0][0],at);
   return true;
 }
-// A browser insertion keeps one undo step, even for a multi-line edit.
-// Restore the requested selection before the action receives input.
+// insertText can issue an input for every line and break. Insert one text
+// fragment where supported. HTML can lose a final newline or a null.
+function insertLines(text){
+  if(text.endsWith('\n')||text.includes('\0'))return;
+  const span=document.createElement('span');
+  span.textContent=text;
+  try{return document.execCommand?.('insertHTML',false,span.innerHTML)}
+  catch{return false}
+}
 function replaceEditor(node,text,[start,end],first,last){
   if(node.maxLength>=0&&text.length>node.maxLength)return;
   node.focus({preventScroll:true});
@@ -31,18 +41,22 @@ function replaceEditor(node,text,[start,end],first,last){
   // Native undo restores this range. Keep untouched text outside it.
   node.setSelectionRange(first,last);
   const insert=text.slice(node.selectionStart,text.length-(node.value.length-node.selectionEnd));
+  const multiline=insert!=='\n'&&insert.includes('\n');
   let inserted=false;
   function select(e){
-    if(e.target===node){inserted=true;node.setSelectionRange(start,end)}
+    if(e.target!==node)return;
+    inserted=true;
+    if(multiline)e.stopPropagation();
+    else node.setSelectionRange(start,end);
   }
   window.addEventListener('input',select,true);
-  try{document.execCommand?.('insertText',false,insert)}
-  finally{window.removeEventListener('input',select,true)}
-  if(!inserted){
-    node.value=text;
-    node.setSelectionRange(start,end);
-    node.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertReplacementText',data:text}));
-  }
+  try{
+    if(!multiline||!insertLines(insert))document.execCommand?.('insertText',false,insert);
+  }finally{window.removeEventListener('input',select,true)}
+  if(inserted&&!multiline)return;
+  if(node.value!==text)node.value=text;
+  node.setSelectionRange(start,end);
+  node.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertReplacementText',data:insert}));
 }
 
 // Run after the field's own key handler so an app can cancel any shortcut.

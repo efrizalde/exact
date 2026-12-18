@@ -237,7 +237,7 @@ configuration = ["default", "exact_typography", "exact_native", "exact_typograph
 id = "b-shown"
 family = "B"
 kind = "input"
-protocol = ["exact_engine_api::Event::Shown", "exact_engine_api::ShownInputs::shown_identity", "exact_engine_api::ShownInputs::post_shown"]
+protocol = ["exact_engine_api::Event::Shown", "exact_engine_api::Event::Field", "exact_engine_api::ShownInputs::shown_identity", "exact_engine_api::ShownInputs::post_shown"]
 via = ["exact_engine_api::Event::Press", "exact_engine_api::Event::Text"]
 compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
@@ -252,7 +252,7 @@ configuration = ["default", "exact_typography", "exact_native", "exact_typograph
 id = "e-input"
 family = "E"
 kind = "input"
-protocol = ["exact_engine_api::Event::Press", "exact_engine_api::Event::Text", "exact_engine_api::Event::KeyboardHeight", "exact_engine_api::Event::ContextMenu", "exact_engine_api::Event::Back", "exact_engine_api::Event::DismissModal", "exact_engine_api::Event::Scroll"]
+protocol = ["exact_engine_api::Event::Press", "exact_engine_api::Event::Text", "exact_engine_api::Event::Paste", "exact_engine_api::Event::KeyboardHeight", "exact_engine_api::Event::Pick", "exact_engine_api::Event::Enter", "exact_engine_api::Event::ContextMenu", "exact_engine_api::Event::Back", "exact_engine_api::Event::DismissModal", "exact_engine_api::Event::Scroll"]
 compares = { session = false, generation = false, owner = false }
 in_turn = "queued"
 status = "carried"

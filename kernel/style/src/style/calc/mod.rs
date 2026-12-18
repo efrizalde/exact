@@ -16,8 +16,8 @@ mod text;
 mod wire;
 
 pub(crate) use owner::substitutes;
-pub use parse::nonnegative_row;
 pub(crate) use parse::{font_length, grid, is_env, names_math, refusal, signed};
+pub use parse::{font_size_template, nonnegative_row};
 #[doc(hidden)]
 pub use parse::{parse, Refused};
 
@@ -132,6 +132,9 @@ pub enum EnvTerm {
     /// `env(titlebar-area-<var>)` (Window Controls Overlay). No compact
     /// [`Dimension`] holds it: a length that reads it is always a tree.
     TitleBar(TitleBarVar),
+    /// An owner's `env(titlebar-area-<var>, <fallback>)`: the fallback as
+    /// the f32 bits of a percentage of its basis and of px, one of them zero.
+    TitleBarOr(TitleBarVar, u32, u32),
     /// `var(--exact-safe-area-inset-<edge>)` (LLP 1123 D5, D9): the local
     /// inset of the content owner a node is in, which a host sets per
     /// owner, so it resolves per node ([`Env::local_inset`]). A
@@ -143,6 +146,8 @@ pub enum EnvTerm {
     WindowInset(bool, Edge, Option<u32>),
     /// Transient owner operand. Only Core knows the reading box's keyboard overlap.
     KeyboardBottom,
+    /// The pixel term supplied by a binding in a generated calculation.
+    InputPx,
 }
 
 impl EnvTerm {
@@ -154,9 +159,13 @@ impl EnvTerm {
             EnvTerm::Segment(var, x, y) => env::resolve_wide(var, x, y, env),
             EnvTerm::Region(region, edge) => Some(f64::from(env.region_inset(region, edge))),
             EnvTerm::TitleBar(var) => env.titlebar(var).map(f64::from),
+            EnvTerm::TitleBarOr(var, percent, px) => match env.titlebar(var) {
+                Some(v) => Some(f64::from(v)),
+                None => (f32::from_bits(percent) == 0.).then(|| f64::from(f32::from_bits(px))),
+            },
             EnvTerm::Local(edge) => Some(f64::from(env.local_inset(edge))),
             EnvTerm::WindowInset(_, _, fallback) => fallback.map(f32::from_bits).map(f64::from),
-            EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) => None,
+            EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) | EnvTerm::InputPx => None,
         }
     }
 }
@@ -238,7 +247,8 @@ impl Node {
 
     fn font_operands(&self, id: StyleId) -> bool {
         !self.any(&|n| {
-            matches!(n, Node::Env(_) | Node::Value(_, Unit::Container(_)))
+            matches!(n, Node::Env(term) if *term != EnvTerm::InputPx)
+                || matches!(n, Node::Value(_, Unit::Container(_)))
                 || (id == StyleId::LineHeight && matches!(n, Node::Value(_, Unit::Percent)))
         })
     }
@@ -378,10 +388,12 @@ fn env_dimension(term: EnvTerm, plus: f32) -> Option<Dimension> {
         EnvTerm::Segment(var, x, y) => Dimension::Segment(var, x, y, plus),
         EnvTerm::Region(region, edge) => Dimension::Region(region, edge, plus),
         EnvTerm::TitleBar(_)
+        | EnvTerm::TitleBarOr(..)
         | EnvTerm::Local(_)
         | EnvTerm::WindowInset(..)
         | EnvTerm::LocalRegion(..)
-        | EnvTerm::KeyboardBottom => return None,
+        | EnvTerm::KeyboardBottom
+        | EnvTerm::InputPx => return None,
     })
 }
 
@@ -712,6 +724,25 @@ impl std::fmt::Debug for Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_font_template_marks_only_the_complete_interpolated_pixel_token() {
+        assert_eq!(
+            font_size_template("max(0px, ", "px)"),
+            Some(Node::Max(vec![
+                Node::Value(0., Unit::Px),
+                Node::Env(EnvTerm::InputPx)
+            ]))
+        );
+        for (prefix, suffix) in [
+            ("calc(1", "px)"),
+            ("min(0px, ", "rem)"),
+            ("calc(0px /* ", "px */)"),
+            ("max(env(safe-area-inset-top), ", "px)"),
+        ] {
+            assert_eq!(font_size_template(prefix, suffix), None);
+        }
+    }
 
     #[test]
     fn detached_calculations_own_entries_and_release_their_index_keys() {

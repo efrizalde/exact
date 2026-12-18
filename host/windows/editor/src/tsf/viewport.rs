@@ -1,15 +1,15 @@
 //! DirectWrite supplies the native wrapping reference until the kernel
 //! breaker qualifies on Windows. A hard break bounds shaping context.
-use super::{line::Navigation, prepare::Key, require, Decoration, Line, Motion, Reveal, Store};
+use super::{
+    line::Navigation,
+    prepare::{self, Effect, Effects, Key, Request},
+    require, Line, Motion, Reveal, Store,
+};
 use ropey::{Rope, RopeSlice};
-use std::{collections::VecDeque, ops::Range, rc::Rc};
+use std::{cell::OnceCell, collections::VecDeque, ops::Range, rc::Rc};
 use windows::Win32::{
     Foundation::*,
-    Graphics::{
-        Direct2D::{Common::D2D1_COLOR_F, ID2D1DCRenderTarget, ID2D1SolidColorBrush},
-        DirectWrite::*,
-        Gdi::*,
-    },
+    Graphics::{Direct2D::ID2D1DCRenderTarget, DirectWrite::*, Gdi::*},
     UI::TextServices::*,
 };
 use windows_core::{w, Result, BOOL};
@@ -62,16 +62,6 @@ pub(super) struct Hit {
     pub trailing: bool,
 }
 
-impl Decoration {
-    pub(super) fn color(&self) -> D2D1_COLOR_F {
-        let [r, g, b, a] = self.rgba.to_be_bytes().map(|n| n as f32 / 255.);
-        D2D1_COLOR_F { r, g, b, a }
-    }
-}
-
-type Effect = (Decoration, ID2D1SolidColorBrush);
-type Effects = Option<Rc<[Effect]>>;
-
 pub(super) struct Paragraph {
     number: usize,
     start: usize,
@@ -79,6 +69,9 @@ pub(super) struct Paragraph {
     text: Text,
     effects: Effects,
     pub layout: IDWriteTextLayout,
+    // Soft wraps belong to this layout. An earlier edit can move
+    // the paragraph or change its line ending without reshaping it.
+    wraps: OnceCell<Rc<[u32]>>,
     pub x: f32,
     pub y: f32,
     pub height: f32,
@@ -89,6 +82,33 @@ impl Paragraph {
         self.effects.as_deref().unwrap_or_default()
     }
 
+    fn wraps(&self, pitch: f32) -> Result<&[u32]> {
+        let wraps = if let Some(wraps) = self.wraps.get() {
+            wraps
+        } else {
+            let mut rows =
+                vec![DWRITE_LINE_METRICS::default(); (self.height / pitch).ceil() as usize + 1];
+            let mut count = 0;
+            unsafe {
+                self.layout.GetLineMetrics(Some(&mut rows), &mut count)?;
+            }
+            self.wraps.get_or_init(|| {
+                let mut units = 0;
+                rows[..count.saturating_sub(1) as usize]
+                    .iter()
+                    .map(|row| {
+                        units += row.length;
+                        units
+                    })
+                    .collect()
+            })
+        };
+        // A final separator can leave an empty DirectWrite row at
+        // the document end. It adds no second stop at that offset.
+        let end = (self.next - self.start) as u32;
+        Ok(wraps.strip_suffix(&[end]).unwrap_or(wraps))
+    }
+
     fn origin(&self) -> (usize, f32, f32) {
         (self.start, self.x, self.y)
     }
@@ -97,7 +117,7 @@ impl Paragraph {
         self.start + self.text.len()
     }
 
-    fn position(&self, at: usize, trailing: bool) -> Result<(f32, f32, f32)> {
+    fn position(&self, at: usize, trailing: bool) -> Result<(f32, f32, DWRITE_HIT_TEST_METRICS)> {
         let (mut x, mut y) = (0., 0.);
         let mut hit = DWRITE_HIT_TEST_METRICS::default();
         let mut index = at.min(self.end()) - self.start;
@@ -109,7 +129,7 @@ impl Paragraph {
             self.layout
                 .HitTestTextPosition(index as u32, trailing, &mut x, &mut y, &mut hit)?;
         }
-        Ok((x + self.x, y + self.y, hit.height))
+        Ok((x + self.x, y + self.y, hit))
     }
 
     fn probe(&self, x: f32, y: f32) -> Result<(DWRITE_HIT_TEST_METRICS, bool, bool)> {
@@ -160,12 +180,12 @@ impl Paragraph {
             bottom: (h.top + h.height).ceil() as i32,
         }));
         if self.next > self.end() && at.start < self.next && at.end > self.end() {
-            let (x, y, h) = self.position(self.end(), false)?;
+            let (x, y, hit) = self.position(self.end(), false)?;
             rects.push(RECT {
                 left: x as i32,
                 top: y as i32,
                 right: x as i32 + 3,
-                bottom: (y + h) as i32,
+                bottom: (y + hit.height) as i32,
             });
         }
         Ok(clipped)
@@ -267,49 +287,65 @@ impl Builder<'_> {
         let whole = self.source.line(number);
         let next = start + whole.len_utf16_cu();
         let line = content(whole);
-        let (text, decorations) = if self.renderer.prepare.is_some() && background(line) {
-            (Text::Deferred(line.into()), Vec::new())
+        let text = if self.renderer.prepare.is_some() && background(line) {
+            Text::Deferred(line.into())
         } else {
-            let text: Vec<_> = line.chunks().flat_map(str::encode_utf16).collect();
-            let decorate = || (self.renderer.decorate)(number, &text);
-            #[cfg(feature = "markdown")]
-            let decorations = self
-                .markdown
-                .as_mut()
-                .map_or_else(decorate, |m| m.line(number));
-            #[cfg(not(feature = "markdown"))]
-            let decorations = decorate();
-            (Text::Local(text), decorations)
+            Text::Local(line.chunks().flat_map(str::encode_utf16).collect())
         };
+        let decorate = || match &text {
+            Text::Local(units) => (self.renderer.decorate)(number, units),
+            Text::Deferred(_) => Vec::new(),
+        };
+        #[cfg(feature = "markdown")]
+        let decorations = self
+            .markdown
+            .as_mut()
+            .map_or_else(decorate, |m| m.line(number));
+        #[cfg(not(feature = "markdown"))]
+        let decorations = decorate();
         let cached = self.cached(number, matches!(text, Text::Deferred(_)), |p, unchanged| {
             (unchanged || p.text == text)
                 && p.effects().iter().map(|(span, _)| span).eq(&decorations)
         });
+        let wraps = cached.map(|p| p.wraps.clone()).unwrap_or_default();
         let (layout, height, effects) = if let Some(p) = cached {
             (p.layout.clone(), p.height, p.effects.clone())
         } else {
             self.shaped += 1;
+            let mut brushes = Vec::with_capacity(decorations.len());
+            for span in decorations {
+                let brush = self.renderer.brush(span.rgba)?;
+                brushes.push((span, brush));
+            }
+            let effects = (!brushes.is_empty()).then(|| brushes.into());
+            let factory = &self.renderer.factory;
+            let prepare = self.renderer.prepare.as_ref();
             match &text {
                 Text::Deferred(source) => {
-                    let (layout, height) = self
-                        .renderer
-                        .prepare
-                        .as_ref()
+                    let request = Request {
+                        key: self.key,
+                        number,
+                        text: source.clone(),
+                        format: self.format.clone(),
+                        effects,
+                    };
+                    prepare
                         .ok_or(E_UNEXPECTED)?
-                        .paragraph(
-                            self.key,
-                            number,
-                            source,
-                            &self.renderer.factory,
-                            &self.format,
-                            self.queued_span,
-                        )?;
-                    (layout, height, None)
+                        .paragraph(request, factory, self.queued_span)?
                 }
-                Text::Local(units) => self.local_layout(units, decorations)?,
+                Text::Local(units) => prepare::layout(
+                    factory,
+                    &self.format,
+                    self.width,
+                    units,
+                    effects,
+                    prepare.is_some(),
+                    None,
+                )?,
             }
         };
         Ok(Paragraph {
+            wraps,
             number,
             start,
             next,
@@ -320,57 +356,6 @@ impl Builder<'_> {
             y: 0.,
             height,
         })
-    }
-
-    fn local_layout(
-        &self,
-        text: &[u16],
-        decorations: Vec<Decoration>,
-    ) -> Result<(IDWriteTextLayout, f32, Effects)> {
-        unsafe {
-            let layout =
-                self.renderer
-                    .factory
-                    .CreateTextLayout(text, &self.format, self.width, f32::MAX)?;
-            let mut effects = Vec::with_capacity(decorations.len());
-            for span in decorations {
-                let boundary =
-                    |i: usize| i <= text.len() && !matches!(text.get(i), Some(0xdc00..=0xdfff));
-                require(
-                    !span.range.is_empty()
-                        && boundary(span.range.start)
-                        && boundary(span.range.end),
-                )?;
-                let range = DWRITE_TEXT_RANGE {
-                    startPosition: span.range.start as u32,
-                    length: span.range.len() as u32,
-                };
-                let brush = self
-                    .renderer
-                    .target
-                    .CreateSolidColorBrush(&span.color(), None)?;
-                layout.SetDrawingEffect(&brush, range)?;
-                if span.bold {
-                    layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range)?;
-                }
-                if span.strike {
-                    layout.SetStrikethrough(true, range)?;
-                }
-                if span.italic {
-                    layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
-                }
-                effects.push((span, brush));
-            }
-            let plain = if self.renderer.prepare.is_some() {
-                text
-            } else {
-                &[]
-            };
-            let metrics = super::fallback::measure(&self.renderer.factory, &layout, plain, None)?;
-            require(metrics.height > 0.)?;
-            let effects = (!effects.is_empty()).then(|| effects.into());
-            Ok((layout, metrics.height, effects))
-        }
     }
 
     fn prepend(&mut self, rows: &mut VecDeque<Paragraph>, margin: f32) -> Result<()> {
@@ -388,6 +373,10 @@ impl Builder<'_> {
 }
 
 impl Layout {
+    fn width(&self) -> f32 {
+        (self.bounds.right - self.bounds.left) as f32
+    }
+
     pub fn build(
         renderer: &Line,
         store: &Store,
@@ -482,6 +471,8 @@ impl Layout {
                     && l.revision == revision
                     && l.selection == selection
                     && l.trailing == trailing
+                    && (matches!(requested, Reveal::Reading { .. })
+                        || bounds.bottom - bounds.top >= l.bounds.bottom - l.bounds.top)
             })
             .and_then(|l| l.paragraphs.iter().find(|p| p.y + p.height > 0.));
         let number = match pinned {
@@ -674,11 +665,9 @@ impl Layout {
         let Ok(p) = self.paragraph(point) else {
             return Ok(None);
         };
-        let pos = p.position(point, self.trailing)?;
-        Ok(
-            (pos.1 + pos.2 > 0. && pos.1 < (self.bounds.bottom - self.bounds.top) as f32)
-                .then_some(pos),
-        )
+        let (x, y, hit) = p.position(point, self.trailing)?;
+        let bottom = (self.bounds.bottom - self.bounds.top) as f32;
+        Ok((y + hit.height > 0. && y < bottom).then_some((x, y, hit.height)))
     }
 
     // Remember one text position across the entire resize. Sampling
@@ -728,13 +717,13 @@ impl Layout {
         let at = if start {
             row.next
         } else {
-            let width = (self.bounds.right - self.bounds.left) as f32;
+            let width = self.width();
             if width < self.pitch || self.wrap_width.is_none_or(|w| w > width + 1.) {
                 return Err(TS_E_NOLAYOUT.into());
             }
             doc.adjacent(row.start, false).map_err(super::position)?
         };
-        if inward(&doc, at, start, true).is_none() || !store.implicit(&doc) {
+        if inward(&doc, at, start, true).is_none() || !store.direction_known(&doc, at, false) {
             return Err(TS_E_NOLAYOUT.into());
         }
         Ok(Hit {
@@ -748,9 +737,28 @@ impl Layout {
     fn horizontal(&self, store: &Store, at: usize, right: bool, anchor: &mut usize) -> Result<Hit> {
         let row = self.paragraph(at)?;
         let trailing = store.trailing.get();
-        let (x, y, h) = row.position(at, trailing)?;
-        let center = y + h / 2.;
-        let (m, _, inside) = row.probe(x + if right { 0.25 } else { -0.25 }, center)?;
+        let (x, y, caret) = row.position(at, trailing)?;
+        let center = y + caret.height / 2.;
+        let local = x - row.x;
+        let step = local.next_up() - local;
+        let delta = step.max(0.25);
+        let (mut m, _, mut inside) = row.probe(x + if right { delta } else { -delta }, center)?;
+        // Far along a line, rounding can erase a quarter pixel. Even
+        // the next representable coordinate can skip a narrow space.
+        if step >= 0.25 && !store.multiline {
+            let ahead = right == (caret.bidiLevel % 2 == 0);
+            let (edge, _, near) = row.position(at, !ahead)?;
+            if near.width > 0. && near.bidiLevel == caret.bidiLevel && (x - edge).abs() <= step {
+                (m, inside) = (near, true);
+            } else {
+                // At a direction change, check the visual edge itself.
+                let (h, _, on_line) = row.probe(x, center)?;
+                let edge = if right { h.left } else { h.left + h.width };
+                if on_line && h.width > 0. && edge == local {
+                    (m, inside) = (h, true);
+                }
+            }
+        }
         if !inside {
             let next_y = center + if right { self.pitch } else { -self.pitch };
             let Ok(next) = self.movement_row(next_y) else {
@@ -759,38 +767,21 @@ impl Layout {
             if !store.multiline || next_y < next.y || next_y >= next.y + next.height {
                 return Ok(Hit { at, trailing });
             }
-            let edge = if right {
-                0.
-            } else {
-                (self.bounds.right - self.bounds.left) as f32
-            };
-            let hit = next.hit(edge, next_y, GXFPF_NEAREST | GXFPF_ROUND_NEAREST)?;
-            // A row can end inside a grapheme. Finish crossing it in the
-            // direction of the arrow, even on a trailing hit going left.
+            let edge = if right { 0. } else { self.width() };
+            let mut hit = next.hit(edge, next_y, GXFPF_NEAREST | GXFPF_ROUND_NEAREST)?;
+            // Finish crossing a grapheme split across two visual rows.
             let boundary = store.document.borrow().grapheme_edge(hit.at, right);
-            return Ok(if boundary == hit.at {
-                hit
-            } else {
-                Hit {
-                    at: boundary,
-                    trailing: right,
-                }
-            });
+            if boundary != hit.at {
+                hit.at = boundary;
+                hit.trailing = right;
+            }
+            return Ok(hit);
         }
         let forward = right == (m.bidiLevel % 2 == 0);
         let start = row.start + m.textPosition as usize;
         let end = start + m.length as usize;
-        let from = if forward {
-            if (start..end).contains(&at) {
-                at
-            } else {
-                start
-            }
-        } else if at > start && at <= end {
-            at
-        } else {
-            end
-        };
+        let edge = if forward { start } else { end };
+        let from = if start < at && at < end { at } else { edge };
         let doc = store.document.borrow();
         let next = doc.adjacent(from, forward).map_err(super::position)?;
         if *anchor == at && from != at {
@@ -848,11 +839,7 @@ impl Layout {
     pub fn edge(&self, at: usize, trailing: bool, end: bool) -> Result<Hit> {
         let row = self.paragraph(at)?;
         let (_, y, _) = row.position(at, trailing)?;
-        let x = if end {
-            (self.bounds.right - self.bounds.left) as f32
-        } else {
-            0.
-        };
+        let x = if end { self.width() } else { 0. };
         row.hit(x, y + self.pitch / 2., GXFPF_NEAREST | GXFPF_ROUND_NEAREST)
     }
 
@@ -872,41 +859,47 @@ impl Layout {
         Ok((boxes, clipped))
     }
 
-    pub(super) fn line_stop(
+    pub(super) fn paragraph_range(&self) -> Range<usize> {
+        let start = self.paragraphs[0].number;
+        start..start + self.paragraphs.len()
+    }
+
+    pub(super) fn line_steps(
         &self,
         number: usize,
         at: usize,
         forward: bool,
-    ) -> Result<Option<usize>> {
-        let Some(p) = self.paragraphs.iter().find(|p| p.number == number) else {
+        limit: usize,
+    ) -> Result<Option<(usize, usize)>> {
+        let Some(p) = number
+            .checked_sub(self.paragraphs[0].number)
+            .and_then(|i| self.paragraphs.get(i))
+        else {
             return Ok(None);
         };
-        let mut rows =
-            vec![DWRITE_LINE_METRICS::default(); (p.height / self.pitch).ceil() as usize + 1];
-        let mut count = 0;
-        unsafe {
-            p.layout.GetLineMetrics(Some(&mut rows), &mut count)?;
+        let wraps = p.wraps(self.pitch)?;
+        // At a shared edge the direction picks the row to enter.
+        let index = wraps.partition_point(|&offset| {
+            let end = p.start + offset as usize;
+            end < at || (forward && end == at)
+        });
+        if forward {
+            let steps = limit.min(wraps.len() + 1 - index);
+            let end = wraps
+                .get(index + steps - 1)
+                .map_or(p.next, |&n| p.start + n as usize);
+            Ok(Some((end, steps)))
+        } else {
+            let steps = limit.min(index + 1);
+            let start = index
+                .checked_sub(steps)
+                .map_or(p.start, |i| p.start + wraps[i] as usize);
+            Ok(Some((start, steps)))
         }
-        let mut start = p.start;
-        for (i, row) in rows[..count as usize].iter().enumerate() {
-            let end = if i + 1 == count as usize {
-                p.next
-            } else {
-                start + row.length as usize
-            };
-            if forward && end > at {
-                return Ok(Some(end));
-            }
-            if !forward && end >= at {
-                return Ok(Some(start));
-            }
-            start = end;
-        }
-        Ok(None)
     }
 
     pub(super) fn visible_spans(&self) -> Result<Vec<Range<usize>>> {
-        let w = (self.bounds.right - self.bounds.left) as f32;
+        let w = self.width();
         if self.visible == RECT::default() {
             return Ok(std::iter::once(self.active_end..self.active_end).collect());
         }
@@ -1035,10 +1028,14 @@ impl Layout {
                     || next.paragraphs.iter().any(|q| q.layout == p.layout))
         };
         self.fits_with(None)
-            && self
-                .paragraphs
-                .iter()
-                .any(|p| matches!(p.text, Text::Deferred(_)) && !still_visible(p))
+            && self.paragraphs.iter().any(|p| {
+                (matches!(p.text, Text::Deferred(_)) && !still_visible(p))
+                    || (!moving
+                        && self.paragraphs.len() == 1
+                        && self.wrap_width.is_some()
+                        && p.height > (self.bounds.bottom - self.bounds.top) as f32
+                        && p.text.may_have_pictures())
+            })
     }
 
     pub fn fits_with(&self, other: Option<&Self>) -> bool {
@@ -1049,12 +1046,13 @@ impl Layout {
 
     // The bitmap can scroll only when one tall paragraph owns the view.
     // Otherwise exactly one layout can change and every origin must stay put.
-    pub fn edited_pair<'a>(
+    pub fn repaint_pair<'a>(
         &'a self,
         old: &'a Self,
         colored: bool,
     ) -> Option<(&'a Paragraph, &'a Paragraph)> {
-        if self.revision == old.revision
+        let scrolling = self.revision == old.revision;
+        if (scrolling && (!colored || self.paragraphs.len() != 1))
             || self.bounds != old.bounds
             || self.dpi != old.dpi
             || self.wrap_width != old.wrap_width
@@ -1081,6 +1079,9 @@ impl Layout {
         let (a, b) = (&old.paragraphs[0], &self.paragraphs[0]);
         let tall = self.wrap_width.is_some()
             && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32;
+        if scrolling {
+            return (tall && a.x == b.x && a.layout == b.layout).then_some((a, b));
+        }
         let fixed = || a.y == b.y && a.text.may_have_pictures() && b.text.may_have_pictures();
         (colored && a.x == b.x && (tall || fixed())).then_some((a, b))
     }
@@ -1130,10 +1131,8 @@ fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Op
     }
     let next = doc.adjacent(at, forward).ok()?;
     let units = next.abs_diff(at);
-    let mut outward = text.chars_at(i);
-    if !forward {
-        outward.reverse();
-    }
+    let chars = text.chars_at(i);
+    let outward = if forward { chars } else { chars.reversed() };
     if units != 0 && super::edge::rtl(outward, units, true) == Some(false) {
         return Some(next);
     }
@@ -1153,13 +1152,14 @@ impl Store {
         // cross a wrap. The opposite key may enter another row or run.
         let forward = !self.trailing.get();
         let next = doc.adjacent(at, forward).ok()?;
-        if next != at {
-            let i = doc.text.utf16_cu_to_char(at.min(next));
-            let c = doc.text.char(i);
-            if at.abs_diff(next) == c.len_utf16()
-                && super::edge::letter_rtl(c) == Some(right != forward)
+        let text = &doc.text;
+        let index = text.utf16_cu_to_char(at);
+        if (1..=64).contains(&at.abs_diff(next)) {
+            let other = text.utf16_cu_to_char(next);
+            let letter = text.slice(index.min(other)..index.max(other));
+            if super::edge::letter_rtl(letter.chars()) == Some(right != forward)
                 && doc.adjacent(next, !forward).ok() == Some(at)
-                && self.implicit(&doc)
+                && self.direction_known(&doc, at, true)
             {
                 return Some(Hit {
                     at: next,
@@ -1168,30 +1168,26 @@ impl Store {
             }
         }
         if self.multiline {
-            let next = inward(&doc, at, right, false)?;
-            return self.implicit(&doc).then_some(Hit {
-                at: next,
+            let at = inward(&doc, at, right, false)?;
+            return self.direction_known(&doc, at, false).then_some(Hit {
+                at,
                 trailing: right,
             });
         }
-        let text = &doc.text;
-        let index = text.utf16_cu_to_char(at);
         let neighbor = |forward| {
             let next = doc.adjacent(at, forward).ok()?;
             if next == at {
                 // At the field edge, allow movement into LTR text only.
                 return (right != forward).then_some((at, false));
             }
-            let mut outward = text.chars_at(index);
-            if !forward {
-                outward.reverse();
-            }
+            let chars = text.chars_at(index);
+            let outward = if forward { chars } else { chars.reversed() };
             let rtl = super::edge::rtl(outward, next.abs_diff(at), false)?;
             Some((next, rtl))
         };
         let (before, rtl) = neighbor(false)?;
         let (after, next_rtl) = neighbor(true)?;
-        if rtl != next_rtl || !self.implicit(&doc) {
+        if rtl != next_rtl || !self.direction_known(&doc, at, false) {
             return None;
         }
         let forward = right != rtl;
@@ -1201,17 +1197,26 @@ impl Store {
         })
     }
 
-    fn implicit(&self, doc: &crate::Document) -> bool {
-        if self.implicit_direction.get() != Some(doc.revision()) {
-            if doc.text.chunks().any(|s| {
-                s.chars()
-                    .any(|c| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-            }) {
-                return false;
+    // UAX #9 I1 and I2 preserve a strong letter's direction inside
+    // an embedding or isolate. Only an override can reverse the letter.
+    fn direction_known(&self, doc: &crate::Document, at: usize, strong: bool) -> bool {
+        let line = doc.text.char_to_line(doc.text.utf16_cu_to_char(at));
+        if let Some((revision, number, restricted)) = self.direction_check.get() {
+            if revision == doc.revision() && number == line {
+                return strong || !restricted;
             }
-            self.implicit_direction.set(Some(doc.revision()));
         }
-        true
+        let mut restricted = false;
+        for c in doc.text.line(line).chunks().flat_map(str::chars) {
+            match c {
+                '\u{2028}' | '\u{2029}' | '\u{202d}' | '\u{202e}' => return false,
+                '\u{202a}'..='\u{202c}' | '\u{2066}'..='\u{2069}' => restricted = true,
+                _ => (),
+            }
+        }
+        self.direction_check
+            .set(Some((doc.revision(), line, restricted)));
+        strong || !restricted
     }
 
     pub(super) fn arrow(
@@ -1245,7 +1250,7 @@ impl Store {
                     if !inside_break
                         && (super::edge::base_letter(text.char(start))
                             || super::edge::base_letter(last))
-                        && self.implicit(&doc)
+                        && self.direction_known(&doc, at, false)
                     {
                         return Ok(Hit {
                             trailing: right,
@@ -1265,8 +1270,8 @@ impl Store {
                     let forward = x2 > x1
                         || (y1 != y2
                             && view
-                                .line_stop(p.number, range.start, true)?
-                                .is_some_and(|stop| stop < range.end));
+                                .line_steps(p.number, range.start, true, 1)?
+                                .is_some_and(|(stop, _)| stop < range.end));
                     let end = right == forward;
                     return Ok(Hit {
                         at: if end { range.end } else { range.start },

@@ -2,7 +2,7 @@
 use super::*;
 use exact_plan::collection::{Admission, CollectionPlan, ORIGIN};
 
-fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
+pub fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
     let envelope =
         CollectionPlan::decode_with_account(bytes, Admission::Open, CollectionPlan::decode)
             .map_err(|e| format!("unsupported Linux collection: {e}"))?;
@@ -13,7 +13,6 @@ fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
         || p.app_id.is_empty()
         || p.sources.iter().any(|s| p.str(s.name) != "exactTime")
         || !p.fetches.is_empty()
-        || p.router.is_some()
     {
         return Err("Linux requires a device-local origin with its own app id".into());
     }
@@ -26,26 +25,111 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
     for site in &envelope.declaration().sites {
         desktop_links().check_code(p, site.argument)?;
     }
-    for handler in p.handlers.iter() {
+    for node in p.nodes.iter() {
         use exact_plan::EventKind::*;
-        if !matches!(handler.event, Press | Input | Change | Scroll) {
-            return Err(format!(
-                "unsupported Linux collection event {:?}",
-                handler.event
-            ));
+        let field = NodeType::from_wire(node.node_type) == Some(NodeType::TextInput);
+        let prop = |id: PropId| {
+            node.bindings
+                .iter()
+                .map(|id| p.binding(id))
+                .find(|b| b.kind == BindingKind::Prop && b.id == id as u16)
+        };
+        let tag = |name: &str| {
+            prop(PropId::SemanticTag)
+                .and_then(|b| exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str))
+                .is_some_and(|s| p.str(exact_plan::StrId(s)) == name)
+        };
+        if field && prop(PropId::Markup).is_some() {
+            if !tag("textarea") {
+                return Err("Collection markup needs a multiline text field.".into());
+            }
+            if !cfg!(feature = "commands") {
+                return Err("Use a collection command presenter for Markdown editing.".into());
+            }
         }
-    }
-    for binding in p.bindings.iter() {
-        if binding.kind == BindingKind::Prop
-            && matches!(
-                PropId::from_wire(binding.id),
-                Some(PropId::Command | PropId::Href)
-            )
-        {
-            return Err("Linux collections do not yet support commands or navigation".into());
+        if !cfg!(feature = "commands") && prop(PropId::Command).is_some() {
+            return Err("Use a collection command presenter for dialog commands.".into());
+        }
+        if let Some(href) = prop(PropId::Href) {
+            if !cfg!(feature = "commands") {
+                return Err("Use a collection command presenter for links.".into());
+            }
+            if NodeType::from_wire(node.node_type) != Some(NodeType::Pressable)
+                || prop(PropId::Command).is_some()
+            {
+                return Err("Use a link without a dialog command in a Linux collection.".into());
+            }
+            if let Some(id) = exact_core_plan::direct(p.code(href.expr), exact_plan::Opcode::Str) {
+                let value = p.str(exact_plan::StrId(id));
+                if !local_path(value) && !web_address(value) {
+                    return Err(
+                        "Use a local path or an HTTPS address without credentials for a collection link.".into(),
+                    );
+                }
+            }
+        }
+        for event in node.handlers.iter().map(|i| p.handler(i).event) {
+            match event {
+                Press | Input | Change | Scroll | Focusin | Focusout => {}
+                Hover if cfg!(feature = "commands") => {}
+                Cancel | Close if cfg!(feature = "commands") && tag("dialog") => {}
+                Focus | Blur if field => {}
+                Submit if field && !tag("textarea") => {}
+                _ => return Err(format!("unsupported Linux collection event {event:?}")),
+            }
         }
     }
     Ok(())
+}
+
+pub fn local_path(path: &str) -> bool {
+    path.len() <= 8192
+        && path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(['#', '\\'])
+        && !path.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn web_address(value: &str) -> bool {
+    value.len() <= 8192 && value.is_ascii() && !value.contains([' ', '\\']) && web_link(value)
+}
+
+/// A computed value can select a packaged address but cannot add private data to it.
+#[cfg(feature = "commands")]
+pub fn web_links(plan: &Plan) -> impl Iterator<Item = &str> {
+    plan.bindings
+        .iter()
+        .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::Href as u16)
+        .filter_map(|b| exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str))
+        .map(|id| plan.str(exact_plan::StrId(id)))
+        .filter(|url| web_address(url))
+}
+
+pub(super) fn commands(plan: &Plan) -> bool {
+    use exact_plan::EventKind::{Cancel, Close, Hover};
+    super::interactions(plan, false).collection_commands
+        || plan.nodes.iter().any(|n| {
+            n.handlers
+                .iter()
+                .any(|h| matches!(plan.handler(h).event, Cancel | Close | Hover))
+        })
+        || plan.bindings.iter().any(|b| {
+            b.kind == BindingKind::Prop
+                && (b.id == PropId::Command as u16 || b.id == PropId::Href as u16)
+        })
+}
+
+/// Earlier collection presenters ignored the second handler on a two-handler field.
+pub fn field_actions(plan: &Plan) -> bool {
+    use exact_plan::EventKind::*;
+    field_groups(plan)
+        || plan.nodes.iter().any(|n| {
+            let handles = |event| n.handlers.iter().any(|i| plan.handler(i).event == event);
+            handles(Focus)
+                || handles(Blur)
+                || handles(Submit)
+                || (handles(Input) && handles(Change))
+        })
 }
 
 pub fn describe(root: &Path, bytes: Vec<u8>, dev: bool) -> Result<(App, Plan), String> {

@@ -101,12 +101,22 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     assert!(bound_links.contains("Keyword(1)"), "{bound_links}");
     assert!(bound_links.contains("Keyword(0)"), "{bound_links}");
 
-    // Tier-1 emit stays untouched (`driver_block_without_inline`, zero `driver_*_tier2`).
     let plain = contract::compile("component App\n  view\n    text \"hello\"\n").unwrap();
     assert!(!exact_core_link::needs_tier2_text(&plain));
     let plain_links = exact_core_link::emit(&plain).unwrap();
-    assert!(plain_links.contains("driver_block_without_inline"));
+    assert!(plain_links.contains("driver_text_root"), "{plain_links}");
+    assert!(!plain_links.contains("driver_block"));
+    assert!(exact_core_link::emit_tier2(&plain)
+        .unwrap()
+        .contains("driver_block_tier2"));
     assert!(!plain_links.contains("_tier2"));
+
+    // Stateful mount installs the text after creating the box.
+    let state =
+        contract::compile("component App:\n  state n = 1\n  view:\n    text \"Hi\"\n").unwrap();
+    assert!(exact_core_link::emit(&state)
+        .unwrap()
+        .contains("driver_block_without_inline"));
 }
 
 #[test]
@@ -344,6 +354,7 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             keyboard_gap: 0.0,
             window_content: None,
             screen: None,
+            titlebar_area: None,
         },
         // 2x1 folded duo with fractional segments and explicit regions.
         LayoutEnv {
@@ -355,6 +366,7 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             keyboard_gap: 0.0,
             window_content: None,
             screen: None,
+            titlebar_area: None,
         },
     ];
 
@@ -697,6 +709,30 @@ component App
 }
 
 #[test]
+fn only_a_returned_font_calculation_links_the_pixel_input() {
+    for (size, needed) in [
+        ("`calc(50% - ${n}px)`", true),
+        ("`max(${n}px, 0px)`", true),
+        ("n", false),
+        ("`${n}px`", false),
+        ("`min(1rem, ${n}px)` == label ? n : 16", false),
+    ] {
+        let source = format!(
+            r#"component App:
+  state n = 2
+  state label = ""
+  view:
+    text "Today" font-size=({size})
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        assert_eq!(links.contains("Op::InputPx"), needed, "{size}");
+        assert_eq!(links.contains("font_math: Some("), needed, "{size}");
+    }
+}
+
+#[test]
 fn pull_offset_preserves_the_selected_container_and_window_math() {
     let plan = contract::compile(
         r#"
@@ -852,5 +888,225 @@ component App:
             assert!(links.contains(expected), "missing {expected}");
         }
         assert!(!links.contains("clamp(12px, calc(100vh - 16rem - 160px), 48px)"));
+    }
+}
+
+#[test]
+fn title_bar_area_lengths_keep_their_style_unit() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    column
+      view width="10px" height="env(titlebar-area-height, 0px)"
+      view height="calc(env(titlebar-area-height, 0px) + 8px)"
+      view width="env(titlebar-area-width, 100%)"
+      view width="env(titlebar-area-width)" height="env(titlebar-area-y, 0)"
+"#,
+    )
+    .unwrap();
+    let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    for emitted in [
+        exact_core_link::emit(&decoded),
+        exact_core_link::emit_appkit(&decoded, false, false, true, false),
+        exact_core_link::emit_uikit(&decoded, false, false, true, false),
+    ] {
+        let links = emitted.unwrap();
+        assert!(links.contains("Some(&exact_core_plan::StyleUnit {"));
+        assert!(links.contains("Op::TitleBar(2, None)"));
+        for var in [1, 2, 3] {
+            assert!(links.contains(&format!("Op::TitleBar({var}, Some(")));
+        }
+        assert!(links.contains("enable_insets"));
+    }
+}
+
+#[test]
+fn title_bar_area_reads_the_reported_area_or_the_authored_fallback() {
+    use exact_core::layout_seam::{Constraints, LayoutEnv};
+    use exact_core_plan::{viewport_data::Sample, StyleColumn};
+
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view testId="root" width="100%"
+      view width=900
+        view testId="bar" width="env(titlebar-area-width, 50%)" height="calc(env(titlebar-area-height, 0px) + 8px)"
+        view testId="offset" width="env(titlebar-area-x, 12px)" height="env(titlebar-area-y, 17px)"
+        view testId="bare" width="env(titlebar-area-width)" height="env(titlebar-area-height, 0)"
+        view testId="sum" width="calc(env(titlebar-area-x) + env(titlebar-area-width))" height=10
+        view testId="mixed" width="calc(env(titlebar-area-x, 0px) + env(viewport-segment-width 1 0, 17px))" height=10
+"#,
+    )
+    .unwrap();
+    let space = Constraints::from_points(1024., 600.).unwrap();
+    let mut session = exact_core_link::boot(plan, 1, space, StyleColumn::Web).unwrap();
+    let root = session.target("root").unwrap();
+    let mut update = |titlebar_area| {
+        let env = LayoutEnv {
+            viewport: [1024., 600.],
+            titlebar_area,
+            ..Default::default()
+        };
+        session.resize_env_sample(
+            &[root],
+            space,
+            Default::default(),
+            Sample::from_env(&env),
+            Some(env),
+            None,
+        )?;
+        let size = |name| {
+            let node = session.target(name).unwrap();
+            let [_, _, width, height] = session.reader().get(node).unwrap().frame();
+            (width, height)
+        };
+        Ok::<_, exact_core_plan::ActionError>(["bar", "offset", "bare", "sum", "mixed"].map(size))
+    };
+    let absent = [(450., 8.), (12., 17.), (900., 0.), (900., 10.), (17., 10.)];
+    assert_eq!(update(None).unwrap(), absent);
+    assert_eq!(
+        update(Some([78., 0., 822., 32.])).unwrap(),
+        [(822., 40.), (78., 0.), (822., 32.), (900., 10.), (95., 10.)]
+    );
+    for invalid in [-1., f32::NAN, f32::MAX] {
+        assert!(update(Some([0., 0., invalid, 0.])).is_err());
+    }
+    assert_eq!(
+        update(Some([0., 4.5, 0., 0.])).unwrap(),
+        [(0., 8.), (0., 4.5), (0., 0.), (0., 10.), (17., 10.)]
+    );
+    assert_eq!(update(None).unwrap(), absent);
+}
+
+#[test]
+fn open_line_height_tracks_pixels_factors_and_inherited_values() {
+    use exact_core_plan::{
+        Declaration::{Clear, Invalid, Set},
+        StyleValue::{Auto, Factor, Length, Rem},
+    };
+    use exact_plan::Value;
+    let plan = contract::compile(
+        r#"component App:
+  state height = 36
+  view:
+    text "A" line-height=`${height}px`
+"#,
+    )
+    .unwrap();
+    let line = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    use exact_core_plan::open_line_height as open;
+    assert!(exact_core_link::emit(&plan)
+        .unwrap()
+        .contains("LineHeights::PLAIN"));
+    let control = contract::compile(
+        r#"component App:
+  state size = 36
+  action resize:
+    size = size + 1
+  view:
+    column:
+      button "Grow" press=resize
+      text "A" font-size=(size * 0.5) line-height="13px"
+"#,
+    )
+    .unwrap();
+    let linked = exact_core_link::emit(&control).unwrap();
+    assert!(linked.contains("parse_scalar_open"));
+    assert!(!linked.contains("LineHeights::PLAIN"));
+    let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
+    for (value, expected) in [
+        (Value::str("0px"), Set(Length(0))),
+        (Value::str(" 40.5PX "), Set(Length(2592))),
+        (Value::str("1.25e1px"), Set(Length(800))),
+        (Value::str("40.0000001px"), Set(Length(2560))),
+        (Value::Number(0.), Set(Factor(0))),
+        (Value::Number(1.5), Set(Factor(1.5_f32.to_bits()))),
+        (Value::str("1.25REM"), Set(Rem(1.25_f32.to_bits()))),
+        (
+            Value::str("2.1267e37rem"),
+            Set(Rem(2.1267e37_f32.to_bits())),
+        ),
+        (Value::str("\t.15e1rem\n"), Set(Rem(1.5_f32.to_bits()))),
+        (Value::str(" NORMAL "), Set(Auto)),
+        (Value::str(""), Clear),
+        (Value::str("  "), Clear),
+        (Value::str(" unset "), Clear),
+        (Value::str("InHerit"), Clear),
+    ] {
+        assert_eq!(open(&value), Some(expected), "{value:?}");
+        assert_eq!(open(&value), full(&value), "{value:?}");
+    }
+    for word in ["1.1px", "33554432px"] {
+        let value = Value::str(word);
+        assert_eq!(open(&value), None);
+        assert_eq!(full(&value), None);
+    }
+    for word in [
+        "-1px", "40.px", "NaNpx", "1e999px", "40pxpx", "4é", "40%", "1.5",
+    ] {
+        let value = Value::str(word);
+        assert!(matches!(full(&value), Some(Invalid(_))), "{word}");
+        assert_eq!(open(&value), None, "{word}");
+    }
+    for word in [
+        "1.rem",
+        "1.e2rem",
+        "1.5rem\u{a0}",
+        "\u{b}1rem",
+        "1.5 rem",
+        "2.13e37rem",
+        "3e37rem",
+        "3.4028235e38rem",
+    ] {
+        use exact_core::style_ir::{literal, StylePropId};
+        let value = Value::str(word);
+        assert!(matches!(full(&value), Some(Invalid(_))), "{word:?}");
+        assert_eq!(open(&value), None, "{word:?}");
+        assert_eq!(
+            literal::value(StylePropId::LINE_HEIGHT, literal::Literal::Str(word)),
+            None,
+            "{word:?}"
+        );
+    }
+    for n in [-1., f64::NAN, f64::INFINITY, f64::MAX] {
+        assert_eq!(open(&Value::Number(n)), None);
+    }
+}
+
+#[test]
+fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
+    for (expression, required) in [
+        ("size", false),
+        ("`${size}px`", false),
+        ("`${size}REM`", true),
+        ("unit", true),
+        ("`${unit}m`", true),
+    ] {
+        let source = format!(
+            r#"component App:
+  state size = 2
+  state unit = "40px"
+  action change:
+    unit = size > 3 ? "1.5rem" : "1.5re"
+    size = size + 1
+  view:
+    column:
+      text "A" font-size=20 line-height={expression}
+      button "Go" press=change
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit(&plan).unwrap();
+        assert!(links.contains("LineHeights::PLAIN"), "{expression}");
+        assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
     }
 }

@@ -46,8 +46,8 @@ pub fn check_calls(fixture: &Fixture, runs: &[Run], fresh: &[Run]) -> Vec<String
                 fresh[index].effects()
             ));
         }
-        // Call 1 may spend less than call 2, never more (`pinned_ibex_spends_more_after_the_
-        // first_pumped_call`): a cache that call 1 fills makes call 1 the dearer.
+        // A first call can spend less fuel. Spending more would hide a cache
+        // whose first call does work skipped by later calls.
         let fuel_differs = if index == 0 {
             run.fuel > steady.fuel
         } else {
@@ -182,7 +182,8 @@ pub fn check_hardened(config: EngineConfig) -> Result<(), String> {
         let source = format!("{top_level}\n{PROBE}");
         let module =
             exact_js_ibex_compile::compile_module_graph("probe.mjs", &[("probe.mjs", &source)])
-                .map_err(|fault| fault.to_string())?;
+                .map_err(|fault| fault.to_string())?
+                .with_grants(exact_js_api::StatelessGrants::CLOCK);
         let mut engine = IbexEngine::new(config.clone())
             .map_err(|fault| fault.to_string())?
             .with_fixed_now_ms(0)

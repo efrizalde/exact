@@ -25,16 +25,16 @@ fn form_publication_reading() {
     std::fs::create_dir(&routed).unwrap();
     std::fs::copy(fixture().join("app.json"), routed.join("app.json")).unwrap();
     let mut routed_source =
-        String::from("routes nav\n  home \"/\" render=build\n  other \"/other\" render=build\n\n");
+        String::from("routes nav:\n  home \"/\" render=build\n  other \"/other\" render=build\n\n");
     routed_source.push_str(
         &source
             .replace(
-                "  view\n",
-                "  action follow(url: string)\n    nav = go(nav, url)\n\n  view\n",
+                "  view:\n",
+                "  action follow(url: string):\n    nav = go(nav, url)\n\n  view:\n",
             )
             .replace(
-                "    main\n",
-                "    main navigationKey=`${top(nav).id}` navigate=follow\n",
+                "    main:\n",
+                "    main navigationKey=`${top(nav).id}` navigate=follow:\n",
             ),
     );
     std::fs::write(routed.join("app.contract"), routed_source).unwrap();
@@ -202,14 +202,13 @@ fn cold_source(state: &Value) -> String {
 }
 
 fn retained_source(size: usize) -> String {
-    let rest = FORM_SOURCE.strip_prefix("component App\n").unwrap();
+    let (component, rest) = FORM_SOURCE.split_once('\n').unwrap();
     let mut source = format!(
-        r#"component App
+        r#"{component}
   state retained = "Kept"
-  action updateRetained
+  action updateRetained:
     retained = "Changed"
-{rest}      button press=updateRetained
-        text "Update retained values"
+{rest}      button "Update retained values" press=updateRetained
 "#
     );
     for id in 0..size {

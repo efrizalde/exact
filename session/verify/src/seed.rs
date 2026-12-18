@@ -2,9 +2,8 @@
 //! false with a counterexample a fresh session replays (LLP 1177.010 W1): the interim, which
 //! panics where the location table refuses a pushed URL, as it did before the router's check
 //! moved into the commit.
-use exact_core_engine::{Capability, CoreEngine, Declaration, Detail};
+use exact_core_engine::{Capability, CoreEngine};
 use exact_engine_api::*;
-use exact_scene::Tables;
 
 pub struct Panics(pub CoreEngine);
 
@@ -67,6 +66,17 @@ impl Engine for Panics {
 }
 
 impl exact_session::Carries for Panics {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        self.0.test_clock(step)
+    }
+
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        self.0.test_preference(name, value)
+    }
+
+    fn test_viewport(&mut self, size: Viewport, edges: SafeAreaInsets) -> Verdict {
+        self.0.test_viewport(size, edges)
+    }
     fn dispatch_type(
         &mut self,
         _: &str,
@@ -108,6 +118,9 @@ impl exact_session::Carries for Panics {
 }
 
 impl exact_session::Resolved for Panics {
+    fn read_engine(&self) -> &CoreEngine {
+        &self.0
+    }
     fn style_trace(
         &mut self,
         node: u32,
@@ -115,60 +128,17 @@ impl exact_session::Resolved for Panics {
     ) -> Result<exact_style_api::StyleTrace, String> {
         exact_session::Resolved::style_trace(&mut self.0, node, property)
     }
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        self.0.state(paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        self.0.state_schema()
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        self.0.screen()
-    }
-
-    fn resolved(&self) -> Result<Option<Tables>, String> {
-        self.0.walk()
-    }
 }
 
 impl exact_session::Provenance for Panics {
-    fn detail(&self, turn: u64) -> Option<Detail> {
-        self.0.detail(turn).cloned()
-    }
-    fn declared(&self, kind: Declaration, name: &str) -> Option<String> {
-        self.0.declared(kind, name).map(|p| p.to_string())
-    }
-    fn place(&self, source: Source) -> Option<String> {
-        exact_session::Provenance::place(&self.0, source)
-    }
-    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted> {
-        self.0.mounted(sites)
-    }
-    fn mounted_at(
-        &self,
-        at: &exact_session_host::SourcePosition,
-    ) -> Option<exact_session_host::Located> {
-        exact_session::Provenance::mounted_at(&self.0, at)
-    }
-    fn enclosing_callers(&self, use_id: u32) -> Option<Vec<exact_session_host::selection::Place>> {
-        exact_session::Provenance::enclosing_callers(&self.0, use_id)
-    }
     fn development_locations(&self) -> Option<exact_session::DevelopmentLocations<'_>> {
         None
     }
     fn plain_mounts(&self) -> Option<Vec<(u64, Vec<String>)>> {
         None
     }
-    fn scene(&self) -> Vec<exact_engine_api::Mounted> {
-        self.0.scene()
-    }
-    fn selection_scene(&self) -> Vec<exact_core_engine::SelectionMount> {
-        self.0.selection_scene()
-    }
     fn located(&mut self, kind: u8, id: u64) -> Option<String> {
         self.0.located(kind, id).map(|p| p.to_string())
-    }
-    fn excluded(&self, test_id: &str) -> Option<Vec<exact_core_engine::Exclusion>> {
-        self.0.excluded(test_id)
     }
 }
 

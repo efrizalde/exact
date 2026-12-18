@@ -146,3 +146,87 @@ fn seeded_window_needs_a_back_button_only_for_routes_or_dialogs() {
         window.destroy();
     }
 }
+
+#[test]
+fn seeded_large_package_prepares_the_display_on_the_caller() {
+    let caller = std::thread::current().id();
+    let serial = |bytes| {
+        let id = Package(bytes)
+            .prepare(
+                |_| Ok(std::thread::current().id()),
+                || panic!("eager display"),
+            )
+            .unwrap();
+        assert_eq!(id, caller);
+    };
+    serial(vec![0; (1 << 20) - 1]);
+    let mut pictures = vec![0; 128 * 1024];
+    pictures[64..72].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    serial(pictures.clone());
+    pictures[65536..65544].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    serial(pictures[1..].to_vec());
+    let id = Package(pictures)
+        .prepare(
+            |_| Ok(std::thread::current().id()),
+            || {
+                assert_eq!(std::thread::current().id(), caller);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_ne!(id, caller);
+
+    // Neither step may finish before both have started.
+    let limit = std::time::Duration::from_secs(5);
+    let (ready, reading) = std::sync::mpsc::channel();
+    Package(vec![0; 1 << 20])
+        .prepare(
+            |_| {
+                assert_ne!(std::thread::current().id(), caller);
+                let (resume, paused) = std::sync::mpsc::channel();
+                ready.send(resume).unwrap();
+                paused.recv_timeout(limit).unwrap();
+                Ok(())
+            },
+            || {
+                assert_eq!(std::thread::current().id(), caller);
+                reading.recv_timeout(limit).unwrap().send(()).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn seeded_large_package_reports_the_package_error_first() {
+    let run = |result: Result<u32, String>| {
+        Package(vec![0; 1 << 20]).prepare(|_| result.clone(), || Err("display".into()))
+    };
+    assert_eq!(run(Err("package".into())), Err("package".into()));
+    assert_eq!(run(Ok(42)), Err("display".into()));
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_window_measures_the_theme_unless_only_boxes_are_possible() {
+    use super::super::{text, Options};
+
+    let row = text::theme_row(false);
+    assert!(row > 0.);
+    for (child, expected) in [
+        ("view(width=10, height=10)", 0.),
+        (r#"text("Ready")"#, row),
+        (r#"input(aria-label="Title", bind=title)"#, row),
+        (r#"image "symbol:home""#, row),
+        ("if title != \"\":\n        text(title)", row),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state title = \"\"\n  view:\n    column:\n      {child}\n"
+        ))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let app = api::describe(dir.path(), &plan, false).unwrap();
+        let options = Options::single(&app, &plan, LaunchUrl::default(), false);
+        assert_eq!(text::theme_row(options.boxes_only), expected, "{child}");
+    }
+}

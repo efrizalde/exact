@@ -216,6 +216,9 @@ mod gesture;
 #[path = "appearance/paint.rs"]
 mod paint;
 
+#[path = "appearance/glass_buttons.rs"]
+mod glass_buttons;
+
 #[test]
 #[ignore = "exercises SceneContent hitTest on navigation routes and modal sheets on an iOS simulator"]
 fn scene_content_hit_testing_on_routes_and_sheets() -> Result<()> {
@@ -289,7 +292,26 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
     if CommandLine.arguments.contains("--omit-fade-shadow") { return [] }
     return view.shadows[id] ?? []
 }
-func syncBoxShadowTransformHook(_: SessionView, _: UInt32, _: CATransform3D) {}
+@MainActor func syncBoxShadowTransformHook(_ view: SessionView, _ id: UInt32, _ matrix: CATransform3D) {
+    if matrix.m43 != 0 && CommandLine.arguments.contains("--omit-translation-shadow") { return }
+    for shadow in view.shadows[id] ?? [] { shadow.transform = matrix }
+}
+final class TranslationLayer: CALayer {
+    var readsSinceWrite = 0
+    override var transform: CATransform3D {
+        get {
+            readsSinceWrite += 1
+            return super.transform
+        }
+        set {
+            super.transform = newValue
+            readsSinceWrite = 0
+        }
+    }
+}
+final class TranslationBox: UIView {
+    override class var layerClass: AnyClass { TranslationLayer.self }
+}
 func reapplyMotionTransformsHook(_: SessionView, _: SceneRevision) {}
 func presentsTransforms(_: SessionView) -> Bool { true }
 
@@ -304,6 +326,14 @@ func applyTextAreaGate(_: SessionView, _: UIView, enabled: Bool, node: ExactScen
 func isSceneScrollSurface(_ view: UIView) -> Bool {
     view is SceneScroll && !CommandLine.arguments.contains("--scroll-surface-occludes")
 }
+@MainActor func hasMenuInteraction(_ view: UIView) -> Bool {
+    view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction }
+}
+final class MenuDelegate: NSObject, UIContextMenuInteractionDelegate {
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? { nil }
+}
 
 func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
     var count = 0
@@ -316,6 +346,7 @@ final class HoverEvent: UIEvent {
 }
 
 final class Snapshot {
+    let entries: [ExactSceneEntry] = []
     let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     deinit { raw.deallocate() }
     var nodesMap: [UInt32: ExactSceneNode] = [:]
@@ -370,6 +401,13 @@ final class Snapshot {
     }
 }
 
+// The fixture presents the sheet directly, outside the route stack.
+struct ProbeSheets {
+    func group(of nav: UINavigationController) -> UInt32? { nil }
+    let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
+    let navigation: [UInt32: UINavigationController] = [:]
+}
+
 final class DialogStub {
     func coversAccessibility(of controller: UIViewController?) -> Bool { false }
     func hostController() -> UIViewController? { nil }
@@ -392,7 +430,10 @@ final class SessionView: UIView {
     var paintCache: [ObjectIdentifier: LayerPaint] = [:]
     var inkCache: [UInt64: UIColor] = [:]
     var paintOrderNodes = Set<UInt32>()
-    func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }
+    func isNonInteractiveTextView(_ view: UIView) -> Bool {
+        if CommandLine.arguments.contains("--unconditional-label-gate") { return view is UILabel }
+        return view is UILabel && !hasMenuInteraction(view)
+    }
     func takePooledLayer() -> CALayer? { nil }
     func poolRemovedLayer(_ layer: CALayer) { layer.removeFromSuperlayer() }
     func frameLayer(_ layer: CALayer, _ rect: CGRect) { layer.frame = rect }
@@ -401,6 +442,10 @@ final class SessionView: UIView {
     }
     var navigation: [UInt32: UINavigationController] = [:]
     let dialogues = DialogStub()
+    let modals = ProbeSheets()
+    func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
+        fatalError("unexpected sheet dismissal")
+    }
     var started = false
 
     func dispose() {}
@@ -650,6 +695,55 @@ final class SessionView: UIView {
         check(gradient.superlayer == nil, "none retained the gradient")
     }
 
+    private struct PoseDelta: SceneRevision {
+        let table: SceneArray
+        let row: UnsafeRawPointer
+        func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
+            guard array == table else { return nil }
+            count = 1
+            return row
+        }
+    }
+
+    private func checkTranslation(_ check: (Bool, String) -> Void) {
+        let id: UInt32 = 89
+        let box = TranslationBox()
+        let surface = box.layer as! TranslationLayer
+        let shadow = CALayer()
+        views[id] = box
+        shadows[id] = [shadow]
+        defer {
+            retireTransform(id)
+            views.removeValue(forKey: id)
+            shadows.removeValue(forKey: id)
+            layers.removeValue(forKey: id)
+        }
+        let presenter = TransformHost.ensure(on: self)
+        func move(_ x: Float, _ y: Float, _ z: Float) {
+            var row = ExactSceneTransform()
+            row.node = id
+            row.scale = 1
+            row.tx = x
+            row.ty = y
+            row.tz = z
+            withUnsafePointer(to: &row) { p in
+                presenter.applyDelta(PoseDelta(table: .transforms, row: UnsafeRawPointer(p)), on: self)
+            }
+            check(surface.readsSinceWrite == 0, "translation read the layer transform back")
+            let target = CATransform3DMakeTranslation(CGFloat(x), CGFloat(y), CGFloat(z))
+            check(CATransform3DEqualToTransform(surface.transform, target), "translation missed the view")
+            check(CATransform3DEqualToTransform(shadow.transform, target), "translation missed the shadow")
+            if let paint = layers[id] {
+                check(CATransform3DEqualToTransform(paint.transform, target), "translation missed the paint")
+            }
+        }
+        move(-2, 3, 0)
+        layers[id] = CALayer()
+        move(0, 0, 0.5)
+        move(0, 0, 0)
+        check(!presenter.release(id), "identity kept the translation active")
+    }
+
     private func checkScalePivot(_ s: Snapshot, _ check: (Bool, String) -> Void) {
         let id: UInt32 = 88
         let box = UIView(frame: CGRect(x: 0, y: 0, width: 240, height: 80))
@@ -784,17 +878,9 @@ final class SessionView: UIView {
               "first gesture sample lost the opacity")
         check(shadow.affineTransform() == pose,
               "outer shadow missed the first gesture sample")
-        struct Removal: SceneRevision {
-            let row: UnsafeRawPointer
-            func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
-                guard array == .removals else { return nil }
-                count = 1
-                return row
-            }
-        }
         var removal = ExactSceneRemoval(key: UInt64(id), table: SceneTable.transform.rawValue)
         withUnsafePointer(to: &removal) { pointer in
-            presenter.applyDelta(Removal(row: UnsafeRawPointer(pointer)), on: self)
+            presenter.applyDelta(PoseDelta(table: .removals, row: UnsafeRawPointer(pointer)), on: self)
         }
         CATransaction.flush()
         check(shadow.draws == 1, "gesture shadow did not draw with the frame")
@@ -911,6 +997,7 @@ final class SessionView: UIView {
             return
         }
 
+        checkTranslation(check)
         checkParagraph(s, check)
         checkGradient(s, check)
         checkScalePivot(s, check)
@@ -1011,6 +1098,55 @@ final class SessionView: UIView {
         let hitRouteUnder = window.hitTest(center(of: rHover, in: window), with: nil)
         check(hitRouteUnder === rUnder || hitRouteUnder?.isDescendant(of: rUnder) == true,
               "route hover UILabel swallowed touch instead of hitting button behind: got \(String(describing: hitRouteUnder))")
+        let menuDelegate = MenuDelegate()
+        let plainLabel = UILabel(frame: rUnder.frame)
+        plainLabel.tag = 18; plainLabel.text = "Plain Menu"
+        s.add(18, parent: 10, kind: .text, flags: 0, frame: plainLabel.frame, opacity: 1, interactive: 1)
+        views[18] = plainLabel; routeContent.addSubview(plainLabel)
+        let menuBox = SceneBox(frame: rUnder.frame)
+        menuBox.host = self; menuBox.tag = 19
+        s.add(19, parent: 10, kind: .box, flags: 0, frame: menuBox.frame, opacity: 1, interactive: 1)
+        views[19] = menuBox; routeContent.addSubview(menuBox)
+        for (kind, makeMenu): (String, () -> UIInteraction) in [
+            ("edit", { UIEditMenuInteraction(delegate: nil) }),
+            ("context", { UIContextMenuInteraction(delegate: menuDelegate) }),
+        ] {
+            for (tag, target, name, baseFlags): (UInt32, UIView, String, UInt32) in [
+                (15, rHover, "hover label", SceneFlag.nativeHover),
+                (18, plainLabel, "plain label", 0),
+                (19, menuBox, "box", 0),
+            ] {
+                let isBox = target is SceneBox
+                plainLabel.isHidden = target !== plainLabel
+                menuBox.isHidden = target !== menuBox
+                rHover.isHidden = target !== rHover
+                s.nodesMap[tag]?.flags = baseFlags
+                s.effects[tag]?.interactive = 1
+                applyNativeAppearance(tag)
+                let pt = center(of: target, in: window)
+                check(window.hitTest(pt, with: nil) === rUnder, "\(name) blocked button before \(kind) menu")
+                let menu = makeMenu()
+                target.addInteraction(menu)
+                applyNativeAppearance(tag)
+                check(window.hitTest(pt, with: nil) === target, "\(name) with \(kind) menu lost touch hit")
+                s.effects[tag]?.interactive = 0
+                applyNativeAppearance(tag)
+                check(window.hitTest(pt, with: nil) === rUnder, "\(name) with interactive=0 and \(kind) menu stole touch")
+                s.effects[tag]?.interactive = 1
+                s.nodesMap[tag]?.flags = baseFlags | SceneFlag.disabled
+                applyNativeAppearance(tag)
+                check(window.hitTest(pt, with: nil) === rUnder, "disabled \(name) with \(kind) menu stole touch")
+                s.nodesMap[tag]?.flags = baseFlags
+                target.removeInteraction(menu)
+                applyNativeAppearance(tag)
+                check(window.hitTest(pt, with: nil) === rUnder, "\(name) kept stealing touch after removing \(kind) menu")
+                if !isBox && baseFlags == 0 {
+                    check(!target.isUserInteractionEnabled, "plain label kept interaction enabled after removing \(kind) menu")
+                }
+            }
+        }
+        plainLabel.removeFromSuperview(); menuBox.removeFromSuperview(); rHover.isHidden = false
+        withExtendedLifetime(menuDelegate) {}
         let hitRouteRestored = window.hitTest(center(of: rRestored, in: window), with: nil)
         check(hitRouteRestored === rRestored || hitRouteRestored?.isDescendant(of: rRestored) == true,
               "route pointer-events:auto child inside pointer-events:none parent unhittable: got \(String(describing: hitRouteRestored))")
@@ -1210,12 +1346,23 @@ final class SessionView: UIView {
                 serde_json::json!(["the outer shadows did not follow the highlight opacity"]),
             ),
             (
+                &["--omit-translation-shadow"][..],
+                serde_json::json!(["translation missed the shadow"]),
+            ),
+            (
                 &["--omit-gesture-shadow"][..],
                 serde_json::json!(["outer shadow missed the first gesture sample"]),
             ),
             (
                 &["--scroll-surface-occludes"][..],
                 serde_json::json!(["front scroller hides overflowing control behind it"]),
+            ),
+            (
+                &["--unconditional-label-gate"][..],
+                serde_json::json!([
+                    "plain label with edit menu lost touch hit",
+                    "plain label with context menu lost touch hit",
+                ]),
             ),
         ] {
             let _ = fs::remove_file(device.documents(&product)?.join("result.json"));

@@ -19,7 +19,7 @@ enum Place {
     Read,
     /// Called by a solver inside the job's own poll, and by nothing between two.
     Within,
-    /// Made by a caller before there is a job, or for a check of its own.
+    /// Used to configure a job before it runs, or for a separate check.
     Outside,
 }
 use Place::*;
@@ -49,6 +49,8 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "txn_set_shared_style",
             "txn_set_leaf",
             "txn_set_text",
+            "txn_set_text_style",
+            "txn_set_paragraph_limit",
             "txn_reparent",
             "mark_dirty",
             "intern_calc",
@@ -66,6 +68,8 @@ const PLACES: &[(&str, Place, &[&str])] = &[
         &[
             "arena",
             "tree",
+            "with_lines",
+            "published_child",
             "accepted_root",
             "accepted_fragment",
             "accepted_child_layout",
@@ -76,7 +80,11 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "state_text",
         ],
     ),
-    ("LayoutJob", Outside, &["compare_observations"]),
+    (
+        "LayoutJob",
+        Outside,
+        &["compare_observations", "set_shaper"],
+    ),
     // The job's own calls under its trait.
     ("Job", Outside, &["step", "deliver_shaping", "cancel"]),
     ("LiveJob", Read, &["releases"]),
@@ -151,6 +159,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "obs_mark",
             "last_serial",
             "prev_serial",
+            "has_caches",
             "lookup_cached",
             "bookmark_dirty",
             "bookmark_overlays",
@@ -192,7 +201,21 @@ const PLACES: &[(&str, Place, &[&str])] = &[
     ),
     ("CoreLayoutDriver", Read, &["solver_box", "state_text"]),
     ("LayoutDriver", Operation, &["unmount"]),
-    ("LayoutDriver", Outside, &["set_text_source"]),
+    (
+        "LayoutDriver",
+        Outside,
+        &["set_text_source", "set_native_button_sizing"],
+    ),
+    (
+        "LayoutDriver",
+        Read,
+        &[
+            "view_regions",
+            "scroll_padding",
+            "glyph_lines",
+            "glyph_lines_styled",
+        ],
+    ),
     (
         "LayoutDriver",
         Part,
@@ -203,6 +226,16 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "set_style",
             "set_text",
             "set_text_runs",
+            "set_and_retain_style",
+            "set_markdown",
+            "set_text_reservation",
+            "set_button_symbol",
+            "set_root_font",
+            "set_owner",
+            "set_view_regions",
+            "remeasure_text",
+            "tight_text_width",
+            "set_env_revision",
             "set_kind",
             "set_intrinsic_size",
             "set_table_span",

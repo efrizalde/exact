@@ -378,6 +378,7 @@ grow = [
   [19, "Scope local edge reads and requested region aliases to positioned route sheets (LLP 1263.000 D2)."],
   [10, "Observe the CSS bottom band for selected viewport reads without a window resize (LLP 1263.000 D2)."],
   [34, "Share one observer across selected document edges and preserve fractional CSS insets (LLP 1263.000 D2)."],
+  [99, "Clip covered route panes and restore focus and pointer input on traversal (LLP 1172.007.000 D6)."],
 ]
 
 [[piece]]
@@ -392,6 +393,9 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [1, "Verify Linux collection menu presenters during packaging (LLP 1231.000 D15)."],
+  [2, "Verify collection field support before publishing a Linux application (LLP 1231.000 D10)."],
+  [2, "Verify the selected Linux presenter before publishing a routed device collection (LLP 1231.000 D10)."],
   [1, "Preserve the window service policy when adding gestures (LLP 1231.000 D9)."],
   [3, "Distinguish public activity feeds from local windows in check and build output (LLP 1231.000 D30)."],
   [19, "Package the live drawing presenter and publish its evolution contract (LLP 1231.000 D30)."],
@@ -626,6 +630,7 @@ grow = [
   [14, "Require a linked host for authored scroll policies (LLP 1263.000 D5)."],
   [14, "Require a linked UIKit writer for authored margins (LLP 1263.000 D5.2)."],
   [1, "Select the per-app controller margin writer (LLP 1263.000 D5.3)."],
+  [226, "Derive PRODUCT_NAME and NFC Unicode XID Swift module names, ICU case-folded APFS checks, XML 1.0 plist validation for linked and stamped bundles, manifest_display_entry, and parameterized UISceneDelegateClassName."],
 ]
 
 [[piece]]
@@ -635,6 +640,25 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [10, "Match UIKit and layout edges at fractional insets and share list clearance across galleries in one update (LLP 1245.000 S3)."],
+  [7, "Keep a clamped gallery reader distinct from the last card within the UIKit edge tolerance (LLP 1245.000 S3)."],
+  [-6, "Share the UIKit content and indicator remainder calculation and preserve the native inspector end (LLP 1245.000 S3)."],
+  [19, "Apply UIKit list clearance before sizing nested galleries as the list gains or loses travel (LLP 1245.000 S3)."],
+  [6, "Select both ordinary UIKit label classes for scroll row translations (LLP 1245.000 S3)."],
+  [19, "Reuse unchanged UIKit row content when an inset moves direct scroll children (LLP 1245.000 S3)."],
+  [77, "Keep the selected list under the large navigation bar with a full native clip (LLP 1245.000 S3)."],
+  [15, "Let UIKit place the large title again when the selected scroll view moves (LLP 1245.000 S3)."],
+  [10, "Keep the resting list at UIKit’s adjusted top when a controller selects it (LLP 1245.000 S3)."],
+  [63, "Keep a full-window controller and its retained frames in the UIKit rotation transaction (LLP 1245.000 S3)."],
+  [9, "Keep the UIKit reader in place when padding replaces an authored scroll inset (LLP 1245.000 S3)."],
+  [141, "Present an unselected calendar, share picker delivery and link date and time independently (LLP 1172.001)."],
+  [11, "Preserve the gallery reader as a sidebar changes width and UIKit leaves an exact fit (LLP 1245.000 S3)."],
+  [21, "Apply the pushed page’s measured layout before the bar settles and keep the hold on Back navigation (LLP 1245.000 S3)."],
+  [17, "Track queued native view callbacks and detach a reused Mac container until its new viewport is ready (LLP 1252)."],
+  [19, "Keep the UIKit inspector reader through padding changes and recover partial travel during a fold (LLP 1245.000 S3)."],
+  [176, "Publish the displayed detail column, queue inspector and geometry reports, and acknowledge released allocations even on an idle turn (LLP 1250.001 D2)."],
+  [4, "Distinguish horizontal document growth from safe-area padding when preserving a reader (LLP 1245.000 S3)."],
+  [9, "Refresh mounted controllers on a viewport fit revision even on pages without scroll views (LLP 1245.000 S3)."],
   [12, "Refresh mounted UIKit owners on a change of scroll fit, sharing the keyboard report walk (LLP 1245.000 S3)."],
   [6, "Keep UIKit pop gestures on an enabled replacement Back item while respecting horizontal scroll views (LLP 1172.007 E7)."],
   [7, "Select paragraph styles for Markdown labels even without font declarations (LLP 1186.005 D1)."],
@@ -1347,9 +1371,20 @@ grow = [
   [10, "Protect covered UIKit edges from signed scroll margins without changing travel (LLP 1263.000 D5.1)."],
   [20, "Read UIKit travel on the axis of the authored scroll listener (LLP 1172.002 E7)."],
   [4, "Restore a clamped strip as UIKit regains travel without side insets (LLP 1245.000 S3)."],
+  [15, "Read the latest UIKit strip position before another width change can mask a swipe (LLP 1245.000 S3)."],
   [22, "Use the mounted search editor’s keyboard and correction defaults when the app leaves them open (LLP 1263.002 D1)."],
   [42, "Reveal an inline editor’s native caret when a docked keyboard changes the visible area (LLP 1263.002 D2)."],
   [12, "Keep the material on the text view’s bounds and leave its scrolling content under UIKit (LLP 1053.000)."],
+  [51, "Anchor live monotonic uptime at session creation with IEEE-754 deadline rounding guards across captured, worker, and canvas Apple Ibex sessions."],
+  [333, "Derive linked Apple app bundle, executable, and Swift module names from the manifest, classify Mach-O nm symbols via swift-demangle without module-prefix false hits, preserve dotted dSYM paths, preserve rerun argv on linked findings, and attribute confirmed Swift objects in link-map ledgers."],
+  [205, "Sort declared sheet detents for UIKit, keep bar refresh (via selected hook) and readout animations off frame acknowledgments, and share container autoresizing masks between NativeMount and TabBarHost."],
+  [157, "Keep UIKit configured button state, disabled fills, blank large titles across chrome and arranged panes, and selected context or edit menu hit targets sound."],
+  [181, "Mount passive header status readouts as custom UIKit bar items via plan-selected ChromeReadout hooks, preserve their accessibility, announcements, and lifecycle across updates, uncover, controller pruning, and removals, and invalidate the bar when a node leaves."],
+  [223, "Keep realized UIKit tab stacks attached, populate bar items before push, nominate a lone native root scroll view, and skip full route placement on fixed-bounds cover inset updates."],
+  [651, "Animate same-display FoldHost posture and separating transitions in one UIKit spring transaction with transaction-delegate frame capture, verified per-key animation identity, pre-mutation paint-layer springs, policy- and recognizer-aware zero-cost fold-gated height/drag/recycle handoffs, active target reconciliation, visibility chain checks, and Links.swift wiring."],
+  [38, "Restore the reading position clipped by an attached UIKit inspector (LLP 1245.000 S3)."],
+  [9, "Select nearby photo reads only for the image session with list reports (LLP 1240.005 D2.3)."],
+  [-66, "Share native string lookups and transfer the saved lines to the AppKit Markdown reader (LLP 1186.005 D1)."],
 ]
 
 [[piece]]
@@ -1360,6 +1395,7 @@ interface = "session/api/src/lib.rs"
 interim = "session/host/engine"
 ceiling = 31500
 grow = [
+  [1, "Identify field events separately from edits in the session record (LLP 1231.000 D10)."],
   [25, "Report missing hostless provider answers without issuing a receipt (LLP 1172.025 A8)."],
     [82, "Resolve session paths without storage work and prepare shared storage only at origin startup."],
     [136, "Resolve the session socket, select the carrier from plan rows, check the collection identity before building the carrier, and observe publication after the writer drains."],
@@ -1414,6 +1450,10 @@ grow = [
   [109, "Check authored state paths on committed turns without advancing the app clock (LLP 1172.025.000)."],
   [138, "Report refused turns and unexpected request failures across authored reloads (LLP 1172.025.000)."],
   [64, "Resolve the authored epoch and time zone once for ordinary and collection tests, including reloads (LLP 1172.025.000 §1.1)."],
+  [119, "Compare lists and options in one committed read and report the first differing item in authored tests (LLP 1172.025.000 §1.3)."],
+  [36, "Share host requirements between authored replay and verification and report unavailable pointer input separately from a failed assertion."],
+  [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
+  [29, "Validate and install stored root settings before an authored test first opens its app (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -1423,6 +1463,20 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [76, "Read ordered text commands and drain them independently of collection dialogs (LLP 1231.000 D22)."],
+  [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
+  [61, "Share mounted focus listeners across native responders, shown fields and companion actions (LLP 1231.000 D27)."],
+  [119, "Sequence displayed dialog commands and preserve accepted writes through cancellation and close (LLP 1231.000 D23)."],
+  [29, "Check the shown file declaration and decode its Picked list in the collection turn (LLP 1231.000 D22)."],
+  [159, "Record shown form edits and recheck the live choice before change in the same turn (LLP 1231.000 D22)."],
+  [69, "Deliver captured field actions as recorded turns with a displayed target and a collection verdict (LLP 1231.000 D10)."],
+  [22, "Cover two AppKit clip movements before a list can report velocity and bound the extra rows at both edges (LLP 1270.005)."],
+  [4, "Publish named scroll clearance with the default fit and reproject the active inspector at its current width (LLP 1245.000 S3, LLP 1263.001 D1)."],
+  [5, "Close a collection dialog on hosts without dialog event handlers (LLP 1231.000 D23)."],
+  [35, "Deliver ordered file selections through the live form control in Core (LLP 1231.000 D22)."],
+  [74, "Use the active split projection for AppKit and order inspector attachment and column samples with input (LLP 1263.001 D1)."],
+  [66, "Share civil date and wall time validation with the desktop form reader (LLP 1231.000 D22)."],
+  [10, "Publish window fit only for the document root while keeping local inset rows on each view (LLP 1245.000 S3)."],
   [-5, "Resolve the bound navigation bar for pages and sheets in the same pass (LLP 1245.000 S3)."],
   [53, "Distinguish an unconditional router pop from a press that must run before UIKit can leave a visit (LLP 1172.023.000 R10)."],
   [37, "Read live lift styles independently of the offered item and share native background roles (LLP 1263.003)."],
@@ -2085,6 +2139,7 @@ grow = [
   [51, "Resolve presentation and edge clearance from mounted panes for layout and scene publication (LLP 1263.001 D1 and D2)."],
   [7, "Keep a clipped vertical overflow out of horizontal strips while preserving short native documents (LLP 1172.023.000 §9)."],
   [16, "Expose the root state carry rule and resolve delivery checks only for the live GTK table (LLP 1231.000 D30)."],
+  [-17, "Pass intrinsic width and height directly to the box solvers (LLP 1244 D2)."],
   [198, "Stage retained byte charges, cached field values, and observed reads when refreshing keyed leaf host styles."],
   [27, "Retire stale draw versions and publish the replacement backings together on a scale change (LLP 1231.000 D30)."],
   [3, "Retain the default paint flags for a compact inspector route (LLP 1263.001 D1)."],
@@ -2111,6 +2166,9 @@ grow = [
   [5, "Keep controller minimum policy independent of view promotion and layout (LLP 1263.000 D5.3)."],
   [13, "Publish listener axes with native scroll extents including short documents (LLP 1172.002 E7)."],
   [10, "Keep explicit keyboard and autocorrection requests distinct from implicit search field hints (LLP 1263.002 D1)."],
+  [13, "Project passive leaf header status readouts into ChromeItem rows with bit 5."],
+  [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
+  [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -3025,6 +3083,7 @@ seeded = "cargo test -p exact-layout-block -p exact-layout-grid --tests -- --exa
 interface = "layout/api/src/lib.rs"
 ceiling = 59000
 grow = [
+  [77, "Translate independent scroll rows and recompute the range after vertical padding changes (LLP 1186.001 W8D)."],
   [375, "Add no_std + alloc support and single-pass natural block-row layout (LLP 1190 C8/C9)."],
   [84, "Resume deterministic shaping after a failed reply and keep atomic fragments in a tree."],
   [32, "Bound font fallback requests and resume the line cursor across failed shape replies."],
@@ -3089,6 +3148,7 @@ grow = [
   [19, "Check that a fixed button supplies the width and local origin of a Tier 2 text caption (LLP 1186)."],
   [111, "Reuse independent block rows on height-only scrollport changes. LLP 1245.000."],
   [262, "Match small sets of displaced fragments before ordering their parents, account for page changes and check bounded storage and live descendants (LLP 1186 E10)."],
+  [-24, "Share intrinsic size checks across flex paths and resolve measured leaves at their used width (3 fewer lines and 21 unused, LLP 1244 D2)."],
 ]
 
 [[piece]]
@@ -3203,7 +3263,7 @@ check = "cargo test -p exact-secrets --features desktop"
 seeded = "cargo test -p exact-secrets --features desktop seeded_"
 interface = "secrets/src/lib.rs"
 ceiling = 1500
-grow = [[132, "Confirm directory attachments on each lease and guard staged credential installation"], [149, "Pin ordinary reads, confirm ancestor links on deletion, and repair credential directories without trusting exposed entries"], [150, "Validate opened credential directories and confirm missing-store ancestry"], [144, "Persist credential directory refusals, validate leaf descriptors, and confirm write ancestry"], [286, "Fence held credentials by directory birth, permissions, and durable attachment, and preserve search-only reads"], [100, "Verify credential attachment and staged files through installation, and recover private directory permissions"], [222, "Persist credential exposure across moves and confirm readiness and ordinary writes durably"], [63, "Keep exposure markers from other writers and flush new Windows store directories durably"], [13, "Treat a sticky credential directory as exposed and skip refused Windows flushes of directories the store did not create"], [9, "Report a refused flush of a directory given a new entry as unknown durability"], [17, "Refuse trailing parent steps before path collapse and avoid Instant::now() on wasm32 memory leases"], [19, "Ask for the OAuth lease without waiting in every store, so a pump never stalls on another holder's lease (LLP 1172.009 E15)"], [49, "Hold a named flight over the OAuth store apart from its lease, which the platform lets go with its process, so one refresh of a token is out across every handle however long it takes (LLP 1146 D2)"], [-131, "Move the Apple Keychain store to the opt-in sign-in unit apple/auth (P9) and share the lease wait"], [414, "Consolidate modules/desktop-secrets into feature-gated secrets::desktop (moved from modules, zero net source growth)"], [-222, "Retire unused secrets/broker feature (decoupling exact-secrets from retired exact-data and exact-data-seam)"], [503, "Percent-encode SecretScope canonical names, parse Android backup-exclusion XML cleanly, harden JournaledFileFallback locking/atomic writes and OAuthFileStore::try_flight pinning/cleanup, and validate Windows blob bounds/UTF-8."], [322, "Select the Linux credential provider once and lease Secret Service records across processes (LLP 1231.000 D23)."]]
+grow = [[132, "Confirm directory attachments on each lease and guard staged credential installation"], [149, "Pin ordinary reads, confirm ancestor links on deletion, and repair credential directories without trusting exposed entries"], [150, "Validate opened credential directories and confirm missing-store ancestry"], [144, "Persist credential directory refusals, validate leaf descriptors, and confirm write ancestry"], [286, "Fence held credentials by directory birth, permissions, and durable attachment, and preserve search-only reads"], [100, "Verify credential attachment and staged files through installation, and recover private directory permissions"], [222, "Persist credential exposure across moves and confirm readiness and ordinary writes durably"], [63, "Keep exposure markers from other writers and flush new Windows store directories durably"], [13, "Treat a sticky credential directory as exposed and skip refused Windows flushes of directories the store did not create"], [9, "Report a refused flush of a directory given a new entry as unknown durability"], [17, "Refuse trailing parent steps before path collapse and avoid Instant::now() on wasm32 memory leases"], [19, "Ask for the OAuth lease without waiting in every store, so a pump never stalls on another holder's lease (LLP 1172.009 E15)"], [49, "Hold a named flight over the OAuth store apart from its lease, which the platform lets go with its process, so one refresh of a token is out across every handle however long it takes (LLP 1146 D2)"], [-131, "Move the Apple Keychain store to the opt-in sign-in unit apple/auth (P9) and share the lease wait"], [414, "Consolidate modules/desktop-secrets into feature-gated secrets::desktop (moved from modules, zero net source growth)"], [-222, "Retire unused secrets/broker feature (decoupling exact-secrets from retired exact-data and exact-data-seam)"], [503, "Percent-encode SecretScope canonical names, parse Android backup-exclusion XML cleanly, harden JournaledFileFallback locking/atomic writes and OAuthFileStore::try_flight pinning/cleanup, and validate Windows blob bounds/UTF-8."], [322, "Select the Linux credential provider once and lease Secret Service records across processes (LLP 1231.000 D23)."], [139, "Recheck pinned Secret Service locks without repeated directory flushes and retain full recovery for changed locks (LLP 1231.000 D23)."]]
 
 [[piece]]
 path = "fs"
@@ -3389,6 +3449,7 @@ grow = [
   [44, "Borrow Android text on measurement hits and retain recent labels in the bounded session table (LLP 1172.001 E13)."],
   [294, "Sample committed layout boxes for painting, touch and accessibility in apps that select Android layout motion (LLP 1172.012 E4)."],
   [181, "Deliver committed clipboard writes in order and discard requests from a previous foreground session."],
+  [211, "Seed and refresh standalone Android exactTime wall clock, UTC offset, time zone, and locale behind P9 exact_wall_clock (LLP 1027.000.000)."],
 ]
 
 [[piece]]
@@ -3404,7 +3465,9 @@ grow = [
   [196, "Generate and verify the app's VIEW filters and matching route templates (LLP 1172.008.003 D4)."],
   [348, "Link namespaced AAR resources and check release DEX identity (LLP 1172.008.003 D3 and D6)."],
   [950, "Select app libraries, compile the public API and verify Android release packages (LLP 1172.008.003 D3)."],
-  [13, "Give the release wrapper and staged plan precedence in Cargo."], [42, "Bind the wrapper and handle both Cargo plan settings in 41 lines, with one line from the integrated catalogue check."], [14, "Read the Cargo plan setting from the resolved env table as JSON."], [2, "Take the app and ceiling an APK is built from, and the manifest its library is exported for."], [30, "Sign an APK only when Hello's build script admitted the plan it stages."], [2, "Enable android+relr dynamic relocation packing in android/tool/src/build.rs."], [215, "Link opt-in delivery through exact-android-hello, measure it against its own ledger row, and build it hourly, per LLP 1172.014."], [14, "Link the manifest the app's resolved module slices contribute to, per LLP 1172.008 E10."], [568, "Package the game: ExactSurfaceActivity, libexact_surface.so linked for Android, and each game's baked Vulkan bundle as an asset, signed with a development key kept outside the tree, made owner-only and never the published package, and verified from the signed package's own entries by name, storage, the Activity's class, bundle framing and the host's decode, load alignment, exports and needed libraries, badging with target API 35, and signature, per LLP 1183.014 N11, N12, N13."], [1, "Pass --cfg=exact_baked_shaders when building release libexact_surface.so (LLP 1221.000 D3.1)."], [594, "Add two-stage, race-free, non-circular verify-hybrid command and W1 tests for hybrid and embedded-world APKs (LLP 1224.000 D3)."], [16, "Hold the game's sole Activity in the display's natural orientation and refuse a signed package with missing/rotating orientation or duplicate activity/application elements, read through one manifest-tree attribute reader shared with the native-extraction check (LLP 1183.014 N7)."], [9, "Admit the local-dev origin rewrite asset in a hybrid APK only with --allow-cleartext (LLP 1224.000 D3)."], [413, "Add canonical fail-closed app.json worlds parser, gen-world-table generator, cross-world symbol isolation checks, and W1 tests (LLP 1225.001 D2)."], [85, "LLP 1226.001 D3: Android world_table and hybrid_verify support for opt-in EXASBND1 world assets"], [14, "LLP 1227 D3: wire open_aaudio_stream into generated exact-android-world-table Library::open_audio"], [1, "Name libaaudio.so among the libraries the platform provides to the game package, which links it since AAudio landed (LLP 1183.014 N13)."], [2, "LLP 1232.002 D2: refuse raw @compute and @workgroup_size WGSL markers in Android hybrid release binaries in android/tool/src/hybrid_verify.rs."], [10, "Widen Android hybrid_verify.rs WGSL markers with 10 high-specificity binding and helper tokens (LLP 1233.000 D1.6)."], [50, "Allow hybrid APK verification to fall back from Android platform TARGET_SDK to the highest installed platforms/android-N (N >= TARGET_SDK) while preserving the strict pin for Hello and game builds."], [40, "Allow bundled local image assets under assets/app_assets/ in hybrid APK verification with preserved <=16 non-image entry bound, uncompressed-size empty check, and path traversal/extension validation."], [19, "LLP 1239 D3: support [package.metadata.exact.world] capabilities = true in android/tool/src/world_table.rs."], [7, "LLP 1239 D3: dispatch vector-swarm Vulkan shader bundle verification in android/tool/src/hybrid_verify.rs."], [37, "Add gen-launch-exls CLI and hybrid_verify.rs EXLS v1 allowlist, digest verification, and P9 zero-launch enforcement (LLP 1240.002 D3)."], [7, "LLP 1244 D1: verify P9 zero-world DEX isolation for ExactWorldGlyphs in android/tool/src/hybrid_verify.rs."], [1, "Dispatch chronobounce Vulkan shader bundle verification in android/tool/src/hybrid_verify.rs."], [38, "Allow uncompressed bundled .mp4/.m4v assets under assets/app_assets/ with per-clip and total size caps and seeded tests in android/tool/src/hybrid_verify.rs (LLP 1042)."], [48, "Allow uncompressed bundled .ttf/.otf font assets and JSON-validated assets/font-stacks.json with per-file/total caps and seeded tests in android/tool/src/hybrid_verify.rs (LLP 1019)."], [8, "Require uncompressed storage for assets/app.plan and assets/font-stacks.json in verify-hybrid so JSON and EXLS plan-digest validation always run."], [24, "Unify all 5 built-in worlds in check_surface_world_isolation and switch verify-hybrid check_cleartext to a fail-closed allowlist."], [97, "Bake and verify SVG assets against the compiled plan (LLP 1115.003)."], [92, "Check plan, bytecode and Android native entry points together (LLP 1208)."], [238, "Check palette selection against the Android package and source plan (LLP 1095)."], [13, "Refuse missing project directories and unreadable or non-file app manifests in hybrid verification."]]
+  [13, "Give the release wrapper and staged plan precedence in Cargo."], [42, "Bind the wrapper and handle both Cargo plan settings in 41 lines, with one line from the integrated catalogue check."], [14, "Read the Cargo plan setting from the resolved env table as JSON."], [2, "Take the app and ceiling an APK is built from, and the manifest its library is exported for."], [30, "Sign an APK only when Hello's build script admitted the plan it stages."], [2, "Enable android+relr dynamic relocation packing in android/tool/src/build.rs."], [215, "Link opt-in delivery through exact-android-hello, measure it against its own ledger row, and build it hourly, per LLP 1172.014."], [14, "Link the manifest the app's resolved module slices contribute to, per LLP 1172.008 E10."], [568, "Package the game: ExactSurfaceActivity, libexact_surface.so linked for Android, and each game's baked Vulkan bundle as an asset, signed with a development key kept outside the tree, made owner-only and never the published package, and verified from the signed package's own entries by name, storage, the Activity's class, bundle framing and the host's decode, load alignment, exports and needed libraries, badging with target API 35, and signature, per LLP 1183.014 N11, N12, N13."], [1, "Pass --cfg=exact_baked_shaders when building release libexact_surface.so (LLP 1221.000 D3.1)."], [594, "Add two-stage, race-free, non-circular verify-hybrid command and W1 tests for hybrid and embedded-world APKs (LLP 1224.000 D3)."], [16, "Hold the game's sole Activity in the display's natural orientation and refuse a signed package with missing/rotating orientation or duplicate activity/application elements, read through one manifest-tree attribute reader shared with the native-extraction check (LLP 1183.014 N7)."], [9, "Admit the local-dev origin rewrite asset in a hybrid APK only with --allow-cleartext (LLP 1224.000 D3)."], [413, "Add canonical fail-closed app.json worlds parser, gen-world-table generator, cross-world symbol isolation checks, and W1 tests (LLP 1225.001 D2)."], [85, "LLP 1226.001 D3: Android world_table and hybrid_verify support for opt-in EXASBND1 world assets"], [14, "LLP 1227 D3: wire open_aaudio_stream into generated exact-android-world-table Library::open_audio"], [1, "Name libaaudio.so among the libraries the platform provides to the game package, which links it since AAudio landed (LLP 1183.014 N13)."], [2, "LLP 1232.002 D2: refuse raw @compute and @workgroup_size WGSL markers in Android hybrid release binaries in android/tool/src/hybrid_verify.rs."], [10, "Widen Android hybrid_verify.rs WGSL markers with 10 high-specificity binding and helper tokens (LLP 1233.000 D1.6)."], [50, "Allow hybrid APK verification to fall back from Android platform TARGET_SDK to the highest installed platforms/android-N (N >= TARGET_SDK) while preserving the strict pin for Hello and game builds."], [40, "Allow bundled local image assets under assets/app_assets/ in hybrid APK verification with preserved <=16 non-image entry bound, uncompressed-size empty check, and path traversal/extension validation."], [19, "LLP 1239 D3: support [package.metadata.exact.world] capabilities = true in android/tool/src/world_table.rs."], [7, "LLP 1239 D3: dispatch vector-swarm Vulkan shader bundle verification in android/tool/src/hybrid_verify.rs."], [37, "Add gen-launch-exls CLI and hybrid_verify.rs EXLS v1 allowlist, digest verification, and P9 zero-launch enforcement (LLP 1240.002 D3)."], [7, "LLP 1244 D1: verify P9 zero-world DEX isolation for ExactWorldGlyphs in android/tool/src/hybrid_verify.rs."], [1, "Dispatch chronobounce Vulkan shader bundle verification in android/tool/src/hybrid_verify.rs."], [38, "Allow uncompressed bundled .mp4/.m4v assets under assets/app_assets/ with per-clip and total size caps and seeded tests in android/tool/src/hybrid_verify.rs (LLP 1042)."], [48, "Allow uncompressed bundled .ttf/.otf font assets and JSON-validated assets/font-stacks.json with per-file/total caps and seeded tests in android/tool/src/hybrid_verify.rs (LLP 1019)."], [8, "Require uncompressed storage for assets/app.plan and assets/font-stacks.json in verify-hybrid so JSON and EXLS plan-digest validation always run."], [24, "Unify all 5 built-in worlds in check_surface_world_isolation and switch verify-hybrid check_cleartext to a fail-closed allowlist."], [97, "Bake and verify SVG assets against the compiled plan (LLP 1115.003)."], [92, "Check plan, bytecode and Android native entry points together (LLP 1208)."], [238, "Check palette selection against the Android package and source plan (LLP 1095)."], [13, "Refuse missing project directories and unreadable or non-file app manifests in hybrid verification."],
+  [2, "Verify P9 WallClockNative class and JNI export parity against exactTime() plans (LLP 1027.000.000)."],
+]
 
 [[piece]]
 path = "android/hello"
@@ -3474,6 +3537,7 @@ seeded = "cargo test -p exact-auth-door seeded_"
 interface = "auth/door/src/lib.rs"
 ceiling = 1750
 grow = [
+  [36, "Collect all account work after following the login once and include requests released by writer answers (LLP 1172.026.006 §8)."],
   [480, "Park bearer requests answered 401 or expired behind one ticketed refresh step without a scan while their engine admits them, give each one shared second chance that a duplicate answer, a cancel before or after it is handed out again, or a retirement ends, send each again once under a newer token whoever committed it, keep a completion landing under a held lease until the record reads, hand any refusal but invalid_grant a retryable failure for the requests of its turn, and keep an answer the store did not take for the next refresh (LLP 1146 D2, LLP 1172.009 E5, E15)."],
   [9, "Show the door's own identity, drawn at random when it opens, and carry it on each capability the door hands out, so the door admits only its own capabilities and the account app.ts carrier binds each runtime to one door (LLP 1172.026.006 §8)."],
   [6, "Tell a host whether the shown partition's writer answered its first read, whatever a refresh waits on, and which sign-in attempt is open, so it shows the account's rows behind an expired login and stops a retired attempt's token exchange (LLP 1172.026.006 §8)."],
@@ -3547,6 +3611,9 @@ grow = [
   [2, "Redraw the Windows field when a key changes the destination during layout (LLP 1197 D2)."],
   [40, "Repaint Windows fields on display changes and session transitions (LLP 1197 D2 and D4)."],
   [20, "Admit editable Markdown source in the private Windows form and draw it on the software target (LLP 1197 D2)."],
+  [1, "Use the Windows editor for UI Automation line moves (LLP 1197 D2)."],
+  [-24, "Remove the Windows form loop over individual text range steps (LLP 1197 D2)."],
+  [-2, "Let the Windows editor bound text search and return the matching range (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3607,6 +3674,22 @@ grow = [
   [23, "Resolve Windows selections before layout and distinguish line breaks from font changes on painted rows (LLP 1197 D2)."],
   [24, "Follow the leading or trailing edge of a letter during Windows arrow movement before layout (LLP 1197 D2)."],
   [32, "Retain fenced code styles across local Windows edits and recheck possible closing fences (LLP 1197 D2)."],
+  [43, "Keep Windows Markdown list items and their continuations local and recheck changed item boundaries (LLP 1197 D2)."],
+  [65, "Reuse Windows wrap offsets with their layout and move text ranges across a paragraph in one lookup (LLP 1197 D2)."],
+  [29, "Share indexed paragraph jumps between Windows keyboard selection and UI Automation while counting measured wraps (LLP 1197 D2)."],
+  [49, "Keep visible Windows glyphs and strikethroughs in draw order and distinguish styled font requests and brushes during edits (LLP 1197 D2)."],
+  [5, "Recognize five more scripts when sampling repeated Windows font requests (LLP 1197 D2)."],
+  [8, "Schedule Windows layout for Nko and Mandaic even in shorter paragraphs (LLP 1197 D2)."],
+  [9, "Keep the previous window size beside the original during a Windows resize within the shared editing budget (LLP 1197 D2)."],
+  [74, "Reuse the pixels of saved Windows color text when the layout and palette still match (LLP 1197 D2)."],
+  [129, "Draw adjacent Windows color glyphs together when every pen position stays exact (LLP 1197 D2)."],
+  [11, "Reuse overlapping rows when a Windows color paragraph scrolls in either direction (LLP 1197 D2)."],
+  [16, "Keep rows between an exposed edge and a distant Windows text edit when the last word wraps (LLP 1197 D2)."],
+  [2, "Keep the insertion point in a shorter Windows field while preserving a scrolled reading position (LLP 1197 D2)."],
+  [4, "Use Windows edit history for a wrapped emoji paragraph that fits below the worker threshold (LLP 1197 D2)."],
+  [1, "Check Windows run and glyph limits together for text and strikethroughs (LLP 1197 D2)."],
+  [-1, "Share caret placement across Windows edits and explicit selections (LLP 1197 D2)."],
+  [33, "Search live Windows text ranges in overlapping UTF-16 blocks (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3647,10 +3730,40 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [132, "Show multiline hints without affecting editing, layout or Undo (LLP 1231.000 D3)."],
+  [272, "Keep focus on the editor, group native replacements and publish the final value on Undo and Redo (LLP 1231.000 D22)."],
+  [406, "Apply text commands to mounted GTK fields and publish each changed value once (LLP 1231.000 D22)."],
+  [61, "Share delayed opening status and paint checks across device and account collections, including explicit Retry (LLP 1231.000 D10)."],
+  [10, "Post crossings on listening collection controls through the ordered writer (LLP 1231.000 D10)."],
+  [7, "Verify a desktop package with the selected presenter without opening a display (LLP 1231.000 D27)."],
+  [129, "Open the account provider on the worker and withhold paint receipts while GTK shows the opening status (LLP 1231.000 D23 and D24)."],
+  [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
+  [15, "Give GTK the replacement bounds before unmapping a hovered control (LLP 1231.000 D3)."],
+  [197, "Retry a refused device collection start after its writer releases the directory (LLP 1231.000 D10)."],
+  [185, "Route displayed collection links through Core and retire pending browser launches (LLP 1231.000 D10, D23)."],
+  [73, "Size dialog content, bind collection input to the displayed dialog and retire a reopened visit (LLP 1231.000 D3, D23)."],
+  [12, "Release installed PNG bytes once fixed image nodes have their checked pixels (LLP 1231.000 D3)."],
+  [87, "Publish accepted file selections through the collection writer and revoke the session copies and previews on retirement (LLP 1231.000 D22 and D23)."],
+  [106, "Prepare a fixed reduction while waiting for allocation, then validate the paint and keep the original for resizing (LLP 1231.000 D3)."],
+  [3, "Take checked pixels once for a first frame and release unused buffers (LLP 1231.000 D3)."],
+  [30, "Post native controls through the collection engine with their displayed identity (LLP 1231.000 D22)."],
+  [6, "Collect account work once per Linux turn and wake after synchronous dispatch failures (LLP 1231.000 D23)."],
+  [42, "Attach native menus to Linux collection windows and retire them with their screen (LLP 1231.000 D15)."],
+  [36, "Check large launch packages while GTK connects to the display and preserve the first refusal (LLP 1231.000 D2)."],
+  [-1, "Let a retired field release its edit while GTK retains the entry (LLP 1231.000 D27)."],
+  [133, "Order collection field actions by focus and check the edit again after a change (LLP 1231.000 D10)."],
+  [9, "Check a routed collection without opening its store and exercise navigation against isolated data (LLP 1231.000 D10)."],
+  [31, "Wait for account rows, bind Back to the displayed visit and dismiss its dialog first (LLP 1231.000 D23)."],
+  [551, "Import bounded private copies from the GTK file chooser and preview them in the owning session (LLP 1231.000 D22)."],
+  [423, "Keep date and time drafts local to GTK and check each confirmation on the session worker (LLP 1231.000 D22)."],
   [184, "Freeze the visible Linux link under the grab point and refresh its lift style between drags (LLP 1231.000 D21)."],
   [24, "Launch Linux transfer windows with the selected data service (LLP 1231.000 D21)."],
   [21, "Withdraw the active Linux drag when its window receives Escape (LLP 1231.000 D21)."],
   [134, "Soften the opaque section behind a native sticky heading in the Linux GTK trial (LLP 1231.000 D3)."],
+  [153, "Reveal a Linux entry or active text line below its section heading on focus, navigation and preedit (LLP 1231.000 D3)."],
+  [18, "Use the displayed row offset to reveal the Linux insertion point through nested scroll views (LLP 1231.000 D3)."],
+  [108, "Keep the candidate window beside a moving Linux editor and reveal marked text in wide entries (LLP 1231.000 D3)."],
+  [37, "Keep keyboard focus clear of overlapping Linux scroll headings (LLP 1231.000 D3)."],
   [253, "Observe drag hover, open live Linux links and refresh stationary drops after navigation (LLP 1231.000 D21)."],
   [576, "Deliver HTML and named photos on request and keep completed Linux exports readable after exit (LLP 1231.000 D21)."],
   [84, "Ship the Linux transfer presenter, recheck stationary previews and expire unclaimed releases (LLP 1231.000 D21)."],
@@ -3823,6 +3936,10 @@ grow = [
   [23, "Keep one copy of identical installed raster files and preserve each node’s source (LLP 1231.000 D3)."],
   [28, "Use the default GTK title bar for fixed plans without routes or dialogs and keep Back for other windows (LLP 1231.000 D3)."],
   [52, "Reuse a bounded reduction of a shared raster for identical allocations at unit scale (LLP 1231.000 D3)."],
+  [-2, "Reuse the native handoff for both checked and on-demand images (LLP 1231.000 D3)."],
+  [43, "Build GTK dialog widgets on first use and share their open state with window input (LLP 1231.000 D3)."],
+  [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
+  [4, "Keep a prepared reduction through a temporary allocation within the original image budget (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -3832,6 +3949,21 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [21, "Select and verify a Linux presenter that can apply text commands (LLP 1231.000 D22)."],
+  [1, "Select the collection command presenter for hover handlers (LLP 1231.000 D10)."],
+  [16, "Mark packages with field group listeners and admit them in collections (LLP 1231.000 D10)."],
+  [8, "Select the collection command editor for Markdown textareas and reject markup on single-line inputs (LLP 1231.000 D10, D15)."],
+  [32, "Check collection link destinations and select the link presenter (LLP 1231.000 D10, D15)."],
+  [14, "Select the collection command presenter for dialog buttons and handlers (LLP 1231.000 D15)."],
+  [-4, "Select collection presenters for file controls through the existing control rule (LLP 1231.000 D15)."],
+  [17, "Offer checked pixels for an exact proportional reduction at most one quarter of each side (LLP 1231.000 D3)."],
+  [49, "Keep checked large PNGs for fixed first-frame sources and verify the file digest before reuse (LLP 1231.000 D3)."],
+  [9, "Select versioned collection presenters for native controls and keep file grants separate (LLP 1231.000 D15)."],
+  [56, "Distinguish collection menu properties from controls and window requests (LLP 1231.000 D15)."],
+  [32, "Check field handlers and distinguish collection presenters that can commit them (LLP 1231.000 D10)."],
+  [-1, "Use the existing route support for Linux device collections (LLP 1231.000 D10)."],
+  [21, "Select a Linux file picker and admit direct image previews from picked records (LLP 1231.000 D22)."],
+  [9, "Select a compatible Linux command presenter for date and time inputs (LLP 1231.000 D22)."],
   [17, "Check lift shape pairs and background roles on draggable Linux links (LLP 1231.000 D21)."],
   [40, "Match Linux transfer packages to their window service and runner before launch (LLP 1231.000 D21)."],
   [8, "Select the Linux transfer presenter for routed spring links and check local receiver plans (LLP 1231.000 D21)."],
@@ -3880,6 +4012,7 @@ grow = [
   [4, "Return the verified account plan to check the requested launch URL (LLP 1231.000 D1)."],
   [10, "Validate each distinct PNG once and charge each path against both bundle limits (LLP 1231.000 D3)."],
   [11, "Expand PNG rows into the final pixel buffer while preserving interlace order (LLP 1231.000 D3)."],
+  [50, "Expand checked opaque PNGs into native pixels and preserve RGBA for catalogue callers (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -3894,6 +4027,25 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [9, "Keep the AppKit scrollbar drag on the held axis across safe-area and listener changes (LLP 1252 D3)."],
+  [17, "Accept the final native scrollbar movement at mouse-up while rejecting jumps during release (LLP 1252 D3)."],
+  [2, "Refresh custom AppKit controls whose accessible names depend on changed descendants (LLP 1253.000 D1)."],
+  [31, "Link AppKit document translation only for eligible scroll plans to keep unused row metadata out of text-only apps (LLP 1253.000 D1)."],
+  [49, "Move direct AppKit rows together through the document bounds and place later updates in that coordinate system (LLP 1253.000 D1)."],
+  [34, "Carry a scroll column through a top inset change in one AppKit view and recheck its mount when siblings change (LLP 1253.000 D1)."],
+  [4, "Preserve the scene frame when AppKit lays out a material backdrop (LLP 1253.000 D7)."],
+  [-2, "Use the pane size comparison for AppKit placement and inspector scroll recovery (LLP 1263.001 D1)."],
+  [14, "Apply a primary AppKit scroll inset with its replacement document padding (LLP 1252 D3)."],
+  [29, "Keep the editing responder and selection with a live inspector when it changes windows (LLP 1263.001 D1)."],
+  [49, "Recover the AppKit inspector reader through changes in native and shared bottom clearance (LLP 1263.001 D1)."],
+  [15, "Keep the inspector reading position through changes in safe-area padding (LLP 1263.001 D1)."],
+  [5, "Select AppKit automatic inset handling for a named scroll without a document observer (LLP 1252 D3)."],
+  [67, "Keep the named list’s reading position across AppKit inspector placement (LLP 1263.001 D1)."],
+  [12, "Share native column reports across session modes and wait for the worker to release stale pane bounds before presenting a sheet (LLP 1263.001 D1)."],
+  [237, "Mount a native inspector beside the detail and report each pane’s local safe area and hierarchy (LLP 1263.001 D1)."],
+  [10, "Keep the AppKit reading row through appends that replace header padding during a gesture (LLP 1252 D3)."],
+  [21, "Distinguish content growth from each axis’s padding and credit during AppKit layout (LLP 1252 D3)."],
+  [-11, "Use Core’s opening fit check for both AppKit session modes (LLP 1252 D3)."],
   [250, "Apply signed presentations and observe fresh query and canvas results in the running window (LLP 1231.000 D30)."],
   [-250, "Exclude the GTK signed presentation trial from the AppKit ceiling (LLP 1231.000 D30)."],
   [7, "Preserve the AppKit clip position when only the pane resizes during a fit change (LLP 1252 D3)."],
@@ -4205,6 +4357,7 @@ grow = [
   [2, "Preserve the reading position when a primary AppKit scroll moves between windows (LLP 1252 D3)."],
   [44, "Route local and text drops through the active AppKit window and its field editor (LLPs 1252 D3 and 1263.003 D2)."],
   [23, "Size growing AppKit strips before widening their clip so only the final range limits the reader (LLP 1252 D3)."],
+  [34, "Size AppKit dialog sheets within the presenting window, update their height in place and serialize nested presentations per window (LLP 1252 D3)."],
   [6, "Accept the development handshake in debug drawing presenters (LLP 1231.000 D30)."],
   [-6, "Remove the Linux development handshake allowance from AppKit because the GTK trial has its own exception (LLP 1231.000 D30)."],
   [23, "Preserve native segment identifiers across selection, replacement and accessibility changes (LLP 1252 D3)."],
@@ -4221,6 +4374,8 @@ grow = [
   [7, "Read the AppKit clip range on the listener axis through reconfiguration and reuse (LLP 1172.002 E7)."],
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
   [70, "Keep AppKit field materials behind their editors through appearance, size and order changes (LLP 1252 D3)."],
+  [66, "Use the lines from the Apple snapshot reader to draw Markdown runs alone and inside paragraphs (LLP 1186.005 D1)."],
+  [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
 ]
 
 [[piece]]

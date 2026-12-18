@@ -483,10 +483,11 @@ pub unsafe extern "C" fn exact_app_create(bytes: *const u8, len: usize) -> *mut 
     let slice = slice::from_raw_parts(bytes, len);
     #[cfg(exact_core_product)]
     {
-        let Ok(plan) = exact_plan::Plan::decode(slice) else {
+        let Ok(input) = crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(slice)
+        else {
             return ptr::null_mut();
         };
-        let app = exact_core_engine::ExactApp::new(plan);
+        let app = exact_core_engine::ExactApp::new(exact_core_plan::IntoPlan::into_plan(input));
         Box::into_raw(Box::new(AppHandle {
             app,
             #[cfg(exact_host_appkit)]
@@ -935,6 +936,14 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
+        HostCommand::ReplaceText(node, edit) => {
+            if let Some([start, end]) = edit.range {
+                parts.extend([(62, start), (63, end)]);
+            }
+            parts.extend(edit.text.chars().map(|c| (64, u32::from(c))));
+            parts.push((65, edit.selection as u32));
+            (61, node)
+        }
         HostCommand::Blur => (3, 0),
         // Kind 4 releases a context menu request on the worker.
         HostCommand::FocusWindow => (5, 0),
@@ -965,52 +974,8 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         .chain(parts)
 }
 
-#[test]
-fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
-    let [x, y] = [23.5, -0.25].map(f32::to_bits);
-    let commands = [
-        HostCommand::Focus(9),
-        HostCommand::Share(Some(Box::new(exact_core_engine::ShareRequest {
-            origin: None,
-            title: String::new(),
-            text: "X".into(),
-            url: None,
-            pictures: Vec::new(),
-        }))),
-        HostCommand::ScrollBy(u32::MAX, [x, y]),
-        HostCommand::Blur,
-    ];
-    assert!(commands.into_iter().flat_map(host_command_wire).eq([
-        (2, 9),
-        (53, 0),
-        (12, b'X' as u32),
-        (15, 1),
-        (54, u32::MAX),
-        (55, x),
-        (56, y),
-        (3, 0),
-    ]));
-}
-
-#[test]
-fn an_opened_url_keeps_each_scalar_between_its_start_and_open_words() {
-    let commands = [
-        HostCommand::OpenUrl("a:é".into()),
-        HostCommand::OpenUrl(String::new()),
-        HostCommand::Blur,
-    ];
-    assert!(commands.into_iter().flat_map(host_command_wire).eq([
-        (57, 0),
-        (58, u32::from('a')),
-        (58, u32::from(':')),
-        (58, u32::from('é')),
-        (59, 0),
-        (57, 0),
-        (59, 0),
-        (3, 0),
-    ]));
-}
-
+#[cfg(test)]
+mod command_tests;
 mod controller;
 mod share;
 pub use controller::{

@@ -50,6 +50,8 @@ pub mod transforms;
 pub mod vectors;
 #[cfg(all(exact_native, exact_video))]
 pub mod video;
+#[cfg(any(exact_wall_clock, not(exact_core_product)))]
+pub mod wall_clock;
 pub mod window;
 
 pub use delta::wire_role;
@@ -66,6 +68,8 @@ pub use http::{
     decode_http_headers, encode_http_headers, encode_http_requests, failure_kind_from_wire,
     launch_requests, launch_urls, preload_stands_in, PendingHttp,
 };
+#[cfg(any(exact_wall_clock, not(exact_core_product)))]
+pub use wall_clock::WallClockSample;
 
 /// Maximum accepted HTTP API response body size (1 MiB, aligned with Apple per `LLP 1172.000` E16 / `LLP 1240.001` D4).
 pub const BODY_CEILING: usize = 1_048_576;
@@ -178,6 +182,8 @@ pub struct Session {
     pub(crate) snapshot_back_guarded: bool,
     #[cfg(any(not(exact_core_product), exact_clock))]
     pub(crate) deadline: deadlines::DeadlineState,
+    #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+    pub(crate) wall_clock: exact_core_plan::host_facts::HostFacts,
     pub(crate) error: String,
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     pub(crate) tier2_delta: tier2_text::Tier2DeltaState,
@@ -209,6 +215,17 @@ pub struct Session {
     seed_force_full_delta: bool,
     pub(crate) seed_eager_ack: bool,
     pub(crate) seed_skip_encoder_reset_on_refuse: bool,
+}
+
+/// Optional inputs owned or borrowed by one attempt to open a session.
+#[derive(Default)]
+pub struct BootInputs<'a> {
+    #[cfg(exact_material_type)]
+    pub material: Option<exact_core::style_ir::BodyFont>,
+    pub kept: Option<&'a [u8]>,
+    pub ibc: Option<Vec<u8>>,
+    #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+    pub wall_clock: Option<WallClockSample>,
 }
 
 impl Session {
@@ -273,22 +290,49 @@ impl Session {
         kept: Option<&[u8]>,
         ibc: Option<Vec<u8>>,
     ) -> Result<Self, String> {
-        let engine = core_engine::boot(
+        Self::boot_with_inputs(
+            plan,
+            session_id,
+            viewport,
+            insets,
+            measure,
+            BootInputs {
+                kept,
+                ibc,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Consume the launch inputs even if decoding the plan fails.
+    pub fn boot_with_inputs<M: AndroidMeasure>(
+        plan: &[u8],
+        session_id: u64,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        measure: M,
+        inputs: BootInputs<'_>,
+    ) -> Result<Self, String> {
+        let (engine, _) = core_engine::boot_with_plan(
             plan,
             session_id,
             Box::new(CachedMeasure::new(measure)),
             viewport,
         )?;
-        Self::finish_boot(engine, viewport, insets, kept, ibc)
+        Self::finish_boot(engine, viewport, insets, inputs)
     }
 
     pub(crate) fn finish_boot(
         mut engine: core_engine::CoreEngine,
         viewport: Viewport,
         insets: SafeAreaInsets,
-        kept: Option<&[u8]>,
-        ibc: Option<Vec<u8>>,
+        inputs: BootInputs<'_>,
     ) -> Result<Self, String> {
+        let BootInputs { kept, ibc, .. } = inputs;
+        #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+        let wall_clock = wall_clock::launch_facts(&mut engine, inputs.wall_clock);
+        #[cfg(exact_material_type)]
+        engine.stage_window_font(inputs.material);
         #[cfg(feature = "ibex-carrier")]
         let carrier = core_engine::open_ibc_carrier(&engine, ibc)?;
         #[cfg(not(feature = "ibex-carrier"))]
@@ -307,7 +351,11 @@ impl Session {
                 .open("/")
                 .map_err(|error| format!("open /: {error:?}"))?,
         };
-        let mut out = Self::from_engine(engine);
+        let mut out = Self::from_engine(
+            engine,
+            #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+            wall_clock,
+        );
         #[cfg(feature = "ibex-carrier")]
         {
             out.ibex = carrier;
@@ -316,7 +364,11 @@ impl Session {
         Ok(out)
     }
 
-    pub(crate) fn from_engine(#[allow(unused_mut)] mut engine: core_engine::CoreEngine) -> Self {
+    pub(crate) fn from_engine(
+        #[allow(unused_mut)] mut engine: core_engine::CoreEngine,
+        #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+        wall_clock: exact_core_plan::host_facts::HostFacts,
+    ) -> Self {
         #[cfg(exact_native)]
         let shown_identity = exact_engine_api::ShownInputs::shown_identity(&mut engine);
         #[cfg(all(exact_native, exact_dialogs))]
@@ -378,6 +430,8 @@ impl Session {
             snapshot_back_guarded: false,
             #[cfg(any(not(exact_core_product), exact_clock))]
             deadline,
+            #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+            wall_clock,
             error: String::new(),
             #[cfg(all(feature = "tier2-text", exact_tier2_text))]
             tier2_delta: tier2_text::Tier2DeltaState::default(),

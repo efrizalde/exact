@@ -1,8 +1,19 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Contract elements and styles on the web
 
 The [website guide](AUTHORING.md) shows how to publish an app. Each row below gives the web projection for an authored element or style.
 
 Use `clip-path="inset(50%)"` to clip a whole box while preserving its layout size. A binding such as `clip-path=(clipped ? "inset(50%)" : "none")` changes which points can receive pointer input. The button keeps its accessible name and keyboard focus behavior.
+
+For an inline link in a `text` paragraph, put `href` on the `text` run.
+
+```contract
+text:
+  text("See ")
+  text("details", href="https://example.org/details")
+  text(" here.")
+```
 
 <!-- Generated admission table -->
 

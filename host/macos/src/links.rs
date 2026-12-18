@@ -4,7 +4,7 @@
 mod updates;
 
 use crate::build::SelectedPlan;
-use exact_apple_tool::build::{LinkSelection, TIER2_TEXT_C_HEADER};
+use exact_apple_tool::build::{carrier_bindings, LinkSelection, TIER2_TEXT_C_HEADER};
 
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
 pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
@@ -284,12 +284,12 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
                     "let exact_session_resize_with_insets = exact_worker_resize_with_insets\n",
                 );
                 swift.push_str("let exact_session_viewport_cover = exact_worker_viewport_cover\n");
-                if selected.nav_chrome {
-                    header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
-                    swift.push_str(
-                        "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
-                    );
-                }
+            }
+            if selected.navigation_scroll {
+                header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
+                swift.push_str(
+                    "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
+                );
             }
         } else if selected.styled_measure {
             header.push_str(&format!(
@@ -439,11 +439,7 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
     }
 
     if selected.field && selected.native_hints && selected.captured.is_some_and(|c| c.shown) {
-        let prefix = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            selected.captured.unwrap().prefix()
-        };
+        let prefix = selected.session_prefix();
         header.push_str(&format!(
             "bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n"
         ));
@@ -483,7 +479,7 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
         && (selected.field || selected.hover || selected.field_keys)
     {
         let mut calls = Vec::new();
-        let prefix = selected.captured.unwrap().prefix();
+        let prefix = selected.session_prefix();
         if selected.field {
             header.push_str(&format!("bool {prefix}install_field_policy(void *);\n"));
             calls.push(format!("{prefix}install_field_policy(session)"));
@@ -554,13 +550,8 @@ fn emit_transport_and_clock_links(
     swift: &mut String,
 ) {
     if selected.transport {
-        if let Some(captured) = selected.captured {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
-            } else {
-                captured.prefix()
-            };
-            let (declarations, aliases) = exact_apple_tool::build::carrier_bindings(prefix);
+        if selected.captured.is_some() {
+            let (declarations, aliases) = carrier_bindings(selected.session_prefix());
             header.push_str(&declarations);
             swift.push_str(&aliases);
         }
@@ -709,6 +700,23 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         ("macosUsesOrigin", selected.origin),
     ] {
         swift.push_str(&format!("let {name}: Bool = {enabled}\n"));
+    }
+
+    if selected.scroll && !selected.transform && !selected.pinned_headers {
+        swift.push_str(include_str!("../swift/DocumentMotion.swift"));
+    } else {
+        swift.push_str(
+            r#"extension PixelGrid {
+  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
+    snapRect(frame, origin: origin)
+  }
+}
+struct MacDocumentMotion {
+  @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode, _ grid: PixelGrid) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>) {}
+}
+"#,
+        );
     }
 
     if selected.native_hints {
@@ -1136,30 +1144,26 @@ func makeMacGlyphTextView() -> NSView { MacGlyphTextView(frame: .zero) }
 func isMacGlyphTextView(_ view: NSView) -> Bool { view is MacGlyphTextView }
 func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool {
   guard let glyphView = view as? MacGlyphTextView else { return false }
-  let wire = readGlyphLinesWire(snapshot, id)
-  let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-  let isInsideLink: Bool = {
-    if snapshot.role(id) == .link { return true }
-    var at = snapshot.parent(id)
+  var ink = (snapshot.row(id, .textcolour) as ExactSceneTextColour?).map { ($0.light, $0.dark) }
+  if ink == nil {
+    var at = Int64(id)
     while at >= 0 {
-      if snapshot.role(UInt32(at)) == .link { return true }
+      if snapshot.role(UInt32(at)) == .link {
+        ink = (0x0066_CCFF, 0x409C_FFFF)
+        break
+      }
       at = snapshot.parent(UInt32(at))
     }
-    return false
-  }()
-  let defaultLinkLight: UInt32 = 0x0066_CCFF
-  let defaultLinkDark: UInt32 = 0x409C_FFFF
+  }
   glyphView.axHidden = snapshot.isAccessibilityHidden(id)
   glyphView.apply(
-    wire: wire,
-    lightInk: ink?.light ?? (isInsideLink ? defaultLinkLight : 0),
-    darkInk: ink?.dark ?? (isInsideLink ? defaultLinkDark : 0),
-    hasInk: ink != nil || isInsideLink, host: host)
-  glyphView.setAccessibilityIdentifier(testId ?? "")
+    wire: readGlyphLinesWire(snapshot, id),
+    lightInk: ink?.0 ?? 0, darkInk: ink?.1 ?? 0, hasInk: ink != nil, host: host)
+  glyphView.syncMacIdentifier(testId ?? "")
   return true
 }
-func resetRecycledMacGlyphText(_ view: NSView) {
-  (view as? MacGlyphTextView)?.resetForRecycle()
+func resetRecycledMacGlyphText(_ view: NSView, _ snapshot: Snapshot?, _ id: UInt32) {
+  (view as? MacGlyphTextView)?.resetForRecycle(keeping: snapshot.map { readGlyphLinesWire($0, id) })
 }
 "#,
         );
@@ -1172,7 +1176,7 @@ func resetRecycledMacGlyphText(_ view: NSView) {
 @inline(__always) func makeMacGlyphTextView() -> NSView { SceneTextView(frame: .zero) }
 @inline(__always) func isMacGlyphTextView(_ view: NSView) -> Bool { false }
 @inline(__always) func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool { false }
-@inline(__always) func resetRecycledMacGlyphText(_ view: NSView) {}
+@inline(__always) func resetRecycledMacGlyphText(_ view: NSView, _ snapshot: Snapshot?, _ id: UInt32) {}
 "#,
         );
     }
@@ -1238,10 +1242,8 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
         } else {
             let prefix = if selected.origin {
                 "exact_origin_view_"
-            } else if let Some(captured) = selected.captured {
-                captured.prefix()
             } else {
-                "exact_session_"
+                selected.session_prefix()
             };
             (format!("{prefix}image_sizes"), "bool", " ? 1 : 0")
         };
@@ -1363,7 +1365,7 @@ func configureMacVectorView(
   guard let vecView = view as? SceneVectorView,
     let row: ExactSceneVectorPaint = snapshot.row(id, .vectorpaint)
   else { return false }
-  let subValues: [UInt32: ExactSceneVectorPaint] = Dictionary(
+  lazy var subValues: [UInt32: ExactSceneVectorPaint] = Dictionary(
     uniqueKeysWithValues: snapshot.subtree([id]).compactMap { n in
       (snapshot.row(n, .vectorpaint) as ExactSceneVectorPaint?).map { ($0.site - row.site, $0) }
     })
@@ -1380,7 +1382,7 @@ func configureMacVectorView(
     default: return val.current != 0 ? (val.light, val.dark) : nil
     }
   }
-  vecView.setAccessibilityIdentifier(testId ?? "")
+  vecView.syncMacIdentifier(testId ?? "")
   return true
 }
 func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot) {

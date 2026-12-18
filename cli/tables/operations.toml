@@ -15,11 +15,14 @@
 #   handler       the Rust path of a `fn(&exact_op::Request) -> exact_op::Outcome`;
 #                 a handler in another crate is named by that crate's path
 #   hosts         the hosts it runs on; empty means it takes no host, and a
-#                 verb with hosts needs one, unless `engine`
+#                 verb with hosts needs one, unless `engine` or `without_host`
 #   engine        optional, false by default: true for a session verb, whose
 #                 host is optional; with none it acts on the session's own
 #                 engine (LLP 1172.025 A2a). A host it does not list is
 #                 refused by name: the session holds no other host yet
+#   without_host  optional, for a verb that is not `engine`: makes its host
+#                 optional and says what it does with none, as `exact help`
+#                 prints it ("builds for the web")
 #   target        optional: name, required, help
 #   flags         its own flags (each a boolean switch): name, help
 #   args          its named arguments, each taking a value as `--name <value>`
@@ -34,6 +37,7 @@
 #                 it writes is wholly old or wholly new; nothing across files)
 #   refusals      the diagnostic ids its handler emits, beyond the parser's
 #   output        the JSON schema of the envelope's `result` when it passes
+#   output_defs   optional: a key in [output_defs] supplying the output schema's $defs
 #   refused       optional: the JSON schema of `result` when it is refused
 #                 after it began, such as the state it left; else `null`
 
@@ -122,6 +126,48 @@ help = "Count warnings: one makes the verdict `findings`."
 [[flag]]
 name = "help"
 help = "Print the verb's help; the same as `exact help <verb>`."
+
+# The reference page's sections, in order: a title and its verbs, in the order
+# the page lists them. Every verb is in exactly one. Each title becomes a
+# /docs/reference/cli/<slug> route on exact.expo.dev: add a description in
+# docs/site/constants/navigation.ts (and run bun tools/gen.ts) for a new
+# section, and add a redirect in docs/site/constants/redirects.ts if renamed.
+
+[[section]]
+title = "Help and feedback"
+verbs = ["help", "version", "ops", "explain", "governs", "feedback"]
+
+[[section]]
+title = "Set up and develop"
+verbs = ["setup", "update", "dev", "module", "migrate"]
+
+[[section]]
+title = "Check, format and fix"
+verbs = ["check", "fmt", "fix"]
+
+[[section]]
+title = "Drive a session"
+verbs = ["open", "press", "type", "back", "scroll", "clock", "wait", "show", "close"]
+
+[[section]]
+title = "Inspect and edit"
+verbs = ["select", "deselect", "provenance", "lookup", "inspect", "style", "set-token", "set-style", "undo"]
+
+[[section]]
+title = "Requests, records and checkpoints"
+verbs = ["requests", "answer", "record", "why", "checkpoint", "reopen", "leases", "handles"]
+
+[[section]]
+title = "Studio scenarios"
+verbs = ["studio declare", "studio select", "studio deselect", "studio input", "studio edit", "studio tick", "studio show"]
+
+[[section]]
+title = "Test and verify"
+verbs = ["test", "verify"]
+
+[[section]]
+title = "Build and release"
+verbs = ["build", "release", "push", "symbolicate"]
 
 [[operation]]
 verb = "help"
@@ -892,7 +938,9 @@ output = '''
 [[operation]]
 verb = "wait"
 summary = "Wait for a condition or handle."
-description = """Check after turns; a miss names the last value. A handle miss names its stage and elapsed time and leaves it running. Completed handles return the open answer."""
+description = """
+Check after each turn. A miss gives the last value or the running stage
+and elapsed time. Handles return open results or verify receipts."""
 handler = "crate::ops::verify::wait"
 hosts = ["web", "ios"]
 engine = true
@@ -907,9 +955,36 @@ args = [
 side_effects = []
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "session.wait-missed", "session.refused"]
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "session.wait-missed", "session.refused", "verify.false", "verify.incomplete"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
-output = '{"type":"object","description":"The condition answer, or the completed open answer unchanged.","additionalProperties":false,"properties":{"checkpoint":{"type":"string"},"held":{"type":"string"},"url":{"type":"string"},"released":{"type":"array"},"cancelled":{"type":"array"}},"anyOf":[{"required":["checkpoint","held"]},{"required":["checkpoint","url","released","cancelled"]}]}'
+output_defs = "verification"
+output = '''
+{
+  "anyOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkpoint", "held"],
+      "properties": {
+        "checkpoint": { "type": "string" },
+        "held": { "type": "string", "description": "What satisfied the condition." }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkpoint", "url", "released", "cancelled"],
+      "properties": {
+        "checkpoint": { "type": "string" },
+        "url": { "type": "string" },
+        "released": { "type": "array" },
+        "cancelled": { "type": "array" }
+      }
+    },
+    { "$ref": "#/$defs/verification_receipt" }
+  ]
+}
+'''
 
 [[operation]]
 verb = "provenance"
@@ -1499,7 +1574,7 @@ output = '''
 [[operation]]
 verb = "why"
 summary = "Explain a request, state, node, style or build target from its record."
-description = """Read the causal record, or give a property for a node's style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged."""
+description = """Read the causal record or a node’s style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `macos/publication` explains the last dev host build. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged."""
 handler = "crate::build_why::why"
 hosts = ["web", "ios"]
 engine = true
@@ -1875,25 +1950,43 @@ progress = "none"
 cancellation = "instant"
 refusals = ["session.no-app", "session.refused", "verify.false", "verify.incomplete"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output_defs = "verification"
 output = '''
 {
-  "type": "object",
-  "description": "One claim per fact, each with its verdict and the evidence it rests on; or the walk's handle.",
-  "additionalProperties": false,
-  "anyOf": [{"required":["app","scope","execution","coverage","verdict","world","claims"]},{"required":["checkpoint","handle"]}],
-  "properties": {
-    "handle": { "type": "object" },
-    "checkpoint": { "type": "string", "description": "Where the session stands; the walk does not move it." },
-    "app": { "type": "string" },
-    "scope": { "enum": ["hostless"] },
-    "execution": { "enum": ["zero-defects", "failed"], "description": "Whether any claim was falsified." },
-    "coverage": { "enum": ["complete", "incomplete"], "description": "Whether every in-scope claim has evidence." },
-    "verdict": { "type": "string", "description": "`verified (hostless)` only when execution is zero-defects and coverage is complete; otherwise `incomplete` or `not verified`, with the counts." },
-    "world": { "type": "array", "items": { "type": "string" } },
-    "claims": { "type": "array", "items": { "$ref": "#/$defs/claim" } },
-    "properties": { "type": "array", "items": { "$ref": "#/$defs/property" } }
-  },
-  "$defs": {
+  "anyOf": [
+    { "$ref": "#/$defs/verification_receipt" },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkpoint", "handle"],
+      "properties": {
+        "handle": { "type": "object" },
+        "checkpoint": { "type": "string", "description": "The walk leaves the session at this checkpoint." }
+      }
+    }
+  ]
+}
+'''
+
+[output_defs]
+verification = '''
+{
+    "verification_receipt": {
+      "type": "object",
+      "description": "One claim per fact, with its verdict and evidence.",
+      "additionalProperties": false,
+      "required": ["app", "scope", "execution", "coverage", "verdict", "world", "claims"],
+      "properties": {
+        "app": { "type": "string" },
+        "scope": { "enum": ["hostless"] },
+        "execution": { "enum": ["zero-defects", "failed"], "description": "Whether any claim was falsified." },
+        "coverage": { "enum": ["complete", "incomplete"], "description": "Whether every in-scope claim has evidence." },
+        "verdict": { "type": "string", "description": "The verdict is `verified (hostless)` only when execution is zero-defects and coverage is complete. Otherwise it is `incomplete` or `not verified`, with the counts." },
+        "world": { "type": "array", "items": { "type": "string" } },
+        "claims": { "type": "array", "items": { "$ref": "#/$defs/claim" } },
+        "properties": { "type": "array", "items": { "$ref": "#/$defs/property" } }
+      }
+    },
     "evidence": {
       "type": "object",
       "additionalProperties": false,
@@ -1939,7 +2032,6 @@ output = '''
         "assumes": { "type": "array", "items": { "type": "string" } }
       }
     }
-  }
 }
 '''
 
@@ -2046,7 +2138,7 @@ Linux opens a native window and restarts it after a valid edit. Saved
 data uses a separate dev directory. Pass `--once` to build and return."""
 handler = "crate::ops::dev::run"
 hosts = ["web", "ios", "macos", "linux"]
-host_optional = true
+without_host = "serves the app interactively"
 flags = [
   { name = "pick", help = "Open an interactive iOS Simulator picker before launching iOS." },
   { name = "no-interactive", help = "Disable TTY single-key controls and interactive pickers." },
@@ -2135,7 +2227,7 @@ session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
 For one editor buffer, use `--stdin` with optional `--stdin-as <path>`."""
 handler = "crate::ops::check::run"
 hosts = ["web", "ios", "macos", "android", "linux"]
-host_optional = true
+without_host = "checks Contract and skips target admission"
 target = { name = "path", required = false, help = "Contract file to check (default app.contract)." }
 flags = [
   { name = "stdin", help = "Read the root Contract file from stdin." },
@@ -2246,7 +2338,7 @@ an unsigned Debian package for x86-64. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK."""
 handler = "crate::ops::release::build"
 hosts = ["web", "ios", "android", "macos", "windows", "linux"]
-host_optional = true
+without_host = "builds for the web"
 flags = [
   { name = "release", help = "Request release packaging." },
   { name = "plan", help = "Show the host and blockers without building or downloading." },
@@ -2439,7 +2531,7 @@ output = '''
 verb = "feedback"
 summary = "Capture, audit, stage, and submit Authoring Diaries v2 feedback."
 description = """
-Local-first Authoring Diaries v2 capture for exact3 (snapback6 LLP 5000.033).
+Record feedback locally and preview it before sending (LLP 1172.025 A10).
 Actions: status, begin, note, need, checkpoint, ack, audit, preview, stage,
 send, delete, ask, local, always, never, allow-source-disclosure,
 disallow-source-disclosure, cohort, reset-id, clear.

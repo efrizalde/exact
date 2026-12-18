@@ -64,8 +64,7 @@ final class TransformHost {
     syncBoxShadowTransformHook(session, id, matrix)
   }
 
-  /// Fast-path for pure 2D pixel translations with no shadow/paint layers: avoids per-node
-  /// `Set<UInt32>` hashing, redundant `views[id]` lookups, and extra layer checks.
+  /// One model transform for the view, its paint and its shadows.
   private func applyPixelOnlyDelta(
     _ upserts: UnsafeBufferPointer<ExactSceneTransform>,
     on session: SessionView
@@ -78,25 +77,26 @@ final class TransformHost {
     #endif
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    if !hasPaintLayers {
-      for row in upserts {
-        guard let view = views[row.node] else { continue }
-        let dx = CGFloat(row.tx)
-        let dy = CGFloat(row.ty)
-        let dz = CGFloat(row.tz)
-        if dx == 0 && dy == 0 && dz == 0 {
-          view.layer.transform = CATransform3DIdentity
-          active.remove(row.node)
-        } else {
-          view.layer.transform = CATransform3DMakeTranslation(dx, dy, dz)
-          if !active.contains(row.node) { active.insert(row.node) }
-        }
-        syncBoxShadowTransformHook(session, row.node, view.layer.transform)
+    for row in upserts {
+      let id = row.node
+      let view = views[id]
+      if !hasPaintLayers && view == nil { continue }
+      let dx = CGFloat(row.tx)
+      let dy = CGFloat(row.ty)
+      let dz = CGFloat(row.tz)
+      let matrix: CATransform3D
+      if dx == 0 && dy == 0 && dz == 0 {
+        matrix = CATransform3DIdentity
+        active.remove(id)
+      } else {
+        matrix = CATransform3DMakeTranslation(dx, dy, dz)
+        if !active.contains(id) { active.insert(id) }
       }
-    } else {
-      for row in upserts {
-        applyRow(row, on: session)
-      }
+      view?.layer.transform = matrix
+      #if APPEARANCE
+        if hasPaintLayers { session.layers[id]?.transform = matrix }
+      #endif
+      syncBoxShadowTransformHook(session, id, matrix)
     }
     CATransaction.commit()
   }
@@ -446,11 +446,13 @@ private final class PresentationPolicy {
       } else {
         if row.transitions & 2 != 0 { update(keys[2], CGFloat(layer.opacity), row.opacity_timing) }
         if row.transitions & 16 != 0 {
+          cancelFoldAnimations(host, layer, verticalOnly: false)
           update(keys[5], layer.bounds.height, row.layout_timing)
           update(keys[6], layer.position.y, row.layout_timing)
           update(keys[7], layer.bounds.width, row.layout_timing)
           update(keys[8], layer.position.x, row.layout_timing)
         } else if row.transitions & 8 != 0 {
+          cancelFoldAnimations(host, layer, verticalOnly: true)
           update(keys[5], layer.bounds.height, row.height_timing)
           update(keys[6], layer.position.y, row.height_timing)
         }
@@ -459,6 +461,9 @@ private final class PresentationPolicy {
     }
   }
 }
+
+@MainActor @inline(__always)
+private func cancelFoldAnimations<T: UIView>(_: T, _: CALayer, verticalOnly: Bool) {}
 
 @MainActor func detachBackgroundPaint(_ host: SessionView, _ id: UInt32) {
   TransformHost.attached(to: host)?.detachPaint(id)

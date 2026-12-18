@@ -51,7 +51,11 @@ object AndroidHybridRegressionTest {
             println("Owner delivery passed")
             return
         }
+        testMeasurementKeepRules(java.io.File(args.single()).readText())
+        testUnboxedFieldDispatch()
+        testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
+        testVectorIconReuse()
         val raw = "demo://open/a?token=+&next=%2F#é"
         val template = "/inbox?received=%s"
         requireHybridEquals(
@@ -62,6 +66,7 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(null, exactProtocolRoute(raw, null, false), "unclaimed scheme")
         requireHybridEquals(null, exactProtocolRoute(raw, template, true), "restoration cannot replay a launch")
         testNativeButtonCaption()
+        testPickerButtons { emptyScene().bytes() }
         testRecycledNodeDropsText()
         testTruncatedEntriesTailThrowsFailClosed()
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
@@ -83,9 +88,12 @@ object AndroidHybridRegressionTest {
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
         testScrollReportAxis()
+        testScrollSnap()
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
-        testFieldBackgroundResolutionAndWireTransitions()
+        testTextareaViewport()
+        testFieldReveal()
+        testFieldBackgroundAndAutofocus()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testKeptSnapshotReplacement()
         testRootSettingsEntry()
@@ -146,6 +154,37 @@ object AndroidHybridRegressionTest {
         store.setting("value", "null", 4)
         check(applied == 1)
         check(SettingsNative(preferences).setting("value", null, 4) == "null")
+    }
+
+    private fun testUnboxedFieldDispatch() {
+        for (name in listOf("onDispatchText", "onDispatchSubmit")) {
+            val dispatch = ExactFieldHost::class.java.getDeclaredField(name).type
+            val params = dispatch.declaredMethods.single { it.name == "invoke" }.parameterTypes
+            check(params[0] == Int::class.java && params[1] == Long::class.java &&
+                params[2] == Int::class.java && params[4] == Boolean::class.java
+            ) { "Boxed field dispatch in $name: ${params.toList()}" }
+        }
+    }
+
+    private fun testOwnerGateCommands() {
+        val owner = OwnerGate("commands")
+        val seen = mutableListOf<Int>()
+        val closed = CountDownLatch(1)
+        val first = Runnable { seen.add(1) }
+        try {
+            check(owner.post(first))
+            owner.execute { seen.add(2) }
+            check(owner.post { seen.add(3) })
+        } finally {
+            owner.close {
+                seen.add(4)
+                closed.countDown()
+            }
+        }
+        check(!owner.post(first))
+        check(owner.submitSync { 5 } == null)
+        check(closed.await(5, TimeUnit.SECONDS))
+        requireHybridEquals(listOf(1, 2, 3, 4), seen, "owner commands before teardown")
     }
 
     private fun testOwnerResultsBeforeDraw() {
@@ -273,6 +312,40 @@ object AndroidHybridRegressionTest {
     }
 
     private fun ByteBuffer.bytes() = array().copyOf(position())
+
+    private fun testVectorIconReuse() {
+        val cache = VectorIconCache<Any>()
+        val record = Any()
+        var paints = 0
+        fun icon(
+            source: Any = record,
+            width: Float = 42.25f,
+            height: Float = 40f,
+            dark: Boolean = false,
+            ink: Int = -1,
+            part: Int = 0,
+        ) = cache.raster(source, width, height, dark, ink, part) { paints++ }
+
+        val first = checkNotNull(icon())
+        requireHybridEquals(43, first.width, "include the trailing partial pixel")
+        requireHybridTrue(icon() === first && paints == 1) { "aliases should share one raster" }
+        requireHybridTrue(icon(Any()) !== first && icon(dark = true) !== first && icon(ink = 0) !== first) {
+            "geometry, scheme and currentColor must each invalidate pixels"
+        }
+        requireHybridTrue(icon(part = -1) !== first && icon() === first) {
+            "a changed part paint must leave the original variant intact"
+        }
+        requireHybridTrue(icon(width = 42.5f) !== first && icon(height = 39.75f) !== first) {
+            "the viewport can change without the bitmap dimensions changing"
+        }
+        requireHybridEquals(null, icon(width = 512f), "large vectors stay on the path renderer")
+        requireHybridEquals(null, icon(height = Float.NaN), "invalid height cannot allocate a bitmap")
+        repeat(32) { icon(ink = it) }
+        requireHybridTrue(icon() !== first) { "old variants must be evicted" }
+        val last = icon()
+        cache.clear()
+        requireHybridTrue(icon() !== last) { "scene clear must release rasters" }
+    }
 
     private fun testNativeButtonCaption() {
         val scene = SceneState()
@@ -452,7 +525,7 @@ object AndroidHybridRegressionTest {
             text = "A line\nwith several words"
         }
         scene.nodes[1] = label
-        fun style(flags: Int) {
+        fun style(flags: Int, lines: Int = 0) {
             label.singleLineState = 2
             val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(1L).putInt(1).put(0.toByte())
@@ -460,8 +533,10 @@ object AndroidHybridRegressionTest {
             buf.putInt(1).putInt(1).put(MASK_TEXT_STYLE.toByte())
             buf.putInt(0).putFloat(16f).putShort(400.toShort()).putFloat(24f)
             buf.put(0.toByte()).put(flags.toByte()).putFloat(1f).put(0.toByte()).putShort(0.toShort())
+            if (lines > 1) buf.putInt(lines)
             repeat(4) { buf.putInt(0) }
             scene.applyDelta(buf.bytes())
+            requireHybridEquals(if (label.singleLine) 1 else lines, label.maxLines, "line limit")
             requireHybridEquals(0, label.singleLineState, "discard the previous wrap decision")
         }
         style(0xcf)
@@ -469,9 +544,29 @@ object AndroidHybridRegressionTest {
         requireHybridEquals("A line with several words", label.layoutText(label.text), "single line")
         style(0x4f)
         check(label.singleLine && !label.ellipsize)
+        style(0x8f, 2)
+        style(0x8f, 3)
+        check(!label.singleLine && label.ellipsize)
+        requireHybridEquals(label.text, label.layoutText(label.text), "keep hard breaks")
         style(0x0f)
         check(!label.singleLine && !label.ellipsize)
         requireHybridEquals("A line\nwith several words", label.layoutText(label.text), "normal wrapping")
+    }
+
+    // JNI looks these methods up by name. R8 sees no caller in a plain app.
+    private fun testMeasurementKeepRules(source: String) {
+        val rules = source.lineSequence().joinToString(" ") { it.substringBefore('#') }
+        fun checkMethod(owner: Class<*>, name: String) {
+            val method = owner.declaredMethods.single { it.name == name }
+            val arguments = method.parameterTypes.joinToString { it.typeName }
+            val signature = "public void $name($arguments);"
+            val members = rules.substringAfter("class ${owner.name} {", "").substringBefore('}')
+            requireHybridTrue(signature.filterNot(Char::isWhitespace) in members.filterNot(Char::isWhitespace)) {
+                "R8 must keep $signature in ${owner.name}"
+            }
+        }
+        checkMethod(TextMeasurer::class.java, "measure")
+        checkMethod(PlanTextMeasurer::class.java, "measureRuns")
     }
 
     private fun testParagraphRuns() {
@@ -485,6 +580,17 @@ object AndroidHybridRegressionTest {
         val painted = buildString { scene.textRuns(paragraph, accessible = false) { append(it.text) } }
         requireHybridEquals("Joined 📚", painted, "paint nested runs in order")
         requireHybridEquals("Joined", scene.paragraphText(paragraph), "no synthetic spaces or hidden text")
+
+        val blue = 0xff0000ff.toInt()
+        val run = scene.nodes.getValue(4)
+        paragraph.textFlags = 16
+        paragraph.textColor = blue
+        requireHybridEquals(blue, run.paragraphInk(paragraph.paragraphInk(0)), "absent run ink inherits blue")
+        run.textFlags = 16
+        requireHybridEquals(0, run.paragraphInk(blue), "explicit transparent run keeps zero")
+        paragraph.textColor = 0
+        run.textFlags = 0
+        requireHybridEquals(0, run.paragraphInk(paragraph.paragraphInk(blue)), "absent run ink inherits transparent")
     }
 
     private fun testTranslationHitTargets() {
@@ -836,13 +942,50 @@ object AndroidHybridRegressionTest {
         )
     }
 
-    private fun testFieldBackgroundResolutionAndWireTransitions() {
+    private fun testTextareaViewport() {
+        val scene = SceneState()
+        val area = SceneNode(1).apply {
+            kind = KIND_FIELD
+            flags = FLAG_FIELD_MULTILINE
+        }
+        scene.nodes[1] = area
+        fun update(tag: Int) {
+            val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putLong(1L).putInt(1).put(0.toByte())
+            buf.putInt(1).putInt(1).putInt(0).putInt(0)
+            buf.putInt(1).putInt(1).put(MASK_META_STR.toByte())
+            repeat(4) { buf.putInt(0) }
+            buf.put(tag.toByte()).putInt(7).putInt(0)
+            if (tag == 3) buf.putFloat(3f).putFloat(7f).putFloat(5f).putFloat(19f)
+            repeat(4) { buf.putInt(0) }
+            scene.applyDelta(buf.bytes())
+        }
+        update(3)
+        val field = checkNotNull(area.fieldHints)
+        check(field.top == 3f && field.right == 7f && field.bottom == 5f && field.left == 19f)
+        update(1)
+        val plain = checkNotNull(area.fieldHints)
+        check(plain.traits == 7 && plain.top == 0f && plain.bottom == 0f && plain.left == 0f && plain.right == 0f)
+
+        // At 450 dpi the 47 px row leaves no room for TextView's 11 px scroll margin.
+        for (top in listOf(94, 0, 47)) {
+            val nativeScroll = minOf(top + 11, 94)
+            requireHybridEquals(top, ExactFieldHost.caretScrollY(nativeScroll, 47, top, top + 47), "active row at $top")
+        }
+        requireHybridEquals(10, ExactFieldHost.caretScrollY(10, 120, 47, 94), "visible row stays put")
+        requireHybridEquals(47, ExactFieldHost.caretScrollY(5, 94, 94, 141), "reveal the bottom edge")
+        requireHybridEquals(5, ExactFieldHost.caretScrollY(5, 20, 0, 47), "native scroll for an oversized line")
+    }
+
+    private fun testFieldBackgroundAndAutofocus() {
         fun fieldDelta(
             revision: Long,
             whole: Boolean,
             includeGeom: Boolean,
             flags: Int,
             bgColor: Int,
+            generation: Int = 1,
+            geometry: Int = 0,
         ): ByteArray {
             val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(revision)
@@ -856,13 +999,13 @@ object AndroidHybridRegressionTest {
             val mask = (if (includeGeom) MASK_GEOM else 0) or MASK_PAINT
             buf.put(mask.toByte())
             if (includeGeom) {
-                buf.putInt(1) // generation
+                buf.putInt(generation)
                 buf.put(KIND_FIELD.toByte())
                 buf.put(ROLE_TEXTBOX.toByte())
                 buf.putInt(flags)
                 buf.putInt(0) // parent
                 buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(200f); buf.putFloat(44f)
-                buf.put(0.toByte()) // inert
+                buf.put(geometry.toByte())
             }
             // MASK_PAINT
             buf.putInt(bgColor)
@@ -975,18 +1118,39 @@ object AndroidHybridRegressionTest {
             ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = false),
             "dynamic transition back to #e0f2fe",
         )
+
+        fun mount(generation: Int, flags: Int = 0, whole: Boolean = false, geometry: Int = 16): Int? {
+            scene.applyDelta(fieldDelta(scene.revision + 1, whole, true, FLAG_EDITABLE or flags, 0, generation, geometry))
+            return scene.takeAutofocus(scene.editableIds)
+        }
+        requireHybridEquals(null, mount(1), "adding autofocus to a mounted field")
+        requireHybridEquals(10, mount(2), "autofocus on a new generation")
+        requireHybridEquals(null, scene.takeAutofocus(scene.editableIds), "second layout of the same field")
+        requireHybridEquals(null, mount(2), "same-generation geometry")
+        requireHybridEquals(null, mount(2, whole = true), "theme refresh")
+        requireHybridEquals(null, mount(3, FLAG_DISABLED), "disabled field")
+        requireHybridEquals(null, mount(3), "enabling does not remount")
+        requireHybridEquals(null, mount(4, FLAG_FIELD_READONLY), "read-only field")
+        requireHybridEquals(null, mount(5, FLAG_AX_HIDDEN), "hidden field")
+        requireHybridEquals(null, mount(6, FLAG_AX_CHECKED, geometry = 0), "checked is independent of autofocus")
+        requireHybridEquals(10, mount(7, whole = true), "new generation in a full scene")
     }
 
     private fun testScrollReportAxis() {
         val scene = SceneState()
-        fun publish(revision: Long, geometry: Int): SceneNode {
+        fun publish(
+            revision: Long, geometry: Int, left: Float? = null, top: Float? = null,
+            whole: Boolean = revision == 1L, generation: Int = 1,
+        ): SceneNode {
             val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
-            buf.putLong(revision).putInt(1).put(if (revision == 1L) 1.toByte() else 0.toByte())
+            buf.putLong(revision).putInt(1).put(if (whole) 1.toByte() else 0.toByte())
             buf.putInt(1).putInt(1).putInt(0).putInt(0).putInt(1)
             buf.putInt(1).put((MASK_GEOM or MASK_SCROLL).toByte())
-            buf.putInt(1).put(KIND_SCROLL.toByte()).put(ROLE_NONE.toByte())
+            buf.putInt(generation).put(KIND_SCROLL.toByte()).put(ROLE_NONE.toByte())
             buf.putInt(FLAG_SCROLLS).putInt(0)
             buf.putFloat(0f).putFloat(0f).putFloat(240f).putFloat(120f).put(geometry.toByte())
+            if (left != null) buf.putFloat(left)
+            if (top != null) buf.putFloat(top)
             // Both axes have travel, but the action receives just the authored axis.
             buf.putFloat(720f).putFloat(600f).putFloat(Float.POSITIVE_INFINITY).putFloat(Float.NEGATIVE_INFINITY)
             repeat(4) { buf.putInt(0) }
@@ -1005,7 +1169,29 @@ object AndroidHybridRegressionTest {
         check(!column.moveScroll(50f, column.scrollY))
         check(column.moveScroll(50f, 64f))
         requireHybridEquals(64f, column.reportOffset, "vertical scroll ignores horizontal travel")
-        val inert = publish(3, 3)
+        val viewport = publish(3, 8, top = 160f)
+        check(viewport.scrollY == 160f && viewport.scrollX == 50f)
+        viewport.moveScroll(30f, 0f)
+        val restored = publish(4, 8, top = 160f, whole = true)
+        check(restored.scrollX == 30f && restored.scrollY == 0f)
+        restored.moveScroll(40f, 80f)
+        val both = publish(5, 12, left = 999f, top = 160f)
+        check(both.scrollX == 480f && both.scrollY == 80f)
+        check(scene.wroteScroll(1, true) && !scene.wroteScroll(1, false))
+        check(publish(6, 0).scrollY == 80f)
+        check(publish(7, 8, top = 160f).scrollY == 160f)
+        check(publish(8, 8, top = 0f).scrollY == 0f)
+        check(publish(9, 8, top = 999f).scrollY == 480f)
+        scene.nodes[1]!!.moveScroll(40f, 30f)
+        check(publish(10, 8, top = 999f, generation = 2).scrollY == 480f)
+        val horizontal = publish(11, 6, left = 12.5f, generation = 2)
+        check(horizontal.scrollY == 480f && horizontal.reportOffset == 12.5f)
+        horizontal.moveScroll(100f, 50f)
+        check(publish(12, 6, left = 12.5f, generation = 2).scrollX == 100f)
+        check(!scene.wroteScroll(1, true))
+        scene.resetOnDecodeFailure()
+        check(publish(13, 6, left = 12.5f, generation = 2, whole = true).scrollX == 12.5f)
+        val inert = publish(14, 3)
         check(inert.inert && inert.reportsScrollX)
         inert.reset(2)
         check(!inert.inert && !inert.reportsScrollX)

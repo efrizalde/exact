@@ -4,6 +4,45 @@
 use super::*;
 
 #[test]
+fn markdown_atom_help_matches_host_admission() {
+    use exact_core_plan::{AdmissionHost, StyleColumn};
+
+    let text = stdout(&vocab(&["atoms", "atomFaces"]));
+    let entries: Value =
+        serde_json::from_str(&stdout(&vocab(&["--json", "atoms", "atomFaces"]))).unwrap();
+    let help = entries[0]["attribute"]["only"].as_str().unwrap();
+    assert_eq!(entries[1]["attribute"]["only"], help);
+    assert_eq!(text.matches(help).count(), 2, "{text}");
+
+    let source = r#"atom mention prefix="@"
+component App:
+  state faces: AtomFace[] = []
+  view:
+    text "@a" markup="markdown" atoms="mention""#;
+    let atoms = contract::compile(source).unwrap();
+    let faces = contract::compile(&format!("{source} atomFaces=faces")).unwrap();
+    for (name, host, column) in [
+        ("iOS", AdmissionHost::UIKit, StyleColumn::Ios),
+        ("macOS", AdmissionHost::AppKit, StyleColumn::Web),
+        ("Android", AdmissionHost::AndroidCanvas, StyleColumn::Web),
+    ] {
+        let links = exact_core_link::dynamic_images(column);
+        let missing = |plan| links.admit_on(host, plan, |_, _| {}).unwrap().missing;
+        assert_eq!(
+            help.contains("No host accepts `atomFaces`"),
+            missing(&faces).contains_key("prop.atomFaces"),
+            "{name}: {help}"
+        );
+        assert_eq!(
+            help.contains("iOS, macOS and Android accept `atoms`"),
+            missing(&atoms).is_empty(),
+            "{name}: {help}"
+        );
+    }
+    assert!(help.contains("without pills"), "{help}");
+}
+
+#[test]
 fn module_tags_distinguish_app_props_from_package_declarations() {
     let one: Value = serde_json::from_str(&stdout(&vocab(&["--json", "exact-map"]))).unwrap();
     let note = one["note"].as_str().unwrap();

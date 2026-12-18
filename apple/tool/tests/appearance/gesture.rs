@@ -1,6 +1,15 @@
 /// Supply samples at the gesture input boundary and let the UIKit presenter own the layers.
 pub(crate) fn swift() -> String {
-    let input = r#"extension SessionView {
+    let input = r#"@MainActor @inline(__always)
+private func cancelFoldAnimations<T: UIView>(_: T, _: CALayer, verticalOnly: Bool) {}
+@MainActor @inline(__always)
+private func syncFoldGestureDrag<T: AnyObject>(_: T, _: AnyObject, height: CGFloat) {}
+@MainActor @inline(__always)
+private func cancelFoldGestureHeight<T: AnyObject>(_: T, _: UIView, _: CALayer?) {}
+@MainActor @inline(__always)
+private func clearFoldGestureDrag<T: AnyObject>(_: T, _: AnyObject) {}
+
+extension SessionView {
     func reorderPaintLayer(_ id: UInt32) -> CALayer? { layers[id] }
 }
 

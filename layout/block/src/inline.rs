@@ -424,15 +424,17 @@ impl Paragraph {
                     f.hold(ctx, id);
                     self.fragments.insert(n, id);
                     let h = height + lm.block_start + lm.block_end;
-                    let baseline = if logical::is_orthogonal(parent_writing, s.writing) {
-                        None
-                    } else {
+                    let mode = parent_writing.mode;
+                    let baseline = if mode == s.writing.mode && s.overflow == [Overflow::Visible; 2]
+                    {
                         super::alignment_baseline(s.display, baselines)
-                    };
-                    let base = if s.overflow == [Overflow::Visible; 2] {
-                        baseline.map_or(h, |v| lm.block_start + v)
                     } else {
-                        h
+                        None
+                    };
+                    let base = match baseline {
+                        Some(v) => logical::line_offset(mode, h, lm.block_start + v),
+                        None if mode.is_vertical() => U::from_raw(h.raw() / 2),
+                        None => h,
                     };
                     (width, h, base, width)
                 }
@@ -504,22 +506,23 @@ impl Paragraph {
             }
             if positioned(s) {
                 if !f.intrinsic() {
-                    let style = self.intern_style(text_style, true);
                     if let Err(refusal) = f.place_alignment(ctx, n) {
                         return Ok(Some(FrameStep::Refuse(refusal)));
                     }
-                    self.push(
-                        ItemKind::AtomicInline {
-                            node: n,
-                            width: Z,
-                            height: Z,
-                            baseline: Z,
-                            vertical_align: VerticalAlign::Baseline,
-                            out_of_flow: f.applies(BlockRule::SpaceBeforePlaceTrails),
-                        },
-                        style,
-                    );
                 }
+                // Its zero-width place can separate two intrinsic contributions.
+                let style = self.intern_style(text_style, true);
+                self.push(
+                    ItemKind::AtomicInline {
+                        node: n,
+                        width: Z,
+                        height: Z,
+                        baseline: Z,
+                        vertical_align: VerticalAlign::Baseline,
+                        out_of_flow: f.applies(BlockRule::SpaceBeforePlaceTrails),
+                    },
+                    style,
+                );
                 return Ok(Some(FrameStep::Continue));
             }
             if s.float != FloatSide::None {
@@ -707,6 +710,7 @@ impl Paragraph {
         }
         if self.configured < self.styles.len() {
             if self.configured == 0 {
+                self.shaper.vertical = ctx.tree.style(ctx.node).writing.mode.is_vertical();
                 self.shaper.services = f.font_services.take();
                 self.shaper.releases = Some(ctx.arena.clone());
             }
@@ -841,6 +845,9 @@ impl Paragraph {
                     Ok(pair) => pair,
                     Err(reason) => return InlineStep::Work(FrameStep::Refuse(reason)),
                 };
+                if shaper.undefined_metrics {
+                    return InlineStep::Work(UnitDiagnostic::NanInput.into());
+                }
                 self.shaper = shaper;
                 self.shaper.preparation = None;
                 self.piece_indices.reserve(

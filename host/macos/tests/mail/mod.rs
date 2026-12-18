@@ -434,6 +434,45 @@ fn exercise_search(worker: bool) {
 }
 
 #[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_main() {
+    exercise_inspector(false);
+}
+
+#[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_worker() {
+    exercise_inspector(true);
+}
+
+fn exercise_inspector(worker: bool) {
+    // A hierarchy reader selects a different resize path from a plain window.
+    let source = include_str!("inspector.contract");
+    let plain = source
+        .lines()
+        .filter(|line| !line.contains("exactNativeChain(") && !line.contains("firstTop(chain)"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let padded = source.replace(
+        r#"list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0)"#,
+        r#"list id="info-list" padding-bottom="min(20px, var(--exact-safe-area-inset-bottom, 0px))""#,
+    );
+    for (contract, chain, pays) in [
+        (source, true, false),
+        (plain.as_str(), false, false),
+        (padded.as_str(), true, true),
+    ] {
+        let window = include_str!("InspectorWindow.swift");
+        exercise_list_fixture(
+            worker,
+            "Inspector",
+            contract,
+            &format!("private let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "compares nested sheets with the immediate presenter and document"]
 fn nested_sheet_chain() {
     for worker in [false, true] {
@@ -461,13 +500,19 @@ component App:
           row height=40:
             text `Message ${i}`
 "#;
+    let nested = source.replace(
+        "testId=\"edges\"",
+        "testId=\"edges\" viewport-fit=\"cover\"",
+    );
     for worker in [false, true] {
-        exercise_list_fixture(
-            worker,
-            "ViewportEdges",
-            source,
-            include_str!("ViewportEdges.swift"),
-        );
+        for document in [source, nested.as_str()] {
+            exercise_list_fixture(
+                worker,
+                "ViewportEdges",
+                document,
+                include_str!("ViewportEdges.swift"),
+            );
+        }
     }
 }
 
@@ -753,6 +798,7 @@ fn exercise_list_fixture(
     fixture: &str,
 ) -> tempfile::TempDir {
     let name = format!("List{case}");
+    let compact_toolbar = worker && matches!(case, "Search" | "Regions");
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
     fs::write(dir.join("app.contract"), contract).unwrap();
@@ -772,7 +818,7 @@ fn exercise_list_fixture(
         dir.join("app.json"),
         serde_json::json!({
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
-            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":case == "Search" && worker}}}
+            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
         })
         .to_string(),
     )
@@ -1114,7 +1160,12 @@ fn exercise_collection_sides(worker: bool) {
 keyframes appear:
   from opacity=0
 keyframes vanish:
-  to opacity=0
+  to opacity=0 translate="0% 50%"
+keyframes spin:
+  from rotate="0deg"
+  to rotate="360deg"
+keyframes rise:
+  from opacity=0 translate="10px 8px"
 
 routes nav:
   home "/" split width=280 minWidth=800:
@@ -1171,7 +1222,7 @@ component Cards:
     view display="grid" grid-template-columns=`repeat(auto-fill, minmax(${min}px, 1fr))` gap=14 justify-items="center":
       view position="relative" width="100%" max-width=320 aspect-ratio=1 background-color="blue" testId="first":
         view position="absolute" inset=0 scale=(step == 0 ? 0.5 : step == 1 ? 1 : step == 2 ? -0.5 : 0) transform-origin="0 0" transition=(still ? "none" : "scale 350ms ease") testId="cover" background-color="green":
-          button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="orange"
+          button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="red"
       button "Toggle" press=toggle width="100%" max-width=320 aspect-ratio=1 background-color="red" testId="second"
       button "Reverse" press=reverse width="100%" max-width=320 aspect-ratio=1 background-color="green" testId="third"
       view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" box-shadow="0 2px 6px rgba(0, 0, 0, 0.12), 0 1px 3px black" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
@@ -1196,10 +1247,14 @@ component Cards:
         if visible:
           view position="absolute" left=5 top=3 width=90 height=40 background-color="green" opacity=0.8 testId="badge":
             animation=(still ? "none" : "appear 200ms ease both")
-            -exact-exit-animation=(still ? "none" : "vanish 350ms ease both")
+            -exact-exit-animation=(still ? "none" : "vanish 350ms ease both, spin 350ms linear, spin 350ms ease")
             view position="absolute" top=0 right=0 width=30 height=14 background-color="red" testId="stripe"
             button "Remove" press=fade testId="removeBadge" width=40 height=35
+      view width=76 height=76 backgroundMaterial=(visible ? "glass" : "none") border-radius=24 testId="medal"
       button "Fade" testId="fade" press=fade
+      view width=20 height=20 background-color="red" testId="spinner"
+        animation=(visible ? "spin 800ms linear infinite" : "spin 800ms linear infinite, spin 400ms linear infinite")
+      view width=80 height=30 background-color="blue" testId="toast" translate="10px 0px" animation="rise 200ms ease-out both"
       row width=160 height=55:
         for name in (swapped ? ["lake", "park"] : ["park", "lake"]) key=name:
           view testId=name width=(wide ? 75 : 60) height=(wide ? 50 : 40) background-color="blue"

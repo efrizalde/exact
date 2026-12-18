@@ -109,7 +109,16 @@ pub fn run_in(directory: &Path, program: &str, args: &[String]) -> Result<String
 pub fn swift_module_cache(out: &Path) -> PathBuf {
     std::env::var_os("EXACT_HOURLY_SWIFT_CACHE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| out.join("swift-cache"))
+        .unwrap_or_else(|| {
+            // Clang records the spelling of the cache path in each module.
+            // Resolve shared links before two slots can name the same module.
+            let path = out.join("swift-cache");
+            if path.is_symlink() {
+                path.canonicalize().unwrap_or(path)
+            } else {
+                path
+            }
+        })
 }
 
 /// Pass one module cache to every Swift compiler invocation in this build row.

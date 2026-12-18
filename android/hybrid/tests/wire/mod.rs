@@ -39,7 +39,11 @@ pub struct Node {
     pub parent: u32,
     pub frame: [f32; 4],
     pub inert: bool,
+    pub autofocus: bool,
     pub reports_scroll_x: bool,
+    pub requested_scroll: [Option<f32>; 2],
+    pub snap_port: Option<(u8, u8, [f32; 4])>,
+    pub snap_area: Option<(u32, u8, u8, [f32; 4])>,
     pub ax_value: u32,
     pub clip: Option<[f32; 4]>,
     pub content_width: f32,
@@ -49,6 +53,7 @@ pub struct Node {
     pub text_color: u32,
     pub has_text_color: bool,
     pub text_flags: u8,
+    pub max_lines: u32,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
     pub children: Vec<u32>,
@@ -56,6 +61,8 @@ pub struct Node {
     pub label: String,
     pub test_id: String,
     pub placeholder: String,
+    pub picker: Option<(u8, i32, i32)>,
+    pub field_insets: [f32; 4],
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
 }
 
@@ -200,7 +207,13 @@ impl Mirror {
                 node.frame = [r.f32(), r.f32(), r.f32(), r.f32()];
                 let geometry = r.u8();
                 node.inert = geometry & 1 != 0;
+                node.autofocus = geometry & 16 != 0;
                 node.reports_scroll_x = geometry & 2 != 0;
+                node.requested_scroll = [4, 8].map(|bit| (geometry & bit != 0).then(|| r.f32()));
+                node.snap_port = (geometry & 32 != 0)
+                    .then(|| (r.u8(), r.u8(), std::array::from_fn(|_| r.f32())));
+                node.snap_area = (geometry & 64 != 0)
+                    .then(|| (r.u32(), r.u8(), r.u8(), std::array::from_fn(|_| r.f32())));
                 if node.flags & exact_android::FLAG_AX_VALUED != 0 {
                     expected_valued.insert(id);
                 } else {
@@ -223,6 +236,11 @@ impl Mirror {
                 node.pointer_none = (node.text_flags & 32) != 0;
                 node.opacity = Some(r.f32());
                 r.take(1 + 2);
+                node.max_lines = if node.text_flags & 0xc0 == 0x80 {
+                    r.u32()
+                } else {
+                    u32::from(node.text_flags & 0x40 != 0)
+                };
             }
             if mask & MASK_CLIP != 0 {
                 let on = r.u8() != 0;
@@ -246,12 +264,21 @@ impl Mirror {
                 let _image = r.string();
                 node.placeholder = r.string();
                 let has_hints = r.u8();
+                node.picker = None;
+                node.field_insets = [0.; 4];
                 node.field_hints = match has_hints {
                     0 => None,
-                    1 => {
+                    1 | 3 => {
                         let packed = r.u32();
                         let color = r.u32();
+                        if has_hints == 3 {
+                            node.field_insets = std::array::from_fn(|_| r.f32());
+                        }
                         Some(exact_android::fields::unpack_traits(packed, color))
+                    }
+                    2 => {
+                        node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
+                        None
                     }
                     other => panic!("unexpected field_hints tag {other}"),
                 };

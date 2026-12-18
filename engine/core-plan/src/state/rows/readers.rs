@@ -5,15 +5,27 @@ use alloc::rc::Rc;
 use exact_core::Ordered;
 
 #[derive(Clone, Default)]
-pub(in crate::state) struct Readers(Ordered<usize, Ordered<Rc<str>, ()>>);
+pub(in crate::state) struct Readers(
+    Ordered<usize, Ordered<Rc<str>, ()>>,
+    #[cfg(test)] core::cell::Cell<usize>,
+);
 
 impl Readers {
     /// The identities that read `cell`.
     pub fn ids(&self, cell: usize) -> impl Iterator<Item = &str> {
-        self.0
+        let ids = self
+            .0
             .get(&cell)
             .into_iter()
-            .flat_map(|ids| ids.keys().map(|id| &**id))
+            .flat_map(|ids| ids.keys().map(|id| &**id));
+        #[cfg(test)]
+        let ids = ids.inspect(|_| self.1.set(self.1.get() + 1));
+        ids
+    }
+
+    #[cfg(test)]
+    pub(super) fn visited(&self) -> usize {
+        self.1.get()
     }
 
     pub fn contains(&self, cell: usize) -> bool {

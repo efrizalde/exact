@@ -144,6 +144,69 @@ fn rule(s: &str) -> bool {
         && t.chars().filter(|&c| c == first).count() >= 3
 }
 
+/// Whether a single source line starts a list item outside tables
+/// and fenced code. Pass the line without its line ending.
+pub fn starts_list_item(line: &str) -> bool {
+    let (_, _, offset) = quote_prefix(line);
+    let rest = &line[offset..];
+    !rule(rest) && list_marker(rest).is_some()
+}
+
+/// Whether a marker starts a fresh block outside tables and fenced code.
+/// Pass a single line without its line ending.
+pub fn starts_marked_block(line: &str) -> bool {
+    let (_, _, offset) = quote_prefix(line);
+    let rest = &line[offset..];
+    heading(rest).is_some()
+        || rule(rest)
+        || footnote_def(rest).is_some()
+        || list_marker(rest).is_some()
+}
+
+#[test]
+fn seeded_marked_starts_agree_with_block_parsing() {
+    for prefix in ["", "  ", "\t", "> ", " > > "] {
+        for body in [
+            "- ",
+            "+ [ ] todo",
+            "* [X] done",
+            "* * *",
+            "- - -",
+            "-\tno",
+            "1. item",
+            "123456789) a",
+            "1234567890) b",
+            "1.b",
+            "## title",
+            "#nospace",
+            "######",
+            "####### title",
+            "---",
+            "--",
+            "[^note]: text",
+            "[^two words]: text",
+            "plain",
+        ] {
+            let line = format!("{prefix}{body}");
+            let blocks = scan(&line);
+            let list = blocks.first().is_some_and(|b| {
+                matches!(
+                    b.kind,
+                    BlockKind::Bullet | BlockKind::Ordered | BlockKind::Task(_)
+                )
+            });
+            assert_eq!(starts_list_item(&line), list, "{line:?}");
+            let marked = blocks.first().is_some_and(|b| {
+                matches!(
+                    b.kind,
+                    BlockKind::Heading(_) | BlockKind::Rule | BlockKind::FootnoteDef
+                )
+            });
+            assert_eq!(starts_marked_block(&line), list || marked, "{line:?}");
+        }
+    }
+}
+
 pub(crate) fn list_marker(s: &str) -> Option<ListMarker> {
     let b = s.as_bytes();
     let (mut i, mut columns) = (0, 0);

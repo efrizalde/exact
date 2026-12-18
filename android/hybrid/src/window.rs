@@ -202,8 +202,11 @@ impl Session {
             rooted,
             initial_url,
             saved_nav,
-            kept,
-            ibc,
+            crate::BootInputs {
+                kept,
+                ibc,
+                ..Default::default()
+            },
             viewport,
             insets,
             measure,
@@ -240,8 +243,7 @@ impl Session {
             rooted,
             initial_url,
             saved_nav,
-            None,
-            None,
+            Default::default(),
             viewport,
             insets,
             measure,
@@ -261,8 +263,7 @@ impl Session {
         rooted: bool,
         initial_url: &str,
         saved_nav: Option<&[u8]>,
-        kept: Option<&[u8]>,
-        ibc: Option<Vec<u8>>,
+        inputs: crate::BootInputs<'_>,
         viewport: Viewport,
         insets: SafeAreaInsets,
         measure: M,
@@ -279,10 +280,15 @@ impl Session {
             wake,
         )
         .map_err(|r| format!("the session refused the plan: {r}"))?;
+        let crate::BootInputs { kept, ibc, .. } = inputs;
+        #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+        let wall_clock = crate::wall_clock::launch_facts(&mut engine, inputs.wall_clock);
         #[cfg(any(test, exact_root_settings))]
         if let Some(settings) = &app.settings {
             engine.set_root_settings(settings.clone());
         }
+        #[cfg(exact_material_type)]
+        engine.stage_window_font(inputs.material);
         before_open(&mut engine)?;
         #[cfg(feature = "ibex-carrier")]
         let carrier = crate::core_engine::open_ibc_carrier(&engine, ibc)?;
@@ -315,7 +321,11 @@ impl Session {
         if let Some(bytes) = saved_nav.filter(|b| !b.is_empty()) {
             let _ = engine.restore_nav_snapshot(bytes);
         }
-        let mut session = Self::from_engine(engine);
+        let mut session = Self::from_engine(
+            engine,
+            #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+            wall_clock,
+        );
         #[cfg(feature = "ibex-carrier")]
         {
             session.ibex = carrier;

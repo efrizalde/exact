@@ -112,6 +112,7 @@ impl Drop for Turn<'_> {
 }
 
 pub(super) struct Port {
+    pub files: Arc<forms::files::Budget>,
     ticket: Ticket,
     reported: u64,
     id: u64,
@@ -276,6 +277,8 @@ pub(super) fn sessions<const MOTION: bool, C: crate::Calls + 'static, H: Http + 
 where
     F: FnOnce(&Plan) -> Result<(C, H), String> + Send + 'static,
 {
+    glib::set_prgname(Some(&app.id));
+    glib::set_application_name(&app.name);
     gtk4::init().map_err(|e| e.to_string())?;
     let catalogue = vector::decode(&app)?;
     let routes = if exact_core_link::plan_uses_open_window(&plan) {
@@ -283,6 +286,7 @@ where
     } else {
         None
     };
+    let files = Arc::new(forms::files::Budget::default());
     let group = (routes.is_some() && !plan.route_guards.is_empty()).then(|| Group::new(&plan));
     let current = |epoch| group.as_ref().is_none_or(|g| g.app.auth_epoch() == epoch);
     // The declared policy and an explicit reuse request can name different keys.
@@ -323,6 +327,7 @@ where
                 let (entry, member) = Entry::new(
                     &app.name,
                     Port {
+                        files: files.clone(),
                         ticket: group
                             .as_ref()
                             .map(|g| g.ticket(id, epoch, updates.clone()))
@@ -452,6 +457,7 @@ fn seeded_focus_and_window_intents_never_cross_sessions_or_replay() {
     };
     let (updates, mut events) = unbounded();
     let mut port = Port {
+        files: Arc::default(),
         ticket: Ticket::default(),
         reported: 0,
         id: 1,
@@ -478,6 +484,7 @@ fn seeded_focus_and_window_intents_never_cross_sessions_or_replay() {
     };
     assert_eq!(url, "/note");
     let mut note = open(&Port {
+        files: Arc::default(),
         ticket: Ticket::default(),
         reported: 0,
         id: 2,
@@ -558,6 +565,7 @@ fn seeded_guarded_windows_drop_opens_from_the_sign_out_turn() {
         let opener = group.ticket(1, 0, updates.clone());
         let unopened = group.ticket(3, 0, updates.clone());
         let mut port = Port {
+            files: Arc::default(),
             ticket: ticket.clone(),
             reported: 0,
             id: 2,

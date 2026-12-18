@@ -15,6 +15,7 @@ use exact_core::{
 };
 use exact_plan::{NodesId, Plan, StrId};
 
+#[derive(PartialEq)]
 pub(super) enum Binding {
     Text(StrId),
     NoLayout,
@@ -166,20 +167,20 @@ fn binding_in<const SELECT: u32>(
             None
         }
         (Lower::Style(id), v) if SELECT & crate::STYLED != 0 => {
+            // A line-height token can name a number. The linked parser needs its type.
+            let theme = links.theme.filter(|_| id != StylePropId::LINE_HEIGHT);
             let value = match v {
                 Value::Bool(b) => styles::Literal::Bool(b),
                 Value::Number(n) => styles::Literal::Number(n),
                 Value::Str(s) => {
                     let raw = plan.str(s);
-                    let named = links.theme.and_then(|t| {
+                    let named = theme.and_then(|t| {
                         if id == StylePropId::FIELD_SIZING {
                             None
-                        } else if t.contextual {
-                            (t.colour)(plan, raw)
-                        } else if id == StylePropId::COLOR {
+                        } else if t.contextual || id == StylePropId::COLOR {
                             (t.colour)(plan, raw)
                         } else {
-                            crate::theme::fixed_scalar(plan, raw)
+                            crate::theme::fixed_scalar(plan, raw).map(|(_, text)| text)
                         }
                     });
                     styles::Literal::Str(named.unwrap_or(raw))
@@ -216,8 +217,7 @@ fn binding_in<const SELECT: u32>(
                     _ => {}
                 }
             }
-            let original =
-                resolve_theme_literal(plan, links.theme, crate::literal_value(plan, binding)?);
+            let original = resolve_theme_literal(plan, theme, crate::literal_value(plan, binding)?);
             // The controller supplies outer margins separately. Inside a card
             // the cell and its separator share the platform's text inset.
             let column = if !binding.written
@@ -280,7 +280,7 @@ pub fn linked_declaration(
     let rule @ Lower::Style(_) = crate::rule_of(b, None)? else {
         return None;
     };
-    let v = code::Scan::default().literal(p.code(b.expr)).ok()?;
+    let v = code::Scan::scalar(p.code(b.expr))?;
     match binding::<{ crate::STYLED }>(p, b, rule, v, links)? {
         Binding::Linked(_, v) => Some(crate::Declaration::Set(v)),
         Binding::Clear(_) => Some(crate::Declaration::Clear),
@@ -407,7 +407,7 @@ pub(super) fn scene<const SELECT: u32>(
         }
         for binding_id in n.bindings.iter() {
             let b = p.binding(binding_id);
-            if defer_properties {
+            if defer_properties || SELECT & crate::LISTS != 0 && crate::implicit_control_size(&b) {
                 continue;
             }
             let key = binding_name(&b);
@@ -437,19 +437,14 @@ pub(super) fn scene<const SELECT: u32>(
             }
         }
         if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-            crate::lists::cells::rules(
-                p,
-                id,
-                links.style_column.unwrap_or(crate::StyleColumn::Web),
-                &mut rules,
-            );
+            crate::lists::cells::rules(p, id, &links, &mut rules);
         }
         let kind = if let Some(progress) = crate::sites::progress(p, &n) {
             progress
         } else if let Some(control) = crate::sites::form_control(p, &n) {
             control
-        } else if let Some(part) = crate::sites::table_part(p, &n) {
-            part
+        } else if let Some(view) = crate::sites::view_kind(p, &n) {
+            view
         } else {
             match kind {
                 LayoutKind::Text
@@ -461,8 +456,6 @@ pub(super) fn scene<const SELECT: u32>(
                 LayoutKind::Text if text.is_none() => LayoutKind::AbsentText,
                 _ if crate::sites::button(p, &n) => LayoutKind::Button,
                 _ if crate::sites::button_box(p, &n) => LayoutKind::ButtonBox,
-                _ if crate::sites::dialog_block(p, &n) => LayoutKind::Dialog,
-                _ if crate::sites::popover_block(p, &n) => LayoutKind::Popover,
                 _ => kind,
             }
         };

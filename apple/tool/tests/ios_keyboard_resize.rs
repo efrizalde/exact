@@ -218,14 +218,19 @@ func takeFieldCommands(_ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutable
   return 2
 }
 func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
-  if ack.revision != 9 { return 0 }
-  receive(buffer, 2, 7)
+  switch ack.revision {
+  case 9: receive(buffer, 2, 7)
+  case 10: receive(buffer, 3, 0)
+  case 11: receive(buffer, 60, 7)
+  default: return 0
+  }
   return 1
 }
 #endif
 
 final class SessionView: UIView {
   #if VIEWPORT
+    var rotatingFrom: CGSize?
     let session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
     struct Insets {
@@ -380,12 +385,15 @@ struct KeyboardResizeMain {
       session.addSubview(editor)
       finishQueuedWork()
       check(session.calls.isEmpty, "a replacement generation cannot inherit a focus request")
-      editor.removeFromSuperview()
-      session.applyAutofocus(candidates, owner: owner)
-      session.applyEditorCommand(3, 0)
-      session.addSubview(editor)
-      finishQueuedWork()
-      check(session.calls.isEmpty, "dismissal cancels focus before attachment")
+      for revision: UInt64 in [10, 11] {
+        editor.removeFromSuperview()
+        session.applyAutofocus(candidates, owner: owner)
+        let request = ExactSceneAcknowledgement(revision: revision)
+        check(session.applyFieldCommands(owner, request), "missing explicit editor request")
+        session.addSubview(editor)
+        finishQueuedWork()
+        check(session.calls.isEmpty, "dismissal or selection must cancel focus before attachment")
+      }
       editor.removeFromSuperview()
       session.applyAutofocus(candidates, owner: owner)
       session.addSubview(editor)
@@ -606,10 +614,13 @@ struct KeyboardResizeMain {
       session.applyFieldCommands(owner, nil)
       window.current = true
       check(session.calls.isEmpty, "an inactive window cannot dismiss a presented editor")
+      editor.mockEditing = false
       editor.tag = 8
       session.applyFieldCommands(owner, nil)
       editor.tag = 7
       check(session.calls.isEmpty, "a different node tag cannot receive field commands")
+      session.applyEditorCommand(2, 7)
+      editor.mockEditing = true
       session.applyFieldCommands(owner, nil)
       check(session.calls == ["focus", "editor blur"], "presented editor must receive focus and local dismissal")
       session.calls.removeAll()
@@ -1055,7 +1066,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         .unwrap();
     let end = search.find("@MainActor\nfunc applySearchGate(").unwrap();
     let owners = &search[start..end];
-    let kb_src = format!("{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
+    let (rotation, _) = include_str!("../../swift/Viewport.swift")
+        .split_once("#if SCROLL && VIEWPORT")
+        .unwrap();
+    let kb_src = format!("{rotation}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
     let fold_src = fs::read_to_string(swift_dir.join("FoldHost.swift")).unwrap();
 
     let compile_full = |dir: &Path, kb: &str, name: &str| -> PathBuf {
@@ -1278,8 +1292,8 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     assert_ne!(mismatched, kb_src);
     let tag_bin = compile_full(tmp.path(), &mismatched, "keyboard_tag");
     let inactive = kb_src.replacen(
-        "if let window, window.isKeyWindow, !window.isHidden,",
-        "if let window,",
+        "if kind == 3, let window, window.isKeyWindow, !window.isHidden,",
+        "if kind == 3, let window,",
         1,
     );
     assert_ne!(inactive, kb_src);

@@ -12,7 +12,10 @@ fn native_core_components_match_inline_and_decouple_decoder_from_execution() {
     let hello_links = exact_core_link::emit(&hello).unwrap();
     assert!(!hello.uses_components_format());
     assert!(hello.component_defs.is_empty());
-    assert!(hello_links.contains("property_mask: 0,"), "{hello_links}");
+    assert!(
+        hello_links.contains(&format!("property_mask: {},", exact_core_plan::TEXT_ROOT)),
+        "{hello_links}"
+    );
 
     // 2. Typed-route plan with 0 component defs: DECODE_COMPONENTS set, COMPONENTS unset.
     let routed = contract::compile(
@@ -419,5 +422,125 @@ component ItemCard(id: string, title: string, onPick: action(string)):
     assert_eq!(
         collect_texts(&sf),
         vec!["A", "A", "A", "A", "B", "B", "B", "B"]
+    );
+}
+
+#[test]
+fn svg_tint_compiled_component_matches_inline_across_core_link_and_boot() {
+    use contract::ComponentTier;
+
+    let src = r##"theme:
+  brand = #2563eb
+
+component App:
+  view:
+    column:
+      ShellIcon(size=16, color="#ef4444")
+      ShellIcon(size=16, color="brand")
+      ShellIcon(size=16, color="light-dark(#111111, #eeeeee)")
+      ShellIcon(size=16, color="currentColor")
+
+component ShellIcon(size: number, color: string):
+  view:
+    svg width=size height=size viewBox="0 0 24 24" color=color:
+      path d="M2 2h20v20H2z" fill="currentColor"
+"##;
+    let framed = contract::compile_at_tier(src, ComponentTier::Frames).unwrap();
+    let inline = contract::compile_at_tier(src, ComponentTier::Inline).unwrap();
+    assert_eq!(framed.component_defs.len(), 1);
+    assert_eq!(framed.component_uses.len(), 4);
+
+    // Static `#![no_std]` link emission succeeds on the compiled SVG tint def.
+    let emitted = exact_core_link::emit(&framed).unwrap();
+    assert!(emitted.contains("property_mask:"), "{emitted}");
+
+    // Boot both plans in exact-core-plan and verify identical published node properties.
+    let s_framed = exact_core_link::boot(
+        framed,
+        20,
+        Constraints::new(400 * 64, 600 * 64),
+        StyleColumn::Web,
+    )
+    .unwrap();
+    let s_inline = exact_core_link::boot(
+        inline,
+        21,
+        Constraints::new(400 * 64, 600 * 64),
+        StyleColumn::Web,
+    )
+    .unwrap();
+    let node_props = |s: &exact_core_plan::Session| {
+        let reader = s.reader();
+        let mut children: std::collections::BTreeMap<
+            Option<exact_core::SlotId>,
+            Vec<exact_core::SlotId>,
+        > = std::collections::BTreeMap::new();
+        let mut by_id = std::collections::BTreeMap::new();
+        for at in 0.. {
+            let Some(n) = reader.node_at(at) else { break };
+            let parent = s.core().layout_output(n.id).and_then(|o| o.parent);
+            children.entry(parent).or_default().push(n.id);
+            by_id.insert(
+                n.id,
+                n.layout.map(|l| {
+                    (
+                        l.text.colour(),
+                        l.text.paired_ink(),
+                        l.color,
+                        l.dark,
+                        l.rect.width,
+                        l.rect.height,
+                    )
+                }),
+            );
+        }
+        fn walk(
+            s: &exact_core_plan::Session,
+            id: exact_core::SlotId,
+            children: &std::collections::BTreeMap<
+                Option<exact_core::SlotId>,
+                Vec<exact_core::SlotId>,
+            >,
+            by_id: &std::collections::BTreeMap<
+                exact_core::SlotId,
+                Option<(bool, bool, u32, u32, i32, i32)>,
+            >,
+            out: &mut Vec<Option<(bool, bool, u32, u32, i32, i32)>>,
+        ) {
+            if let Some(p) = by_id.get(&id) {
+                out.push(*p);
+            }
+            if let Some(col) = s.core().collection(id) {
+                for child in col.iter() {
+                    walk(s, child, children, by_id, out);
+                }
+            }
+            if let Some(kids) = children.get(&Some(id)) {
+                for &child in kids {
+                    if !s
+                        .core()
+                        .collection(id)
+                        .is_some_and(|col| col.iter().any(|c| c == child))
+                    {
+                        walk(s, child, children, by_id, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for &root in children.get(&None).map_or(&[][..], Vec::as_slice) {
+            walk(s, root, &children, &by_id, &mut out);
+        }
+        out
+    };
+    let pf = node_props(&s_framed);
+    let pi = node_props(&s_inline);
+    assert_eq!(
+        pf, pi,
+        "compiled SVG tint properties must match inline in Core"
+    );
+    assert!(
+        pf.iter().filter(|x| x.is_some_and(|t| t.0 || t.1)).count() >= 3,
+        "expected distinct resolved tint colors on mounted SVG nodes: {pf:?}"
     );
 }

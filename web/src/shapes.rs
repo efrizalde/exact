@@ -44,8 +44,7 @@ impl ViewFunctions {
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
         let name = format!("j{}", self.bodies.len());
-        self.bodies
-            .push(format!("function {name}({params}){{{body}}}"));
+        self.declare_named(&name, params, body);
         name
     }
 
@@ -59,13 +58,17 @@ impl ViewFunctions {
     }
 
     pub fn compute(&mut self, plan: &Plan, scope: &crate::expr::Scope, body: &str) -> String {
-        let env = environment(plan, scope);
         if scope.root_text {
             return self.declare("_,k", body);
         }
+        let env = environment(plan, scope);
+        // Keep the joined router's packed row vectors byte-stable.
+        let packed = scope.component_def.is_none() && crate::routes::joined(plan);
         let locals = env
             .iter()
             .enumerate()
+            // A substring match can keep an extra local but never drops a reference.
+            .filter(|(_, name)| packed || body.contains(name.as_str()))
             .map(|(at, name)| format!("const {name}=env.at(-{});", env.len() - at))
             .collect::<String>();
         self.declare("_,k,env", &format!("{locals}{body}"))
@@ -120,16 +123,13 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
         return env;
     }
     if scope.root_text {
-        return Vec::new();
-    }
-    if crate::routes::joined(plan) {
-        if crate::expr::indexed(plan) {
-            vec!["items".into(), "indices".into()]
-        } else {
-            vec!["items".into()]
-        }
-    } else {
+        Vec::new()
+    } else if !crate::routes::joined(plan) {
         scope.values(plan)
+    } else if crate::expr::indexed(plan) {
+        vec!["items".into(), "indices".into()]
+    } else {
+        vec!["items".into()]
     }
 }
 

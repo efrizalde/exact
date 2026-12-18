@@ -24,59 +24,26 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// End a recorded turn on the development state, and answer whether it keeps a detail
-    /// for the turn. A clock step ends each of its turns here while it still holds the
-    /// session, so a replay, which runs one turn at a time, ends them at the same places.
-    pub(crate) fn dev_turn(
-        inspect: &mut InspectionState,
-        session: &mut Session<DATA, SELECT>,
-        view: &mut PublicationState<SELECT>,
-        admitted: &Admitted<DATA, SELECT>,
-    ) -> bool {
-        let Some(dev) = inspect.dev.as_mut() else {
-            return false;
+    pub(super) fn apply_authored_offsets(&mut self) {
+        let Some(dev) = self.inspect.dev.as_mut() else {
+            return;
         };
-        if let Some(held) = dev.scroll_requests.take() {
-            let (requests, moved) = Self::settle_scrollers(held, session, view);
-            dev.scroll_requests = Some(requests);
-            if moved {
-                Self::refresh_frames(session, view, inspect.dev.as_deref(), admitted);
+        let session = self.session.as_mut().expect("open test");
+        let mut moved = false;
+        if session.hostless_lists() {
+            match session.place_authored_lists() {
+                Ok(placed) => moved = placed,
+                Err(error) => dev.list_error = Some(format!("list placement failed: {error:?}")),
             }
         }
-        true
-    }
-
-    pub(crate) fn apply_authored_offsets(&mut self) {
-        if let Some(session) = self.session.as_mut() {
-            Self::dev_turn(&mut self.inspect, session, &mut self.view, &self.admitted);
+        if let Some(held) = dev.scroll_requests.take() {
+            let (requests, scrolled) = Self::settle_scrollers(held, session, &mut self.view);
+            dev.scroll_requests = Some(requests);
+            moved |= scrolled;
         }
-    }
-
-    /// Give the session the frames `sync_geometry_frames` gives it, after an offset moved.
-    /// A clock step reads its frames once before its first turn and a replay before each
-    /// turn, so a later turn of the step would otherwise read a moved scroller's content
-    /// where the step began.
-    fn refresh_frames(
-        session: &mut Session<DATA, SELECT>,
-        view: &PublicationState<SELECT>,
-        dev: Option<&DevState>,
-        admitted: &Admitted<DATA, SELECT>,
-    ) {
-        if !session.needs_geometry(admitted.used()) {
-            return;
+        if moved {
+            self.view.forget_frames();
         }
-        let walked;
-        let tables = match &view.last {
-            Some(last) => &last.tables,
-            None => match Self::walked(session, view, dev) {
-                Ok(tables) => {
-                    walked = tables;
-                    &walked
-                }
-                Err(_) => return,
-            },
-        };
-        Self::read_action_frames(session, &view.numbers, tables);
     }
 
     /// Move each scroller to a `scrollLeft` or `scrollTop` request that is new since it

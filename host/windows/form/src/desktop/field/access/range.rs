@@ -162,30 +162,6 @@ fn enclosing(store: &Store, point: usize, kind: SpanUnit) -> Result<Range<usize>
     Ok(store.span_step(end, kind, false)?..end)
 }
 
-fn advance(
-    store: &Store,
-    mut point: usize,
-    kind: SpanUnit,
-    count: i32,
-    expand: bool,
-) -> Result<(usize, i32)> {
-    match kind {
-        SpanUnit::Character => return store.span_characters(point, count, expand),
-        SpanUnit::Word => return store.span_words(point, count, expand),
-        _ => {}
-    }
-    let mut moved = 0;
-    while moved != count {
-        let next = store.span_step(point, kind, count > 0)?;
-        if next == point || (expand && count > 0 && store.span_step(next, kind, true)? == next) {
-            break;
-        }
-        point = next;
-        moved += count.signum();
-    }
-    Ok((point, moved))
-}
-
 impl Text {
     #[allow(non_upper_case_globals)]
     fn attribute(&self, id: UIA_TEXTATTRIBUTE_ID) -> Result<Option<bool>> {
@@ -264,23 +240,21 @@ impl ITextRangeProvider_Impl for Text_Impl {
         }
     }
     fn FindText(&self, text: &BSTR, backward: BOOL, ignore: BOOL) -> Result<ITextRangeProvider> {
-        let at = self.at();
-        let content = self.owner.live()?.span_text(at.clone(), -1)?;
-        if text.is_empty() {
-            return Err(E_INVALIDARG.into());
-        }
-        let flags = if backward.as_bool() {
+        let backward = backward.as_bool();
+        let flags = if backward {
             FIND_FROMEND
         } else {
             FIND_FROMSTART
         };
-        let found = unsafe { FindStringOrdinal(flags, &content, text, ignore.as_bool()) };
-        if found < 0 {
-            // A successful search without a match returns a null interface.
-            return Err(Error::empty());
-        }
-        let start = at.start + found as usize;
-        range(self.owner.clone(), Some(start..start + text.len()))
+        let found = self
+            .owner
+            .live()?
+            .span_find(self.at(), text.len(), backward, |block| {
+                let index = unsafe { FindStringOrdinal(flags, block, text, ignore.as_bool()) };
+                usize::try_from(index).ok()
+            })?;
+        // A successful search without a match returns a null interface.
+        range(self.owner.clone(), Some(found.ok_or_else(Error::empty)?))
     }
     fn GetAttributeValue(&self, id: UIA_TEXTATTRIBUTE_ID) -> Result<VARIANT> {
         Ok(match self.attribute(id)? {
@@ -329,7 +303,7 @@ impl ITextRangeProvider_Impl for Text_Impl {
         } else {
             at.start
         };
-        let (next, moved) = advance(&store, start, kind, count, expand)?;
+        let (next, moved) = store.span_move(start, kind, count, expand)?;
         if moved == 0 {
             return Ok(0);
         }
@@ -349,7 +323,7 @@ impl ITextRangeProvider_Impl for Text_Impl {
     ) -> Result<i32> {
         let store = self.owner.live()?;
         let point = endpoint(&self.at(), which)?;
-        let (next, moved) = advance(&store, point, unit(kind)?, count, false)?;
+        let (next, moved) = store.span_move(point, unit(kind)?, count, false)?;
         if moved != 0 {
             self.change(which, next)?;
         }

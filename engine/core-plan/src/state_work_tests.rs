@@ -41,12 +41,7 @@ fn slot_write_updates_the_scene_and_its_reader_only() {
             if seed {
                 let (action, args, _) = s.invocation(target, EventKind::Input, payload).unwrap();
                 s.action_with(action, &args, |turn, state| {
-                    for cell in state
-                        .derives
-                        .iter()
-                        .flatten()
-                        .filter_map(Derived::alias_cell)
-                    {
+                    for &cell in &state.alias_cells {
                         turn.retain(cell, RootKind::Settlement)?;
                         turn.release(cell, RootKind::Settlement)?;
                     }
@@ -476,7 +471,7 @@ pub(crate) fn allocations(f: impl FnOnce()) -> usize {
     allocation_work(f).0
 }
 
-pub(super) fn allocation_work(f: impl FnOnce()) -> (usize, usize) {
+pub(crate) fn allocation_work(f: impl FnOnce()) -> (usize, usize) {
     ALLOCATIONS.with(|c| c.set(Some((0, 0))));
     f();
     ALLOCATIONS.with(|c| c.replace(None)).unwrap()

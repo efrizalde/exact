@@ -3,10 +3,11 @@
 //! that a row's derived string is formatted again only when what it reads
 //! changes.
 
-use crate::exact_runner::Kernel;
-use crate::exact_runner::{DataError, DataSource, Runner, RunnerError};
-use exact_kernel_style::PropValue;
-use exact_plan::{Items, Plan, Value};
+use crate::exact_runner::{DataError, DataSource, Kernel, Runner};
+use exact_core_plan::{ActionError, ReadSite, Trap};
+use exact_engine_api::{Cause, Engine, Turn, Verdict};
+use exact_kernel_style::{PropId, PropValue};
+use exact_plan::{bytecode::instructions, BindingKind, Items, Opcode, Plan, Value};
 use std::path::Path;
 
 fn corpus(name: &str) -> String {
@@ -299,14 +300,26 @@ fn callback_runs_are_bounded_per_evaluation_and_the_trap_is_named() {
             Ok(numbers(&vec![1.0; self.0]))
         }
     }
-    // 255 outer runs, each 255 inner: 255 * 256 = 65,280 runs fit;
-    // 256 * 257 = 65,792 do not.
+    // Each outer callback runs the inner map over all items.
+    // At 255 items that takes 65,280 steps. At 256 it takes 65,792.
     let plan = contract::compile(src).unwrap();
     contract::bake(plan.clone(), Xs(255)).unwrap();
     let error = contract::bake(plan.clone(), Xs(256)).unwrap_err();
     assert!(format!("{error:?}").contains("IterationLimit"), "{error:?}");
-    // At run time the binding's row is unset, the journal says why, and the
-    // runner goes on (LLP 1017.003 D3).
+    // The snapshot leaves the text unset and identifies its binding by plan index.
+    let (text, binding) = plan
+        .bindings
+        .iter()
+        .enumerate()
+        .find(|(_, b)| b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
+        .unwrap();
+    // The last outer callback spends step 65,536. Its first inner callback traps.
+    let pc = instructions(plan.code(binding.expr))
+        .map(Result::unwrap)
+        .filter(|i| i.op == Opcode::Map)
+        .nth(1)
+        .unwrap()
+        .pc;
     let r = Runner::boot(
         plan,
         Xs(256),
@@ -315,11 +328,13 @@ fn callback_runs_are_bounded_per_evaluation_and_the_trap_is_named() {
         "/",
     )
     .unwrap();
-    assert!(
-        r.journal()
-            .any(|l| l.contains(": text trapped Trap(IterationLimit { pc: ")),
-        "{:?}",
-        r.journal().collect::<Vec<_>>()
+    let k = r.kernel();
+    let node = k.node_by_key(k.find_by_test_id("n")[0]).unwrap();
+    assert_eq!(node.props.str(PropId::Text), None);
+    let trap = Trap::IterationLimit { pc };
+    assert_eq!(
+        r.journal().collect::<Vec<_>>(),
+        [format!("binding {text} trapped: {trap:?}")]
     );
 }
 
@@ -1302,65 +1317,104 @@ impl DataSource for Many {
     }
 }
 
-/// LLP 1088 §9.1 in LLP 1090 D3's terms: `concat`, `slice` and `split` take
-/// a list step for each item they keep, before they build, and `includes`
-/// and `indexOf` one for each item they scan up to the match, on the
-/// evaluation's one budget; a
-/// list they build is bounded as `List` is (conformance runs the same on the
-/// JS target, `host/web-js/conformance/budget.contract`).
-#[test]
-fn concat_slice_and_includes_take_list_steps_and_build_bounded_lists() {
-    let src = "type Row = {\n  id: string,\n  title: string,\n}\ncomponent A:\n  state n = 0\n  state c = 0\n  resource rs = rows(n) as shape Row[]\n  resource s = long(c) as shape string\n  derive both = rs.concat(rs).length\n  derive kept = rs.slice(1).length\n  derive found = rs.map(r => r.id).includes(\"none\")\n  derive big = c > 0 ? rs.map(r => s).concat(rs.map(r => s)).length : 0\n  action go(k: number, b: number):\n    n = k\n    c = b\n  view:\n    text `${both} ${kept} ${found} ${big}` testId=\"t\"\n";
-    let mut r = Runner::boot(
-        contract::compile(src).unwrap(),
-        Many,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
-    // 32,768 rows: `concat` keeps 65,536 items, at the bound; `includes`
-    // scans them after `map`'s 32,768 steps, 65,536 in all.
-    r.act("go", vec![Value::Number(32768.0), Value::Number(0.0)])
-        .unwrap();
-    assert_eq!(shown(&r, "t"), "65536 32767 false 0");
-    let trap = |e: &RunnerError| format!("{e:?}");
-    let e = r
-        .act("go", vec![Value::Number(32769.0), Value::Number(0.0)])
-        .unwrap_err();
-    assert!(trap(&e).contains("IterationLimit"), "{e:?}");
-    // 1,024 strings of 32 KiB twice: 64 MiB of bytes is the bound; one
-    // byte a string more is past it, a `ValueTooLarge` at the `concat`.
-    r.act("go", vec![Value::Number(1024.0), Value::Number(32768.0)])
-        .unwrap();
-    let e = r
-        .act("go", vec![Value::Number(1024.0), Value::Number(32769.0)])
-        .unwrap_err();
-    assert!(trap(&e).contains("ValueTooLarge"), "{e:?}");
+// The action commits its input before the resource answers. The answer has
+// its own turn and can be refused independently (LLP 1190 C5).
+fn reply(r: &mut Runner<Many>, n: u32) -> Turn {
+    let start = r.engine.next_turn_index();
+    let input = Value::Number(n.into());
+    r.act("go", vec![input.clone()]).unwrap();
+    assert_eq!(r.slot("n"), Some(&input));
+    r.engine
+        .turns(start)
+        .into_iter()
+        .find(|turn| matches!(turn.cause, Cause::Deliver(_)))
+        .expect("the change to n must trigger a resource reply")
 }
 
-/// `indexOf` steps as `includes` does, and `split` a step a piece, counted
-/// before the pieces are built: 65,536 pieces of `long(n)`'s text are the
-/// bound, one more past it.
-#[test]
-fn index_of_and_split_take_list_steps() {
-    let src = "type Row = {\n  id: string,\n  title: string,\n}\ncomponent A:\n  state n = 0\n  state c = 0\n  resource rs = rows(n) as shape Row[]\n  resource s = long(c) as shape string\n  derive at = rs.map(r => r.id).indexOf(\"none\")\n  derive pieces = s.split(\"\").length\n  derive words = s.split(\"a\").length\n  action go(k: number, b: number):\n    n = k\n    c = b\n  view:\n    text `${at} ${pieces} ${words}` testId=\"t\"\n";
+// Give each operation its own derive so an earlier trap cannot mask a missing charge.
+fn past_limit(resource: &str, expr: &str, last: u32, expected: &str) -> Trap {
+    let src = format!(
+        r#"type Row = {{
+  id: string,
+  title: string,
+}}
+component A:
+  state n = 0
+  resource {resource}
+  derive result = {expr}
+  action go(k: number):
+    n = k
+  view:
+    text `${{result}}` testId="t"
+"#
+    );
     let mut r = Runner::boot(
-        contract::compile(src).unwrap(),
+        contract::compile(&src).unwrap(),
         Many,
         Kernel::with_monospace(),
         Default::default(),
         "/",
     )
     .unwrap();
-    r.act("go", vec![Value::Number(32768.0), Value::Number(65535.0)])
-        .unwrap();
-    assert_eq!(shown(&r, "t"), "-1 65535 65536");
-    let trap = |e: &RunnerError| format!("{e:?}");
-    for (k, b) in [(32769.0, 0.0), (0.0, 65536.0)] {
-        let e = r
-            .act("go", vec![Value::Number(k), Value::Number(b)])
-            .unwrap_err();
-        assert!(trap(&e).contains("IterationLimit"), "{k} {b}: {e:?}");
+    assert_eq!(reply(&mut r, last).verdict, Verdict::Accepted, "{expr}");
+    assert_eq!(shown(&r, "t"), expected, "{expr}");
+
+    let turn = reply(&mut r, last + 1);
+    assert_eq!(turn.verdict, Verdict::CommitRefused, "{expr}");
+    assert!(turn.writes.is_empty(), "{expr}");
+    assert_eq!(shown(&r, "t"), expected, "{expr}");
+    let refusal = r.engine.action_refusal(turn.index).unwrap();
+    let ActionError::Trap(Trap::Reader {
+        site: ReadSite::Derive(id),
+        cause,
+    }) = &refusal.error
+    else {
+        panic!("{expr}: {refusal:?}");
+    };
+    assert_eq!(r.plan().str(r.plan().derive(*id).name), "result");
+    cause.as_ref().clone()
+}
+
+const ROWS: &str = "rs = rows(n) as shape Row[]";
+const TEXT: &str = "s = long(n) as shape string";
+
+#[test]
+fn concat_slice_and_includes_take_list_steps_and_build_bounded_lists() {
+    // Each expression takes 65,536 steps at its last valid input (LLP 1090 D3).
+    for (expr, last, expected) in [
+        ("rs.concat(rs).length", 32_768, "65536"),
+        ("rs.slice(1).length", 65_537, "65536"),
+        (r#"rs.map(r => r.id).includes("none")"#, 32_768, "false"),
+    ] {
+        let trap = past_limit(ROWS, expr, last, expected);
+        assert!(
+            matches!(trap, Trap::IterationLimit { .. }),
+            "{expr}: {trap:?}"
+        );
+    }
+
+    // Concatenating two lists of 1,024 strings of 32 KiB reaches 64 MiB.
+    let trap = past_limit(
+        "rs = rows(1024) as shape Row[]\n  resource s = long(n) as shape string",
+        "rs.map(r => s).concat(rs.map(r => s)).length",
+        32_768,
+        "2048",
+    );
+    assert!(matches!(trap, Trap::ValueTooLarge { .. }), "{trap:?}");
+}
+
+#[test]
+fn index_of_and_split_take_list_steps() {
+    // A full scan follows the map. Splitting on every 'a' yields one extra piece.
+    for (resource, expr, last, expected) in [
+        (ROWS, r#"rs.map(r => r.id).indexOf("none")"#, 32_768, "-1"),
+        (TEXT, r#"s.split("").length"#, 65_536, "65536"),
+        (TEXT, r#"s.split("a").length"#, 65_535, "65536"),
+    ] {
+        let trap = past_limit(resource, expr, last, expected);
+        assert!(
+            matches!(trap, Trap::IterationLimit { .. }),
+            "{expr}: {trap:?}"
+        );
     }
 }

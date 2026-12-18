@@ -29,6 +29,9 @@ final class AppModuleHost {
   }
   private var targets: [Address: [Target]] = [:]
   var awaitingViews: [(Bool) -> Void] = []
+  #if os(macOS)
+    var queuedViewTurns = 0
+  #endif
 
   func applied(_ accepted: Bool) {
     let pending = awaitingViews

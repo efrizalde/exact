@@ -1,8 +1,9 @@
 check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform ios-simulator"
 # Resident input and native controls take 977 s with preparation. The accessibility run took 1220 s including preparation.
+# The iOS Simulator store durability probe takes up to 320 s including cross-compilation and simulator boot.
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
-hourly_seconds = 2197.0
-# The candidates exit 77 when a foreign checkout holds every simulator slot.
+hourly_seconds = 2517.0
+# Apple session candidates exit 77 when a foreign checkout holds every simulator slot; the store durability candidate exits 77 when host simulator prerequisites are absent.
 unavailable_exit = 77
 
 gate = false
@@ -10,12 +11,12 @@ platform = "macos"
 whole_tables = true
 cargo_inputs = true
 
-builds = "The candidates compile and drive the iOS simulator hosts and the control and accessibility observers."
+builds = "The candidates compile and drive the iOS simulator hosts and the control, accessibility, and store durability observers."
 exclusive = ["simulator", "target/skelios/device-hello-release"]
 simulator_slots = 2
 prebuilt = ["cache:apple-simulator", "cache:apple-device", "cache:apple-resident"]
 requires = ["xcrun --find simctl", "xcrun --find xcodebuild", "bun --version"]
 
-paths = ["defects/defects.toml", "loop", "apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/hello/app.json", "apps/product-tabs", "web/tests/controls/model"]
+paths = ["defects/defects.toml", "loop", "apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/hello/app.json", "apps/product-tabs", "web/tests/controls/model", "store/file-host", "store/api", "store/files", "store/reader", "store/web", "store/faults"]
 
 reason = "Re-run the active iOS simulator defect candidates and require their recorded refusal diagnostics."

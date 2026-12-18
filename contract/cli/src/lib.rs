@@ -813,14 +813,7 @@ pub fn rerun_if_changed(path: &Path) {
     // builder tracks its selected package's optional designs by existence;
     // a linked bake records them before Cargo. Dependencies and direct Cargo
     // watch the existing parent so an unchanged package stays warm.
-    let managed = std::env::var_os("EXACT_BAKE_PACKAGE_DIR")
-        .zip(std::env::var_os("CARGO_MANIFEST_DIR"))
-        .is_some_and(|(selected, current)| {
-            std::fs::canonicalize(selected)
-                .ok()
-                .zip(std::fs::canonicalize(current).ok())
-                .is_some_and(|(selected, current)| selected == current)
-        });
+    let managed = bake_manages_package();
     for consulted in graph.consulted.iter().filter(|path| path.exists()) {
         println!("cargo:rerun-if-changed={}", consulted.display());
     }
@@ -856,6 +849,21 @@ pub fn rerun_if_changed(path: &Path) {
             }
         }
     }
+}
+
+/// Whether the bake builder selected the package whose build script runs
+/// (`EXACT_BAKE_PACKAGE_DIR` is its `CARGO_MANIFEST_DIR`), so it tracks the
+/// script's `exact-optional-input` paths by existence. Otherwise the script
+/// runs under direct Cargo or as a dependency, and Cargo alone decides.
+pub(crate) fn bake_manages_package() -> bool {
+    std::env::var_os("EXACT_BAKE_PACKAGE_DIR")
+        .zip(std::env::var_os("CARGO_MANIFEST_DIR"))
+        .is_some_and(|(selected, current)| {
+            std::fs::canonicalize(selected)
+                .ok()
+                .zip(std::fs::canonicalize(current).ok())
+                .is_some_and(|(selected, current)| selected == current)
+        })
 }
 
 /// Canvas surface arguments checked against a game's emitted declaration
@@ -1466,6 +1474,9 @@ pub fn check_plan_target(
         if let Some(refusal) = refusal {
             return Err(vec![refusal]);
         }
+    }
+    if let Some(map) = map {
+        map.check_mouse_detail(target)?;
     }
     module_targets::check_plan_target(plan, target, map, input)
 }

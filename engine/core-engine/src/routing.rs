@@ -8,6 +8,8 @@ use exact_scene::{Entry, Presentation, Rows};
 pub(super) struct Entries {
     pub rows: Rows<Entry>,
     inspector: Option<Inspector>,
+    #[cfg(exact_host_appkit)]
+    inspector_column: Option<exact_route::ColumnRect>,
     #[cfg(exact_native)]
     pub pushed: alloc::collections::BTreeSet<u64>,
 }
@@ -269,12 +271,18 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
         }
         entries.rows.insert(item.visit_id, (row, visit.url.clone()));
     }
+    let pair = (!plan.route_inspectors.is_empty())
+        .then(|| inspected_pair(&router, &entries, plan))
+        .flatten();
+    if let Some((_, visit)) = pair {
+        entries.rows.get_mut(&visit).unwrap().0.presentation = Presentation::Inspector as u32;
+    }
     // Emit an active native `empty=` split placeholder `Entry` keyed by
     // `PLACEHOLDER_VISIT_BIT | route` when an open split is topmost without a modal
     // and its `navigationSplit="placeholder"` box is mounted (`LLP 1212.003` D1).
     if !plan.route_splits.is_empty() {
         let (outlet_x, outlet_w, rtl, has_placeholder) = outlet_geometry(session, geom.width_px);
-        if has_placeholder {
+        if has_placeholder || (cfg!(exact_host_appkit) && pair.is_some()) {
             let active = exact_route::active_split_layout(
                 &router,
                 &projected,
@@ -283,8 +291,16 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
                 outlet_x,
                 outlet_w,
                 rtl,
-                true,
+                has_placeholder,
             );
+            #[cfg(exact_host_appkit)]
+            if let Some((detail, _)) = pair {
+                let column = entries.rows[&detail].0.column;
+                entries.inspector_column = active
+                    .columns
+                    .into_iter()
+                    .find(|c| u32::from(c.column) == column);
+            }
             if let Some((ph_route, ph_col)) = active.placeholder {
                 let placeholder_visit = exact_route::PLACEHOLDER_VISIT_BIT | u64::from(ph_route);
                 #[allow(unused_mut)]
@@ -305,11 +321,6 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
                 }
                 entries.rows.insert(placeholder_visit, (row, String::new()));
             }
-        }
-    }
-    if !plan.route_inspectors.is_empty() {
-        if let Some((_, visit)) = inspected_pair(&router, &entries, plan) {
-            entries.rows.get_mut(&visit).unwrap().0.presentation = Presentation::Inspector as u32;
         }
     }
     Some((url, entries))
@@ -350,9 +361,10 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
     entries: &mut Entries,
     covered: &covered::Covered,
 ) {
-    if ROUTES {
-        covered.clear();
+    if !ROUTES {
+        return;
     }
+    covered.clear();
     if let Some((next_url, mut next)) = projection::<DATA, ROUTES, SELECT>(plan, session, geom) {
         if let Some(held) = entries.inspector {
             let pair = session
@@ -494,18 +506,20 @@ where
     // A keyed lookup can replace a pane without a router write. Clear the
     // old placement before publishing the new mount, even on a delta turn.
     pub(super) fn expire_inspector(&mut self) {
-        let Some(held) = self.view.entries.inspector else {
+        let (Some(held), Some(session)) = (self.view.entries.inspector, &self.session) else {
             return;
         };
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.reader().get(held.slot).is_none())
-        {
+        if session.reader().get(held.slot).is_none() {
             self.view.entries.detach(held.visit);
             self.view.covered.clear();
             self.view.status.changed(true);
         }
+    }
+
+    /// Use the same projection as the inspector request, including the outlet origin.
+    #[cfg(exact_host_appkit)]
+    pub fn inspector_column(&self) -> Option<exact_route::ColumnRect> {
+        self.view.entries.inspector_column
     }
 
     /// Only the controller hosting the presented visit can settle its placement.
@@ -547,15 +561,13 @@ where
             slot,
         };
         let entries = &mut self.view.entries;
+        let was_attached = entries.inspector == Some(report);
+        if attached == was_attached {
+            return Verdict::Idle;
+        }
         if attached {
-            if entries.inspector == Some(report) {
-                return Verdict::Idle;
-            }
             entries.attach(report);
         } else {
-            if entries.inspector != Some(report) {
-                return Verdict::Idle;
-            }
             entries.detach(visit);
         }
         self.view.covered.clear();
@@ -563,13 +575,10 @@ where
         Verdict::Accepted
     }
 
-    /// Pop the selected stack; a root is unchanged.
     fn live_inspector(&self) -> Option<Inspector> {
-        self.view.entries.inspector.filter(|i| {
-            self.session
-                .as_ref()
-                .is_some_and(|s| s.reader().get(i.slot).is_some())
-        })
+        let held = self.view.entries.inspector?;
+        self.session.as_ref()?.reader().get(held.slot)?;
+        Some(held)
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -579,6 +588,7 @@ where
             .map(|i| i.detail)
     }
 
+    /// Pop the selected stack, leaving a root unchanged.
     pub(super) fn back(&mut self, writes: &mut Vec<Write>) -> Verdict {
         #[cfg(test)]
         if self.tests.seed == Seed::InertBack {
@@ -794,6 +804,12 @@ where
     /// Select the Android system Back policy before opening the window.
     pub fn set_back_to_first_tab(&mut self, enabled: bool) {
         self.window.back_to_first_tab = enabled;
+    }
+
+    /// Keep each route's header and tablist drawn where they are authored, for a host that
+    /// puts no native bar over them.
+    pub fn set_drawn_bars(&mut self, enabled: bool) {
+        self.view.sites.drawn_bars = enabled;
     }
 
     fn tab_return(&self) -> Option<(u64, &str)> {

@@ -1,4 +1,4 @@
-"""Run the unchanged account Notebook against two isolated test identities."""
+"""Run the account-backed Notes app against two isolated test identities."""
 from contextlib import contextmanager, nullcontext
 from http.client import HTTPConnection
 import os
@@ -82,51 +82,87 @@ def provider(server, env):
             child.wait(timeout=5)
 
 
-def drive(app, click, type_text):
-    get, _, _ = interaction(app)
+def absent(*labels):
+    root = spi.Registry.getDesktop(0)
+    for label in labels:
+        assert not find(root, label), label
 
-    def absent(*labels):
-        root = spi.Registry.getDesktop(0)
-        for label in labels:
-            assert not find(root, label), label
 
+def expect(app, field, text):
+    def matches():
+        value = field.queryText()
+        return value.getText(0, value.characterCount) == text
+
+    until(app, f"{field.name} contains {text}", matches)
+
+
+def replace(app, click, send, field, text):
+    click(field)
+    send("key", "ctrl+a")
+    send("type", "--delay", 20, text)
+    expect(app, field, text)
+
+
+def open_note(app, get, click, text):
+    click(get(text, spi.ROLE_PUSH_BUTTON))
+    field = get("Title")
+    expect(app, field, text)
+    return field
+
+
+def edit(app, get, click, send, before, after):
+    field = open_note(app, get, click, before)
+    replace(app, click, send, field, after)
+    click(get(before, spi.ROLE_PUSH_BUTTON))
+    expect(app, get("Title"), after)
+    click(get("Save"))
+    get(after, spi.ROLE_PUSH_BUTTON)
+    click(get("Done"))
+    absent(before)
+    get("New note")
+    field = open_note(app, get, click, after)
+    replace(app, click, send, field, "discard")
+    click(get("Back", spi.ROLE_PUSH_BUTTON))
+    get("New note")
+    open_note(app, get, click, after)
+    send("key", "alt+Left")
+    get("New note")
+    absent("Title", "Back", "discard", before)
+
+
+def add(app, get, click, send, text):
+    replace(app, click, send, get("New note"), text)
+    click(get("Add note"))
+    get(text, spi.ROLE_PUSH_BUTTON)
+    replace(app, click, send, get("New note"), "draft")
+
+
+def drive(app, get, click, send):
     def enter(account):
         click(get("Sign in"))
         get("Signed in as " + account)
         get("Profile " + account)
-        field = get("New note")
-        assert field.queryText().characterCount == 0
-        return field
+        expect(app, get("New note"), "")
 
     def leave(account, text):
         click(get("Sign out"))
         get("Sign in")
-        absent(text, "New note", "Profile " + account, "Signed in as " + account)
-
-    def contents():
-        value = get("New note").queryText()
-        return value.getText(0, value.characterCount)
-
-    def add(field, text):
-        click(field)
-        type_text(text)
-        until(app, "draft", lambda: contents() == text)
-        click(get("Add note"))
-        get(text)
-        click(get("New note"))
-        type_text("draft")
-        until(app, "unsaved draft", lambda: "draft" in contents())
+        absent(text, "New note", "Title", "Profile " + account, "Signed in as " + account)
 
     absent("New note", "Add note")
-    add(enter("alice"), "apples")
+    enter("alice")
+    add(app, get, click, send, "fruit")
+    edit(app, get, click, send, "fruit", "apples")
+    field = open_note(app, get, click, "apples")
+    replace(app, click, send, field, "private")
     leave("alice", "apples")
-    field = enter("bob")
-    absent("apples", "Profile alice")
-    add(field, "pears")
+    enter("bob")
+    absent("fruit", "apples", "private", "Profile alice")
+    add(app, get, click, send, "pears")
     leave("bob", "pears")
     enter("alice")
-    get("apples")
-    absent("pears", "Profile bob")
+    open_note(app, get, click, "apples")
+    absent("pears", "private", "Profile bob")
 
 
 @contextmanager
@@ -157,7 +193,7 @@ def window(executable, env, label):
             get(label)
             handle = subprocess.check_output(
                 ["xdotool", "search", "--onlyvisible", "--all", "--pid", str(app.pid),
-                 "--name", "^Notebook$"], text=True, timeout=5
+                 "--name", "^Notes$"], text=True, timeout=5
             ).strip()
             send("windowfocus", "--sync", handle)
             yield app, get, click, send
@@ -176,8 +212,7 @@ def lock_account(env, app):
     )
     get = interaction(app)[0]
     get("Sign in")
-    for name in ("apples", "New note", "Profile alice"):
-        assert not find(spi.Registry.getDesktop(0), name)
+    absent("apples", "New note", "Title", "Profile alice")
 
 
 def conflict(executable, env):
@@ -208,40 +243,50 @@ def exercise(backend, server, dev, portable):
         visits = Path(root) / "visits"
         with vault(env), provider(server, env):
             wrong_handler(env, dev, visits)
-            with window(INSTALLED, env, "Sign in") as (app, _, click, send):
+            with window(INSTALLED, env, "Sign in") as (app, get, click, send):
                 conflict(dev, env)
-                drive(app, click, lambda text: send("type", "--delay", 20, text))
+                drive(app, get, click, send)
                 assert visits.read_text() == "..."
             for copy, account in [(dev, "bob"), (portable, "alice")]:
-                with window(copy, env, "Sign in") as (_, get, click, _):
+                with window(copy, env, "Sign in") as (app, get, click, send):
                     conflict(INSTALLED, env)
                     click(get("Sign in"))
                     get("Profile " + account)
-                    assert not find(spi.Registry.getDesktop(0), "apples")
-            with window(INSTALLED, env, "Signed in as alice") as (app, get, _, _):
+                    absent("apples", "pears")
+                    add(app, get, click, send, "copy")
+                    edit(app, get, click, send, "copy", account)
+                    print(backend, copy, "edit passed")
+            with window(INSTALLED, env, "Signed in as alice") as (app, get, click, _):
                 get("apples")
                 if service:
+                    open_note(app, get, click, "apples")
                     lock_account(env, app)
         accounts = Path(env["XDG_DATA_HOME"]) / "exact" / "accounts"
         credentials = [f for f in accounts.glob("*/files/**/*") if f.is_file()]
         assert bool(credentials) != service
         assert all(f.stat().st_mode & 0o077 == 0 for f in credentials)
         with vault(env):
-            with window(INSTALLED, env, "Signed in as alice") as (app, get, click, _):
+            with window(INSTALLED, env, "Signed in as alice") as (app, get, click, send):
                 get("apples")
-                assert not find(spi.Registry.getDesktop(0), "pears")
+                absent("pears")
                 assert get("New note").queryText().characterCount == 0
+                assert visits.read_text() == "....."
+                edit(app, get, click, send, "apples", "oranges")
+            with window(INSTALLED, env, "Signed in as alice") as (app, get, click, _):
+                open_note(app, get, click, "oranges")
+                absent("fruit", "apples", "private", "pears")
                 assert visits.read_text() == "....."
                 click(get("Sign out"))
                 click(get("Sign in"))
                 get("Cancel")
                 until(app, "pending browser", lambda: visits.read_text() == "......")
-            with window(dev, env, "Signed in as bob") as (_, get, click, _):
-                get("New note")
-                assert not find(spi.Registry.getDesktop(0), "apples")
-                click(get("Sign out"))
-                get("Sign in")
-            print(backend, "passed routing, isolated accounts and offline restart")
+            for copy, account in [(dev, "bob"), (portable, "alice")]:
+                with window(copy, env, "Signed in as " + account) as (app, get, click, _):
+                    open_note(app, get, click, account)
+                    absent("apples", "oranges", "copy")
+                    click(get("Sign out"))
+                    get("Sign in")
+            print(backend, "passed routing, editing, Back, isolated accounts and offline restart")
 
 
 def isolated(paths):

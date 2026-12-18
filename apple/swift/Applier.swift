@@ -106,6 +106,35 @@ final class SessionView: UIView {
     var layers: [UInt32: CALayer] = [:]
     let groupedLines = GroupedLines()
     var paintCache: [ObjectIdentifier: LayerPaint] = [:]
+
+    func refreshAppearance() {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      defer { CATransaction.commit() }
+      refreshStyles()
+      updateViewportGround()
+    }
+
+    func updateViewportGround() {
+      guard let host = superview, let screen = host.next as? ScreenController,
+        screen.soleSession === self, host.layer.backgroundColor?.alpha == 1
+      else { return }
+      var root = mountedRoots.first
+      #if VIEWPORT
+        if viewportCover { root = nil }
+      #endif
+      var ground = UIColor.systemBackground
+      if let root, let paint = layers[root] ?? views[root]?.layer,
+        paint.superlayer === layer, !paint.isHidden, paint.opacity == 1,
+        paint.mask == nil, paint.cornerRadius == 0, paint.frame.contains(bounds),
+        let fill = paint.backgroundColor, fill.alpha == 1,
+        snapshot?.row(root, .paint) as ExactScenePaint? != nil
+      {
+        if host.layer.backgroundColor == fill { return }
+        ground = UIColor(cgColor: fill)
+      }
+      if host.backgroundColor != ground { host.backgroundColor = ground }
+    }
   #endif
   #if COLOUR_SCOPES
     var installedColourScopes = Set<UInt32>()
@@ -126,6 +155,7 @@ final class SessionView: UIView {
       canvasWork = CanvasView.Work()
   #endif
   #if NAVIGATION
+    weak var pendingPushOwner: UIViewController?
     var navigation: [UInt32: UINavigationController] = [:],
       controllers: [UInt64: UIViewController] = [:]
     let modals = ModalChain()
@@ -168,9 +198,9 @@ final class SessionView: UIView {
       var changeDrafts: [UInt32: FieldChangeDraft] = [:]
     #endif
     var composingFields: [UInt32: FieldComposition] = [:], postedRuns = 0
-    #if FIELD_KEYS
-      var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
-    #endif
+  #endif
+  #if FIELD_KEYS
+    var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
   #endif
   #if REPORTS
     let reports = ScrollReports()
@@ -239,7 +269,19 @@ final class SessionView: UIView {
     @inline(__always) func clearDepartingLayers() {}
   #endif
   #if VIEWPORT
+    var rotatingFrom: CGSize?
     var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
+
+    func applyViewportFit(cover: Bool, revision: Revision) {
+      // Changing fit can leave UIKit’s bounds and safe area unchanged.
+      if revision.header.whole != 0 || !revision.viewports.isEmpty
+        || revision.removals.contains(where: { $0.table == SceneTable.viewportfit.rawValue })
+      {
+        fitViewport(cover: cover)
+        refreshMountedOwners(self)
+      }
+    }
+
     // https://developer.apple.com/documentation/uikit/uiview/safeareainsetsdidchange()
     override func safeAreaInsetsDidChange() {
       super.safeAreaInsetsDidChange()
@@ -554,12 +596,21 @@ final class SessionView: UIView {
   }
   func resize(_ frame: CGRect) -> Bool {
     let changed = frame != self.frame
-    if changed { self.frame = frame }
+    if changed {
+      self.frame = frame
+      #if APPEARANCE
+        updateViewportGround()
+      #endif
+    }
     #if NAVIGATION
       #if ROUTED_PAINT
         if changed { navigationAncestors.removeAll() }
       #endif
-      if !navigation.isEmpty { layoutEntries() }
+      // Covered routes use the full bounds. UIKit adjusts their scroll insets, and
+      // scheduleViewportUpdate still updates any layout that reads the changed edges.
+      if !navigation.isEmpty {
+        layoutEntries(containersOnly: !changed && isFixedCoverViewport(self))
+      }
     #endif
     #if RESIDENT
       // The listener sized the first scene.
@@ -662,6 +713,7 @@ final class SessionView: UIView {
     if let refusal { refuse(refusal) }
   }
   func refuse(_ message: String) {
+    settleBarSelection(self, false)
     NSLog("Exact refused: %@", message)
     let label = failure ?? UILabel()
     (label.text, label.textColor, label.font, label.numberOfLines, label.frame) = (
@@ -673,6 +725,7 @@ final class SessionView: UIView {
   func dispose() {
     acknowledgement.map(CFRunLoopObserverInvalidate)
     (acknowledgement, snapshot) = (nil, nil)
+    settleBarSelection(self, false)
     fieldCompletionAcknowledged(false)
     #if DIALOG_COMMANDS
       heldDialogPresses.removeAll()
@@ -779,6 +832,123 @@ final class SessionView: UIView {
       (interactiveDivergedNavs, interactiveChromeCoords) = ([:], [:])
     #endif
   }
+  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
+    #if ACCESSIBILITY
+      return accessibleTree(root, forAutomation: forAutomation)
+    #else
+      return baseAccessibility(root, forAutomation: forAutomation)
+    #endif
+  }
+  #if APPEARANCE
+    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
+      var stack = snapshot.children(scrollId)
+      while let id = stack.popLast() {
+        if let v = views[id],
+          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
+        {
+          return true
+        }
+        stack.append(contentsOf: snapshot.children(id))
+      }
+      return false
+    }
+  #endif
+  func platformFont(_ id: UInt32) -> UIFont {
+    if let heading = headingFont(id) {
+      return resolveFontFamilyHook(self, id, styledFont(id, heading))
+    }
+    let body = bodyFont ?? .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+    bodyFont = body
+    let size = snapshot?.font(id) ?? Float(body.pointSize)
+    let base = bodyTextFont(self, body, size)
+    return resolveFontFamilyHook(self, id, styledFont(id, base))
+  }
+  func childPositions<T: AnyObject>(_ children: [T]) -> [ObjectIdentifier: Int] {
+    var index = [ObjectIdentifier: Int]()
+    for (i, child) in children.enumerated() { index[ObjectIdentifier(child)] = i }
+    return index
+  }
+  func behind(
+    _ item: AnyObject, _ previous: AnyObject?, in container: AnyObject,
+    _ children: @autoclosure () -> [AnyObject]
+  ) -> Bool {
+    let key = ObjectIdentifier(container)
+    if orderIndex != nil && orderIndex?[key] == nil {
+      orderIndex?[key] = childPositions(children())
+    }
+    let positions = orderIndex?[key]
+    func position(_ child: AnyObject) -> Int? {
+      if let positions { return positions[ObjectIdentifier(child)] }
+      return children().firstIndex { $0 === child }
+    }
+    guard let i = position(item) else { return true }
+    guard let previous else { return i != 0 }
+    guard let p = position(previous) else { return true }
+    return i <= p
+  }
+  func reordered(_ view: UIView) {
+    orderIndex?[ObjectIdentifier(view)] = nil
+    orderIndex?[ObjectIdentifier(view.layer)] = nil
+  }
+  func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
+    guard
+      layer.superlayer !== parent
+        || parent.sublayers.flatMap({ s in
+          s.firstIndex(of: upper).map { $0 > 0 && s[$0 - 1] === layer }
+        }) != true
+    else { return }
+    parent.insertSublayer(layer, below: upper)
+  }
+  #if SCROLL || NOTES
+    func preGrowScrollExtents<S: Sequence>(
+      _ extents: S, frameSet: Set<UInt32>, scrolls: inout Set<UInt32>,
+      resize: (UIScrollView, UInt32, CGSize) -> Void
+    ) where S.Element == ExactSceneScrollExtent {
+      for extent in extents {
+        let id = extent.node
+        scrolls.insert(id)
+        // Grow before UIKit clamps to the new frame and shrink after the frame fits.
+        guard frameSet.contains(id), let scroll = views[id] as? UIScrollView,
+          !(scroll is UITextView), scroll.contentSize != .zero
+        else { continue }
+        var size = scroll.contentSize
+        size.width = max(size.width, CGFloat(extent.width))
+        size.height = max(size.height, CGFloat(extent.height))
+        resize(scroll, id, size)
+      }
+    }
+    func syncScrollExtents<S: Sequence>(
+      _ scrolls: inout Set<UInt32>, removals: S, snapshot: Snapshot,
+      resize: (UIScrollView, UInt32, CGSize) -> Void
+    ) where S.Element == ExactSceneRemoval {
+      for removal in removals where removal.table == SceneTable.scrollextent.rawValue {
+        scrolls.insert(UInt32(truncatingIfNeeded: removal.key))
+      }
+      for id in scrolls {
+        guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
+        let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
+        #if REPORTS
+          (scroll as? ReportingScroll)?.reportAxis = scrollRow?.report_axis ?? 0
+        #endif
+        let mode = Int(scrollRow?.keyboard_dismissal ?? 0)
+        let dismissal = UIScrollView.KeyboardDismissMode(rawValue: mode) ?? .none
+        if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
+        var size = snapshot.scrollExtent(id)
+        // UIKit can round the port down to a pixel boundary. A wider child still
+        // needs its full travel even when the scene has no explicit width.
+        if scroll.maximumZoomScale == 1, (scrollRow?.width ?? 0) == 0,
+          let owner = snapshot.node(id), size.width <= owner.frame.width
+        {
+          let inset = scroll.adjustedContentInset
+          size.width = min(size.width, max(0, scroll.bounds.width - inset.left - inset.right))
+        }
+        resize(scroll, id, size)
+        #if APPEARANCE
+          (scroll as? SceneScroll)?.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
+        #endif
+      }
+    }
+  #endif
 }
 @inline(__always)
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
@@ -829,6 +999,7 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeRefreshHost<T: UIView>(_: T) {}
 @inline(__always) private func closeMotionHost<T: UIView>(_: T) {}
 @inline(__always) private func closeArrangements<T: UIView>(_: T) {}
+@inline(__always) func settleBarSelection<T: UIView>(_: T, _: Bool) {}
 @inline(__always) private func closeTabBarHost<T: UIView>(_: T) {}
 @inline(__always) private func attachTabBarControllerHook<T: UIView>(_: T, _: UIViewController) {}
 @inline(__always) private func prepareCustomFontsHook<T: UIView>(_: T) {}
@@ -841,3 +1012,13 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeClipboardWriter<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func closeWakelock<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func updateWakelockWindow<T: UIView>(_: T) {}
+@inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func isFixedCoverViewport<T: UIView>(_: T) -> Bool { false }
+@inline(__always) private func resolveFontFamilyHook<T: UIView>(_: T, _: UInt32, _ f: UIFont)
+  -> UIFont
+{ f }
+@inline(__always) private func bodyTextFont<T: UIView>(_: T, _ body: UIFont, _ size: Float)
+  -> UIFont
+{
+  size == Float(body.pointSize) ? body : body.withSize(CGFloat(size))
+}

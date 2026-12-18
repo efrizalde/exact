@@ -325,6 +325,65 @@ fn a_controlled_editor_discards_a_refused_edit_and_measures_the_next_key() {
 }
 
 #[test]
+fn text_edits_supply_the_input_event_after_bound_and_forwarded_arguments() {
+    use super::find;
+    use exact_engine_api::{Answered, Event, Question};
+
+    let source = r#"component App:
+  state draft = ""
+  action edit(value: string, e: InputEvent):
+    draft = value
+  action save(prefix: string, value: string, e: InputEvent):
+    let unselected = e.selectionStart == 0 && e.selectionEnd == 0 && e.selectionDirection == "none"
+    let unspecified = e.inputType == "" && e.data == none && !e.cancelable && !e.isComposing
+    if e.value == value && !e.checked && unselected && unspecified:
+      draft = prefix + value
+  action plain(value: string):
+    draft = value
+  view:
+    column:
+      textarea testId="direct" aria-label="Message" value=draft input=edit
+      Composer(onEdit=save("child:"))
+      Field(id="name", onEdit=save("change:"))
+      Field(id="other", onEdit=edit)
+      input testId="plain" aria-label="Title" input=plain
+      text draft testId="saved"
+component Composer(onEdit: action(string, InputEvent)):
+  view:
+    textarea testId="forwarded" aria-label="Reply" input=onEdit
+component Field(id: string, onEdit: action(string, InputEvent)):
+  view:
+    view:
+      input testId=id aria-label=id change=onEdit
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    assert!(plan.uses_frames_format());
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let saved = find(&mut engine, "saved").unwrap();
+    for (id, value, expected) in [
+        ("direct", "one\ntwo", "one\ntwo"),
+        ("forwarded", "a🌱\nb", "child:a🌱\nb"),
+        ("name", "Ada", "change:Ada"),
+        ("other", "Second", "Second"),
+        ("plain", "Title", "Title"),
+    ] {
+        let node = find(&mut engine, id).unwrap();
+        let edit = Event::Text {
+            node,
+            text: value.into(),
+        };
+        assert_eq!(engine.post(edit), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{id}");
+        assert_eq!(
+            engine.sync(Question::Text { node: saved }),
+            Ok(Answered::Texts(vec![expected.into()])),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn date_and_time_controls_report_values_and_deliver_hostless_text() {
     use super::find;
     use exact_engine_api::{Answered, Event, Question};
@@ -813,4 +872,88 @@ fn markdown_measurement_uses_the_displayed_lines() {
         );
         assert_eq!(engine.run(), Verdict::Accepted);
     }
+}
+
+#[test]
+fn live_border_and_label_commit_together_on_press() {
+    use exact_core_plan::{Links, StyleColumn, StyleUnit};
+    use exact_engine_api::Event;
+    use exact_scene::Paint;
+
+    let plan = contract::compile(
+        r##"component App:
+  state ink = "#123456"
+  action change(next: string):
+    ink = next
+  view:
+    column:
+      view testId="box" width=40 height=40 color="#112233" border-width=1 border-style="solid" border-color=ink
+      text ink testId="label"
+      button "Blue" testId="blue" press=change("#0000FF")
+      button "Transparent" testId="clear" press=change("transparent")
+      button "RGBA" testId="rgba" press=change("rgba(0,0,0,0)")
+      button "Hex" testId="hex" press=change("#00000000")
+      button "Invalid" testId="bad" press=change("rgb(1,2)")
+"##,
+    )
+    .unwrap();
+    // Use the scalar link a generated product gets for an open colour slot.
+    const LINKS: Links = Links {
+        styles: Some(&StyleUnit {
+            parse: exact_core_plan::parse_scalar_open,
+            ..*exact_core_link::DYNAMIC.styles.unwrap()
+        }),
+        ..exact_core_link::DYNAMIC
+    };
+    let mut inputs = host(VIEWPORT);
+    inputs.column = StyleColumn::Ios;
+    let mut engine = exact_core_engine::CoreEngine::selected(plan, 1, inputs, LINKS).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let ack = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let frame = super::find(&mut engine, "box").unwrap();
+    let label = super::find(&mut engine, "label").unwrap();
+    let mut refused = Vec::new();
+    for (id, word, expected) in [
+        ("blue", "#0000FF", 0x0000ffff),
+        ("clear", "transparent", 0),
+        ("rgba", "rgba(0,0,0,0)", 0),
+        ("hex", "#00000000", 0),
+        ("bad", "rgb(1,2)", 0),
+        ("blue", "#0000FF", 0x0000ffff),
+    ] {
+        let node = super::find(&mut engine, id).unwrap();
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        let verdict = engine.run();
+        if id == "bad" {
+            assert_eq!(verdict, Verdict::CommitRefused);
+            assert!(engine.take_revision().unwrap().is_none());
+            continue;
+        }
+        if verdict != Verdict::Accepted {
+            refused.push((word, verdict));
+            continue;
+        }
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        assert_eq!(scene.row::<Text>(label).unwrap().1, word);
+        let paint = scene.row::<Paint>(frame).unwrap().0;
+        assert_eq!([paint.top, paint.right, paint.bottom, paint.left], [1.; 4]);
+        assert_eq!(
+            [
+                paint.top_light,
+                paint.right_light,
+                paint.bottom_light,
+                paint.left_light,
+                paint.top_dark,
+                paint.right_dark,
+                paint.bottom_dark,
+                paint.left_dark
+            ],
+            [expected; 8],
+            "{word}"
+        );
+    }
+    assert!(refused.is_empty(), "{refused:?}");
 }

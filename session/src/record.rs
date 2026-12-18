@@ -169,44 +169,48 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             let by_ms = ms.map(|n| n.to_string());
             (Input::Clock { by_ms }, Handler::Absent)
         };
-        let label = |node: u32| {
+        let label = |node| {
             detail
                 .target
                 .clone()
                 .unwrap_or_else(|| format!("node {node}"))
         };
-        let action = || {
-            detail.handler.clone().map_or(Handler::Absent, |name| {
-                let at = self.engine.declared(Declaration::Action, &name);
-                Handler::Action { name, at }
-            })
-        };
-        let (target, text) = match cause {
+        let input = match cause {
             Cause::Open(url) => return (Input::Open { url: url.clone() }, Handler::Router),
             Cause::Event(Event::Back | Event::DismissModal { .. }) => {
                 return (Input::Back, Handler::Router)
             }
-            Cause::Event(Event::Scroll { node, position, .. }) => {
-                return (
-                    Input::Scroll {
-                        target: label(*node),
-                        offset: position.map(|p| p.offset.to_string()),
-                    },
-                    action(),
-                )
-            }
+            Cause::Event(Event::Scroll { node, position, .. }) => Input::Scroll {
+                target: label(*node),
+                offset: position.map(|p| p.offset.to_string()),
+            },
             Cause::Event(Event::Clock { by_ms }) => return clock(*by_ms),
             Cause::ClockFired(firing) => return clock(firing.step.map(|step| step.by_ms)),
-            Cause::Event(Event::KeyboardHeight { points }) => {
-                let points = points.map(|height| height.to_string());
-                return (Input::KeyboardHeight { points }, action());
-            }
-            Cause::Event(Event::ContextMenu { node }) => {
-                let target = label(*node);
-                return (Input::ContextMenu { target }, action());
-            }
-            Cause::Event(Event::Press { node }) => (*node, None),
-            Cause::Event(Event::Text { node, text }) => (*node, Some(text.clone())),
+            Cause::Event(Event::KeyboardHeight { points }) => Input::KeyboardHeight {
+                points: points.map(|height| height.to_string()),
+            },
+            Cause::Event(Event::ContextMenu { node }) => Input::ContextMenu {
+                target: label(*node),
+            },
+            Cause::Event(Event::Enter { node }) => Input::Enter {
+                target: label(*node),
+            },
+            Cause::Event(Event::Pick { node, wire }) => Input::Pick {
+                target: label(*node),
+                cancel: wire.is_none(),
+            },
+            Cause::Event(Event::Press { node }) => Input::Press {
+                target: label(*node),
+            },
+            Cause::Event(Event::Text { node, text }) => Input::Type {
+                target: label(*node),
+                text: text.clone(),
+            },
+            Cause::Event(Event::Paste { node, text }) => Input::Paste {
+                target: label(*node),
+                text: text.clone(),
+            },
+            Cause::Event(Event::Field { .. }) => return other("field"),
             Cause::Event(Event::Shown { .. }) => return other("shown"),
             Cause::Event(Event::Observed { .. }) => return other("observed"),
             #[cfg(exact_native)]
@@ -214,12 +218,8 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             #[cfg(exact_native)]
             Cause::Event(Event::Submit { .. }) => return other("submit"),
             Cause::Edit(token) => {
-                return (
-                    Input::Edit {
-                        token: token.clone(),
-                    },
-                    Handler::Absent,
-                )
+                let token = token.clone();
+                return (Input::Edit { token }, Handler::Absent);
             }
             Cause::Deliver(ticket) => {
                 let reply = match self.journal.get(i) {
@@ -246,21 +246,15 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                             at,
                         }
                     });
-                return (
-                    Input::Deliver {
-                        ticket: *ticket,
-                        reply,
-                    },
-                    handler,
-                );
+                let ticket = *ticket;
+                return (Input::Deliver { ticket, reply }, handler);
             }
         };
-        let target = label(target);
-        let input = match text {
-            Some(text) => Input::Type { target, text },
-            None => Input::Press { target },
-        };
-        (input, action())
+        let handler = detail.handler.clone().map_or(Handler::Absent, |name| {
+            let at = self.engine.declared(Declaration::Action, &name);
+            Handler::Action { name, at }
+        });
+        (input, handler)
     }
 
     /// The declaration of the resource or mutation `target`.

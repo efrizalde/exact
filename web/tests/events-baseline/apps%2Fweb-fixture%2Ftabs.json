@@ -1,14 +1,14 @@
 {
   "apps/web-fixture/tabs": {
-    "404.html": "f274f30dcaef6f10507c044514a528e2a118604405a8a6aa14962f8c34263021",
-    "cart/index.html": "209ba18ca69179a4d9d6b7ba75b664871f0c2f650009ac3e4dfda84134a046a6",
-    "index.html": "e3ceeddd249d6662d18e5072b635047c20ea6a2ab5b3bbb913dc0baec7f6fd18",
-    "regions/Bu3CkAP2EgVUHZGUvUeBVgVi-k8s6tMBpgMjlW1qGzM.js": "06edc29003f61205541d9194bd4781560562fa4f2cead301a60323956d6a1b33",
-    "regions/K2kP065AnhXqB8wZhNlQo2D-B5Qe6qvLJUCOjO1YonQ.js": "2b690fd3ae409e15ea07cc1984d950a360fe07941eeaabcb25408e8ced58a274",
-    "regions/gZHpCFP6epgGb6unEcLcZ9qW9DxicmwT8e9QkTg-phA.js": "8191e90853fa7a98066faba711c2dc67da96f43c62726c13f1ef5091383ea610",
+    "404.html": "26b517038b537634208a0fbef517918f410eeaff43b1cbd03102f43d0560ad2f",
+    "cart/index.html": "66f3123c0abb82b5a7f776b0a5cca000e76f692377c4e260fbfed08150ac9ddd",
+    "index.html": "db1f97a48e329efefd88a2c0b173aff5520d21eb51e48fe1ded7d25690358830",
+    "regions/4XdifkrlnnOLjaEIT7LWVhwPUvkcdjvYmHTQzAYkkE0.js": "e177627e4ae59e738b8da1084fb2d6561c0f52f91c763bd89874d0cc0624904d",
+    "regions/sSx0rdLOflcMI-ZBmZf2gU__da-t9JaFT3E97ZTgCPw.js": "b12c74add2ce7e570c23e6419997f6814fff75afadf496854f713ded94e008fc",
+    "regions/vNwYx45Wa_QflmVUd_yQEFnNG-MP7ainIGZNSsVfQb0.js": "bcdc18c78e566bf41f96655477fc901059cd1be30feda8a720664d4ac55f41bd",
     "routes.json": "4ed027aa781314d9dab2610fb5f016de9ad1abf835978b24e120dbec1a56c7f2",
-    "routes/1.html": "33cc8a748c36fe20d13f72ae440b15c9c9c46c6ba8c5bdc7cd453e89a7008d9c",
-    "routes/2.html": "4f8b8fa66743684b39bf6a0fa576c2c5c76dc1276e34bab7d3c2804785f6d5e7",
-    "search/index.html": "263320fabcfac7126bd237bc8962c0ee303765f4f49bd3b5cf4d05a4893b8d93"
+    "routes/1.html": "3741381dbd85fc1caef12599c3c2cc5e145a090499eec9b4a28566374dcc68a0",
+    "routes/2.html": "95f2c856eab61ffae71be6148dd0d4b60af09a60131f46bb15f2add81ce7093e",
+    "search/index.html": "373201bbb40086bc4663f4ec5126245855cad16dff7a3644e46c2e6744a2c407"
   }
 }

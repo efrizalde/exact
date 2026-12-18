@@ -338,13 +338,13 @@ extension AppleKeyframeTracks {
         (caFill, removeOnComplete) = (.forwards, false)
         needsCompletionCommit = !spec.infinite
       case 2:
-        (caFill, removeOnComplete) = (.backwards, true)
+        (caFill, removeOnComplete) = (.backwards, !spec.infinite)
         needsCompletionCommit = false
       case 3:
         (caFill, removeOnComplete) = (.both, false)
         needsCompletionCommit = !spec.infinite
       default:
-        (caFill, removeOnComplete) = (.removed, true)
+        (caFill, removeOnComplete) = (.removed, !spec.infinite)
         needsCompletionCommit = false
       }
     }

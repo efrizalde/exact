@@ -248,6 +248,10 @@ fn inspect(
             message
         }
     };
+    if let Err(error) = crate::admit::product_menus(plan) {
+        let message = error.to_string();
+        admission.push(error, message);
+    }
     let command = sharing::command_refusal(plan, !canvas.drawers.is_empty(), false);
     let placement = exact_apple_stamp::classify::unlinked_list_placement(plan);
     let wake = exact_apple_stamp::classify::unlinked_wakelock(plan);

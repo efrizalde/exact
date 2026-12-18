@@ -5,7 +5,7 @@
 use exact_js_intl_catalogue::{
     CurrencyDisplay, DateTimeOptions, IntlCatalogue, ListKind, ListWidth, NumberNotation,
     NumberOptions, NumberStyle, PluralKind, RelativeNumeric, RelativeUnit, RelativeWidth,
-    StyleLength,
+    RoundingMode, StyleLength, TrailingZeroDisplay,
 };
 use exact_js_intl_collator::{CollatorCatalogue, CollatorOptions, CollatorSensitivity};
 use exact_js_intl_pack::{pack_base, pack_collator, PackFilter};
@@ -41,11 +41,9 @@ fn seeded_all_locales_and_pruned_assets_drive_one_unchanged_catalogue() {
 
     // 1. Decimal, compact, currency, percent across locales
     let dec_opts = NumberOptions {
-        style: NumberStyle::Decimal,
-        notation: NumberNotation::Standard,
-        use_grouping: true,
         min_fraction_digits: Some(2),
         max_fraction_digits: Some(2),
+        ..Default::default()
     };
     let en_dec = all_cat.format_number("en-US", &dec_opts, 1234.5).unwrap();
     let de_dec = all_cat.format_number("de-DE", &dec_opts, 1234.5).unwrap();
@@ -83,10 +81,9 @@ fn seeded_all_locales_and_pruned_assets_drive_one_unchanged_catalogue() {
             code: "USD".into(),
             display: CurrencyDisplay::Symbol,
         },
-        notation: NumberNotation::Standard,
         min_fraction_digits: Some(2),
         max_fraction_digits: Some(2),
-        use_grouping: true,
+        ..Default::default()
     };
     let en_usd = all_cat.format_number("en-US", &usd, 1234.56).unwrap();
     assert!(
@@ -108,15 +105,59 @@ fn seeded_all_locales_and_pruned_assets_drive_one_unchanged_catalogue() {
             code: "EUR".into(),
             display: CurrencyDisplay::Symbol,
         },
-        notation: NumberNotation::Standard,
         min_fraction_digits: Some(2),
         max_fraction_digits: Some(2),
-        use_grouping: true,
+        ..Default::default()
     };
     let de_eur = all_cat.format_number("de-DE", &eur, 1234.56).unwrap();
     assert!(
         de_eur.contains("€") && de_eur.contains("1.234,56"),
         "got {de_eur}"
+    );
+
+    let auto = NumberOptions {
+        min_fraction_digits: Some(2),
+        ..Default::default()
+    };
+    assert_eq!(all_cat.format_number("en-US", &auto, 2.0).unwrap(), "2.00");
+    let builds = all_cat.formatter_builds();
+    let strip = NumberOptions {
+        trailing_zero_display: TrailingZeroDisplay::StripIfInteger,
+        ..auto
+    };
+    for (value, expected) in [
+        (2.0, "2"),
+        (2.5, "2.50"),
+        (2.0001, "2"),
+        (1234.0, "1,234"),
+        (-0.0001, "-0"),
+    ] {
+        assert_eq!(
+            all_cat.format_number("en-US", &strip, value).unwrap(),
+            expected,
+            "stripIfInteger for {value}"
+        );
+    }
+    assert_eq!(
+        all_cat.formatter_builds(),
+        builds,
+        "trailingZeroDisplay must stay out of the formatter cache key"
+    );
+    assert_eq!(all_cat.format_number("de-DE", &strip, 2.0).unwrap(), "2");
+    assert_eq!(pruned_cat.format_number("en-US", &strip, 2.0).unwrap(), "2");
+    let strip_percent = NumberOptions {
+        style: NumberStyle::Percent,
+        ..strip
+    };
+    assert_eq!(
+        all_cat.format_number("en-US", &strip_percent, 2.0).unwrap(),
+        "200%"
+    );
+    assert_eq!(
+        all_cat
+            .format_number("en-US", &strip_percent, 0.025)
+            .unwrap(),
+        "2.50%"
     );
 
     // Percent scaling (×100 before rounding) and independent compact + currency/percent notation
@@ -235,6 +276,65 @@ fn seeded_all_locales_and_pruned_assets_drive_one_unchanged_catalogue() {
         "1.2K%"
     );
 
+    // A compact exponent depends on the locale and can change after rounding.
+    for (locale, mode, value, expected) in [
+        ("ja-JP", RoundingMode::Ceil, 12_345.0, "1.3万"),
+        ("en-US", RoundingMode::Ceil, 999_999.01, "1M"),
+        ("en-US", RoundingMode::HalfExpand, 1250.0, "1.3K"),
+        ("en-US", RoundingMode::HalfEven, 1250.0, "1.2K"),
+        ("en-US", RoundingMode::Floor, -999.01, "-1K"),
+        ("en-US", RoundingMode::Floor, 0.00129, "0.0012"),
+    ] {
+        let options = NumberOptions {
+            rounding_mode: mode,
+            ..compact.clone()
+        };
+        assert_eq!(
+            all_cat.format_number(locale, &options, value).unwrap(),
+            expected
+        );
+    }
+    let floor_percent = NumberOptions {
+        rounding_mode: RoundingMode::Floor,
+        ..compact_pct
+    };
+    assert_eq!(
+        all_cat
+            .format_number("en-US", &floor_percent, -12.34)
+            .unwrap(),
+        "-1.3K%"
+    );
+    let ceil_usd = NumberOptions {
+        rounding_mode: RoundingMode::Ceil,
+        ..compact_usd
+    };
+    assert_eq!(
+        all_cat.format_number("en-US", &ceil_usd, 1234.0).unwrap(),
+        "$1.3K"
+    );
+    let padded = NumberOptions {
+        min_fraction_digits: Some(2),
+        max_fraction_digits: Some(2),
+        ..ceil_usd
+    };
+    assert_eq!(
+        all_cat.format_number("en-US", &padded, 1299.0).unwrap(),
+        "$1.30K"
+    );
+    let long = NumberOptions {
+        style: NumberStyle::Decimal,
+        notation: NumberNotation::CompactLong,
+        ..padded
+    };
+    assert_eq!(
+        all_cat.format_number("fr-FR", &long, 1000.0).unwrap(),
+        "mille"
+    );
+    assert_eq!(
+        all_cat.format_number("en-US", &long, 1000.0).unwrap(),
+        "1.00 thousand"
+    );
+
     // 2. DateTimeFormat: IANA time zones (EST vs EDT DST transition) + -u-ca- calendars
     // 2025-01-15T17:30:00Z -> 12:30 PM EST in America/New_York
     let winter_ms = 1_736_962_200_000i64;
@@ -244,6 +344,7 @@ fn seeded_all_locales_and_pruned_assets_drive_one_unchanged_catalogue() {
         date_style: Some(StyleLength::Medium),
         time_style: Some(StyleLength::Short),
         time_zone: Some("America/New_York".into()),
+        ..Default::default()
     };
     let ny_winter = all_cat
         .format_datetime("en-US", &ny_opts, winter_ms)
@@ -269,6 +370,7 @@ fn seeded_all_locales_and_pruned_assets_drive_one_unchanged_catalogue() {
         date_style: Some(StyleLength::Medium),
         time_style: Some(StyleLength::Short),
         time_zone: Some("Asia/Tokyo".into()),
+        ..Default::default()
     };
     let jp_tokyo = all_cat
         .format_datetime("ja-JP", &tokyo_opts, winter_ms)
@@ -288,8 +390,8 @@ fn seeded_all_locales_and_pruned_assets_drive_one_unchanged_catalogue() {
     // Non-Gregorian calendars reachable via CLDR default (`th` -> Buddhist) and `-u-ca-` extension
     let date_only = DateTimeOptions {
         date_style: Some(StyleLength::Medium),
-        time_style: None,
         time_zone: Some("UTC".into()),
+        ..Default::default()
     };
     let th_buddhist = all_cat
         .format_datetime("th", &date_only, winter_ms)
@@ -408,15 +510,19 @@ fn w10_formatter_cache_zero_rebuilds_at_50_and_500_calls() {
             code: "USD".into(),
             display: CurrencyDisplay::Symbol,
         },
-        notation: NumberNotation::Standard,
         min_fraction_digits: Some(2),
         max_fraction_digits: Some(2),
-        use_grouping: true,
+        ..Default::default()
     };
     let dt_opts = DateTimeOptions {
         date_style: Some(StyleLength::Medium),
         time_style: Some(StyleLength::Short),
         time_zone: Some("America/Los_Angeles".into()),
+        ..Default::default()
+    };
+    let tokyo = DateTimeOptions {
+        time_zone: Some("Asia/Tokyo".into()),
+        ..dt_opts.clone()
     };
     let coll_opts = CollatorOptions {
         sensitivity: CollatorSensitivity::Base,
@@ -425,14 +531,23 @@ fn w10_formatter_cache_zero_rebuilds_at_50_and_500_calls() {
 
     for n in [50usize, 500usize] {
         for i in 0..n {
-            let _ = cat
-                .format_number("en-US", &num_opts, 100.0 + i as f64)
-                .unwrap();
-            let _ = cat
-                .format_datetime("en-US", &dt_opts, 1_736_962_200_000 + (i as i64) * 60_000)
-                .unwrap();
+            let value = 100.0 + i as f64;
+            let text = cat.format_number("en-US", &num_opts, value).unwrap();
+            let parts = cat.format_number_parts("en-US", &num_opts, value).unwrap();
+            assert_eq!(parts.into_iter().map(|p| p.value).collect::<String>(), text);
+            let ms = 1_736_962_200_000 + (i as i64) * 60_000;
+            let text = cat.format_datetime("en-US", &dt_opts, ms).unwrap();
+            let parts = cat.format_datetime_parts("en-US", &dt_opts, ms).unwrap();
+            assert_eq!(parts.into_iter().map(|p| p.value).collect::<String>(), text);
+            let (pattern, zone) = cat.resolve_datetime_options("en-US", &tokyo).unwrap();
+            assert_eq!((pattern.hour_cycle, zone), (Some("h12"), "Asia/Tokyo"));
             let _ = coll.compare("en-US", &coll_opts, "a2", "a10").unwrap();
         }
+        let floor = NumberOptions {
+            rounding_mode: RoundingMode::Floor,
+            ..num_opts.clone()
+        };
+        assert_eq!(cat.format_number("en-US", &floor, 1.239).unwrap(), "$1.23");
         assert_eq!(
             cat.formatter_builds(),
             2,
@@ -487,6 +602,51 @@ fn seeded_catalogue_ecma402_defaults_nonfinite_affixes_and_bounded_caches() {
         "1.2346"
     );
 
+    // Currency defaults follow the minor unit. Explicit limits apply to the same cached formatter.
+    for (locale, code, value, mode, max, expected) in [
+        ("en-US", "USD", 0.825, RoundingMode::HalfEven, None, "$0.82"),
+        ("en-US", "USD", 1.1, RoundingMode::Ceil, Some(0), "$2"),
+        (
+            "en-US",
+            "USD",
+            1.2399,
+            RoundingMode::Trunc,
+            Some(3),
+            "$1.239",
+        ),
+        ("en-US", "JPY", 1.9, RoundingMode::Floor, None, "¥1"),
+        (
+            "en-US",
+            "KWD",
+            1.2341,
+            RoundingMode::Ceil,
+            None,
+            "KWD\u{a0}1.235",
+        ),
+        (
+            "de-DE",
+            "EUR",
+            -1.231,
+            RoundingMode::Floor,
+            None,
+            "-1,24\u{a0}€",
+        ),
+    ] {
+        let options = NumberOptions {
+            style: NumberStyle::Currency {
+                code: code.into(),
+                display: CurrencyDisplay::Symbol,
+            },
+            max_fraction_digits: max,
+            rounding_mode: mode,
+            ..Default::default()
+        };
+        assert_eq!(
+            cat.format_number(locale, &options, value).unwrap(),
+            expected
+        );
+    }
+
     // 3. Non-finite values validate locale/options AND preserve currency/percent affixes.
     let usd = NumberOptions {
         style: NumberStyle::Currency {
@@ -530,6 +690,13 @@ fn seeded_catalogue_ecma402_defaults_nonfinite_affixes_and_bounded_caches() {
     assert!(cat
         .format_number("en-US", &bad_currency, f64::INFINITY)
         .is_err());
+
+    // The percent pattern can use a different minus sign from the decimal pattern.
+    let parts = cat.format_number_parts("ps-AF", &pct, -0.125).unwrap();
+    assert_eq!(
+        parts.iter().map(|p| p.part_type).collect::<Vec<_>>(),
+        ["literal", "minusSign", "integer", "percentSign"]
+    );
 
     // 4. Private-use extensions collapse to one cache entry, and distinct locales/options
     //    never exceed MAX_FORMATTER_CACHE_ENTRIES in either IntlCatalogue or CollatorCatalogue.

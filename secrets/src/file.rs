@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 mod directory;
 use directory::Directory;
 mod oauth;
+#[cfg(all(target_os = "linux", feature = "linux-service"))]
+pub(crate) use oauth::keyring::{KeyringGuard, KeyringLocks};
 pub use oauth::OAuthFileStore;
 
 // The lease and the backend choice are nonsecret. Opening them must not

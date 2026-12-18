@@ -39,7 +39,21 @@ final class MapSurface: ExactNativeInstance {
 final class TestMap: MKMapView, MKMapViewDelegate {
   weak var events: ExactNativeEvents?
   var initial: MKCoordinateRegion?
-  var badge: String?
+  private var obstruction: UIEdgeInsets {
+    badge == "covered" ? UIEdgeInsets(top: 0, left: 0, bottom: 31, right: 23) : .zero
+  }
+
+  var badge: String? {
+    didSet {
+      guard (oldValue == "covered") != (badge == "covered") else { return }
+      // Vary only the page's safe area. The window must stay put.
+      let page =
+        sequence(first: self as UIResponder, next: { $0.next }).first {
+          $0 is UIViewController
+        } as? UIViewController
+      page?.additionalSafeAreaInsets = obstruction
+    }
+  }
   private var moving = false
   private var last = ""
 
@@ -112,15 +126,15 @@ final class TestMap: MKMapView, MKMapViewDelegate {
 
   private func report() {
     guard let window, initial == nil, !moving, let badge else { return }
-    let safe = window.safeAreaLayoutGuide.layoutFrame
-    let valid =
-      convert(bounds, to: window) == window.bounds && safeAreaInsets == window.safeAreaInsets
+    let safe = convert(safeAreaLayoutGuide.layoutFrame, to: window)
+    let expected = window.safeAreaLayoutGuide.layoutFrame.inset(by: obstruction)
+    let valid = convert(bounds, to: window) == window.bounds && safe == expected
     let reading =
       valid
       ? String(
         format: "%@ %.5f %.5f %.1f %.1f", badge,
         centerCoordinate.latitude, centerCoordinate.longitude, safe.maxX, safe.maxY)
-      : "Outside window safe area"
+      : "Map guide \(safe), expected \(expected)"
     guard last != reading else { return }
     last = reading
     DispatchQueue.main.async { [weak self] in

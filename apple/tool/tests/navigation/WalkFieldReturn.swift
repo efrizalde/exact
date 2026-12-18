@@ -1,5 +1,22 @@
 import UIKit
 
+final class WalkKeyboard {
+  private var observers = [NSObjectProtocol]()
+  private(set) var shows = 0, hides = 0
+  init() {
+    let center = NotificationCenter.default
+    observers = [
+      center.addObserver(
+        forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main
+      ) { [weak self] _ in self?.shows += 1 },
+      center.addObserver(
+        forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main
+      ) { [weak self] _ in self?.hides += 1 },
+    ]
+  }
+  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+}
+
 #if FIELD
   extension FrameObserver {
     func editField(_ host: SessionView, named label: String = "Edit") -> UITextField? {

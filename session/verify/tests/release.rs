@@ -5,7 +5,7 @@
 //! A standalone run may name it with `EXACT_SESSION_BINARY`.
 #[path = "../../../tools/browser/cargo.rs"]
 mod tools;
-use exact_session::api::{Answer, Op};
+use exact_session::api::{Answer, Op, VerifyRequest};
 use exact_session::client::Client;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ fn hourly_a_release_session_names_a_panic_in_its_walk_and_answers_on() {
     BufReader::new(session.stdout.take().unwrap()).read_line(&mut ready).unwrap();
     assert_eq!(ready.trim(), "ready");
     let client = Client::connect(&dir).unwrap();
-    let op = Op::StartVerify { depth: Some(2), states: None, merge: None };
+    let op = Op::StartVerify(VerifyRequest { depth: Some(2), ..Default::default() });
     let Ok(Answer::Handle(handle)) = client.call(op) else { panic!("no handle") };
     let wait = Op::WaitHandle { handle: handle.handle, within_ms: 600_000 };
     let Ok(Answer::OpenDone(verdict)) = client.call(wait) else { panic!("no receipt") };

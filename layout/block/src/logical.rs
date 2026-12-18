@@ -2,54 +2,25 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+pub(crate) use exact_layout::logical_size;
 use exact_layout::*;
 
 pub(crate) type U = LayoutUnit;
 
-/// Logical `[inline, block]` pairs `[start, end]` from physical `LayoutSides` (non-RTL-flipped for
-/// axis-aligned low/high indexing where inline-start is handled explicitly by `rtl`).
+/// Convert between distances from line-over and block-start. In both
+/// vertical modes line-over is on the right (CSS Writing Modes 4 §6.3).
+pub(crate) fn line_offset(mode: WritingMode, span: U, offset: U) -> U {
+    if mode == WritingMode::VerticalLr {
+        span - offset
+    } else {
+        offset
+    }
+}
+
 #[inline]
 pub(crate) fn physical_axis_sides(writing: Writing, s: LayoutSides) -> [[U; 2]; 2] {
-    match writing.mode {
-        WritingMode::HorizontalTb => [[s.left, s.right], [s.top, s.bottom]],
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => [[s.top, s.bottom], [s.right, s.left]],
-        WritingMode::VerticalLr | WritingMode::SidewaysLr => [[s.top, s.bottom], [s.left, s.right]],
-    }
-}
-
-/// Indices into `[top, right, bottom, left]` for `[inline_low, inline_high]` (unflipped by direction)
-/// and `[block_start, block_end]`.
-#[inline]
-pub(crate) fn axis_side_indices(writing: Writing) -> [[usize; 2]; 2] {
-    match writing.mode {
-        WritingMode::HorizontalTb => [[3, 1], [0, 2]],
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => [[0, 2], [1, 3]],
-        WritingMode::VerticalLr | WritingMode::SidewaysLr => [[0, 2], [3, 1]],
-    }
-}
-
-#[inline]
-pub(crate) fn logical_size(writing: Writing, size: LayoutSize) -> [U; 2] {
-    if writing.mode.is_vertical() {
-        [size.height, size.width]
-    } else {
-        [size.width, size.height]
-    }
-}
-
-#[inline]
-pub(crate) fn physical_size(writing: Writing, [inline, block]: [U; 2]) -> LayoutSize {
-    if writing.mode.is_vertical() {
-        LayoutSize {
-            width: block,
-            height: inline,
-        }
-    } else {
-        LayoutSize {
-            width: inline,
-            height: block,
-        }
-    }
+    let edges = [s.top, s.right, s.bottom, s.left];
+    [writing.axis_sides(0), writing.logical_sides(1)].map(|pair| pair.map(|i| edges[i]))
 }
 
 /// Convert logical `(inline_from_low, block_from_block_start)` of a child box with physical `child_size`
@@ -81,25 +52,6 @@ pub(crate) fn physical_child_origin(
             y: logical_inline_from_low,
         },
     }
-}
-
-/// Convert a static position `(inline_from_low, block_from_start)` (zero-size point or rectangle of
-/// physical `rect_size`) into physical coordinates inside `parent_physical`.
-#[inline]
-pub(crate) fn physical_static_point(
-    writing: Writing,
-    parent_physical: LayoutSize,
-    rect_size: LayoutSize,
-    logical_inline_from_low: U,
-    logical_block_from_start: U,
-) -> LayoutPoint {
-    physical_child_origin(
-        writing,
-        parent_physical,
-        rect_size,
-        logical_inline_from_low,
-        logical_block_from_start,
-    )
 }
 
 /// Whether `child` has a perpendicular block axis relative to `parent`.
@@ -149,17 +101,6 @@ pub(crate) fn physical_shift_to_logical(writing: Writing, delta: LayoutPoint) ->
     }
 }
 
-/// Physical border-box size of a vertical block container once inline (`self.metrics.used(0, self.width)`)
-/// and block (`self.height`) are known.
-#[inline]
-pub(crate) fn final_physical_size(
-    writing: Writing,
-    logical_inline: U,
-    logical_block: U,
-) -> LayoutSize {
-    physical_size(writing, [logical_inline, logical_block])
-}
-
 /// Convert a vertical block's `Bubble` list and placed children/pending OOFs to physical coordinates
 /// after flow and content-alignment complete, BEFORE `Phase::Position` resolves positioned boxes.
 pub(crate) fn finalize_vertical_flow(
@@ -173,10 +114,10 @@ pub(crate) fn finalize_vertical_flow(
     if !writing.mode.is_vertical() {
         return;
     }
-    // Remap direct static positions recorded in logical coords first.
+    // A point has no extent. A static rectangle needs its width to find its left edge.
     for entry in pending_oof.iter_mut() {
         let rect_size = entry.static_rect.map_or(LayoutSize::default(), |r| r.size);
-        entry.static_position = physical_static_point(
+        entry.static_position = physical_child_origin(
             writing,
             parent_physical,
             rect_size,
@@ -184,8 +125,6 @@ pub(crate) fn finalize_vertical_flow(
             entry.static_position.y,
         );
     }
-    // Remap placed in-flow children from logical to physical coordinates, and forward their
-    // out-of-flow descendants using the TRUE physical child offsets!
     for i in 0..children.len() {
         let placed = *children.get(i).unwrap();
         let child_size = arena.with(placed.fragment, |f| f.size);
@@ -245,16 +184,7 @@ pub(crate) fn rebuild_vertical_overflow_and_scroll(
                 );
             }
         } else if has_scrollable_area(r) {
-            let left = child.offset.x + r.x;
-            let top = child.offset.y + r.y;
-            let x = overflow.x.min(left);
-            let y = overflow.y.min(top);
-            overflow = LayoutRect {
-                x,
-                y,
-                width: (overflow.x + overflow.width).max(left + r.width) - x,
-                height: (overflow.y + overflow.height).max(top + r.height) - y,
-            };
+            super::geometry::extend_overflow(&mut overflow, r, child.offset);
         }
     }
     let finished_scroll = scroll.and_then(|sc| sc.finish(style, parent_physical, reverse));
@@ -262,48 +192,4 @@ pub(crate) fn rebuild_vertical_overflow_and_scroll(
         overflow = sc.border_overflow(parent_physical);
     }
     (overflow, finished_scroll)
-}
-
-/// Build a child's `ConstraintSpace` from a parent block frame's logical percent basis & available space,
-/// properly swapping axes when `child` is orthogonal to `parent` (CSS Writing Modes 3 §7.3.1).
-pub(crate) fn orthogonal_child_space(
-    parent_writing: Writing,
-    parent_basis: [Option<U>; 2],
-    parent_available: [Available; 2],
-    child_writing: Writing,
-    env: EnvRevision,
-) -> ConstraintSpace {
-    if !is_orthogonal(parent_writing, child_writing) {
-        return ConstraintSpace {
-            available: [
-                parent_basis[0].map_or(parent_available[0], Available::Definite),
-                parent_basis[1].map_or(Available::MaxContent, Available::Definite),
-            ],
-            percent_basis: parent_basis,
-            writing: child_writing,
-            env,
-            ..Default::default()
-        };
-    }
-    // CSS Writing Modes 3 §7.3.1:
-    // Child's inline axis is parent's block axis; child's block axis is parent's inline axis.
-    let child_inline_avail = match parent_basis[1] {
-        Some(b) => Available::Definite(b),
-        None => match parent_available[1] {
-            Available::Definite(b) => Available::Definite(b),
-            other => other,
-        },
-    };
-    let child_block_avail = match parent_basis[0] {
-        Some(i) => Available::Definite(i),
-        None => parent_available[0],
-    };
-    ConstraintSpace {
-        available: [child_inline_avail, child_block_avail],
-        percent_basis: [parent_basis[1], parent_basis[0]],
-        new_formatting_context: true,
-        writing: child_writing,
-        env,
-        ..Default::default()
-    }
 }

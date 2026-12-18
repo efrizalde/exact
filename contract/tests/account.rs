@@ -640,6 +640,41 @@ fn missing_auth_in_an_import_names_the_imported_resource() {
 }
 
 #[test]
+fn sign_in_guide_grants_an_extra_header_secret() {
+    let guide = include_str!("../../docs/site/pages/sign-in.md");
+    let example = |info: &str| {
+        let (_, rest) = guide
+            .split_once(&format!("```{info}\n"))
+            .unwrap_or_else(|| panic!("missing {info} in the sign-in guide"));
+        rest.split_once("\n```").unwrap().0
+    };
+    let source = mutate(
+        SOURCE,
+        "  header ",
+        "  header \"X-Device-Key\" \"{secret:device.key}\"\n  header ",
+    );
+    let manifest = example("json app.json");
+    let mut misplaced: serde_json::Value = serde_json::from_str(manifest).unwrap();
+    misplaced["grants"] = serde_json::json!(["secret.keep device.key"]);
+    let app = App::new("guide-grants", &source, Some(&misplaced.to_string()));
+    let compile = || compile_path_collection_mapped(&app.source());
+    assert_eq!(compile().err().unwrap().id, "app-auth-source-secret");
+
+    std::fs::write(app.0.join("app.json"), manifest).unwrap();
+    let ts = app.0.join("app.ts");
+    std::fs::write(&ts, example("ts app.ts")).unwrap();
+    compile().unwrap();
+
+    std::fs::remove_file(ts).unwrap();
+    let data = app.0.join("data");
+    std::fs::create_dir_all(data.join("src")).unwrap();
+    std::fs::write(data.join("Cargo.toml"), "[package]\nname = \"data\"\n").unwrap();
+    let rust = example("rust data/src/lib.rs");
+    std::fs::write(data.join("src/lib.rs"), rust).unwrap();
+    compile().unwrap();
+}
+
+#[test]
 fn explicit_secret_grant_must_come_from_data_grants() {
     let source = mutate(SOURCE, "secret:auth.access_token", "secret:other.token");
     let app = App::new("other-grant", &source, Some(MANIFEST));

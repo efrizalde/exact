@@ -9,7 +9,7 @@
 // written for its guard fails.
 import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { tool } from "../../../tools/browser/paths.mjs";
@@ -209,7 +209,7 @@ const SEEDS = [
   { tag: "local-server-refusal", file: "local-server/web/local-server.mjs", edits: [['throw new DeclaredRefusalError("bindLoopback");', "return { listenerId: 1 };"]], fails: "local-server: bindLoopback is the declared Web refusal" },
   { tag: "notifications-permission", file: "notifications/web/notifications.mjs", edits: [["    requireGranted();\n    clearTimer(reminder.id);", "    clearTimer(reminder.id);"]], fails: "notifications: a reminder without the permission is refused and leaves no record" },
   { tag: "sign-in-apple-destroy", file: "sign-in/web/apple.mjs", edits: [["      endActive?.();\n", ""]], fails: "sign-in: destroy ends an Apple sign-in the provider never answers" },
-  { tag: "media-fragmented-by-type", file: "media/web/audio.mjs", edits: [["fragmentedMp4 = await hasMovieFragment(new BlobCtor(chunks));", 'fragmentedMp4 = /mp4/i.test(String(rec?.mimeType ?? ""));']], fails: "media: an MP4 recording with one moov and no moof is not fragmented MP4" },
+  { tag: "media-fragmented-by-type", file: "media/web/audio.mjs", edits: [["fragmentedMp4 = await hasMovieFragment(blob);", 'fragmentedMp4 = /mp4/i.test(String(rec?.mimeType ?? ""));']], fails: "media: an MP4 recording with one moov and no moof is not fragmented MP4" },
   { tag: "media-moof", file: "media/web/audio.mjs", edits: [['if (type === "moof") return true;', 'if (type === "moof") return false;']], fails: "media: an MP4 recording with a moof box is fragmented MP4" },
   { tag: "media-camera-revoke", file: "media/web/camera.mjs", edits: [["          URLObj.revokeObjectURL(url);\n", ""]], fails: "media: destroy revokes the photo's object URL" },
   { tag: "sign-in-apple-digest-race", file: "sign-in/web/apple.mjs", edits: [["        // A `destroy()` after the digest settled but before this line opens no sheet.\n        ensureAlive();\n", ""]], fails: "sign-in: an Apple destroy after the nonce digest settles opens no sheet" },
@@ -303,6 +303,171 @@ component App:
         }
       });
     }
+  } finally {
+    await browser.close();
+    rmSync(app, {recursive: true, force: true});
+  }
+}, 30000);
+
+test("a local provider can retry a stopped recording and discard it", async () => {
+  const exact = tool(ROOT, "exact", ["-p", "exact-cli", "--bin", "exact"]);
+  const app = mkdtempSync(join(tmpdir(), "exact-voice-"));
+  const site = join(app, "release");
+  const browser = await suiteBrowser("chromium", ENGINES.chromium.launch);
+  try {
+    writeFileSync(join(app, "app.contract"), `use startAudioRecording, stopAudioRecording, RecordingOutput from "@exact/media"
+use recognize from "local/voice"
+component App:
+  mutation stopped as shape RecordingOutput
+  mutation transcript as shape string
+  action record:
+    startAudioRecording()
+  action finish:
+    send stopped = stopAudioRecording()
+  action attempt(file: string):
+    send transcript = recognize(path=file)
+  view:
+    column:
+      button "Record" press=record
+      button "Stop" press=finish
+      match stopped:
+        some(result):
+          match result.path:
+            some(file):
+              button "Recognize" press=attempt(file)
+            none:
+              text "No clip"
+        none:
+          text "Waiting"
+      text (failed(transcript) ? "Retry" : "Ready")
+`);
+    const provider = join(app, "modules/voice");
+    mkdirSync(join(provider, "web"), {recursive: true});
+    writeFileSync(join(provider, "module.contract"), `module:
+  requires fs.read
+  requires fs.write
+  async recognize(path: string) -> string
+`);
+    writeFileSync(join(provider, "web/index.mjs"), `
+export function implementation({storage}) {
+  const reads = [];
+  return {async recognize({path}) {
+    const bytes = new Uint8Array(await storage.fs.readFile(path));
+    reads.push([path, [...bytes]]);
+    bytes.fill(0);
+    if (reads.length === 1) throw Error("recognizer unavailable");
+    await storage.fs.rm(path);
+    try { await storage.fs.readFile(path); }
+    catch (error) { window.result = [reads, error.code]; }
+    return "recognized";
+  }};
+}`);
+    function publish(scope) {
+      writeFileSync(join(app, "app.json"), JSON.stringify({
+        app: {id: "dev.exact.voice", name: "Voice"},
+        packages: ["@exact/media", "local/voice"],
+        grants: ["media.microphone", "fs.read " + scope, "fs.write " + scope],
+      }));
+      const build = Bun.spawnSync([exact, "--static-web", "build", app, "--out", site, "--json"], {cwd: ROOT});
+      return JSON.parse(build.stdout.toString());
+    }
+    const denied = publish("app:/tmp2").findings.map(f => f.message).join(" ");
+    expect(denied).toContain("fs.read app:/tmp");
+    expect(denied).toContain("fs.write app:/tmp");
+    const result = publish("app:/tmp");
+    expect(result.verdict, JSON.stringify(result.findings)).toBe("pass");
+    writeFileSync(site + ".json", JSON.stringify(result));
+    await withStaticHandler(site, async origin => {
+      const page = await browser.newPage({permissions: ["microphone"]});
+      try {
+        await page.addInitScript(() => {
+          window.chunks = [];
+          window.MediaRecorder = class extends MediaRecorder {
+            start() {
+              this.addEventListener("dataavailable", e => chunks.push(e.data));
+              super.start(100);
+            }
+          };
+        });
+        await page.goto(origin);
+        const click = name => page.getByRole("button", {name}).click({timeout: 5000});
+        await click("Record");
+        await page.waitForFunction(() => chunks.filter(chunk => chunk.size).length >= 2, null, {timeout: 5000});
+        await click("Stop");
+        await click("Recognize");
+        await page.getByText("Retry", {exact: true}).waitFor({timeout: 5000});
+        await click("Recognize");
+        await page.waitForFunction(() => window.result, null, {timeout: 5000});
+        const [reads, code] = await page.evaluate(() => window.result);
+        const bytes = await page.evaluate(async () => [...new Uint8Array(await new Blob(chunks).arrayBuffer())]);
+        expect(reads[0][0]).toMatch(/^app:\/tmp\//);
+        expect(reads[0][1]).toEqual(bytes);
+        expect(reads[1]).toEqual(reads[0]);
+        expect(code).toBe("ENOENT");
+      } finally {
+        await page.close();
+      }
+    });
+  } finally {
+    await browser.close();
+    rmSync(app, {recursive: true, force: true});
+  }
+}, 30000);
+
+test("published sign-in passes each configured client ID to its browser SDK", async () => {
+  const exact = tool(ROOT, "exact", ["-p", "exact-cli", "--bin", "exact"]);
+  const browser = await suiteBrowser();
+  const app = mkdtempSync(join(tmpdir(), "exact-published-sign-in-"));
+  const site = join(app, "site");
+  const apple = "dev.example.notes", google = "notes.apps.googleusercontent.com";
+  try {
+    writeFileSync(join(app, "app.json"), JSON.stringify({
+      app: {id: "dev.exact.notes", name: "Notes"},
+      packages: ["@exact/sign-in"],
+      grants: ["signin.apple", "signin.google"],
+      config: {"@exact/sign-in": {"apple.clientId": apple, "google.serverClientId": google}},
+    }));
+    writeFileSync(join(app, "app.contract"), `use signInWithApple, signInWithGoogle, SignInCredential from "@exact/sign-in"
+component App:
+  mutation apple as shape SignInCredential
+  mutation google as shape SignInCredential
+  action openApple:
+    send apple = signInWithApple(nonce="apple-test-12345678")
+  action openGoogle:
+    send google = signInWithGoogle(nonce="google-test-12345678")
+  view:
+    column:
+      button "Apple" press=openApple
+      text (match apple { case some(x) => x.userId, case none => match failure(apple) { case some(e) => e.code, case none => "" } }) testId="Apple"
+      button "Google" press=openGoogle
+      text (match google { case some(x) => x.userId, case none => match failure(google) { case some(e) => e.code, case none => "" } }) testId="Google"
+`);
+    const build = Bun.spawnSync([exact, "--static-web", "build", app, "--out", site, "--json"], {cwd: ROOT});
+    expect(build.exitCode, build.stdout.toString()).toBe(0);
+    writeFileSync(site + ".json", build.stdout);
+    await withStaticHandler(site, async origin => {
+      const page = await browser.newPage();
+      await page.addInitScript(() => {
+        // Echo the ID from the SDK request in the subject the app displays.
+        const token = (sub, nonce) => "e30." + btoa(JSON.stringify({sub, nonce})) + ".sig";
+        window.AppleID = {auth: {
+          signIn: ({clientId, nonce}) => ({authorization: {id_token: token(clientId, nonce)}}),
+        }};
+        let request;
+        window.google = {accounts: {id: {
+          initialize(options) { request = options; },
+          prompt() { request.callback({credential: token(request.client_id, request.nonce)}); },
+        }}};
+      });
+      await page.goto(origin);
+      const replies = [];
+      for (const provider of ["Apple", "Google"]) {
+        await page.getByRole("button", {name: provider}).click();
+        replies.push(await page.getByTestId(provider).filter({hasText: /\S/}).textContent());
+      }
+      await page.close();
+      expect(replies).toEqual([apple, google]);
+    });
   } finally {
     await browser.close();
     rmSync(app, {recursive: true, force: true});

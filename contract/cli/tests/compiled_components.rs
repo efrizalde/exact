@@ -10,15 +10,17 @@
 
 #[path = "support/core_runner.rs"]
 pub(crate) mod exact_runner;
-use exact_runner::{Kernel, ViewId};
 use exact_kernel_style::{PropId, PropValue};
 use exact_plan::{EventKind, Plan, FORMAT_DIGEST};
 use exact_runner::{ControlValue, DataError, DataSource, Event, Runner, Value};
+use exact_runner::{Kernel, ViewId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[path = "compiled_components/reviewed.rs"]
 mod reviewed;
+#[path = "compiled_components/svg_tint_and_selective.rs"]
+mod svg_tint_and_selective;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -486,6 +488,9 @@ fn has_components(path: &Path) -> bool {
     comps > 1 || imports
 }
 
+const ARG_BYTES: usize = 8;
+const USE_BYTES: usize = 24;
+
 fn table_bytes(p: &Plan) -> Vec<(&'static str, usize)> {
     let mut rows = vec![
         ("strings", p.strings.iter().map(|s| 4 + s.len()).sum()),
@@ -500,9 +505,9 @@ fn table_bytes(p: &Plan) -> Vec<(&'static str, usize)> {
         ("actions", p.actions.len() * 28),
         ("handlers", p.handlers.len() * 13),
         ("writes", p.writes.len() * 4),
-        ("args", p.args.len() * 8),
+        ("args", p.args.len() * ARG_BYTES),
         ("component_defs", p.component_defs.len() * 16),
-        ("component_uses", p.component_uses.len() * 24),
+        ("component_uses", p.component_uses.len() * USE_BYTES),
     ];
     rows.retain(|(_, b)| *b > 0);
     rows
@@ -781,25 +786,31 @@ fn hello_plan_bytes_are_unchanged_and_components_link_is_optional() {
 
 #[test]
 fn w10_linear_growth_and_top_in_tree_apps() {
-    let mut prev: Option<(usize, usize)> = None;
-    for n in [10usize, 50, 200, 400] {
+    // Encoded fixture excluding the component_uses and args rows.
+    const FIXED_BYTES: usize = 1611;
+
+    // Equal (variant, label, disabled) triples share three argument rows (LLP 1248 D4).
+    // Ten uses cover eight triples. By 50, all seven variants occur in both states.
+    let mut previous = (0, 0, FIXED_BYTES);
+    for (n, triples) in [(10, 8), (50, 14), (200, 14), (400, 14)] {
         let src = fixture_source(n);
         let (compiled, inline) = accepted(&src);
         let c_len = compiled.encode().len();
         let i_len = inline.encode().len();
-        if let Some((pn, pc)) = prev {
-            let rate = (c_len - pc) as f64 / (n - pn) as f64;
-            assert!(
-                (rate - 48.0).abs() < 0.01,
-                "W10 linearity {pn}->{n}: expected 48 B/use, got {rate:.2}"
-            );
-        }
-        eprintln!(
-            "W10 n={n}: compiled={c_len} B (defs={}, uses={}), inline={i_len} B",
-            compiled.component_defs.len(),
-            compiled.component_uses.len()
+        let (prev_n, prev_triples, prev_bytes) = previous;
+        let limit =
+            prev_bytes + (n - prev_n) * USE_BYTES + (triples - prev_triples) * 3 * ARG_BYTES;
+        assert!(
+            c_len <= limit,
+            "W10 growth {prev_n}->{n}: {prev_bytes} -> {c_len} B exceeds {limit} B"
         );
-        prev = Some((n, c_len));
+        assert_eq!(compiled.component_defs.len(), 1);
+        assert_eq!(compiled.component_uses.len(), n);
+        assert_eq!(compiled.args.len(), triples * 3);
+        eprintln!(
+            "W10 n={n}: compiled={c_len} B (limit={limit} B, triples={triples}), inline={i_len} B"
+        );
+        previous = (n, triples, c_len);
     }
     let root = repo_root();
     let mut apps = Vec::new();

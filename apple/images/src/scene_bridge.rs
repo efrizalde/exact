@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub struct ImageProducer {
     inner: scene::Producer,
     generation: u32,
-    taken: bool,
+    pub(super) taken: bool,
 }
 
 impl ImageProducer {
@@ -102,17 +102,17 @@ impl CoreImageScene {
         if self.producer.taken {
             return Ok(None);
         }
-        let inner = engine.take_revision()?;
-        let force_project = inner.is_some() || self.producer.snapshot().header.revision == 0;
-        if !force_project {
-            return Ok(None);
-        }
-        if let Some(inner_rev) = &inner {
-            let h = inner_rev.header;
-            if self.producer.generation != h.generation {
-                self.producer.inner = scene::Producer::new(h.session, h.generation)?;
-                self.producer.generation = h.generation;
+        let inner = engine.take_revision()?.map(|rev| {
+            let h = rev.header;
+            Acknowledgement::new(h.session, h.revision, h.generation)
+        });
+        if let Some(ack) = inner {
+            if self.producer.generation != ack.generation {
+                self.producer.inner = scene::Producer::new(ack.session, ack.generation)?;
+                self.producer.generation = ack.generation;
             }
+        } else if self.producer.snapshot().header.revision != 0 {
+            return Ok(None);
         }
         let Some((core_tables, images, vectors, list_parents)) =
             engine.project_companion_snapshot()?
@@ -121,15 +121,20 @@ impl CoreImageScene {
         };
         let tables = convert_tables(core_tables, &images, &vectors, accessible)?;
         #[allow(unused_mut)]
-        let Some(mut rev) = self.producer.inner.walked(tables)?
-        else {
-            if let Some(inner_rev) = inner {
-                let h = inner_rev.header;
-                let ack = Acknowledgement::new(h.session, h.revision, h.generation);
-                let _ = engine.acknowledge(ack);
-                self.inner_shown = Some((self.producer.snapshot().header.revision, h.revision));
+        let mut rev = match self.producer.inner.walked(tables)? {
+            Some(rev) => rev,
+            #[cfg(exact_native)]
+            None if engine.has_in_flight_dialog_commands() => {
+                self.producer.inner.effect_revision()?
             }
-            return Ok(None);
+            None => {
+                if let Some(ack) = inner {
+                    let _ = engine.acknowledge(ack);
+                    self.inner_shown =
+                        Some((self.producer.snapshot().header.revision, ack.revision));
+                }
+                return Ok(None);
+            }
         };
         #[cfg(feature = "reports")]
         if paired && rev.header.whole == 0 && !rev.removals.is_empty() && !list_parents.is_empty() {
@@ -140,10 +145,7 @@ impl CoreImageScene {
         }
         #[cfg(not(feature = "reports"))]
         let _ = (paired, list_parents);
-        if let Some(inner_rev) = inner {
-            let h = inner_rev.header;
-            self.inner_flight = Some(Acknowledgement::new(h.session, h.revision, h.generation));
-        }
+        self.inner_flight = inner;
         self.producer.taken = true;
         Ok(Some(rev))
     }
@@ -152,37 +154,46 @@ impl CoreImageScene {
         if a.session != self.session() {
             return Err(Verdict::WrongSession);
         }
-        if !self.producer.taken || a.revision != self.producer.snapshot().header.revision {
-            return Err(Verdict::OutOfOrder);
-        }
-        if let Some(inner) = self.inner_flight {
-            if a.generation != inner.generation {
-                return Err(Verdict::OutOfOrder);
-            }
-        } else if a.generation != self.producer.snapshot().header.generation {
+        let h = self.producer.snapshot().header;
+        let generation = self
+            .inner_flight
+            .map_or(h.generation, |inner| inner.generation);
+        if !self.producer.taken || a.revision != h.revision || a.generation != generation {
             return Err(Verdict::OutOfOrder);
         }
         Ok(())
     }
 
-    pub fn acknowledge(&mut self, engine: &mut CoreEngine, a: Acknowledgement) -> Verdict {
-        if let Err(v) = self.check_flight(a) {
-            return v;
-        }
+    fn acknowledge_with<T: Default>(
+        &mut self,
+        a: Acknowledgement,
+        apply: impl FnOnce(Acknowledgement) -> Result<T, Verdict>,
+    ) -> Result<T, Verdict> {
+        self.check_flight(a)?;
         let scene_ack = scene::Acknowledgement::new(a.session, a.revision, a.generation);
-        if self.producer.inner.acknowledge(&scene_ack).is_err() {
-            return Verdict::OutOfOrder;
-        }
-        if let Some(inner) = self.inner_flight.take() {
-            let v = engine.acknowledge(inner);
-            if v != Verdict::Accepted {
-                self.inner_flight = Some(inner);
-                return v;
-            }
+        self.producer
+            .inner
+            .acknowledge(&scene_ack)
+            .map_err(|_| Verdict::OutOfOrder)?;
+        let value = if let Some(inner) = self.inner_flight {
+            let value = apply(inner)?;
             self.inner_shown = Some((a.revision, inner.revision));
-        }
+            self.inner_flight = None;
+            value
+        } else {
+            T::default()
+        };
         self.producer.taken = false;
-        Verdict::Accepted
+        Ok(value)
+    }
+
+    pub fn acknowledge(&mut self, engine: &mut CoreEngine, a: Acknowledgement) -> Verdict {
+        self.acknowledge_with(a, |inner| match engine.acknowledge(inner) {
+            Verdict::Accepted => Ok(()),
+            other => Err(other),
+        })
+        .err()
+        .unwrap_or(Verdict::Accepted)
     }
 
     #[cfg(exact_native)]
@@ -191,27 +202,7 @@ impl CoreImageScene {
         engine: &mut CoreEngine,
         a: Acknowledgement,
     ) -> Result<Vec<DialogCommand>, Verdict> {
-        self.check_flight(a)?;
-        let scene_ack = scene::Acknowledgement::new(a.session, a.revision, a.generation);
-        if self.producer.inner.acknowledge(&scene_ack).is_err() {
-            return Err(Verdict::OutOfOrder);
-        }
-        let commands = if let Some(inner) = self.inner_flight.take() {
-            match engine.acknowledge_dialogs(inner) {
-                Ok(commands) => {
-                    self.inner_shown = Some((a.revision, inner.revision));
-                    commands
-                }
-                Err(v) => {
-                    self.inner_flight = Some(inner);
-                    return Err(v);
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        self.producer.taken = false;
-        Ok(commands)
+        self.acknowledge_with(a, |inner| engine.acknowledge_dialogs(inner))
     }
 
     #[cfg(exact_native)]
@@ -223,12 +214,12 @@ impl CoreImageScene {
         if let Err(v) = self.check_flight(a) {
             return v;
         }
-        if let Some(inner) = self.inner_flight.take() {
+        if let Some(inner) = self.inner_flight {
             let v = engine.refuse(inner);
             if v != Verdict::Accepted {
-                self.inner_flight = Some(inner);
                 return v;
             }
+            self.inner_flight = None;
         }
         self.producer.inner.refused();
         self.producer.taken = false;
@@ -267,7 +258,7 @@ impl CoreImageScene {
         engine: &mut CoreEngine,
         shown: ShownIdentity,
         target: exact_core_scene::Target,
-        mut event: Event,
+        event: Event,
         #[cfg(exact_native)] secure: bool,
     ) -> Verdict {
         if shown.construction.session != self.session() {
@@ -300,21 +291,11 @@ impl CoreImageScene {
         let Some(inner_rev) = self.inner_revision(target.revision) else {
             return Verdict::Dropped;
         };
-        match &mut event {
-            #[cfg(exact_native)]
-            Event::Native {
-                target: inner_target,
-                ..
-            } => {
-                inner_target.revision = inner_rev;
-            }
-            #[cfg(exact_native)]
-            Event::Submit {
-                target: inner_target,
-            } => {
-                inner_target.revision = inner_rev;
-            }
-            _ => {}
+        #[cfg(exact_native)]
+        let mut event = event;
+        #[cfg(exact_native)]
+        if let Event::Native { target, .. } | Event::Submit { target } = &mut event {
+            target.revision = inner_rev;
         }
         #[cfg(exact_native)]
         let input: ShownInput = match event {

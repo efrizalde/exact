@@ -105,23 +105,9 @@ where
             return;
         };
         let numbers = staged.unwrap_or(&self.view.numbers);
-        let reader = session.reader();
         let mut by_id = std::collections::BTreeMap::new();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        while let Some(slot) = stack.pop() {
-            if let Some(row) = reader.get(slot) {
-                if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
-                    if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                        by_id.insert(id, node);
-                    }
-                }
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
+        for (id, node, _) in self.command_targets(&session.reader(), numbers) {
+            by_id.insert(id, node);
         }
         let dialogs = &mut self.view.dialogs;
         for (action, id) in commands {
@@ -153,8 +139,7 @@ where
     }
 
     pub(super) fn has_pending_dialog_commands(&self) -> bool {
-        self.view.dialogs.selected
-            && (!self.view.dialogs.pending_ids.is_empty() || !self.view.dialogs.pending.is_empty())
+        self.view.dialogs.selected && self.pending_dialog_command_count() != 0
     }
 
     pub(super) fn has_resolved_dialog_commands(&self) -> bool {
@@ -162,15 +147,17 @@ where
     }
 
     pub(super) fn bind_dialog_revision(&mut self, revision: Option<&Revision>) {
-        if !self.view.dialogs.selected {
-            return;
-        }
-        if let Some(rev) = revision {
+        if let Some(rev) = revision.filter(|_| self.view.dialogs.selected) {
             let h = rev.header;
             let ack = Acknowledgement::new(h.session, h.revision, h.generation);
             let commands = core::mem::take(&mut self.view.dialogs.pending);
             self.view.dialogs.in_flight = Some((ack, commands));
         }
+    }
+
+    /// Does the host need to acknowledge this revision to receive a dialog command?
+    pub fn has_in_flight_dialog_commands(&self) -> bool {
+        matches!(&self.view.dialogs.in_flight, Some((_, commands)) if !commands.is_empty())
     }
 
     /// True when an imperative `showModal` command is staged or in flight to the host.
