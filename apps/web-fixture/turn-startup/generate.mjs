@@ -14,20 +14,20 @@ function replaceOnce(text, anchor, replacement) {
 for (const size of sizes) {
   const dir = new URL(`./${size}/`, import.meta.url);
   const rows = Array.from({ length: size }, (_, i) => [
-    '              column',
-    `                button press=increment testId="activation-${i}"`,
+    '              column:',
+    `                button press=increment testId="activation-${i}":`,
     '                  text `${count}`',
   ].join('\n')).join('\n');
 
   let fixture = replaceOnce(source, 'list virtualized=true estimated-item-height=40 ', 'list listStyle="none" ');
   fixture = replaceOnce(fixture, 'range(n).map', 'range(count >= 0 ? n : count).map');
-  fixture = replaceOnce(fixture, '  action add\n',
-    '  action refuse\n    count = -1\n  action add\n');
+  fixture = replaceOnce(fixture, '  action add:\n',
+    '  action refuse:\n    count = -1\n  action add:\n');
   fixture = replaceOnce(fixture, '      button press=add',
-    '      button press=refuse testId="refuse"\n        text "Refuse"\n      button press=add');
+    '      button press=refuse testId="refuse":\n        text "Refuse"\n      button press=add');
   // Append after the existing branches so both sizes preserve their plan identities.
   const searchEnd = '              text found.join(",") testId="found"\n';
-  fixture = replaceOnce(fixture, searchEnd, `${searchEnd}            if e.name == "home"\n${rows}\n`);
+  fixture = replaceOnce(fixture, searchEnd, `${searchEnd}            if e.name == "home":\n${rows}\n`);
 
   const name = `Turn start-up ${size}`;
   const manifest = { name, app: { id: `dev.exact.web.turn-startup-${size}`, name } };

@@ -589,6 +589,17 @@ fn one_slot_commit_and_refusal_have_flat_structural_work() {
         for index in [0, n / 2, n - 1] {
             let id = ids[index];
             #[cfg(debug_assertions)]
+            let visits = {
+                // The reader covers the collection. The new suffix covers the edited slot.
+                let depth = |slot: u32| match slot {
+                    0..16 => 1,
+                    16..256 => 2,
+                    256..4096 => 3,
+                    _ => 4,
+                };
+                depth(ids[n - 1].slot) + depth(id.slot)
+            };
+            #[cfg(debug_assertions)]
             let start = s.counters();
             s.turn(|t| t.set_text(id, "edit")).unwrap();
             #[cfg(debug_assertions)]
@@ -599,7 +610,7 @@ fn one_slot_commit_and_refusal_have_flat_structural_work() {
                     commit.settlement_row_visits - start.settlement_row_visits,
                     1
                 );
-                assert_eq!(commit.directory_visits - start.directory_visits, 8);
+                assert_eq!(commit.directory_visits - start.directory_visits, visits);
                 assert_eq!(commit.reader_row_reads - start.reader_row_reads, 2);
                 assert_eq!(commit.delta_row_reads - start.delta_row_reads, 0);
             }
@@ -626,7 +637,7 @@ fn one_slot_commit_and_refusal_have_flat_structural_work() {
                     refusal.settlement_row_visits - start.settlement_row_visits,
                     1
                 );
-                assert_eq!(refusal.directory_visits - start.directory_visits, 8);
+                assert_eq!(refusal.directory_visits - start.directory_visits, visits);
                 assert_eq!(refusal.reader_row_reads - start.reader_row_reads, 2);
                 assert_eq!(refusal.delta_row_reads - start.delta_row_reads, 0);
                 assert_eq!(refusal.journal_replays - start.journal_replays, 1);

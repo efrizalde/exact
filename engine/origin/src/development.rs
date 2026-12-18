@@ -22,6 +22,13 @@ impl Collecting {
         self.engine.take_revision_with_terminal(previous)
     }
 
+    /// Close a presented dialog on a host that admits no Cancel or Close handlers.
+    pub fn close_terminal_modal_silently(&mut self, id: &str) -> bool {
+        let closed = self.engine.close_terminal_modal_silently(id);
+        self.publish_owed();
+        closed
+    }
+
     /// Drain committed feedback from the collection's current engine.
     pub fn take_haptics(&mut self, emit: impl FnMut(u8)) {
         self.engine.take_haptics(emit);

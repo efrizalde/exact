@@ -260,7 +260,7 @@ fn mac_edge_jump_returns_through_mounted_rows_only() {
             let edge = if direction < 0. { end } else { 0. };
             let at = |distance: f64| (edge + direction * distance).clamp(0., end);
             settle(&mut s, id, edge);
-            assert_eq!(rows(&s, id).len(), 43);
+            assert_eq!(rows(&s, id).len(), if edge == 0. { 54 } else { 43 });
             for step in 1..=4 {
                 settle(&mut s, id, at(1010. * f64::from(step)));
             }
@@ -422,5 +422,196 @@ fn mac_fine_scroll_releases_rows_as_new_ones_arrive() {
             }
         }
         assert_eq!(exchanges, step.abs() as usize);
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_opening_burst_has_rows_before_the_engine_can_reply() {
+    let source = r#"component App
+  state offset = 0
+  action moved(x: number, y: number)
+    offset = y
+  view
+    list listStyle="none" scroll=moved virtualized=true estimated-item-height=36 height=728 width=120 box-sizing="border-box" padding-top=4 padding-bottom=8 testId="window"
+      for i in range(135) key=i
+        view height=36
+"#;
+    let plan = contract::compile(source).unwrap();
+    for (edge, direction) in [(0., 1.), (4144., -1.)] {
+        let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 728 * 64)).unwrap();
+        let id = s.target("window").unwrap();
+        settle(&mut s, id, edge);
+        for nudge in [0., 0.5, 12.] {
+            settle(&mut s, id, edge + direction * nudge);
+            let current = super::super::revealed_tests::mounted_rows(&s, id);
+            for distance in [600., 1200.] {
+                let start = edge + direction * (nudge + distance) - 4.;
+                for i in (start / 36.).floor() as usize..((start + 728.) / 36.).ceil() as usize {
+                    assert!(
+                        current.contains(&i),
+                        "missing row {i} from {edge} after {nudge} and {distance}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_opening_burst_bounds_work_and_uses_current_keys() {
+    let source = r#"component App
+  state offset = 0
+  state page = 0
+  state inset = 0
+  action moved(x: number, y: number)
+    offset = y
+  action replace()
+    page = 1
+  action pad()
+    inset = 8
+  view
+    list listStyle="none" scroll=moved virtualized=true estimated-item-height=36 height=728 width=120 box-sizing="border-box" padding-top=inset testId="window"
+      for i in range(1200) key=`${page}-${i}`
+        view height=36 testId=`cell-${page}-${i}`
+"#;
+    for (height, row, expected) in [
+        (400, 36, 34),
+        (728, 36, 54),
+        (1100, 36, 65),
+        (728, 20, 97),
+        (728, 18, 108),
+        (728, 4, 387 + 24),
+        (728, 100, 15),
+    ] {
+        let src = source
+            .replace("728", &height.to_string())
+            .replace("36", &row.to_string());
+        let plan = contract::compile(&src).unwrap();
+        for at_end in [false, true] {
+            let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, height * 64)).unwrap();
+            let id = s.target("window").unwrap();
+            let end = f64::from(1200 * row - height);
+            let edge = if at_end { end } else { 0. };
+            settle(&mut s, id, edge);
+            assert_eq!(rows(&s, id).len(), expected, "{height} / {row} at {edge}");
+            if at_end || height != 728 || row != 36 {
+                continue;
+            }
+            s.action(ActionsId(1), &[]).unwrap();
+            settle(&mut s, id, edge);
+            assert!(s.target("cell-0-53").is_none());
+            assert!(s.target("cell-1-53").is_some());
+            s.action(ActionsId(2), &[]).unwrap();
+            settle(&mut s, id, edge);
+            assert!(s.list(id).unwrap().opening_reserve.is_none());
+            assert_eq!(rows(&s, id).len(), 43);
+        }
+    }
+}
+
+#[test]
+fn nearby_pictures_are_direct_fields_of_unconditional_rows() {
+    const SOURCE: &str = r#"type Item = {
+  id: number,
+  url: string,
+}
+component App:
+  state rows: Item[] = []
+  action replace(values: Item[]):
+    rows = values
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=80 height=128 width=160 testId="list":
+      for item in rows key=item.id:
+        column height=80 width=160:
+          image item.url width=140 height=64
+"#;
+    for (expression, admitted) in [
+        ("item.url", true),
+        ("\"https://example.org/poster\"", false),
+        ("`https://example.org/${item.id}`", false),
+        ("item.url loading=\"lazy\"", false),
+        (
+            "item.url display=(item.id > 0 ? \"flex\" : \"none\")",
+            false,
+        ),
+        ("conditional", false),
+    ] {
+        let source = if expression == "conditional" {
+            SOURCE.replace(
+                "image item.url",
+                "if item.id >= 0:\n            image item.url",
+            )
+        } else {
+            SOURCE.replace("item.url", expression)
+        };
+        let p = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut links = crate::DYNAMIC;
+        links.property_mask |= crate::IMAGES;
+        let mut s =
+            crate::boot_selected(&p, 1, Constraints::new(160 * 64, 128 * 64), "/", 0., links)
+                .unwrap();
+        let id = s.target("list").unwrap();
+        let urls = (0..100)
+            .map(|n| format!("https://example.org/a?k={n}"))
+            .collect::<Vec<_>>();
+        let items = urls
+            .iter()
+            .enumerate()
+            .map(|(i, url)| Value::record(vec![Value::Number(i as f64), Value::str(url)]))
+            .collect();
+        s.action(ActionsId(0), &[Value::list(items)]).unwrap();
+        settle(&mut s, id, 0.);
+        let mounted = |s: &Session| {
+            s.list(id)
+                .unwrap()
+                .mounts
+                .live
+                .keys()
+                .copied()
+                .find(|&slot| {
+                    s.reader()
+                        .get(slot)
+                        .unwrap()
+                        .properties
+                        .string(exact_core::scene_delta::StringProperty::ImageSource)
+                        .is_some()
+                })
+                .unwrap()
+        };
+        let retired = mounted(&s);
+        assert!(s
+            .next_image_sources(id, retired, false)
+            .unwrap_or_default()
+            .is_empty());
+        settle(&mut s, id, 3200.);
+        let picture = mounted(&s);
+        let rows = s
+            .list(id)
+            .unwrap()
+            .mounted
+            .iter()
+            .filter_map(|m| match m.child {
+                Child::Row(i) => Some(i),
+                Child::Space(..) => None,
+            })
+            .collect::<Vec<_>>();
+        let start = rows[0];
+        let after = rows.last().unwrap() + 1;
+        for down in [true, false] {
+            let expected = (0..if admitted { 4 } else { 0 })
+                .map(|i| &urls[if down { after + i } else { start - i - 1 }])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                s.next_image_sources(id, picture, down).unwrap_or_default(),
+                expected
+            );
+            assert!(s
+                .next_image_sources(id, retired, down)
+                .unwrap_or_default()
+                .is_empty());
+            assert!(s.next_image_sources(id, id, down).is_none());
+        }
     }
 }

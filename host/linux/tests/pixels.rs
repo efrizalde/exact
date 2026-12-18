@@ -162,7 +162,7 @@ fn seeded_distant_text_never_computes_pixels_outside_the_clip() {
     let mut paper = Frame::new(80, 48, 0xffffffff);
     let clip = Clip::to(paper.bounds().inset([5, 5, 5, 5]));
     let blank = paper.clone();
-    for (x, y) in [(0, i32::MAX), (i32::MAX, 6), (i32::MAX, -48)] {
+    for (x, y) in [(0, i32::MAX), (i32::MAX, 6), (i32::MAX, -48), (i32::MIN, 6)] {
         paper.text("Ticket 9", x, y, 2, clip, 0x123456ff);
         assert_eq!(paper, blank);
     }
@@ -211,7 +211,8 @@ fn seeded_opaque_text_agrees_with_individual_clipped_dots() {
     let text = "Guest 718 gJy AZ! ?";
     for round in [None, Some((area, [(14, 14); 4]))] {
         let clip = Clip { rect: area, round };
-        for (x, y) in [(3, 1), (4, 11), (-5, -4), (60, 3)] {
+        // At -16 the G is hidden, but the last column of the e reaches the clip.
+        for (x, y) in [(3, 1), (4, 11), (-5, -4), (60, 3), (-16, 1)] {
             for ink in [0x445566ff, 0x12345680] {
                 let mut expected = Frame::new(147, 32, 0xbaf011ff);
                 let mut actual = expected.clone();

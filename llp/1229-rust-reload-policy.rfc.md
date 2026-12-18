@@ -106,9 +106,10 @@ In games, author logic lives in Rust (`Sim::step`, physics, AI, cameras, render 
 #### Slice 2 — Fixed-path frozen snapshot & keyed Cargo build cache (`game/dev/snapshot.mjs`, `game/dev/build-cache.mjs`)
 
 - **Fixed-path snapshot workspace (`LLP 1183.008.007 U6`, `LLP 1183.009 O7`):**
-  - Syncs the game directory by content into a **single fixed-path snapshot directory** per game under a cache root strictly outside `game/` (so it never adds untracked files violating `line.mjs` `OUTPUTS.names` and never triggers `fs.watch` loops), preserving mtimes of unchanged files so Cargo crate fingerprints stay warm.
+  - Syncs the game directory by content into a **fixed-path snapshot directory** per active editor under the game cache root strictly outside `game/` (so it never adds untracked files violating `line.mjs` `OUTPUTS.names` and never triggers `fs.watch` loops), preserving mtimes of unchanged files so Cargo crate fingerprints stay warm.
   - Excludes `target/`, `web/dist/`, `.git/`, and `engine/`; symlinks `engine` to `realpathSync(game.engine)` so `sourced()` passes.
-  - For workspace-member games (`!game.own`, e.g. `game/starter/2d`), synthesizes the snapshot's standalone `Cargo.toml` via `ownManifest()` (`game/dev/new.mjs`) + seeded `Cargo.lock` so workspace members and standalone `game new` games share one identical frozen-snapshot build path without modifying the repo tree.
+  - Reserve the lowest free cache slot by creating its marker directory before the first capture. Release the slot when the command finishes, including on failure. A later command can reuse its warm targets. On Ctrl-C, drain ongoing work before releasing the directory. An interrupted one-shot command fails. Skip a marker left by a hard kill just like any occupied slot. Generation directories stay shared. Each writer claims a new number by creating its directory and never reuses one.
+  - For a workspace member, write a standalone manifest and seed its lock from the engine as for a new game. Cargo drops packages outside the member's dependency graph. Check the retained versions and sources on every capture because a path dependency can move without changing the engine lock. A standalone game supplies its own lock. Both targets build the same frozen inputs.
   - Copies only the **built artifacts** (`.wasm`, `.mjs`, native binary, baked assets) into immutable `gen/<n>/` directories so `back` rollback (`O11`) and `O9` witness execution keep old generations intact without busting Cargo's incremental cache.
 - **Keyed incremental target reuse:** Uses a stable `CARGO_TARGET_DIR` keyed by `(engineCommit, profile, target)` composed after `cargoEnv` (preserving `--locked` and identical `CARGO_ENCODED_RUSTFLAGS`) so edits to a game's logic recompile only the game crate, stamping compile/link time separately from the hold transaction (`O17`).
 - **Deferred follow-up (Slice 2b, out of this pass):** Full `LLP 1183.008.007 U1`–`U5`/`U7` content-addressed prebuilt `.rlib` sets and `Calls` generic erasure.
@@ -121,7 +122,8 @@ In games, author logic lives in Rust (`Sim::step`, physics, AI, cameras, render 
   - Place the browser-side `O14` coordinator (`game/dev/web-shell.mjs`) and dev reload worker (`game/dev/web-worker.mjs`) in `game/dev/`:
     - From generation 0 onward, `web-shell.mjs` stacks each instance's presentation `<canvas>` over the author's `<canvas>` — `transferControlToOffscreen()` is **never** called on the author's `<canvas>` (`O6`), so focus, sizing, and input events stay unbroken across all swaps.
     - Generation workers load from `/gen/<n>/fixture.wasm` and bypass `<script data-worker>`.
-    - `web-shell.mjs` tracks held key codes on the author's `<canvas>`, carries them across the hold, and drives `O14` (`warm`, `hold`, `carry`, `adopt`, `draw`, `show`, `resume`, `end`, `forked`, `content`) over the candidate worker.
+    - The development server provides `./host.mjs` at the page's existing import. It keeps the author's startup code and uses the delivery host's `PAGE_KEYS` block so pointer capture, cancellation, coordinates and key aliases follow the same rules. A bare canvas gets a default call to `open`.
+    - `web-shell.mjs` owns the page handle across workers. It routes `state`, declared button presses and releases, and close to the live session. The shell drives O14 over the candidate worker. The browser check verifies the starter's ready text, a drag, cancellation on blur, an aliased button and listener cleanup across reloads. Use the built page for delivery features such as publications, sound and device bindings.
 - **Desktop (`game/native/src/reload.rs`, gated `#[cfg(debug_assertions)]`):**
   - Compiled strictly under `#[cfg(debug_assertions)]` (zero bytes in release binaries, zero new dependencies in `game/native/Cargo.toml`, keeping `game/native/tests/links.rs` clean).
   - Adds `--reload-stdio` flag to `exact_game_native::run` / `run_with` / `chosen::run`:
@@ -135,6 +137,7 @@ In games, author logic lives in Rust (`Sim::step`, physics, AI, cameras, render 
 - Implement `game/dev/loop.mjs` supporting `game dev [--window] [--port N]`:
   - Event-driven `fs.watch` (zero polling, `Law 10`), excluding `target/` and build outputs.
   - Atomic fixed-path snapshot (`Slice 2`), superseding in-flight builds (`Law 7`), immutable `gen/<n>/` directories keeping the previous generation and carried record for `back` (`O11`) and post-commit `O9` witness execution.
+  - Let a warm page build read one snapshot from two targets under the job limit in LLP 1183.009 O7. Drain both before accepting another snapshot.
   - Loopback HTTP + SSE server serving generation assets, `/dev/web-shell.mjs`, and mounting `game/dev/serve.mjs`'s `/tune/` handler on the same server when the game declares `looks` (and running cleanly without `looks`/`description` for games like `game/starter/2d`).
   - Interactive stdin verbs (`restart`, `back`, `quit`, `O15`), content-only reload (`O13`), and monotonic per-step timing records (`O17`).
 - Implement `game/dev/policy.mjs` + `game/dev/tests/reload-policy.test.mjs` enforcing `1229/no-in-process-native-patching`:

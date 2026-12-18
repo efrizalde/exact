@@ -135,7 +135,8 @@ const census = sequences.map(q => ({ id: q.id, ...classification(q) }));
 const cases = sequences.filter((_, i) => census[i].status === 'driven').map(fixture);
 const root = ['component App', '  state current = 0', '  action advance', '    current = current + 1',
   '  action readers', `    current = ${cases.length}`,
-  '  view', '    column', '      row', '        button press=advance width=100 height=32', '          text "Next case"',
+  '  action shortcut(name: string, key: KeyboardEvent)', '    if current == 0 && key.code == "KeyJ" && !key.repeat', '      readers()',
+  '  view', '    column keydown=shortcut', '      row', '        button press=advance width=100 height=32', '          text "Next case"',
   '        button press=readers width=140 height=32', '          text "Native readers"'];
 for (const [number, q] of cases.entries()) root.push(`      if current == ${number}`, `        Case${number}()`);
 root.push(`      if current == ${cases.length}`, '        NativeReaders()');

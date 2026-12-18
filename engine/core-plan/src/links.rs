@@ -343,8 +343,9 @@ pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HID
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
     tree: &regions::RegionTree {
         attach: exact_core::keyed::tree::attach,
-        reconcile: |turn, parent, rows, old, live, publish| {
-            exact_core::keyed::tree::reconcile(
+        reconcile: |turn, parent, rows, old, live, siblings, publish| {
+            exact_core::keyed::tree::reconcile_siblings(
+                siblings,
                 turn,
                 parent,
                 rows,

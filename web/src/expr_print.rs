@@ -104,6 +104,7 @@ pub(super) fn merge_entries(
     yes: Vec<Entry>,
     test: &Entry,
     mut arms: Option<(&mut String, &mut String, String)>,
+    scope: &super::Scope,
 ) -> Checked<()> {
     if no.len() != yes.len() {
         return Err("resource conditional arms need equal stack and local shapes".into());
@@ -115,6 +116,7 @@ pub(super) fn merge_entries(
         no.needs_resource_projection |= yes.needs_resource_projection;
         let (yes_js, no_js) = (source(&yes), source(no));
         if yes_js != no_js {
+            scope.spend(test.js.len() + yes_js.len() + no_js.len())?;
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
                 let name = format!("{prefix}{index}");
                 yes.push_str(&format!("var {name}={yes_js};"));

@@ -114,6 +114,9 @@ pub struct Expanded {
     /// at the span its calling use wrote (`Leaf(go=run("hello"))`), by the
     /// hidden capture parameter carrying it, with that use's owner.
     pub curried_args: BTreeMap<String, (Expr, Owner)>,
+    /// Curried arguments omitted from at least one sibling's signature.
+    /// A handler for that sibling can still supply their scope for inference.
+    pub sibling_captures: BTreeMap<String, Expr>,
     /// Each region tag's declaring instance, for compile-time cost reports.
     pub region_instances: BTreeMap<u32, u32>,
     /// Each component-owned resource lifted into `root.resources` (LLP
@@ -540,6 +543,7 @@ fn expand_prepared(
         extra_states: Vec::new(),
         extra_actions: Vec::new(),
         curried_args: BTreeMap::new(),
+        sibling_captures: BTreeMap::new(),
         extra_resources: Vec::new(),
         extra_mutations: Vec::new(),
         owned: Vec::new(),
@@ -619,6 +623,7 @@ fn expand_prepared(
         state_instances,
         action_instances,
         curried_args: ctx.curried_args,
+        sibling_captures: ctx.sibling_captures,
         owned: ctx.owned,
         requests: ctx.requests,
         early,
@@ -675,6 +680,7 @@ struct Ctx<'a> {
     /// The children's `action`s lifted into the root, with their instance.
     extra_actions: Vec<(Action, u32)>,
     curried_args: BTreeMap<String, (Expr, Owner)>,
+    sibling_captures: BTreeMap<String, Expr>,
     /// Visit-keyed route-component `resource`s, and the component-owned
     /// ones (`owned`), lifted into the root.
     extra_resources: Vec<ResourceDecl>,
@@ -1292,90 +1298,50 @@ pub fn commands(body: &[Stmt], name: &str) -> bool {
     })
 }
 
-/// A lifted body whose same-component calls pass the instance's captures
-/// first, as every lifted action of it takes them (LLP 1089 D9: a call's
-/// arguments are the callee's whole parameter list). Each is bound again
-/// in the call, to the same value.
-fn with_captures(body: Vec<Stmt>, captures: &[(String, crate::Span)]) -> Vec<Stmt> {
-    if captures.is_empty() {
-        return body;
-    }
-    body.into_iter()
-        .map(|s| match s {
+/// Pass each lifted callee's captures before its authored arguments and
+/// bind them in the same order in its expanded body (LLP 1089 D9).
+fn bind_captures(body: &mut [Stmt], captures: &BTreeMap<&str, Vec<&Param>>) {
+    for stmt in body {
+        match stmt {
             Stmt::If {
-                cond,
-                then,
-                otherwise,
-                span,
-            } => Stmt::If {
-                cond,
-                then: with_captures(then, captures),
-                otherwise: with_captures(otherwise, captures),
-                span,
-            },
-            Stmt::Match {
-                subject,
-                some,
-                none,
-                span,
-            } => Stmt::Match {
-                subject,
-                some: (some.0, with_captures(some.1, captures)),
-                none: with_captures(none, captures),
-                span,
-            },
-            Stmt::MatchArms {
-                subject,
-                outcome,
-                arms,
-                span,
-            } => Stmt::MatchArms {
-                subject,
-                outcome,
-                arms: arms
-                    .into_iter()
-                    .map(|arm| StmtMatchArm {
-                        pattern: arm.pattern,
-                        body: with_captures(arm.body, captures),
-                        span: arm.span,
-                    })
-                    .collect(),
-                span,
-            },
+                then, otherwise, ..
+            } => {
+                bind_captures(then, captures);
+                bind_captures(otherwise, captures);
+            }
+            Stmt::Match { some, none, .. } => {
+                bind_captures(&mut some.1, captures);
+                bind_captures(none, captures);
+            }
+            Stmt::MatchArms { arms, .. } => {
+                for arm in arms {
+                    bind_captures(&mut arm.body, captures);
+                }
+            }
             Stmt::Call {
                 action,
                 args,
                 body,
-                authored,
-                curried,
-                binding,
                 span,
+                ..
             } => {
-                let ident = |(name, at): &(String, crate::Span)| Expr::Ident(name.clone(), *at);
-                let mut all: Vec<Expr> = captures.iter().map(ident).collect();
-                all.extend(args);
-                let mut inner: Vec<Stmt> = captures
-                    .iter()
-                    .map(|c| Stmt::Let {
-                        name: c.0.clone(),
-                        expr: ident(c),
-                        span,
-                    })
-                    .collect();
-                inner.extend(with_captures(body, captures));
-                Stmt::Call {
-                    action,
-                    args: all,
-                    body: inner,
-                    authored,
-                    curried,
-                    binding,
-                    span,
+                bind_captures(body, captures);
+                if let Some(own) = captures.get(action.as_str()) {
+                    let ident = |p: &&Param| Expr::Ident(p.name.clone(), p.span);
+                    args.splice(..0, own.iter().map(ident));
+                    body.splice(
+                        ..0,
+                        own.iter().map(|p| Stmt::Let {
+                            name: p.name.clone(),
+                            expr: ident(p),
+                            span: *span,
+                        }),
+                    );
                 }
             }
-            other => other,
-        })
-        .collect()
+            _ => {}
+        }
+    }
 }
 
 /// A lifted body whose calls of an action prop or injected action, at

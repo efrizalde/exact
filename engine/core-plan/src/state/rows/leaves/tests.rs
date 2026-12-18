@@ -556,3 +556,228 @@ component App:
         }
     }
 }
+
+#[test]
+fn stationary_text_visits_identities_only_for_partial_updates() {
+    let source = r#"component App
+  state items = [9, 11, 2, 0]
+  state shared = 0
+  state side = 0
+  action bump
+    shared = shared + 1
+  action partial
+    side = side + 1
+  action replace
+    items = [9, 19, 2, 0]
+  view
+    column
+      for i in items key=(i % 8)
+        text (shared + i + (i + shared < 4 ? side : 0)).toString()
+"#;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut session = crate::boot(&p, 1, Default::default()).unwrap();
+    let rows = installed_rows(&session).0;
+    assert_eq!(rows.replaced, 0);
+    let initial = rows.bytes;
+    let slots = rows.kept[3].slots.as_ptr();
+    for (action, n, labels) in [
+        (0, 0, ["10", "12", "3", "1"]),
+        (1, 2, ["10", "12", "4", "2"]),
+        (0, 0, ["11", "13", "4", "3"]),
+        (1, 1, ["11", "13", "4", "4"]),
+        (2, 0, ["11", "21", "4", "4"]),
+        (0, 0, ["12", "22", "5", "5"]),
+    ] {
+        let before = installed_rows(&session).0.readers.visited();
+        session.action(ActionsId(action), &[]).unwrap();
+        let rows = installed_rows(&session).0;
+        assert_eq!(rows.readers.visited() - before, n);
+        assert_eq!(rows.replaced, usize::from(action == 2));
+        assert_eq!(rows.bytes, initial + 1);
+        assert_eq!(rows.kept[3].slots.as_ptr(), slots);
+        for (index, expected) in labels.into_iter().enumerate() {
+            assert_eq!(
+                session.reader().node_at(index as u32 + 1).unwrap().text,
+                expected
+            );
+        }
+    }
+}
+
+fn installed_rows(s: &crate::Session) -> (&Rows, &Instances<Value>) {
+    let region = s.state.as_ref().unwrap().region.as_ref().unwrap();
+    let kept = region.rows.as_ref().unwrap().1.as_ref();
+    (kept.downcast_ref::<Rows>().unwrap(), &region.live)
+}
+
+#[test]
+fn nested_input_sites_retire_after_a_shared_or_inner_edit() {
+    for root_reads in [false, true] {
+        let root_label = if root_reads {
+            "text (shown ? \"on\" : \"off\")"
+        } else {
+            "text g"
+        };
+        let source = r#"component App
+  state shown = false
+  state chosen = ""
+  action toggle
+    shown = !shown
+  action choose(id: string)
+    chosen = id
+  view
+    view
+      for g in ["A", "A:1"] key=g
+        view
+          ROOT_LABEL
+          view
+            for id in ["x", "xx"] key=id
+              view
+                if shown
+                  button testId=`${g}-${id}` press=choose(id)
+                    text `${g}:${id}`
+"#
+        .replace("ROOT_LABEL", root_label);
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+        for visible in [true, false].into_iter().cycle().take(6) {
+            s.action(ActionsId(0), &[]).unwrap();
+            let (rows, live) = installed_rows(&s);
+            let children: Vec<_> = rows
+                .kept
+                .iter()
+                .flat_map(|row| row.nested.iter().map(|n| n.rows.replaced))
+                .collect();
+            assert_eq!(live.len(), if visible { 4 } else { 0 });
+            assert_eq!(live.binds(), visible);
+            assert_eq!(children.len(), 2);
+            if root_reads {
+                assert_eq!(rows.replaced, 2);
+                assert_eq!(children, [0, 0]);
+            } else {
+                assert_eq!(rows.replaced, 0);
+                assert_eq!(children, if visible { [0, 0] } else { [2, 2] });
+            }
+            for id in ["A-x", "A-xx", "A:1-x", "A:1-xx"] {
+                let target = s.target(id);
+                assert_eq!(target.is_some(), visible);
+                if let Some(button) = target {
+                    assert!(s.handler(button, exact_plan::EventKind::Press).is_some());
+                    s.dispatch(button, exact_plan::EventKind::Press, None)
+                        .unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn component_frames_and_input_sites_retire_before_remount() {
+    let source = r#"component App:
+  state shown = false
+  action toggle:
+    shown = !shown
+  view:
+    view:
+      for i in ["a", "a:1"] key=i:
+        view:
+          if shown:
+            Leaf(id=i)
+component Leaf(id: string):
+  state clicks = 0
+  action bump:
+    clicks = clicks + 1
+  view:
+    button testId=id press=bump:
+      text `${clicks}`
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let mut links = crate::DYNAMIC;
+    links.property_mask |= crate::COMPONENTS;
+    let mut s = crate::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    for visible in [true, false].into_iter().cycle().take(6) {
+        s.action(ActionsId(0), &[]).unwrap();
+        let (rows, live) = installed_rows(&s);
+        assert_eq!(live.len(), if visible { 4 } else { 0 });
+        assert_eq!(rows.replaced, if visible { 0 } else { 2 });
+        if visible {
+            let target = s.target("a:1").unwrap();
+            let label = s.reader().child_order(target).get(0).unwrap();
+            assert_eq!(s.reader().get(label).unwrap().text, "0");
+            s.dispatch(target, exact_plan::EventKind::Press, None)
+                .unwrap();
+            assert_eq!(s.reader().get(label).unwrap().text, "1");
+        } else {
+            assert!(s.target("a:1").is_none());
+        }
+    }
+}
+
+#[test]
+fn stationary_row_switches_its_nested_readers_at_equal_charge() {
+    let source = r#"component App
+  state swap = false
+  state right = 1
+  state left = 0
+  action switchSide
+    swap = !swap
+  action bump
+    right = right + 1
+  view
+    column
+      for i in [1] key=i
+        column
+          if swap
+            column
+              for j in [2] key=j
+                text (i + j + right).toString()
+          else
+            column
+              for j in [2] key=j
+                text (i + j + left).toString()
+"#;
+    let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+    let initial = installed_rows(&s).0.bytes;
+    for (action, expected) in [(0, "4"), (1, "5"), (0, "3")] {
+        s.action(ActionsId(action), &[]).unwrap();
+        let rows = installed_rows(&s).0;
+        assert_eq!(rows.bytes, initial);
+        assert_eq!(rows.nested_placed(), 1);
+        let label = rows.kept[0].nested[0].rows.kept[0].slots[0];
+        assert_eq!(s.reader().get(label).unwrap().text, expected);
+    }
+}
+
+#[test]
+fn edited_text_rows_allocate_the_identity_and_path_once() {
+    fn work(size: usize) -> (usize, usize) {
+        let key = "q".repeat(size);
+        let source = format!(
+            r#"component App
+  state shared = 0
+  action edit
+    shared = shared + 1
+  view
+    column
+      for item in ["{key}:a", "{key}:b"] key=item
+        text shared.toString()
+"#
+        );
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+        s.action(ActionsId(0), &[]).unwrap();
+        let cost = allocation_work(|| {
+            s.action(ActionsId(0), &[]).unwrap();
+        });
+        for i in 1..=2 {
+            assert_eq!(s.reader().node_at(i).unwrap().text, "2");
+        }
+        cost
+    }
+    let short = work(100);
+    let long = work(600);
+    eprintln!("two stationary rows, short and long keys {short:?} {long:?}");
+    // Each of two rows needs the occurrence identity and the rendered path.
+    assert!(long.1 <= short.1 + 2 * 2 * 500);
+}

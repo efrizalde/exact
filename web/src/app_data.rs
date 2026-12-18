@@ -97,12 +97,7 @@ pub(crate) fn specialize(
     manifest: &serde_json::Value,
     resolve: &mut crate::ResolveInput,
 ) -> Result<Option<Input>, Box<Diagnostic>> {
-    let names: Vec<String> = compiled
-        .sources
-        .iter()
-        .map(|s| compiled.str(s.name).to_owned())
-        .filter(|name| app_source(compiled, name))
-        .collect();
+    let names = source_names(compiled);
     let Some(name) = names.first().map(String::as_str) else {
         return Ok(None);
     };
@@ -141,15 +136,13 @@ pub(crate) fn specialize(
             "Give this source fixed publication arguments without refresh or use a declared source",
         )
     };
-    if manifest["modules"]
-        .as_array()
-        .is_some_and(|tags| tags.iter().any(|tag| tag == "app-sources"))
-    {
+    if crate::modules::app_sources(manifest) {
         if !resolve(&app.join("modules/web/index.mjs"))
             .is_ok_and(|p| p.starts_with(app) && p.is_file())
+            && (app.join("modules/web").exists() || !app.join(MODULE).is_file())
         {
             return Err(diagnostic(
-                "needs modules/web/index.mjs",
+                "needs modules/web/index.mjs or app.ts",
                 "Provide the app-sources implementation or remove the opt-in",
             ));
         }
@@ -233,6 +226,15 @@ fn seed_literals(
     }
     contract::bake(builder.plan().clone(), ()).map_err(|error| error.to_string())?;
     Ok(builder)
+}
+
+fn source_names(plan: &exact_plan::Plan) -> Vec<String> {
+    plan.sources
+        .iter()
+        .map(|s| plan.str(s.name))
+        .filter(|name| app_source(plan, name))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn app_source(plan: &exact_plan::Plan, name: &str) -> bool {

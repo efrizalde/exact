@@ -268,6 +268,7 @@ fn check_scroll_geometry(
         let expected_top = top("committed").map(|top| top - f64::from(offset));
         if geometry["checked"].as_u64().unwrap_or(0) == 0
             || row["dark"] != (appearance == "dark")
+            || row["sideTravel"] != false
             || geometry["inset"] != geometry["adjustedInset"]
             || geometry["offset"] != json!([0, offset])
             || geometry["committed"] != geometry["presented"]

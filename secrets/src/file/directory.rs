@@ -544,6 +544,11 @@ mod platform {
             Ok(marker)
         }
 
+        #[cfg(all(target_os = "linux", feature = "linux-service"))]
+        pub(in crate::file) fn contains(&self, name: &str) -> io::Result<bool> {
+            entry_exists(&self.0, name)
+        }
+
         pub(in crate::file) fn check_marker(
             &self,
             name: &str,

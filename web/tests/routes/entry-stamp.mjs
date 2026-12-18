@@ -35,7 +35,7 @@ async function hostStamp(page) {
   assert.deepEqual(after,['host field','1'],'a rare write merges the live browser state');
 }
 
-async function privateLink({page}, wait) {
+async function privateLink(page, {wait}) {
   await page.evaluate("matrix.node('private-field').focus()");
   await page.call('Input.insertText',{text:'outgoing visit'});
   assert.equal(await page.evaluate("matrix.node('private-field').value"),'outgoing visit','trusted input reaches the field');
@@ -44,23 +44,21 @@ async function privateLink({page}, wait) {
   assert.equal(await page.evaluate("matrix.node('private-field').value"),'outgoing visit','an intercepted link preserves a private root slot');
 }
 
-export function stampTests(test,run,mode,wait,deadline) {
-  test(`history commits private-only intercepted link/${mode}`,
-    ()=>run(context=>privateLink(context,wait),mode,{fixture:'private'}),deadline);
-  test(`history commits clears a previous visit field/${mode}`,
-    ()=>run(({page})=>privateStamp(page,false),mode,{fixture:'private',seed:legacy}),deadline);
-  test(`history commits writes no private visit field/${mode}`,
-    ()=>run(async ({page})=>{await page.reload();await privateStamp(page,true);},mode,{fixture:'private',seed:compatible}),deadline);
-  test(`history commits private visit field seed/${mode}`,async()=>{
-    const seed = html => once(compatible(html),'delete state.visitState;','');
-    await assert.rejects(()=>run(async ({page})=>{await page.reload();await privateStamp(page,true);},mode,{fixture:'private',seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('the previous visit value is cleared'));
-  },deadline);
-  test(`history commits merges live entry state/${mode}`,
-    ()=>run(({page})=>hostStamp(page),mode,{fixture:'scalar-pop',seed:editFromEntryListener}),deadline);
-  test(`history commits merges live entry state seed/${mode}`,async()=>{
-    const seed = html => once(editFromEntryListener(html),'published?record=readRecord():current()','current()');
-    await assert.rejects(()=>run(({page})=>hostStamp(page),mode,{fixture:'scalar-pop',seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('a rare write merges the live browser state'));
-  },deadline);
+export function stampTests(check) {
+  const reload = async page => {
+    await page.reload();
+    await privateStamp(page,true);
+  };
+  check('private-only intercepted link',privateLink,{fixture:'private'});
+  check('clears a previous visit field',page=>privateStamp(page,false),{fixture:'private',seed:legacy});
+  check('writes no private visit field',reload,{fixture:'private',seed:compatible});
+  check('private visit field seed',reload,{
+    fixture:'private',seed:html=>once(compatible(html),'delete state.visitState;',''),
+    refusal:'the previous visit value is cleared',
+  });
+  check('merges live entry state',hostStamp,{fixture:'scalar-pop',seed:editFromEntryListener});
+  check('merges live entry state seed',hostStamp,{
+    fixture:'scalar-pop',seed:html=>once(editFromEntryListener(html),'published?record=readRecord():current()','current()'),
+    refusal:'a rare write merges the live browser state',
+  });
 }

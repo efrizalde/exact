@@ -1,7 +1,7 @@
 import Foundation
 
 /// Both pickers show local Gregorian days and anchor wall times in UTC.
-struct PickerValue {
+struct PickerValue: Equatable {
   let calendar: Calendar
   let lower: Date?, upper: Date?, chosen: Date
   let valid: Bool, emptyRange: Bool
@@ -69,6 +69,23 @@ struct PickerValue {
     }
     if let lower { value = max(lower, value) }
     chosen = min(upper ?? value, value)
+  }
+
+  /// Include the entire upper day. Without limits the date syntax allows years 1 through 9999.
+  var availableDays: DateInterval? {
+    guard !emptyRange,
+      let first = lower ?? calendar.date(from: DateComponents(year: 1, month: 1, day: 1)),
+      let after = upper.flatMap({ calendar.date(byAdding: .day, value: 1, to: $0) })
+        ?? calendar.date(from: DateComponents(year: 10000, month: 1, day: 1)), first < after
+    else { return nil }
+    return DateInterval(start: first, end: after.addingTimeInterval(-1))
+  }
+
+  func selectedDay(_ day: DateComponents) -> String? {
+    guard let date = calendar.date(from: day), availableDays?.contains(date) == true,
+      calendar.component(.day, from: date) == day.day
+    else { return nil }
+    return Self.display(date, isTime: false, zone: calendar.timeZone)
   }
 
   static func display(_ value: Date, isTime: Bool, zone: TimeZone = .current) -> String? {

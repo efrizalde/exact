@@ -401,24 +401,7 @@ internal class CanvasPrimitives(
         val lineWidth = if (node.singleLine && !node.ellipsize) {
             maxOf(widthInt, ceil(Layout.getDesiredWidth(text, drawPaint)).toInt())
         } else widthInt
-        val builder = StaticLayout.Builder.obtain(text, 0, text.length, drawPaint, lineWidth)
-            .apply {
-                if (node.singleLine) {
-                    setMaxLines(1)
-                    if (node.ellipsize) setEllipsize(TextUtils.TruncateAt.END)
-                }
-            }
-            .setAlignment(align)
-            .setIncludePad(false)
-        if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
-            val fm = drawPaint.fontMetrics
-            val nat = fm.descent - fm.ascent
-            if (nat > 0f) {
-                val target = node.lineHeight * density
-                builder.setLineSpacing(target - nat, 1f)
-            }
-        }
-        val layout = builder.build()
+        val layout = measurer.layout(text, drawPaint, lineWidth, node.lineHeight, node.maxLines, align, node.ellipsize)
         node.cachedLayout = layout
         node.cachedLayoutWidthPx = widthInt
         return layout

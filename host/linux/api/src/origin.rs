@@ -13,7 +13,6 @@ fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
         || p.app_id.is_empty()
         || p.sources.iter().any(|s| p.str(s.name) != "exactTime")
         || !p.fetches.is_empty()
-        || p.router.is_some()
     {
         return Err("Linux requires a device-local origin with its own app id".into());
     }
@@ -26,13 +25,24 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
     for site in &envelope.declaration().sites {
         desktop_links().check_code(p, site.argument)?;
     }
-    for handler in p.handlers.iter() {
+    for node in p.nodes.iter() {
         use exact_plan::EventKind::*;
-        if !matches!(handler.event, Press | Input | Change | Scroll) {
-            return Err(format!(
-                "unsupported Linux collection event {:?}",
-                handler.event
-            ));
+        let field = NodeType::from_wire(node.node_type) == Some(NodeType::TextInput);
+        let multiline = || {
+            node.bindings.iter().map(|id| p.binding(id)).any(|b| {
+                b.kind == BindingKind::Prop
+                    && b.id == PropId::SemanticTag as u16
+                    && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
+                        .is_some_and(|s| p.str(exact_plan::StrId(s)) == "textarea")
+            })
+        };
+        for event in node.handlers.iter().map(|i| p.handler(i).event) {
+            match event {
+                Press | Input | Change | Scroll => {}
+                Focus | Blur if field => {}
+                Submit if field && !multiline() => {}
+                _ => return Err(format!("unsupported Linux collection event {event:?}")),
+            }
         }
     }
     for binding in p.bindings.iter() {
@@ -42,10 +52,19 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
                 Some(PropId::Command | PropId::Href)
             )
         {
-            return Err("Linux collections do not yet support commands or navigation".into());
+            return Err("Use press actions for Linux collections. Remove command and href.".into());
         }
     }
     Ok(())
+}
+
+/// Earlier collection presenters ignored the second handler on a two-handler field.
+pub fn field_actions(plan: &Plan) -> bool {
+    use exact_plan::EventKind::*;
+    plan.nodes.iter().any(|n| {
+        let handles = |event| n.handlers.iter().any(|i| plan.handler(i).event == event);
+        handles(Focus) || handles(Blur) || handles(Submit) || (handles(Input) && handles(Change))
+    })
 }
 
 pub fn describe(root: &Path, bytes: Vec<u8>, dev: bool) -> Result<(App, Plan), String> {

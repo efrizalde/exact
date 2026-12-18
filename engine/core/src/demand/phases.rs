@@ -13,6 +13,12 @@ fn scoped_port(kind: RootKind) -> Option<usize> {
 }
 
 impl CoreSession {
+    /// Reserve the scalar cells a stateful plan will define before its first turn.
+    pub fn reserve_cells(&mut self, count: usize) -> Result<(), CoreFault> {
+        self.demand.cells.try_reserve_exact(count)?;
+        Ok(())
+    }
+
     pub fn source(&mut self, value: DemandValue) -> Result<CellId, CoreFault> {
         self.demand.define(
             None,

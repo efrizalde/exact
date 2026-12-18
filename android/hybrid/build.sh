@@ -326,11 +326,16 @@ fi
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..."
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
-    --has-images --has-clock --has-app-sources --has-video --has-transforms --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings \
+    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings \
     "$stage/assets/app.plan" > "$stage/plan-flags"
-read -r has_images has_clock has_ibc has_video has_transforms has_layout_motion has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography has_color_scheme has_accent_color has_colour_roles has_dialogs has_routes has_tier2 has_paragraphs has_wakelock has_root_settings < "$stage/plan-flags"
+read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_layout_motion has_clipboard has_hrefs has_vectors has_fonts \
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings < "$stage/plan-flags"
+if [ "$material_sp" != 0 ]; then
+    has_font_typography=1
+    cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
+    printf '\nprivate val materialSp = intArrayOf(%s)\n' "$material_sp" >> "$stage/WindowFont.kt"
+fi
 rm -f "$stage/assets/app.plan.map.json" "$stage/assets/app.bundle.json" "$stage/assets/app.bundle.mjs" "$stage/assets"/.app.*.exact-publication.lock
 if [ "$has_ibc" = "1" ]; then
     if [ ! -s "$stage/assets/app.ibc" ]; then
@@ -365,6 +370,9 @@ if [ "$force_tier2" = "1" ]; then
     has_tier2="1"
 fi
 rustflags="--cfg exact_android_canvas --cfg exact_native -C force-unwind-tables=no -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,--no-eh-frame-hdr -C link-arg=-Wl,--pack-dyn-relocs=android+relr -C link-arg=-Wl,--use-android-relr-tags -C link-arg=-Wl,--exclude-libs,ALL -C link-arg=-Wl,-z,max-page-size=16384"
+if [ "$material_sp" != 0 ]; then
+    rustflags="--cfg exact_material_type $rustflags"
+fi
 if [ "$has_images" = "1" ]; then
     rustflags="--cfg exact_typography --cfg exact_canvas_images $rustflags"
 fi
@@ -377,11 +385,17 @@ fi
 if [ "$has_clock" = "1" ]; then
     rustflags="--cfg exact_clock $rustflags"
 fi
+if [ "$has_wall_clock" = "1" ]; then
+    rustflags="--cfg exact_wall_clock $rustflags"
+fi
 if [ "$has_video" = "1" ]; then
     rustflags="--cfg exact_video $rustflags"
 fi
 if [ "$has_dialogs" = "1" ]; then
     rustflags="--cfg exact_dialogs $rustflags"
+fi
+if [ "$has_date_picker" = 1 ]; then
+    rustflags="--cfg exact_date_input $rustflags"
 fi
 if [ "$has_predictive_back" = "1" ]; then
     rustflags="--cfg exact_back_fence $rustflags"
@@ -471,6 +485,9 @@ fi
 if [ "$has_wakelock" = 1 ]; then
     jni_map_file="${jni_map_file%.map}-wake.map"
 fi
+if [ "$has_wall_clock" = "1" ]; then
+    jni_map_file="${jni_map_file%.map}-wall-clock.map"
+fi
 {
     echo "{"
     echo "  global:"
@@ -480,6 +497,9 @@ fi
     fi
     if [ "$has_wakelock" = 1 ]; then
         echo "    Java_exact_android_power_WakeNative_takeDelta;"
+    fi
+    if [ "$has_wall_clock" = "1" ]; then
+        echo "    Java_exact_android_WallClockNative_*;"
     fi
     if [ "$has_clipboard" = "1" ]; then
         echo "    Java_exact_android_ClipboardNative_*;"
@@ -696,6 +716,9 @@ echo "[3/6] Compiling Kotlin/Java sources..."
 set --
 for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     base=$(basename "$f")
+    if [ "$base" = ExactPickerHostStub.kt ] && [ "$has_date_picker" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/pickers/ExactPickerHost.kt"
+    fi
     if [ "$base" = SettingsStub.kt ] && [ "$has_root_settings" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/settings/Settings.kt"
     fi
@@ -707,6 +730,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ -n "$world_game" ] && [ "$base" = "ExactWorldHostStub.kt" ]; then
         continue
+    fi
+    if [ "$base" = "WindowFont.kt" ] && [ "$material_sp" != 0 ]; then
+        f="$stage/WindowFont.kt"
     fi
     if [ "$has_images" = "1" ] && [ "$base" = "ExactSymbolStub.kt" ]; then
         continue
@@ -724,6 +750,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
         continue
     fi
     if [ "$has_clock" = "1" ] && [ "$base" = "DeadlineWakeStub.kt" ]; then
+        continue
+    fi
+    if [ "$has_wall_clock" = "1" ] && [ "$base" = "ExactWallClockStub.kt" ]; then
         continue
     fi
     if [ "$has_vectors" = "1" ] && [ "$base" = "ExactVectorRendererStub.kt" ]; then
@@ -772,6 +801,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
 done
 if [ "$has_clock" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clock/DeadlineWake.kt"
+fi
+if [ "$has_wall_clock" = "1" ]; then
+    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clock/ExactWallClock.kt"
 fi
 if [ "$has_video" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"
@@ -1004,8 +1036,14 @@ compile_host() {
     rm -f "$stage/classes/exact/android/SettingsStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
+    if [ "$has_date_picker" = 0 ]; then
+        rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
+    fi
     if [ "$has_local_calls" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactLocalCallsStubKt.class"
+    fi
+    if [ "$has_wall_clock" != "1" ]; then
+        rm -f "$stage/classes/exact/android/ExactWallClockStubKt.class"
     fi
     if [ "$has_native_views" = "0" ]; then
         # All stub helpers in ExactNativeViewHostStub.kt are inline; remove the unreferenced

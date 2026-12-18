@@ -185,7 +185,7 @@ pub(super) fn native_flags<const SELECT: u32>(
                 EventKind::Dragleave => preview[2] = 1,
                 #[cfg(exact_host_appkit)]
                 EventKind::Contextmenu => flags |= flag::NATIVECONTEXTMENU,
-                #[cfg(exact_host_appkit)]
+                #[cfg(any(exact_host_appkit, exact_key_routes))]
                 EventKind::Keycapture => flags |= flag::FIELDKEY | flag::KEYCAPTURE,
                 EventKind::Key => flags |= flag::FIELDKEY,
                 EventKind::Focus => flags |= flag::FIELDFOCUS,
@@ -336,7 +336,7 @@ where
 
     // A single shown event keeps password masking and worker completion tied to
     // the focused field, even when only its parent listens.
-    #[cfg(all(exact_native, exact_host_appkit))]
+    #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
     pub(super) fn dispatch_routed_key(
         &mut self,
         target: Target,
@@ -626,6 +626,9 @@ where
         event: Event,
         captured: bool,
     ) -> Result<Event, Verdict> {
+        if matches!(event, Event::Field { .. }) {
+            return Err(Verdict::AppRefused);
+        }
         let is_shown = matches!(event, Event::Shown { .. });
         #[cfg(exact_native)]
         let is_shown = is_shown || matches!(event, Event::Native { .. });
@@ -759,6 +762,7 @@ where
                 }
                 Err(Verdict::Dropped)
             }
+            Event::Field { .. } if !captured => Err(Verdict::Dropped),
             _ => Ok(Event::Shown {
                 revision,
                 generation,

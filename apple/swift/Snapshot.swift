@@ -26,20 +26,10 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
   final class ShownAuthority {
     let raw: OpaquePointer
     init(_ raw: OpaquePointer) { self.raw = raw }
-    deinit {
-      #if CANVAS_FIELD_EVENTS
-        exact_canvas_shown_identity_release(raw)
-      #else
-        exact_shown_identity_release(raw)
-      #endif
-    }
+    deinit { exact_shown_identity_release(raw) }
     #if HREFS || ALERTS || CANVAS_FIELD_EVENTS
       func same(as other: ShownAuthority) -> Bool {
-        #if CANVAS_FIELD_EVENTS
-          exact_canvas_shown_identity_same(raw, other.raw)
-        #else
-          exact_shown_identity_same(raw, other.raw)
-        #endif
+        exact_shown_identity_same(raw, other.raw)
       }
     #endif
   }

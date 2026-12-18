@@ -30,9 +30,13 @@ from it. In an app with a timer, the session clock is the device's monotonic clo
 leeway is the timers' declared tolerance or a tenth of the wait. The development host keeps
 a seek clock that only `clock` moves, and carries the wake unarmed.
 
-An acknowledgement runs in a before-waiting observer, after layout, once no
-layer under a navigation bar differs from its presentation: UIKit's bar chrome
-can still move after a pop's `didShow`, and the answer is the settled window.
+An acknowledgment runs in a before-waiting observer, after layout, once no
+layer under a navigation bar differs from its presentation (`barsMoving()`):
+UIKit's bar chrome can still move after a pop's `didShow`, and the answer is
+the settled window. `barsMoving()` skips entire refresh-control subtrees (when
+pull-to-refresh is linked) and live session-owned views hosted in the bar, even
+during finite fades; for other layers, standing infinite animations suppress
+only that layer's comparison while descendants are still checked.
 The next revision is taken only after that acknowledgement. Entries supply the
 navigation controllers in visit order. Covered controllers remain alive and
 have input/accessibility disabled. The bar's completed pop posts Back from
@@ -75,7 +79,10 @@ clip width, clip height, photo width and photo height on mount and resize.
 `transformrelease` receives x, y, scale and the three corresponding velocities.
 The handle looks up its own ancestors, so another visit with the same id
 cannot receive the drag. For release alone, use `gesture="photo-transform()"`
-on the moving element.
+on the moving element. A two-finger twist can also rotate the photo.
+To return it upright after release, set `rotate=0` on that element.
+The release action receives no angle. Resetting only scale and translation
+leaves an unbound angle in place.
 
 Declare `type Page = { platform: string }` and
 `resource page = exactPage() as shape Page` to read `page.platform`.

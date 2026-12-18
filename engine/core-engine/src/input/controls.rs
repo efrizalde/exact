@@ -25,7 +25,11 @@ pub(crate) fn payload(
                 },
             )
         }
-        #[cfg(any(not(exact_core_product), exact_file_input))]
+        #[cfg(any(
+            not(exact_core_product),
+            exact_file_input,
+            all(feature = "form-controls", not(exact_core_no_std))
+        ))]
         Some(Kind::File) => {
             let multiple = properties().is_some_and(|props| {
                 props.flag(exact_core_plan::vocab::PropId::Multiple as u16) == Some(true)
@@ -57,7 +61,7 @@ pub(crate) fn payload(
 // follow contract/types/src/selection.rs, including absent media metrics.
 #[cfg(all(
     any(exact_native, all(feature = "form-controls", not(exact_core_no_std))),
-    any(not(exact_core_product), exact_file_input)
+    any(not(exact_core_product), exact_file_input, feature = "form-controls")
 ))]
 fn picked_files(wire: &str, multiple: bool) -> Option<exact_plan::Value> {
     let mut fields = wire.split('\0');
@@ -97,48 +101,50 @@ fn valid_date_or_time(
     text: &str,
     properties: Option<&exact_core::scene_delta::Properties>,
 ) -> bool {
+    use exact_core::scene_delta::columns::Value as ColumnValue;
+    let carried = properties.and_then(|p| p.carried());
+    accepts_time(kind, text, |id| {
+        let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
+            return None;
+        };
+        s.with_str(|value| time_units(kind, value))
+    })
+}
+
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn time_units(kind: Kind, value: &str) -> Option<i64> {
+    match kind {
+        Kind::Date => exact_stdlib::time::iso_day(value),
+        Kind::Time => exact_core_plan::clock_minutes(value).map(i64::from),
+        _ => None,
+    }
+}
+
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn accepts_time(
+    kind: Kind,
+    text: &str,
+    bound: impl Fn(exact_core_plan::vocab::PropId) -> Option<i64>,
+) -> bool {
+    use exact_core_plan::vocab::PropId::{Max, Min};
     if text.is_empty() {
         return true;
     }
-    use exact_core::scene_delta::columns::Value as ColumnValue;
-    use exact_core_plan::vocab::PropId;
-    let carried = properties.and_then(|p| p.carried());
-    match kind {
-        Kind::Date => {
-            let Some(day) = exact_stdlib::time::iso_day(text) else {
-                return false;
-            };
-            let bound = |id: PropId| {
-                let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
-                    return None;
-                };
-                s.with_str(exact_stdlib::time::iso_day)
-            };
-            let (min, max) = (bound(PropId::Min), bound(PropId::Max));
-            if min.is_some_and(|lo| day < lo) {
-                return false;
-            }
-            let effective_max = max.filter(|hi| min.is_none_or(|lo| *hi >= lo));
-            !effective_max.is_some_and(|hi| day > hi)
-        }
-        Kind::Time => {
-            let Some(minutes) = exact_core_plan::clock_minutes(text) else {
-                return false;
-            };
-            let bound = |id: PropId| {
-                let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
-                    return None;
-                };
-                s.with_str(exact_core_plan::clock_minutes)
-            };
-            match (bound(PropId::Min), bound(PropId::Max)) {
-                (Some(lo), Some(hi)) if lo > hi => minutes >= lo || minutes <= hi,
-                (min, max) => {
-                    min.is_none_or(|lo| minutes >= lo) && max.is_none_or(|hi| minutes <= hi)
-                }
-            }
-        }
-        _ => false,
+    let Some(value) = time_units(kind, text) else {
+        return false;
+    };
+    match (bound(Min), bound(Max)) {
+        // Only a wall time can wrap through midnight.
+        (Some(lo), Some(hi)) if lo > hi => value >= lo || kind == Kind::Time && value <= hi,
+        (min, max) => min.is_none_or(|lo| value >= lo) && max.is_none_or(|hi| value <= hi),
     }
 }
 
@@ -156,77 +162,10 @@ where
         input_record: Value,
         writes: &mut Vec<exact_engine_api::Write>,
     ) -> exact_engine_api::Verdict {
-        use exact_engine_api::Verdict;
-        #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
-        let sample = self.sample_turn_clock();
+        let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
-        let changed = match session.dispatch_control_event(id, kind, payload, input_record, sample)
-        {
-            Ok(changed) => changed,
-            Err(error) => {
-                self.log.refused.push((
-                    self.log.forgotten + self.log.turns.len() as u64,
-                    crate::refusal::Reason::Action(crate::ActionRefusal::new(
-                        session.handler(id, kind),
-                        error,
-                        false,
-                    )),
-                ));
-                return Verdict::CommitRefused;
-            }
-        };
-        let mut did_route_change = false;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let start_write = writes.len();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let mut write_pcs = Vec::with_capacity(changed.len());
-        for slot in changed {
-            #[cfg(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            ))]
-            write_pcs.push(session.last_write_pc(slot));
-            writes.push(crate::journal::write(
-                &self.plan,
-                slot,
-                session.slot(slot).unwrap(),
-            ));
-            if Some(slot) == self.plan.router {
-                crate::routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    self.window.split_geometry(),
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-                self.view.status.changed(true);
-                did_route_change = true;
-            }
-        }
-        let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        self.view.status.changed(false);
-        #[cfg(not(exact_core_no_std))]
-        self.collect_host_commands(Some(id));
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.attach_write_sources(&mut writes[start_write..], &write_pcs);
-        self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        Verdict::Accepted
+        let result = session.dispatch_control_event(id, kind, payload, input_record, sample);
+        self.finish_input(id, kind, result, writes)
     }
 
     /// Deliver `input` then `change` in one turn, preserving an accepted `input` commit if a
@@ -236,7 +175,7 @@ where
         &mut self,
         id: exact_core::SlotId,
         events: (bool, bool),
-        check_editable: bool,
+        still_valid: impl FnOnce(&Self, &exact_core::scene_delta::Properties) -> bool,
         payload: Value,
         record: Value,
         writes: &mut Vec<exact_engine_api::Write>,
@@ -247,6 +186,15 @@ where
         if !has_input && has_change {
             return self.deliver_control_event(id, Change, payload, record, writes);
         }
+        #[cfg(all(
+            feature = "form-controls",
+            not(any(exact_core_no_std, exact_native, exact_core_product))
+        ))]
+        let modal = self
+            .session
+            .as_ref()
+            .and_then(|s| s.open_modals()?.last())
+            .cloned();
         let verdict =
             self.deliver_control_event(id, Input, payload.clone(), record.clone(), writes);
         if verdict != Verdict::Accepted || !has_change {
@@ -257,14 +205,18 @@ where
             let Some(row) = reader.get(id) else {
                 return false;
             };
+            #[cfg(all(
+                feature = "form-controls",
+                not(any(exact_core_no_std, exact_native, exact_core_product))
+            ))]
+            if self.view.status.routed()
+                || modal.as_ref() != session.open_modals().and_then(|m| m.last())
+            {
+                return false;
+            }
             !self.view.slot_inert(&reader, id)
                 && !self.view.slot_disabled(&reader, id)
-                && !(check_editable
-                    && const { SELECT & exact_core_plan::CARRIED != 0 }
-                    && row
-                        .properties
-                        .flag(exact_core_plan::vocab::PropId::Editable as u16)
-                        == Some(false))
+                && still_valid(self, &row.properties)
                 && session.handler(id, Change).is_some()
         });
         if still_live {
@@ -275,6 +227,48 @@ where
             }
         }
         Verdict::Accepted
+    }
+
+    #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
+    pub(super) fn dispatch_field(
+        &mut self,
+        node: u32,
+        action: &exact_engine_api::FieldAction,
+        writes: &mut Vec<exact_engine_api::Write>,
+    ) -> exact_engine_api::Verdict {
+        use exact_engine_api::Verdict;
+        let session = self.session.as_ref().expect("mounted target");
+        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+            return Verdict::Dropped;
+        };
+        {
+            let reader = session.reader();
+            if self.view.slot_inert(&reader, id) || self.view.slot_disabled(&reader, id) {
+                return Verdict::Dropped;
+            }
+        }
+        use exact_engine_api::FieldAction::*;
+        if matches!(action, Control(_) | Choose(_) | Files(_)) {
+            #[cfg(feature = "form-controls")]
+            return self.dispatch_shown_control(node, id, action, writes);
+            #[cfg(not(feature = "form-controls"))]
+            return Verdict::AppRefused;
+        }
+        if !matches!(
+            self.view.sites.site(session.core(), id),
+            Some((Kind::Field, _))
+        ) {
+            return Verdict::Dropped;
+        }
+        let kind = super::field_kind(action);
+        if session.handler(id, kind).is_none() {
+            return Verdict::Dropped;
+        }
+        let value = match action {
+            Change(text) => Some(Value::str(text)),
+            _ => None,
+        };
+        self.deliver_action(id, kind, value, writes)
     }
 
     /// Deliver `Event::Text` to a `date` or `time` control, matching UIKit's `input` then
@@ -311,7 +305,91 @@ where
             )
         };
         let record = Value::record(vec![Value::str(text), Value::str(""), Value::Bool(false)]);
-        self.deliver_input_then_change(id, events, true, Value::str(text), record, writes)
+        self.deliver_input_then_change(
+            id,
+            events,
+            |_, props| {
+                !(const { SELECT & exact_core_plan::CARRIED != 0 }
+                    && props.flag(exact_core_plan::vocab::PropId::Editable as u16) == Some(false))
+                    && (!cfg!(feature = "form-controls")
+                        || valid_date_or_time(kind, text, Some(props)))
+            },
+            Value::str(text),
+            record,
+            writes,
+        )
+    }
+
+    #[cfg(all(
+        feature = "form-controls",
+        not(any(exact_core_no_std, exact_native, exact_core_product))
+    ))]
+    pub(super) fn dispatch_shown_control(
+        &mut self,
+        node: u32,
+        id: exact_core::SlotId,
+        action: &exact_engine_api::FieldAction,
+        writes: &mut Vec<exact_engine_api::Write>,
+    ) -> exact_engine_api::Verdict {
+        use exact_engine_api::{FieldAction::*, Verdict};
+        use exact_plan::EventKind::{Change, Input};
+        let Some(target) = self.form_target(node) else {
+            return Verdict::Dropped;
+        };
+        let mut picker = None;
+        let (value, commit) = match action {
+            Control(edit) => match self.control_edit(node, *edit) {
+                Some(value) => value,
+                None => return Verdict::Dropped,
+            },
+            Choose(choice) if self.choice_target(node, choice) == Ok(Some(target)) => {
+                (choice.value.clone(), true)
+            }
+            Files(selection) => {
+                picker = self.picker(node);
+                if !picker.as_ref().is_some_and(|p| {
+                    !p.read_only
+                        && p.file.as_ref().is_some_and(|file| {
+                            file.accept == selection.accept && file.multiple == selection.multiple
+                        })
+                }) {
+                    return Verdict::Dropped;
+                }
+                (selection.wire.clone(), true)
+            }
+            _ => return Verdict::Dropped,
+        };
+        let session = self.session.as_ref().expect("mounted target");
+        let events = (
+            session.handler(id, Input).is_some(),
+            commit && session.handler(id, Change).is_some(),
+        );
+        let Some((payload, record)) = self.control_value(id, &value) else {
+            return Verdict::Dropped;
+        };
+        if events == (false, false) {
+            // A file button also owns a caption when the app has no handler.
+            return if picker.is_some() {
+                Verdict::Accepted
+            } else {
+                Verdict::Dropped
+            };
+        }
+        self.deliver_input_then_change(
+            id,
+            events,
+            |engine, _| {
+                engine.live_native_slot(target, true) == Some(id)
+                    && match action {
+                        Choose(choice) => engine.choice_target(node, choice) == Ok(Some(target)),
+                        Files(_) => engine.picker(node) == picker,
+                        _ => true,
+                    }
+            },
+            payload,
+            record,
+            writes,
+        )
     }
 
     /// Deliver hostless `Event::Press` to a `checkbox` or `switch` without a `press=` handler,
@@ -367,7 +445,14 @@ where
             Value::Bool(false),
             Value::Bool(false),
         ]);
-        Some(self.deliver_input_then_change(id, events, false, Value::Bool(next), record, writes))
+        Some(self.deliver_input_then_change(
+            id,
+            events,
+            |_, _| true,
+            Value::Bool(next),
+            record,
+            writes,
+        ))
     }
 }
 

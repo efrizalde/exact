@@ -44,7 +44,11 @@ const MODAL_BOUNDS_HARNESS: &str = concat!(
     "\n",
     include_str!("InspectorTransfer.swift"),
     "\n",
-    include_str!("ModalBoundsHarness.swift")
+    include_str!("ModalBoundsHarness.swift"),
+    "\n",
+    include_str!("ModalBoundsAnimator.swift"),
+    "\n",
+    include_str!("BarRefreshProbe.swift")
 );
 
 fn build_probe_app(
@@ -663,6 +667,95 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         ],
     )?;
 
+    // W1 seeds: disabling refresh/session-view exclusion or endless repeat checks MUST fail bar_refresh.
+    let view_anchor =
+        "isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true";
+    assert_eq!(nav_src.matches(view_anchor).count(), 1, "{view_anchor}");
+    let bars_view_seed_src = nav_src.replacen(view_anchor, "false", 1);
+    let bars_view_path = tmp.path().join("BarsViewSeed.swift");
+    fs::write(&bars_view_path, bars_view_seed_src).unwrap();
+    let bars_view_seed = build_probe_app(
+        tmp.path(),
+        "bars-view-seed",
+        &[
+            &anim_path,
+            &depart_path,
+            &bars_view_path,
+            &modal_path,
+            &content_path,
+            &harness_path,
+        ],
+    )?;
+
+    let rep_count_anchor = "$0.repeatCount >= .greatestFiniteMagnitude";
+    let rep_dur_anchor = "$0.repeatDuration >= .greatestFiniteMagnitude";
+    assert_eq!(nav_src.matches(rep_count_anchor).count(), 1);
+    assert_eq!(nav_src.matches(rep_dur_anchor).count(), 1);
+    let bars_repeat_seed_src =
+        nav_src
+            .replacen(rep_count_anchor, "false", 1)
+            .replacen(rep_dur_anchor, "false", 1);
+    let bars_repeat_path = tmp.path().join("BarsRepeatSeed.swift");
+    fs::write(&bars_repeat_path, bars_repeat_seed_src).unwrap();
+    let bars_repeat_seed = build_probe_app(
+        tmp.path(),
+        "bars-repeat-seed",
+        &[
+            &anim_path,
+            &depart_path,
+            &bars_repeat_path,
+            &modal_path,
+            &content_path,
+            &harness_path,
+        ],
+    )?;
+
+    // W1 seeds on configureSheetDetents: dropping declaredInitial lookup or [.large, .medium]
+    // reversal MUST fail detent_order check for its own distinct case.
+    let modal_src = fs::read_to_string(&modal_path).unwrap();
+    let declared_init_anchor = "var initial = overrideDetents == nil ? declaredInitial() : nil";
+    assert_eq!(modal_src.matches(declared_init_anchor).count(), 1);
+    let declared_init_seed_src = modal_src.replacen(
+        declared_init_anchor,
+        "var initial: UISheetPresentationController.Detent.Identifier? = nil",
+        1,
+    );
+    let declared_init_path = tmp.path().join("DeclaredInitSeed.swift");
+    fs::write(&declared_init_path, declared_init_seed_src).unwrap();
+    let declared_init_seed = build_probe_app(
+        tmp.path(),
+        "declared-init-seed",
+        &[
+            &anim_path,
+            &depart_path,
+            &nav_path,
+            &declared_init_path,
+            &content_path,
+            &harness_path,
+        ],
+    )?;
+
+    let detent_order_seed_src = modal_src.replacen(
+        "if detents.map(\\.identifier) == [.large, .medium] {",
+        "if false && detents.map(\\.identifier) == [.large, .medium] {",
+        1,
+    );
+    assert_ne!(detent_order_seed_src, modal_src);
+    let detent_order_path = tmp.path().join("DetentOrderSeed.swift");
+    fs::write(&detent_order_path, detent_order_seed_src).unwrap();
+    let detent_order_seed = build_probe_app(
+        tmp.path(),
+        "detent-order-seed",
+        &[
+            &anim_path,
+            &depart_path,
+            &nav_path,
+            &detent_order_path,
+            &content_path,
+            &harness_path,
+        ],
+    )?;
+
     let mut device =
         ModalBoundsSim::acquire(&format!("modal-sheet-bounds-{}", std::process::id()))?;
     let outcome = (|| -> exact_apple_tool::Result<()> {
@@ -831,6 +924,37 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
                 .iter()
                 .any(|f| f.contains("modal root controller must stay attached while dismissing")),
             "W1 modal animation seed must fail root-retention-during-dismiss check, got: {modal_anim_failures:?}"
+        );
+
+        for (label, seed_app) in [
+            ("barsMoving view exclusion", &bars_view_seed),
+            ("barsMoving repeat check", &bars_repeat_seed),
+        ] {
+            let failures = run_probe(&mut device, seed_app, &["--only=bar_refresh"])?;
+            assert!(
+                failures.iter().any(|f| {
+                    f.contains("a control or standing spinner in the bar blocked publication")
+                }),
+                "W1 {label} seed must fail bar_refresh check, got: {failures:?}"
+            );
+        }
+
+        let declared_init_failures =
+            run_probe(&mut device, &declared_init_seed, &["--only=detent_order"])?;
+        assert!(
+            declared_init_failures
+                .iter()
+                .any(|f| f.contains("the first declared detent opens the sheet")),
+            "W1 declaredInitial seed must fail declared opening check, got: {declared_init_failures:?}"
+        );
+
+        let detent_order_failures =
+            run_probe(&mut device, &detent_order_seed, &["--only=detent_order"])?;
+        assert!(
+            detent_order_failures
+                .iter()
+                .any(|f| f.contains("descending override reverses to ascending detents")),
+            "W1 detent order seed must fail descending override check, got: {detent_order_failures:?}"
         );
         Ok(())
     })();

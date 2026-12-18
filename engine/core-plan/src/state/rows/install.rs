@@ -246,6 +246,10 @@ impl Rows {
     /// Install a committed turn's patch: every record moves in as it was staged.
     pub fn install(&mut self, mut patch: Patch, live: &mut Instances<Value>) {
         #[cfg(test)]
+        {
+            self.replaced = patch.replaced.len();
+        }
+        #[cfg(test)]
         if self.stage_late {
             let live = patch.staged.live.take();
             self.prepare(&mut patch);

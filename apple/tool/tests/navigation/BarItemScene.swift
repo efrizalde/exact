@@ -62,10 +62,13 @@ struct ExactSceneCovered {
 enum SceneRole { case none, group }
 enum SceneKind: UInt32 { case button, field, box, image, text }
 
+enum SceneFlag { static let authoredInert: UInt32 = 1 << 9 }
+
 struct ExactSceneNode {
   var kind = SceneKind.button.rawValue
   var node: UInt32
   var generation: UInt32
+  var flags: UInt32 = 0
 }
 
 @MainActor func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? {
@@ -74,6 +77,7 @@ struct ExactSceneNode {
 
 final class FakeSideStore {
   var texts: [UInt64: String] = [:]
+  var lastData: NSData?
 }
 
 func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
@@ -97,9 +101,10 @@ func exact_snapshot_side_text(
   let s = store.texts[composite] ?? ""
   let bytes = Array(s.utf8)
   len.pointee = bytes.count
-  let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: max(1, bytes.count))
-  if !bytes.isEmpty { buf.initialize(from: bytes, count: bytes.count) }
-  return UnsafePointer(buf)
+  guard !bytes.isEmpty else { return nil }
+  let data = NSData(bytes: bytes, length: bytes.count)
+  store.lastData = data
+  return data.bytes.assumingMemoryBound(to: UInt8.self)
 }
 
 final class Snapshot {
@@ -122,12 +127,16 @@ final class Snapshot {
     mounting + Array(chromes.keys) + Array(covered.keys) + Array(chromeItems.keys)
   }
   var blockedTargets: Set<UInt32> = []
+  var inertNodes: Set<UInt32> = []
+  var authoredInertNodes: Set<UInt32> = []
   var generations: [UInt32: UInt32] = [:]
 
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
+  func inert(_ id: UInt32) -> Bool { inertNodes.contains(id) }
   func node(_ id: UInt32) -> ExactSceneNode? {
     ExactSceneNode(
-      kind: (kinds[id] ?? .button).rawValue, node: id, generation: generations[id] ?? 7)
+      kind: (kinds[id] ?? .button).rawValue, node: id, generation: generations[id] ?? 7,
+      flags: authoredInertNodes.contains(id) ? SceneFlag.authoredInert : 0)
   }
   func parent(_ id: UInt32) -> Int64 {
     kids.first { $0.value.contains(id) }.map { Int64($0.key) } ?? -1
@@ -152,6 +161,11 @@ final class FakeModals {
 
 final class SessionView: UIView {
   var snapshot: Snapshot?
+  var mountedRoots: [UInt32] = []
+  func mount(
+    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool, skipOrder: Bool,
+    lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
+  ) -> Bool { false }
   var viewportOutlet: UInt32? = 1
   var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
@@ -509,7 +523,112 @@ struct ChromeBarItemsMain {
         separated.count == 3 && separated[0].title == "Profile" && separated[2].title == "Done",
         "leading group lost its boundary")
       bar.leftBarButtonItems = separated + [tools]
+      snap.groups = []
+      snap.chromeItems[23]?.flags = 1
+      snap.chromeItems.removeValue(forKey: 24)
+      snap.kids[21] = [22, 23]
+      refresh()
     }
+
+    // Passive header readout mounts its live view as a custom bar item, keeps hidesSharedBackground
+    // across refreshChromeBadges, avoids bar rebuilds on live text updates, reports modal coverage,
+    // releases ownership on removal or controller prune, and preserves actions and module menus.
+    let spinner = UIActivityIndicatorView(style: .medium)
+    spinner.startAnimating()
+    let leadingStatus = UILabel()
+    leadingStatus.text = "Live"
+    session.views[27] = spinner
+    session.views[28] = leadingStatus
+    snap.kids[20] = [21]
+    snap.kids[21] = [28, 22, 23, 27]
+    snap.chromeItems[28] = ExactSceneChromeItem(
+      node: 28, route: 20, header: 21, ordinal: 1, flags: 1 << 5)
+    snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 28] = "4:Live0:0:"
+    snap.chromeItems[27] = ExactSceneChromeItem(
+      node: 27, route: 20, header: 21, ordinal: 2, flags: (1 << 0) | (1 << 5))
+    snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 27] = "0:0:7:Loading"
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    let withReadout = bar.rightBarButtonItems ?? []
+    let readout = withReadout.first { $0.customView === spinner }
+    let leadingReadout = (bar.leftBarButtonItems ?? []).first { $0.customView === leadingStatus }
+    check(
+      readout != nil && withReadout.count == 3 && leadingReadout != nil,
+      "passive status readout must mount both leading and trailing custom views")
+    check(
+      readout?.primaryAction == nil && readout?.accessibilityLabel == "Loading",
+      "passive status must keep its name without a button action")
+    check(
+      chromeOwnsReadoutView(session, 27, spinner)
+        && chromeOwnsReadoutView(session, 28, leadingStatus),
+      "bar must claim ownership of mounted readout view")
+    if #available(iOS 26, *) {
+      check(readout?.hidesSharedBackground == true, "passive status must have no glass background")
+    }
+    // refreshChromeBadges (both targeted and full trait-change sweep) must leave customView readouts alone.
+    refreshChromeBadges(session, [27], [])
+    refreshChromeBadges(session, nil, nil)
+    if #available(iOS 26, *) {
+      check(
+        readout?.hidesSharedBackground == true && readout?.image == nil,
+        "refreshChromeBadges must preserve passive readout hidesSharedBackground")
+    }
+    // Live text changes inside a status readout must not rebuild its UIBarButtonItem.
+    snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 28] = "4:Sync0:0:"
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    let afterTextUpdate = (bar.leftBarButtonItems ?? []).first { $0.customView === leadingStatus }
+    check(
+      afterTextUpdate === leadingReadout,
+      "live text update on status readout must not rebuild UIBarButtonItem")
+    // chromeReadoutInert skips header coverage but honors route inertness and authored inertness.
+    snap.inertNodes = []
+    snap.authoredInertNodes = []
+    check(
+      chromeReadoutInert(session, 27, snap) == false,
+      "active route readout must not be inert under header coverage")
+    snap.inertNodes = [20]
+    check(
+      chromeReadoutInert(session, 27, snap) == true,
+      "readout under inert route must report inert")
+    snap.inertNodes = []
+    snap.authoredInertNodes = [21]
+    check(
+      chromeReadoutInert(session, 27, snap) == true,
+      "readout under authored-inert header must report inert")
+    snap.authoredInertNodes = []
+    // Replacing a live controller for the same route must keep readout ownership after prune.
+    let replacement = UIViewController()
+    let originalDetail = session.controllers[2]!
+    session.controllers[2] = replacement
+    session.applyNavigationChrome(changed: true, coverage: [], nodesRemoved: true)
+    check(
+      chromeOwnsReadoutView(session, 27, spinner)
+        && replacement.navigationItem.rightBarButtonItems?.contains(where: {
+          $0.customView === spinner
+        }) == true,
+      "pruning dead controller must preserve replacement controller readout ownership")
+    // Restore original controller and verify dead-controller pruning evicts ownership when unreplaced.
+    session.controllers[2] = originalDetail
+    session.applyNavigationChrome(changed: true, coverage: [], nodesRemoved: true)
+    let savedDetail = session.controllers.removeValue(forKey: 2)
+    session.applyNavigationChrome(changed: false, coverage: [], nodesRemoved: true)
+    check(
+      !chromeOwnsReadoutView(session, 27, spinner),
+      "pruning dead controller must evict readout ownership")
+    session.controllers[2] = savedDetail
+    // Re-project and verify removal preserves actions and module menus.
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    check(chromeOwnsReadoutView(session, 27, spinner), "re-projection must restore ownership")
+    snap.chromeItems.removeValue(forKey: 27)
+    snap.chromeItems.removeValue(forKey: 28)
+    snap.kids[21] = [22, 23]
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    check(
+      bar.rightBarButtonItems?.count == 2 && bar.rightBarButtonItems?.contains(filter) == true
+        && bar.rightBarButtonItems?.contains(where: { $0.title == "Done" }) == true,
+      "removing status readout must preserve actions and module menus")
+    check(
+      !chromeOwnsReadoutView(session, 27, spinner), "removed readout must release view ownership")
+
     // Hiding the bar removes its projected buttons and reveals the header.
     snap.chromes[20] = ExactSceneChrome(node: 20, bar: 2, mode: 1, large: 0, scroll: 0, header: 0)
     snap.covered.removeValue(forKey: 21)

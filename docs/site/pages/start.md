@@ -45,7 +45,7 @@ Open `target/site/hello-edited/index.html` and compare the two pages.
 
 The other guides use `exact` for the executable. From the checkout you can substitute `target/debug/exact`, or add its directory to your shell path. A desktop or mobile build may also require platform tools and a matching release pack.
 
-- [Add a button to a component](contract.md)
+- [Learn Contract: a guide for humans](contract.md)
 - [Build a website with multiple pages](../../@main/web/AUTHORING.md)
 - [Browse the command reference](../../@main/cli/REFERENCE.md)
 - [Explore the Notes app](../../@main/apps/notes/README.md)

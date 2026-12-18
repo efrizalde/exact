@@ -111,7 +111,8 @@ component Pane:
   derive paneTop = anchored ? (down && !leading ? "env(viewport-segment-top 0 1)" : "0px") : "auto"
   derive paneLeft = anchored && !across ? "0px" : "auto"
   derive paneWidth = anchored ? (across ? "min(env(viewport-segment-width 0 0), env(viewport-segment-width 1 0))" : "auto") : "100%"
-  derive paneHeight = anchored && down ? (leading ? "env(viewport-segment-height 0 0)" : "env(viewport-segment-height 0 1)") : "100%"
+  // The keyboard can shorten the route while the display segments stay fixed.
+  derive paneHeight = anchored && down ? (leading ? "min(100%, env(viewport-segment-height 0 0))" : "clamp(0px, calc(100% - env(viewport-segment-top 0 1)), env(viewport-segment-height 0 1))") : "100%"
   derive scrollLeft = anchored ? "0px" : "var(--exact-safe-area-inset-left, 0px)"
   derive scrollRight = anchored ? "0px" : "var(--exact-safe-area-inset-right, 0px)"
   derive paddingTop = anchored && (across || leading) ? "calc(16px + max(env(safe-area-inset-top), env(-exact-safe-area-corners-inset-top)))" : "16px"

@@ -126,6 +126,7 @@ private final class Arrangements {
     let controller = UIArrangementViewController()
     let panes: [MeasuredPane]
     let bar = ArrangementBar()
+    var ownerNode: UInt32 = 0
 
     init(_ panes: [MeasuredPane]) {
       self.panes = panes
@@ -210,7 +211,7 @@ private final class Arrangements {
       let children = scene.children(id)
       guard binding != nil, let settings, children.count == 2,
         children.allSatisfy({ host.views[$0] is UIScrollView }),
-        let owner = owner(host, scene, id),
+        let (owner, ownerNode) = owner(host, scene, id),
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
         if let pair { state.remove(host, id, pair) }
@@ -260,6 +261,8 @@ private final class Arrangements {
         settings, to: owner,
         primary: host.views[children[0]] as? UIScrollView,
         secondary: host.views[children[1]] as? UIScrollView)
+      pair.ownerNode = ownerNode
+      syncBlankLargeTitle(host, owner, ownerNode)
     }
     if state.pairs.isEmpty {
       objc_setAssociatedObject(host, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -267,11 +270,13 @@ private final class Arrangements {
   }
 
   private static func owner(_ host: SessionView, _ scene: Snapshot, _ id: UInt32)
-    -> UIViewController?
+    -> (UIViewController, UInt32)?
   {
     var at = Int64(id)
     while at >= 0 {
-      if let entry = host.entryByNode[UInt32(at)] { return host.controllers[entry.visit] }
+      if let entry = host.entryByNode[UInt32(at)] {
+        return host.controllers[entry.visit].map { ($0, entry.node) }
+      }
       at = scene.parent(at)
     }
     return nil
@@ -289,7 +294,14 @@ private final class Arrangements {
 
   private func remove(_ host: SessionView, _ id: UInt32, _ pair: Pair) {
     pairs[id] = nil
-    if let owner = pair.controller.parent { pair.bar.release(owner) }
+    if let owner = pair.controller.parent {
+      pair.bar.release(owner)
+      if pair.ownerNode != 0, let entry = host.entryByNode[pair.ownerNode],
+        host.controllers[entry.visit] === owner
+      {
+        syncBlankLargeTitle(host, owner, entry.node)
+      }
+    }
     pair.controller.willMove(toParent: nil)
     for pane in pair.panes where roots[pane.node] === pane {
       roots[pane.node] = nil
@@ -300,3 +312,6 @@ private final class Arrangements {
     pair.controller.removeFromParent()
   }
 }
+
+@MainActor @inline(__always)
+private func syncBlankLargeTitle<T: UIView>(_: T, _: UIViewController, _: UInt32) {}

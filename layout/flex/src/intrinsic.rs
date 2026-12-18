@@ -59,29 +59,13 @@ impl Intrinsic {
         let orthogonal = vertical(s.writing) != vertical(c.writing);
         let child_inline_axis = usize::from(orthogonal);
         let basis = item.base.map(|v| v + item.metrics.edges[item.axis]);
-        let has_kw = s.flex_item_keywords != FlexItemKeywords::default()
-            || s.size[child_inline_axis].is_intrinsic_keyword()
-            || s.min_size[child_inline_axis].is_intrinsic_keyword()
-            || s.max_size[child_inline_axis].is_intrinsic_keyword();
-        if has_kw && c.main == 0 && !orthogonal {
+        if c.main == 0 && !orthogonal && item.has_keywords(s, child_inline_axis) {
             item.resolve_inline_keywords(s, sizes.max_content, sizes);
         }
         if c.main == 0 {
             item.supply_content(s, sizes.min_content, sizes.max_content, replaced);
         }
-        let pref_kw = s
-            .flex_item_keywords
-            .preferred(child_inline_axis)
-            .or_else(|| {
-                s.size[child_inline_axis]
-                    .intrinsic_keyword()
-                    .map(|kw| match kw {
-                        SizeKeyword::MinContent => IntrinsicSizeKeyword::MinContent,
-                        SizeKeyword::MaxContent => IntrinsicSizeKeyword::MaxContent,
-                        SizeKeyword::FitContent => IntrinsicSizeKeyword::FitContent,
-                        _ => unreachable!(),
-                    })
-            });
+        let pref_kw = item.keywords.preferred(child_inline_axis);
         for (i, contribution) in [sizes.min_content, sizes.max_content]
             .into_iter()
             .enumerate()
@@ -166,10 +150,7 @@ impl Intrinsic {
                         };
                     let can_skip = item.metrics.size[0].is_some()
                         && vertical(s.writing) == vertical(self.c.writing)
-                        && s.flex_item_keywords == FlexItemKeywords::default()
-                        && !s.size[0].is_intrinsic_keyword()
-                        && !s.min_size[0].is_intrinsic_keyword()
-                        && !s.max_size[0].is_intrinsic_keyword()
+                        && !item.has_keywords(s, 0)
                         && s.aspect_ratio.is_none()
                         && s.leaf_sizing == LeafSizing::Intrinsic
                         && !ctx.tree.has_measured_leaf(node)

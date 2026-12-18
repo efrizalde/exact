@@ -146,3 +146,45 @@ fn seeded_window_needs_a_back_button_only_for_routes_or_dialogs() {
         window.destroy();
     }
 }
+
+#[test]
+fn seeded_large_package_prepares_the_display_on_the_caller() {
+    let caller = std::thread::current().id();
+    let little = Package(vec![0; (1 << 20) - 1]);
+    let id = little
+        .prepare(
+            |_| Ok(std::thread::current().id()),
+            || panic!("eager display"),
+        )
+        .unwrap();
+    assert_eq!(id, caller);
+
+    // Neither step may finish before both have started.
+    let limit = std::time::Duration::from_secs(5);
+    let (ready, reading) = std::sync::mpsc::channel();
+    Package(vec![0; 1 << 20])
+        .prepare(
+            |_| {
+                assert_ne!(std::thread::current().id(), caller);
+                let (resume, paused) = std::sync::mpsc::channel();
+                ready.send(resume).unwrap();
+                paused.recv_timeout(limit).unwrap();
+                Ok(())
+            },
+            || {
+                assert_eq!(std::thread::current().id(), caller);
+                reading.recv_timeout(limit).unwrap().send(()).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn seeded_large_package_reports_the_package_error_first() {
+    let run = |result: Result<u32, String>| {
+        Package(vec![0; 1 << 20]).prepare(|_| result.clone(), || Err("display".into()))
+    };
+    assert_eq!(run(Err("package".into())), Err("package".into()));
+    assert_eq!(run(Ok(42)), Err("display".into()));
+}

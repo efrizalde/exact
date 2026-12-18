@@ -1,6 +1,29 @@
-use super::literal_string;
+use super::{literal_string, native};
 use exact_plan::BindingKind;
 use exact_schema::{NodeType, PropId};
+
+/// Whether this Apple product needs date or time input.
+pub fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+    DatePickers::select(plan, canvas, all_controls).any()
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DatePickers {
+    pub day: bool,
+    pub time: bool,
+}
+
+impl DatePickers {
+    pub fn select(plan: &exact_plan::Plan, canvas: bool, all: bool) -> Self {
+        Self {
+            day: !canvas && (all || native(plan, "Date")),
+            time: !canvas && (all || native(plan, "Time")),
+        }
+    }
+    pub fn any(self) -> bool {
+        self.day || self.time
+    }
+}
 
 pub(crate) fn field_insets(plan: &exact_plan::Plan) -> bool {
     content_insets(plan, NodeType::TextInput)

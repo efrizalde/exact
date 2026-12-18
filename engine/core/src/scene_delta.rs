@@ -95,6 +95,7 @@ const _: () = assert!(SLOT_LIMIT == 1 << (ROOT_SHIFT + 4));
 struct Link<T> {
     page: Handle<Page<T>>,
     len: u32,
+    shift: u32,
 }
 #[derive(Clone)]
 enum Page<T> {
@@ -104,23 +105,13 @@ enum Page<T> {
         rows: [Option<Handle<T>>; WIDTH],
     },
 }
+#[derive(Clone)]
 struct Tree<T> {
     pool: Pool<Page<T>>,
     values: Pool<T>,
     #[cfg(debug_assertions)]
     row_reads: Rc<Cell<u64>>,
     root: Option<Link<T>>,
-}
-impl<T: Clone> Clone for Tree<T> {
-    fn clone(&self) -> Self {
-        Self {
-            pool: self.pool.clone(),
-            values: self.values.clone(),
-            #[cfg(debug_assertions)]
-            row_reads: self.row_reads.clone(),
-            root: self.root.clone(),
-        }
-    }
 }
 impl<T> Default for Tree<T> {
     fn default() -> Self {
@@ -147,6 +138,9 @@ impl<T: Clone> Tree<T> {
         #[cfg(debug_assertions)]
         self.row_reads.set(self.row_reads.get().saturating_add(1));
         value.get()
+    }
+    fn shift(&self) -> u32 {
+        self.root.as_ref().map_or(0, |root| root.shift)
     }
     fn len(&self) -> u32 {
         self.root.as_ref().map_or(0, |r| r.len)
@@ -191,7 +185,7 @@ impl<T: Clone> Tree<T> {
         self.at(slot, |r| self.read_row(r).clone())
     }
     fn at<R>(&self, slot: u32, read: impl FnOnce(&Handle<T>) -> R) -> Option<R> {
-        if slot >= SLOT_LIMIT {
+        if slot >> (self.shift() + 4) != 0 {
             return None;
         }
         // Each page is read where it is: a lookup retains none of the pages on its path.
@@ -208,12 +202,15 @@ impl<T: Clone> Tree<T> {
                 _ => None,
             })
         }
-        walk(self.root.as_ref()?, ROOT_SHIFT, slot, read)
+        walk(self.root.as_ref()?, self.shift(), slot, read)
     }
     fn rank(&self, slot: u32) -> u32 {
+        if slot >> (self.shift() + 4) != 0 {
+            return self.len();
+        }
         let mut rank = 0;
         let mut link = self.root.clone();
-        for shift in [12, 8, 4, 0] {
+        for shift in (0..=self.shift()).rev().step_by(4) {
             let Some(current) = link else { break };
             let i = ((slot >> shift) & 15) as usize;
             link = current.page.read(|p| match p {
@@ -252,16 +249,49 @@ impl<T: Clone> Tree<T> {
         value: Option<Handle<T>>,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        let mut root = self.root.take();
+        // Stage new directory levels above a held root. Keep that root
+        // intact until the new branch and its row have both succeeded.
+        if slot >= SLOT_LIMIT {
+            return Err(CoreFault::OutOfBounds);
+        }
+        let original = self.shift();
+        let mut shift = original;
+        let mut root = if slot >> (shift + 4) == 0 {
+            self.root.take()
+        } else {
+            if value.is_none() {
+                return Ok(());
+            }
+            let mut branch = self.root.clone();
+            while slot >> (shift + 4) != 0 {
+                shift += 4;
+                if branch.is_some() {
+                    let mut children = core::array::from_fn(|_| None);
+                    children[0] = branch;
+                    branch = Some(Link {
+                        shift,
+                        len: self.len(),
+                        page: self.pool.put(Page::Branch(children))?,
+                    });
+                    #[cfg(debug_assertions)]
+                    {
+                        counts.pages_prepared += 1;
+                    }
+                }
+            }
+            branch
+        };
         let result = self.write(
             &mut root,
-            ROOT_SHIFT,
+            shift,
             slot,
             value,
             #[cfg(debug_assertions)]
             counts,
         );
-        self.root = root;
+        if shift == original || result.is_ok() {
+            self.root = root;
+        }
         result
     }
     /// Whether `slot` holds a row under `link`.
@@ -314,6 +344,7 @@ impl<T: Clone> Tree<T> {
                 None => (Page::Branch(core::array::from_fn(|_| None)), 0),
             };
             *link = Some(Link {
+                shift,
                 len,
                 page: self.pool.put(page)?,
             });
@@ -375,7 +406,7 @@ impl<T: Clone> Tree<T> {
     }
     fn select(&self, mut index: u32) -> Option<T> {
         let mut link = self.root.clone()?;
-        for _ in 0..3 {
+        for _ in 0..self.shift() / 4 {
             link = link.page.read(|p| {
                 let Page::Branch(b) = p else { return None };
                 b.iter()
@@ -738,13 +769,7 @@ impl Pending {
         Self {
             updates: 0,
             updated_slots: 0,
-            edits: Tree {
-                pool: self.edits.pool.clone(),
-                values: self.edits.values.clone(),
-                #[cfg(debug_assertions)]
-                row_reads: self.edits.row_reads.clone(),
-                root: None,
-            },
+            edits: self.edits.empty_like(),
             children: self.children.as_ref().map(Tree::empty_like),
             bytes: 0,
         }
@@ -1350,149 +1375,5 @@ impl crate::CoreSession {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolving_a_reused_slot_leaves_the_text_pool_alone() {
-        let mut session = crate::CoreSession::new(1);
-        let first = session.turn(|t| t.create_text("first")).unwrap();
-        let held = session.reader();
-        let old = held.number(first).unwrap();
-        session.turn(|t| t.remove(first)).unwrap();
-        assert_eq!(session.reader().current(first.slot), None);
-        let next = session.turn(|t| t.create_text("next")).unwrap();
-        assert_eq!(next.slot, first.slot);
-        let current = session.reader();
-        let new = current.number(next).unwrap();
-        let scratch = session.texts.put(String::new()).unwrap();
-        scratch.write(|_| {
-            assert_eq!(held.resolve(old), Some(first));
-            assert_eq!(current.resolve(old), None);
-            assert_eq!(current.resolve(new), Some(next));
-        });
-    }
-
-    #[test]
-    fn inspecting_a_scene_row_does_not_retain_its_fields() {
-        use alloc::rc::Rc;
-        let text = Rc::new(7);
-        let tree = Tree::default();
-        let row = tree.values.put(text.clone()).unwrap();
-        let read = tree.read_row(&row);
-        assert_eq!(Rc::strong_count(&text), 2);
-        assert!(Rc::ptr_eq(&text, &read));
-    }
-
-    #[test]
-    fn changing_one_sparse_page_keeps_ranks_in_its_siblings() {
-        let mut tree = Tree::default();
-        let mut set = |slot, value| {
-            tree.set(
-                slot,
-                value,
-                #[cfg(debug_assertions)]
-                &mut CoreCounters::default(),
-            )
-            .unwrap();
-            tree.clone()
-        };
-        for slot in [0, 15, 16, 255, 256, 4095] {
-            set(slot, Some(slot));
-        }
-        let held = set(65535, Some(65535));
-        let edited = set(16, Some(22));
-        let removed = set(255, None);
-        let again = set(255, None);
-        for t in [&held, &edited] {
-            assert_eq!((t.len(), t.rank(4095), t.select(6)), (7, 5, Some(65535)));
-        }
-        for t in [&removed, &again] {
-            assert_eq!((t.len(), t.rank(4095), t.select(5)), (6, 4, Some(65535)));
-            assert_eq!((t.get(255), t.select(2)), (None, Some(22)));
-        }
-        assert_eq!((held.get(255), held.select(2)), (Some(255), Some(16)));
-    }
-
-    #[test]
-    fn originals_belong_only_to_unpublished_updates() {
-        let mut session = crate::CoreSession::new(1);
-        let (a, b) = session
-            .turn(|t| Ok((t.create_text("a")?, t.create_text("b")?)))
-            .unwrap();
-        let first = session.take_revision().unwrap();
-        session.acknowledge(first.epoch).unwrap();
-        session
-            .turn(|t| {
-                t.set_text(a, "one")?;
-                t.set_text(b, "two")
-            })
-            .unwrap();
-        session.turn(|t| t.set_text(a, "a")).unwrap();
-        let pending = &session.scene.pending;
-        let holds = |p: &Pending, id: SlotId| {
-            p.edits
-                .get(id.slot)
-                .is_some_and(|r| r.original.into_inner().is_some())
-        };
-        assert!(!holds(pending, a));
-        assert!(holds(pending, b));
-        let update = session.take_revision().unwrap();
-        assert!(!holds(&update.delta.pending, b));
-        assert!(!holds(&session.scene.pending, b));
-        assert_eq!(update.delta.records().count(), 1);
-    }
-
-    /// Removing the last node asks the directory's pool for no page, though the frame
-    /// shown still holds every page the node is under: with every slot of the pool in use
-    /// and its next page refused, the removal commits an empty scene, the frame shown
-    /// reads as it did, and the refusal still stands for the next page asked for. A core
-    /// that copies a shared page before it knows the removal empties it is refused here.
-    #[test]
-    fn removing_the_last_node_asks_for_no_page() {
-        let mut session = crate::CoreSession::new(1);
-        let a = session.turn(|t| t.create_text("a")).unwrap();
-        let first = session.take_revision().unwrap();
-        session.acknowledge(first.epoch).unwrap();
-        let shown = session.reader();
-        let pool = session.scene.reader.nodes.pool.clone();
-        let empty = || Page::Leaf {
-            occupied: 0,
-            rows: core::array::from_fn(|_| None),
-        };
-        let mut held = alloc::vec::Vec::new();
-        pool.refuse_page();
-        while let Ok(page) = pool.put(empty()) {
-            held.push(page);
-        }
-        pool.refuse_page();
-        assert_eq!(session.turn(|t| t.remove(a)), Ok(()));
-        assert_eq!(session.reader().nodes.len(), 0);
-        assert!(session.reader().get(a).is_none());
-        assert_eq!(shown.nodes.len(), 1);
-        assert!(shown.get(a).is_some());
-        assert_eq!(pool.put(empty()).err(), Some(CoreFault::AllocationRefused));
-        // A removal that leaves a row copies the shared pages it changes, as any write.
-        let (b, c) = session
-            .turn(|t| Ok((t.create_text("b")?, t.create_text("c")?)))
-            .unwrap();
-        let both = session.reader();
-        session.turn(|t| t.remove(b)).unwrap();
-        assert_eq!(session.reader().nodes.len(), 1);
-        assert!(session.reader().get(c).is_some() && session.reader().get(b).is_none());
-        assert!(both.get(b).is_some() && both.get(c).is_some());
-        // Removing what no page holds changes nothing and asks for nothing.
-        let mut tree = Tree::<u32>::default();
-        #[cfg(debug_assertions)]
-        let mut counts = CoreCounters::default();
-        tree.pool.refuse_page();
-        let removed = tree.set(
-            7,
-            None,
-            #[cfg(debug_assertions)]
-            &mut counts,
-        );
-        assert_eq!((removed, tree.len()), (Ok(()), 0));
-        assert_eq!(tree.pool.allocated_slots(), 0);
-    }
-}
+#[path = "scene_delta_tests.rs"]
+mod tests;

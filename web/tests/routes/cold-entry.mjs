@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {once} from '../support/differential.mjs';
 
 const text = (page, id) => page.evaluate(`matrix.text(${JSON.stringify(id)})`);
 const click = (page, id) => page.evaluate(`void matrix.node(${JSON.stringify(id)}).click()`);
@@ -261,110 +262,76 @@ async function hrefFragment({page}, kind) {
 }
 
 export function coldEntryTests(test, run, deadline) {
-  for (const mode of ['dev','release']) {
-    test(`cold entry permits a valid press with an unread router derive/${mode}`, () =>
-      run(routerValidation, mode, {fixture:'entry-router-validation'}), deadline);
+  function refuses(name, fixture, journey, assertion, options) {
+    test('cold entry detects '+name, () => assert.rejects(
+      () => run(journey, 'release', {fixture,...options}),
+      error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]===assertion), deadline);
   }
-  test('cold entry detects a refused press with an unread derive', async () => {
-    await assert.rejects(() => run(routerValidation, 'release', {fixture:'entry-router-validation-seed'}),
-      error => error.code === 'ERR_ASSERTION' &&
-        error.message.split('\n', 1)[0] === 'a valid press with an unread router derive settles');
-  }, deadline);
   for (const mode of ['dev','release']) {
-    for (const kind of ['router','back']) {
-      const fixture = 'entry-detail-'+kind;
-      test(`cold entry keeps Home independent of Detail/${kind}/${mode}`, () =>
-        run(context=>homeCounter(context, kind, mode==='release'), mode, {fixture}), deadline);
+    const cold = mode==='release';
+    function check(name, fixture, journey, options) {
+      test('cold entry '+name+'/'+mode, () => run(journey, mode, {fixture,...options}), deadline);
     }
-    test(`cold entry direct Detail handles a bare Back press/${mode}`, () =>
-      run(detailBack, mode, {fixture:'entry-detail-back', path:'/detail'}), deadline);
-    test(`cold entry opens a view that the link did not fetch/${mode}`, () =>
-      run(detailPush, mode, {fixture:'entry-detail-push'}), deadline);
-    test(`cold entry direct Detail paints the stack depth/${mode}`, () => run(async ({page}) => {
+    check('permits a valid press with an unread router derive', 'entry-router-validation', routerValidation);
+    for (const kind of ['router','back']) {
+      check('keeps Home independent of Detail/'+kind, 'entry-detail-'+kind,
+        context=>homeCounter(context,kind,cold));
+    }
+    check('direct Detail handles a bare Back press', 'entry-detail-back', detailBack, {path:'/detail'});
+    check('opens a view that the link did not fetch', 'entry-detail-push', detailPush);
+    check('direct Detail paints the stack depth', 'entry-detail-router', async ({page}) => {
       assert.equal(await text(page, 'depth'), '2', 'the cold and activated Detail agree on stack depth');
       assert.deepEqual(page.errors(), []);
-    }, mode, {fixture:'entry-detail-router', path:'/detail'}), deadline);
-  }
-  test('cold entry detects an eager routed session seed', async () => {
-    await assert.rejects(() => run(context=>homeCounter(context, 'router', true), 'release',
-      {fixture:'entry-detail-router-seed'}), error => error.code === 'ERR_ASSERTION' &&
-      error.message.split('\n', 1)[0] === 'Home leaves the router deferred while it only serves the counter');
-  }, deadline);
-  test('cold entry detects a missing unrequested view seed', async () => {
-    const chunkSeed = {
-      name: 'cold entry unrequested view seed', anchor: 'return local?local():(',
-      code: "if(!local)throw Error('Region not loaded');", before: true,
-    };
-    await assert.rejects(() => run(detailPush, 'release', {fixture:'entry-detail-push', chunkSeed}),
-      error => error.code === 'ERR_ASSERTION' &&
-      error.message.split('\n', 1)[0] === 'a routed press opens a view the cold link did not fetch');
-  }, deadline);
-  for (const mode of ['dev','release']) {
-    for (const kind of ['fixed','range']) {
-      for (const size of [8,64]) {
-        test(`cold entry total derive press/${kind}/${size}/${mode}`, () =>
-          run(context=>formatPress(context, kind, size, mode==='release'), mode,
-            {fixture:`entry-format-${kind}-${size}`}), deadline);
-      }
+    }, {path:'/detail'});
+    for (const kind of ['fixed','range']) for (const size of [8,64]) {
+      check(`total derive press/${kind}/${size}`, `entry-format-${kind}-${size}`,
+        context=>formatPress(context,kind,size,cold));
     }
-    test(`cold entry range can refuse a press/${mode}`, () =>
-      run(refusesInvalidRange, mode, {fixture:'entry-format-invalid-range'}), deadline);
-  }
-  test('cold entry detects a full view on a total derive press seed', async () => {
-    await assert.rejects(() => run(context=>formatPress(context, 'fixed', 64, true), 'release',
-      {fixture:'entry-format-overwork-seed'}), error => error.code === 'ERR_ASSERTION' &&
-      error.message.split('\n', 1)[0] === 'a total derive uses one scalar render and no full view or patch');
-  }, deadline);
-  for (const mode of ['dev','release']) {
-    for (const [kind, size] of [['self',1],['cycle',2],['many',8]]) {
-      test(`cold entry leaves unreachable clocks idle/${kind}/${mode}`, () =>
-        run(context=>waitingClock(context, size, mode==='release'), mode, {fixture:'entry-timer-'+kind}), deadline);
+    check('range can refuse a press', 'entry-format-invalid-range', refusesInvalidRange);
+    for (const [kind,size] of [['self',1],['cycle',2],['many',8]]) {
+      check('leaves unreachable clocks idle/'+kind, 'entry-timer-'+kind, context=>waitingClock(context,size,cold));
     }
-    test(`cold entry a reachable timer arms another/${mode}`, () =>
-      run(cascadeClock, mode, {fixture:'entry-timer-cascade'}), deadline);
-    test(`cold entry a requested query arms a timer/${mode}`, () =>
-      run(queryClock, mode, {fixture:'entry-timer-query', path:'/?run=yes'}), deadline);
-    test(`cold entry without the query leaves its timer idle/${mode}`, () =>
-      run(context=>waitingClock(context, 1, false), mode, {fixture:'entry-timer-query'}), deadline);
+    check('a reachable timer arms another', 'entry-timer-cascade', cascadeClock);
+    check('a requested query arms a timer', 'entry-timer-query', queryClock, {path:'/?run=yes'});
+    check('without the query leaves its timer idle', 'entry-timer-query', context=>waitingClock(context,1,false));
   }
-  test('cold entry detects a dropped query gate seed', async () => {
-    await assert.rejects(() => run(queryClock, 'release', {fixture:'entry-timer-query-seed', path:'/?run=yes'}),
-      error => error.code === 'ERR_ASSERTION' && error.message.split('\n', 1)[0] === 'the requested query arms the cold timer');
-  }, deadline);
-  test('cold entry detects a shipped idle clock seed', async () => {
-    await assert.rejects(() => run(context=>waitingClock(context, 1, true), 'release', {fixture:'entry-timer-query'}),
-      error => error.code === 'ERR_ASSERTION' &&
-        error.message.split('\n', 1)[0] === 'a cold document ships no clock when no timer can arm');
-  }, deadline);
+  refuses('a refused press with an unread derive', 'entry-router-validation-seed', routerValidation,
+    'a valid press with an unread router derive settles');
+  refuses('an eager routed session seed', 'entry-detail-router-seed', context=>homeCounter(context,'router',true),
+    'Home leaves the router deferred while it only serves the counter');
+  const chunkSeed = {
+    name:'cold entry unrequested view seed', anchor:'return local?local():(',
+    code:"if(!local)throw Error('Region not loaded');", before:true,
+  };
+  refuses('a missing unrequested view seed', 'entry-detail-push', detailPush,
+    'a routed press opens a view the cold link did not fetch', {chunkSeed});
+  refuses('a full view on a total derive press seed', 'entry-format-overwork-seed',
+    context=>formatPress(context,'fixed',64,true), 'a total derive uses one scalar render and no full view or patch');
+  refuses('a dropped query gate seed', 'entry-timer-query-seed', queryClock,
+    'the requested query arms the cold timer', {path:'/?run=yes'});
+  refuses('a shipped idle clock seed', 'entry-timer-query', context=>waitingClock(context,1,true),
+    'a cold document ships no clock when no timer can arm');
   for (const kind of ['encoded','unrelated','raw','local']) {
     test(`cold entry selects href fragment helpers/${kind}`, () =>
       run(context=>hrefFragment(context, kind), 'release', {
         fixture:'cold-fragment-'+kind, path:kind==='encoded' ? '/?q=%23heading' : '/',
       }), deadline);
   }
-  test('cold entry detects an unneeded href wrapper seed', async () => {
-    const seed = html => {
-      const base = readFileSync(new URL('../../src/route-href.js', import.meta.url), 'utf8').trim();
-      const parts = html.split(base);
-      assert.equal(parts.length, 2, `href wrapper seed needs one ${base}`);
-      return parts.join(base.replace('routeHref(', 'routeHrefBase(') +
-        'function routeHref(raw){return routeHrefBase(raw);}');
-    };
-    await assert.rejects(() => run(context=>hrefFragment(context, 'unrelated'), 'release', {
-      fixture:'cold-fragment-unrelated', seed,
-    }), error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='only raw fragment values select the wrapper');
-  }, deadline);
+  const hrefSeed = html => {
+    const base = readFileSync(new URL('../../src/route-href.js', import.meta.url), 'utf8').trim();
+    return once(html, base, () => base.replace('routeHref(', 'routeHrefBase(') +
+      'function routeHref(raw){return routeHrefBase(raw);}');
+  };
+  refuses('an unneeded href wrapper seed', 'cold-fragment-unrelated', context=>hrefFragment(context,'unrelated'),
+    'only raw fragment values select the wrapper', {seed:hrefSeed});
   for (const mode of ['dev', 'release']) for (const order of ['spent', 'pending', 'native']) {
     test(`cold entry hands off timers/${mode}/${order}`, () =>
       run(context => timerHandoff(context, order, mode === 'release'), mode,
         {fixture:'split-cold-timer', init:order === 'native' ? undefined : drivenClock}), deadline);
   }
   test('cold entry detects discarded timer state during handoff', async () => {
-    const seed = html => {
-      const parts = html.split('A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)');
-      assert.equal(parts.length, 2, 'discarded timer state seed needs one cold timer bridge');
-      return parts.join('A[j].k=null;A[j].at=Infinity');
-    };
+    const seed = html => once(html,
+      'A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)', 'A[j].k=null;A[j].at=Infinity');
     for (const [order, reason] of [
       ['spent', 'the spent one-shot stays spent'],
       ['pending', 'the pending one-shot fires at its original deadline'],
@@ -380,18 +347,14 @@ export function coldEntryTests(test, run, deadline) {
       run(context => timerHandoffWork(context, retained), 'release',
         {fixture:'split-cold-timer'+suffix, init:drivenClock}), deadline);
   }
-  test('cold entry detects extra timer handoff work', async () => {
-    const seed = (html, path) => {
-      if (path !== '/') return html;
-      const visit = '[0,2,3].forEach((j,i)=>{A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)})';
-      const parts = html.split('regionState.clock=(A,K,n)=>{const from=c.now();'+visit+';};');
-      assert.equal(parts.length, 2, 'extra timer handoff work seed needs one regionState.clock bridge');
-      return parts.join('regionState.clock=(A,K,n)=>{const from=c.now();'+visit+';'+visit+';};');
-    };
-    await assert.rejects(() => run(context => timerHandoffWork(context, 64), 'release',
-      {fixture:'split-cold-timer-many', init:drivenClock, seed}),
-    error => error.code === 'ERR_ASSERTION' && error.message.startsWith('handoff visits each'));
-  }, deadline);
+  const extraVisit = (html, path) => {
+    if (path !== '/') return html;
+    const visit = '[0,2,3].forEach((j,i)=>{A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)})';
+    const bridge = work => 'regionState.clock=(A,K,n)=>{const from=c.now();'+work+';};';
+    return once(html, bridge(visit), bridge(visit+';'+visit));
+  };
+  refuses('extra timer handoff work', 'split-cold-timer-many', context=>timerHandoffWork(context,64),
+    'handoff visits each of the three selected timers once', {init:drivenClock,seed:extraVisit});
   test('cold entry keeps its timer after an aborted first navigation', () =>
     run(async ({page, wait}) => {
       await page.evaluate("navigation.navigate('/#armed').finished");
@@ -418,24 +381,12 @@ export function coldEntryTests(test, run, deadline) {
     }, 'release', {fixture:'split-cold-timer', init:drivenClock}), deadline);
   for (const fixture of ['split-cold-validation','cold-whole-validation'])
     test(`cold entry checks root validation/${fixture}`, () => run(rootValidation, 'release', {fixture}), deadline);
-  test('cold entry detects a skipped root validation seed', async () => {
-    const seed = html => {
-      const parts = html.split("d0('');prepared=view();");
-      assert.equal(parts.length, 2, "skipped root validation seed needs one d0('');prepared=view();");
-      return parts.join('prepared=view();');
-    };
-    await assert.rejects(() => run(rootValidation, 'release', {fixture:'split-cold-validation', seed}),
-      error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='the unread root derive refuses zero');
-  }, deadline);
+  refuses('a skipped root validation seed', 'split-cold-validation', rootValidation,
+    'the unread root derive refuses zero', {seed:html=>once(html,"d0('');prepared=view();",'prepared=view();')});
   test('cold entry computes a route before navigation', () =>
     run(computedRoute, 'release', {fixture:'cold-computed-route'}), deadline);
   test('cold entry detects a missing router operation seed', async () => {
-    const seed = html => {
-      const call = 'routeMove("push", nav, "/detail")';
-      const parts = html.split(call);
-      assert.equal(parts.length, 2, `missing router operation seed needs one ${call}`);
-      return parts.join('omitted'+call);
-    };
+    const seed = html => once(html, 'routeMove("push", nav, "/detail")', 'omitted$&');
     await assert.rejects(() => run(computedRoute, 'release', {fixture:'cold-computed-route', seed}),
       error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='the computed route can run before the first navigation' &&
         error.actual.join().includes('omittedrouteMove is not defined'));

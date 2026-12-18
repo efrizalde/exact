@@ -229,6 +229,9 @@ test('worker stamps X-Robots-Tag: noindex on archived paths on production host w
     '/docs/latest.md': '/docs.md',
     '/docs/latest/start': '/docs/start',
     '/docs/latest/start.md': '/docs/start.md',
+    '/docs/exact2': '/docs/exact2/start',
+    '/docs/exact2/': '/docs/exact2/start',
+    '/docs/exact2.md': '/docs/exact2/start.md',
   };
   const worker = createWorker(['/docs', '/docs/start', '/docs/exact2/start'], ['exact2']);
   const env = {
@@ -256,6 +259,16 @@ test('worker stamps X-Robots-Tag: noindex on archived paths on production host w
 
   const archivedLlms = await worker.fetch(new Request(`${prod}/docs/exact2/llms.txt`), env);
   expect([archivedLlms.status, archivedLlms.headers.get('X-Robots-Tag')]).toEqual([200, 'noindex']);
+
+  for (const [path, headers, location] of [
+    ['/docs/exact2', {}, '/docs/exact2/start'],
+    ['/docs/exact2/', {}, '/docs/exact2/start'],
+    ['/docs/exact2.md', {}, '/docs/exact2/start.md'],
+    ['/docs/exact2', { Accept: 'text/markdown' }, '/docs/exact2/start.md'],
+  ] as [string, Record<string, string>, string][]) {
+    const res = await worker.fetch(new Request(`${prod}${path}`, { headers }), env);
+    expect([path, res.status, res.headers.get('Location'), res.headers.get('X-Robots-Tag')]).toEqual([path, 301, location, 'noindex']);
+  }
 
   const latestRedirect = await worker.fetch(new Request(`${prod}/docs/latest`, { headers: { Accept: 'text/markdown' } }), env);
   expect([latestRedirect.status, latestRedirect.headers.get('Location')]).toEqual([301, '/docs.md']);
@@ -420,6 +433,22 @@ export const sections = [
     expect(readFileSync(join(dir, 'content/exact2Guide_2.ts'), 'utf8')).toContain('"path":"/docs/exact2/guide"');
     expect(readFileSync(join(dir, 'app.contract'), 'utf8')).toContain('  exact2Guide_2 "/docs/exact2/guide" render=build');
     expect(readFileSync(join(dir, 'content/nav.ts'), 'utf8')).toContain('"route":"exact2Guide_2","depth":0,"parent":""');
+
+    write('../versions/exact2/only-in-exact2.md', '# Only in Exact 2\n\nArchived page without a Latest counterpart.\n');
+    write('../versions/exact2/navigation.ts', `
+export const tabs = [{ id: 'home', title: 'Home', icon: 'symbol:icon.home' }];
+export const headTitles = { '/docs/guide': 'Exact 2 Guide' };
+export const sections = [
+  { title: 'Get started', tab: 'home', pages: [
+    { route: 'startHere', path: '/docs/start', source: 'start-here.md', description: 'Build an app with Exact 2 and read the archived guide.' },
+    { route: 'guide', path: '/docs/guide', source: 'guide.md', description: 'Archived guide covering Exact 2 architecture and patterns.' },
+    { route: 'onlyInExact2', path: '/docs/only-in-exact2', source: 'only-in-exact2.md', description: 'Archived page without a Latest route or redirect entry.' },
+  ] },
+];
+`);
+    const missingRedirect = Bun.spawnSync([process.execPath, 'tools/gen.ts'], { cwd: dir });
+    expect(missingRedirect.exitCode).toBe(1);
+    expect(missingRedirect.stderr.toString()).toContain('archived page /docs/exact2/only-in-exact2: no page lives at its Latest path /docs/only-in-exact2, and constants/redirects.ts has no redirect for it.');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -445,6 +474,7 @@ test('tools/gen.ts fails loudly on root package.json version mismatch and snapsh
       mkdirSync(dirname(dest), { recursive: true });
       copyFileSync(resolve(import.meta.dir, file), dest);
     }
+    copyFileSync(join(SITE, 'package.json'), join(dir, 'package.json'));
     write('package.json', JSON.stringify({ name: 'exact2', private: true }, null, 2));
     write('docs/site/constants/redirects.ts', 'export const redirects = {};\nexport const nonPageRules = [];\n');
     write('docs/site/constants/versions.ts', updateVersionsRegistrySource(readFileSync(join(SITE, 'constants/versions.ts'), 'utf8'), [], 'exact2'));
@@ -498,7 +528,9 @@ export const sections = [
 
     const blocked = Bun.spawnSync([process.execPath, 'tools/gen.ts'], { cwd: dir });
     expect(blocked.exitCode).toBe(1);
-    expect(blocked.stderr.toString()).toContain('bun --cwd docs/site run snapshot-version exact2 --from-git --next exact3');
+    expect(blocked.stderr.toString()).toContain('docs/site/CUTOVER.md');
+    const snapshot = 'run --cwd docs/site snapshot-version exact2 --from-git --next exact3';
+    expect(blocked.stderr.toString()).toContain(`bun ${snapshot}`);
 
     expect(findLastCommitForVersion(root, 'exact2')).toBe(lastExact2Sha);
 
@@ -506,18 +538,11 @@ export const sections = [
     expect([archivedOnly.ref, archivedOnly.commit, archivedOnly.nextVersion]).toEqual([lastExact2Sha, lastExact2Sha, undefined]);
     const stillBlocked = Bun.spawnSync([process.execPath, 'tools/gen.ts'], { cwd: dir });
     expect(stillBlocked.exitCode).toBe(1);
-    expect(stillBlocked.stderr.toString()).toContain('"exact2" is archived. Once top-level docs/ holds the "exact3" docs, set CURRENT_DOCS_VERSION = "exact3" there.');
+    expect(stillBlocked.stderr.toString()).toContain('docs/site/CUTOVER.md');
+    expect(stillBlocked.stderr.toString()).toContain('"exact2" is archived. Once Latest covers "exact3", set CURRENT_DOCS_VERSION = "exact3" in docs/site/constants/versions.ts.');
 
-    const snapped = await snapshotVersion({
-      id: 'exact2',
-      fromGit: true,
-      force: true,
-      nextVersion: 'exact3',
-      repoDir: root,
-      docsDir: join(root, 'docs'),
-      siteDir: dir,
-    });
-    expect(snapped.ref).toBe(lastExact2Sha);
+    const snapped = Bun.spawnSync([process.execPath, ...snapshot.split(' '), '--force'], { cwd: root });
+    expect(snapped.exitCode).toBe(0);
     expect(readFileSync(join(root, 'docs/versions/exact2/start-here.md'), 'utf8')).toContain('Exact 2 final docs right before cutover.');
     expect(readFileSync(join(root, 'docs/versions/exact2/recipes/website.md'), 'utf8')).toContain('Exact 2 website recipe.');
     expect(readFileSync(join(root, 'docs/versions/exact2/prompts/recipes/website.md'), 'utf8')).toContain('Use Exact 2');
@@ -537,7 +562,7 @@ export const sections = [
     write('package.json', JSON.stringify({ name: 'exact4', private: true }, null, 2));
     const skipped = Bun.spawnSync([process.execPath, 'tools/gen.ts'], { cwd: dir });
     expect(skipped.exitCode).toBe(1);
-    expect(skipped.stderr.toString()).toContain('bun --cwd docs/site run snapshot-version exact3 --from-git --next exact4');
+    expect(skipped.stderr.toString()).toContain('bun run --cwd docs/site snapshot-version exact3 --from-git --next exact4');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

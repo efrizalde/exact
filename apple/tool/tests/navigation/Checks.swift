@@ -305,6 +305,10 @@ final class NavigationChecks {
       return
     }
     ticks = 0
+    if argument("--automatic-route-insets") != nil {
+      automaticRouteInsets(h)
+      return
+    }
     #if VIEWPORT && NAV_CHROME && SCROLL
       if argument("--scroll-inset-work") == "move" {
         moveInsetGroup(h)
@@ -317,6 +321,38 @@ final class NavigationChecks {
     }
     if argument("--scroll-range") != nil {
       scrollRange(h)
+      return
+    }
+    if argument("--plain-fit") != nil {
+      guard let controller = h.navigation.values.first?.topViewController,
+        let page = button("Toggle fit")?.superview
+      else {
+        check(false, "missing page or controller")
+        finish()
+        return
+      }
+      let covered = stage == 2
+      let view = controller.view!
+      let safe = view.safeAreaLayoutGuide.layoutFrame
+      let expected = covered ? view.bounds : safe
+      let actual = page.convert(page.bounds, to: view)
+      check(safe != view.bounds && h.viewportCover == covered, "viewport policy")
+      check(actual == expected, "page \(actual) expected \(expected)")
+      if stage == 3 {
+        finish()
+        return
+      }
+      let previous = h.snapshot?.header.revision
+      press("Toggle fit")
+      if stage == 0 {
+        // Inspect the child edit after the posted press runs, before any queued window sample.
+        DispatchQueue.main.async {
+          self.check(h.snapshot?.header.revision != previous, "applied child edit")
+          self.check(!h.viewportUpdatePending, "child edit scheduled a window sample")
+        }
+      }
+      stage += 1
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
       return
     }
     if argument("--window-padding") != nil {
@@ -384,6 +420,25 @@ final class NavigationChecks {
       if let nav = h.navigation.values.first {
         check(nav.viewControllers.count == 2, "derived stack")
         check(nav.topViewController?.title == "Detail", "detail title")
+        nav.view.layoutIfNeeded()
+        nav.navigationBar.layoutIfNeeded()
+        let bar = nav.navigationBar
+        let trailing = nav.topViewController?.navigationItem.rightBarButtonItems ?? []
+        let presented: (UIView) -> Bool = { v in
+          let rect = bar.convert(v.bounds, from: v)
+          return v.window != nil && v.isDescendant(of: bar) && !v.isHidden
+            && !v.isUserInteractionEnabled
+            && v.bounds.width > 0 && v.bounds.height > 0 && !bar.bounds.intersection(rect).isEmpty
+        }
+        let moveLabel = trailing.compactMap { $0.customView as? UILabel }.first {
+          $0.text == "1 move"
+        }
+        check(moveLabel.map(presented) == true, "detail move count readout not presented in bar")
+        let readyImg = trailing.compactMap { $0.customView as? UIImageView }.first {
+          ($0.image?.size.width ?? 0) > 0 && ($0.image?.size.height ?? 0) > 0
+            && ($0.accessibilityLabel == "Ready" || $0.superview?.accessibilityLabel == "Ready")
+        }
+        check(readyImg.map(presented) == true, "detail symbol readout not presented in bar")
         nav.popViewController(animated: false)
       }
     case 6:
@@ -915,6 +970,47 @@ final class NavigationChecks {
     }
     stage += 1
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
+  }
+  private func automaticRouteInsets(_ host: SessionView) {
+    guard let window = host.window, let session = host.session,
+      let route = host.navigation.values.first?.topViewController,
+      let scroll = route.contentScrollView(for: .top),
+      let marker = button("Change chrome"),
+      let owner = window.rootViewController
+    else {
+      check(false, "missing automatic route inset fixture")
+      finish()
+      return
+    }
+    window.layoutIfNeeded()
+    if stage > 0 {
+      var row: [String: Any] = [
+        "automatic": scroll.contentInsetAdjustmentBehavior == .automatic,
+        "cover": host.viewportCover,
+        "native": scroll.adjustedContentInset.top,
+        "reported": host.viewportInsets.top,
+        "marker": marker.convert(marker.bounds, to: scroll).minY,
+        "layouts": exact_session_viewport_layout_pass(session),
+        "revision": host.snapshot?.header.revision ?? 0,
+      ]
+      #if DEVELOPMENT
+        row["ordered"] = host.revisionWork["ordered", default: []].count
+      #endif
+      geometry.append(row)
+    }
+    switch stage {
+    case 0: press("Toggle cover")
+    case 1: route.additionalSafeAreaInsets.top += 11
+    case 2: owner.additionalSafeAreaInsets.top += 13
+    case 3: press("Pad safe area")
+    case 4: owner.additionalSafeAreaInsets.top += 17
+    default:
+      finish()
+      return
+    }
+    stage += 1
+    window.layoutIfNeeded()
+    DispatchQueue.main.async { self.next() }
   }
   private func insetLimit(_ host: SessionView) {
     if stage >= 2 {

@@ -216,6 +216,9 @@ mod gesture;
 #[path = "appearance/paint.rs"]
 mod paint;
 
+#[path = "appearance/glass_buttons.rs"]
+mod glass_buttons;
+
 #[test]
 #[ignore = "exercises SceneContent hitTest on navigation routes and modal sheets on an iOS simulator"]
 fn scene_content_hit_testing_on_routes_and_sheets() -> Result<()> {
@@ -303,6 +306,14 @@ func applyTextAreaGate(_: SessionView, _: UIView, enabled: Bool, node: ExactScen
 
 func isSceneScrollSurface(_ view: UIView) -> Bool {
     view is SceneScroll && !CommandLine.arguments.contains("--scroll-surface-occludes")
+}
+@MainActor func hasMenuInteraction(_ view: UIView) -> Bool {
+    view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction }
+}
+final class MenuDelegate: NSObject, UIContextMenuInteractionDelegate {
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? { nil }
 }
 
 func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
@@ -392,7 +403,10 @@ final class SessionView: UIView {
     var paintCache: [ObjectIdentifier: LayerPaint] = [:]
     var inkCache: [UInt64: UIColor] = [:]
     var paintOrderNodes = Set<UInt32>()
-    func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }
+    func isNonInteractiveTextView(_ view: UIView) -> Bool {
+        if CommandLine.arguments.contains("--unconditional-label-gate") { return view is UILabel }
+        return view is UILabel && !hasMenuInteraction(view)
+    }
     func takePooledLayer() -> CALayer? { nil }
     func poolRemovedLayer(_ layer: CALayer) { layer.removeFromSuperlayer() }
     func frameLayer(_ layer: CALayer, _ rect: CGRect) { layer.frame = rect }
@@ -1011,6 +1025,55 @@ final class SessionView: UIView {
         let hitRouteUnder = window.hitTest(center(of: rHover, in: window), with: nil)
         check(hitRouteUnder === rUnder || hitRouteUnder?.isDescendant(of: rUnder) == true,
               "route hover UILabel swallowed touch instead of hitting button behind: got \(String(describing: hitRouteUnder))")
+        let menuDelegate = MenuDelegate()
+        let plainLabel = UILabel(frame: rUnder.frame)
+        plainLabel.tag = 18; plainLabel.text = "Plain Menu"
+        s.add(18, parent: 10, kind: .text, flags: 0, frame: plainLabel.frame, opacity: 1, interactive: 1)
+        views[18] = plainLabel; routeContent.addSubview(plainLabel)
+        let menuBox = SceneBox(frame: rUnder.frame)
+        menuBox.host = self; menuBox.tag = 19
+        s.add(19, parent: 10, kind: .box, flags: 0, frame: menuBox.frame, opacity: 1, interactive: 1)
+        views[19] = menuBox; routeContent.addSubview(menuBox)
+        for (kind, makeMenu): (String, () -> UIInteraction) in [
+            ("edit", { UIEditMenuInteraction(delegate: nil) }),
+            ("context", { UIContextMenuInteraction(delegate: menuDelegate) }),
+        ] {
+            for (tag, target, name, baseFlags): (UInt32, UIView, String, UInt32) in [
+                (15, rHover, "hover label", SceneFlag.nativeHover),
+                (18, plainLabel, "plain label", 0),
+                (19, menuBox, "box", 0),
+            ] {
+                let isBox = target is SceneBox
+                plainLabel.isHidden = target !== plainLabel
+                menuBox.isHidden = target !== menuBox
+                rHover.isHidden = target !== rHover
+                s.nodesMap[tag]?.flags = baseFlags
+                s.effects[tag]?.interactive = 1
+                applyNativeAppearance(tag)
+                let pt = center(of: target, in: window)
+                check(window.hitTest(pt, with: nil) === rUnder, "\(name) blocked button before \(kind) menu")
+                let menu = makeMenu()
+                target.addInteraction(menu)
+                applyNativeAppearance(tag)
+                check(window.hitTest(pt, with: nil) === target, "\(name) with \(kind) menu lost touch hit")
+                s.effects[tag]?.interactive = 0
+                applyNativeAppearance(tag)
+                check(window.hitTest(pt, with: nil) === rUnder, "\(name) with interactive=0 and \(kind) menu stole touch")
+                s.effects[tag]?.interactive = 1
+                s.nodesMap[tag]?.flags = baseFlags | SceneFlag.disabled
+                applyNativeAppearance(tag)
+                check(window.hitTest(pt, with: nil) === rUnder, "disabled \(name) with \(kind) menu stole touch")
+                s.nodesMap[tag]?.flags = baseFlags
+                target.removeInteraction(menu)
+                applyNativeAppearance(tag)
+                check(window.hitTest(pt, with: nil) === rUnder, "\(name) kept stealing touch after removing \(kind) menu")
+                if !isBox && baseFlags == 0 {
+                    check(!target.isUserInteractionEnabled, "plain label kept interaction enabled after removing \(kind) menu")
+                }
+            }
+        }
+        plainLabel.removeFromSuperview(); menuBox.removeFromSuperview(); rHover.isHidden = false
+        withExtendedLifetime(menuDelegate) {}
         let hitRouteRestored = window.hitTest(center(of: rRestored, in: window), with: nil)
         check(hitRouteRestored === rRestored || hitRouteRestored?.isDescendant(of: rRestored) == true,
               "route pointer-events:auto child inside pointer-events:none parent unhittable: got \(String(describing: hitRouteRestored))")
@@ -1216,6 +1279,13 @@ final class SessionView: UIView {
             (
                 &["--scroll-surface-occludes"][..],
                 serde_json::json!(["front scroller hides overflowing control behind it"]),
+            ),
+            (
+                &["--unconditional-label-gate"][..],
+                serde_json::json!([
+                    "plain label with edit menu lost touch hit",
+                    "plain label with context menu lost touch hit",
+                ]),
             ),
         ] {
             let _ = fs::remove_file(device.documents(&product)?.join("result.json"));

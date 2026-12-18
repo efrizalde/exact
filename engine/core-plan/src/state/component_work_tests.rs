@@ -438,3 +438,33 @@ fn draining_named_commands_preserves_both_subsequences() {
     );
     assert_eq!(s.drain_commands(), [command("one", 1.), command("two", 3.)]);
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn publishing_a_scalar_width_does_not_read_the_keyed_row() {
+    use exact_core::{scene_delta::Operand, style_ir::StylePropId};
+
+    let source = r#"component App:
+  view:
+    column:
+      for k in [1] key=k:
+        Meter()
+component Meter:
+  view:
+    row width=10 testId="bar"
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let mut s = boot_components(&plan);
+    let parent = s.reader().node_at(0).unwrap().id;
+    let bar = s.target("bar").unwrap();
+    let width = Field::Style(StylePropId::WIDTH, true);
+    let value = Some(Operand::Number(12.));
+    s.core
+        .turn(|turn| {
+            let before = turn.collection(parent).unwrap().row_reads();
+            width.publish(turn, &mut s.mounted.names, bar, value, &[])?;
+            assert_eq!(turn.collection(parent).unwrap().row_reads(), before);
+            Ok(())
+        })
+        .unwrap();
+}

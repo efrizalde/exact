@@ -19,7 +19,7 @@ fn observed_reads(engine: &CoreEngine) -> u64 {
 }
 
 /// A revision built in place equals a cold projection of the same state.
-fn in_place_equals_rebuild(engine: &mut CoreEngine) {
+pub(super) fn in_place_equals_rebuild(engine: &mut CoreEngine) {
     let session = engine.session.as_ref().unwrap();
     let mut numbers = engine.view.numbers.clone();
     let cold = engine

@@ -18,6 +18,10 @@ mod points;
 use points::{points, GridLines};
 pub use points::{Collapsed, MeasurePoints, OwnedTextRun, PointFrame, TextRequest, TextRunSpan};
 mod runs;
+#[cfg(exact_mac_markdown)]
+pub use runs::run_decorations;
+#[cfg(exact_mac_markdown)]
+pub type MarkdownRuns = fn(&str, &ComputedStyle) -> Vec<OwnedTextRun>;
 mod session;
 pub use driver::{
     DriverStats, LayoutDelta, LayoutDriver, LayoutDriverFactory, LayoutFlush, LayoutInterior,
@@ -85,13 +89,6 @@ pub struct Measurement {
     pub height: i32,
     pub baseline: i32,
 }
-/// Round a nonnegative point length to the signed layout grid, checking its range.
-pub fn point_units(v: f32) -> Result<i32, CoreFault> {
-    let scaled = f64::from(v) * 64. + 0.5;
-    (v >= 0. && scaled < f64::from(i32::MAX) + 1.)
-        .then_some(scaled as i32)
-        .ok_or(CoreFault::OutOfBounds)
-}
 /// The fixed layout input, and the resolved text style a point-space host measures with:
 /// its exact size, effective weight and line height.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,8 +134,7 @@ pub struct MeasureFont<'a> {
     pub typography: Option<&'a TypographyRows>,
     pub runs: Option<&'a [OwnedTextRun]>,
 }
-/// Resolve a node's host text measurement inputs from its kind and computed style.
-pub use points::font_size;
+pub use points::{font_size, point_units};
 /// The host boundary of text measurement. Every method is the host's to answer; a hostless
 /// grid measurer answers through [`Grid`].
 pub trait TextMeasurer {
@@ -481,6 +477,8 @@ impl core::fmt::Debug for Shared {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutRow {
+    #[cfg(exact_mac_markdown)]
+    markdown: bool,
     reads_body: bool,
     kind: LayoutKind,
     text: Text,
@@ -596,9 +594,11 @@ impl LayoutRow {
     }
 }
 /// The styles the seam keeps for the next box styled alike.
-const KEPT: usize = 8;
+const KEPT: usize = 32;
 #[derive(Default)]
 pub struct LayoutSeam {
+    #[cfg(exact_mac_markdown)]
+    markdown_runs: Option<MarkdownRuns>,
     #[cfg(test)]
     output_reads: core::cell::Cell<usize>,
     #[cfg(test)]
@@ -947,6 +947,8 @@ impl LayoutSeam {
         self.log(id, j)?;
         self.depends(id, false, named, j)?;
         let row = LayoutRow {
+            #[cfg(exact_mac_markdown)]
+            markdown: false,
             reads_body: false,
             kind,
             text,

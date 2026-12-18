@@ -10,7 +10,7 @@ mod children;
 pub(crate) use children::Bookmarks;
 pub use children::{ChildAnswers, ChildResume, CompletedChildren, SavedChildren};
 mod observe;
-pub(crate) use observe::{parent_summary_eq, IntrinsicAnswer, ObservedAnswer, ObservedNode};
+pub(crate) use observe::{parent_summary_eq, IntrinsicAnswer, ObservedEntry, ObservedNode};
 mod revalidate;
 mod rollback;
 mod state;
@@ -238,6 +238,8 @@ pub(crate) struct TxnState {
     scratch_heap: BinaryHeap<(usize, NodeKey)>,
     scratch_queued: NodeMarks,
     scratch_solved: NodeMarks,
+    /// Transient partial multi-question prefix matches during one revalidation pass.
+    pub(crate) pending_obs: crate::no_std_collections::HashMap<NodeKey, (Epoch, u64, u8)>,
 }
 
 pub(crate) enum Retiring {
@@ -322,6 +324,10 @@ impl TxnState {
         }
         if self.scratch_heap.capacity() > KEPT {
             self.scratch_heap = BinaryHeap::new();
+        }
+        self.pending_obs.clear();
+        if self.pending_obs.capacity() > KEPT {
+            self.pending_obs = Default::default();
         }
         self.legacy_saved = false;
         self.removed_on_commit.clear();
@@ -436,7 +442,7 @@ impl LayoutJob {
             *self.state.patched_above.get_or_insert_with(p, || 0) += 1;
             let entry = self.state.patched_live.get_mut(&node);
             entry.expect("the entry made above").1.push(p);
-            parent = self.state.caches.observation(&p).and_then(|o| o.parent);
+            parent = self.state.caches.observation(&p).and_then(|o| o.parent());
             walked += 1;
             if walked % LEVELS == 0 {
                 slices.charge().await;
@@ -657,13 +663,15 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_style");
-        self.state.bookmarks.remove(&self.state.arena, &key);
         let observed = self.state.caches.observation(&key);
-        let placed_by = observed.and_then(|o| o.parent);
+        let placed_by = observed.and_then(|o| o.parent());
         let prev_size = observed
-            .and_then(|o| o.accepted)
+            .and_then(|o| o.accepted())
             .map(|fid| self.state.arena.with(fid, |f| f.size));
         self.ensure_txn_turn();
+        self.state
+            .bookmarks
+            .restyle(&self.state.arena, &self.tree, key, &style);
         self.save_fields(key, true);
         let mut crossed = Vec::new();
         let change = self
@@ -1196,7 +1204,7 @@ impl LayoutJob {
             let Some(obs) = self.state.caches.observation(&id) else {
                 break;
             };
-            node = obs.parent;
+            node = obs.parent();
             if !obs.has_patched_descendant {
                 self.save_observed_for_txn(id);
                 self.state.any_patched_descendant = true;
@@ -1219,6 +1227,6 @@ impl LayoutJob {
         self.state
             .caches
             .observation(&node)
-            .and_then(|o| o.accepted)
+            .and_then(|o| o.accepted())
     }
 }

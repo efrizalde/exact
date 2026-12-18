@@ -57,6 +57,7 @@ extension SessionView {
     resetRecycledScrollEdge(self, id, view)
     resetRecycledRefreshHook(self, id, view)
     resetRecycledMotion(self, id, view)
+    cancelFoldViewAnimations(self, view)
   }
   func poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool {
     let vt = type(of: view)
@@ -76,6 +77,7 @@ extension SessionView {
   }
   func poolRemovedLayer(_ layer: CALayer) {
     resetPooledLayerMotion(self, layer)
+    cancelFoldPaintTree(self, layer)
     layer.removeFromSuperlayer()
     guard pool.layers.count < 128, canPoolLayer(layer) else { return }
     (layer.sublayers, layer.mask, layer.backgroundColor, layer.borderColor) = (nil, nil, nil, nil)
@@ -100,7 +102,7 @@ extension SessionView {
     rows.reserveCapacity(revision.nodes.count)
     // Two records for one node: the snapshot refuses the revision before any view moves.
     for n in revision.nodes where rows.updateValue(n, forKey: n.node) != nil { return [] }
-    let shapeFlags = rowRecycleShapeFlags()
+    let shapeFlags = viewShapeFlags()
     func children(_ n: ExactSceneNode) -> Slice<UnsafeBufferPointer<UInt32>>? {
       let start = Int(n.children_offset)
       let end = start + Int(n.children_count)
@@ -109,6 +111,7 @@ extension SessionView {
     var (seenOld, seenNew, result) = (Set<UInt32>(), Set<UInt32>(), RowRecyclePlan())
     func matches(_ old: UInt32, _ new: UInt32) -> ExactSceneNode? {
       guard !seenOld.contains(old), !seenNew.contains(new), gone.contains(old),
+        !(views[old].map { chromeOwnsReadoutView(self, old, $0) } ?? false),
         let a = snapshot.node(old), let b = rows[new],
         a.kind == b.kind, a.tier == b.tier, (a.flags ^ b.flags) & shapeFlags == 0
       else { return nil }
@@ -153,6 +156,7 @@ extension SessionView {
         keptView = view
       }
       let keptLayer = detachRecycledLayer(old)
+      if let keptLayer { cancelFoldPaintTree(self, keptLayer) }
       if keptView != nil || keptLayer != nil { detached.append((new, keptView, keptLayer)) }
     }
     return detached
@@ -238,5 +242,8 @@ private func resetPooledLayerScope<T>(_ layer: T) {}
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 
 @inline(__always) private func resetRecycledParagraph<T: UIView>(_: T, _: UIView) {}
-
 @inline(__always) private func resetViewMargins<T: UIView>(_: T, _: UIView) {}
+@MainActor @inline(__always)
+private func chromeOwnsReadoutView<T: UIView>(_: T, _: UInt32, _: UIView) -> Bool { false }
+@MainActor @inline(__always) private func cancelFoldViewAnimations<T: UIView>(_: T, _: UIView) {}
+@MainActor @inline(__always) private func cancelFoldPaintTree<T: UIView>(_: T, _: CALayer) {}

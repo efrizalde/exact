@@ -40,6 +40,7 @@ pub struct Node {
     pub frame: [f32; 4],
     pub inert: bool,
     pub reports_scroll_x: bool,
+    pub requested_scroll: [Option<f32>; 2],
     pub ax_value: u32,
     pub clip: Option<[f32; 4]>,
     pub content_width: f32,
@@ -49,6 +50,7 @@ pub struct Node {
     pub text_color: u32,
     pub has_text_color: bool,
     pub text_flags: u8,
+    pub max_lines: u32,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
     pub children: Vec<u32>,
@@ -56,6 +58,7 @@ pub struct Node {
     pub label: String,
     pub test_id: String,
     pub placeholder: String,
+    pub picker: Option<(u8, i32, i32)>,
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
 }
 
@@ -201,6 +204,7 @@ impl Mirror {
                 let geometry = r.u8();
                 node.inert = geometry & 1 != 0;
                 node.reports_scroll_x = geometry & 2 != 0;
+                node.requested_scroll = [4, 8].map(|bit| (geometry & bit != 0).then(|| r.f32()));
                 if node.flags & exact_android::FLAG_AX_VALUED != 0 {
                     expected_valued.insert(id);
                 } else {
@@ -223,6 +227,11 @@ impl Mirror {
                 node.pointer_none = (node.text_flags & 32) != 0;
                 node.opacity = Some(r.f32());
                 r.take(1 + 2);
+                node.max_lines = if node.text_flags & 0xc0 == 0x80 {
+                    r.u32()
+                } else {
+                    u32::from(node.text_flags & 0x40 != 0)
+                };
             }
             if mask & MASK_CLIP != 0 {
                 let on = r.u8() != 0;
@@ -246,12 +255,17 @@ impl Mirror {
                 let _image = r.string();
                 node.placeholder = r.string();
                 let has_hints = r.u8();
+                node.picker = None;
                 node.field_hints = match has_hints {
                     0 => None,
                     1 => {
                         let packed = r.u32();
                         let color = r.u32();
                         Some(exact_android::fields::unpack_traits(packed, color))
+                    }
+                    2 => {
+                        node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
+                        None
                     }
                     other => panic!("unexpected field_hints tag {other}"),
                 };

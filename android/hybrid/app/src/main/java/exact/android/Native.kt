@@ -4,7 +4,9 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 object Native {
     @Volatile
@@ -24,23 +26,12 @@ object Native {
     @JvmStatic external fun launchUrls(planBytes: ByteArray, url: String): Array<String>
     @JvmStatic external fun launchRequests(planBytes: ByteArray, url: String): ByteArray?
 
-    @JvmStatic external fun create(
-        planBytes: ByteArray,
-        width: Float,
-        height: Float,
-        font: Float,
-        insetTop: Float,
-        insetRight: Float,
-        insetBottom: Float,
-        insetLeft: Float,
-        measurer: TextMeasurer,
-    ): Long
     @JvmStatic external fun createWithKept(
         planBytes: ByteArray,
         keptBytes: ByteArray?,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -84,7 +75,7 @@ object Native {
         handle: Long,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -163,7 +154,7 @@ object Native {
         keptBytes: ByteArray?,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -323,6 +314,7 @@ open class TextMeasurer(
         lineHeight: Float,
         tabularNums: Boolean,
         maxWidth: Float,
+        maxLines: Int,
         out: FloatArray,
     ) {
         val entry = measuredPaint(fontSize, fontWeight, fontFamily, italic, tabularNums)
@@ -338,27 +330,34 @@ open class TextMeasurer(
                 return
             }
         }
-        measureLines(text, paint, width, lineHeight, out)
+        measureLines(text, paint, width, lineHeight, maxLines, out)
+    }
+
+    internal fun layout(
+        text: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int,
+        align: Layout.Alignment = Layout.Alignment.ALIGN_NORMAL, ellipsize: Boolean = maxLines > 1,
+    ): StaticLayout {
+        val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx.coerceAtLeast(1))
+            .setAlignment(align)
+            .setIncludePad(false)
+        if (maxLines > 0) {
+            builder.setMaxLines(maxLines)
+            if (ellipsize) builder.setEllipsize(TextUtils.TruncateAt.END)
+        }
+        if (lineHeight.isFinite() && lineHeight > 0f) {
+            // StaticLayout advances in whole pixels. Round the target before subtracting the face's advance.
+            val natural = paint.getFontMetricsInt(null)
+            val pitch = (lineHeight * density).roundToInt()
+            if (natural > 0) builder.setLineSpacing((pitch - natural).toFloat(), 1f)
+        }
+        return builder.build()
     }
 
     protected fun measureLines(
-        content: CharSequence,
-        paint: TextPaint,
-        widthPx: Int,
-        lineHeight: Float,
-        out: FloatArray,
+        content: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int, out: FloatArray,
     ) {
         val fm = paint.fontMetrics
-        val naturalLinePx = fm.descent - fm.ascent
-        val explicit = lineHeight.isFinite() && lineHeight > 0f
-        val targetLinePx = if (explicit) lineHeight * density else naturalLinePx
-        val builder = StaticLayout.Builder.obtain(content, 0, content.length, paint, widthPx.coerceAtLeast(1))
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setIncludePad(false)
-        if (explicit && naturalLinePx > 0f) {
-            builder.setLineSpacing(targetLinePx - naturalLinePx, 1f)
-        }
-        val layout = builder.build()
+        val layout = layout(content, paint, widthPx, lineHeight, maxLines)
         var widest = 0f
         for (i in 0 until layout.lineCount) {
             val lw = layout.getLineWidth(i)

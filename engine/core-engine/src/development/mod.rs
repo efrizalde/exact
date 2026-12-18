@@ -539,6 +539,7 @@ where
                     EventKind::Keyboardgeometrychange,
                 )
             }
+            Event::Field { node, action } => (*node, crate::input::field_kind(action)),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
             Event::Text { node, .. } => (*node, EventKind::Input),
@@ -728,7 +729,7 @@ where
     }
 
     /// [`Self::walk`] for a caller that holds the session apart from the engine.
-    fn walked(
+    pub(super) fn walked(
         session: &Session<DATA, SELECT>,
         view: &PublicationState<SELECT>,
         dev: Option<&DevState>,

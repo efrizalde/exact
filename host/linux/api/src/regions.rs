@@ -121,7 +121,7 @@ impl Profile {
             || app.binding.is_some()
             || !app.images.empty()
             || !app.vectors.is_empty()
-            || interactions(p) != (false, false)
+            || interactions(p, false) != Default::default()
         {
             return Err(
                 "private regions require a dedicated presenter without additional providers".into(),

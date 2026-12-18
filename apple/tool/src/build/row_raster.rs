@@ -1,5 +1,13 @@
 use std::path::{Path, PathBuf};
 
+/// C header declarations for the opt-in `ibex3` app carrier (`exact-apple-session --features ibex-carrier`).
+const IBEX_CARRIER_C_HEADER: &str = "\
+void *exact_ibex_carrier_create(const uint8_t *, size_t, const uint8_t *, size_t);\n\
+bool exact_ibex_carrier_call(void *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t **, size_t *);\n\
+const uint8_t *exact_ibex_carrier_error(void *, size_t *);\n\
+void exact_ibex_carrier_free(void *);\n\
+bool exact_ibex_carrier_pump_session(void *, void *);\n";
+
 /// Off-main `CoreEngine` worker C header declarations (`LLP 1250.001`, `P2`, `P9`).
 pub const WORKER_ENGINE_C_HEADER: &str = "\
 typedef void *(*ExactWorkerCtxCreate)(void);\n\
@@ -268,7 +276,7 @@ pub(crate) fn attach_optional_bridges(
         sources.push(root.join("apple/transform/LayoutPan.swift"));
     }
     if ibex_carrier {
-        header.push_str(super::IBEX_CARRIER_C_HEADER);
+        header.push_str(IBEX_CARRIER_C_HEADER);
         sources.push(root.join("apple/swift/IbexCarrier.swift"));
     }
     if gestures {
@@ -284,6 +292,7 @@ pub fn emit_row_raster_list_links(row_raster: bool) -> String {
     out += "func appLinks(_ openAtCreation: Bool) -> UnsafeMutableRawPointer? { nil }\n";
     out += "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { true }\n";
     out += &super::create_app_session("exact_session_create", "measureText", false);
+    super::window_hooks::select_menus(&mut out, &mut Vec::new(), false, false, false, false);
     super::SwiftHooks {
         row_recycle: true,
         row_raster,

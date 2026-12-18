@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildCacheKey, devCacheRoot, snapshotCargoEnv } from '../build-cache.mjs';
-import { readGame } from '../line.mjs';
+import { readGame, resolvedPackages } from '../line.mjs';
 import { captureSnapshot, copyGenerationArtifacts } from '../snapshot.mjs';
 
 const ENGINE = resolve(import.meta.dir, '../../..');
@@ -44,7 +44,8 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     const manifest = readFileSync(first.manifestPath, 'utf8');
     expect(manifest).toContain('[workspace]');
     expect(manifest).toContain('[package.metadata.exact-game]');
-    expect(existsSync(join(snapDir, 'Cargo.lock'))).toBe(true);
+    const frozen = readGame(snapDir);
+    expect(resolvedPackages(frozen).some(p => p.manifest === frozen.file)).toBe(true);
     expect(existsSync(join(snapDir, 'rust-toolchain.toml'))).toBe(true);
 
     const libPath = join(snapDir, 'src/lib.rs');
@@ -56,6 +57,12 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(second.filesChanged).toBe(0);
     expect(second.filesDeleted).toBe(0);
     expect(statSync(libPath).mtimeMs).toBe(mtime1);
+
+    const lock = join(snapDir, 'Cargo.lock');
+    writeFileSync(lock, readFileSync(join(ENGINE, 'game/Cargo.lock')));
+    const repaired = captureSnapshot(game, snapDir);
+    expect(repaired.digest).toBe(first.digest);
+    expect(repaired.filesChanged).toBe(1);
   });
 
   test('snapshot isolates mid-build edits and mirrors deletions cleanly (Law 7)', () => {

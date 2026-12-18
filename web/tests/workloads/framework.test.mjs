@@ -116,6 +116,14 @@ test('spreadsheet recalculates a formula chain with 100 times as many retained c
   }, {dev: true});
 }, 30000);
 
+async function checkDetailRows(evaluate) {
+  expect(await evaluate(`(() => {
+    const rows = Array.from(node('detail').children).slice(-32);
+    const doors = nodes => nodes.filter(n => typeof n._door === 'function').length;
+    return [rows.length, doors(rows), doors([...rows, node('close')])];
+  })()`)).toEqual([32, 0, 1]);
+}
+
 test('Back restores a keyed opener without copying all its siblings', async () => {
   const transform = source => source.replace(
     '      button press=open testId="open"\n        text "Open"',
@@ -145,6 +153,7 @@ test('Back restores a keyed opener without copying all its siblings', async () =
       await evaluate(`globalThis.openerNode=node('${id}');openerNode.scrollIntoView({block:'nearest'})`);
       const top = await evaluate("node('master').scrollTop");
       await click(id);
+      await checkDetailRows(evaluate);
       const saved = await evaluate('navigation.entries().at(-2).getState().scroll.nodes.map(row=>row[2])');
       expect(saved).toEqual([top]);
       await evaluate(`{
@@ -243,11 +252,7 @@ test('navigation pinball retires old screens and restores the URL and stack', as
           node('detail').lastElementChild.textContent]`))
         .toEqual(['/items/' + i, '/items/' + i, '2', '', 'Item ' + i + ', row 31']);
       if (i === 1) {
-        expect(await evaluate(`(() => {
-          const rows = Array.from(node('detail').children).slice(-32);
-          const doors = nodes => nodes.filter(n => typeof n._door === 'function').length;
-          return [doors(rows), doors([...rows, node('close')])];
-        })()`)).toEqual([0, 1]);
+        await checkDetailRows(evaluate);
       }
       await evaluate(`{
         departed.push(new WeakRef(node('detail')));

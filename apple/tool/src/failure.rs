@@ -28,6 +28,8 @@ pub enum Failure {
     Usage(Id, String),
     /// The machine lacks what the operation needs.
     Environment(String),
+    /// One failed check whose rerun command uses the caller's full invocation argv.
+    Check(String),
     /// The operation ran and what it checked failed.
     Findings(Vec<Diagnostic>),
     /// Several independent refusals from one plan's admission.
@@ -49,6 +51,11 @@ impl Failure {
         Failure::Environment(message.into())
     }
 
+    /// One failed check whose rerun repeats the original invocation arguments.
+    pub fn check(message: impl Into<String>) -> Self {
+        Failure::Check(message.into())
+    }
+
     /// One failed check, with the command that reruns it.
     pub fn finding(message: impl Into<String>, rerun: &[&str]) -> Self {
         Failure::Findings(vec![check_failed(message, rerun)])
@@ -66,7 +73,7 @@ impl Failure {
         match self {
             Failure::Usage(..) => Class::Usage,
             Failure::Environment(_) => Class::Environment,
-            Failure::Findings(_) | Failure::Admission(_) => Class::Finding,
+            Failure::Check(_) | Failure::Findings(_) | Failure::Admission(_) => Class::Finding,
             Failure::Internal(_) | Failure::Compile(_) => Class::Internal,
         }
     }
@@ -98,6 +105,12 @@ impl Failure {
                 "The operation could not run on this machine.",
                 "Install what the message names and run the operation again",
             ),
+            Failure::Check(message) => record(
+                CHECK_FAILED,
+                message,
+                "This check does not qualify.",
+                "Repair what the check names and rerun it",
+            ),
             Failure::Findings(findings) | Failure::Admission(findings) => findings,
             failure @ (Failure::Internal(_) | Failure::Compile(_)) => record(
                 ids::CLI_INTERNAL,
@@ -123,7 +136,10 @@ pub fn check_failed(message: impl Into<String>, rerun: &[&str]) -> Diagnostic {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Failure::Usage(_, m) | Failure::Environment(m) | Failure::Internal(m) => f.write_str(m),
+            Failure::Usage(_, m)
+            | Failure::Environment(m)
+            | Failure::Check(m)
+            | Failure::Internal(m) => f.write_str(m),
             Failure::Compile(error) => write!(f, "app compilation refused: {error:?}"),
             Failure::Findings(findings) | Failure::Admission(findings) => {
                 let separator = if matches!(self, Failure::Admission(_)) {

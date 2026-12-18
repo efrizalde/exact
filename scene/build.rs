@@ -255,7 +255,8 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
 /// A row in a table that declares `raises` lifts its node to at least that tier on each host;
 /// a revision that upserts or removes such a row names the node, whose tier it can change.
 fn raises(table: &Value, rust: &mut String, swift: &mut String) {
-    let (mut held, mut named, mut uikit, mut scope) = <[String; 4]>::default().into();
+    let (mut held, mut named, mut uikit, mut scope_rows, mut scope_rem) =
+        <[String; 5]>::default().into();
     let hosts = list(&table["hosts"]);
     for t in list(&table["tables"]).iter().filter(|t| {
         t["raises"].as_object().is_some_and(|raises| raises.keys().any(|host| host != "android"))
@@ -277,12 +278,23 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
         }
         w!(named, "n.extend(self.{rows}.iter().map(|r| r.node));\nn.extend(self.removals.iter().filter(|x| x.table == Table::{name} as u32).map(|x| x.key as u32));\n");
         w!(uikit, "if t.rawValue < SceneTier.{up}.rawValue && has(.{low}) {{ t = .{up} }}\n");
-        w!(scope, "{rows}.map {{ $0.node }} + removals.filter {{ $0.table == SceneTable.{low}.rawValue }}.map {{ UInt32(truncatingIfNeeded: $0.key) }} + ");
+        w!(scope_rows, "        for r in {rows} {{ out.append(r.node) }}\n");
+        if !scope_rem.is_empty() {
+            scope_rem.push_str(", ");
+        }
+        w!(scope_rem, "SceneTable.{low}.rawValue");
     }
+    let rem_loop = if scope_rem.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "        for r in removals {{\n            switch r.table {{\n            case {scope_rem}: out.append(UInt32(truncatingIfNeeded: r.key))\n            default: break\n            }}\n        }}\n"
+        )
+    };
     w!(rust, "impl Sides {{\n/// The node's tier on `host`: `own`, raised by the node's rows.\npub fn tier(&self, node: u32, host: Host, own: Tier) -> Tier {{\nlet mut t = own;\n{held}t\n}}\n}}\n\
         impl Revision {{\n/// The nodes whose rows this revision upserts or removes in a table that raises a tier.\npub fn raising(&self) -> Vec<u32> {{\nlet mut n = vec![];\n{named}n\n}}\n}}\n");
     w!(swift, "extension ExactSceneNode {{\n    /// The node's UIKit tier, given whether it holds a row in a table: its kind's, raised by its rows.\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        var t = tier\n{uikit}        return t\n    }}\n}}\n\
-        extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{ {scope}[] }}\n}}\n");
+        extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{\n        var out: [UInt32] = []\n{scope_rows}{rem_loop}        return out\n    }}\n}}\n");
 }
 
 /// The side tables' generic access.
@@ -440,9 +452,12 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     let presented = sides
         .iter()
         .filter(|t| t["presented"] == true)
-        .map(|t| format!("{}.map {{ $0.node }} + ", s(&t["rows"])))
+        .map(|t| format!("        for r in {} {{ out.append(r.node) }}\n", s(&t["rows"])))
         .collect::<String>();
-    w!(swift, "extension SceneRevision {{ var presented: [UInt32] {{ {presented}[] }} }}\n");
+    w!(
+        swift,
+        "extension SceneRevision {{\n    var presented: [UInt32] {{\n        var out: [UInt32] = []\n{presented}        return out\n    }}\n}}\n"
+    );
     let typed = lines(&arrays, |a| {
         format!(
             "var {}: UnsafeBufferPointer<{}> {{ rows(.{}) }}",
@@ -562,6 +577,7 @@ fn main() {
     for cfg in [
         "typography",
         "native",
+        "host_appkit",
         "scene_admission",
         "scene_colours",
         "no_scene_colours",

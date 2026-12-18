@@ -50,52 +50,62 @@ impl StyledPlatform for PlatformStyledMeasure {
         self.request(r, true)
     }
 }
+/// Build the run and paragraph records for a synchronous Apple text callback.
+/// The returned byte arena backs the ranges in both records.
+pub fn styled_measurement(
+    r: &Measurement<'_>,
+    _single_line: bool,
+) -> (Vec<MeasureRun>, MeasureParagraph, Vec<u8>, f32) {
+    let mut arena = vec![];
+    let runs: Vec<_> = r
+        .runs
+        .iter()
+        .map(|run| {
+            let (text_offset, text_count) = bytes(&mut arena, &run.text);
+            MeasureRun {
+                style: style(run.style, &mut arena),
+                text_offset,
+                text_count,
+            }
+        })
+        .collect();
+    let p = r.paragraph;
+    let paragraph = MeasureParagraph {
+        strut: style(p.strut, &mut arena),
+        markup: p.markup as u32,
+        direction: p.direction as u32,
+        alignment: p.text_align as u32,
+        clamp: p.line_clamp,
+        overflow: p.text_overflow as u32,
+        wrap: p.overflow_wrap as u32,
+        whitespace: p.white_space as u32,
+        wrap_style: p.text_wrap_style as u32,
+        indent: p.text_indent,
+        hyphens: p.hyphens as u32,
+        trim: p.text_box_trim as u32,
+        edge: p.text_box_edge as u32,
+        #[cfg(exact_native)]
+        single_line_field: u32::from(_single_line),
+    };
+    use exact_scene::text::AxisOffer::{Definite, MaxContent, MinContent};
+    use exact_schema::WhiteSpace::{Nowrap, Pre};
+    let width = match r.width {
+        Definite(0.) => 0.,
+        Definite(w) => w,
+        MinContent if matches!(p.white_space, Nowrap | Pre) => f32::INFINITY,
+        // Existing callbacks see zero. UIKit uses the sign to distinguish
+        // min-content from a definite zero without changing the callback.
+        MinContent => -0.,
+        MaxContent => f32::INFINITY,
+    };
+    (runs, paragraph, arena, width)
+}
+
 impl PlatformStyledMeasure {
-    fn request(&self, r: &Measurement<'_>, _single_line: bool) -> Metrics {
-        let mut arena = vec![];
-        let runs: Vec<_> = r
-            .runs
-            .iter()
-            .map(|run| {
-                let (text_offset, text_count) = bytes(&mut arena, &run.text);
-                MeasureRun {
-                    style: style(run.style, &mut arena),
-                    text_offset,
-                    text_count,
-                }
-            })
-            .collect();
-        let p = r.paragraph;
-        let paragraph = MeasureParagraph {
-            strut: style(p.strut, &mut arena),
-            markup: p.markup as u32,
-            direction: p.direction as u32,
-            alignment: p.text_align as u32,
-            clamp: p.line_clamp,
-            overflow: p.text_overflow as u32,
-            wrap: p.overflow_wrap as u32,
-            whitespace: p.white_space as u32,
-            wrap_style: p.text_wrap_style as u32,
-            indent: p.text_indent,
-            hyphens: p.hyphens as u32,
-            trim: p.text_box_trim as u32,
-            edge: p.text_box_edge as u32,
-            #[cfg(exact_native)]
-            single_line_field: u32::from(_single_line),
-        };
-        use exact_scene::text::AxisOffer::{Definite, MaxContent, MinContent};
-        use exact_schema::WhiteSpace::{Nowrap, Pre};
-        let width = match r.width {
-            Definite(0.) => 0.,
-            Definite(w) => w,
-            MinContent if matches!(p.white_space, Nowrap | Pre) => f32::INFINITY,
-            // Existing callbacks see zero. UIKit uses the sign to distinguish
-            // min-content from a definite zero without changing the callback.
-            MinContent => -0.,
-            MaxContent => f32::INFINITY,
-        };
+    fn request(&self, r: &Measurement<'_>, single_line: bool) -> Metrics {
+        let (runs, paragraph, arena, width) = styled_measurement(r, single_line);
         #[cfg(exact_apple_canvas)]
-        let width = if r.width == MinContent {
+        let width = if r.width == exact_scene::text::AxisOffer::MinContent {
             let mut unwrapped = paragraph;
             unwrapped.whitespace = exact_schema::WhiteSpace::Pre as u32;
             unwrapped.clamp = 0;

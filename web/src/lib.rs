@@ -629,7 +629,7 @@ fn prepare_inner(
         &mut assets,
         options.fragment.is_some() || snapshot.is_some(),
     )?;
-    modules::Modules::init(manifest, &mut plan, map, &app, census, &mut assets)?;
+    modules::Modules::init(manifest, &mut plan, map, &app, census, &mut assets, resolve)?;
     for (file, bytes) in &assets {
         if let Some(path) = file.strip_prefix("exact-app-modules/") {
             external_inputs.insert(format!("modules/web/{path}"), bytes.clone());

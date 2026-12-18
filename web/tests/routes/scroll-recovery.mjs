@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readdirSync, readFileSync} from 'node:fs';
+import {mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {seedPublication, withoutDevelopmentHost} from './declared-split-bytes.mjs';
 
 const pane = (page,id='scroll') => page.evaluate(`[matrix.node('${id}').scrollLeft,matrix.node('${id}').scrollTop]`);
 const setPane = (page,id,x,y) => page.evaluate(`matrix.node('${id}').scrollTo(${x},${y})`);
-const pressLink = (page,id) => page.evaluate(`void matrix.node('${id}').click()`);
 
 export function mountedCases(test, run, record, deadline) {
   for (const mode of ['dev','release']) {
@@ -83,14 +83,19 @@ export function countResetRows(matrix, seed, development) {
   };
 }
 
-function stackDigest(site, mode, seed) {
+function stackDigest(site, mode, inputs, {seed, provenance = text => text} = {}) {
   const digest = createHash('sha256');
   for (const path of readdirSync(site,{recursive:true}).sort()) {
-    if (path.endsWith('.html') || path.endsWith('.js') || path.endsWith('.json')) {
+    if (statSync(join(site,path)).isFile()) {
       let bytes = readFileSync(join(site,path));
       if (path.endsWith('.html') && path !== '404.html') {
         if (seed && path === 'index.html') bytes = seedPublication(bytes.toString(),seed);
         if (mode === 'dev') bytes = withoutDevelopmentHost(bytes.toString());
+      }
+      if (path === 'provenance.json' && mode === 'dev') {
+        const text = provenance(bytes.toString());
+        assert.equal(JSON.parse(text).inputs_sha256,inputs,'stack provenance matches the compiled inputs');
+        bytes = text.replace(inputs,'');
       }
       digest.update(path+'\0').update(bytes);
     }
@@ -99,31 +104,46 @@ function stackDigest(site, mode, seed) {
 }
 
 export function assertStackPublication(site, mode) {
-  // A fresh entry skips placement until its first route verb.
-  // The joined runtime checks that decoded fields belong to the record itself.
-  // The development provenance digests the plan's encoding, which carries each style's row.
+  // Check the plan-dependent fingerprint separately and pin every other provenance byte.
+  const inputs = mode === 'dev' ? readFileSync(site+'.sha256','utf8') : null;
+  if (mode === 'dev') assert.match(inputs,/^[a-f0-9]{64}$/);
   const expected = {
-    dev: '779e8668e04849670cdb1854e7897d2900b0f3d4d70d91bce440c5ed6de5403b',
-    release: '0f88554d4138a9e97d03b226d8ddb313f480637ce3f02b9d2161dfc5751a24f2',
+    dev: '1147da2fda56f2155ad470001ef6d6ce8ab78dff54551a0a2870a47ff385eb79',
+    release: '30c7389bf32666ebae0dfa79ca6b8dcd706a3ad9be7fb70f4fdfb32f9c0e8c97',
   };
   const message = 'stack-only publication matches its recorded artifacts';
-  const check = seed => assert.equal(stackDigest(site,mode,seed),expected[mode],message);
+  const check = seed => assert.equal(stackDigest(site,mode,inputs,{seed}),expected[mode],message);
   check();
   assert.throws(()=>check('route'),error=>error.code==='ERR_ASSERTION' && error.message.startsWith(message));
-  if (mode === 'dev') check('host');
+  const extra = mkdtempSync(join(tmpdir(),'exact-stack-'));
+  try {
+    const empty = stackDigest(extra,mode,inputs);
+    writeFileSync(join(extra,'style.css'),'body {}');
+    assert.notEqual(stackDigest(extra,mode,inputs),empty,'the pin includes additional assets');
+  } finally {
+    rmSync(extra,{recursive:true,force:true});
+  }
+  if (mode === 'dev') {
+    check('host');
+    const changed = (inputs[0] === '0' ? '1' : '0') + inputs.slice(1);
+    assert.throws(()=>stackDigest(site,mode,changed),
+      error=>error.code==='ERR_ASSERTION' && error.message.startsWith('stack provenance matches the compiled inputs'));
+    assert.equal(stackDigest(site,mode,changed,{provenance:text=>text.replace(inputs,changed)}),
+      expected.dev,'an updated input fingerprint leaves the publication pin intact');
+    assert.notEqual(stackDigest(site,mode,inputs,{provenance:text=>text+'\n'}),
+      expected.dev,'the pin includes provenance whitespace');
+  }
 }
 
-export async function retainedScrollAndFocus(page, {click,frame}) {
+export async function retainedScrollAndFocus(page, {clickAndFrame}) {
   await page.evaluate("matrix.kept = matrix.node('scroll'); matrix.kept.scrollTo(80,650)");
   assert.equal(await page.evaluate('matrix.kept.scrollTop'),650,'the list reaches its saved offset');
-  await click(page,'other');
-  await frame(page);
+  await clickAndFrame(page, 'other');
   await page.evaluate(`const heading=matrix.node('heading');
     heading.tabIndex=-1;heading.focus({preventScroll:true});
     matrix.elementWrites=[];matrix.focusedNodes=[];
     document.addEventListener('focusin',event=>matrix.focusedNodes.push(event.target.dataset.testid));`);
-  await click(page,'list');
-  await frame(page);
+  await clickAndFrame(page, 'list');
   assert.deepEqual(await page.evaluate(`[location.pathname, matrix.kept===matrix.node('scroll'),
     matrix.kept.scrollLeft, matrix.kept.scrollTop, matrix.elementWrites.length]`),
     ['/',true,80,650,0],'reselect keeps the same list at its offset with zero element writes');
@@ -132,8 +152,7 @@ export async function retainedScrollAndFocus(page, {click,frame}) {
 
   await page.evaluate(`document.head.appendChild(document.createElement('style')).textContent=
     'header [data-testid=heading]{margin-top:1200px!important}'`);
-  await click(page,'alternate');
-  await frame(page);
+  await clickAndFrame(page, 'alternate');
   assert.deepEqual(await page.evaluate(`[location.pathname,document.activeElement===matrix.node('heading'),
     matrix.kept.isConnected,matrix.kept.scrollLeft,matrix.kept.scrollTop]`),
     ['/alternate',true,true,80,650],'the push focuses its heading and keeps the covered list offset');
@@ -143,7 +162,7 @@ export async function retainedScrollAndFocus(page, {click,frame}) {
   assert.deepEqual(await page.evaluate('matrix.errors'),[],'the combined journey reports no browser errors');
 }
 
-export async function mountedVisit(page, {target, fixture, mode, seed}, {frame,toolbar,click}) {
+export async function mountedVisit(page, {target, fixture, mode, seed}, {toolbar,clickAndFrame}) {
   const scroller = target === 'pane';
   const position = () => page.evaluate(scroller ? "[matrix.node('scroll').scrollLeft,matrix.node('scroll').scrollTop]" : '[scrollX,scrollY]');
   const move = pair => page.evaluate(`scrollTo(${pair});${scroller ? `matrix.node('scroll').scrollTo(${pair})` : ''}`);
@@ -151,8 +170,7 @@ export async function mountedVisit(page, {target, fixture, mode, seed}, {frame,t
   await move(home);
   assert.deepEqual(await position(),home,'the fixture reaches the first tab offset');
   if (scroller) await page.evaluate("matrix.retainedPane=matrix.node('scroll')");
-  await click(page,'other');
-  await frame(page);
+  await clickAndFrame(page, 'other');
   assert.deepEqual(await position(),[0,0],'a first visit to a tab starts at top');
   if (scroller) {
     assert.deepEqual(await page.evaluate('[matrix.retainedPane.isConnected,matrix.retainedPane.scrollLeft,matrix.retainedPane.scrollTop]'),
@@ -163,8 +181,7 @@ export async function mountedVisit(page, {target, fixture, mode, seed}, {frame,t
   await page.evaluate(`matrix.windowWrites=0;matrix.elementWrites=[];matrix.resetRows=0;matrix.resetPanes=0;
     matrix.countIncoming=${scroller};matrix.reactivating=true`);
   const start = performance.now();
-  await click(page,'list');
-  await frame(page);
+  await clickAndFrame(page, 'list');
   await page.evaluate('matrix.reactivating=false');
   assert.equal(await page.evaluate('location.pathname'),'/','the new entry activates the first tab');
   if (scroller) assert.equal(await page.evaluate("matrix.retainedPane===matrix.node('scroll')"),true,'the same pane is active');
@@ -186,13 +203,12 @@ export async function mountedVisit(page, {target, fixture, mode, seed}, {frame,t
   assert.deepEqual([await page.evaluate('location.pathname'),await position()],['/other',other],'Back restores the other tab entry');
   await toolbar(page,1);
   assert.deepEqual([await page.evaluate('location.pathname'),await position()],['/',scroller?home:[0,0]],'Forward restores the first tab entry');
-  await click(page,'list');
-  await frame(page);
+  await clickAndFrame(page, 'list');
   assert.deepEqual(await position(),scroller?home:[0,0],'selecting the same root follows the ordinary route path');
   assert.deepEqual(await page.evaluate('matrix.errors'),[],'tab selection reports no browser errors');
 }
 
-export async function mountedFallback(page, leg, {frame,toolbar,click,wait}) {
+export async function mountedFallback(page, leg, {frame,toolbar,click,clickAndFrame,wait}) {
   const set = (x,y) => page.evaluate(`matrix.node('scroll').scrollTo(${x},${y});scrollTo(${x},${y})`);
   const position = () => page.evaluate("[scrollX,scrollY,matrix.node('scroll').scrollLeft,matrix.node('scroll').scrollTop]");
   const home = [80,650,80,650];
@@ -206,8 +222,7 @@ export async function mountedFallback(page, leg, {frame,toolbar,click,wait}) {
   assert.deepEqual(await position(),home,'the setup reaches both offsets');
   if (leg==='reselect-abort') {
     const root = await page.evaluate('navigation.currentEntry.index');
-    await click(page,'push');
-    await frame(page);
+    await clickAndFrame(page, 'push');
     await page.evaluate('matrix.holdBack()');
     await click(page,'list');
     assert.equal(await wait(page,'matrix.held?.started'),true,'the real traversal waits for confirmation');
@@ -220,29 +235,24 @@ export async function mountedFallback(page, leg, {frame,toolbar,click,wait}) {
     assert.deepEqual(await page.evaluate(saved),before,'the aborted reselect leaves the root scroll record intact');
     await toolbar(page,-1);
     assert.deepEqual(await position(),home,'ordinary Back after the abort restores the root without a stale reset');
-    await click(page,'push');
-    await frame(page);
+    await clickAndFrame(page, 'push');
     await click(page,'list');
     assert.equal(await wait(page,"location.pathname==='/'"),true,'the accepted reselect returns to the root');
     await frame(page);
     assert.deepEqual(await position(),home,'the accepted pop restores its browser entry');
-    await click(page,'push');
-    await frame(page);
+    await clickAndFrame(page, 'push');
     await set(80,650);
-    await click(page,'replace');
-    await frame(page);
+    await clickAndFrame(page, 'replace');
     assert.equal(await page.evaluate('location.pathname'),'/alternate','the replacement is accepted');
     assert.deepEqual(await position(),[0,0,0,0],'a replacement starts at top');
     await set(80,650);
     await page.evaluate("matrix.breakHistory='pushState';matrix.windowWrites=0;matrix.elementWrites=[]");
-    await click(page,'other');
-    await frame(page);
+    await clickAndFrame(page, 'other');
     assert.deepEqual(await page.evaluate('[location.pathname,scrollX,scrollY,matrix.windowWrites,matrix.elementWrites.length]'),
       ['/alternate',80,650,0,0],'a refused entry publishes no scroll placement');
   } else {
     await page.evaluate("matrix.originalPane=matrix.node('scroll');matrix.originalDocument=matrix.token");
-    await click(page,'other');
-    await frame(page);
+    await clickAndFrame(page, 'other');
     assert.deepEqual(await position(),[0,0,0,0],'the first tab selection begins at top');
     await set(52,280);
     await click(page,leg==='link'?'home-link':'list');
@@ -257,22 +267,20 @@ export async function mountedFallback(page, leg, {frame,toolbar,click,wait}) {
   assert.deepEqual(await page.evaluate('matrix.errors'),[],'the settled selection reports no browser errors');
 }
 
-export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
+export async function mountedFinding(page, leg, {frame,toolbar,click,clickAndFrame,wait}) {
   switch (leg) {
     case 'shared-pane':
       await page.evaluate("matrix.shared=matrix.node('scroll')");
-      await click(page,'other');
-      await frame(page);
+      await clickAndFrame(page, 'other');
       await setPane(page,'scroll',0,400);
       assert.deepEqual(await pane(page),[0,400],'the shared pane reaches the outgoing offset');
-      await click(page,'list');
-      await frame(page);
+      await clickAndFrame(page, 'list');
       assert.equal(await page.evaluate("matrix.shared===matrix.node('scroll')"),true,'both tabs use the same pane');
       assert.deepEqual(await pane(page),[0,0],'a shared pane resets for the incoming tab');
       break;
     case 'cross-route-fragment': {
       const token = await page.evaluate('matrix.token');
-      await pressLink(page,'cross-fragment');
+      await click(page,'cross-fragment');
       assert.equal(await wait(page,"location.pathname==='/other'&&location.hash==='#other-details'"),true,'the cross-route fragment is current');
       await frame(page);
       assert.deepEqual(await page.evaluate('[matrix.token,matrix.calls,matrix.options]'),[token,[],[['push',false]]],
@@ -285,12 +293,10 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
     case 'unreachable-window-pane-back': {
       await page.evaluate("matrix.extent=matrix.node('document-extent');scrollTo(0,900)");
       assert.equal(await page.evaluate('scrollY'),900,'the outgoing document reaches 900');
-      await click(page,'other');
-      await frame(page);
+      await clickAndFrame(page, 'other');
       await page.evaluate(`const style=document.head.appendChild(document.createElement('style'));
         style.textContent='[data-testid=document-extent]{display:none!important}'`);
-      await click(page,'list');
-      await frame(page);
+      await clickAndFrame(page, 'list');
       assert.ok(await page.evaluate('document.documentElement.scrollHeight-innerHeight<900'),'the old window offset is unreachable');
       await page.evaluate("matrix.node('scroll').tabIndex=-1;matrix.node('scroll').focus({preventScroll:true})");
       for (const type of ['keyDown','keyUp']) {
@@ -299,8 +305,7 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
       assert.equal(await wait(page,`(()=>{const n=matrix.node('scroll');
         return n.scrollTop===n.scrollHeight-n.clientHeight&&n.scrollTop>400})()`),true,'keyboard scroll moves the active pane');
       const saved = await pane(page);
-      await click(page,'other');
-      await frame(page);
+      await clickAndFrame(page, 'other');
       await toolbar(page,-1);
       assert.deepEqual(await pane(page),saved,'an unreachable window offset leaves the pane departure checkpoint intact');
       break;
@@ -310,15 +315,13 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
         matrix.node('other').click();matrix.node('list').click()`);
       assert.equal(await page.evaluate('matrix.rapidStart'),600,'the first tab reaches 600 before the two selections');
       await frame(page);
-      await click(page,'other');
-      await frame(page);
+      await clickAndFrame(page, 'other');
       assert.equal(await page.evaluate('scrollY'),0,'a same-task pair of selections leaves the other window at top');
       break;
     case 'stack-only-publication':
       await setPane(page,'scroll',0,400);
       assert.deepEqual(await pane(page),[0,400],'the stack pane reaches the outgoing offset');
-      await click(page,'next');
-      await frame(page);
+      await clickAndFrame(page, 'next');
       assert.equal(await page.evaluate("matrix.text('route')"),'/items/b','the stack pushes a detail');
       await toolbar(page,-1);
       assert.deepEqual(await pane(page),[0,400],'browser Back restores the stack pane');
@@ -326,22 +329,17 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
     case 'document-tab-position':
       await page.evaluate('scrollTo(0,600)');
       assert.equal(await page.evaluate('scrollY'),600,'the tab reaches its document offset');
-      await click(page,'other');
-      await frame(page);
-      await click(page,'list');
-      await frame(page);
+      await clickAndFrame(page, 'other');
+      await clickAndFrame(page, 'list');
       assert.equal(await page.evaluate('scrollY'),0,'a reselected document tab starts at the origin');
       break;
     case 'recreated-owned-pane':
       await page.evaluate("matrix.original=matrix.node('scroll')");
-      await click(page,'other');
-      await frame(page);
+      await clickAndFrame(page, 'other');
       await click(page,'toggle-pane');
-      await click(page,'list');
-      await frame(page);
+      await clickAndFrame(page, 'list');
       assert.equal(await page.evaluate('matrix.original.isConnected'),false,'the first return removes the hidden pane');
-      await click(page,'other');
-      await frame(page);
+      await clickAndFrame(page, 'other');
       await click(page,'toggle-pane');
       await page.evaluate(`navigation.addEventListener('currententrychange',function mount(event){
         if(event.navigationType!=='push'||location.pathname!=='/')return;
@@ -350,8 +348,7 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
         matrix.recreated.scrollTop=250;
         matrix.mountedOffset=matrix.recreated.scrollTop;
       })`);
-      await click(page,'list');
-      await frame(page);
+      await clickAndFrame(page, 'list');
       assert.equal(await page.evaluate('matrix.mountedOffset'),250,'the replacement pane reaches a nonzero offset before reset');
       assert.equal(await page.evaluate("matrix.recreated===matrix.node('scroll')&&matrix.recreated!==matrix.original"),true,'the same visit mounts a different pane');
       assert.deepEqual(await pane(page),[0,0],'a pane mounted on return gets the zero write');
@@ -360,16 +357,13 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
     case 'parameter-change': {
       const pop = leg==='covered-pop';
       if (pop) await page.evaluate("matrix.previousPane=matrix.node('scroll')");
-      await click(page,'push');
-      await frame(page);
+      await clickAndFrame(page, 'push');
       assert.equal(await page.evaluate('location.pathname'),'/detail/a','a detail visit is active before cover');
       if (!pop) await page.evaluate("matrix.previousPane=matrix.node('scroll')");
-      await click(page,'other');
-      await frame(page);
+      await clickAndFrame(page, 'other');
       await page.evaluate("matrix.previousPane.scrollTop=250;matrix.elementWrites=[]");
       assert.equal(await page.evaluate('matrix.previousPane.scrollTop'),250,'the covered pane can reach a nonzero offset');
-      await click(page,pop?'pop-covered':'replace-covered');
-      await frame(page);
+      await clickAndFrame(page, pop?'pop-covered':'replace-covered');
       assert.equal(await page.evaluate('location.pathname'),pop?'/':'/detail/b','the destination selects the changed stack');
       assert.deepEqual(await pane(page),[0,0],'a changed covered visit gets the zero write');
       assert.ok(await page.evaluate("matrix.elementWrites.some(([id,key])=>id==='scroll'&&key==='scrollTop')"),'the writer resets the changed pane');
@@ -377,7 +371,7 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,wait}) {
     }
     case 'split-authored-boundary':
       assert.equal(await page.evaluate("matrix.text('edited')"),'const view=','the cold document carries the authored marker');
-      await pressLink(page,'other');
+      await click(page,'other');
       assert.equal(await wait(page,"matrix.text('route')==='Other'"),true,'the split region mounts with the authored boundary text');
       break;
     default:
@@ -393,7 +387,7 @@ export const recoveryNames = [
 export async function scrollRecovery(open, name, {frame, wait, toolbar, click}) {
   return open(async (page,origin) => {
     // The older route is recreated on Back. Both panes initially reach their own samples.
-    await pressLink(page,'other');
+    await click(page,'other');
     assert.equal(await wait(page,"matrix.text('route')==='/other'"),true,'first routed link publishes');
     await frame(page);
     await setPane(page,'scroll',500,500);
@@ -402,11 +396,11 @@ export async function scrollRecovery(open, name, {frame, wait, toolbar, click}) 
     assert.deepEqual(await pane(page,'scroll-2'),[70,675],'the second pane reaches its distinct saved pair');
 
     if (name === 'native-fragment') {
-      await pressLink(page,'fragment');
+      await click(page,'fragment');
       assert.equal(await wait(page,"location.hash==='#anchor'"),true,'the browser follows the native fragment');
       await setPane(page,'scroll',85,410);
     }
-    await pressLink(page,'detail');
+    await click(page,'detail');
     assert.equal(await wait(page,"matrix.text('route')==='/detail'"),true,'departure publishes detail');
     assert.equal(await page.evaluate("!!matrix.node('scroll')"),false,'departure unmounts the pane');
     if (!['recreated-pane','native-fragment'].includes(name)) await click(page,'rows');
@@ -443,7 +437,7 @@ export async function scrollRecovery(open, name, {frame, wait, toolbar, click}) 
         await page.call('Input.dispatchMouseEvent',{type:'mouseWheel',...point,deltaX:0,deltaY:-180});
         assert.equal(await wait(page,"matrix.node('scroll').scrollTop===120"),true,'the wheel moves A while B is waiting');
         assert.deepEqual(await pane(page,'scroll-2'),[0,300],'B still lacks its saved extent');
-        await pressLink(page,'detail');
+        await click(page,'detail');
         assert.equal(await wait(page,"matrix.text('route')==='/detail'"),true,'the second departure publishes detail');
         await click(page,'rows');
         await toolbar(page,-1);

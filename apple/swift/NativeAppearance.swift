@@ -73,7 +73,7 @@ extension SessionView {
         applyTextAreaGate(self, view, enabled: enabled, node: n)
       }
       #if BUTTON
-        if let button = view as? SceneButton {
+        if let button = view as? SceneButton, button.configuration == nil {
           let styled = r?.disabled_styled == 1
           (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (
             !styled, styled ? .normal : .automatic

@@ -192,6 +192,14 @@ impl Planner {
         }
     }
 
+    /// A changed policy samples the old window before an edit. Keep issued
+    /// sequences and the host's applied totals until their answers arrive.
+    pub fn set_follow_end(&mut self, enabled: bool, gap: Option<f64>) {
+        self.policy.follow_end = enabled;
+        self.pinned = enabled && gap.is_some_and(|d| d <= self.pixel + 1e-6);
+        self.end_wanted &= self.pinned;
+    }
+
     /// The host's points per physical pixel.
     pub fn set_pixel(&mut self, pixel: f64) {
         self.pixel = pixel;
@@ -225,8 +233,7 @@ impl Planner {
         !self.retired
             && (self.pinned
                 || self.end_wanted
-                || self.pending_end()
-                || (!self.opened && self.policy.start == Start::End))
+                || self.policy.start == Start::End && (!self.opened || self.pending_end()))
     }
 
     /// The displacement published to the host and not yet applied there.
@@ -267,7 +274,7 @@ impl Planner {
         if self.policy.follow_end && fits {
             self.pinned = true;
         }
-        if self.pinned || self.end_wanted || self.pending_end() {
+        if self.from_end() {
             let moved = previous.is_none_or(|previous| previous.moved(&geometry));
             return (moved || self.end_wanted)
                 .then(|| self.want_end())
@@ -276,23 +283,18 @@ impl Planner {
         if turn.displacement == 0. {
             return None;
         }
-        let run = match &mut self.run {
-            Some(run) => {
-                run.total += turn.displacement;
-                *run
+        let run = self.run.get_or_insert_with(|| {
+            let id = self.next_run;
+            self.next_run = id.wrapping_add(1).max(1);
+            Run {
+                id,
+                total: 0.,
+                applied: 0.,
+                from: self.position.map(|(offset, _)| offset),
             }
-            None => {
-                let run = Run {
-                    id: self.next_run,
-                    total: turn.displacement,
-                    applied: 0.,
-                    from: self.position.map(|(offset, _)| offset),
-                };
-                self.next_run = self.next_run.wrapping_add(1).max(1);
-                self.run = Some(run);
-                run
-            }
-        };
+        });
+        run.total += turn.displacement;
+        let run = *run;
         Some(self.issue(Payload::Delta {
             run: run.id,
             total: run.total,
