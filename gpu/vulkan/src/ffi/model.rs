@@ -288,9 +288,7 @@ impl Model {
         }
     }
 
-    /// The features the model gives a format: the mandatory set for Vulkan 1.1's tables, and
-    /// for the Adreno model, depth attachment and linear filtering of `D32_SFLOAT`, which its
-    /// corpus run used.
+    /// Both minimum profiles use D32 depth attachments without linear filtering.
     fn format(self, format: vk::Format) -> (F, F) {
         if self == Self::NarrowFormats {
             let all = F::from_raw(!0);
@@ -320,13 +318,6 @@ impl Model {
             vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => {
                 (color, F::empty())
             }
-            vk::Format::D32_SFLOAT if self == Self::Adreno620 => (
-                transfer
-                    | F::SAMPLED_IMAGE
-                    | F::SAMPLED_IMAGE_FILTER_LINEAR
-                    | F::DEPTH_STENCIL_ATTACHMENT,
-                F::empty(),
-            ),
             // Depth attachment is mandatory for X8_D24 or D32_SFLOAT; this model takes
             // D32_SFLOAT. Linear filtering of it is optional.
             vk::Format::D32_SFLOAT => (
@@ -656,8 +647,8 @@ pub fn index(kind: vk::IndexType) {
     }
 }
 
-/// The boundary of a draw: a linear sampler and an image without linear filtering bound
-/// together for the pipeline.
+/// Check the bound groups again at the driver boundary. Only ordinary linear samplers
+/// require linear filtering on the images.
 pub fn sampling<'a>(groups: impl Iterator<Item = &'a crate::resources::Group>) {
     // The model is asked for at the first image: a draw that samples none reads no
     // selection, so the frame reading's 2,000 draws read the environment 0 times.

@@ -47,6 +47,18 @@ pub const SAMPLE_DEPTH: &str = "
 }
 ";
 
+pub const SHADOW_FRAME: &str = "compare Depth32Float Linear";
+pub const COMPARE_DEPTH: &str = "
+@group(0) @binding(0) var t: texture_depth_2d;
+@group(0) @binding(1) var s: sampler_comparison;
+@vertex fn cover_shadow(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.5, 1.0);
+}
+@fragment fn shadow(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    return vec4f(textureSampleCompareLevel(t, s, p.xy / 4.0, 0.5));
+}
+";
+
 pub const COLOR_FORMATS: [Format; 6] = [
     Format::Rgba8Unorm,
     Format::Rgba8UnormSrgb,
@@ -416,10 +428,13 @@ pub fn frames() -> Vec<Generated> {
     for format in COLOR_FORMATS.into_iter().chain([Format::Depth32Float]) {
         for filter in [Filter::Nearest, Filter::Linear] {
             add(format!("sample {format:?} {filter:?}"), false, &|b| {
-                sample(b, format, filter)
+                sample(b, format, filter, None)
             });
         }
     }
+    add(SHADOW_FRAME.into(), false, &|b| {
+        sample(b, Format::Depth32Float, Filter::Linear, Some(Compare::Less))
+    });
     add("mip levels".into(), false, &|b| {
         let desc = TextureDesc {
             size: Size {
@@ -724,7 +739,7 @@ fn vertex(b: &mut B, format: VertexFormat, how: &str, offset: u64, base_vertex: 
 }
 
 /// A texture of `format` sampled through a sampler filtering with `filter`.
-fn sample(b: &mut B, format: Format, filter: Filter) {
+fn sample(b: &mut B, format: Format, filter: Filter, compare: Option<Compare>) {
     let depth = format == Format::Depth32Float;
     b.texture(1, Format::Rgba8Unorm, SampleCount::One, ATTACHMENT, SIZE, 0);
     if depth {
@@ -770,7 +785,7 @@ fn sample(b: &mut B, format: Format, filter: Filter) {
         mag: filter,
         min: filter,
         mipmap: Filter::Nearest,
-        compare: None,
+        compare,
     };
     b.c(Command::CreateSampler(b.h(1), desc));
     let kind = if depth {
@@ -787,7 +802,11 @@ fn sample(b: &mut B, format: Format, filter: Filter) {
         BindingLayout {
             binding: 1,
             visibility: Stages::Fragment,
-            kind: BindingKind::Sampler,
+            kind: if compare.is_some() {
+                BindingKind::ComparisonSampler
+            } else {
+                BindingKind::Sampler
+            },
         },
     ]);
     b.c(Command::CreateBindGroup(
@@ -804,7 +823,9 @@ fn sample(b: &mut B, format: Format, filter: Filter) {
             },
         ],
     ));
-    let (wgsl, vertex, fragment) = if depth {
+    let (wgsl, vertex, fragment) = if compare.is_some() {
+        (COMPARE_DEPTH, "cover_shadow", "shadow")
+    } else if depth {
         (SAMPLE_DEPTH, "cover_depth", "sampled_depth")
     } else {
         (SAMPLE, "cover", "sampled")

@@ -610,8 +610,8 @@ impl Preflight<'_> {
         Ok(())
     }
 
-    /// Refuses a draw that can sample a format without linear filtering through a linear
-    /// sampler; the pairing is the shader's, so every pair the bound groups allow is checked.
+    /// Check every possible pairing across groups. Only non-comparison samplers require
+    /// linear filtering support (Vulkan draw rules 04553 and 04770).
     fn sampling(
         &self,
         pipeline: &PipelineDesc,
@@ -622,7 +622,10 @@ impl Preflight<'_> {
         for slot in 0..groups {
             for b in view.group(slot)? {
                 match b.resource {
-                    BindingResource::Sampler(s) => linear |= self.sampler(s.index).1,
+                    BindingResource::Sampler(s) => {
+                        let (compare, filtered) = self.sampler(s.index);
+                        linear |= filtered && !compare;
+                    }
                     BindingResource::Texture(v) => {
                         let format = view.attachment(&v)?.format;
                         if !self

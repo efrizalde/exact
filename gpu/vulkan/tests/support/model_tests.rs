@@ -89,7 +89,7 @@ fn expected(selection: Option<Model>) -> Vec<(&'static str, &'static str)> {
         if m == Minimum11 {
             rows.push(("vertex Float32 indexed u32", "fullDrawIndexUint32"));
         }
-        if matches!(m, Minimum11 | NarrowFormats) {
+        if matches!(m, Adreno620 | Minimum11 | NarrowFormats) {
             rows.push(("sample Depth32Float Linear", "linear filtering"));
         }
         if m == NarrowFormats {
@@ -149,7 +149,7 @@ fn run(
     let shaders = baked();
     let device_shaders: Vec<_> = shaders
         .into_iter()
-        .filter(|(wgsl, _)| [COLOR, UINT, SAMPLE, SAMPLE_DEPTH].contains(wgsl))
+        .filter(|(wgsl, _)| [COLOR, UINT, SAMPLE, SAMPLE_DEPTH, COMPARE_DEPTH].contains(wgsl))
         .collect();
     d.register(device_shaders.iter().map(|(_, s)| s.clone()).collect())
         .unwrap();
@@ -375,6 +375,11 @@ fn every_generated_frame_is_served_or_refused_before_the_driver_on_every_model()
             (g, frame)
         })
         .collect();
+    assert!(
+        frames
+            .iter()
+            .any(|(g, _)| g.name == SHADOW_FRAME && !g.large)
+    );
     let mut failures = Vec::new();
     for selection in [None].into_iter().chain(MODELS.map(Some)) {
         let out = run(selection, &frames, None);
@@ -386,6 +391,9 @@ fn every_generated_frame_is_served_or_refused_before_the_driver_on_every_model()
         );
         for (why, names) in &out.refused {
             eprintln!("  {:3} {why}: {}", names.len(), names.join(", "));
+        }
+        if let Some(why) = out.refusals.get(SHADOW_FRAME) {
+            failures.push(format!("{selection:?}: shadow comparison refused: {why}"));
         }
         failures.extend(
             out.failures

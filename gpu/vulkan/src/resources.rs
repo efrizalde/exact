@@ -452,7 +452,7 @@ impl Group {
                     let sampler = r.sampler(h.index);
                     #[cfg(test)]
                     {
-                        linear_sampler |= sampler.linear;
+                        linear_sampler |= !sampler.compare && sampler.linear;
                     }
                     ffi::Descriptor::Image(
                         vk::DescriptorImageInfo::default().sampler(sampler.raw.raw),
