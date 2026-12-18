@@ -501,6 +501,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || markdown_labels(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || window_keys(plan)
@@ -1059,20 +1060,28 @@ pub fn requires_label_breaks(plan: &exact_plan::Plan) -> bool {
     })
 }
 
+pub(crate) fn markdown_labels(plan: &exact_plan::Plan) -> bool {
+    plan.nodes.iter().any(|n| {
+        n.node_type == NodeType::Text as u8
+            && n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == PropId::Markup as u16
+                    && literal_string(plan, b.expr)
+                        .is_none_or(|s| s.eq_ignore_ascii_case("markdown"))
+            })
+    })
+}
+
 /// Optional typography fields select a separate catalogue; unused styles change no core records.
 pub fn typography(plan: &exact_plan::Plan) -> bool {
+    if markdown_labels(plan) {
+        return true;
+    }
     let table: serde_json::Value =
         serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
             .expect("scene schema");
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-            if n.node_type == NodeType::Text as u8
-                && b.kind == exact_plan::BindingKind::Prop
-                && b.id == PropId::Markup as u16
-            {
-                return literal_string(plan, b.expr)
-                    .is_none_or(|s| s.eq_ignore_ascii_case("markdown"));
-            }
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
                     !(r.2 && !b.written && has_heading(plan, &n))

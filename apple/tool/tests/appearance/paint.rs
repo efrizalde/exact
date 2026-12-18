@@ -227,7 +227,7 @@ fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> 
 fn inline_runs_keep_spacing_weight_and_ink_on_the_owning_label() -> Result<()> {
     fn check(row: &Value) {
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 81, "{row}");
+        assert_eq!(row["comparisons"], 91, "{row}");
     }
     let source = include_str!("inline.contract");
     check_paint_colours(source, "--paint-runs", check)?;

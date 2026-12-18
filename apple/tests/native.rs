@@ -144,3 +144,74 @@ fn a_switch_presents_on_uikit_and_a_toggle_reaches_its_change_handler() {
     held.apply(&next).unwrap();
     assert!(checked(&held));
 }
+
+#[cfg(exact_markdown_runs)]
+#[test]
+fn markdown_label_publishes_the_lines_and_faces_measured_for_uikit() {
+    use exact_apple_session::{
+        exact_snapshot_apply, exact_snapshot_side_text, exact_snapshot_text, Held,
+    };
+    use exact_scene::{Revision, Table};
+    const TEXT: &str = "bold and code\n\n• item one\n• item two";
+    struct Label;
+    impl exact_engine_api::StyledPlatform for Label {
+        fn measure(&self, request: &exact_scene::text::Measurement<'_>) -> Metrics {
+            let text: String = request.runs.iter().map(|run| run.text.as_ref()).collect();
+            assert_eq!(text, TEXT);
+            assert_eq!(
+                request.paragraph.white_space,
+                exact_schema::WhiteSpace::PreWrap
+            );
+            let face = |word: &str| {
+                request
+                    .runs
+                    .iter()
+                    .find(|r| r.text == word)
+                    .unwrap_or_else(|| panic!("missing separate run for {word}"))
+                    .style
+            };
+            assert_eq!(face("bold").font_weight, 700);
+            assert_eq!(face("code").font_family, 6);
+            Metrics::new(150., 80., 16.)
+        }
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column padding=40 padding-top=120:
+      text "**bold** and `code`\n- item one\n- item two" markup="markdown"
+"#,
+    )
+    .unwrap();
+    let mut session =
+        Session::boot_styled::<true>(&plan.encode(), 1, 390., 844., 17., Box::new(Label)).unwrap();
+    let revision = session.take().unwrap();
+    let node = revision
+        .nodes
+        .iter()
+        .find(|n| n.kind == exact_scene::Kind::Text as u32)
+        .unwrap();
+    assert_eq!(node.height, 80.);
+    let mut held = Held::default();
+    let raw = std::ptr::from_mut(&mut held).cast();
+    unsafe {
+        assert!(exact_snapshot_apply(
+            raw,
+            (&revision as *const Revision).cast()
+        ));
+        let mut count = 0;
+        let displayed = exact_snapshot_text(raw, node.node, &mut count);
+        assert!(!displayed.is_null());
+        assert_eq!(
+            std::slice::from_raw_parts(displayed, count),
+            TEXT.as_bytes()
+        );
+        let wire = exact_snapshot_side_text(
+            raw,
+            Table::MarkdownRuns as u32,
+            node.node.into(),
+            &mut count,
+        );
+        assert!(!wire.is_null() && count > 0);
+    }
+}

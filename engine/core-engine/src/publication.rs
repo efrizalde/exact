@@ -1338,10 +1338,10 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
                 #[cfg(not(exact_core_no_std))]
                 if is_markdown {
-                    #[cfg(exact_mac_markdown)]
+                    #[cfg(exact_markdown_runs)]
                     let displayed =
                         crate::carried::markdown::publish(&text, core, row.id, node, sides)?;
-                    #[cfg(not(exact_mac_markdown))]
+                    #[cfg(not(exact_markdown_runs))]
                     let displayed = crate::carried::markdown_text(&text);
                     text = displayed;
                 }

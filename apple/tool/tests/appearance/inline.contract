@@ -42,5 +42,9 @@ component App:
       text testId="guide" href="https://example.org/guide" aria-label="Park guide":
         text "Park "
         text "guide" color=(stage == 0 ? "#aa3322" : "#116633")
+      text (stage == 0 ? "**bold** and `code`\n- item one\n- item two" : "`bold` and **code**\n- item one\n- item two") markup=(stage < 2 ? "markdown" : "none") testId="reply"
+      text testId="nestedReply":
+        text "Read "
+        text "🌲 **tree**" markup="markdown"
       button press=advance:
         text "Advance"

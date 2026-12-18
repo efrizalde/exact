@@ -36,7 +36,7 @@ pub fn run_decorations(style: &ComputedStyle) -> u8 {
     }
 }
 
-#[cfg(exact_mac_markdown)]
+#[cfg(exact_markdown_runs)]
 impl crate::Turn<'_> {
     pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
         self.stage(|s| {
@@ -47,6 +47,9 @@ impl crate::Turn<'_> {
                 return Ok(());
             }
             s.layout.edit(id, &mut s.scratch.journal)?.markdown = enabled;
+            if let Some(driver) = s.layout_links.driver.as_mut() {
+                driver.set_markdown(id, enabled)?;
+            }
             if enabled || s.layout.paragraph_root(id) != Some(id) {
                 s.layout
                     .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;
@@ -79,7 +82,7 @@ impl LayoutSeam {
         Some(root)
     }
 
-    #[cfg(exact_mac_markdown)]
+    #[cfg(exact_markdown_runs)]
     fn read_markdown(&self, row: &LayoutRow) -> Result<Vec<OwnedTextRun>, CoreFault> {
         let style = row.style.get();
         let read = self.markdown_runs.ok_or(CoreFault::InvalidPlan)?;
@@ -111,7 +114,7 @@ impl LayoutSeam {
                     } else {
                         0
                     };
-                    #[cfg(exact_mac_markdown)]
+                    #[cfg(exact_markdown_runs)]
                     if row.markdown {
                         let mut runs = self.read_markdown(row)?;
                         for run in &mut runs {
@@ -173,7 +176,7 @@ impl LayoutSeam {
         let Some(prow) = self.rows.get(para) else {
             return Ok(());
         };
-        #[cfg(exact_mac_markdown)]
+        #[cfg(exact_markdown_runs)]
         if prow.markdown && prow.first.is_none() {
             if let Some(d) = driver.as_mut() {
                 let runs = self.read_markdown(prow)?;

@@ -280,7 +280,7 @@ pub extern "C" fn canvas_source() -> *const u8 { file!().as_ptr() }
             host,
             &target,
             &manifest,
-            &configuration.rust_flags(kind, true),
+            &configuration.rust_flags(Host::Resident(kind), true),
         )
         .unwrap();
         if !kind.calls() {

@@ -101,7 +101,7 @@ selection_flags! {
         debug_info: false,
         appkit_host: true,
         mac_reader: false,
-        mac_markdown: true,
+        markdown_runs: true,
         host_requires_std: true,
         ibex_carrier: false,
         app_modules: false,
@@ -635,7 +635,7 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_reader: false,
-        mac_markdown: markdown_reader,
+        markdown_runs: markdown_reader,
         host_requires_std: webview
             || markdown_reader
             || markdown_editor

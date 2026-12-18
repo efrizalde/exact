@@ -339,6 +339,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_typography",
         "exact_native",
         "exact_scene_admission",
+        "exact_markdown_runs",
         "exact_vectors",
         "exact_vector_images",
         "exact_canvas_images",
@@ -486,7 +487,10 @@ fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
     for kind in resident {
         let recipe = prebuilt::Recipe::new(kind);
         for measure in [false, true] {
-            let flags = [recipe.rust_flags(measure), recipe.archive().to_owned()];
+            let flags = [
+                recipe.rust_flags(measure, true),
+                recipe.archive().to_owned(),
+            ];
             assert!(!names(&flags), "{flags:?}");
         }
     }
@@ -1055,7 +1059,7 @@ component App:
 }
 
 #[test]
-fn only_ios_products_with_a_select_measure_option_labels() {
+fn ios_products_link_option_sizing_and_markdown_runs_independently() {
     let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
     let select = contract::compile(
         r#"component App:
@@ -1065,7 +1069,13 @@ fn only_ios_products_with_a_select_measure_option_labels() {
 "#,
     )
     .unwrap();
-    for (app, enabled) in [(&hello, false), (&select, true)] {
+    let markdown =
+        contract::compile(include_str!("../../tests/appearance/inline.contract")).unwrap();
+    for (app, options, runs) in [
+        (&hello, false, false),
+        (&select, true, false),
+        (&markdown, false, true),
+    ] {
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
         own.register(
             app,
@@ -1082,8 +1092,9 @@ fn only_ios_products_with_a_select_measure_option_labels() {
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         assert_eq!(
             args.iter().any(|a| a.contains("exact_select_control")),
-            enabled
+            options
         );
+        assert_eq!(args.iter().any(|a| a.contains("exact_markdown_runs")), runs);
     }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-native", "inputs", &[]);
     assert!(dev.iter().any(|a| a.contains("exact_select_control")));

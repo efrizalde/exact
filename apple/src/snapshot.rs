@@ -534,7 +534,7 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
         Some(Table::GlyphLines) => read::<exact_scene::GlyphLines>(scene, node),
         #[cfg(exact_native)]
         Some(table) => match table {
-            #[cfg(exact_host_appkit)]
+            #[cfg(exact_markdown_runs)]
             Table::MarkdownRuns => read::<exact_scene::MarkdownRuns>(scene, node),
             Table::DragOffer => read::<exact_scene::DragOffer>(scene, node),
             Table::DropTarget => read::<exact_scene::DropTarget>(scene, node),

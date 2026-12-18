@@ -320,7 +320,10 @@ extension SessionView {
     )
     let hyphenate = row?.hyphens == SceneKernelHyphens.auto.rawValue
     let prewrap = white == SceneKernelWhiteSpace.prewrap.rawValue
-    if let paragraph = inlineParagraph(self, id, label, height, dir, hyphenate, white) {
+    if let paragraph = inlineParagraph(self, id, label, height, dir, hyphenate, white)
+      ?? markdownText(self, id, text, label, height, dir, hyphenate, spacing, [:])
+      .map({ paragraphText($0, white) })
+    {
       typo?.wrapHints = prewrap && needsPrewrapHints(paragraph.string)
       cached?.applied = nil
       if label.attributedText?.isEqual(to: paragraph) != true { label.attributedText = paragraph }
@@ -373,6 +376,10 @@ extension SessionView {
     clearAttributedWithoutKernScan(label)
   }
 }
+@inline(__always) func markdownText<T: UIView>(
+  _: T, _: UInt32, _: String, _: UILabel, _: CGFloat?, _: NSWritingDirection, _: Bool, _: CGFloat,
+  _: [NSAttributedString.Key: Any]
+) -> NSAttributedString? { nil }
 @inline(__always) private func inlineParagraph<T: UIView>(
   _: T, _: UInt32, _: UILabel?, _: CGFloat?, _: NSWritingDirection, _: Bool, _: UInt32
 )

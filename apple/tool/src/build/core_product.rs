@@ -67,6 +67,7 @@ pub(super) struct Selected {
     pub(super) date_picker: bool,
     select_control: bool,
     wall_clock: bool,
+    markdown_runs: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
     links: Option<String>,
@@ -228,6 +229,7 @@ impl Selected {
             date_picker: false,
             select_control: false,
             wall_clock: false,
+            markdown_runs: false,
             button_metrics: false,
             root_settings: false,
             links: None,
@@ -430,6 +432,7 @@ impl Selected {
         }
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
             self.images = images;
+            self.markdown_runs = crate::selection::markdown_labels(plan);
             self.select_control = exact_core_link::plan_uses_select(plan);
             self.key_routes = crate::selection::window_keys(plan);
             self.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
@@ -553,7 +556,7 @@ impl Selected {
             debug_info: false,
             appkit_host: false,
             mac_reader: false,
-            mac_markdown: false,
+            markdown_runs: self.markdown_runs,
             host_requires_std,
             ibex_carrier: self.ibex_carrier,
             app_modules: self.packages.calls,
@@ -889,6 +892,9 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_select_control", "--cfg", "exact_wall_clock"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
+    if flags.contains(&"exact_native") {
+        flags.extend(["--cfg", "exact_markdown_runs"]);
+    }
     for &cfg in extra_cfgs {
         flags.extend(["--cfg", cfg]);
     }
@@ -976,7 +982,7 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
-    pub mac_markdown: bool,
+    pub markdown_runs: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
     pub host_requires_std: bool,
     pub ibex_carrier: bool,
@@ -1042,13 +1048,13 @@ pub fn core_archive_recipe(
     if plan.literal_colours {
         extra_cfgs.push("exact_no_scene_colours");
     }
+    if plan.markdown_runs {
+        extra_cfgs.push("exact_markdown_runs");
+    }
     if plan.appkit_host {
         extra_cfgs.push("exact_host_appkit");
         if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
             extra_cfgs.extend([SELECTS, DYNAMIC]);
-        }
-        if plan.mac_markdown {
-            extra_cfgs.push("exact_mac_markdown");
         }
         if plan.mac_reader {
             extra_cfgs.push("exact_mac_reader");
@@ -1095,7 +1101,7 @@ pub fn build_target_dynamic_core_archive(
     let directory = out.join(DYNAMIC_DIRECTORY);
     let mut cfgs = vec!["exact_no_scene_colours"];
     if target.ends_with("-darwin") {
-        cfgs.extend(["exact_host_appkit", "exact_mac_markdown"]);
+        cfgs.push("exact_host_appkit");
     }
     let mut args = dynamic_recipe(archive_path(&directory)?, target, catalogue, piece, &cfgs);
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;

@@ -760,7 +760,7 @@ fn markdown_measurement_uses_the_displayed_lines() {
     struct Lines;
     impl StyledPlatform for Lines {
         fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
-            let text = r.runs[0].text.as_ref();
+            let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
             assert!(!text.contains("**"), "measure the rendered text: {text:?}");
             let lines = match r.paragraph.white_space {
                 WhiteSpace::PreWrap | WhiteSpace::PreLine => text.lines().count(),

@@ -18,9 +18,9 @@ mod points;
 use points::{points, GridLines};
 pub use points::{Collapsed, MeasurePoints, OwnedTextRun, PointFrame, TextRequest, TextRunSpan};
 mod runs;
-#[cfg(exact_mac_markdown)]
+#[cfg(exact_markdown_runs)]
 pub use runs::run_decorations;
-#[cfg(exact_mac_markdown)]
+#[cfg(exact_markdown_runs)]
 pub type MarkdownRuns = fn(&str, &ComputedStyle) -> Vec<OwnedTextRun>;
 mod session;
 pub use driver::{
@@ -477,7 +477,7 @@ impl core::fmt::Debug for Shared {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutRow {
-    #[cfg(exact_mac_markdown)]
+    #[cfg(exact_markdown_runs)]
     markdown: bool,
     reads_body: bool,
     kind: LayoutKind,
@@ -522,7 +522,7 @@ pub(crate) struct Unstyled {
 const KEPT: usize = 32;
 #[derive(Default)]
 pub struct LayoutSeam {
-    #[cfg(exact_mac_markdown)]
+    #[cfg(exact_markdown_runs)]
     markdown_runs: Option<MarkdownRuns>,
     #[cfg(test)]
     output_reads: core::cell::Cell<usize>,
@@ -874,7 +874,7 @@ impl LayoutSeam {
         self.log(id, j)?;
         self.depends(id, false, named, j)?;
         let row = LayoutRow {
-            #[cfg(exact_mac_markdown)]
+            #[cfg(exact_markdown_runs)]
             markdown: false,
             reads_body: false,
             kind,

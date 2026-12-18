@@ -1144,7 +1144,7 @@ pub(super) fn pointer_target(
     }
 }
 
-#[cfg(exact_mac_markdown)]
+#[cfg(exact_markdown_runs)]
 pub(crate) mod markdown;
 
 #[cfg(not(exact_core_no_std))]

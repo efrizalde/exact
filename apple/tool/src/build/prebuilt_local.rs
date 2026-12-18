@@ -291,7 +291,7 @@ pub(super) fn prepare_for(
     );
     rust_args.extend(strings(&[
         "--config",
-        &format!("build.rustflags={}", recipe.rust_flags(true)),
+        &format!("build.rustflags={}", recipe.rust_flags(true, true)),
     ]));
     if kind == ResidentKind::Calls {
         rust_args.extend(strings(&["--features", "app-calls"]));

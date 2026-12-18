@@ -406,6 +406,27 @@ final class AppearanceChecks {
       report()
       return
     }
+    let reply = host.views.values.first { $0.accessibilityIdentifier == "reply" } as? UILabel
+    if stage < 2 {
+      let expected = "bold and code\n\n• item one\n• item two"
+      check(reply?.text == expected, "Markdown list \(reply?.text ?? "")")
+      if let runs = reply?.attributedText, runs.string == expected {
+        let bold = runs.attribute(.font, at: stage == 0 ? 0 : 9, effectiveRange: nil) as? UIFont
+        let code = runs.attribute(.font, at: stage == 0 ? 9 : 0, effectiveRange: nil) as? UIFont
+        check(bold?.fontDescriptor.symbolicTraits.contains(.traitBold) == true, "missing bold")
+        check(code?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true, "missing code")
+      } else {
+        check(false, "missing Markdown attributes")
+      }
+    } else {
+      check(reply?.text == "`bold` and **code** - item one - item two", "markup stayed enabled")
+    }
+    let nested = host.views.values.first { $0.accessibilityIdentifier == "nestedReply" } as? UILabel
+    let nestedRuns = nested?.attributedText
+    let tree =
+      nestedRuns?.string == "Read 🌲 tree"
+      ? nestedRuns?.attribute(.font, at: 8, effectiveRange: nil) as? UIFont : nil
+    check(tree?.fontDescriptor.symbolicTraits.contains(.traitBold) == true, "nested Markdown font")
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")
     check(label.bounds.height > 0, "paragraph has no height")

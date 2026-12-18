@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
+    println!("cargo:rustc-check-cfg=cfg(exact_markdown_runs)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
     println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
     let no_std = env::var_os("CARGO_CFG_EXACT_CORE_NO_STD").is_some();

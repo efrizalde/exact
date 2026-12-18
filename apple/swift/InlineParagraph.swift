@@ -111,7 +111,11 @@ func inlineParagraph(
     #endif
     // Keep ownership through whitespace collapse, styled descendants and repeated words.
     if let control { attributes[inlineTarget] = NSNumber(value: control) }
-    content.append(NSAttributedString(string: text, attributes: attributes))
+    content.append(
+      markdownText(
+        host, child, text, label, height, direction, hyphenate,
+        CGFloat(run?.spacing ?? 0), attributes)
+        ?? NSAttributedString(string: text, attributes: attributes))
   }
   let final = paragraphText(content, white)
   if let owner = host.views[id], snapshot.role(id) != .none,

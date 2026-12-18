@@ -307,8 +307,7 @@ final class StyledTextMeasurer {
     resources = TextMeasurementResources()
   }
 
-  private func font(_ style: ExactSceneResolvedStyle, _ bytes: UnsafeBufferPointer<UInt8>) -> UIFont
-  {
+  func font(_ style: ExactSceneResolvedStyle, _ bytes: UnsafeBufferPointer<UInt8>) -> UIFont {
     let key = MeasurementFont(style, bytes)
     if let (_, font) = fonts.first(where: { $0.0 == key }) { return font }
     let font = key.resolve()

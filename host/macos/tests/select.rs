@@ -482,11 +482,15 @@ fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
             let features = select_for_plan(&plan, &config, release);
             assert_eq!(features.inline_paragraphs, expected);
             let reader = view.contains("markdown");
-            assert_eq!(features.archive_plan.mac_markdown, reader);
+            assert_eq!(features.archive_plan.markdown_runs, reader);
             if reader {
                 assert!(features.native_hints && features.font_families && !features.no_std);
             }
             let (_, links) = emit_links(&features);
+            assert_eq!(
+                links.contains(include_str!("../../../apple/scene/MarkdownWire.swift")),
+                reader
+            );
             assert_eq!(
                 links.contains(include_str!("../swift/MarkdownRuns.swift")),
                 reader

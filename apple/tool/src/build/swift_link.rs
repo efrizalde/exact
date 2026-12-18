@@ -80,6 +80,10 @@ pub(super) fn text_sources(
     }
     if typography {
         sources.push(root().join("apple/swift/Typography.swift"));
+        if reloadable || crate::selection::markdown_labels(plan) {
+            sources.push(root().join("apple/scene/MarkdownWire.swift"));
+            sources.push(root().join("apple/fonts/MarkdownText.swift"));
+        }
         if reloadable
             || plan.bindings.iter().any(|b| {
                 b.kind == exact_plan::BindingKind::Style

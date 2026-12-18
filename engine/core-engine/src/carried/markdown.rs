@@ -1,4 +1,4 @@
-//! AppKit measures and displays the same resolved Markdown runs (LLP 1186.005 D1).
+//! Apple labels measure and display the same resolved Markdown runs (LLP 1186.005 D1).
 use exact_core::layout_seam::{font_size, run_decorations, LayoutKind, OwnedTextRun};
 use exact_core::style_ir::ComputedStyle;
 
@@ -20,7 +20,6 @@ pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
             }
             OwnedTextRun {
                 text: piece.text,
-                // Match the minimum point size in resolveMacFont.
                 size: (font.points() * piece.scale).max(1.0),
                 weight: if piece.weight == 0 {
                     font.weight

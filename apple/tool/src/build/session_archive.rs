@@ -10,6 +10,7 @@ pub(super) struct SessionArchive {
     pub select_control: bool,
     pub key_routes: bool,
     pub wall_clock: bool,
+    pub markdown_runs: bool,
 }
 
 /// Opt-in pre-warm of the `ibex-carrier` staticlibs for full-stack apps (`LLP 1208`, `P9`).
@@ -33,6 +34,7 @@ impl SessionArchive {
             ibex_carrier,
             select_control: crate::selection::select_control(plan, false, false),
             key_routes: crate::selection::window_keys(plan),
+            markdown_runs: crate::selection::markdown_labels(plan),
             wall_clock: exact_origin_state::time::reads_wall_clock(plan),
         };
         (archive != Self::default()).then_some(archive)
@@ -58,6 +60,7 @@ impl SessionArchive {
         catalogue_flags(&mut flags, catalogue, false);
         for (needed, suffix, flag) in [
             (catalogue.ends_with("-images"), "", "exact_vector_images"),
+            (self.markdown_runs, "-markdown", "exact_markdown_runs"),
             (self.key_routes, "-keys", "exact_key_routes"),
             (self.select_control, "-select", "exact_select_control"),
             (self.wall_clock, "-wall-clock", "exact_wall_clock"),
