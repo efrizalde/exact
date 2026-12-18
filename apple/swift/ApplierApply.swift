@@ -968,8 +968,7 @@ extension SessionView {
     #else
       let tier = n.tier
     #endif
-    let shownTier = textSelectionTier(self, id, tier)
-    switch shownTier {
+    switch tier {
     case .nothing:
       remove(id)
     case .layer:
@@ -1425,9 +1424,6 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
   -> UIView.Type
 { type }
 @inline(__always) private func applyForegroundBlur<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func textSelectionTier<T: UIView, U>(_: T, _: UInt32, _ tier: U) -> U {
-  tier
-}
 @inline(__always) private func applyTextSelection<T: UIView>(_: T, _: UInt32, _: UIView, _: Bool) {}
 @inline(__always) private func retireTextSelection<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func refreshTextSelection<T: UIView>(_: T) {}

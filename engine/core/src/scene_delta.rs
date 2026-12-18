@@ -1226,7 +1226,7 @@ impl Scene {
         // A removed published slot cannot be live again until its removal is acknowledged.
         match self.pending.edits.get(id.slot) {
             Some(r) => r.edit.id() == id && !matches!(r.edit, StoredEdit::Created(_)),
-            None => self.reader.get(id).is_some(),
+            None => self.reader.current(id.slot) == Some(id),
         }
     }
     pub fn take(
@@ -1301,6 +1301,15 @@ impl crate::CoreSession {
             self.staged_text.rows.release_if_bulk();
         }
     }
+    /// Read one frame from the committed scene without retaining the row or its fields.
+    pub fn reader_frame(&self, id: SlotId) -> Option<[f32; 4]> {
+        let nodes = &self.scene.reader.nodes;
+        nodes.at(id.slot, |handle| {
+            let row = nodes.read_row(handle);
+            (row.id == id).then(|| row.frame())
+        })?
+    }
+
     /// Whether the next delta can be taken without waiting for a receipt.
     pub fn has_revision(&self) -> bool {
         self.scene.flight.is_none() && self.scene.pending.any()
@@ -1391,7 +1400,7 @@ impl crate::CoreSession {
         for t in pending.children.iter() {
             for i in 0..t.len() {
                 let parent = t.select(i)?.parent();
-                if self.scene.reader.get(parent).is_some()
+                if self.scene.reader.current(parent.slot) == Some(parent)
                     && !created(parent)
                     && !visit(PendingItem::Parent(parent))
                 {

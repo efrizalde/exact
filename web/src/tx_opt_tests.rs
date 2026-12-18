@@ -623,6 +623,7 @@ component Detail(line: Entry, previous: Entry?):
     let (_, js) = doc_script(dir.path(), "index.html");
     assert!(js.contains("function _c0(k,$p)"));
     assert!(js.contains("equal(v1[0],$p[0][0])"));
+    assert_eq!(js.matches(crate::derive::equality()).count(), 1);
     assert!(js.contains("const $p=env.at(-2);const v1=env.at(-1);"));
     // Only the inner item and index are read. Keep their offsets in the full frame.
     assert!(js.contains("{const v2=env.at(-2);const x2=env.at(-1);"));

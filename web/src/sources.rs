@@ -540,6 +540,7 @@ pub(crate) fn wire(
     runtime = replace_once(&runtime, GATES_END, "")?;
     if !plan.resource_pages.is_empty() {
         let app = crate::app_data::esm::page_calls(plan);
+        crate::expr::Helper::Equal.require(plan);
         runtime = pages::wire(runtime, keyed(plan), app)?;
     }
     let operations = graphql(plan).map(quote).collect::<Vec<_>>();

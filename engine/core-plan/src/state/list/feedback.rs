@@ -590,10 +590,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             // A paint change invalidates the height tokens too. Only skip reports
             // if every live wrapper still matches its indexed extent. The next
             // report must measure normally and record the current readers.
-            let reader = self.core.reader();
             for m in list.mounted.iter() {
                 if let Child::Row(i) = m.child {
-                    let height = reader.get(m.slot?)?.frame()[3];
+                    let height = self.core.reader_frame(m.slot?)?[3];
                     if f64::from(height) != index.height(i)? {
                         return None;
                     }
@@ -687,7 +686,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let leading = f64::from(port.padding[0]);
         let trailing = f64::from(port.padding[2]);
         let body = self.core.body_font();
-        let reader = self.core.reader();
         let geometry = old.index.clone();
         let zeroes = old.zeroes.clone();
         let before = {
@@ -804,10 +802,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             for m in old.mounted.iter().filter(|_| !new_width) {
                 if let Child::Row(i) = m.child {
                     let slot = m.slot.expect("placed wrapper");
-                    let size = f64::from(reader.get(slot).expect("live wrapper").frame()[3]);
+                    let size = self.core.reader_frame(slot).expect("live wrapper")[3];
+                    let size = f64::from(size);
                     let token = index.measurement_token_at(i).expect("mounted position");
                     index.set_measured_height_at(i, token, size)?;
-                    next.measured_reads.record(i, &m.facts.reads);
+                    next.measured_reads.record(i, m.facts.reads());
                     let key = &old.row(i).identity;
                     let mut zeroes = zeroes.borrow_mut();
                     if size == 0. && !zeroes.contains(key) {

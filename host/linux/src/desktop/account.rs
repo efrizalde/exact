@@ -25,8 +25,22 @@ use std::time::{Duration, Instant};
 
 pub(super) use super::opening::Screen;
 
-pub(super) fn wait(events: &Receiver<Action>, deadline: Option<f64>, now: f64) -> Action {
-    let Some(at) = deadline else {
+pub(super) fn wait(
+    events: &Receiver<Action>,
+    frames: &UnboundedSender<Result<Frame, String>>,
+    host: &mut impl Backend,
+    now: f64,
+) -> Action {
+    if let Some(prompt) = host.recovery() {
+        let frame = Frame {
+            refusal: Some(Box::new(prompt)),
+            ..Default::default()
+        };
+        if frames.unbounded_send(Ok(frame)).is_err() {
+            return Action::End;
+        }
+    }
+    let Some(at) = host.deadline() else {
         return events.recv().unwrap_or(Action::End);
     };
     match events.recv_timeout(Duration::from_secs_f64(((at - now) / 1000.).max(0.))) {
@@ -78,6 +92,9 @@ struct Session<'a, B: LeasedBackend + 'static> {
     transport: Transport,
     endpoint: String,
     agent: ureq::Agent,
+    dev: bool,
+    prompt: u64,
+    retry_generation: Option<u64>,
 }
 
 impl<B: LeasedBackend + 'static> Session<'_, B> {
@@ -128,6 +145,22 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
             });
         }
         let outbound = self.door.take_outbound();
+        if self
+            .retry_generation
+            .is_some_and(|g| g != self.door.generation())
+        {
+            self.retry_generation = None;
+        }
+        if let Some(why) = self.door.refused_start() {
+            if self.dev || why.retry() == exact_origin_start::Retry::Never {
+                return Err(why.message());
+            }
+            // The outside engine may still say signed in. Its controls must never
+            // represent a partition that failed to open.
+            self.born = None;
+            self.view = origin::Display::default();
+            return self.dispatch_calls(Vec::new());
+        }
         let transport = self.transport;
         for step in outbound.sign_in {
             let authorize = self.authorize.clone();
@@ -206,6 +239,28 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
 }
 
 impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
+    fn recovery(&mut self) -> Option<origin::startup::Prompt> {
+        let why = self.door.refused_start()?;
+        if self.retry_generation.is_some() {
+            return None;
+        }
+        self.prompt += 1;
+        self.retry_generation = Some(self.door.generation());
+        let message = match why.why {
+            exact_origin_start::Why::Silent => {
+                "Storage is taking too long. Wait for it to finish, then retry.".into()
+            }
+            exact_origin_start::Why::Store(exact_partition_writer::Refused::Store(
+                exact_store_api::Refusal::Busy,
+            )) => "The account is still open. Close any other window using it, then retry.".into(),
+            _ => why.message(),
+        };
+        Some(origin::startup::Prompt {
+            id: self.prompt,
+            message,
+        })
+    }
+
     fn screen(&self) -> Screen {
         match &self.born {
             Some((_, live)) => Screen::Active(Arc::downgrade(live)),
@@ -269,6 +324,15 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
     }
 
     fn input(&mut self, action: Action) -> Result<(), String> {
+        if let Action::Retry(id) = action {
+            if id == self.prompt {
+                if let Some(generation) = self.retry_generation.take() {
+                    self.door.retry_start(generation);
+                    return self.settle();
+                }
+            }
+            return Ok(());
+        }
         if let Some(engine) = self.door.engine() {
             self.view.input(engine, &mut self.size, action)?;
         } else if let Action::Size(w, h) = action {
@@ -316,6 +380,7 @@ fn present(
     let (send, notices) = unbounded();
     let dialogs = browser::listen(target.clone(), notices);
     let authorize: Authorize = Arc::new(move |url| route.authorize(url, &send));
+    let dev = options.dev;
     let result = window(
         name,
         Options {
@@ -344,6 +409,7 @@ fn present(
                 font,
                 channels,
                 size,
+                dev,
                 #[cfg(feature = "script")]
                 calls,
             )
@@ -384,6 +450,7 @@ fn run<B: LeasedBackend + 'static>(
     font: text::Font,
     channels: worker::Channels,
     size: (u32, u32),
+    dev: bool,
     #[cfg(feature = "script")] calls: Option<Calls>,
 ) -> Result<(), String> {
     let transport = Transport::for_issuer(&config.auth.issuer)?;
@@ -426,6 +493,9 @@ fn run<B: LeasedBackend + 'static>(
         transport,
         endpoint,
         agent: reads::agent(),
+        dev,
+        prompt: 0,
+        retry_generation: None,
     };
     session.settle()?;
     worker::drive::<false, _>(

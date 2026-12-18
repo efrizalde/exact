@@ -252,11 +252,12 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
     );
 }
 
-/// A row in a table that declares `raises` lifts its node to at least that tier on each host;
-/// a revision that upserts or removes such a row names the node, whose tier it can change.
+/// A row raises its node unless all fields in `raises_unless` match. Even a
+/// non-raising upsert can replace a raising row, so every change names its node.
 fn raises(table: &Value, rust: &mut String, swift: &mut String) {
     let (mut held, mut named, mut uikit, mut scope_rows, mut scope_rem) =
         <[String; 5]>::default().into();
+    let mut conditions = String::new();
     let hosts = list(&table["hosts"]);
     for t in list(&table["tables"]).iter().filter(|t| {
         t["raises"].as_object().is_some_and(|raises| raises.keys().any(|host| host != "android"))
@@ -267,15 +268,31 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
             let resolved = resolve_host_tier(r, h, &format!("table `{name}` raises"));
             format!("Host::{} => Tier::{resolved},", camel(s(h)))
         });
-        if name == "PaintOrder" {
-            // Only an isolating or non-level-0 PaintOrder row (|rank| > 1, e.g. explicit z-index,
-            // or isolated == 1) raises a transparent box to a view boundary; level-0 rank == 1
-            // positioned wrappers (such as routed columns) stay viewless so navigation containment
-            // and view budgets remain unchanged.
-            w!(held, "if self.{rows}.get(&u64::from(node)).is_some_and(|(row, _)| row.rank != 1 || row.isolated != 0) {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
+        let raises = if let Some(exception) = t.get("raises_unless") {
+            let predicate = exception
+                .as_object()
+                .expect("raises_unless must name fields")
+                .iter()
+                .map(|(field, value)| {
+                    assert!(
+                        list(&t["fields"])
+                            .iter()
+                            .any(|f| f[0] == *field && matches!(s(&f[1]), "u32" | "i64")),
+                        "{name}.{field} must be an integer field"
+                    );
+                    let value = value.as_i64().expect("raises_unless expects integers");
+                    format!("row.{field} != {value}")
+                })
+                .collect::<Vec<_>>()
+                .join(" || ");
+            assert!(!predicate.is_empty(), "empty raises_unless on {name}");
+            w!(conditions, "        case .{low}:\n            let row = raw.assumingMemoryBound(to: ExactScene{name}.self).pointee\n            return {predicate}\n");
+            format!("self.{rows}.get(&u64::from(node)).is_some_and(|(row, _)| {predicate})")
         } else {
-            w!(held, "if self.{rows}.contains_key(&u64::from(node)) {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
-        }
+            w!(conditions, "        case .{low}: return true\n");
+            format!("self.{rows}.contains_key(&u64::from(node))")
+        };
+        w!(held, "if {raises} {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
         w!(named, "n.extend(self.{rows}.iter().map(|r| r.node));\nn.extend(self.removals.iter().filter(|x| x.table == Table::{name} as u32).map(|x| x.key as u32));\n");
         w!(uikit, "if t.rawValue < SceneTier.{up}.rawValue && has(.{low}) {{ t = .{up} }}\n");
         w!(scope_rows, "        for r in {rows} {{ out.append(r.node) }}\n");
@@ -293,7 +310,8 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
     };
     w!(rust, "impl Sides {{\n/// The node's tier on `host`: `own`, raised by the node's rows.\npub fn tier(&self, node: u32, host: Host, own: Tier) -> Tier {{\nlet mut t = own;\n{held}t\n}}\n}}\n\
         impl Revision {{\n/// The nodes whose rows this revision upserts or removes in a table that raises a tier.\npub fn raising(&self) -> Vec<u32> {{\nlet mut n = vec![];\n{named}n\n}}\n}}\n");
-    w!(swift, "extension ExactSceneNode {{\n    /// The node's UIKit tier, given whether it holds a row in a table: its kind's, raised by its rows.\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        var t = tier\n{uikit}        return t\n    }}\n}}\n\
+    w!(swift, "extension SceneTable {{\n    func raisesTier(_ raw: UnsafeRawPointer?) -> Bool {{\n        guard let raw else {{ return false }}\n        switch self {{\n{conditions}        default: return false\n        }}\n    }}\n}}\n\
+        extension ExactSceneNode {{\n    /// The node's UIKit tier, raised by its active rows.\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        var t = tier\n{uikit}        return t\n    }}\n}}\n\
         extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{\n        var out: [UInt32] = []\n{scope_rows}{rem_loop}        return out\n    }}\n}}\n");
 }
 
@@ -687,7 +705,7 @@ fn main() {
         generate_tier2_headers(&table);
     }
     let runtime = Runtime::from_cargo();
-    table = runtime.vectors(&table);
+    table = runtime.catalogue(&table);
     if !runtime.tier2_text {
         omit(&mut table, &["tables"], "tier2_text");
     }
@@ -750,7 +768,16 @@ impl Runtime {
         }
     }
 
-    fn vectors(&self, table: &Value) -> Value {
+    fn catalogue(&self, table: &Value) -> Value {
+        // Android's tier mask records presence alone, including for Android-only rows.
+        for row in list(&table["tables"]).iter().filter(|row| row.get("raises_unless").is_some()) {
+            assert_eq!(
+                row["raises"]["android"],
+                "Nothing",
+                "{} must not raise the Android tier",
+                s(row)
+            );
+        }
         let flavor = if self.admission {
             3
         } else if self.native {
@@ -791,7 +818,7 @@ impl Runtime {
 
 #[cfg(test)]
 pub(crate) fn selected_android(source: Value, runtime: &Runtime) -> Value {
-    let mut selected = runtime.vectors(&source);
+    let mut selected = runtime.catalogue(&source);
     runtime.filter(&mut selected);
     runtime.reader_table(selected)
 }

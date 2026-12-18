@@ -901,6 +901,7 @@ impl Turn<'_> {
         let detached = self.session.detach_leading_rows(p, edits)?;
         for (i, edit) in edits.drain(..).enumerate() {
             let c = self.session.keyed.get(p).unwrap();
+            let positioned = c.binding.render_with_position.is_some();
             let n = c.order.len();
             let mut positions = 0..0;
             match edit {
@@ -937,7 +938,7 @@ impl Turn<'_> {
                         Some(anchor.unwrap_or(p)),
                     )?;
                     if named {
-                        self.stage_row_name(id, &fields)?;
+                        self.stage_row_name::<true>(id, &fields)?;
                     }
                     let row_fields = RowFields::new(fields, is_declared, self.session, id);
                     let c = self.session.keyed.edit(p);
@@ -980,7 +981,7 @@ impl Turn<'_> {
                         self.set_text(id, &text)?;
                     }
                     if renamed {
-                        self.stage_row_name(id, &fields)?;
+                        self.stage_row_name::<false>(id, &fields)?;
                     }
                     let row_fields = RowFields::new(fields, is_declared, self.session, id);
                     let c = self.session.keyed.edit(p);
@@ -1040,15 +1041,7 @@ impl Turn<'_> {
                     positions = old.min(to)..old.max(to) + 1;
                 }
             }
-            if self
-                .session
-                .keyed
-                .get(p)
-                .unwrap()
-                .binding
-                .render_with_position
-                .is_some()
-            {
+            if positioned {
                 for pos in positions {
                     let c = self.session.keyed.edit(p);
                     let id = c.order.select_logical(pos)?;

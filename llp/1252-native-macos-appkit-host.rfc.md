@@ -758,6 +758,16 @@ activates the same text twice and checks the label beside it.
 
 A primary mouse press captures the nearest enabled listener under the pointer. A nested button owns its press. Keep the original view, node and generation through layout changes. Measure offsets from the target and client coordinates from the viewport, both from the top left in points. Safe-area padding stays in both coordinate spaces. Schedule motion on that viewport's display. Ignore releases and key loss from other windows. Discard capture when a publication hides, replaces or makes the owner inert, even if it becomes visible again before release. Cancel on presentation or dismissal of the top dialog too. Both can occur between publications. Keep the contact cancellable through the last movement, pan release and pointer up. Stop the sequence if a callback transfers input. Keep the captured cursor while dragging. From the start of release, let the view under the pointer choose the cursor, including during a synchronous update from the release handler. A literal `cursor="col-resize"` on a clear divider uses the horizontal resize cursor.
 
+Use the paragraph’s line positions for inline links. Each visible fragment
+belongs to its link control even when that control has no frame of its own.
+The viewport hit test chooses the same control for cursor updates and presses.
+Expose the union of a link’s fragments as its accessibility frame. Keep
+paragraph children in document order because their frames can be empty.
+The two pointer windows check the pointing hand on a box with `cursor="pointer"`,
+a standalone link and both lines of a wrapped link. They check adjacent
+text, activation by mouse and accessibility, and the link’s frame and
+reading order before and after a text edit.
+
 Deliver the latest motion at the next display callback, or on the next main queue turn for a hidden window. Flush any remaining motion before release. Losing key status ends a live drag once. Removal or reuse of the view invalidates capture. Deliver release to a live capture even if a toolbar has covered the point. A button press also requires that the button still owns the hit inside its hit bounds and that the pointer moved at most four points from the start. Apply the same hit check to a drag at its original mouse-down point and to spring loading at the current point (LLP 1263.003 D1 and D2).
 
 A layout `pan` selects this same path even when it is the only handler. At the first drag beyond four points, reserve horizontal movement for `pan-x` and vertical movement for `pan-y`. Start a pan only when the other axis dominates, or on either axis for automatic policy and `none`. Keep that decision until release.
@@ -2225,10 +2235,14 @@ idle scroll reports. Neither run missed a key.
 
 ## 9. Text drawing in recycled rows
 
-A text view keeps its normalized string and layout inputs. It builds styled
-text only when drawing a new image. The accessibility label comes from the
-string even before the first draw. Recycling clears the old string, layer
-contents and accessibility identifier.
+A text view keeps its normalized string and layout inputs. Drawing a new
+image builds the styled text. A paragraph with links also uses it on the
+first hit test or accessibility query at a given size, since the row
+can reuse a cached image.
+Keep the link rectangles with the view and discard them when the label
+changes. The accessibility label comes from the string even before the
+first draw. Recycling clears the old string, layer contents and
+accessibility identifier.
 
 For a Tier 1 paragraph with text children, read the leaves in document
 order from the same snapshot on every descendant edit. Resolve the

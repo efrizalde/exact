@@ -39,6 +39,8 @@ fn timestamp_bindings_match_the_runner_with_and_without_a_route() {
             let counts = [Helper::Time, Helper::Date, Helper::Day]
                 .map(|helper| html.matches(helper.source()).count());
             assert_eq!(counts, expected, "{source}");
+            let dead = unused(&html);
+            assert!(dead.is_empty(), "unused helpers {dead:?} in {source}");
         }
     }
 }

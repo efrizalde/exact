@@ -100,7 +100,10 @@ pub(super) fn text_record<const SELECT: u32>(
     site: exact_core_plan::Site,
     mut text: Text,
 ) -> Text {
-    if site.node_type == NodeType::Text as u8 && site.declaration != exact_core_plan::lists::VIEW {
+    if sites.selectable_paragraphs
+        && site.node_type == NodeType::Text as u8
+        && site.declaration != exact_core_plan::lists::VIEW
+    {
         text.selectable =
             exact_core_plan::selectable_text::<SELECT>(&sites.plan, NodesId(site.declaration))
                 as u32;

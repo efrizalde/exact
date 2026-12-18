@@ -64,6 +64,18 @@ fn seeded_account_open_observes_close_and_latest_size() {
     );
 }
 
+fn north(url: &str) -> Result<String, AuthError> {
+    let provider = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .new_agent();
+    let reply = provider.get(url).query("account", "north").call().unwrap();
+    Ok(reply.headers()["Location"].to_str().unwrap().to_owned())
+}
+
 fn signed_in(
     source: &str,
     check: impl FnOnce(&Sender<Action>, &mut Pages, Frame, u64, &SharedStore<OAuthMemoryStore>),
@@ -86,21 +98,12 @@ fn session(
         provider: _provider,
         data: _data,
     } = fixture::notebook(source).unwrap();
-    let (frames, mut pages) = unbounded();
-    let (input, events) = mpsc::channel();
-    let channels = worker::Channels {
-        scale: 1,
-        drain_on_close: true,
-        system: Default::default(),
-        entry: Default::default(),
+    let (channels, mut pages) = origin::tests::channels(
+        Default::default(),
         #[cfg(feature = "commands")]
-        commands: true,
-        #[cfg(feature = "commands")]
-        port: None,
-        frames,
-        input: input.clone(),
-        events,
-    };
+        true,
+    );
+    let input = channels.input.clone();
     let (started, active) = mpsc::channel();
     let (allow, waiting) = mpsc::channel();
     let waiting = Mutex::new(waiting);
@@ -111,15 +114,7 @@ fn session(
             .unwrap()
             .recv_timeout(Duration::from_secs(8))
             .unwrap();
-        let provider = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .proxy(None)
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build()
-            .new_agent();
-        let reply = provider.get(url).query("account", "north").call().unwrap();
-        Ok(reply.headers()["Location"].to_str().unwrap().to_owned())
+        north(url)
     });
     let store = Arc::new(SharedStore::new(OAuthMemoryStore::new()));
     #[cfg(feature = "script")]
@@ -153,6 +148,7 @@ fn session(
             font,
             channels,
             size,
+            false,
             #[cfg(feature = "script")]
             calls,
         )
@@ -751,4 +747,92 @@ fn seeded_account_script_restarts_for_the_same_login_and_keeps_the_saved_note() 
         assert!(target(&again, "Fir").is_some());
         assert_ne!(target(&again, "New note").unwrap().visit, field.visit);
     });
+}
+
+#[test]
+fn seeded_retry_only_opens_the_refused_partition_after_release() {
+    let fixture = fixture::notebook(fixture::NOTES).unwrap();
+    let store = Arc::new(SharedStore::new(OAuthMemoryStore::new()));
+    let launch = |authorize: Authorize, dev: bool| {
+        let cfg = &fixture.config;
+        let config = DoorConfig {
+            auth: cfg.auth.clone(),
+            envelope: cfg.envelope.clone(),
+            read: cfg.read,
+            base: cfg.base.clone(),
+            grants: cfg.grants.clone(),
+            url: cfg.url.clone(),
+            silent: cfg.silent,
+        };
+        let (channels, pages) = origin::tests::channels(
+            Default::default(),
+            #[cfg(feature = "commands")]
+            true,
+        );
+        let input = channels.input.clone();
+        let store = store.clone();
+        let (finished, result) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let outcome = run(
+                config,
+                &store,
+                authorize,
+                text::Font {
+                    row: 20.,
+                    round: true,
+                    description: "Sans 12".into(),
+                },
+                channels,
+                (540, 480),
+                dev,
+                #[cfg(feature = "script")]
+                None,
+            );
+            finished.send(outcome).unwrap();
+        });
+        let join = move || {
+            let outcome = result.recv_timeout(Duration::from_secs(8)).unwrap();
+            handle.join().unwrap();
+            outcome
+        };
+        (input, pages, join)
+    };
+    let (owner, mut first, running) = launch(Arc::new(north), false);
+    let sign_in = page(&mut first);
+    owner.send(Action::Presented(sign_in.receipt.id)).unwrap();
+    owner
+        .send(Action::Press(target(&sign_in, "Sign in").unwrap()))
+        .unwrap();
+    let list = wait_for(&owner, &mut first, |f| target(f, "New note").is_some());
+    owner.send(Action::Presented(list.receipt.id)).unwrap();
+    let detail = open_first(&owner, &mut first, &list);
+    owner.send(Action::Presented(detail.receipt.id)).unwrap();
+
+    let no_login: Authorize = Arc::new(|_| panic!("repeated browser login"));
+    let (_input, _pages, development) = launch(no_login.clone(), true);
+    assert!(development().unwrap_err().contains("cannot open"));
+
+    let (other, mut pages, retrying) = launch(no_login, false);
+    let prompt = |pages: &mut Pages| {
+        let frame = page(pages);
+        assert!(frame.controls.is_empty());
+        frame
+            .refusal
+            .expect("offer recovery before showing any editor")
+            .id
+    };
+    let id = prompt(&mut pages);
+    other.send(Action::Retry(id)).unwrap();
+    let next = prompt(&mut pages);
+    assert_ne!(id, next);
+    owner.send(Action::End).unwrap();
+    running().unwrap();
+
+    other.send(Action::Size(510, 470)).unwrap();
+    other.send(Action::Retry(id)).unwrap();
+    other.send(Action::Retry(next)).unwrap();
+    let restored = wait_for(&other, &mut pages, |f| target(f, "first").is_some());
+    assert_eq!(restored.size, (510, 470));
+    other.send(Action::End).unwrap();
+    retrying().unwrap();
 }

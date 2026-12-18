@@ -1244,7 +1244,7 @@ fn standalone_action_keeps_the_existing_numeric_argument_script() {
             "n1.onclick=e=>{e.stopPropagation();const v0=(s0+1);",
             "if(!isFinite(v0))return;s0=v0;",
             "n3.firstChild.data=String(s0);};const log=r._log||[];",
-            "r._log=r.onclick=null;for(const [target,e] of log)if(e instanceof Event&&e.isTrusted&&target===n1)n1.onclick(e);})();"
+            "r._log=r.onclick=null;for(const [t,e] of log)if(t===n1&&e instanceof Event&&e.isTrusted)n1.onclick(e);})();"
         )
     );
 }

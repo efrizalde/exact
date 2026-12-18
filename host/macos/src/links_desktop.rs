@@ -80,6 +80,15 @@ struct MacInlineRuns: Hashable {
     }
     swift_link!(
         swift,
+        selected.hrefs && (selected.inline_paragraphs || selected.origin),
+        "InlineLinks",
+        r#"struct MacInlineHits {
+  @inline(__always) func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
+}
+"#
+    );
+    swift_link!(
+        swift,
         selected.text_selection && selected.native_hints,
         "SelectableParagraph",
         r#"

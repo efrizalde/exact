@@ -46,43 +46,30 @@ pub(super) struct NativeTarget {
     pub host: AdmissionHost,
 }
 
-/// Select UIKit presentation policies without changing admission for other native hosts.
-pub fn emit_uikit(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    emit_uikit_with_sites(
-        p,
-        with_images,
-        tier2,
-        native,
-        scene_admission,
-        false,
-        &mut Vec::new(),
-    )
+// Both Apple archives use literal colours. Development builds select the
+// same presenters as release builds and supply their own expression bodies.
+macro_rules! apple_emitter {
+    ($name:ident, $host:ident, $development:literal) => {
+        pub fn $name(
+            p: &Plan,
+            with_images: bool,
+            tier2: bool,
+            native: bool,
+            scene_admission: bool,
+        ) -> Result<String, String> {
+            let target = Some(NativeTarget {
+                scene_admission: native.then_some(scene_admission),
+                host: AdmissionHost::$host,
+            });
+            emit_for(p, false, with_images, tier2, target, true, $development).map(|(src, _)| src)
+        }
+    };
 }
 
-/// Use the same admission and feature selection with development expression bodies.
-pub fn emit_uikit_development(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    emit_uikit_with_sites(
-        p,
-        with_images,
-        tier2,
-        native,
-        scene_admission,
-        true,
-        &mut Vec::new(),
-    )
-}
+apple_emitter!(emit_uikit, UIKit, false);
+apple_emitter!(emit_uikit_development, UIKit, true);
+apple_emitter!(emit_appkit, AppKit, false);
+apple_emitter!(emit_appkit_development, AppKit, true);
 
 /// Emit the selected archive links and identify paint bindings that lack a reader.
 pub fn emit_uikit_with_sites(
@@ -110,43 +97,6 @@ pub fn emit_uikit_with_sites(
         paint_gaps,
     )
     .map(|(src, _)| src)
-}
-
-/// Emit links with the command vocabulary and literal colours of the Mac archive.
-pub fn emit_appkit(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    appkit(p, with_images, tier2, native, scene_admission, false)
-}
-
-/// Use the same admission and feature selection with development expression bodies.
-pub fn emit_appkit_development(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    appkit(p, with_images, tier2, native, scene_admission, true)
-}
-
-fn appkit(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-    development: bool,
-) -> Result<String, String> {
-    let target = Some(NativeTarget {
-        scene_admission: native.then_some(scene_admission),
-        host: AdmissionHost::AppKit,
-    });
-    emit_for(p, false, with_images, tier2, target, true, development).map(|(src, _)| src)
 }
 
 /// Android supplies its native selection via the tool's own build configuration.

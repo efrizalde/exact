@@ -1398,9 +1398,7 @@ pub fn binding_closed_values_with<const SELECT: u32>(
 
 /// An authored press action or link can turn a label into a press target.
 pub fn has_press_action(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
-    node.handlers
-        .iter()
-        .any(|id| plan.handler(id).event == exact_plan::EventKind::Press)
+    crate::sites::press_handler(plan, node)
         || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
             b.kind == exact_plan::BindingKind::Prop && b.id == crate::vocab::PropId::Href as u16
         })

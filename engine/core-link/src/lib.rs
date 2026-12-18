@@ -23,7 +23,7 @@ pub(crate) use exact_core_plan::literal_value;
 use layout::driver;
 pub use layout::layout_link;
 mod native;
-use exact_core_plan::AdmissionHost;
+use exact_core_plan::{native_tables::NativeTables, AdmissionHost};
 pub use native::{
     admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_module_development, emit_native,
@@ -182,7 +182,7 @@ pub const DYNAMIC: Links = Links {
     )),
     theme: Some(development::dynamic_theme(exact_core_plan::THEME)),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
-    native: Some(const { &exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() }),
+    native: Some(const { &NativeTables::select::<{ u8::MAX }>().with_selection(true, true) }),
 };
 
 /// Dynamic links rejecting platform colour roles for literal-colour product admission
@@ -452,6 +452,14 @@ pub fn emit_terminal_module(p: &Plan) -> Result<String, String> {
     Ok(out)
 }
 
+fn selected(enabled: bool, link: &str) -> &str {
+    if enabled {
+        link
+    } else {
+        "None"
+    }
+}
+
 fn emit_for_with_sites(
     p: &Plan,
     terminal_surface: bool,
@@ -479,7 +487,9 @@ fn emit_for_with_sites(
     let admission = base_links.admit_on(host, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     native::require_presenters(p, native_target)?;
-    let session = exact_core_plan::needs_session(p, &admission.used, base_links.opcodes);
+    let used = &admission.used;
+    let has = |key: &str| used.contains_key(key);
+    let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
@@ -488,17 +498,13 @@ fn emit_for_with_sites(
     } else {
         driver(p, flex, grid, buttons, tier2)
     };
-    let uses_data = exact_core_plan::uses_data(p, &admission.used);
+    let uses_data = exact_core_plan::uses_data(p, used);
     let routes = match (p.router.is_some(), uses_data) {
         (false, _) => "None",
         (true, true) => "Some(exact_core_plan::ROUTES)",
         (true, false) => "Some(exact_core_plan::RouteLinks::selected::<false>())",
     };
-    let run = if session {
-        "Some(exact_core_eval::run)"
-    } else {
-        "None"
-    };
+    let run = selected(session, "Some(exact_core_eval::run)");
     let (used_overflows, list_port) = exact_core_plan::bound_overflows(p);
     let clips = if !used_overflows.is_empty() {
         if list_port {
@@ -513,7 +519,8 @@ fn emit_for_with_sites(
     };
     // Kept rows serve a keyed region; a plan whose regions are all conditional links none.
     // A navigation tab's panel beside a carried property is made by the panel link.
-    let panels = exact_core_plan::needs_columns(p) && exact_core_plan::tab_panels(p) > 0;
+    let columns = exact_core_plan::needs_columns(p);
+    let panels = columns && exact_core_plan::tab_panels(p) > 0;
     let windows = exact_core_plan::lists::uses_window(p);
     // The rows of the admission table with no unit that the plan declares: the product
     // selects those, in its table and in each link that walks a node's style bindings.
@@ -521,10 +528,10 @@ fn emit_for_with_sites(
     let choices = style_choices(p);
     let has_components = !p.component_defs.is_empty();
     let mut rows = unread | (choices & exact_core_plan::GUARD_CALLS);
-    if exact_core_plan::visibility::selected(&admission.used) {
+    if exact_core_plan::visibility::selected(used) {
         rows |= HIDDEN_TEXT;
     }
-    if with_images && admission.used.contains_key("node.Image") {
+    if with_images && has("node.Image") {
         rows |= exact_core_plan::IMAGES;
     }
     if has_components {
@@ -590,7 +597,7 @@ fn emit_for_with_sites(
         &mut edges,
         unread,
         choices,
-        exact_core_plan::needs_offset_bases(&admission.used),
+        exact_core_plan::needs_offset_bases(used),
         terminal_surface,
         style_links,
         paint_gaps,
@@ -605,16 +612,15 @@ fn emit_for_with_sites(
             .package_extensions()
             .values()
             .any(|pkg| pkg.starts_with("local/"));
+        let activity =
+            has("send.startActivity") || has("send.updateActivity") || has("send.endActivity");
         let link = if local {
             "SOURCES"
-        } else if !admission.used.contains_key("opcode.Send") {
+        } else if !has("opcode.Send") {
             "READS"
         } else {
-            let call_sends = admission.used.contains_key("send.sources")
-                || admission.used.contains_key("send.startActivity")
-                || admission.used.contains_key("send.updateActivity")
-                || admission.used.contains_key("send.endActivity");
-            match (call_sends, admission.used.contains_key("send.scheduled")) {
+            let call_sends = has("send.sources") || activity;
+            match (call_sends, has("send.scheduled")) {
                 (true, true) => "SOURCES",
                 (true, false) => "CALL_SENDS",
                 (false, true) => "SCHEDULED_HTTP_SENDS",
@@ -629,20 +635,18 @@ fn emit_for_with_sites(
             selectors.push_str(".with_pages()");
         }
         development::layout_readers(&mut selectors, &admission);
-        if terminal_surface && admission.used.contains_key("resource.exactSurface") {
+        if terminal_surface && has("resource.exactSurface") {
             selectors.push_str(".with_terminal_surface()");
         }
-        if admission.used.contains_key("resource.exactTime")
-            || admission.used.contains_key("resource.exactDelivery")
-            || admission.used.contains_key("resource.exactActivities")
-            || (!terminal_surface && admission.used.contains_key("resource.exactSurface"))
-            || admission.used.contains_key("send.startActivity")
-            || admission.used.contains_key("send.updateActivity")
-            || admission.used.contains_key("send.endActivity")
+        if has("resource.exactTime")
+            || has("resource.exactDelivery")
+            || has("resource.exactActivities")
+            || (!terminal_surface && has("resource.exactSurface"))
+            || activity
         {
             selectors.push_str(".with_host_facts()");
         }
-        if admission.used.contains_key("resource.exactPage") {
+        if has("resource.exactPage") {
             selectors.push_str(".with_page()");
         }
         data = if !selectors.is_empty() {
@@ -651,7 +655,7 @@ fn emit_for_with_sites(
             format!("Some(exact_core_plan::{link})")
         };
     }
-    let failures = exact_core_plan::needs_failure_records(&admission.used);
+    let failures = exact_core_plan::needs_failure_records(used);
     let link = match failures {
         true => "exact_core_fetch::FAILURE_RECORDS",
         false => "exact_core_fetch::FETCHES",
@@ -674,93 +678,75 @@ fn emit_for_with_sites(
             )
         }
     };
-    let theme = if p.theme.is_empty() {
-        "None"
-    } else {
-        "Some(exact_core_plan::THEME)"
-    };
+    let theme = selected(!p.theme.is_empty(), "Some(exact_core_plan::THEME)");
     let native_mask = match native_target.and_then(|target| target.scene_admission) {
         Some(admission) => exact_core_plan::native_tables::selection_for_native(p, admission),
         None => exact_core_plan::native_tables::selection(p),
     };
-    let native = match native_mask {
-        0 => "None".to_owned(),
-        mask => format!(
-            "Some(const {{ &exact_core_plan::native_tables::NativeTables::select::<{mask}>() }})"
-        ),
-    };
-    let columns = if panels {
-        "exact_core_plan::TAB_COLUMNS"
+    let selection = has("style.user_select");
+    let paragraphs = selection && exact_core_plan::uses_selectable_paragraph(p);
+    let groups = selection && exact_core_plan::uses_selection_group(p);
+    let native = if native_mask == 0 && !paragraphs && !groups {
+        "None".to_owned()
     } else {
-        "exact_core_plan::COLUMNS"
+        let mut tables =
+            format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
+        if paragraphs || groups {
+            write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
+        }
+        format!("Some(const {{ &{tables} }})")
     };
-    let columns = if exact_core_plan::needs_columns(p) {
-        format!("Some(&{columns})")
-    } else {
-        "None".into()
+    let columns = match (columns, panels) {
+        (_, true) => "Some(&exact_core_plan::TAB_COLUMNS)",
+        (true, false) => "Some(&exact_core_plan::COLUMNS)",
+        _ => "None",
     };
-    let style_column = if terminal_surface {
-        "Some(exact_core_plan::StyleColumn::Terminal)"
-    } else {
-        "None"
-    };
+    let style_column = selected(
+        terminal_surface,
+        "Some(exact_core_plan::StyleColumn::Terminal)",
+    );
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES) | providers;
-    if exact_core_plan::needs_property_words(p) {
-        property_mask |= exact_core_plan::PROPERTY_WORDS;
-    }
-    if admission.used.contains_key("node.List") {
-        property_mask |= exact_core_plan::LISTS;
-    }
-    if admission.used.contains_key("layout.button-text-direction") {
-        property_mask |= exact_core_plan::CENTERED_CAPTION;
-    }
-    if windows {
-        property_mask |= exact_core_plan::WINDOWS;
-    }
-    if p.handlers.iter().any(|h| {
-        matches!(
-            h.event,
-            exact_plan::EventKind::Scroll | exact_plan::EventKind::Scrollend
-        )
-    }) {
-        property_mask |= exact_core_plan::SCROLL_ACTIONS;
-    }
-    if delivers {
-        property_mask |= exact_core_plan::DELIVERED;
-    }
-    // The navigation choices, by what the plan sets and declares.
-    property_mask |= rows | exact_core_plan::native_bar(p) | exact_core_plan::tabs(p);
-    if exact_core_plan::needs_paint_order(&admission.used) {
-        property_mask |= exact_core_plan::PAINT_ORDER;
-    }
-    if admission
-        .used
-        .contains_key(exact_core_plan::POSITIONED_VIEWPORT_GEOMETRY)
-    {
-        property_mask |= exact_core_plan::VIEWPORT_MINIMA;
-    }
-    if !p.timers.is_empty() {
-        property_mask |= exact_core_plan::TIMERS;
-    }
-    if !p.resource_pages.is_empty() {
-        property_mask |= exact_core_plan::PAGINATED;
-    }
-    if p.uses_components_format() {
-        property_mask |= exact_core_plan::DECODE_COMPONENTS;
-    }
-    if plan_uses_host_commands(p)
-        || (matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit)
-            && (plan_uses_element_scroll(p)
-                || admission.used.contains_key("command.share")
-                || admission.used.contains_key("command.openURL")))
-    {
-        property_mask |= exact_core_plan::HOST_COMMANDS;
-    }
-    if exact_core_plan::sets_root_font(&admission.used) {
-        property_mask |= exact_core_plan::ROOT_FONT;
-    }
+    use exact_core_plan as plan;
+    use exact_plan::EventKind::{Scroll, Scrollend};
+    let mut property_mask = layout_mask
+        | (choices & DISPLAY_CHOICES)
+        | providers
+        | rows
+        | plan::native_bar(p)
+        | plan::tabs(p);
+    let mut select = |bit, needed| {
+        if needed {
+            property_mask |= bit;
+        }
+    };
+    select(plan::PROPERTY_WORDS, plan::needs_property_words(p));
+    select(plan::LISTS, has("node.List"));
+    select(plan::CENTERED_CAPTION, has("layout.button-text-direction"));
+    select(plan::WINDOWS, windows);
+    select(
+        plan::SCROLL_ACTIONS,
+        p.handlers
+            .iter()
+            .any(|h| matches!(h.event, Scroll | Scrollend)),
+    );
+    select(plan::DELIVERED, delivers);
+    select(plan::PAINT_ORDER, plan::needs_paint_order(used));
+    select(
+        plan::VIEWPORT_MINIMA,
+        has(plan::POSITIONED_VIEWPORT_GEOMETRY),
+    );
+    select(plan::TIMERS, !p.timers.is_empty());
+    select(plan::PAGINATED, !p.resource_pages.is_empty());
+    select(plan::DECODE_COMPONENTS, p.uses_components_format());
+    let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
+    select(
+        plan::HOST_COMMANDS,
+        plan_uses_host_commands(p)
+            || apple
+                && (plan_uses_element_scroll(p) || has("command.share") || has("command.openURL")),
+    );
+    select(plan::ROOT_FONT, plan::sets_root_font(used));
     writeln!(
         out,
         "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::new({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
@@ -1211,7 +1197,6 @@ fn style_entries(
     if !styled {
         return None;
     }
-    let selected = |enabled, item| if enabled { item } else { "None" };
     let borders = selected(borders, "Some(exact_core_plan::read_border)");
     let scalar = arms.is_empty() && metrics.is_empty() && !open_scalar;
     let named = match (named, lengths, body) {

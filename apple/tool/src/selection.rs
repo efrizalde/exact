@@ -532,6 +532,7 @@ fn selects_style(plan: &exact_plan::Plan, selects: impl Fn(StyleId) -> bool) -> 
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
             && !exact_core_plan::visibility::declaration(&b)
+            && (b.id != StyleId::UserSelect as u16 || exact_core_plan::selection_binding(plan, &b))
             && StyleId::from_bit(b.id.into()).is_some_and(&selects)
     })
 }

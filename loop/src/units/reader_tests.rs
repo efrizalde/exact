@@ -241,6 +241,17 @@ fn blocking_rows_retain_their_inputs_from_the_pooled_selection() {
         .gate
         .iter()
         .any(|i| units.units[*i].check == "cargo test -p exact-piece-table"));
+
+    for path in ["apple/swift/TextSelection.swift", "apple/swift/TextSelectionLayout.swift"] {
+        let selected = units.select(&[path.into()].into(), |_| false, false, None);
+        assert!(
+            selected.hourly.iter().any(|(index, _)| {
+                let row = &units.units[*index];
+                row.id == "apple-tool-text-styles-ignored" && units.reads(row, path, None).is_some()
+            }),
+            "{path} must select the native typography test"
+        );
+    }
 }
 
 #[test]

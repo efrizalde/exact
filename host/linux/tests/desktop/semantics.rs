@@ -405,3 +405,36 @@ fn seeded_single_child_keeps_sibling_storage_inline() {
         Some(label.upcast_ref::<Widget>())
     );
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_desktop_roles_republish_a_retained_label() {
+    let mut controls = directory();
+    let item = controls.iter_mut().find(|c| c.name == "Express").unwrap();
+    let mut native = mount(item);
+    let label = gtk4::AccessibleProperty::Label;
+    let has_label = |w: &Widget| gtk4::test_accessible_has_property(w, label);
+    for title in ["Express", "Décembre 🚆", "عودة"] {
+        native.widget.reset_property(label);
+        assert!(!has_label(&native.widget));
+        item.name = title.to_owned();
+        item.meta.destructive = title == "Express";
+        item.state = if title == "عودة" {
+            state::SELECTED
+        } else {
+            0
+        };
+        assert!(native.reusable(item));
+        native.apply(item, 0, &mut Default::default());
+        assert!(has_label(&native.widget));
+        assert_eq!(native.widget.accessible_role(), Ar::TreeItem);
+        assert_eq!(
+            native.widget.has_css_class("destructive-action"),
+            title == "Express"
+        );
+        assert_eq!(
+            native.widget.has_css_class("suggested-action"),
+            title == "عودة"
+        );
+    }
+}

@@ -1253,9 +1253,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
-                && !(uikit && (uikit_inert(p, &n, &b) || selectable_group(p, node_id, &b)))
+                && !(uikit && uikit_inert(p, &n, &b))
+                && !(uikit
+                    && links.native.is_some_and(|n| n.selection_groups)
+                    && selectable_group(p, node_id, &b))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
-                && !((host == AdmissionHost::AppKit || uikit)
+                && !(apple
+                    && links.native.is_some_and(|n| n.selectable_paragraphs)
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, node_id)
                     && is_leaf(i)

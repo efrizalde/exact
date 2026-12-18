@@ -131,13 +131,6 @@ struct MeasuredReads {
 }
 
 impl MeasuredReads {
-    fn cleared() -> Self {
-        Self {
-            reset: true,
-            ..Self::default()
-        }
-    }
-
     fn settle(&mut self) {
         self.toggled.clear();
         self.reset = false;
@@ -151,7 +144,12 @@ impl MeasuredReads {
         if reads.is_empty() {
             return;
         }
-        self.rows.put(row as u64, Rc::new(reads.clone()));
+        // A report visits the window in order. Neighbors often read the same cells.
+        let shared = match self.rows.get(row.saturating_sub(1) as u64) {
+            Some(old) if **old == *reads => old.clone(),
+            _ => Rc::new(reads.clone()),
+        };
+        self.rows.put(row as u64, shared);
         for &cell in reads {
             let count = self.cells.get(cell as u64).copied().unwrap_or(0);
             self.cells.put(cell as u64, count + 1);
@@ -561,7 +559,7 @@ impl List {
                 live,
                 limit.saturating_sub(list.bytes),
             )?;
-            list.body_reads.extend(&rendered.facts.reads);
+            list.body_reads.extend(rendered.facts.reads());
             list.bytes = list.charge_row(list.bytes, rendered.facts.bytes, limit)?;
             nodes.push(rendered.node);
             mounted.push(Mounted {
@@ -1060,7 +1058,10 @@ impl List {
         Ok(())
     }
     fn invalidate(&mut self, index: &mut SizeIndex) -> Result<(), IndexError> {
-        self.measured_reads = MeasuredReads::cleared();
+        self.measured_reads = MeasuredReads {
+            reset: true,
+            ..MeasuredReads::default()
+        };
         #[cfg(test)]
         {
             self.whole_invalidations += 1;
@@ -1360,7 +1361,7 @@ impl List {
                 }
                 held.unwrap().facts.clone()
             };
-            self.body_reads.extend(&facts.reads);
+            self.body_reads.extend(facts.reads());
             mounted.push(Mounted { child, slot, facts });
         }
         tree::place(

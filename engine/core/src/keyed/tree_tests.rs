@@ -42,6 +42,65 @@ fn row_storage_reserves_the_declared_fields_together() {
 }
 
 #[test]
+fn an_unnamed_row_only_needs_a_clear_after_a_name() {
+    use crate::scene_delta::{PropertyWrite, StringProperty::TestId};
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let fields = |key: &str, name: Option<&str>| {
+        Row {
+            key: key.into(),
+            text: Some(String::from("Title")),
+            test_id: name.map(String::from),
+        }
+        .fields(
+            String::as_str,
+            [Scalar::U32(1), Scalar::U32(LayoutKind::Text as u32)],
+        )
+    };
+    let rows = |a, b| vec![fields("a", a), fields("b", b)];
+    let parent = session
+        .turn(|turn| {
+            let p = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            attach(turn, p)?;
+            turn.replace_keyed(p, rows(None, Some("named")))?;
+            assert!(!turn.session.scratch.writes.iter().any(|w| matches!(
+                w,
+                crate::journal::Write::Property(_, PropertyWrite::String(TestId, None))
+            )));
+            Ok(p)
+        })
+        .unwrap();
+    let ids = session
+        .collection(parent)
+        .unwrap()
+        .iter()
+        .collect::<Vec<_>>();
+    let name = |core: &CoreSession, i: usize| {
+        core.reader()
+            .get(ids[i])
+            .unwrap()
+            .properties
+            .owned(TestId)
+            .unwrap()
+    };
+    assert_eq!(name(&session, 0), None);
+    assert_eq!(name(&session, 1).as_deref(), Some("named"));
+    session
+        .turn(|turn| turn.replace_keyed(parent, rows(Some(""), None)))
+        .unwrap();
+    assert_eq!(name(&session, 0).as_deref(), Some(""));
+    assert_eq!(name(&session, 1), None);
+}
+
+#[test]
 fn borrowed_comparison_rejects_each_changed_child_scalar() {
     let node = Node {
         row: Row {

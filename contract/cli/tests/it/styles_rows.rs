@@ -517,26 +517,35 @@ component A:
     assert_eq!(row(&r, "bound", Width), written);
 }
 
-/// CSS `user-select` (LLP 1115.000 D11.6): `text` and `all` are honoured
-/// where a host has text selection (the web, macOS, iOS) and are on the
-/// node that says them, not inherited on the wire, since each host resolves
-/// `auto` from what is above. `contain`, which no native presenter has, is
-/// refused by name.
+/// Each host resolves selection inheritance. The wire keeps `text` and
+/// `all` on the nodes that declare them (LLP 1115.000 D11.6).
 #[test]
 fn user_select_text_and_all_compile_and_contain_is_refused_by_name() {
+    use contract::resolved_use::UseViews;
+    use exact_kernel_style::{StyleId, StyleProps};
+    use exact_plan::{BindingKind, Plan};
+
     let source = "component App\n  view\n    column\n      column user-select=\"text\" testId=\"prose\"\n        text \"x\" testId=\"said\"\n      text \"y\" testId=\"unsaid\"\n      text testId=\"para\"\n        text \"Folder: \"\n        text \"/tmp\" user-select=\"all\" testId=\"whole\"\n";
     let plan = contract::bake(contract::compile(source).unwrap(), NoData).unwrap();
-    let runner = Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
+    let plan = Plan::decode(&plan.encode()).unwrap();
+    let views = UseViews::new(&plan);
     let select = |id: &str| {
-        let key = runner.kernel().find_by_test_id(id)[0];
-        runner.kernel().node_by_key(key).unwrap().style.user_select
+        let node = views
+            .nodes()
+            .find(|n| n.test_id().as_deref() == Some(id))
+            .unwrap();
+        let mut style = StyleProps::default();
+        for binding in node
+            .bindings()
+            .filter(|b| b.kind == BindingKind::Style && b.id == StyleId::UserSelect as u16)
+        {
+            let value = node.literal_value(binding.expr).unwrap();
+            exact_plan_kernel_helpers::bridge::set_binding_style(
+                &mut style, &binding, &value, &plan,
+            )
+            .unwrap();
+        }
+        style.user_select
     };
     assert_eq!(select("prose"), exact_kernel_style::UserSelect::Text);
     assert_eq!(select("said"), exact_kernel_style::UserSelect::Auto);
