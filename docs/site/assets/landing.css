@@ -118,21 +118,10 @@ html:not([data-boot-ms]) #landing [data-testid="agent-prompt"] button { visibili
   line-height: 1.55;
   color: light-dark(#74777b, #90949c);
 }
-#landing-footer {
-  width: 100%;
-  max-width: 640px;
-  margin: 64px auto 0;
-  color: var(--muted);
-}
-#landing-art { position: relative; overflow: hidden; }
-#landing-art svg { display: block; width: 100%; height: auto; }
-#landing-art path { stroke: light-dark(#e4e5e7, #303238); }
-#landing-art path:last-child { stroke: light-dark(#45484b, #c5c8ce); stroke-width: 1.1; stroke-linecap: round; }
 @media (max-width: 600px) {
   #landing { padding-top: 36px; font-size: 14px; }
   #landing-intro { margin-top: 72px; }
   #landing [data-testid="agent-prompt"] { margin-top: 40px; padding: 16px; }
-  #landing-footer { margin-top: 44px; }
 }
 @media (max-width: 390px) { #landing { padding-inline: 20px; } }
 @keyframes landing-trace { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
@@ -147,7 +136,6 @@ html:not([data-boot-ms]) #landing [data-testid="agent-prompt"] button { visibili
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
-@keyframes landing-sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 @media (prefers-reduced-motion: no-preference) {
   #landing-wordmark svg { animation: landing-settle 450ms cubic-bezier(.76,0,.24,1) 1550ms both; }
   #landing-wordmark path { stroke-dasharray: 1; animation: landing-trace 275ms ease-out 50ms both; }
@@ -164,16 +152,4 @@ html:not([data-boot-ms]) #landing [data-testid="agent-prompt"] button { visibili
   #landing-actions:focus-within { animation: none; }
   #landing-platforms { animation-delay: 1150ms; }
   #landing-thumb { transition: transform 180ms ease; }
-  #landing-art.in-view path:last-child {
-    stroke-dasharray: 1;
-    animation: landing-trace 2s cubic-bezier(.4,0,.2,1) both;
-  }
-  #landing-art.in-view::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(110deg, transparent 15%, currentColor 50%, transparent 85%);
-    opacity: .07;
-    animation: landing-sheen 2400ms ease 1600ms both;
-  }
 }

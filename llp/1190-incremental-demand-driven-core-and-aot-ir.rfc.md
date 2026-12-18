@@ -690,6 +690,15 @@ each load.
 
 A native button can own a conditional caption, including the only region on a page. The button keeps its identity and press target as the branch changes. A symbol occupies its declared position beside the title and has no independent layout box. Removing it drops its size. A late measurement from an earlier mount cannot resize a replacement. Contract still checks the possible captions and refuses repeated children. Check `cargo test -p exact-core-engine --test layout_env_1245 a_native_button_owns_its_only_conditional_region`.
 
+Admission keeps four bytes per box for checks that read other nodes.
+Binding facts occupy pages of up to 4,096 slots. Each slot holds a two-byte
+index into the page's checked results. A property can reuse a result only
+when all its facts match. Each wire binding keeps its own counts and sites.
+An overflow binding reports a missing link at its first use, even when
+another binding shares its result. In the repeated caption test, moving a
+caption across the page boundary preserves the verdict and costs at most
+four bytes of extra allocation per added binding on average.
+
 A region forest validates each distinct bytecode body once, including bodies
 in closed arms. Fields, subjects, keys, local initializers and component
 arguments share the steps selected on first use. String literals share an

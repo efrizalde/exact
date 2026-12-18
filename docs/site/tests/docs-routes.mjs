@@ -43,16 +43,12 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await headingInView(page);
   }));
 
-  test('the landing page keeps the spiral drawn with reduced motion and remembers its theme', () => withPage({ reducedMotion: 'reduce', colorScheme: 'light' }, async page => {
+  test('the landing page respects reduced motion and remembers its theme', () => withPage({ reducedMotion: 'reduce', colorScheme: 'light' }, async page => {
     await visit(page, '/');
-    const art = page.locator('#landing-art');
-    await art.scrollIntoViewIfNeeded();
-    expect(await art.locator('canvas').count()).toBe(0);
-    const curve = art.locator('path').last();
-    expect(await curve.evaluate(el => {
-      const style = getComputedStyle(el);
-      return [style.strokeDashoffset, style.animationName, getComputedStyle(document.querySelector('#landing-copy')).animationName];
-    })).toEqual(['0px', 'none', 'none']);
+    expect(await page.locator('#landing > :last-child').getAttribute('data-testid')).toBe('agent-prompt');
+    expect(await page.locator('#landing-wordmark svg, #landing-copy').evaluateAll(elements =>
+      elements.map(el => getComputedStyle(el).animationName)
+    )).toEqual(['none', 'none']);
     const toggle = page.getByRole('switch', { name: 'Dark mode' });
     expect(await toggle.getAttribute('aria-checked')).toBe('false');
     await toggle.click();

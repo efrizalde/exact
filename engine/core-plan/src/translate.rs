@@ -15,6 +15,7 @@ use exact_core::{
 };
 use exact_plan::{NodesId, Plan, StrId};
 
+#[derive(PartialEq)]
 pub(super) enum Binding {
     Text(StrId),
     NoLayout,

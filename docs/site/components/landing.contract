@@ -48,6 +48,3 @@ component Landing:
               image "symbol:icon.copy" aria-hidden=true width=13 height=13
               text "Copy prompt"
           text prompt.text testId="agent-prompt-text"
-      view id="landing-footer":
-        view id="landing-art" aria-hidden=true:
-          Spiral()

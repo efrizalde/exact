@@ -16,6 +16,7 @@ pub struct Package {
     package: String,
     id: String,
     library: String,
+    local_work: Option<PathBuf>,
 }
 
 impl Package {
@@ -65,6 +66,7 @@ impl Package {
             .and_then(|t| t["name"].as_str())
             .ok_or_else(|| format!("Give {package} a Rust library target (lib or rlib)."))?;
         Ok(Self {
+            local_work: None,
             manifest,
             package: package.to_owned(),
             id: local["id"]
@@ -75,6 +77,11 @@ impl Package {
         })
     }
 
+    /// Keep arbitrary workspace build scripts and path dependencies local to this app.
+    pub fn local_target(&mut self, work: &Path) {
+        self.local_work = Some(work.to_owned());
+    }
+
     pub(super) fn link(
         &self,
         out: &Path,
@@ -83,7 +90,10 @@ impl Package {
         archive: &mut Command,
         recipe: &mut Vec<String>,
     ) -> Result<()> {
-        let directory = out
+        let directory = self
+            .local_work
+            .as_deref()
+            .unwrap_or(out)
             .canonicalize()
             .map_err(|e| e.to_string())?
             .join("rust-mac-data");
@@ -105,7 +115,11 @@ impl Package {
             "--config",
             "profile.release.panic=\"abort\"",
             "--config",
-            "profile.release.lto=\"fat\"",
+            if self.local_work.is_some() {
+                "profile.release.lto=\"off\""
+            } else {
+                "profile.release.lto=\"fat\""
+            },
             "--config",
             "profile.release.build-override.strip=false",
         ]);
@@ -115,7 +129,27 @@ impl Package {
         }
         let messages = catalogue::run_recipe_command(&root(), command, "cargo", &args)?;
         let mut directories = BTreeSet::new();
-        let (library, revision) = self.artifacts(&messages, &mut directories)?;
+        let (mut library, revision) = self.artifacts(&messages, &mut directories)?;
+        // Cargo fingerprints rustflags for every dependency. The slot lock protects
+        // this fresh alias until link. Session tracks the store path and rlib digest.
+        if self.local_work.is_some() {
+            let imports = out.join("imports/data");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&directory, &imports).map_err(|e| e.to_string())?;
+            library = import_path(&directory, &imports, &library)?;
+            directories = directories
+                .iter()
+                .map(|path| import_path(&directory, &imports, path))
+                .collect::<Result<_>>()?;
+            recipe.extend(strings(&[
+                "--config",
+                "profile.release.lto=\"off\"",
+                "--config",
+                "profile.release.package.exact-apple-session.codegen-units=16",
+                "--config",
+                "profile.release.package.exact-apple-inputs.codegen-units=16",
+            ]));
+        }
         let mut flags = vec![
             "--extern".to_string(),
             format!("{}={}", self.library, path_text(&library)?),
@@ -186,6 +220,13 @@ impl Package {
     }
 }
 
+fn import_path(root: &Path, imports: &Path, path: &Path) -> Result<PathBuf> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "store artifact outside target")?;
+    Ok(imports.join(relative))
+}
+
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| "Mac store paths must be UTF-8".into())
@@ -196,10 +237,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn store_imports_reject_artifacts_outside_the_locked_target() {
+        let root = Path::new("/app/data");
+        let imports = Path::new("/slot/imports/data");
+        assert_eq!(
+            import_path(root, imports, Path::new("/app/data/deps")).unwrap(),
+            imports.join("deps")
+        );
+        assert!(import_path(root, imports, Path::new("/other/data/deps")).is_err());
+    }
+
+    #[test]
     fn seeded_store_rejects_another_packages_library_and_tracks_its_inputs() {
         let root = tempfile::tempdir().unwrap();
         let library = root.path().join("libjournal.rlib");
         let module = Package {
+            local_work: None,
             manifest: root.path().join("Cargo.toml"),
             package: "journal".into(),
             id: "local".into(),

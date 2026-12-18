@@ -84,15 +84,6 @@
       applyTheme(dark() ? 'light' : 'dark');
       updateSwitch();
     });
-    const footerArt = document.getElementById('landing-art');
-    if (footerArt && 'IntersectionObserver' in window) {
-      const observer = new IntersectionObserver(([entry]) => {
-        if (!entry.isIntersecting) return;
-        entry.target.classList.add('in-view');
-        observer.disconnect();
-      }, { threshold: 0.2 });
-      observer.observe(footerArt);
-    }
   }
 
   let copySeq = 0;

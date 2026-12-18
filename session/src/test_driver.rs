@@ -829,7 +829,8 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
             Event::Text { node, text }
         }
         Step::Back { .. } => Event::Back,
-        Step::Clock { arg, .. } if arg == "data" || arg == "settle" => return settle(client),
+        Step::Clock { arg, .. } if arg == "data" => return settle(client),
+        Step::Clock { arg, .. } if arg == "settle" => return clock_settle(client, step),
         Step::Clock { arg, .. } if arg.starts_with("until ") => {
             return clock_until(client, arg);
         }
@@ -903,6 +904,27 @@ fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
         ));
     }
     Err(refused())
+}
+
+fn clock_settle(client: &Client, step: &Step) -> Result<(), String> {
+    let mut rounds = 0;
+    loop {
+        settle(client)?;
+        let Answer::TestDeadline(next) = call(client, Op::TestDeadline)? else {
+            return Err("the session did not return its next deadline".into());
+        };
+        let Some(next) = next?.filter(|d| d.at_ms <= d.now_ms + 1.) else {
+            return Ok(());
+        };
+        if rounds == 16 {
+            return Err(format!(
+                "After {rounds} rounds of `clock settle`, work is still due within 1 ms. Use `clock +N` to advance explicitly."
+            ));
+        }
+        let by_ms = Some((next.at_ms - next.now_ms).max(0.));
+        post(client, step, Event::Clock { by_ms })?;
+        rounds += 1;
+    }
 }
 
 /// The parser writes the scalar as JSON. It can itself contain ` == ` or ` within `.

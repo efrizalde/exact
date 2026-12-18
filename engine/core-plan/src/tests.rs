@@ -8,6 +8,8 @@ mod admission_tests;
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
 mod grid;
+#[path = "inspection_tests.rs"]
+mod inspection_tests;
 #[path = "paint_tests.rs"]
 mod paint_tests;
 

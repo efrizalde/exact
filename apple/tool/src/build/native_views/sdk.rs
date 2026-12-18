@@ -56,6 +56,10 @@ fn unique(map: &mut BTreeMap<String, PathBuf>, path: &Path, kind: &str) -> Resul
 }
 
 impl Graph {
+    pub(super) fn has_packages(&self) -> bool {
+        !self.packages.is_empty()
+    }
+
     pub(super) fn select(&mut self, provider: &Path) -> Result<(), String> {
         for package in entries(&provider.join("SDK"))? {
             let manifest = package.join("Package.swift");
