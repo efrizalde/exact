@@ -206,13 +206,8 @@ pub(crate) use canvas::{app_canvas, app_drawers_requested, resident_canvas, Canv
 
 pub fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
     use exact_plan::{Opcode, StrId};
-    let [op, index @ .., ret] = plan.read_code(plan.code(expr)).0 else {
-        return None;
-    };
-    if *op != Opcode::Str as u8 || *ret != Opcode::Return as u8 {
-        return None;
-    }
-    Some(plan.str(StrId(u32::from_le_bytes(index.try_into().ok()?))))
+    let (body, _) = plan.read_code(plan.code(expr));
+    exact_core_plan::direct(body, Opcode::Str).map(|index| plan.str(StrId(index)))
 }
 
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
@@ -545,15 +540,8 @@ pub fn inline_paragraphs(plan: &exact_plan::Plan) -> bool {
 
 /// A leaf's authored state is already applied by the accessibility presenter.
 pub(crate) fn accessibility_hidden(plan: &exact_plan::Plan) -> bool {
-    container_nodes(plan).any(|parent| {
-        props(
-            plan,
-            &plan.node(parent),
-            PropId::AccessibilityElementsHidden,
-        )
-        .next()
-        .is_some()
-    })
+    let hidden = PropId::AccessibilityElementsHidden;
+    container_nodes(plan).any(|id| props(plan, &plan.node(id), hidden).next().is_some())
 }
 
 /// A dynamic role can produce a heading; the property id comes from the kernel table.
@@ -1123,15 +1111,10 @@ pub fn header_search(plan: &exact_plan::Plan) -> bool {
 }
 
 pub fn navigation_chrome(plan: &exact_plan::Plan) -> bool {
+    use PropId::{NavigationBar, NavigationScroll, ViewportFit};
     plan.router.is_some()
-        && (native_property(
-            plan,
-            &[
-                PropId::NavigationBar,
-                PropId::NavigationScroll,
-                PropId::ViewportFit,
-            ],
-        ) || hears(plan, &[exact_plan::EventKind::Navigate]))
+        && (native_property(plan, &[NavigationBar, NavigationScroll, ViewportFit])
+            || hears(plan, &[exact_plan::EventKind::Navigate]))
 }
 pub fn local_drops(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Dragenter, Dragleave, Dragover};
