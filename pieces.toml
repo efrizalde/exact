@@ -4361,6 +4361,7 @@ grow = [
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
   [70, "Keep AppKit field materials behind their editors through appearance, size and order changes (LLP 1252 D3)."],
   [66, "Use the lines from the Apple snapshot reader to draw Markdown runs alone and inside paragraphs (LLP 1186.005 D1)."],
+  [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
 ]
 
 [[piece]]

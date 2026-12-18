@@ -1,4 +1,4 @@
-//! `exact feedback`: Authoring Diaries v2 cross-ecosystem handler (snapback6 LLP 5000.033 Phase 2).
+//! `exact feedback` records and submits Authoring Diaries v2 entries (LLP 1172.025 A10).
 //!
 //! Runs strictly in developer tooling (`exact-cli`), zero app-runtime overhead (P9), zero
 //! process-wide mutable state (P12).

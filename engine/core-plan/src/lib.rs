@@ -373,7 +373,7 @@ impl Links {
                 .or_else(|| {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText"))
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
@@ -390,11 +390,9 @@ impl Links {
 
     /// A target admits a wake holder only alongside its selected consumer (LLP 1172.008.001).
     fn wake_lookup(self, host: AdmissionHost, key: &str) -> Option<Lower> {
+        use AdmissionHost as H;
         (support::WAKE_ROWS
-            && matches!(
-                host,
-                AdmissionHost::UIKit | AdmissionHost::AndroidCanvas | AdmissionHost::Portable
-            )
+            && matches!(host, H::UIKit | H::AppKit | H::AndroidCanvas | H::Portable)
             && self.property_mask & WAKELOCK != 0
             && key == support::WAKELOCK_KEY)
             .then_some(support::WAKELOCK_COLUMN)

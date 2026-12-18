@@ -67,6 +67,10 @@ component App:
       selectText("subject")
     elif keyName == "m":
       selectText("note")
+    elif keyName == "r":
+      selectText("subject")
+      setRangeText("subject", "a🌊z")
+      setRangeText("subject", "🌴", 1, 3, "select")
     else:
       events = events + keyName
   action search:

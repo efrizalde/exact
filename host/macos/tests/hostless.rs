@@ -1104,7 +1104,7 @@ fn macos_wave5_dogfood_regressions_hold() {
     let origin = read("swift/OriginStartup.swift");
     let scroll = read("swift/Scroll.swift");
     let session = read("swift/SessionView.swift");
-    let snapshot = read("swift/Snapshot.swift");
+    let snapshot = include_str!("../../../apple/scene/SceneReads.swift");
     let video = read("swift/VideoView.swift");
     let build_rs = read("src/build.rs");
 

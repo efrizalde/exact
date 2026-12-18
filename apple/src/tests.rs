@@ -1123,7 +1123,7 @@ fn the_wake_record_follows_the_committed_result() {
     )
     .unwrap();
     let boot = Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured));
-    if cfg!(exact_host_appkit) {
+    if cfg!(all(exact_host_appkit, not(exact_wakelock))) {
         assert!(matches!(boot, Err(message) if message.contains("prop.wakelock")));
         return;
     }

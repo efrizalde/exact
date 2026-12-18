@@ -321,7 +321,7 @@ pub(super) fn check_source(
             } else {
                 exact_core_link::dynamic_images(column)
                     .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan))
-                    .with_wakelock(matches!(host, "ios" | "android"))
+                    .with_wakelock(matches!(host, "ios" | "macos" | "android"))
             };
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,

@@ -424,8 +424,8 @@ pub const DECODE_COMPONENTS: u32 = 2;
 /// The product links a module writer for committed clipboard calls. The
 /// run link independently selects STATEFUL at this position in the engine mask.
 pub const CLIPBOARD_WRITER: u32 = 4;
-/// The product links a consumer of the session's wake result: a UIKit host, or a hostless
-/// test that asserts it (LLP 1172.008.001 D2). Admission-only; the style link selects
+/// The product links a consumer of the session's wake result (LLP 1172.008.001 D2).
+/// This bit controls admission only. The style link selects
 /// STYLED at this position in the engine mask.
 pub const WAKELOCK: u32 = 8;
 /// Admission only. BOUND_STYLE takes this position in the executable selection.

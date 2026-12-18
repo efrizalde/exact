@@ -34,7 +34,7 @@ class SectionScroll: SectionScrollBase {
     let owner = UInt32(tag)
     var next: [Header] = []
     for section in snapshot.children(owner) {
-      guard let id = snapshot.children(section).first,
+      guard let id = snapshot.firstChild(section),
         let header = snapshot.node(id), header.flags & SceneFlag.stickyTopHeader != 0,
         let container = snapshot.node(section), let view = host.views[id],
         let parent = host.views[section], parent.superview === self, view.superview === parent
