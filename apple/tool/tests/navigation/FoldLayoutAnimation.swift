@@ -536,6 +536,7 @@ extension FoldHostProbeMain {
       let dragRecognizer = NSObject()
       let otherView = UIView(frame: CGRect(x: 10, y: 10, width: 120, height: 80))
       hostView.addSubview(otherView)
+      let clock = FoldClock(hostView.layer)
       let replacementPaint = CALayer()
       replacementPaint.frame = CGRect(x: 235.5, y: 100, width: 480, height: 400)
       hostView.layer.addSublayer(replacementPaint)
@@ -620,16 +621,9 @@ extension FoldHostProbeMain {
           && sheetView.layer.animation(forKey: "position") == nil,
         "pre-commit second Y-only fold dropped or restarted horizontal springs while held"
       )
-      // Wait for real intermediate presentation width, then deliver another Y-only fold mid-flight.
-      var sawHeldMidFlight = false
-      for _ in 0..<25 {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.015))
-        if let pw = replacementPaint.presentation()?.bounds.width, pw > 431 && pw < 479 {
-          sawHeldMidFlight = true
-          break
-        }
-      }
-      check(sawHeldMidFlight, "held paint never reached intermediate width for mid-flight check")
+      check(
+        clock.intermediate(replacementPaint, above: 431, below: 479) != nil,
+        "held paint never reached intermediate width for mid-flight check")
       host.capturePaint(
         for: hostView, enabled: true, views: [40: sheetView], layers: [40: replacementPaint],
         sample: flatSample)
@@ -720,17 +714,9 @@ extension FoldHostProbeMain {
           && policyView.layer.animation(forKey: "exact.fold.bounds.size.width") === policyViewW,
         "pre-commit height-policy Y-only fold restarted horizontal springs"
       )
-      // Mid-flight at observed intermediate width: third Y-only fold keeps all 4 scalars and
-      // tracks uninterrupted controlPaint's X and width through settlement.
-      var sawPolicyMid = false
-      for _ in 0..<25 {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.015))
-        if let pw = policyPaint.presentation()?.bounds.width, pw > 456 && pw < 479 {
-          sawPolicyMid = true
-          break
-        }
-      }
-      check(sawPolicyMid, "height-policy paint never reached intermediate width")
+      check(
+        clock.intermediate(policyPaint, above: 456, below: 479) != nil,
+        "height-policy paint never reached intermediate width")
       host.capturePaint(
         for: hostView, enabled: true, views: [60: policyView], layers: [60: policyPaint],
         sample: postureOnlySample)
@@ -754,13 +740,14 @@ extension FoldHostProbeMain {
           && policyView.layer.animation(forKey: "exact.fold.bounds.size.width") === policyViewW,
         "mid-flight height-policy Y-only fold restarted horizontal springs"
       )
-      RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-      if let pp = policyPaint.presentation(), let cp = controlPaint.presentation() {
-        check(
-          abs(pp.position.x - cp.position.x) < 2 && abs(pp.bounds.width - cp.bounds.width) < 2,
-          "height-policy horizontal motion drifted from uninterrupted control"
-        )
+      clock.step()
+      clock.step()
+      guard let pp = policyPaint.presentation(), let cp = controlPaint.presentation() else {
+        fatalError("missing height-policy or control paint presentation")
       }
+      check(
+        abs(pp.position.x - cp.position.x) < 2 && abs(pp.bounds.width - cp.bounds.width) < 2,
+        "height-policy horizontal motion drifted from uninterrupted control")
       // Control: X-only fold retargets only X while preserving width scalar untouched.
       host.capturePaint(
         for: hostView, enabled: true, views: [60: policyView], layers: [60: policyPaint],
@@ -785,6 +772,7 @@ extension FoldHostProbeMain {
           && policyView.layer.animation(forKey: "exact.fold.bounds.size.width") === policyViewW,
         "height-policy X-only fold failed to retarget only X"
       )
+      clock.resume()
       controlPaint.removeFromSuperlayer()
       policyPaint.removeFromSuperlayer()
       policyView.removeFromSuperview()

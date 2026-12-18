@@ -1289,7 +1289,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         .unwrap()
         .0;
     let probe = include_str!("navigation/HeaderSearchOrigin.swift");
-    let strips = fold_seeds::STRIPS;
+    use fold_seeds::{CLOCK, STRIPS};
     let reports = include_str!("../../swift/Reports.swift");
     let axis = &reports[reports.find("struct ScrollOrigins").unwrap()
         ..reports
@@ -1329,7 +1329,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let hinge = source.ends_with("FoldHinge.swift");
     fs::write(
         &harness_path,
-        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{strips}\n{sheets}\n{title}\n{chain}\n{anim}\nprivate let hasHingeSDK = {hinge}\n"),
+        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{STRIPS}\n{CLOCK}\n{sheets}\n{title}\n{chain}\n{anim}\nprivate let hasHingeSDK = {hinge}\n"),
     )
     .unwrap();
     let compile = |fold: &Path, out: &Path| {
