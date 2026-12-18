@@ -35,8 +35,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
 ) -> Result<Admission, String> {
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
-    let uikit = native_tables::uikit_scene(host, links.style_column);
-    let apple = uikit || host == AdmissionHost::AppKit;
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
     let (shape, styles, clips) = (
         links.selected_regions::<SELECT>(p).map(|r| r.shape),
@@ -222,18 +220,29 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if i.op == exact_plan::Opcode::Command {
                 let name = p.str(i.string.unwrap());
-                let name = match (name, i.second, apple && SELECT & HOST_COMMANDS != 0) {
-                    ("setSelectionRange", 4, true) => "setSelectionRange.direction",
-                    _ => name,
-                };
                 // Named actions without a native host entry point contribute no host commands.
                 let copy = i.second == 1 && admits_clipboard(ClipboardSite::Command(name));
+                let name = match (name, i.second) {
+                    ("setSelectionRange", 4)
+                        if SELECT & HOST_COMMANDS != 0
+                            && (host == AdmissionHost::AppKit
+                                || native_tables::uikit_scene(host, links.style_column)) =>
+                    {
+                        "setSelectionRange.direction"
+                    }
+                    _ => name,
+                };
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
                     // Apple hosts can open a URL but cannot yet send `opened`
                     // or `failed` back to a named element.
-                    if SELECT & HOST_COMMANDS != 0 && name == "openURL" && i.second == 2 && apple {
+                    if SELECT & HOST_COMMANDS != 0
+                        && name == "openURL"
+                        && i.second == 2
+                        && (host == AdmissionHost::AppKit
+                            || native_tables::uikit_scene(host, links.style_column))
+                    {
                         mapped("command.openURL.reply".into(), 1);
                     } else {
                         mapped(format!("command.{name}"), 1);
@@ -466,6 +475,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         inputs: None,
     };
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
+    #[cfg(not(exact_core_no_std))]
+    let uikit = native_tables::uikit_scene(host, links.style_column);
+    #[cfg(not(exact_core_no_std))]
+    let apple = uikit || host == AdmissionHost::AppKit;
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
     let mut refused_layout = 0;
@@ -1122,7 +1135,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 mapped(key, 1);
             };
             #[cfg(any(not(exact_core_product), exact_button_metrics))]
-            if is_style(StyleId::ControlSize) && uikit && !sites::button_sizing(p, &n, &b) {
+            if is_style(StyleId::ControlSize)
+                && native_tables::uikit_scene(host, links.style_column)
+                && !sites::button_sizing(p, &n, &b)
+            {
                 refuse(location, "value.style.control_size".into());
             }
             if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
@@ -1241,9 +1257,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && bindings[id.0 as usize].rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
-                && !(uikit && selectable_group(p, exact_plan::NodesId(i as u32), &b))
+                && !(native_tables::uikit_scene(host, links.style_column)
+                    && selectable_group(p, exact_plan::NodesId(i as u32), &b))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
-                && !(apple
+                && !((host == AdmissionHost::AppKit
+                    || native_tables::uikit_scene(host, links.style_column))
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, exact_plan::NodesId(i as u32))
                     && is_leaf(i)
@@ -1436,7 +1454,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(p, uikit, &mut a);
+        native.admit(
+            p,
+            native_tables::uikit_scene(host, links.style_column),
+            &mut a,
+        );
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
     if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
