@@ -366,15 +366,15 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 
 typealias Receive = @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt32) -> Void
 struct ExactSceneAcknowledgement {
-  let target: UInt32
+  let commands: [(UInt32, UInt32)]
 }
 func takeFieldCommands(_ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
   receive(buffer, 60, 1)
   return 1
 }
 func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
-  receive(buffer, 60, ack.target)
-  return 1
+  for (kind, argument) in ack.commands { receive(buffer, kind, argument) }
+  return UInt32(ack.commands.count)
 }
 @MainActor enum KeyboardHost {
   static func owns(_ input: UIView, in view: SessionView) -> Bool { input.isDescendant(of: view) }
@@ -532,7 +532,7 @@ struct TextAreaProbeMain {
     // Focus and select through the same command drain the engine calls.
     let owner = host.session!
     func select(_ id: UInt32) {
-      let ack = id == 1 ? nil : ExactSceneAcknowledgement(target: id)
+      let ack = id == 1 ? nil : ExactSceneAcknowledgement(commands: [(60, id)])
       check(host.applyFieldCommands(owner, ack), "missing selection command")
     }
     func covers(_ editor: any TextInputView) -> Bool {
@@ -568,6 +568,11 @@ struct TextAreaProbeMain {
     select(1)
     select(2)
     check(single.isFirstResponder && single.markedTextRange != nil, "selection interrupted composition")
+    for id: UInt32 in [1, 2] {
+      let edit = ExactSceneAcknowledgement(commands: [(61, id), (64, 120), (65, 0)])
+      check(!host.applyFieldCommands(owner, edit), "replacement interrupted composition")
+    }
+    check(single.isFirstResponder && single.markedTextRange != nil, "replacement committed marked text")
     single.unmarkText()
     s.nodes[2]!.flags |= SceneFlag.disabled
     select(2)
@@ -808,7 +813,8 @@ struct TextAreaProbeMain {
       field.textInputText = "a🌊z"
       let words: [(UInt32, UInt32)] = [(61, id), (62, 1), (63, 3), (64, 120), (65, 3)]
       let before = g_posted_texts.count
-      check(host.replaceTextCommand(words[...]), "field must receive focus")
+      check(host.applyFieldCommands(owner, ExactSceneAcknowledgement(commands: words)),
+        "replacement must reach the focused field")
       let caret = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.end) }
       check(caret == 2 && field.textInputText == "axz", "replace a UTF-16 range and move to its end")
       check(g_posted_texts.count == before + 1 && g_posted_texts.last?.1 == "axz",

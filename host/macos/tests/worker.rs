@@ -175,34 +175,20 @@ fn caret_paint_links_only_for_mac_fields_with_a_scope() {
 #[test]
 fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
     let config = MacosAppConfig::defaults_for("Keys");
+    let focus = r#"focus("query")"#;
+    let select = r#"selectText("query")"#;
+    let range = r#"setSelectionRange("query", 0, 1)"#;
+    let replace = r#"setRangeText("query", "lake")"#;
     for (tag, extra, command, shortcut, expect) in [
-        ("input", "", "focus(\"query\")", true, true),
-        (
-            "textarea",
-            "",
-            "setSelectionRange(\"query\", 0, 1)",
-            false,
-            false,
-        ),
-        ("input", "", "selectText(\"query\")", true, true),
-        ("textarea", "", "selectText(\"query\")", false, false),
-        ("input", "", "focus(\"query\")", false, false),
-        ("textarea", "", "focus(\"query\")", true, false),
-        (
-            "input",
-            "type=\"password\"",
-            "focus(\"query\")",
-            true,
-            false,
-        ),
+        ("input", "", focus, true, true),
+        ("textarea", "", range, false, false),
+        ("input", "", select, true, true),
+        ("textarea", "", select, false, false),
+        ("input", "", focus, false, false),
+        ("textarea", "", focus, true, false),
+        ("input", r#"type="password""#, focus, true, false),
         ("input", "", "blur()", true, false),
-        (
-            "textarea",
-            "",
-            r#"setRangeText("query", "lake")"#,
-            true,
-            false,
-        ),
+        ("textarea", "", replace, true, false),
     ] {
         let attr = if shortcut {
             r#"aria-keyshortcuts="Meta+K""#
@@ -224,27 +210,16 @@ fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
         let plan = contract::compile(&source).unwrap();
         let selected = select_for_plan(&plan, &config, true);
         let (_, swift) = emit_links(&selected);
-        assert_eq!(swift.contains("class MacEditorWait"), expect, "{source}");
-        assert_eq!(
-            swift.contains("editor.selectAll(nil)"),
-            command.starts_with("selectText"),
-            "{source}"
-        );
-        assert_eq!(
-            swift.contains("func applyEditorRange"),
-            command.starts_with("setSelectionRange"),
-            "{source}"
-        );
         assert!(selected.host_commands && !selected.window_commands);
-        assert_eq!(
-            swift.contains("struct TextReplacement {"),
-            command.starts_with("setRangeText")
-        );
-        assert_eq!(
-            swift.contains("fieldEditor(true, for: nil)"),
-            expect,
-            "{source}"
-        );
+        for (symbol, linked) in [
+            ("class MacEditorWait", expect),
+            ("fieldEditor(true, for: nil)", expect),
+            ("editor.selectAll(nil)", command == select),
+            ("func applyEditorRange", command == range),
+            ("struct TextReplacement {", command == replace),
+        ] {
+            assert_eq!(swift.contains(symbol), linked, "{symbol} in {source}");
+        }
     }
 }
 
