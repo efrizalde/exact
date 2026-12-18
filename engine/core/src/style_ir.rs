@@ -102,11 +102,7 @@ impl StylePropId {
     pub const TEXT_BOX_EDGE: Self = Self(86);
     pub const FIELD_SIZING: Self = Self(87);
     pub const SCROLL_SNAP_STOP: Self = Self(90);
-    const LAST: Self = if cfg!(any(not(exact_core_product), exact_button_metrics)) {
-        Self::BUTTON_STYLE
-    } else {
-        Self::FIELD_SIZING
-    };
+    const LAST: Self = Self::SCROLL_SNAP_STOP;
     pub fn font_math(self) -> bool {
         matches!(self, Self::FONT_SIZE | Self::LINE_HEIGHT)
     }
@@ -548,10 +544,7 @@ impl StyleRule {
 }
 impl StylePropId {
     fn validate_operand(self, operand: StyleOperand) -> Result<(), CoreFault> {
-        if !(Self::WIDTH.0..=Self::LAST.0).contains(&self.0)
-            && self != Self::SCROLL_SNAP_STOP
-            && self.0 < 0x8000
-        {
+        if !(Self::WIDTH.0..=Self::LAST.0).contains(&self.0) && self.0 < 0x8000 {
             return Err(MalformedStyle);
         }
         let value = match operand {

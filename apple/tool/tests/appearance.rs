@@ -77,8 +77,14 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                     row["comparisons"],
                     failures.len()
                 );
+                if seed == "css-snap" {
+                    for destination in [100, 300] {
+                        let wrong = format!("stage 0 page at {destination}.0 expected 200.0");
+                        assert!(failures.iter().any(|failure| failure == &wrong), "{row}");
+                    }
+                }
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 126, "{row}");
+                    assert_eq!(row["comparisons"], 138, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(

@@ -383,37 +383,35 @@ impl SwiftHooks {
 
     pub(super) fn emit(&self, out: &mut String) {
         self.emit_scroll_links(out);
-        let base = if self.scroll_touch {
+        let mut scroll = if self.scroll_touch {
             "SceneTapScroll"
         } else {
             "UIScrollView"
         };
-        let base = if self.scroll && self.viewport {
-            let _ = writeln!(out, "typealias ViewportScrollBase = {base}");
-            "ViewportScroll"
-        } else {
-            base
-        };
-        let base = if self.scroll
+        if self.scroll && self.viewport {
+            let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
+            scroll = "ViewportScroll";
+        }
+        if self.scroll
             && !self.canvas
             && (self.owner.scroll_geometry || self.resident || self.development)
         {
-            let _ = writeln!(out, "typealias GeometryScrollBase = {base}");
+            let _ = writeln!(out, "typealias GeometryScrollBase = {scroll}");
             out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
-            "GeometryScroll"
-        } else {
-            base
-        };
-        let _ = writeln!(out, "typealias ReportingScrollBase = {base}");
-        let scroll = if self.row_recycle
-            && (self.owner.scroll_completion || self.development || self.resident)
-        {
-            "CompletionScroll"
-        } else if self.row_recycle && self.owner.scroll_changes {
-            "ReportingScroll"
-        } else {
-            base
-        };
+            scroll = "GeometryScroll";
+        }
+        if self.snap {
+            let _ = writeln!(out, "typealias SnapScrollBase = {scroll}");
+            scroll = "SnapScroll";
+        }
+        let _ = writeln!(out, "typealias ReportingScrollBase = {scroll}");
+        if self.row_recycle {
+            if self.owner.scroll_completion || self.development || self.resident {
+                scroll = "CompletionScroll";
+            } else if self.owner.scroll_changes {
+                scroll = "ReportingScroll";
+            }
+        }
         let _ = writeln!(
             out,
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",

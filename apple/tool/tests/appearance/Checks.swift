@@ -190,6 +190,27 @@ final class AppearanceChecks {
       check(false, "disabled control missing")
     }
     #if SNAP
+      if let pages = host.views.values.compactMap({ $0 as? SceneScroll }).first(where: {
+        $0.bounds.width == 100 && $0.bounds.height == 40
+      }) {
+        // The first drag interrupts a previous page. The next stages keep only
+        // the two interior barriers and then let a flick pass every page.
+        for reverse in [false, true] {
+          func x(_ value: CGFloat) -> CGFloat { reverse ? 400 - value : value }
+          pages.contentOffset.x = x(stage == 0 ? 60 : 0)
+          host.scrollViewWillBeginDragging(pages)
+          check(pages.isPagingEnabled == (stage == 0), "native paging selection")
+          var page = CGPoint(x: x(stage == 0 ? 200 : 400), y: 0)
+          host.scrollViewWillEndDragging(
+            pages, withVelocity: CGPoint(x: reverse ? -1 : 1, y: 0), targetContentOffset: &page)
+          let expected = x([200, 100, 400][stage])
+          check(
+            page.x == expected && pages.snapDragOrigin == nil,
+            "page at \(page.x) expected \(expected)")
+        }
+      } else {
+        check(false, "pager missing")
+      }
       checkHeaders(host)
       if let scroll = host.views.values.compactMap({ $0 as? UIScrollView }).first(where: {
         $0.bounds.height == 100
@@ -201,20 +222,6 @@ final class AppearanceChecks {
           .onDrag, .interactiveWithAccessory, .none,
         ]
         check(scroll.keyboardDismissMode == dismissal[stage], "scroll keyboard dismissal")
-        // Give the custom solver a different destination than UIKit. While
-        // paging, even an interrupted drag must keep UIKit's proposed page.
-        if let view = scroll as? SceneScroll {
-          let projection = CGPoint(x: 450, y: 0)
-          view.isPagingEnabled = true
-          view.snapDragOrigin = CGPoint(x: 180, y: 0)
-          var page = projection
-          host.scrollViewWillEndDragging(
-            view, withVelocity: CGPoint(x: 1, y: 0), targetContentOffset: &page)
-          check(page == projection && view.snapDragOrigin == nil, "interrupted native page")
-          host.beginSnapDrag(view)
-          check(!view.isPagingEnabled, "variable stops restore custom snapping")
-          view.snapDragOrigin = nil
-        }
         snap.mode = stage
         for x: CGFloat in [0, 90, 150, 240, 280, 350, 450, 550, 600] {
           var actual = CGPoint(x: x, y: 0)

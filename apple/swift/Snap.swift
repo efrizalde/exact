@@ -1,39 +1,44 @@
 import UIKit
 
+class SnapScroll: SnapScrollBase {
+  var snapDragOrigin: CGPoint?
+}
+
 #if !REPORTS
   extension SessionView: UIScrollViewDelegate {
     func scrollViewWillBeginDragging(_ scroll: UIScrollView) {
-      beginSnapDrag(scroll)
+      beginSnapDrag(self, scroll)
     }
   }
 #endif
-extension SessionView {
-  func beginSnapDrag(_ scroll: UIScrollView) {
-    guard let view = scroll as? SceneScroll else { return }
-    view.snapDragOrigin = scroll.contentOffset
-    #if !os(tvOS)
-      let id = UInt32(clamping: scroll.tag)
-      let inset = scroll.adjustedContentInset
-      var pages = false
-      if let snapshot, let port: ExactSceneSnapPort = snapshot.row(id, .snapport),
-        inset.left == 0, inset.right == 0, scroll.contentSize.height <= scroll.bounds.height + 0.5,
-        scroll.maximumZoomScale == 1
-      {
-        pages = snapshot.snapAreas.pagesByWidth(
-          id, port, width: scroll.bounds.width,
-          content: scroll.contentSize.width)
-      }
-      if pages != scroll.isPagingEnabled {
-        scroll.isPagingEnabled = pages
-      }
-    #endif
-  }
 
+@MainActor func beginSnapDrag(_ host: SessionView, _ scroll: UIScrollView) {
+  guard let view = scroll as? SnapScroll else { return }
+  view.snapDragOrigin = scroll.contentOffset
+  #if !os(tvOS)
+    let id = UInt32(clamping: scroll.tag)
+    let inset = scroll.adjustedContentInset
+    var pages = false
+    if let scene = host.snapshot, let port: ExactSceneSnapPort = scene.row(id, .snapport),
+      inset.left == 0, inset.right == 0, scroll.maximumZoomScale == 1,
+      scroll.contentSize.height + inset.top + inset.bottom <= scroll.bounds.height + 0.5
+    {
+      let credit = reorderCredit(host, id)
+      pages =
+        credit.left == 0 && credit.right == 0
+        && scene.snapAreas.pagesByWidth(
+          id, port, width: scroll.bounds.width, content: scroll.contentSize.width)
+    }
+    if pages != scroll.isPagingEnabled { scroll.isPagingEnabled = pages }
+  #endif
+}
+
+extension SessionView {
   @objc func scrollViewWillEndDragging(
     _ scroll: UIScrollView, withVelocity velocity: CGPoint,
     targetContentOffset target: UnsafeMutablePointer<CGPoint>
   ) {
-    let view = scroll as? SceneScroll
+    let view = scroll as? SnapScroll
     defer { view?.snapDragOrigin = nil }
     let id = UInt32(clamping: scroll.tag)
     guard let s = snapshot, let port: ExactSceneSnapPort = s.row(id, .snapport) else {

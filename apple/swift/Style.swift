@@ -14,7 +14,6 @@ func suppressLayerActions(_ layer: CALayer) {
 }
 
 final class SceneScroll: SceneScrollBase {
-  var snapDragOrigin: CGPoint?
   weak var host: SessionView?
   var hasClipMask = false
   var topPaintRank: CGFloat = 0

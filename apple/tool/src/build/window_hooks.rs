@@ -468,26 +468,27 @@ fn fitted_routes(specs: &[(u32, Vec<String>)]) -> impl Iterator<Item = u32> + '_
 }
 
 pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
+    use crate::selection::{self, literal_string, native_property, style_reads};
+    use exact_plan::{BindingKind, EventKind};
+    use exact_schema::{safe_area, PropId, StyleId};
+    let binds = |prop| native_property(plan, &[prop]);
     let widget = plan
         .bindings
         .iter()
-        .find(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_schema::PropId::InteractiveWidget as u16
-        })
-        .and_then(|b| crate::selection::literal_string(plan, b.expr));
-    use exact_schema::StyleId::{self, PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
+        .find(|b| b.kind == BindingKind::Prop && b.id == PropId::InteractiveWidget as u16)
+        .and_then(|b| literal_string(plan, b.expr));
+    use StyleId::{PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
     let region = exact_kernel_style::style::env::reads_local_region;
-    let regions = crate::selection::geometry_observations(plan, true)
-        || crate::selection::style_reads(plan, |_, _, s| region(s));
+    let regions =
+        selection::geometry_observations(plan, true) || style_reads(plan, |_, _, s| region(s));
     let reads_local = |s: &str| {
-        crate::selection::reads_local_safe_area(s)
+        selection::reads_local_safe_area(s)
             || s.contains("--exact-keyboard-inset-bottom")
             || region(s)
     };
-    let reads_window = crate::selection::reads_window_safe_area;
-    let local = crate::selection::style_reads(plan, |_, _, s| reads_local(s));
-    let inset_padding = local || crate::selection::style_reads(plan, |_, _, s| reads_window(s));
+    let reads_window = selection::reads_window_safe_area;
+    let local = style_reads(plan, |_, _, s| reads_local(s));
+    let inset_padding = local || style_reads(plan, |_, _, s| reads_window(s));
     let reads_padding = |id: u16, s: &str| {
         matches!(
             StyleId::from_bit(id.into()),
@@ -495,17 +496,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         ) && (reads_local(s) || reads_window(s))
     };
     let dynamic_inset_padding = inset_padding
-        && crate::selection::style_reads(plan, |id, code, s| {
-            reads_padding(id, s) && crate::selection::literal_string(plan, code).is_none()
+        && style_reads(plan, |id, code, s| {
+            reads_padding(id, s) && literal_string(plan, code).is_none()
         });
     let safe_padding = inset_padding
-        && (dynamic_inset_padding
-            || crate::selection::style_reads(plan, |id, _, s| reads_padding(id, s)));
-    let routed = plan.router.is_some()
-        && plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_schema::PropId::NavigationBack as u16
-        });
+        && (dynamic_inset_padding || style_reads(plan, |id, _, s| reads_padding(id, s)));
+    let routed = plan.router.is_some() && binds(PropId::NavigationBack);
     // A clear bar needs the controller's top edge even without a CSS inset read.
     let clear_scroll = routed
         && plan.nodes.iter().any(|node| {
@@ -513,56 +509,45 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             let mut scroll = false;
             for id in node.bindings.iter() {
                 let b = plan.binding(id);
-                if b.kind != exact_plan::BindingKind::Prop {
+                if b.kind != BindingKind::Prop {
                     continue;
                 }
-                if b.id == exact_schema::PropId::NavigationBar as u16 {
-                    clear = crate::selection::literal_string(plan, b.expr)
-                        .is_none_or(|s| s == "transparent");
+                if b.id == PropId::NavigationBar as u16 {
+                    clear = literal_string(plan, b.expr).is_none_or(|s| s == "transparent");
                 }
-                scroll |= b.id == exact_schema::PropId::NavigationScroll as u16;
+                scroll |= b.id == PropId::NavigationScroll as u16;
             }
             clear && scroll
         });
-    let scroll_credit = clear_scroll
-        || safe_padding
-        || crate::selection::native_property(plan, &[exact_schema::PropId::ScrollContentInset]);
-    let reorder_credit = scroll_credit
-        && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor]);
+    let scroll_credit = clear_scroll || safe_padding || binds(PropId::ScrollContentInset);
+    let reorder_credit = scroll_credit && binds(PropId::ReorderFor);
     let arrangement = routed
         && plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_schema::PropId::Hatch as u16
-                && crate::selection::literal_string(plan, b.expr) == Some("arranged-panes")
+            b.kind == BindingKind::Prop
+                && b.id == PropId::Hatch as u16
+                && literal_string(plan, b.expr) == Some("arranged-panes")
         });
     let inspector = !plan.route_inspectors.is_empty();
     let keyboard_reader = exact_core_plan::geometry_keyboard(plan);
     let owner_keyboard = inspector
         || routed
-            && (crate::selection::header_search(plan)
-                || plan.bindings.iter().any(|b| {
-                    b.kind == exact_plan::BindingKind::Style
-                        && b.id == exact_schema::StyleId::SafeArea as u16
-                }));
-    let chain = crate::selection::native_chain(plan);
+            && (selection::header_search(plan)
+                || plan
+                    .bindings
+                    .iter()
+                    .any(|b| b.kind == BindingKind::Style && b.id == StyleId::SafeArea as u16));
+    let chain = selection::native_chain(plan);
     let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
-    let scroll_policy =
-        crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
+    let scroll_policy = native_property(plan, &safe_area::SCROLL_PROPERTIES);
+    let hears = |event| plan.handlers.iter().any(|h| h.event == event);
     OwnerPolicy {
         chain,
         vertical_bar,
-        view_geometry: exact_core_plan::geometry_view(plan)
-            || crate::selection::view_region_styles(plan),
+        view_geometry: exact_core_plan::geometry_view(plan) || selection::view_region_styles(plan),
         arrangement,
         scroll_policy,
-        controller_margins: crate::selection::native_property(
-            plan,
-            &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
-        ),
-        view_margins: crate::selection::native_property(
-            plan,
-            &exact_schema::safe_area::MARGIN_PROPERTIES,
-        ),
+        controller_margins: binds(PropId::RespectsSystemMinimumLayoutMargins),
+        view_margins: native_property(plan, &safe_area::MARGIN_PROPERTIES),
         enabled: chain
             || vertical_bar
             || scroll_policy
@@ -572,28 +557,18 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             || owner_keyboard
             || keyboard_reader
             || clear_scroll
-            || crate::selection::geometry_observations(plan, false)
+            || selection::geometry_observations(plan, false)
             // Fitted sheets need the controller's safe area before their content resizes.
             || fitted_routes(&route_detent_specs(plan)).next().is_some(),
         regions,
         routed,
         owner_keyboard: owner_keyboard || keyboard_reader,
         inspector,
-        search_detail: owner_keyboard
-            && plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_schema::PropId::SearchResultsPlacement as u16
-            }),
-        scroll_geometry: crate::selection::geometry_scroll(plan),
-        scroll_indicators: crate::selection::scroll_indicators(plan),
-        scroll_changes: plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Scroll),
-        scroll_completion: plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Scrollend),
+        search_detail: owner_keyboard && binds(PropId::SearchResultsPlacement),
+        scroll_geometry: selection::geometry_scroll(plan),
+        scroll_indicators: selection::scroll_indicators(plan),
+        scroll_changes: hears(EventKind::Scroll),
+        scroll_completion: hears(EventKind::Scrollend),
         inset_padding,
         dynamic_inset_padding,
         scroll_credit,

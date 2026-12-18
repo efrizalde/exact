@@ -2163,8 +2163,17 @@
         "css-snap"
       ],
       "infrastructure": false,
+      "find": "      guard !scroll.isPagingEnabled else { return }\n",
+      "replace": "      guard !scroll.isPagingEnabled || seeded(\"css-snap\") else { return }\n"
+    },
+    {
+      "file": "Snap.swift",
+      "seeds": [
+        "css-snap"
+      ],
+      "infrastructure": false,
       "find": "    target.pointee = s.snapAreas.target(\n      id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)\n",
-      "replace": "    target.pointee = s.snapAreas.target(\n      id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)\n    if seeded(\"css-snap\") { target.pointee.x += 17 }\n"
+      "replace": "    target.pointee = s.snapAreas.target(\n      id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)\n    if view?.snapDragOrigin == nil, seeded(\"css-snap\") { target.pointee.x += 17 }\n"
     },
     {
       "file": "Style.swift",

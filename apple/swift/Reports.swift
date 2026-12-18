@@ -149,9 +149,7 @@ extension SessionView: UIScrollViewDelegate {
   func scrollViewWillBeginDragging(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll else { return }
-    #if SNAP
-      beginSnapDrag(scroll)
-    #endif
+    beginSnapDrag(self, scroll)
     (scroll as? CompletionScroll)?.requestedAnimation = false
     reports.scrollingToTop.remove(id)
     if reports.pending[id]?.completed == true {
@@ -443,6 +441,8 @@ private func checkRowRasterPendingScroll<T: UIView>(_: T, _: UIScrollView) {}
 private func startNearbyImagesHook<T: UIView>(_: T, _: UIScrollView, _: Double) {}
 @inline(__always)
 private func rebalanceImagePriorities<T: UIView>(_: T) {}
+@inline(__always)
+private func beginSnapDrag<T: UIView>(_: T, _: UIScrollView) {}
 @inline(__always)
 private func beginListGestureHook<T: UIView>(_: T, _: UIScrollView) {}
 @inline(__always)
