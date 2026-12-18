@@ -7,10 +7,14 @@ use gtk4::{Calendar, Orientation};
 struct Display {
     field: Option<Arc<Picker>>,
     dialog: glib::WeakRef<Window>,
+    chooser: Option<Rc<files::Chooser>>,
 }
 
 impl Display {
     fn close(&self) {
+        if let Some(chooser) = &self.chooser {
+            chooser.cancel();
+        }
         if let Some(window) = self.dialog.upgrade() {
             window.destroy();
         }
@@ -48,6 +52,10 @@ impl Field {
             let Some(field) = owner.borrow().field.clone() else {
                 return;
             };
+            if let Some(chooser) = owner.borrow().chooser.clone() {
+                chooser.open(&parent, field, target, tx.clone());
+                return;
+            }
             let dialog = draft(&parent, field, target, tx.clone());
             owner.borrow().dialog.set(Some(&dialog));
             dialog.present();
@@ -65,6 +73,14 @@ impl Field {
         {
             current.close();
             current.field = control.enabled.then(|| field.clone());
+            current.chooser = field
+                .file
+                .as_ref()
+                .map(|_| Rc::new(files::Chooser::new(&self.button)));
+        }
+        if let Some(chooser) = &current.chooser {
+            chooser.update(&control.name);
+            return;
         }
         drop(current);
         let hint = if field.kind == Kind::Date {

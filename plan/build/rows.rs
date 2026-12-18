@@ -120,6 +120,20 @@ mod rows {
     }
 
     impl Rows<BindingsRow> {
+        /// Size and index for a parallel table of facts that depend only on
+        /// a binding's contents. Slots are dense in first occurrence order.
+        pub fn fact_slots(&self) -> (usize, impl Fn(super::BindingsId) -> usize + '_) {
+            let (len, ids) = match &self.storage {
+                Storage::Indexed(table) => (table.values.len(), Some(&table.ids)),
+                _ => (self.len(), None),
+            };
+            (len, move |id| {
+                let i = id.0 as usize;
+                ids.map_or(i, |ids| ids[i] as usize)
+            })
+        }
+
+
         // Each dictionary entry is checked at its first wire position.
         // Equal rows have identical references under the same admission mask.
         pub(super) fn validation_rows(&self) -> impl Iterator<Item = (usize, BindingsRow)> + '_ {

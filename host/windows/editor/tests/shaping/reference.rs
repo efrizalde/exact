@@ -525,6 +525,13 @@ mod local {
             "Name ᏣᎳᎩ Home ᎣᏏᏲ ",
             "Name ꆈꌠꉙ City ꆈꌠ ",
             "Name ꕙꔤ City ꕢꕎ ",
+            "City ܫܠܡܐ ",
+            "שלום ދިވެހި ",
+            "Name ࠀࠁࠂࠃ ",
+            "City ߞߊ߲ ",
+            "City ࡌࡀࡍࡃࡀ ",
+            "ܫܠܡܐ مرحبا ",
+            "ދިވެހި عربي ",
         ] {
             let mut text: Vec<_> = phrase.repeat(64).encode_utf16().collect();
             assert!(frequent(&text), "{phrase}");
@@ -538,6 +545,9 @@ mod local {
             "1\u{a0}東京 2\u{202f}新宿 3　品川 4-北区 ".repeat(64),
             "🔴 Red 🟢 Green 🟡 Yellow ".repeat(64),
             "1 𠀀𠀁 2 𠀂𠀃 ".repeat(64),
+            "ܫܠܡܐ ١٢ ܫܠܡܐ 34 ".repeat(64),
+            "1 ދިވެހި 2 ދިވެހި ".repeat(64),
+            "City \u{0750} ".repeat(96),
             (0..256)
                 .map(|i| format!("A {} ", char::from_u32(0x20000 + i).unwrap()))
                 .collect(),
@@ -561,6 +571,19 @@ mod local {
         let defer = |text: &[u16]| defer_layout(text.len(), text.iter().copied());
         assert!(!defer(&units[..1023]));
         assert!(defer(&units[..1024]));
+        for letter in ['ߞ', 'ࡌ'] {
+            let mut text = [u16::from(b' '); 1024];
+            text[..255].fill(letter as u16);
+            assert!(!defer(&text));
+            text[255] = letter as u16;
+            assert!(!defer(&text[..255]));
+            assert!(defer(&text[..256]));
+            assert!(defer(&text));
+            assert!(!dense_fallback(text.len(), text.iter().copied()));
+        }
+        let mixed: Vec<_> = "ߞ ࡌ ".repeat(128).encode_utf16().collect();
+        assert!(defer(&mixed));
+        assert!(!defer(&['ܫ' as u16; 4095]));
         for source in [65, 97, 48, 57] {
             for syllable in [0x4e00, 0xac00] {
                 let mut text = [source; 1024];
@@ -630,7 +653,7 @@ mod local {
             "עברית كتب ".repeat(2048),
             "١٢ مرحبا 42 ".repeat(2048),
             "\u{200e} עברית ".repeat(2048),
-            "ܫܠܡܐ مرحبا ".repeat(2048),
+            "اتجاهשלום".repeat(2048),
             (0..2048).map(|n| format!("К{n:04} עברית ")).collect(),
             "Notes on the platform ".repeat(1024),
             (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
@@ -642,6 +665,12 @@ mod local {
             assert!(Table::for_text(&collect(&s), Some(&stop)).is_none());
         }
         compare_measured(&text, Some(&stop))?;
+        for phrase in ["ܫܠܡܐ مرحبا ", "ދިވެހި عربي "] {
+            let text = collect(&phrase.repeat(2048));
+            let table = Table::for_text(&text, Some(&stop)).expect(phrase);
+            assert!(table.reuse && Arc::ptr_eq(table.stop.as_ref().unwrap(), &stop));
+            compare_measured(&text, Some(&stop))?;
+        }
         for (phrase, count) in [
             ("Visit بيروت  ", 1500),
             ("Μόνο עברית ", 2048),

@@ -39,6 +39,9 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
             "private func macOwnersReleased(_ session: UnsafeMutableRawPointer) -> Bool { true }\n",
         );
     }
+    if selected.route_inspectors && !selected.scroll {
+        swift.push_str("@MainActor func saveMacInspectorReader(_ host: SessionView, _ id: ExactContentOwnerId) {}\n");
+    }
     swift.push_str(if selected.route_inspectors {
         include_str!("../swift/Inspector.swift")
     } else {
@@ -47,6 +50,13 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
 }
 
 pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    if selected.scroll {
+        swift.push_str(if selected.route_inspectors {
+            include_str!("../swift/InspectorReader.swift")
+        } else {
+            include_str!("../swift/NoInspectorReader.swift")
+        });
+    }
     if selected.archive_plan.clipboard_writer {
         let prefix = if selected.worker_engine {
             "exact_worker_"

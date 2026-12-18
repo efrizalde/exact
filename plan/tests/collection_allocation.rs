@@ -403,6 +403,12 @@ fn repeated_bindings_keep_their_ids_without_retaining_a_row_per_id() {
     assert_eq!(full_tables, 0);
     assert_eq!(decoded.encode(), bytes);
     assert!(decoded.bindings.iter().rev().eq(rows.iter().rev().copied()));
+    let (count, slot) = decoded.bindings.fact_slots();
+    assert_eq!(count, 5);
+    assert_eq!(
+        [0, 1, 2, 3, 4, 8191].map(|i| slot(exact_plan::BindingsId(i))),
+        [0, 1, 2, 3, 0, 4]
+    );
 
     copy.to_mut()[4].id = 9;
     assert_eq!(copy.get(4).unwrap().id, 9);

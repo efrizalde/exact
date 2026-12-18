@@ -628,7 +628,10 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface {
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
     if appearance != nil { appearance = nil }
     boxPaint = nil
+    cachedAppearance = nil
     cachedImage = nil
+    cachedSize = .zero
+    cachedScale = 0
     layer?.contents = nil
     clearBoxPaint()
   }

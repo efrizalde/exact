@@ -28,7 +28,7 @@ extension SessionView {
   }
 
   // UIKit may call both layout and safe-area callbacks during apply. Resolve the
-  // mount again on the next main-loop turn, after the snapshot is acknowledged.
+  // mount again on the next main-loop turn, when UIKit has laid out the page.
   func scheduleOwnerReport(_ content: SceneContent) {
     guard content.host === self, let node = UInt32(exactly: content.tag),
       let entry = entryByNode[node],
@@ -110,6 +110,9 @@ extension SessionView {
     if result < 0 { self.refuse(self.sessionError()) }
     if result >= 0 {
       let measured = sampleViewGeometry(self)
+      if result > 0, acknowledgement != nil, isPushing(controller) {
+        pendingPushOwner = controller
+      }
       if result > 0 || measured { self.take() }
     }
     // Cover can change only the inset terms, with no new scene to take.

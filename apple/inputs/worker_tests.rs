@@ -741,73 +741,8 @@ fn worker_timer_wake_survives_epoch_alignment_and_concurrent_events() {
     }
 }
 
-#[test]
-fn mac_fonts_release_on_rejection_and_after_worker_measurement() {
-    use std::sync::mpsc::{channel, Sender};
-    use std::thread::{current, ThreadId};
-
-    type Events = Sender<(&'static str, ThreadId)>;
-    unsafe extern "C" fn release(ctx: *mut c_void) {
-        let sender = Box::from_raw(ctx.cast::<Events>());
-        let _ = sender.send(("drop", current().id()));
-    }
-    unsafe extern "C" fn measure(
-        ctx: *mut c_void,
-        _: *const exact_scene::MeasureRun,
-        _: usize,
-        _: *const exact_scene::MeasureParagraph,
-        _: *const u8,
-        _: usize,
-        _: f32,
-        out: *mut Metrics,
-    ) {
-        let _ = (*ctx.cast::<Events>()).send(("measure", current().id()));
-        *out = Metrics {
-            width: 80.,
-            height: 20.,
-            baseline: 16.,
-        };
-    }
-    let bytes = contract::compile("component App:\n  view:\n    text \"Hello\"\n")
-        .unwrap()
-        .encode();
-    for plan in [&[][..], &bytes[..]] {
-        let (tx, rx) = channel::<(&'static str, ThreadId)>();
-        let session = unsafe {
-            exact_worker_create_mac_fonts(
-                plan.as_ptr(),
-                plan.len(),
-                1,
-                320.,
-                480.,
-                13.,
-                Box::into_raw(Box::new(tx)).cast(),
-                release,
-                measure,
-                ptr::null_mut(),
-            )
-        };
-        let (first, owner) = rx.recv_timeout(Duration::from_secs(4)).unwrap();
-        unsafe { exact_worker_free(session) };
-        if plan.is_empty() {
-            assert_eq!((first, owner), ("drop", current().id()));
-        } else {
-            assert_eq!(first, "measure");
-            assert_ne!(owner, current().id());
-            loop {
-                let (event, thread) = rx.recv_timeout(Duration::from_secs(4)).unwrap();
-                assert_eq!(thread, owner);
-                if event == "drop" {
-                    break;
-                }
-            }
-        }
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(1)),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-        );
-    }
-}
+#[path = "worker_text_tests.rs"]
+mod styled;
 
 #[test]
 fn worker_session_drop_joins_thread_synchronizes_wake_and_avoids_busy_spin() {
@@ -1006,7 +941,10 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
             let mut meta = session.meta.0.lock().unwrap();
             let frame = meta.appkit.visible.as_ref().unwrap();
             assert!(frame.shown.is_some());
-            assert!(frame.quiet.is_empty(), "static text has no scroll interval");
+            assert!(
+                frame.quiet().is_empty(),
+                "static text has no scroll interval"
+            );
             // A newer, empty frame must not leak into the current projection.
             meta.appkit.pending = Some(Arc::new(mac::Frame::default()));
         }
@@ -1023,6 +961,9 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
         assert!(names.is_empty(), "repeated an unchanged projection");
     }
 }
+
+#[path = "worker_projection_tests.rs"]
+mod projection_tests;
 
 #[test]
 fn published_identifiers_follow_names_across_display_updates() {
@@ -1126,7 +1067,7 @@ fn worker_scroll_nodes_follow_replacements_and_flag_changes() {
         };
         let rev = producer.walked(tables).unwrap().unwrap();
         assert_eq!(rev.header.whole != 0, whole);
-        WorkerCore::record_scroll_nodes_from(&mut live, &rev);
+        assert!(WorkerCore::record_scroll_nodes_from(&mut live, &rev));
         producer.acknowledge(&receipt(&rev)).unwrap();
         assert_eq!(live.iter().copied().collect::<Vec<_>>(), expected);
     };

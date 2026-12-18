@@ -289,6 +289,7 @@ final class SceneAdmissionObserver {
       let marker = session.views.first(where: { $0.value.accessibilityLabel == "Scroll content" })?
         .key
     {
+      row["sideTravel"] = scroll.contentSize.width > scroll.bounds.width
       row["scrollGeometry"] = session.scrollGeometry(scroll, marker: marker, in: window)
       row["dark"] = window.traitCollection.userInterfaceStyle == .dark
       #if DEVELOPMENT

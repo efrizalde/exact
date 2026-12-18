@@ -74,7 +74,13 @@ pub(crate) fn maybe_wrap_documents(
         let Ok(html) = std::str::from_utf8(bytes) else {
             continue;
         };
-        let Some(cand) = analyze_document(plan, file, html) else {
+        // Use the same large-range cutoff, counting only this site's
+        // baked buttons. Another page can mount a different set.
+        let repeated = census.shared_buttons.iter().any(|id| {
+            let key = format!(r#"<button data-k="n{id}""#);
+            html.matches(&key).nth(47).is_some()
+        });
+        let Some(cand) = analyze_document(plan, file, html, repeated) else {
             continue;
         };
         if !cand.is_startup {
@@ -250,10 +256,10 @@ fn find_nav_init_span(raw_body: &str) -> Option<NavSpan> {
     })
 }
 
-fn analyze_document(plan: &Plan, file: &str, html: &str) -> Option<Candidate> {
+fn analyze_document(plan: &Plan, file: &str, html: &str, repeated: bool) -> Option<Candidate> {
     let (script_start, body_start, body_end, script_end) = find_main_iife_span(html)?;
     let raw_body = &html[body_start..body_end];
-    if raw_body.len() < MIN_LAZY_SCRIPT_BYTES
+    if raw_body.len() < MIN_LAZY_SCRIPT_BYTES && !repeated
         || !raw_body.contains("coldPatch=true")
         || !raw_body.contains("const r=document.currentScript.parentElement;")
         || html.contains("data-exact-height-target")
@@ -457,7 +463,7 @@ pub(crate) fn wrap_document(
     plan: &Plan,
     html: &str,
 ) -> Option<(String, Option<(String, Vec<u8>)>)> {
-    let cand = analyze_document(plan, "", html)?;
+    let cand = analyze_document(plan, "", html, false)?;
     let payload = build_wrap_payload(
         &html[cand.body_start..cand.body_end],
         cand.is_startup,

@@ -8,8 +8,8 @@ use browser::Browser;
 #[path = "account_product.rs"]
 mod product;
 use exact_auth_door::{
-    AccountDoor, DoorCapability, DoorConfig, Exchanged, RefreshTicket, Refreshing, SharedStore,
-    SignInStep, SignInTicket,
+    AccountDoor, DoorCapability, DoorConfig, Exchanged, Phase, RefreshTicket, Refreshing,
+    SharedStore, SignInStep, SignInTicket,
 };
 use exact_auth_oauth::{AuthError, LoopbackHttpTransport};
 use exact_engine_api::{Engine, Reply};
@@ -146,6 +146,11 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         {
             self.born = None;
             self.view = origin::Display::default();
+        }
+        // Mount only once the first read can accompany the account. Later writes
+        // leave the current editor mounted while their replies are outstanding.
+        if self.born.is_none() && self.door.phase() == Phase::Inside && !self.door.read_landed() {
+            return Ok(());
         }
         if let Some(engine) = self.door.engine() {
             if self.born.is_none() {

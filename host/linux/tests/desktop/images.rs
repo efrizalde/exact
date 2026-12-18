@@ -255,6 +255,44 @@ fn seeded_image_admission_reads_every_row_and_the_end_of_the_file() {
 }
 
 #[test]
+fn seeded_image_admission_finishes_both_large_readers_and_the_last_unpaired_file() {
+    let root = tempfile::tempdir().unwrap();
+    let assets = root.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let names = ["a.png", "b.png", "c.png"];
+    for (i, name) in names.iter().enumerate() {
+        let mut data = Vec::new();
+        let mut writer = png::Encoder::new(&mut data, 512, 512)
+            .write_header()
+            .unwrap();
+        writer.write_image_data(&vec![i as u8; 512 * 512]).unwrap();
+        writer.finish().unwrap();
+        std::fs::write(assets.join(name), data).unwrap();
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      image "assets/a.png"
+      image "assets/b.png"
+      image "assets/c.png"
+"#,
+    )
+    .unwrap();
+    let mut app = describe(root.path(), &plan, false).unwrap();
+    let load = |app: &exact_linux_api::App| decode(&encode(app, &plan).unwrap());
+    assert!(load(&app).is_ok());
+    for name in names {
+        let path = format!("assets/{name}");
+        let bytes = app.images.files.get_mut(&path).unwrap();
+        let end = bytes.pop().unwrap();
+        let error = load(&app).err().expect("truncated IEND");
+        assert!(error.contains(&path), "{error}");
+        app.images.files.get_mut(&path).unwrap().push(end);
+    }
+}
+
+#[test]
 fn seeded_image_budget_counts_pixels_even_for_an_unselected_source() {
     let dir = tempfile::tempdir().unwrap();
     let assets = dir.path().join("assets");

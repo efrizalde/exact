@@ -558,6 +558,27 @@ extension MacImageLoader {
 }
 
 MainActor.assumeIsolated {
+  let edge = CALayer()
+  let shape = CAShapeLayer()
+  let keys = [
+    "position", "bounds", "frame", "backgroundColor", "borderColor", "borderWidth", "cornerRadius",
+    "path", "fillColor", "strokeColor", "mask", "opacity", "zPosition",
+  ]
+  for layer in [edge, shape] {
+    MacBoxBorder.suppress(layer)
+    precondition(layer.actions?.count == keys.count)
+    for key in keys {
+      precondition(layer.actions?[key] is NSNull && layer.action(forKey: key) == nil, key)
+    }
+  }
+  // Read the Objective-C objects before Swift bridges them back into dictionaries.
+  let getter = #selector(getter: CALayer.actions)
+  precondition(
+    edge.perform(getter)!.takeUnretainedValue() === shape.perform(getter)!.takeUnretainedValue(),
+    "Every layer should share one actions dictionary")
+}
+
+MainActor.assumeIsolated {
   try! MacImageLoader.checkRasterFit()
   try! MacImageLoader.checkDecodedEviction()
   MacImageLoader.checkCancelledStart()

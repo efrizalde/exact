@@ -587,7 +587,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(
         w,
-        "    pub fn decode_admitted_static<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {{ Self::decode_from_admitted::<ADMITTED>(bytes, Some(bytes), None, false) }}"
+        "    pub fn decode_admitted_static<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {{ Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::All(bytes)), None, false) }}"
     );
     let _ = writeln!(
         w,
@@ -599,7 +599,13 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
 
     w.push_str(
-        r#"    const SCHEMA_TABLES: u128 = (1 << table_id::TYPES) | (1 << table_id::FIELDS)
+        r#"    /// Borrow the two byte pools while keeping the same hot row and string
+    /// lookups as an owned plan. The mapping must live for the whole process.
+    pub(crate) fn decode_admitted_mapped<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {
+        Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::Pools(bytes)), None, false)
+    }
+
+    const SCHEMA_TABLES: u128 = (1 << table_id::TYPES) | (1 << table_id::FIELDS)
         | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS);
 
     /// Read a GUI plan's strings, type graph and source signatures for a store codec.
@@ -619,13 +625,19 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         })
     }
 
-    fn decode_from_admitted<const ADMITTED: u128>(bytes: &[u8], lent: Option<&'static [u8]>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
+    fn decode_from_admitted<const ADMITTED: u128>(bytes: &[u8], lent: Option<crate::input::Lending>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
         let plan = Self::read_tables::<ADMITTED, false>(bytes, lent, snapshot, terminal)?;
         plan.validate_admitted::<ADMITTED>()?;
         Ok(plan)
     }
 
-    fn read_tables<const ADMITTED: u128, const SCHEMA_ONLY: bool>(bytes: &[u8], lent: Option<&'static [u8]>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
+    fn read_tables<const ADMITTED: u128, const SCHEMA_ONLY: bool>(bytes: &[u8], lent: Option<crate::input::Lending>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
+        use crate::input::Lending;
+        let (pools, lent) = match lent {
+            Some(Lending::All(bytes)) => (Some(bytes), Some(bytes)),
+            Some(Lending::Pools(bytes)) => (Some(bytes), None),
+            None => (None, None),
+        };
 "#,
     );
     let _ = writeln!(w, "        let mut r = Reader::new(bytes);");
@@ -738,7 +750,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             if n == 0 { return Err(PlanError::BadCount(0)); }
             let at = r.position();
             let bytes = r.bytes(n)?;
-            Ok(match lent {
+            Ok(match pools {
                 _ if SCHEMA_ONLY => alloc::borrow::Cow::Borrowed(&[]),
                 Some(lent) => alloc::borrow::Cow::Borrowed(&lent[at..at + n]),
                 None => alloc::borrow::Cow::Owned(bytes.to_vec()),

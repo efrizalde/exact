@@ -1231,6 +1231,15 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return snapshot.parent(id)
     }
   #endif
+  func isPushing(_ owner: UIViewController?) -> Bool {
+    guard let owner, let nav = owner.navigationController, let change = nav.transitionCoordinator,
+      !change.initiallyInteractive, change.viewController(forKey: .to) === owner,
+      let from = change.viewController(forKey: .from)
+    else { return false }
+    // A pop has already removed its source from the stack.
+    return nav.viewControllers.contains { $0 === from }
+  }
+
   // A detached sidebar can keep its last presentation layer until it returns.
   func barsMoving() -> Bool {
     func moving(_ l: CALayer) -> Bool {

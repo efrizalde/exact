@@ -10,6 +10,9 @@ use crate::lists::index::Window;
 use crate::vocab::no_std_prelude::*;
 
 const APPKIT_OPENING_RESERVE: f64 = 0.125;
+// Two 600 point clip movements can arrive before the first reply (LLP 1270.005).
+const APPKIT_OPENING_TRAVEL: f64 = 1200.;
+const APPKIT_OPENING_ROWS: usize = 24;
 const JUMP_THRESHOLD: f64 = 0.45;
 
 #[derive(Clone, Copy)]
@@ -694,6 +697,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 index.set_trailing(trailing);
             }
             let previous_leading = index.leading();
+            if old.port != Some((height, width, body))
+                || previous_leading != leading
+                || index.trailing() != trailing
+                || !shift_at_edges
+                || is_teleport
+            {
+                next.opening_reserve = None;
+            }
             let anchor = index.capture_anchor(
                 offset - previous_leading,
                 old.port.map_or(height, |s| s.0),
@@ -744,6 +755,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 if old.port.is_none() && next.options.estimate <= height * APPKIT_OPENING_RESERVE {
                     if let Some(side) = next.opening_side(&index, height) {
                         next.lead_mult[side] += APPKIT_OPENING_RESERVE;
+                        if self.handler(id, EventKind::Scroll).is_some() {
+                            next.opening_reserve = Some(side as u8);
+                        }
                     }
                 } else if old.port == next.port
                     && step.abs() >= 1.
@@ -753,6 +767,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let reports = self.handler(id, EventKind::Scroll).is_some();
                     next.appkit_scroll_lead(&index, old, step, reports);
                 }
+            }
+            if next.opening_extension(&index, height).is_none() {
+                next.opening_reserve = None;
             }
             next.remeasure = false;
             Ok(())
@@ -951,6 +968,19 @@ impl List {
                     }
                 }
             }
+            if let Some((side, reach)) = self.opening_extension(index, height) {
+                let count = |w: &Window| w.segments.iter().map(|r| r.len()).sum::<usize>();
+                let limit = count(&window(lead)?) + APPKIT_OPENING_ROWS;
+                let mut extended = lead;
+                extended[side] = reach;
+                let wider = window(extended)?;
+                let rows = count(&wider);
+                if rows > limit {
+                    let skip = if side == 0 { rows - limit } else { 0 };
+                    return Ok(Self::trim_window(wider, skip, limit));
+                }
+                return Ok(wider);
+            }
             return window(lead);
         };
         let compact = [height * 0.25, height * 0.35];
@@ -1010,7 +1040,7 @@ impl List {
                     } else {
                         full.segments.iter().map(|r| r.len()).sum::<usize>() - take
                     };
-                    return Ok(Self::trim_jump(full, skip, take));
+                    return Ok(Self::trim_window(full, skip, take));
                 }
             }
             if needed <= slots {
@@ -1035,12 +1065,12 @@ impl List {
                 .sum::<usize>();
             let spare = slots - required;
             let skip = ((needed - slots) / 2).clamp(above.saturating_sub(spare), above);
-            return Ok(Self::trim_jump(wider, skip, slots));
+            return Ok(Self::trim_window(wider, skip, slots));
         }
         window(shifted(compact))
     }
 
-    fn trim_jump(mut wider: Window, mut skip: usize, mut take: usize) -> Window {
+    fn trim_window(mut wider: Window, mut skip: usize, mut take: usize) -> Window {
         wider.segments.retain_mut(|r| {
             let cut = skip.min(r.len());
             skip -= cut;
@@ -1058,6 +1088,19 @@ impl List {
             Child::Row(i) => Some(i),
             Child::Space(..) => None,
         })
+    }
+
+    // A wider opening is not evidence of a fling. Only extend the normal
+    // window by the unspent distance from the original edge.
+    fn opening_extension(&self, index: &SizeIndex, height: f64) -> Option<(usize, f64)> {
+        let side = usize::from(self.opening_reserve?);
+        let travelled = if side == 1 {
+            self.offset
+        } else {
+            index.total_height() - height - self.offset
+        };
+        let reach = (2. * height).min(APPKIT_OPENING_TRAVEL) - travelled.max(0.);
+        (reach > height * self.lead_mult[side]).then_some((side, reach))
     }
 
     // Row coordinates can run into either padding band at a resting clip edge.

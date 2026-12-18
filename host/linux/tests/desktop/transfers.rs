@@ -68,9 +68,9 @@ fn seeded_transfer_public_text_keeps_commands_and_rejects_a_swapped_header() {
     let app = describe(root.path(), &plan, false).unwrap();
     assert_eq!(app.provider(&plan).base(), Provider::Commands);
     let mut bytes = encode(&app, &plan).unwrap();
-    let tag = b"transfer-v4";
+    let tag = b"transfer-v5";
     let at = bytes.windows(tag.len()).position(|s| s == tag).unwrap();
-    bytes[at..at + tag.len()].copy_from_slice(b"commands-v7");
+    bytes[at..at + tag.len()].copy_from_slice(b"commands-v8");
     let digest = Sha256::digest(&bytes[32..]);
     bytes[..32].copy_from_slice(&digest);
     assert_eq!(
@@ -174,8 +174,8 @@ component App:
         assert!(decode(&bytes).is_ok());
         assert_ne!(plain.provider(&ordinary), app.provider(&plan));
         let mut older = bytes;
-        let pos = older.windows(11).position(|s| s == b"transfer-v4").unwrap();
-        older[pos + 10] = b'3';
+        let pos = older.windows(11).position(|s| s == b"transfer-v5").unwrap();
+        older[pos + 10] = b'4';
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(&older[32..]);
         older[..32].copy_from_slice(&digest);
@@ -280,7 +280,7 @@ component App:
             let runner = app.provider(plan);
             assert_eq!(runner.base(), base);
             assert_eq!(runner.runner(), format!("exact-linux-{name}-transfer"));
-            assert!(runner.protocol().ends_with(&format!("/{name}-transfer-v2")));
+            assert!(runner.protocol().ends_with(&format!("/{name}-transfer-v3")));
             let mut bytes = encode(&app, plan).unwrap();
             let (copy, decoded) = decode_desktop::<false, true>(&bytes).unwrap();
             assert_eq!(copy.provider(&decoded), runner);

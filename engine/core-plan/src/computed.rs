@@ -976,28 +976,30 @@ pub fn literal_value(p: &Plan, b: &BindingsRow) -> Option<Value> {
 }
 
 #[inline(never)]
-pub(crate) fn control_ancestors(p: &Plan) -> alloc::collections::BTreeSet<u32> {
-    // Native controls can restart inherited text metrics and alignment. A computed
-    // declaration above one cannot use the ordinary text inheritance path.
-    let mut control_ancestors = alloc::collections::BTreeSet::new();
+pub(crate) fn control_ancestors(p: &Plan) -> Vec<bool> {
+    use crate::vocab::{NodeType, PropId};
+    let mut ancestors = Vec::new();
+    let parent = p.layout_parents();
     for (i, node) in p.nodes.iter().enumerate() {
-        let is_link = node.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            b.kind == exact_plan::BindingKind::Prop && b.id == crate::vocab::PropId::Href as u16
-        });
-        let is_control = matches!(
-            crate::catalog::name(crate::catalog::NODES, node.node_type.into()),
-            Some("Control" | "TextInput")
-        ) || (crate::sites::button_box(p, &node) && !is_link);
-        if is_control {
+        let control = node.node_type == NodeType::Control as u8
+            || node.node_type == NodeType::TextInput as u8
+            || (node.node_type == NodeType::Pressable as u8
+                && !node.bindings.iter().any(|id| {
+                    let b = p.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Href as u16
+                }));
+        if control {
+            if ancestors.is_empty() {
+                ancestors.resize(p.nodes.len(), false);
+            }
             let mut at = Some(exact_plan::NodesId(i as u32));
             while let Some(id) = at {
-                if !control_ancestors.insert(id.0) {
+                if core::mem::replace(&mut ancestors[id.0 as usize], true) {
                     break;
                 }
-                at = exact_core_regions::template::layout_parent(p, &p.node(id));
+                at = parent(&p.node(id));
             }
         }
     }
-    control_ancestors
+    ancestors
 }

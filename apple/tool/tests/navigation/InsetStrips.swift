@@ -519,7 +519,7 @@ extension FoldHostProbeMain {
     host.applyReportedInsets()
     func resize(_ width: CGFloat, _ height: CGFloat, _ content: CGFloat, visit: UInt64 = 42) {
       host.entryByNode[73] = ProbeEntry(
-        column: width == 280 ? 3 : 0, modal_group: width == 280 ? 0 : 4, visit: visit)
+        column: width == 374 ? 0 : 3, modal_group: width == 374 ? 4 : 0, visit: visit)
       let prior = ViewportScrollInsets.Position(list)
       list.contentSize = CGSize(
         width: max(width, prior.size.width), height: max(content, prior.size.height))
@@ -537,6 +537,43 @@ extension FoldHostProbeMain {
         list.contentOffset.y == start, "the returning list lost \(start) at \(list.contentOffset.y)"
       )
     }
+    list.contentOffset.y = 69
+    resize(280, 564, 550)
+    check(list.contentOffset.y == 0, "a short inspector scrolled beyond its contents")
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "a fitting inspector lost the reader")
+    resize(300, 564, 550)
+    resize(280, 564, 597)
+    check(list.contentOffset.y == 33, "the narrower inspector lost its recovered travel")
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "an intermediate width replaced the reader")
+    for final: CGFloat in [0, 34] {
+      list.contentOffset.y = 69
+      resize(280, 564, 597)
+      for depth: CGFloat in [34, 15, 48, 0, final] {
+        let paid = min(depth, 20)
+        host.terms.overlap.bottom = Float(depth)
+        host.padding.bottom = Float(paid)
+        resize(280, 564, 597 + paid)
+        check(list.adjustedContentInset.bottom == depth - paid, "charged inspector padding twice")
+        check(list.verticalScrollIndicatorInsets.bottom == depth, "covered the inspector indicator")
+        check(list.contentOffset.y == 33 + depth, "lost the last row during inspector padding")
+      }
+      host.terms.overlap.bottom = 0
+      host.padding.bottom = 0
+      resize(374, 565, 673)
+      check(
+        list.contentOffset.y == 69, "inspector padding lost the reader at \(list.contentOffset.y)")
+    }
+    resize(280, 564, 550)
+    host.terms.overlap.bottom = 34
+    host.padding.bottom = 20
+    resize(280, 564, 570)
+    check(list.contentOffset.y == 20, "an inset did not recover travel from a fitting list")
+    host.terms.overlap.bottom = 0
+    host.padding.bottom = 0
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "lost the reader when padding made the inspector scroll")
     list.contentOffset.y = 69
     resize(280, 564, 597)
     resize(374, 565, 673, visit: 43)
@@ -557,6 +594,12 @@ extension FoldHostProbeMain {
     resize(280, 564, 677)
     resize(374, 565, 753)
     check(list.contentOffset.y == 33, "the returning list followed an append")
+    list.contentOffset.y = 108
+    resize(280, 564, 597)
+    resize(280, 564, 637)
+    list.contentOffset.y = 73
+    resize(374, 565, 713)
+    check(list.contentOffset.y == 73, "an append kept the old inspector clamp")
   }
 
   static func movingScrollGroup() {

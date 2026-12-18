@@ -675,8 +675,8 @@
         "stops-scroll-at-view"
       ],
       "infrastructure": false,
-      "find": "        let old = scroll.contentSize\n",
-      "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        let old = scroll.contentSize\n"
+      "find": "        var size = scroll.contentSize\n",
+      "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        var size = scroll.contentSize\n"
     },
     {
       "file": "Applier.swift",
@@ -685,8 +685,8 @@
         "stops-scroll-at-view"
       ],
       "infrastructure": false,
-      "find": "          let size = snapshot.scrollExtent(id)\n",
-      "replace": "          if seeded(\"keeps-scroll-extent\") { continue }\n          func extent(_ ids: [UInt32], _ at: CGPoint) -> CGSize {\n            ids.compactMap(snapshot.node).reduce(.zero) { size, n in\n              let f = n.frame.offsetBy(dx: at.x, dy: at.y)\n              let inner =\n                n.flags & SceneFlag.scrolls != 0 || views[n.node] != nil\n                ? .zero : extent(snapshot.children(n.node), f.origin)\n              return CGSize(\n                width: max(size.width, f.maxX, inner.width),\n                height: max(size.height, f.maxY, inner.height))\n            }\n          }\n          let size = seeded(\"stops-scroll-at-view\")\n            ? extent(snapshot.children(id), .zero) : snapshot.scrollExtent(id)\n"
+      "find": "        var size = snapshot.scrollExtent(id)\n",
+      "replace": "        if seeded(\"keeps-scroll-extent\") { continue }\n        func extent(_ ids: [UInt32], _ at: CGPoint) -> CGSize {\n          ids.compactMap(snapshot.node).reduce(.zero) { size, n in\n            let f = n.frame.offsetBy(dx: at.x, dy: at.y)\n            let inner =\n              n.flags & SceneFlag.scrolls != 0 || views[n.node] != nil\n              ? .zero : extent(snapshot.children(n.node), f.origin)\n            return CGSize(\n              width: max(size.width, f.maxX, inner.width),\n              height: max(size.height, f.maxY, inner.height))\n          }\n        }\n        var size = seeded(\"stops-scroll-at-view\")\n          ? extent(snapshot.children(id), .zero) : snapshot.scrollExtent(id)\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -821,8 +821,8 @@
         "answers-moving-bar"
       ],
       "infrastructure": false,
-      "find": "      self.layoutIfNeeded()\n      self.notifyLateScrollFrame()\n      #if NAVIGATION\n        if self.barsMoving() { return }\n      #endif\n",
-      "replace": "      self.layoutIfNeeded()\n      #if DIALOG_COMMANDS && DEVELOPMENT\n        if holdDialogAck != 0 && CACurrentMediaTime() < holdDialogAck { return }\n      #endif\n      self.notifyLateScrollFrame()\n      #if NAVIGATION\n        if self.barsMoving() && !self.seeded(\"answers-moving-bar\") { return }\n      #endif\n"
+      "find": "      self.layoutIfNeeded()\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        if !takePushLayout && self.barsMoving() { return }\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n",
+      "replace": "      self.layoutIfNeeded()\n      #if DIALOG_COMMANDS && DEVELOPMENT\n        if holdDialogAck != 0 && CACurrentMediaTime() < holdDialogAck { return }\n      #endif\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        if !takePushLayout && self.barsMoving() && !self.seeded(\"answers-moving-bar\") { return }\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n"
     },
     {
       "file": "ApplierTake.swift",

@@ -22,34 +22,34 @@ impl MotionWindow {
         match self {
             Self::Commands => (
                 Provider::Commands,
-                "commands-motion-v3",
+                "commands-motion-v4",
                 "exact-linux-commands-motion",
             ),
             Self::Local => (
                 Provider::LocalCommands,
-                "local-motion-v3",
+                "local-motion-v4",
                 "exact-linux-local-motion",
             ),
             Self::Reads => (
                 Provider::ReadsCommands,
-                "reads-motion-v3",
+                "reads-motion-v4",
                 "exact-linux-reads-motion",
             ),
             Self::Sends => (
                 Provider::SendsCommands,
-                "sends-motion-v3",
+                "sends-motion-v4",
                 "exact-linux-sends-motion",
             ),
             #[cfg(feature = "script")]
             Self::Script => (
                 Provider::Script,
-                "script-motion-v3",
+                "script-motion-v4",
                 "exact-linux-script-motion",
             ),
             #[cfg(feature = "script")]
             Self::Documents => (
                 Provider::Documents,
-                "documents-motion-v3",
+                "documents-motion-v4",
                 "exact-linux-documents-motion",
             ),
         }
@@ -77,17 +77,17 @@ impl DataWindow {
         match self {
             Self::Local => (
                 MotionWindow::Local,
-                "local-transfer-v2",
+                "local-transfer-v3",
                 "exact-linux-local-transfer",
             ),
             Self::Reads => (
                 MotionWindow::Reads,
-                "reads-transfer-v2",
+                "reads-transfer-v3",
                 "exact-linux-reads-transfer",
             ),
             Self::Sends => (
                 MotionWindow::Sends,
-                "sends-transfer-v2",
+                "sends-transfer-v3",
                 "exact-linux-sends-transfer",
             ),
         }
@@ -178,21 +178,21 @@ impl Provider {
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
             #[cfg(feature = "script")]
-            Self::Script => "script-v6",
+            Self::Script => "script-v7",
             #[cfg(feature = "script")]
-            Self::Documents => "documents-v4",
+            Self::Documents => "documents-v5",
             Self::Motion => "motion-v3",
             Self::MotionWindow(window) => window.identity().1,
-            Self::Transfer => "transfer-v4",
+            Self::Transfer => "transfer-v5",
             Self::DataTransfer(window) => window.identity().1,
             Self::Plain => "plain-v2",
-            Self::Commands => "commands-v7",
+            Self::Commands => "commands-v8",
             Self::Local => "local-v1",
             Self::Reads => "reads-v1",
             Self::Sends => "sends-v1",
-            Self::LocalCommands => "local-commands-v4",
-            Self::ReadsCommands => "reads-commands-v4",
-            Self::SendsCommands => "sends-commands-v4",
+            Self::LocalCommands => "local-commands-v5",
+            Self::ReadsCommands => "reads-commands-v5",
+            Self::SendsCommands => "sends-commands-v5",
         };
         format!(
             "linux-x86_64/gtk4-v13/{}/{:016x}/{:016x}/{flavor}",

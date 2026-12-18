@@ -132,7 +132,22 @@ fn only_an_inspector_plan_links_the_native_split() {
     let config = MacosAppConfig::defaults_for("Window");
     let source = include_str!("mail/inspector.contract");
     let plain = source.replace(" navigationInspector=true", "");
-    for (source, inspector) in [(source, true), (plain.as_str(), false)] {
+    let static_panel = source
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("list ") {
+                "            column:".to_owned()
+            } else {
+                line.replace(r#" navigationScroll="info-list""#, "")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (source, inspector, scroll) in [
+        (source, true, true),
+        (plain.as_str(), false, true),
+        (static_panel.as_str(), true, false),
+    ] {
         let plan = contract::compile(source).unwrap();
         let mut selected = select_for_plan(&plan, &config, false);
         for worker in [false, true] {
@@ -140,6 +155,12 @@ fn only_an_inspector_plan_links_the_native_split() {
             let (_, links) = emit_links(&selected);
             assert!(links.contains("final class MacRouteSheet"));
             assert_eq!(links.contains("NSSplitViewController"), inspector);
+            assert_eq!(selected.scroll, scroll);
+            assert_eq!(links.contains("func saveMacInspectorReader("), inspector);
+            assert_eq!(
+                links.contains("scroll.inspectorReader.beforeResize("),
+                inspector && scroll
+            );
             assert_eq!(
                 links.contains("exact_worker_attach_inspector"),
                 inspector && worker

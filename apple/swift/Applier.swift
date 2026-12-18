@@ -126,6 +126,7 @@ final class SessionView: UIView {
       canvasWork = CanvasView.Work()
   #endif
   #if NAVIGATION
+    weak var pendingPushOwner: UIViewController?
     var navigation: [UInt32: UINavigationController] = [:],
       controllers: [UInt64: UIViewController] = [:]
     let modals = ModalChain()
@@ -873,10 +874,9 @@ final class SessionView: UIView {
         guard frameSet.contains(id), let scroll = views[id] as? UIScrollView,
           !(scroll is UITextView), scroll.contentSize != .zero
         else { continue }
-        let old = scroll.contentSize
-        let size = CGSize(
-          width: max(old.width, CGFloat(extent.width)),
-          height: max(old.height, CGFloat(extent.height)))
+        var size = scroll.contentSize
+        size.width = max(size.width, CGFloat(extent.width))
+        size.height = max(size.height, CGFloat(extent.height))
         resize(scroll, id, size)
       }
     }
@@ -888,23 +888,27 @@ final class SessionView: UIView {
         scrolls.insert(UInt32(truncatingIfNeeded: removal.key))
       }
       for id in scrolls {
-        if let scroll = views[id] as? UIScrollView, !(scroll is UITextView) {
-          let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
-          #if REPORTS
-            (scroll as? ReportingScroll)?.reportAxis = scrollRow?.report_axis ?? 0
-          #endif
-          let dismissal =
-            UIScrollView.KeyboardDismissMode(
-              rawValue: Int(scrollRow?.keyboard_dismissal ?? 0)) ?? .none
-          if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
-          let size = snapshot.scrollExtent(id)
-          resize(scroll, id, size)
-          #if APPEARANCE
-            if let sceneScroll = scroll as? SceneScroll {
-              sceneScroll.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
-            }
-          #endif
+        guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
+        let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
+        #if REPORTS
+          (scroll as? ReportingScroll)?.reportAxis = scrollRow?.report_axis ?? 0
+        #endif
+        let mode = Int(scrollRow?.keyboard_dismissal ?? 0)
+        let dismissal = UIScrollView.KeyboardDismissMode(rawValue: mode) ?? .none
+        if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
+        var size = snapshot.scrollExtent(id)
+        // UIKit can round the port down to a pixel boundary. A wider child still
+        // needs its full travel even when the scene has no explicit width.
+        if scroll.maximumZoomScale == 1, (scrollRow?.width ?? 0) == 0,
+          let owner = snapshot.node(id), size.width <= owner.frame.width
+        {
+          let inset = scroll.adjustedContentInset
+          size.width = min(size.width, max(0, scroll.bounds.width - inset.left - inset.right))
         }
+        resize(scroll, id, size)
+        #if APPEARANCE
+          (scroll as? SceneScroll)?.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
+        #endif
       }
     }
   #endif

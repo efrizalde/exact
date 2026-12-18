@@ -5,6 +5,7 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
     let settings = plan.root_settings_required();
     let wake = exact_core_plan::wakelock_required(plan);
     let date = exact_core_plan::needs_date_picker(plan);
+    let wall_clock = exact_origin_state::time::reads_wall_clock(plan);
     for (name, required) in [
         ("exact.android.ExactPickerHost", date),
         ("exact.android.ExactPickerHostStubKt", false),
@@ -12,6 +13,7 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         ("exact.android.LocalCalls", calls),
         ("exact.android.app.GeneratedLocalCalls", calls),
         ("exact.android.power.WakeNative", wake),
+        ("exact.android.WallClockNative", wall_clock),
     ] {
         if dex.contains(name) != required {
             return Err(format!("DEX class {name} mismatch (required={required})"));
@@ -23,6 +25,8 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         ("Java_exact_android_LocalCalls_complete", calls),
         ("Java_exact_android_LocalCalls_sample", calls),
         ("Java_exact_android_power_WakeNative_takeDelta", wake),
+        ("Java_exact_android_WallClockNative_create", wall_clock),
+        ("Java_exact_android_WallClockNative_refresh", wall_clock),
     ] {
         let exported = symbols
             .lines()

@@ -25,7 +25,11 @@ pub(crate) fn payload(
                 },
             )
         }
-        #[cfg(any(not(exact_core_product), exact_file_input))]
+        #[cfg(any(
+            not(exact_core_product),
+            exact_file_input,
+            all(feature = "form-controls", not(exact_core_no_std))
+        ))]
         Some(Kind::File) => {
             let multiple = properties().is_some_and(|props| {
                 props.flag(exact_core_plan::vocab::PropId::Multiple as u16) == Some(true)
@@ -57,7 +61,7 @@ pub(crate) fn payload(
 // follow contract/types/src/selection.rs, including absent media metrics.
 #[cfg(all(
     any(exact_native, all(feature = "form-controls", not(exact_core_no_std))),
-    any(not(exact_core_product), exact_file_input)
+    any(not(exact_core_product), exact_file_input, feature = "form-controls")
 ))]
 fn picked_files(wire: &str, multiple: bool) -> Option<exact_plan::Value> {
     let mut fields = wire.split('\0');

@@ -1,5 +1,4 @@
 //! Static publications in the same mount order as the session.
-use crate::catalog;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -925,45 +924,39 @@ pub(super) fn selected_layout_kind<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
     n: &exact_plan::NodesRow,
 ) -> Option<LayoutKind> {
-    if crate::sites::button(p, n) {
-        return Some(LayoutKind::Button);
-    }
-    if let Some(kind) = crate::sites::progress(p, n) {
-        return Some(kind);
-    }
-    if let Some(kind) = crate::sites::form_control(p, n) {
-        return Some(kind);
-    }
-    if crate::sites::button_box(p, n) {
-        return Some(LayoutKind::ButtonBox);
-    }
-    if crate::sites::dialog_block(p, n) {
-        return Some(LayoutKind::Dialog);
-    }
-    if crate::sites::popover_block(p, n) {
-        return Some(LayoutKind::Popover);
-    }
-    if let Some(kind) = crate::sites::table_part(p, n) {
-        return Some(kind);
-    }
-    let key = super::ordinal("node", catalog::NODES, n.node_type.into());
-    let rule = crate::support::lookup(&key)
-        .or_else(|| {
-            if p.surface == "terminal" && key == "node.Image" {
-                Some(crate::support::Lower::Node(LayoutKind::Container))
-            } else if (crate::IMAGE_NODES || ROWS & crate::IMAGES != 0) && key == "node.Image" {
-                Some(crate::support::Lower::Node(LayoutKind::Image))
-            } else {
-                None
+    let ty = NodeType::from_wire(n.node_type);
+    let special = match ty {
+        Some(NodeType::Control) => button(p, n)
+            .then_some(LayoutKind::Button)
+            .or_else(|| progress(p, n))
+            .or_else(|| form_control(p, n)),
+        Some(NodeType::Pressable) => button_box(p, n).then_some(LayoutKind::ButtonBox),
+        Some(NodeType::View) => {
+            let (mut tag, mut popover) = (false, false);
+            for b in n.bindings.iter().map(|id| p.binding(id)) {
+                tag |= b.kind == BindingKind::Prop && b.id == PropId::SemanticTag as u16;
+                popover |= b.kind == BindingKind::Prop && b.id == PropId::Popover as u16;
             }
-        })
-        .or_else(|| {
-            if LISTS {
-                crate::lists::lookup(&key)
-            } else {
-                None
-            }
-        });
+            (tag && dialog_block(p, n))
+                .then_some(LayoutKind::Dialog)
+                .or_else(|| (popover && popover_block(p, n)).then_some(LayoutKind::Popover))
+                .or_else(|| tag.then(|| table_part(p, n)).flatten())
+        }
+        _ => None,
+    };
+    if special.is_some() {
+        return special;
+    }
+    let rule = crate::support::node(n.node_type).or_else(|| match ty {
+        Some(NodeType::Image) if p.surface == "terminal" => {
+            Some(crate::support::Lower::Node(LayoutKind::Container))
+        }
+        Some(NodeType::Image) if crate::IMAGE_NODES || ROWS & crate::IMAGES != 0 => {
+            Some(crate::support::Lower::Node(LayoutKind::Image))
+        }
+        Some(NodeType::List) if LISTS => crate::lists::lookup("node.List"),
+        _ => None,
+    });
     match rule {
         Some(crate::support::Lower::Node(kind)) => Some(kind),
         _ if ROWS & crate::CONTROLS != 0 => Some(LayoutKind::Container),

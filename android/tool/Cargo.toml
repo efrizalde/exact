@@ -10,6 +10,7 @@ exact-toolchain-api = { path = "../../toolchain/api" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-core-route = { path = "../../engine/core-route" }
 exact-core-plan = { path = "../../engine/core-plan" }
+exact-origin-state = { path = "../../engine/origin-state" }
 exact-delivery = { path = "../../delivery" }
 exact-js-ibex = { path = "../../js/ibex" }
 exact-loader = { path = "../../loader" }

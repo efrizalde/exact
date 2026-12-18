@@ -9,6 +9,32 @@ private final class MacInspector {
   private weak var host: SessionView?
   private(set) var measuring = false
 
+  // AppKit keeps a text view's selection and marked text across windows.
+  // A single-line field borrows a different editor in the destination.
+  static func move(_ page: NSView, to parent: NSView, id: UInt32, in scene: Snapshot) {
+    guard let from = page.window, let to = parent.window, from !== to,
+      let editor = from.firstResponder as? NSTextView, editor.isDescendant(of: page),
+      let sheet = (from as? MacRouteSheet) ?? (to as? MacRouteSheet),
+      scene.entries.contains(where: { $0.node == id && $0.visit == sheet.visit })
+    else {
+      parent.addSubview(page)
+      return
+    }
+    let field = editor.isFieldEditor ? editor.delegate as? NSTextField : nil
+    let selection = field == nil ? nil : editor.selectedRange()
+    let target = (field as NSView?) ?? editor
+    parent.addSubview(page)
+    guard target.window === to, !target.isHiddenOrHasHiddenAncestor,
+      to.makeFirstResponder(target)
+    else { return }
+    sheet.previous = nil
+    if let selection, let current = field?.currentEditor() as? NSTextView,
+      NSMaxRange(selection) <= current.string.utf16.count
+    {
+      current.setSelectedRange(selection)
+    }
+  }
+
   func resized(_ host: SessionView) -> Bool {
     size.map { $0 != host.bounds.size } ?? false
   }
@@ -129,6 +155,11 @@ private final class MacInspector {
   func retire() {
     size = nil
     observations.removeAll()
+    if let host, let pane = panes.last, let panel = pane.splitOwner,
+      host.routeOwners.pane(panel.node, panel.generation) === pane
+    {
+      saveMacInspectorReader(host, panel)
+    }
     for pane in panes {
       pane.onLayout = nil
       if let host, let id = pane.splitOwner, host.detachRoute(id, from: pane) {

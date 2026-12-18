@@ -33,6 +33,12 @@ mod desktop {
     use super::*;
     use exact_scene::Snapshot;
 
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct FileInput {
+        pub accept: String,
+        pub multiple: bool,
+    }
+
     /// The binding and constraints that must survive while a desktop picker is open.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Picker {
@@ -41,6 +47,7 @@ mod desktop {
         pub min: Option<String>,
         pub max: Option<String>,
         pub read_only: bool,
+        pub file: Option<FileInput>,
         site: u32,
         row: Option<exact_core::keyed::Scalar>,
     }
@@ -68,7 +75,7 @@ mod desktop {
             let target = self.form_target(node)?;
             let session = self.session.as_ref()?;
             let slot = session.shown_target(&self.view.numbers, node, target.generation)?;
-            let (kind @ (Kind::Date | Kind::Time), _) =
+            let (kind @ (Kind::Date | Kind::Time | Kind::File), _) =
                 self.view.sites.site(session.core(), slot)?
             else {
                 return None;
@@ -82,11 +89,19 @@ mod desktop {
                 };
                 value.with_str(|s| time_units(kind, s).map(|_| s.to_owned()))
             };
+            let file = (kind == Kind::File).then(|| FileInput {
+                accept: match carried.as_ref().and_then(|v| v.get(PropId::Accept as u16)) {
+                    Some(Value::Str(s)) => s.with_str(str::to_owned),
+                    _ => String::new(),
+                },
+                multiple: properties.flag(PropId::Multiple as u16) == Some(true),
+            });
             let min = bound(PropId::Min);
             let max = bound(PropId::Max)
                 .filter(|hi| kind == Kind::Time || min.as_ref().is_none_or(|lo| hi >= lo));
             Some(Picker {
                 kind,
+                file,
                 value: properties
                     .owned(StringProperty::Value)
                     .ok()?
@@ -153,6 +168,26 @@ mod desktop {
         }
     }
     impl CoreEngine {
+        /// Import metadata travels through the same Picked decoder as native control events.
+        pub fn pick_files(&mut self, node: u32, value: &str) -> Result<bool, String> {
+            let Some(target) = self.form_target(node) else {
+                return Ok(false);
+            };
+            if !self
+                .picker(node)
+                .is_some_and(|p| p.kind == Kind::File && !p.read_only)
+            {
+                return Ok(false);
+            }
+            if self.change_control(target, value, true)? {
+                return Ok(true);
+            }
+            // A file button can display its selection without an app handler.
+            Ok(self
+                .live_native_slot(target, true)
+                .is_some_and(|slot| self.control_value(slot, value).is_some()))
+        }
+
         pub fn choose(&mut self, node: u32, choice: &Choice) -> Result<bool, String> {
             let target = {
                 let scene = self.view.scene.snapshot();
@@ -233,7 +268,7 @@ mod desktop {
     }
 }
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-pub use desktop::{Choice, Choices, Picker};
+pub use desktop::{Choice, Choices, FileInput, Picker};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FormState {
     Toggle {

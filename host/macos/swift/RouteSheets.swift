@@ -178,7 +178,7 @@ final class MacRouteSheet: NSWindow {
   private var appearanceObservation: NSKeyValueObservation?
   fileprivate var measuring = false
   private(set) weak var presenter: NSWindow?
-  private(set) weak var previous: NSView?
+  fileprivate(set) weak var previous: NSView?
   var route: UInt32? { pages.last?.node }
   private(set) var pushed = false
 

@@ -161,15 +161,6 @@ fn from_plan(
     Ok(engine)
 }
 
-pub(crate) fn boot(
-    bytes: &[u8],
-    session_id: u64,
-    platform: Box<dyn StyledPlatform>,
-    viewport: Viewport,
-) -> Result<CoreEngine, String> {
-    boot_with_plan(bytes, session_id, platform, viewport).map(|(engine, _)| engine)
-}
-
 /// Share `app.plan()` across multiple Android Activities in one process (`LLP 1212.003` D3).
 pub(crate) fn boot_in_app(
     app: std::sync::Arc<exact_core_engine::ExactApp>,

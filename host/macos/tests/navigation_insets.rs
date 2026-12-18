@@ -6,6 +6,24 @@ use std::path::Path;
 
 #[cfg(target_os = "macos")]
 #[test]
+fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
+    let borders = include_str!("../swift/Borders.swift");
+    let text = include_str!("../swift/Text.swift");
+    run_appkit(&[
+        &borders[..borders.find("func macPaintMatches").unwrap()],
+        &text[text.find("func macViewAppearance").unwrap()..],
+        include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
+        include_str!("../swift/Vectors.swift"),
+        exact_scene::EXGL_SWIFT,
+        include_str!("../../../apple/selection/GlyphLayout.swift"),
+        include_str!("../swift/GlyphText.swift"),
+        include_str!("RowDrawing.swift"),
+    ]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn grouped_card_lines_follow_visible_rows_and_author_edges() {
     run_appkit(&[
         include_str!("../swift/GroupedLines.swift"),
@@ -28,6 +46,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
     assert!(!input.contains("SceneScrollView"));
     run_appkit(&[
         &scroll,
+        include_str!("../swift/NoInspectorReader.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
         include_str!("ScrollInsets.swift"),
@@ -255,4 +274,43 @@ precondition(appToolbarChromeRow(snap, 4) != nil && isAppToolbarChromeNode(snap,
 "#
     );
     run_appkit(&[&probe]);
+}
+
+#[test]
+fn named_scroll_uses_automatic_insets_without_a_viewport_declaration() {
+    let source = r#"
+routes nav
+  home "/"
+component App
+  state rows = range(80)
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` navigationBar="auto" TARGET
+          list id="rows" virtualized=true width=200 height=100 estimated-item-height=40
+            for i in rows key=i
+              row height=40
+                text `Row ${i}`
+"#;
+    for named in [false, true] {
+        let attr = if named {
+            r#"navigationScroll="rows""#
+        } else {
+            ""
+        };
+        let plan = contract::compile(&source.replace("TARGET", attr)).unwrap();
+        for worker in [false, true] {
+            let mut cfg = MacosAppConfig::defaults_for("Rows");
+            cfg.worker_engine = worker;
+            let selected = select_for_plan(&plan, &cfg, true);
+            assert_eq!(selected.worker_engine, worker);
+            assert!(!selected.viewport && !selected.native_chain);
+            let (header, swift) = emit_links(&selected);
+            assert_eq!(swift.contains("exact_session_navigation_clearance("), named);
+            assert_eq!(
+                header.contains("exact_worker_navigation_clearance("),
+                worker && named
+            );
+        }
+    }
 }

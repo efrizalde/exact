@@ -422,3 +422,26 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
         false,
     );
 }
+
+#[test]
+#[ignore = "mounts and retires native views in a release AppKit window"]
+fn retired_scene_leaves_reuse_only_clean_views() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Leaves","id":"org.example.leaves"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("Leaves.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-leaves"),
+        "Leaves",
+        include_str!("Leaves.swift"),
+        false,
+    );
+}

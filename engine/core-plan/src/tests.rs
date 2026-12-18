@@ -2,6 +2,8 @@ use super::*;
 use exact_plan::{Code, Opcode, Stdlib, Value};
 use std::{collections::BTreeSet, path::Path};
 
+#[path = "admission_tests.rs"]
+mod admission_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -707,13 +709,13 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             "{} probes for {n} bindings",
             probes.get()
         );
-        let within_admission = |scan: &code::Scan| scan.instructions <= 4 * n;
+        let within_admission = |scan: &code::Scan| scan.instructions <= 2 + 2 * n;
         assert!(within_admission(&scan));
-        assert_eq!(scan.instructions, 4 * n);
+        assert_eq!(scan.instructions, 2 + 2 * n);
         p.each_code(&mut |c| scan.walk(p.code(c), |_| {}));
         assert!(
             !within_admission(&scan),
-            "a second census of every body exceeds I+B"
+            "a second census of every body exceeds distinct code + B"
         );
         let mut scan = code::Scan::default();
         translate::with_support(
@@ -724,7 +726,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             DYNAMIC,
         )
         .unwrap();
-        assert_eq!(scan.instructions, 6 * n);
+        assert_eq!(scan.instructions, 2 + 4 * n);
     }
 }
 
@@ -1237,6 +1239,56 @@ fn clip_rule_needs_a_literal_on_a_vector_node() {
             missing.get("value.style.clip_rule"),
             Some(&1),
             "{missing:?}"
+        );
+    }
+}
+
+#[test]
+fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
+    use exact_plan::{ActionsId, SlotsId};
+    const TABLES: u128 = DYNAMIC.inspection_tables::<{ u32::MAX }>();
+    let mut plan = contract::compile(
+        r#"component App
+  state n = 0
+  action add
+    n = n + 1
+  action reset
+    n = 0
+  view
+    text "Ready"
+"#,
+    )
+    .unwrap();
+    plan.data.to_mut().extend(Value::Number(7.).to_bytes());
+    let bytes: &'static [u8] = plan.encode().leak();
+    let input = PlanInput::decode_mapped::<TABLES>(bytes).unwrap();
+    let admitted = Admitted::<true, { u32::MAX }>::new(input, DYNAMIC).unwrap();
+    let decoded = admitted.plan();
+    assert!(bytes.as_ptr_range().contains(&decoded.code.as_ptr()));
+    assert!(bytes.as_ptr_range().contains(&decoded.data.as_ptr()));
+    assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
+    assert_eq!(decoded.encode(), bytes);
+    plan.each_code(&mut |range| {
+        assert_eq!(decoded.code(range), plan.code(range));
+    });
+    let mut session = admitted
+        .boot(1, Constraints::new(20480, 40960), "/", 0.)
+        .unwrap();
+    drop(admitted);
+    for (id, expected) in [(0, 1.), (0, 2.), (1, 0.), (0, 1.)] {
+        session.action(ActionsId(id), &[]).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(expected)));
+    }
+
+    let pc = plan.actions[1].body.offset as usize;
+    plan.code.to_mut()[pc] = u8::MAX;
+    for offset in [pc as u32, plan.code.len() as u32, u32::MAX] {
+        plan.actions[1].body.offset = offset;
+        let bad: &'static [u8] = plan.encode().leak();
+        let expected = PlanInput::decode::<TABLES>(bad).err().unwrap();
+        assert_eq!(
+            PlanInput::decode_mapped::<TABLES>(bad).err(),
+            Some(expected)
         );
     }
 }

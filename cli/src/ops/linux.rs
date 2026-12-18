@@ -223,9 +223,11 @@ fn can_prelaunch(provider: api::Provider) -> bool {
         || matches!(base, World(_) | Regions | Script | Queries | TimedQueries)
 }
 
-fn needs_verification(provider: api::Provider) -> bool {
+fn needs_verification(provider: api::Provider, routed: bool) -> bool {
     use api::Provider::*;
-    can_prelaunch(provider) || matches!(provider.base(), Account | Providers | Documents)
+    can_prelaunch(provider)
+        || matches!(provider.base(), Account | Providers | Documents)
+        || (provider == Origin && routed)
 }
 
 fn stamp(
@@ -302,14 +304,14 @@ fn stamp(
         Ok(dir)
     })()
     .map_err(|e| format!("{}: {e}", output.display()))?;
-    if signed || needs_verification(provider) {
+    if signed || needs_verification(provider, plan.router.is_some()) {
         let result = Command::new(dir.path().join("app"))
             .arg("--verify")
             .output()
             .map_err(|e| e.to_string())?;
         if !result.status.success() {
             return Err(format!(
-                "presenter verification failed. {}",
+                "presenter verification failed. Check that the Linux presenter matches the CLI. {}",
                 String::from_utf8_lossy(&result.stderr).trim()
             ));
         }
@@ -468,7 +470,27 @@ fn refilter_png(data: &[u8]) -> Option<Vec<u8>> {
     output.set_compression(png::Compression::High);
     output.set_filter(png::Filter::Sub);
     let mut writer = output.write_header().ok()?;
-    writer.write_image_data(&pixels).ok()?;
+    if frame.width * frame.height < 64 * 1024 {
+        writer.write_image_data(&pixels).ok()?;
+    } else {
+        // PNG Sub subtracts the same channel of the pixel to the left.
+        let stride = frame.color_type.samples();
+        let mut rows = Vec::with_capacity(frame.buffer_size() + frame.height as usize);
+        for row in pixels[..frame.buffer_size()].chunks_exact(frame.line_size) {
+            rows.push(1);
+            rows.extend_from_slice(&row[..stride]);
+            for (&value, &left) in row[stride..].iter().zip(row) {
+                rows.push(value.wrapping_sub(left));
+            }
+        }
+        pixels.resize(data.len(), 0);
+        let (body, status) =
+            zlib_rs::compress_slice(&mut pixels, &rows, zlib_rs::DeflateConfig::new(8));
+        if status != zlib_rs::ReturnCode::Ok {
+            return None;
+        }
+        writer.write_chunk(png::chunk::IDAT, body).ok()?;
+    }
     writer.finish().ok()?;
     (packed.len() < data.len()).then_some(packed)
 }
@@ -573,38 +595,27 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     if let Some(identity) = installed {
         result["host"]["delivery"] = json!(identity);
     }
-    if provider == api::Provider::Account {
-        result["account"] = json!({
-            "callback": api::account::get(&app)?.auth.callback_uri,
-            "requires": "Install the matching Debian package and select its handler for browser sign-in. Development and portable builds keep separate accounts."
-        });
-    }
-    if provider.has_activities() {
+    let notice = if provider == api::Provider::Account {
+        let requires = "Install the matching Debian package and select its handler for browser sign-in. Development and portable builds keep separate accounts.";
+        let callback = &api::account::get(&app)?.auth.callback_uri;
+        result["account"] = json!({"callback": callback, "requires": requires});
+        Some(requires)
+    } else if provider.has_activities() {
         result["activities"] = api::activity::report(&app);
-    }
-    let account = result["account"]["requires"].as_str().map(str::to_owned);
-    let trial = "Linux game trial. Full HD missed frame and input budgets. Physical displays and a second GPU remain unqualified.";
-    if let Some(world) = app.world {
-        result["game"] = json!({"status":"trial","name":world.descriptor().world, "qualification":trial, "requires":"Vulkan"});
-    }
-    if let Some(profile) = app.regions {
+        Some(api::activity::summary(&app))
+    } else if let Some(profile) = app.regions {
         result["regions"] = profile.report();
-    }
+        Some(profile.summary())
+    } else if let Some(world) = app.world {
+        let trial = "Linux game trial. Full HD missed frame and input budgets. Physical displays and a second GPU remain unqualified.";
+        result["game"] = json!({"status":"trial","name":world.descriptor().world, "qualification":trial, "requires":"Vulkan"});
+        Some(trial)
+    } else {
+        None
+    };
     if r.flag("plan") {
-        return Ok(Outcome::new(
-            result,
-            if let Some(message) = account.as_deref() {
-                message
-            } else if provider.has_activities() {
-                api::activity::summary(&app)
-            } else if let Some(profile) = app.regions {
-                profile.summary()
-            } else if app.world.is_some() {
-                trial
-            } else {
-                "Linux x86-64 plan admitted"
-            },
-        ));
+        let text = notice.unwrap_or("Linux x86-64 plan admitted");
+        return Ok(Outcome::new(result, text));
     }
     let output = r.string("out").unwrap_or("target/exact-linux/build");
     let dir = r.cwd.join(output);
@@ -653,17 +664,8 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     }
     let executable = product.executable();
     let mut text = format!("Run {}", executable.display());
-    if let Some(profile) = app.regions {
-        text.push_str(&format!("\n{}", profile.summary()));
-    }
-    if let Some(message) = account {
+    if let Some(message) = notice {
         text.push_str(&format!("\n{message}"));
-    }
-    if product.provider.has_activities() {
-        text.push_str(&format!("\n{}", api::activity::summary(&app)));
-    }
-    if matches!(product.provider, api::Provider::World(_)) {
-        text.push_str(&format!("\n{trial}"));
     }
     if let Some(package) = product.package {
         text.push_str(&format!("\nInstall {}", package.display()));

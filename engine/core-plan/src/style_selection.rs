@@ -373,7 +373,7 @@ pub(super) fn centered_caption<'a>(
 pub(super) fn solver_gaps(
     plan: &Plan,
     styles: Option<&crate::StyleUnit>,
-    boxes: &[exact_core::layout_seam::eligibility::BoxStyle],
+    boxes: &[exact_core::layout_seam::eligibility::BoxFacts],
     parent: impl Fn(usize) -> Option<usize>,
     gap: impl FnMut(&'static str),
 ) {
@@ -732,7 +732,7 @@ fn plain_viewport_root(p: &Plan, id: exact_plan::NodesId) -> bool {
         })
 }
 
-fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxStyle]) -> Vec<bool> {
+fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxFacts]) -> Vec<bool> {
     use crate::vocab::{PropId, StyleId};
     use exact_core::style_ir::{literal, StylePropId as P};
     // A descendant's block margin can collapse through its ancestors and move the
@@ -778,7 +778,7 @@ fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxSt
     }
     for (i, candidate) in fixed.iter_mut().enumerate() {
         *candidate = *candidate
-            && boxes[i].viewport_with_zero_minima()
+            && boxes[i].viewport_with_zero_minima
             && plain_viewport_root(p, exact_plan::NodesId(i as u32));
     }
     fixed
@@ -787,7 +787,7 @@ fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxSt
 pub(super) fn positioned_gaps<const SELECT: u32>(
     p: &Plan,
     links: crate::Links,
-    boxes: &[exact_core::layout_seam::eligibility::BoxStyle],
+    boxes: &[exact_core::layout_seam::eligibility::BoxFacts],
     children: &[usize],
     layout_parent: impl Fn(usize) -> Option<usize>,
     mut gap: impl FnMut(&'static str),

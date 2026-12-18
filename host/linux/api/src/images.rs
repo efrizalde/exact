@@ -1,5 +1,7 @@
-//! The installed package is the only source of local image bytes.
+//! Package images and network origins. Picked images stay in the live session.
 use super::*;
+use exact_core_plan::direct;
+use exact_plan::{Opcode, TypeKind};
 use image::{ImageDecoder, ImageFormat};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,29 +40,36 @@ fn row_images(
     let mut expr = instructions(p.code(b.expr));
     let load = expr.next()?.ok()?;
     let field = expr.next()?.ok()?;
-    if load.op != LoadItem
-        || load.args[0] != 0
-        || field.op != Field
-        || expr.next()?.ok()?.op != Return
-        || expr.next().is_some()
-    {
+    let ops = (load.op, field.op, expr.next()?.ok()?.op);
+    if ops != (LoadItem, Field, Return) || load.args[0] != 0 || expr.next().is_some() {
         return None;
     }
     let region = p.region(p.arm(node.arm?).region);
-    if region.kind != exact_plan::RegionKind::Each {
-        return None;
+    let subject = (region.kind == exact_plan::RegionKind::Each).then(|| p.code(region.subject))?;
+    // Picked.path can name an import without authorizing any network or package source.
+    #[cfg(feature = "commands")]
+    if let Some(slot) = direct(subject, Opcode::LoadSlot) {
+        let list = p.type_(p.slots.get(slot as usize)?.ty);
+        let record = p.type_(list.elem?);
+        return (list.kind == TypeKind::List
+            && record.kind == TypeKind::Record
+            && p.str(record.name) == "Picked"
+            && field.args[0] == 0
+            && p.str(p.field(record.fields.iter().next()?).name) == "path"
+            && exact_core_plan::file_inputs(p).next().is_some())
+        .then(BTreeSet::new);
     }
-    let id = exact_core_plan::direct(p.code(region.subject), LoadDerive)?;
-    let d = p.derives.get(id as usize)?;
-    if d.owner.is_some() || d.unsettled {
-        return None;
-    }
+    let id = direct(subject, LoadDerive)?;
+    let d = p
+        .derives
+        .get(id as usize)
+        .filter(|d| d.owner.is_none() && !d.unsettled)?;
     let ty = p.type_(d.ty).elem?;
     let fields = p.type_(ty).fields;
     let index = field.args[0] as usize;
-    if p.type_(d.ty).kind != exact_plan::TypeKind::List
-        || p.type_(ty).kind != exact_plan::TypeKind::Record
-        || p.type_(p.field(fields.iter().nth(index)?).ty).kind != exact_plan::TypeKind::String
+    if p.type_(d.ty).kind != TypeKind::List
+        || p.type_(ty).kind != TypeKind::Record
+        || p.type_(p.field(fields.iter().nth(index)?).ty).kind != TypeKind::String
     {
         return None;
     }
@@ -79,7 +88,7 @@ fn row_images(
                     return None;
                 }
                 values.insert(p.str(exact_plan::StrId(op.args[0] as u32)).to_owned());
-            } else if !matches!(op.op, Str | Number | Bool | Unit | exact_plan::Opcode::None) {
+            } else if !matches!(op.op, Str | Number | Bool | Unit | Opcode::None) {
                 return None;
             }
             op = ops.next()?.ok()?;
@@ -102,13 +111,12 @@ fn charge(remaining: &mut usize, name: &str, len: usize) -> Result<(), String> {
 impl Images {
     pub(super) fn index(&self) -> Result<Vec<(String, usize)>, String> {
         let mut remaining = 16 * MIB;
-        self.files
-            .iter()
-            .map(|(name, bytes)| {
-                charge(&mut remaining, name, bytes.len())?;
-                Ok((name.clone(), bytes.len()))
-            })
-            .collect()
+        let mut files = Vec::with_capacity(self.files.len());
+        for (name, bytes) in &self.files {
+            charge(&mut remaining, name, bytes.len())?;
+            files.push((name.clone(), bytes.len()));
+        }
+        Ok(files)
     }
 
     pub(super) fn install<'a>(
@@ -147,15 +155,11 @@ impl Images {
     fn required(plan: &Plan) -> Result<Self, String> {
         let mut images = Self::default();
         for node in plan.nodes.iter() {
-            for item in node
-                .bindings
-                .iter()
-                .map(|id| plan.binding(id))
-                .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16)
-            {
-                if let Some(id) =
-                    exact_core_plan::direct(plan.code(item.expr), exact_plan::Opcode::Str)
-                {
+            for item in node.bindings.iter().map(|id| plan.binding(id)) {
+                if item.kind != BindingKind::Prop || item.id != PropId::ImageSource as u16 {
+                    continue;
+                }
+                if let Some(id) = direct(plan.code(item.expr), Opcode::Str) {
                     images.require(plan.str(exact_plan::StrId(id)), true)?;
                     continue;
                 }
@@ -166,27 +170,20 @@ impl Images {
                 let domain = (closed && !values.is_empty())
                     .then_some(values)
                     .or_else(|| row_images(plan, &node, &item));
-                if domain
-                    .as_ref()
-                    .is_none_or(|keys| keys.iter().any(|s| read_url(s)))
-                {
+                let remote = |keys: &BTreeSet<String>| keys.iter().any(|s| read_url(s));
+                if domain.as_ref().is_none_or(remote) {
                     // Only an authored fetch can authorize a computed URL.
                     let urls = plan.fetches.iter().map(|f| plan.str(f.url));
                     for url in urls.filter(|url| read_url(url)) {
                         images.origins.insert(origin(url).unwrap().to_owned());
                     }
                     if images.origins.is_empty() {
-                        return Err(
-                            "Linux needs a declared data origin for dynamic image URLs".into()
-                        );
+                        let reason = "Linux needs a declared data origin for dynamic image URLs";
+                        return Err(reason.into());
                     }
                 }
                 for value in domain.into_iter().flatten() {
-                    if !(read_url(&value)
-                        && origin(&value).is_some_and(|o| images.origins.contains(o)))
-                    {
-                        images.require(&value, false)?;
-                    }
+                    images.require(&value, false)?;
                 }
             }
         }
@@ -194,7 +191,9 @@ impl Images {
     }
 
     fn require(&mut self, value: &str, direct: bool) -> Result<(), String> {
-        if symbol(value).is_some() {
+        let allowed =
+            !direct && read_url(value) && origin(value).is_some_and(|o| self.origins.contains(o));
+        if symbol(value).is_some() || allowed {
             return Ok(());
         }
         let local = if let Some(name) = value.strip_prefix("symbol:") {
@@ -290,13 +289,14 @@ impl Images {
 
     pub(super) fn check(&self, plan: &Plan) -> Result<(), String> {
         let required = Self::required(plan)?;
-        if self.urls != required.urls
-            || self.origins != required.origins
-            || !self.files.keys().eq(required.files.keys())
-        {
+        let same_keys = self.files.keys().eq(required.files.keys());
+        if !same_keys || self.urls != required.urls || self.origins != required.origins {
             return Err("image catalogue does not match the Linux plan".into());
         }
-        let mut checked = BTreeMap::new();
+        let mut counts = BTreeMap::new();
+        // At most 32 large images can pass the pixel budget. Queue only byte
+        // slices so each worker holds just one open reader at a time.
+        let mut large = Vec::new();
         let mut pixels = 8 * MIB;
         let mut remaining = 16 * MIB;
         for (name, data) in &self.files {
@@ -314,12 +314,18 @@ impl Images {
             }
             // Equal bytes prove the same rows, but every path spends its own pixel budget.
             let key = (data.len(), data);
-            let count = if let Some(&count) = checked.get(&key) {
+            let count = if let Some(&count) = counts.get(&key) {
                 count
             } else {
-                let count = check_png(data).map_err(|e| format!("{name}: {e}"))?;
+                let reader = png_reader(data).map_err(|e| format!("{name}: {e}"))?;
+                let count = (reader.info().width * reader.info().height) as usize;
+                if count >= 256 * 1024 && self.files.len() > 1 {
+                    large.push((name.as_str(), data.as_slice()));
+                } else {
+                    finish(reader).map_err(|e| format!("{name}: {e}"))?;
+                }
                 if self.files.len() > 1 {
-                    checked.insert(key, count);
+                    counts.insert(key, count);
                 }
                 count
             };
@@ -327,7 +333,24 @@ impl Images {
                 .checked_sub(count)
                 .ok_or("bundled images exceed 8 megapixels")?;
         }
-        Ok(())
+        let check = |files: &[(&str, &[u8])]| {
+            files.iter().try_for_each(|(name, data)| {
+                png_reader(data)
+                    .and_then(finish)
+                    .map_err(|e| format!("{name}: {e}"))
+            })
+        };
+        let (left, right) = large.split_at(large.len() / 2);
+        if left.is_empty() {
+            return check(right);
+        }
+        std::thread::scope(|scope| {
+            let Ok(first) = std::thread::Builder::new().spawn_scoped(scope, || check(left)) else {
+                return check(&large);
+            };
+            let last = check(right);
+            first.join().unwrap().and(last)
+        })
     }
 }
 
@@ -425,13 +448,10 @@ fn png_reader(bytes: &[u8]) -> Result<PngReader<'_>, String> {
     Ok(reader)
 }
 
-fn check_png(bytes: &[u8]) -> Result<usize, String> {
-    let mut reader = png_reader(bytes)?;
-    let pixels = reader.info().width * reader.info().height;
+fn finish(mut reader: PngReader<'_>) -> Result<(), String> {
     // Admission must decompress every scanline, including all interlace passes.
     while reader.next_row().map_err(|e| e.to_string())?.is_some() {}
-    reader.finish().map_err(|e| e.to_string())?;
-    Ok(pixels as usize)
+    reader.finish().map_err(|e| e.to_string())
 }
 
 fn frame(reader: &mut PngReader<'_>) -> Result<Vec<u8>, String> {

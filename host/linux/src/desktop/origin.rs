@@ -87,6 +87,7 @@ pub(super) fn clock(engine: &mut Collecting, start: Instant) -> Result<(), Strin
 }
 
 pub(super) fn run(
+    directory: std::path::PathBuf,
     app: api::App,
     envelope: exact_plan::collection::CollectionPlan,
     catalogue: vector::Catalogue,
@@ -98,7 +99,7 @@ pub(super) fn run(
     };
     let mut size = worker::dimensions(w, h)?;
     let symbol = font.row;
-    let path = data_dir(&app)?.join("Origin");
+    let path = directory.join("Origin");
     let partition = collection_partition(&app.id, &envelope.declaration().name);
     let collection = CollectionLinks::for_admitted_plan(&envelope);
     let writer = if collection.has_projected_order() {
@@ -321,7 +322,13 @@ impl Display {
                 if let Some(media) = self.media.as_deref_mut() {
                     *media = engine.engine().image_and_vector_rows()?;
                 }
-                self.nav = Navigation::read(&self.scene, &companion, None);
+                let core = engine.engine();
+                self.nav = Navigation::read(&self.scene, &companion, core.selected_tab_orders());
+                if let Some(visit) = core.back_top_visit() {
+                    // The app can read top(nav) without mounting a scene entry for that visit.
+                    self.nav.visit = visit;
+                    self.nav.back = true;
+                }
                 self.companion = companion;
                 self.typed.retain(|node, _| {
                     self.companion
@@ -331,6 +338,13 @@ impl Display {
                 });
                 self.revision = Some(delta.header.revision);
                 self.dirty = true;
+            } else {
+                // A dialog command can change the active scope without changing any nodes.
+                let open = engine.engine().open_modals();
+                if self.companion.open_modals != open {
+                    self.companion.open_modals = open;
+                    self.dirty = true;
+                }
             }
         }
         Ok(())
@@ -348,6 +362,23 @@ impl Display {
                 engine.resize(viewport(*size));
                 self.dirty = true;
                 return Ok(());
+            }
+            Action::Back(_) => {
+                let core = engine.engine();
+                let modal = self.companion.open_modals.last();
+                if modal != core.open_modals().last()
+                    || self.nav.back.then_some(self.nav.visit) != core.back_top_visit()
+                {
+                    return Ok(());
+                }
+                if let Some(id) = modal {
+                    engine.close_terminal_modal_silently(id);
+                    return Ok(());
+                }
+                if !self.nav.back {
+                    return Ok(());
+                }
+                Event::Back
             }
             Action::Press(t) => Event::Press { node: t.node },
             Action::Edit(t, _, text) => {
@@ -383,3 +414,7 @@ impl Display {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "origin_tests.rs"]
+pub(super) mod tests;

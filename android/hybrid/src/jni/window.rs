@@ -263,8 +263,9 @@ pub unsafe extern "C" fn Java_exact_android_Native_createInApp(
         initial_url,
         saved_nav,
         kept_bytes,
-        ptr::null_mut(),
-        false,
+        None,
+        #[cfg(exact_wall_clock)]
+        None,
         width,
         height,
         font,
@@ -301,10 +302,6 @@ pub unsafe extern "C" fn Java_exact_android_IbexNative_createInAppWithIbc(
     measurer: JObject,
     wake_obj: JObject,
 ) -> JLong {
-    if ibc_bytes.is_null() {
-        throw_refusal(env, "empty app.ibc bytecode");
-        return 0;
-    }
     create_in_app_with_kept_and_ibc_inner(
         env,
         app_handle,
@@ -314,8 +311,9 @@ pub unsafe extern "C" fn Java_exact_android_IbexNative_createInAppWithIbc(
         initial_url,
         saved_nav,
         kept_bytes,
-        ibc_bytes,
-        true,
+        Some(ibc_bytes),
+        #[cfg(exact_wall_clock)]
+        None,
         width,
         height,
         font,
@@ -329,7 +327,7 @@ pub unsafe extern "C" fn Java_exact_android_IbexNative_createInAppWithIbc(
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe fn create_in_app_with_kept_and_ibc_inner(
+pub(super) unsafe fn create_in_app_with_kept_and_ibc_inner(
     env: JNIEnv,
     app_handle: JLong,
     session_id: JLong,
@@ -338,8 +336,8 @@ unsafe fn create_in_app_with_kept_and_ibc_inner(
     initial_url: JString,
     saved_nav: JByteArray,
     kept_bytes: JByteArray,
-    ibc_bytes: JByteArray,
-    require_ibc: bool,
+    ibc_bytes: Option<JByteArray>,
+    #[cfg(exact_wall_clock)] wall_clock: Option<crate::WallClockSample>,
     width: JFloat,
     height: JFloat,
     font: JFloat,
@@ -371,15 +369,20 @@ unsafe fn create_in_app_with_kept_and_ibc_inner(
     let Some(kept) = read_byte_array(env, kept_bytes) else {
         return 0;
     };
-    let Some(ibc) = read_byte_array(env, ibc_bytes) else {
+    let Some(ibc) = read_byte_array(env, ibc_bytes.unwrap_or(ptr::null_mut())) else {
         return 0;
     };
-    if require_ibc && ibc.is_empty() {
+    if ibc_bytes.is_some() && ibc.is_empty() {
         throw_refusal(env, "empty app.ibc bytecode");
         return 0;
     }
-    let kept = (!kept.is_empty()).then_some(kept);
-    let ibc = (!ibc.is_empty()).then_some(ibc);
+    let inputs = crate::BootInputs {
+        kept: (!kept.is_empty()).then_some(kept.as_slice()),
+        ibc: ibc_bytes.map(|_| ibc),
+        #[cfg(exact_wall_clock)]
+        wall_clock,
+        ..Default::default()
+    };
     let Some(measure) = JniMeasure::new(env, measurer) else {
         return 0;
     };
@@ -409,8 +412,7 @@ unsafe fn create_in_app_with_kept_and_ibc_inner(
         rooted != 0,
         &url,
         (!nav.is_empty()).then_some(nav.as_slice()),
-        kept.as_deref(),
-        ibc,
+        inputs,
         viewport,
         insets,
         measure,

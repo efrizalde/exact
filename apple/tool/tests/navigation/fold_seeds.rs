@@ -1,6 +1,50 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub fn inspector_seeds(
+    compile: &dyn Fn(&str, &str, &str) -> PathBuf,
+) -> [(PathBuf, &'static str, bool); 6] {
+    [
+        (
+            "lost_inspector",
+            "target.offset.y = held.y - prior.leading.y",
+            "target.offset.y = prior.offset.y",
+            "the returning list lost",
+        ),
+        (
+            "fitting_inspector",
+            "prior.atBottom ? held : nil",
+            "prior.bottom ? held : nil",
+            "a fitting inspector lost the reader",
+        ),
+        (
+            "staged_inspector",
+            "guard let held = saved, resized || prior.top else",
+            "guard let held = saved, entry.column != 3 else",
+            "the narrower inspector lost its recovered travel",
+        ),
+        (
+            "padded_inspector",
+            "scrollInsets.inspectorReader = saved",
+            "scrollInsets.inspectorReader = nil",
+            "inspector padding lost the reader",
+        ),
+        (
+            "changed_inspector",
+            "scroll.contentSize.height == prior.size.height + growth",
+            "growth.isFinite",
+            "an append kept the old inspector clamp",
+        ),
+        (
+            "short_inspector",
+            "resized || prior.top",
+            "resized",
+            "an inset did not recover travel from a fitting list",
+        ),
+    ]
+    .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))
+}
+
 /// Compile each W1 seeded mutation of `FoldHost.swift` and `ContentOwners.swift`.
 pub fn compile_seeds(
     tmp: &Path,
@@ -200,7 +244,16 @@ pub fn compile_applier_probe(
     let probe_path = root.join("apple/tool/tests/navigation/FoldApplierProbe.swift");
     let links_path = tmp.join("FoldLinks.swift");
     fs::write(&applier_path, &applier_src).unwrap();
-    fs::write(&links_path, exact_apple_tool::build::emit_fold_hooks(true)).unwrap();
+    let applier = include_str!("../../../swift/Applier.swift");
+    let start = applier.find("  func childPositions<").unwrap();
+    let end = applier[start..].find("  func placeLayer(").unwrap();
+    let ordering = &applier[start..start + end];
+    let hooks = exact_apple_tool::build::emit_fold_hooks(true);
+    fs::write(
+        &links_path,
+        format!("{hooks}\nextension SessionView {{\n{ordering}}}\n"),
+    )
+    .unwrap();
 
     let compile = |files: &[&Path], out: &Path| {
         let mut args = vec![

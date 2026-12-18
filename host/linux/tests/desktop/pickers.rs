@@ -269,3 +269,75 @@ fn seeded_picker_discards_unmapped_drafts_and_sends_the_visible_time_once() {
     assert!(rx.try_recv().is_err());
     parent.close();
 }
+
+const ATTACH: &str = r#"component Attach:
+  state log = "Waiting"
+  state photos = false
+  action preview(files: Picked[]):
+    let next = "Input " + files.map(f => f.name).join(",")
+    log = next
+    photos = next == "Input lock"
+  action picked(files: Picked[]):
+    log = log + " then " + files.map(f => f.path + " " + f.type + " " + f.size.toString()).join(",")
+  view:
+    column:
+      input type="file" accept="image/*" multiple input=preview change=picked aria-label="Attach" testId="files" disabled=photos
+      input type="file" change=picked aria-label="Single"
+      input type="file" aria-label="Display only"
+      text log
+"#;
+
+fn attach() -> Host {
+    let mut host = Host::boot(contract::compile(ATTACH).unwrap(), "/", (), (), (400, 500)).unwrap();
+    host.frame().unwrap();
+    host
+}
+
+#[test]
+fn seeded_file_input_projects_an_accessible_button() {
+    let host = attach();
+    let frame = controls(&host);
+    let (t, field) = selected(&frame, "Attach");
+    assert_eq!(field.kind, Kind::File);
+    assert_eq!(t.node, host.find("files").unwrap());
+    let filter = field.file.as_ref().unwrap();
+    assert_eq!(filter.accept, "image/*");
+    assert!(filter.multiple);
+    let (_, one) = selected(&frame, "Single");
+    assert!(!one.file.as_ref().unwrap().multiple);
+}
+
+#[test]
+fn seeded_file_input_delivers_one_ordered_list_to_the_current_field() {
+    let mut host = attach();
+    let mut staged = input::Pickers::default();
+    let first = staged.stage(controls(&host), 0);
+    let (t, field) = selected(&first, "Attach");
+    let (single, _) = selected(&first, "Single");
+    let (plain, _) = selected(&first, "Display only");
+    let a = ["app:/tmp/picked/a/0", "one", "text/plain", "3"];
+    let b = ["app:/tmp/picked/a/1", "two", "image/png", "77"];
+    let both = [a, b].concat().join("\0");
+    assert!(host.pick_files(plain.node, &a.join("\0")).unwrap());
+    assert!(!host.pick_files(plain.node, &both).unwrap());
+    assert!(!host.pick_files(single.node, &both).unwrap());
+    assert!(!host
+        .pick_files(t.node, &both.replace("/a/", "/../"))
+        .unwrap());
+    assert!(host.pick_files(t.node, &both).unwrap());
+    host.frame().unwrap();
+    let next = staged.stage(controls(&host), 0);
+    assert!(next.iter().any(|c| c.title
+        == "Input one,two then app:/tmp/picked/a/0 text/plain 3,app:/tmp/picked/a/1 image/png 77"));
+    assert!(staged.current(t, &field));
+    assert!(host
+        .pick_files(t.node, &a.join("\0").replace("one", "lock"))
+        .unwrap());
+    host.frame().unwrap();
+    let last = staged.stage(controls(&host), 0);
+    assert!(last.iter().any(|c| c.title == "Input lock"));
+    assert!(!host.pick_files(t.node, &both).unwrap());
+    staged.stage(Vec::new(), 0);
+    staged.stage(controls(&host), 0);
+    assert!(!staged.current(t, &field));
+}

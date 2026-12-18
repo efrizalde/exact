@@ -47,7 +47,7 @@ extension SessionView {
   ) {
     let (parent, frame, origin) = placement(id, in: snapshot)
     if page.superview !== parent {
-      parent.addSubview(page)
+      MacInspector.move(page, to: parent, id: id, in: snapshot)
       keyViewLoopDirty = true
     }
     let grid = PixelGrid(scale: textScale)

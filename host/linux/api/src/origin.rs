@@ -13,7 +13,6 @@ fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
         || p.app_id.is_empty()
         || p.sources.iter().any(|s| p.str(s.name) != "exactTime")
         || !p.fetches.is_empty()
-        || p.router.is_some()
     {
         return Err("Linux requires a device-local origin with its own app id".into());
     }
@@ -42,7 +41,7 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
                 Some(PropId::Command | PropId::Href)
             )
         {
-            return Err("Linux collections do not yet support commands or navigation".into());
+            return Err("Use press actions for Linux collections. Remove command and href.".into());
         }
     }
     Ok(())

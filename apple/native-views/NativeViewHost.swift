@@ -128,6 +128,18 @@ final class SceneNativeViewContainer: ExactNativeView {
     #if os(macOS)
       if sessionView.firstFrameTime == nil {
         deferMount = { sessionView.deferNativeView(self, nodeId) }
+      } else if !accepted, instance == nil, let parent = superview,
+        let snapshot = sessionView.snapshot
+      {
+        // A replacement child sees its viewport as soon as it enters the window.
+        let (target, rect, origin) = sessionView.placement(nodeId, in: snapshot)
+        let snapped = PixelGrid(scale: sessionView.textScale).snapRect(rect, origin: origin)
+        let transform: ExactSceneTransform? = snapshot.row(nodeId, .transform)
+        if parent !== target || transform != nil || frameRotation != 0 || frame != snapped
+          || bounds != CGRect(origin: .zero, size: snapped.size)
+        {
+          removeFromSuperview()
+        }
       }
     #endif
     try mount.configure(
@@ -162,7 +174,7 @@ final class SceneNativeViewContainer: ExactNativeView {
     pendingSize = size
     guard !scheduled else { return }
     let mine = nonce
-    DispatchQueue.main.async { [weak self, weak owner] in
+    queueNativeViewTurn(AppModuleHost.attached(to: owner)) { [weak self, weak owner] in
       guard let self, self.nonce == mine, let latest = self.pendingSize else { return }
       self.pendingSize = nil
       guard latest != self.lastIntrinsicSize, let owner, owner.views[id] === self else { return }
@@ -246,6 +258,12 @@ extension SessionView {
     #endif
     try container.configure(nodeId: id, payload: payload, sessionView: self, accepted: accepted)
   }
+
+  #if os(macOS)
+    var nativeViewWorkPending: Bool {
+      (AppModuleHost.attached(to: self)?.queuedViewTurns ?? 0) > 0
+    }
+  #endif
 
   #if canImport(UIKit)
     func deliverNativeViewEvent(nodeId: UInt32, kind: SceneNativeEvent, value: String) {

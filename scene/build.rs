@@ -562,6 +562,7 @@ fn main() {
     for cfg in [
         "typography",
         "native",
+        "host_appkit",
         "scene_admission",
         "scene_colours",
         "no_scene_colours",

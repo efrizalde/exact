@@ -17,6 +17,19 @@ extension SceneDelegate {
       return
     }
     await checkBarRefreshMoving(host: host, nav: homeNav, check: check, waitUntil: waitUntil)
+
+    let source = homeNav.topViewController
+    let page = UIViewController()
+    homeNav.pushViewController(page, animated: true)
+    homeNav.view.layoutIfNeeded()
+    check(host.isPushing(page), "the pushed owner must be able to publish its first layout")
+    check(!host.isPushing(source), "an outgoing owner must wait")
+    let shown = await waitUntil(2000) { homeNav.transitionCoordinator == nil }
+    check(shown && !host.isPushing(page), "a settled page must wait for ordinary bar changes")
+    homeNav.popViewController(animated: true)
+    homeNav.view.layoutIfNeeded()
+    check(!host.isPushing(source), "a pop must still wait for the bar")
+    _ = await waitUntil(2000) { homeNav.transitionCoordinator == nil }
   }
 
   static func checkBarRefreshMoving(

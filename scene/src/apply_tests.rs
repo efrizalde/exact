@@ -262,6 +262,7 @@ pub(super) fn populate_all_sides_for_node(
             .menu_commands
             .insert(key, (MenuCommand { node, ..Default::default() }, format!("command-{node}")));
         sides.system_bars.insert(key, (SystemBars::new(node, 1, 0, 1), String::new()));
+        sides.scroll_positions.insert(key, (ScrollPosition::new(node, 3, 8., 12.), String::new()));
         sides.scroll_policies.insert(
             key,
             (ScrollPolicy { node, content_top: 12., ..Default::default() }, String::new()),

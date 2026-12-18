@@ -1091,8 +1091,9 @@ fn seeded_same_length_replacement_rejects_a_different_reply() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a focused Windows desktop"]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     show(hwnd)?;
@@ -1109,10 +1110,21 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
         Ok((shaped, elapsed, (caret, hit, sample(hwnd, area)?)))
     };
     let (_, _, original) = resize(420, 96)?;
-    // Intermediate sizes during the drag must not replace the starting one.
+    // Keep the start and the last step of a drag, even across scales.
     assert_eq!(resize(342, 96)?.0, 1);
+    let (count, _, middle) = resize(310, 96)?;
+    assert_eq!(count, 1);
     let (count, _, narrow) = resize(248, 144)?;
     assert_eq!(count, 1);
+    for (right, dpi, expected) in [
+        (310, 96, &middle),
+        (420, 96, &original),
+        (248, 144, &narrow),
+    ] {
+        let (count, _, actual) = resize(right, dpi)?;
+        assert_eq!(count, 0, "repeated layout at {right}");
+        assert!(&actual == expected);
+    }
     let mut cost = Vec::new();
     let mut layouts = 0;
     for i in 0..12 {
@@ -1144,6 +1156,15 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
     assert!(restored == original);
     store.invalidate_layout();
     assert_eq!(resize(248, 144)?.0, 1);
+
+    // Two copies of 65,537 units exceed the shared limit by two.
+    drop(binding);
+    let (store, _binding, line) = shown(hwnd, &"a".repeat(65_537))?;
+    for (right, expected) in [(342, 1), (310, 1), (342, 1), (420, 0)] {
+        let area = RECT { right, ..RECTANGLE };
+        store.invalidate_geometry();
+        assert_eq!(draw_at(hwnd, &line, &store, area, 96)?, expected);
+    }
     Ok(())
 }
 
@@ -1179,6 +1200,10 @@ fn seeded_restore_uses_the_logical_width_even_with_a_fixed_clip() -> Result<()> 
     let wide = home(153, true)?;
     let narrow = home(152, true)?;
     assert!(wide != narrow);
+    let smallest = home(151, true)?;
+    assert!(home(152, false)? == narrow);
+    assert!(home(153, false)? == wide);
+    assert!(home(151, false)? == smallest);
     assert!(home(153, false)? == wide);
     assert!(home(152, false)? == narrow);
 

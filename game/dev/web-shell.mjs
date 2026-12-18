@@ -25,14 +25,17 @@ export function createWorkerClient(workerUrl) {
     if (data.ok) entry.resolve(data.result);
     else entry.reject(new Error(data.error || 'worker call failed'));
   };
-  worker.onerror = ev => {
-    const msg = ev?.message || 'worker crashed';
+  const rejectPending = message => {
     for (const entry of pending.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error(msg));
+      entry.reject(new Error(message));
     }
     pending.clear();
-    onFailure?.(msg);
+  };
+  worker.onerror = ev => {
+    const message = ev?.message || 'worker crashed';
+    rejectPending(message);
+    onFailure?.(message);
   };
 
   const call = (op, payload = {}, { timeoutMs = 5_000, transfer = [] } = {}) =>
@@ -52,11 +55,7 @@ export function createWorkerClient(workerUrl) {
       onFailure = fn;
     },
     terminate() {
-      for (const entry of pending.values()) {
-        clearTimeout(entry.timer);
-        entry.reject(new Error('worker terminated'));
-      }
-      pending.clear();
+      rejectPending('worker terminated');
       worker.terminate();
     },
   };
@@ -70,12 +69,13 @@ export function compactHoldQueue(events) {
   const out = [];
   const pressedAt = new Map();
   for (const ev of events) {
-    if (ev.type === 'keydown') {
-      pressedAt.set(ev.code, out.length);
+    const action = ev.kind[0];
+    if (ev.kind.name === 'Pressed') {
+      pressedAt.set(action, out.length);
       out.push(ev);
-    } else if (ev.type === 'keyup' && pressedAt.has(ev.code)) {
-      out[pressedAt.get(ev.code)] = null;
-      pressedAt.delete(ev.code);
+    } else if (ev.kind.name === 'Released' && pressedAt.has(action)) {
+      out[pressedAt.get(action)] = null;
+      pressedAt.delete(action);
     } else {
       out.push(ev);
     }
@@ -101,17 +101,20 @@ export function createReloadQueue() {
 }
 
 /** Stacks presentation canvases over the author's canvas, which keeps focus and input. */
-export async function mountReloadShell(
-  authorCanvas,
-  { keyMap = {}, defaultArgs, workerUrl = '/dev/web-worker.mjs' } = {},
-) {
+export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs }, bind) {
+  // The shared focus-out check requires a DOM container.
+  if (options.keyTarget === window) options = { ...options, keyTarget: document };
+  const workerUrl = '/dev/web-worker.mjs';
+  const ready = Promise.withResolvers();
   const parent = authorCanvas.parentElement;
   const wrapper = document.createElement('div');
   wrapper.dataset.exactReloadWrapper = 'true';
   wrapper.style.position = 'relative';
   wrapper.style.display = 'inline-block';
+  const focused = document.activeElement === authorCanvas;
   parent.insertBefore(wrapper, authorCanvas);
   wrapper.appendChild(authorCanvas);
+  if (focused) authorCanvas.focus({ preventScroll: true });
 
   const statusBar = document.createElement('div');
   statusBar.dataset.exactReloadStatus = 'true';
@@ -128,12 +131,13 @@ export async function mountReloadShell(
     statusBar.textContent = text;
   };
 
-  let active = null; // { gen, genInfo, client, canvas }
+  let active = null;
   let kept = null; // { genInfo, carried }
-  let holding = false;
+  let hold;
   let closed = false;
-  let holdQueue = [];
   const heldCodes = new Set();
+  const contacts = new Map();
+  const buttons = new Set();
   const events = [];
   const enqueue = createReloadQueue();
 
@@ -145,9 +149,6 @@ export async function mountReloadShell(
   const makePresentationCanvas = gen => {
     const c = document.createElement('canvas');
     c.dataset.exactReloadGen = String(gen);
-    const rect = authorCanvas.getBoundingClientRect();
-    c.width = Math.max(1, Math.round((rect.width || authorCanvas.width || 640) * (devicePixelRatio || 1)));
-    c.height = Math.max(1, Math.round((rect.height || authorCanvas.height || 360) * (devicePixelRatio || 1)));
     c.style.position = 'absolute';
     c.style.inset = '0';
     c.style.width = '100%';
@@ -159,47 +160,110 @@ export async function mountReloadShell(
   };
 
   const stillHeldActions = () => {
-    const seen = new Set();
-    const out = [];
-    for (const code of heldCodes) {
-      const action = keyMap[code];
-      if (action && !seen.has(action)) {
-        seen.add(action);
-        out.push({ player: 0, action });
+    const actions = new Set(buttons);
+    for (const code of heldCodes) actions.add(keyMap[code]);
+    return Array.from(actions, action => ({ player: 0, action }));
+  };
+
+  const failure = error => {
+    if (closed) return;
+    setStatus(String(error));
+    options.onError?.(String(error));
+  };
+  const request = async (op, payload) => {
+    if (closed) throw new Error('session closed; fix: open a new game');
+    if (hold) hold.events.push(payload);
+    else if (active) await active.client.call(op, payload);
+  };
+  const send = kind => request('input', { kind, at: performance.now() });
+  const action = (name, down) => {
+    if (closed) return Promise.reject(new Error('session closed; fix: open a new game'));
+    if (!down && !buttons.has(name)) return Promise.resolve();
+    if (!active.actions?.includes(name)) throw new Error(`unknown action ${name}; fix: declare the action in the schema`);
+    if (buttons.has(name) === down) return Promise.resolve();
+    if (down) buttons.add(name);
+    else buttons.delete(name);
+    if ([...heldCodes].some(code => keyMap[code] === name)) return Promise.resolve();
+    return send({ name: down ? 'Pressed' : 'Released', 0: name });
+  };
+  const handle = {
+    state: async () => {
+      if (closed) throw new Error('session closed; fix: open a new game');
+      return active.client.call('state');
+    },
+    press: name => action(name, true),
+    release: name => action(name, false),
+    close: () => shell.close(),
+  };
+  function resumeInput(swapped) {
+    if (!hold) return;
+    const queued = hold;
+    hold = null;
+    // Adoption already cancelled the saved contact. Keep only a new stroke
+    // that began inside the hold. On refusal the old worker still owns both.
+    let cancelled = swapped && queued.contact;
+    for (const event of compactHoldQueue(queued.events)) {
+      if (cancelled && event.kind.name === 'Pointer') {
+        const phase = event.kind[0].phase.name;
+        if (phase === 'Move') continue;
+        cancelled = false;
+        if (phase !== 'Down') continue;
+      }
+      request('input', event).catch(failure);
+    }
+    if (cancelled) {
+      for (const id of contacts.keys()) {
+        if (authorCanvas.hasPointerCapture(id)) authorCanvas.releasePointerCapture(id);
+      }
+      contacts.clear();
+    }
+  }
+
+  function watchInput(bridge) {
+    const controller = new AbortController();
+    const listen = (target, type, handler) =>
+      target.addEventListener(type, handler, { signal: controller.signal });
+    bind({
+      canvas: authorCanvas, options, keys: keyMap, BRIDGE: bridge,
+      held: heldCodes, contacts, buttons, listen, request, failure,
+    });
+    return controller;
+  }
+
+  let bridge = !!options.keyTarget;
+  let listeners = watchInput(bridge);
+  function show(genInfo, { client, canvas, warmed }) {
+    if (closed) throw new Error('shell closed');
+    const next = !!(warmed.actions || options.keyTarget);
+    if (bridge !== next) {
+      listeners.abort();
+      listeners = watchInput(next);
+      bridge = next;
+    }
+    // Retire a removed button as a physical release. A key alias may have
+    // changed while the old button still suppressed its edges.
+    for (const name of buttons) if (!warmed.actions?.includes(name)) action(name, false);
+    const old = active;
+    active = { gen: genInfo.gen, genInfo, client, canvas, actions: warmed.actions };
+    client.setOnFailure(error => {
+      if (active?.client === client) failure(error);
+    });
+    canvas.style.visibility = 'visible';
+    if (old) {
+      old.canvas.remove();
+      old.client.call('end').catch(() => {}).finally(() => old.client.terminate());
+    } else {
+      // Startup may span a failed build. Only live holds cross the first draw.
+      for (const { action } of stillHeldActions()) send({ name: 'Pressed', 0: action }).catch(failure);
+      for (const pointer of contacts.values()) {
+        send({ name: 'Pointer', 0: { ...pointer, phase: { name: 'Down' } } }).catch(failure);
       }
     }
-    return out;
-  };
-
-  const forwardInput = async (client, ev) => {
-    const action = keyMap[ev.code];
-    if (!action) return;
-    await client.call('input', {
-      kind: { name: ev.type === 'keydown' ? 'Pressed' : 'Released', 0: action },
-      at: ev.timeStamp,
-    });
-  };
+    ready.resolve(handle);
+    resumeInput(true);
+  }
 
   authorCanvas.tabIndex = authorCanvas.tabIndex < 0 ? 0 : authorCanvas.tabIndex;
-  const onKeyDown = ev => {
-    if (closed || !keyMap[ev.code]) return;
-    ev.preventDefault();
-    if (heldCodes.has(ev.code)) return;
-    const already = [...heldCodes].some(c => keyMap[c] === keyMap[ev.code]);
-    heldCodes.add(ev.code);
-    if (already) return;
-    if (holding) holdQueue.push({ type: 'keydown', code: ev.code, timeStamp: ev.timeStamp });
-    else if (active) forwardInput(active.client, ev).catch(() => {});
-  };
-  const onKeyUp = ev => {
-    if (closed || !keyMap[ev.code] || !heldCodes.delete(ev.code)) return;
-    ev.preventDefault();
-    if ([...heldCodes].some(c => keyMap[c] === keyMap[ev.code])) return;
-    if (holding) holdQueue.push({ type: 'keyup', code: ev.code, timeStamp: ev.timeStamp });
-    else if (active) forwardInput(active.client, ev).catch(() => {});
-  };
-  authorCanvas.addEventListener('keydown', onKeyDown);
-  authorCanvas.addEventListener('keyup', onKeyUp);
 
   async function warmCandidate(genInfo) {
     const canvas = makePresentationCanvas(genInfo.gen);
@@ -208,7 +272,7 @@ export async function mountReloadShell(
     const rect = authorCanvas.getBoundingClientRect();
     const width = rect.width || authorCanvas.width || 640;
     const height = rect.height || authorCanvas.height || 360;
-    const scale = devicePixelRatio || 1;
+    const scale = Math.min(devicePixelRatio || 1, options.maxPixelRatio ?? Infinity) * (options.renderScale ?? 1);
     try {
       const warmed = await client.call(
         'warm',
@@ -235,186 +299,82 @@ export async function mountReloadShell(
     }
   }
 
-  function adopt(client, { save, argsBytes, seed }, allowRestart) {
-    const payload = { save, argsBytes, seed, allowRestart, stillHeld: stillHeldActions() };
-    return client.call('adopt', payload, { timeoutMs: HOLD_BUDGET_MS });
-  }
-
-  async function applyGenerationNow(genInfo) {
-    if (closed) return record({ ok: false, gen: genInfo.gen, stage: 'closed', error: 'shell closed' });
-    if (genInfo.digest && active?.genInfo.digest === genInfo.digest) {
-      setStatus(`gen ${active.gen} kept (inputs unchanged)`);
-      return { ok: true, gen: active.gen, outcome: 'unchanged' };
+  // Generation changes, rollback and restart share one hold and one handoff.
+  // Back uses the kept save. Restart keeps the current save but starts at zero.
+  async function applyGenerationNow(genInfo, command = 'reload') {
+    if (closed) return record({ ok: false, outcome: 'refused', error: 'shell closed' });
+    if (!genInfo) {
+      const error = command === 'back' ? 'no kept generation' : 'no active generation';
+      return record({ ok: false, outcome: 'refused', error });
     }
-    const t0 = performance.now();
+    const old = active;
+    // A first failure belongs on the loading page. A failed edit leaves the
+    // working page alone and reports only in the editor.
+    const report = old ? setStatus : failure;
+    const { gen } = genInfo;
+    if (command === 'reload' && genInfo.digest && old?.genInfo.digest === genInfo.digest) {
+      setStatus(`gen ${old.gen} kept (inputs unchanged)`);
+      return { ok: true, gen: old.gen, outcome: 'unchanged' };
+    }
+    const started = performance.now();
     const cand = await warmCandidate(genInfo);
-    if (closed) {
-      if (cand.ok) {
-        cand.client.terminate();
-        cand.canvas.remove();
-      }
-      return record({ ok: false, gen: genInfo.gen, stage: 'closed', error: 'shell closed' });
-    }
     if (!cand.ok) {
-      setStatus(`gen ${genInfo.gen} abandoned (warm): ${cand.error}`);
-      return record({ ok: false, gen: genInfo.gen, stage: 'warm', error: cand.error });
+      const stage = command === 'reload' ? 'warm' : command + '-warm';
+      if (!closed) report(`gen ${gen} abandoned (warm): ${cand.error}`);
+      return record({ ok: false, gen, stage, error: cand.error });
     }
     const { canvas, client, warmed } = cand;
-
-    if (!active) {
-      try {
-        const started = await client.call('start', {}, { timeoutMs: HOLD_BUDGET_MS });
-        canvas.style.visibility = 'visible';
-        active = { gen: genInfo.gen, genInfo, client, canvas };
-        setStatus(
-          `gen ${genInfo.gen} started at tick ${started.tick} (${Math.round(performance.now() - t0)} ms)`,
-        );
-        return record({
-          ok: true,
-          gen: genInfo.gen,
-          outcome: 'started',
-          tick: started.tick,
-          hash: started.hash,
-          surface: warmed.surface,
-        });
-      } catch (err) {
-        client.terminate();
-        canvas.remove();
-        setStatus(`gen ${genInfo.gen} abandoned (start): ${err.message}`);
-        return record({ ok: false, gen: genInfo.gen, stage: 'start', error: err.message });
-      }
-    }
-
-    const old = active;
-    holding = true;
-    holdQueue = [];
+    const budget = { timeoutMs: HOLD_BUDGET_MS };
+    const rewind = command === 'back';
+    const levels = stillHeldActions();
     const holdStart = performance.now();
     try {
-      await old.client.call('hold', {}, { timeoutMs: HOLD_BUDGET_MS });
-      const carried = await old.client.call('carry', {}, { timeoutMs: HOLD_BUDGET_MS });
-      const adopted = await adopt(client, carried, genInfo.allowRestart !== false);
-      const drawn = await client.call('draw', {}, { timeoutMs: HOLD_BUDGET_MS });
-      if (performance.now() - holdStart > HOLD_BUDGET_MS) {
-        throw new Error(`hold exceeded ${HOLD_BUDGET_MS} ms budget`);
+      if (closed) throw new Error('shell closed');
+      let carried;
+      if (old) {
+        hold = { events: [], contact: contacts.size !== 0 };
+        if (!rewind) await old.client.call('hold', {}, budget);
+        carried = rewind ? kept.carried : await old.client.call('carry', {}, budget);
       }
-      await client.call('show', {}, { timeoutMs: HOLD_BUDGET_MS });
-      canvas.style.visibility = 'visible';
-      old.canvas.remove();
-      old.client.call('end').catch(() => {}).finally(() => old.client.terminate());
-      kept = { genInfo: old.genInfo, carried };
-      active = { gen: genInfo.gen, genInfo, client, canvas };
-      holding = false;
-      for (const ev of compactHoldQueue(holdQueue)) {
-        await forwardInput(client, ev);
+      let result;
+      if (!old || command === 'restart') {
+        const initial = await client.call('start', {}, budget);
+        result = { ...initial, outcome: old ? 'restarted' : 'started' };
+      } else {
+        const { save, argsBytes, seed } = carried;
+        const adopted = await client.call('adopt', {
+          save, argsBytes, seed,
+          allowRestart: !rewind && genInfo.allowRestart !== false,
+          stillHeld: levels,
+        }, budget);
+        const drawn = await client.call('draw', {}, budget);
+        if (!rewind && performance.now() - holdStart > HOLD_BUDGET_MS) {
+          throw new Error(`hold exceeded ${HOLD_BUDGET_MS} ms budget`);
+        }
+        await client.call('show', {}, budget);
+        result = { ...adopted, ...drawn };
+        if (rewind) result.outcome = 'rolled-back';
       }
-      holdQueue = [];
+      show(genInfo, cand);
+      if (old && !rewind) kept = { genInfo: old.genInfo, carried };
       const holdMs = Math.round(performance.now() - holdStart);
-      const why = adopted.refusal
-        ? ` (${adopted.refusal})`
-        : adopted.paused
-          ? ' (paused: no tick ran)'
-          : '';
-      setStatus(
-        `gen ${genInfo.gen} ${adopted.outcome}${why} at tick ${adopted.tick} (hold ${holdMs} ms)`,
-      );
-      return record({
-        ok: true,
-        gen: genInfo.gen,
-        ...adopted,
-        surface: warmed.surface,
-        drawn: drawn.drawn,
-        frameBytes: drawn.frameBytes,
-        holdMs,
-      });
+      const elapsed = old ? `hold ${holdMs}` : Math.round(performance.now() - started);
+      const why = result.refusal || (result.paused && 'paused: no tick ran');
+      const label = why ? `${result.outcome} (${why})` : result.outcome;
+      setStatus(`gen ${gen} ${label} at tick ${result.tick} (${elapsed} ms)`);
+      return record({ ok: true, gen, ...result, surface: warmed.surface, holdMs });
     } catch (err) {
       client.terminate();
       canvas.remove();
-      holding = false;
-      await old.client.call('resume', {}, { timeoutMs: HOLD_BUDGET_MS }).catch(() => {});
-      for (const ev of compactHoldQueue(holdQueue)) {
-        await forwardInput(old.client, ev).catch(() => {});
+      if (old && !closed) {
+        if (!rewind) await old.client.call('resume', {}, budget).catch(failure);
+        resumeInput(false);
       }
-      holdQueue = [];
-      setStatus(`gen ${genInfo.gen} abandoned: ${err.message} (kept gen ${old.gen})`);
-      return record({ ok: false, gen: genInfo.gen, stage: 'adopt', error: err.message });
+      const stage = command === 'reload' ? (old ? 'adopt' : 'start') : command;
+      if (!closed) report(`gen ${gen} abandoned (${stage}): ${err.message}${old ? ' (kept gen ' + old.gen + ')' : ''}`);
+      return record({ ok: false, gen, stage, error: err.message });
     }
   }
-
-  const applyGeneration = genInfo => enqueue(() => applyGenerationNow(genInfo));
-
-  /** `back` (O11/O15): returns to the kept previous generation and carried save without rebuild. */
-  const back = () =>
-    enqueue(async () => {
-      if (closed) return record({ ok: false, outcome: 'refused', error: 'shell closed' });
-      if (!kept) return record({ ok: false, outcome: 'refused', error: 'no kept generation' });
-      const target = kept;
-      const old = active;
-      const cand = await warmCandidate(target.genInfo);
-      if (!cand.ok) {
-        return record({ ok: false, gen: target.genInfo.gen, stage: 'back-warm', error: cand.error });
-      }
-      const { canvas, client, warmed } = cand;
-      try {
-        const adopted = await adopt(client, target.carried, false);
-        const drawn = await client.call('draw', {}, { timeoutMs: HOLD_BUDGET_MS });
-        await client.call('show', {}, { timeoutMs: HOLD_BUDGET_MS });
-        canvas.style.visibility = 'visible';
-        old?.canvas?.remove();
-        old?.client?.call('end').catch(() => {}).finally(() => old.client.terminate());
-        active = { gen: target.genInfo.gen, genInfo: target.genInfo, client, canvas };
-        setStatus(`gen ${target.genInfo.gen} rolled-back at tick ${adopted.tick}`);
-        return record({
-          ok: true,
-          gen: target.genInfo.gen,
-          outcome: 'rolled-back',
-          tick: adopted.tick,
-          hash: adopted.hash,
-          surface: warmed.surface,
-          drawn: drawn.drawn,
-        });
-      } catch (err) {
-        client.terminate();
-        canvas.remove();
-        return record({ ok: false, gen: target.genInfo.gen, stage: 'back', error: err.message });
-      }
-    });
-
-  /** `restart` (O15): starts a fresh tick-0 world under the active generation. */
-  const restart = () =>
-    enqueue(async () => {
-      if (closed) return record({ ok: false, outcome: 'refused', error: 'shell closed' });
-      if (!active) return record({ ok: false, outcome: 'refused', error: 'no active generation' });
-      const old = active;
-      const cand = await warmCandidate(old.genInfo);
-      if (!cand.ok) {
-        return record({ ok: false, gen: old.gen, stage: 'restart-warm', error: cand.error });
-      }
-      const { canvas, client, warmed } = cand;
-      try {
-        await old.client.call('hold', {}, { timeoutMs: HOLD_BUDGET_MS });
-        const carried = await old.client.call('carry', {}, { timeoutMs: HOLD_BUDGET_MS });
-        const started = await client.call('start', {}, { timeoutMs: HOLD_BUDGET_MS });
-        canvas.style.visibility = 'visible';
-        old.canvas.remove();
-        old.client.call('end').catch(() => {}).finally(() => old.client.terminate());
-        kept = { genInfo: old.genInfo, carried };
-        active = { gen: old.gen, genInfo: old.genInfo, client, canvas };
-        setStatus(`gen ${old.gen} restarted at tick ${started.tick}`);
-        return record({
-          ok: true,
-          gen: old.gen,
-          outcome: 'restarted',
-          tick: started.tick,
-          hash: started.hash,
-          surface: warmed.surface,
-        });
-      } catch (err) {
-        client.terminate();
-        canvas.remove();
-        await old.client.call('resume', {}, { timeoutMs: HOLD_BUDGET_MS }).catch(() => {});
-        return record({ ok: false, gen: old.gen, stage: 'restart', error: err.message });
-      }
-    });
 
   const sse = new EventSource('/dev/reload/stream');
   const onGeneration = ev => enqueue(() => applyGenerationNow(JSON.parse(ev.data)), ev.lastEventId);
@@ -424,27 +384,33 @@ export async function mountReloadShell(
   sse.addEventListener('generation', onGeneration);
   sse.addEventListener('diagnostic', onDiagnostic);
 
-  return {
-    applyGeneration,
-    back,
-    restart,
+  const shell = {
+    get canvas() { return closed ? null : authorCanvas; },
+    ready: ready.promise,
+    applyGeneration: genInfo => enqueue(() => applyGenerationNow(genInfo)),
+    back: () => enqueue(() => applyGenerationNow(kept?.genInfo, 'back')),
+    restart: () => enqueue(() => applyGenerationNow(active?.genInfo, 'restart')),
     events,
     status: () => (!closed && active ? active.client.call('status') : Promise.resolve(null)),
     activeGen: () => (closed ? null : (active?.gen ?? null)),
     close() {
       if (closed) return;
       closed = true;
-      holding = false;
-      holdQueue = [];
+      hold = null;
       heldCodes.clear();
-      authorCanvas.removeEventListener('keydown', onKeyDown);
-      authorCanvas.removeEventListener('keyup', onKeyUp);
+      buttons.clear();
+      contacts.clear();
+      listeners.abort();
+      ready.reject(new Error('session closed; fix: open a new game'));
       sse.removeEventListener('generation', onGeneration);
       sse.removeEventListener('diagnostic', onDiagnostic);
       sse.close();
       active?.client?.terminate();
       active?.canvas?.remove();
       active = null;
+      statusBar.remove();
+      wrapper.replaceWith(authorCanvas);
     },
   };
+  return shell;
 }

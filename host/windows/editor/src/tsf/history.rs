@@ -133,6 +133,17 @@ impl History {
             // Short rows can move a distant paragraph without changing it.
             self.saved[0].take_if(|l| l.revision != old.revision);
             self.saved[1] = None;
+        } else if let Some(start) = self.saved[0].as_deref() {
+            // During a resize, keep the starting size and the last step.
+            // A saved edit has priority over either end of the drag.
+            if self.saved[1]
+                .as_deref()
+                .is_none_or(|l| l.revision == old.revision)
+                && old.can_save(next, None)
+                && old.fits_with(Some(start))
+            {
+                self.saved[1] = Some(old.clone());
+            }
         }
     }
 

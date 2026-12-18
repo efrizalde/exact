@@ -858,7 +858,9 @@ impl Native {
                 widget
             }
             #[cfg(feature = "commands")]
-            Kind::Date | Kind::Time => picker.as_ref().unwrap().button.clone().upcast(),
+            Kind::Date | Kind::Time | Kind::File => {
+                picker.as_ref().unwrap().button.clone().upcast()
+            }
             #[cfg(feature = "commands")]
             Kind::Select => select.as_ref().unwrap().widget.clone().upcast(),
             #[cfg(feature = "commands")]

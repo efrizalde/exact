@@ -49,6 +49,8 @@ pub(super) fn deliver(
 
 pub(super) struct Cache {
     notified: HashMap<u32, Outcome>,
+    #[cfg(feature = "commands")]
+    imports: forms::files::Store,
     inputs: api::Images,
     aliases: HashMap<String, String>,
     current: HashMap<String, State>,
@@ -88,6 +90,8 @@ impl Cache {
             }
         }
         Self {
+            #[cfg(feature = "commands")]
+            imports: Default::default(),
             aliases,
             inputs,
             notified: HashMap::new(),
@@ -100,7 +104,18 @@ impl Cache {
     }
 
     #[cfg(feature = "commands")]
+    pub fn import(
+        &mut self,
+        job: forms::files::Request,
+        port: Option<&windows::Port>,
+        host: &mut impl backend::Backend,
+    ) -> Result<bool, String> {
+        self.imports.handle(job, &self.events, port, host)
+    }
+
+    #[cfg(feature = "commands")]
     pub fn revoke(&mut self) {
+        self.imports = Default::default();
         // Keep serials and the in-flight count until old callbacks retire.
         self.current.clear();
         self.notified.clear();
@@ -170,6 +185,14 @@ impl Cache {
         }
     }
 
+    fn permits(&self, url: &str) -> bool {
+        #[cfg(feature = "commands")]
+        if url.starts_with("app:/") {
+            return self.imports.previews.contains_key(url);
+        }
+        self.inputs.permits(url)
+    }
+
     fn start(&mut self, http: &impl Http, url: &str) {
         let url = raster_key(&self.aliases, url);
         if self.current.contains_key(url) {
@@ -188,7 +211,7 @@ impl Cache {
                 let pixels = api::png_pixels(data, opaque, prepare);
                 self.decoded(pixels.ok().map(Decoded::native))
             }
-        } else if self.inputs.permits(url) {
+        } else if self.permits(url) {
             if self.pending >= 4 {
                 return;
             }
@@ -199,7 +222,19 @@ impl Cache {
             let receive = move |image| {
                 let _ = tx.send(Action::Image(name, serial, image));
             };
-            if http.image(url.to_owned(), Box::new(receive)) {
+            #[cfg(feature = "commands")]
+            let picked = self.imports.previews.get(url);
+            #[cfg(feature = "commands")]
+            let started = if let Some(preview) = picked.cloned() {
+                thread::Builder::new()
+                    .spawn(move || receive(preview.decode()))
+                    .is_ok()
+            } else {
+                http.image(url.to_owned(), Box::new(receive))
+            };
+            #[cfg(not(feature = "commands"))]
+            let started = http.image(url.to_owned(), Box::new(receive));
+            if started {
                 self.pending += 1;
                 State::Pending(serial)
             } else {

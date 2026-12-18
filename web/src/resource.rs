@@ -967,6 +967,8 @@ fn nested(
             format!(",events:[{}]", handlers.join(","))
         } else if node.handlers.len == 0 && press == "null" {
             String::new()
+        } else if scope.shared_press {
+            format!(",press:{}", census.shared_press(id, &press))
         } else {
             format!(",press:{press}")
         };

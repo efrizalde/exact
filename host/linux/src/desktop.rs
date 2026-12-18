@@ -710,7 +710,7 @@ pub fn run_origin() -> Result<(), String> {
             drain_on_close: true,
             ..Default::default()
         },
-        move |font, channels| origin::run(app, plan, catalogue, font, channels),
+        move |font, channels| origin::run(data_dir(&app)?, app, plan, catalogue, font, channels),
     )
 }
 

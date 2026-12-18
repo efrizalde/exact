@@ -1,27 +1,21 @@
 import ObjectiveC
 import UIKit
 
-// UIKit dims the tint of the views behind a presentation and restores it when the
-// presentation ends (UIView.tintAdjustmentMode). A paint layer holds a resolved colour,
-// so a view that paints the accent keeps a marker: UIKit reports each change to it.
+// A layer holds a resolved colour. This marker hears UIKit dim and restore the view's tint.
 @MainActor private final class AccentMarker: UIView {
-  private final class Key {}
-  private static let token = Key()
-  private static func key() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
-  }
+  private static let key = unsafeBitCast(AccentMarker.self, to: UnsafeRawPointer.self)
 
   private weak var host: SessionView?
   private weak var owner: UIView?
   var painted = UIView.TintAdjustmentMode.normal
 
   static func ensure(in view: UIView, _ host: SessionView) -> AccentMarker {
-    let held = objc_getAssociatedObject(view, key()) as? AccentMarker
+    let held = objc_getAssociatedObject(view, key) as? AccentMarker
     let marker = held ?? AccentMarker(frame: .zero)
     if held == nil {
       (marker.host, marker.owner) = (host, view)
       (marker.isUserInteractionEnabled, marker.accessibilityElementsHidden) = (false, true)
-      objc_setAssociatedObject(view, key(), marker, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+      objc_setAssociatedObject(view, key, marker, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     // Glass moves a box's subviews into its effect view, and retiring that view takes the
     // marker along. A marker anywhere below the view hears the same tint.
@@ -35,8 +29,8 @@ import UIKit
   }
 
   static func clear(_ view: UIView) {
-    guard let marker = objc_getAssociatedObject(view, key()) as? AccentMarker else { return }
-    objc_setAssociatedObject(view, key(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    guard let marker = objc_getAssociatedObject(view, key) as? AccentMarker else { return }
+    objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     marker.removeFromSuperview()
   }
 

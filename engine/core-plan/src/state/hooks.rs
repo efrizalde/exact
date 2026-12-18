@@ -726,6 +726,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         if let Some(state) = self.state.as_mut() {
             state.theme = links.theme;
+            if let Some(region) = &mut state.region {
+                region.reads.invalidate();
+            }
         }
         Ok(())
     }

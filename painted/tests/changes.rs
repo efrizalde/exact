@@ -246,7 +246,10 @@ fn generated_boundary_exposes_sparse_arrays() {
     );
     assert!(C_HEADER.contains("int64_t rank;"));
     assert!(SWIFT.contains("var stacking: UnsafeBufferPointer<ExactScenePaintOrder>"));
-    assert_eq!(std::mem::size_of::<Paint>(), 92);
+    assert_eq!(
+        std::mem::size_of::<Paint>(),
+        if cfg!(exact_native) { 96 } else { 92 }
+    );
     assert_eq!(std::mem::size_of::<BorderPattern>(), 8);
     assert_eq!(std::mem::size_of::<PaintOrder>(), 24);
     assert_eq!(std::mem::size_of::<TextColour>(), 12);

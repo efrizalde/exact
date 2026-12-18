@@ -436,23 +436,40 @@ fn exercise_search(worker: bool) {
 #[test]
 #[ignore = "moves an inspector between the detail split and a sheet"]
 fn inspector_on_main() {
-    exercise_list_fixture(
-        false,
-        "Inspector",
-        include_str!("inspector.contract"),
-        include_str!("InspectorWindow.swift"),
-    );
+    exercise_inspector(false);
 }
 
 #[test]
 #[ignore = "moves an inspector between the detail split and a sheet"]
 fn inspector_on_worker() {
-    exercise_list_fixture(
-        true,
-        "Inspector",
-        include_str!("inspector.contract"),
-        include_str!("InspectorWindow.swift"),
+    exercise_inspector(true);
+}
+
+fn exercise_inspector(worker: bool) {
+    // A hierarchy reader selects a different resize path from a plain window.
+    let source = include_str!("inspector.contract");
+    let plain = source
+        .lines()
+        .filter(|line| !line.contains("exactNativeChain(") && !line.contains("firstTop(chain)"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let padded = source.replace(
+        r#"list id="info-list""#,
+        r#"list id="info-list" padding-bottom="min(20px, var(--exact-safe-area-inset-bottom, 0px))""#,
     );
+    for (contract, chain, pays) in [
+        (source, true, false),
+        (plain.as_str(), false, false),
+        (padded.as_str(), true, true),
+    ] {
+        let window = include_str!("InspectorWindow.swift");
+        exercise_list_fixture(
+            worker,
+            "Inspector",
+            contract,
+            &format!("private let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
+        );
+    }
 }
 
 #[test]

@@ -428,6 +428,15 @@ pub trait Scope {
     }
     /// Journal a refused intent; the caller keeps it only when its turn commits.
     fn refuse(&mut self, _intent: &str, _message: &str) {}
+    /// Whole renders may isolate each static site's reads from its siblings.
+    fn siblings(
+        &mut self,
+    ) -> Option<(
+        &mut exact_core::keyed::tree::Siblings,
+        &mut alloc::collections::BTreeSet<usize>,
+    )> {
+        None
+    }
     /// The cells this scope's reads are recorded in, for a scope that records them; a
     /// nested scope answers with its outer scope's.
     fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {

@@ -14,6 +14,7 @@ exact-motion = { path = "../../motion" }
 exact-num = { path = "../../num" }
 exact-core-plan = { path = "../core-plan" }
 exact-core-eval = { path = "../core-eval" }
+exact-origin-state = { path = "../origin-state" }
 exact-plan = { path = "../../plan" }
 exact-scene = { path = "../../scene" }
 

@@ -3,6 +3,14 @@ import Foundation
 
 @inline(__always) func refreshNavigationInsets<T: NSView>(_: T, route: UInt32? = nil) {}
 
+func macSchemeAppearance(_ scheme: UInt32) -> NSAppearance? {
+  switch scheme {
+  case 1: return NSAppearance(named: .aqua)
+  case 2: return NSAppearance(named: .darkAqua)
+  default: return nil
+  }
+}
+
 /// Flipped, layer-backed AppKit host view owning one Exact 3 session (`LLP 1252` D1/D3, `P12`).
 /// Installs strictly ONE viewport-level `NSTrackingArea` (never per-node tracking areas or
 /// `resetCursorRects()` overrides).
@@ -11,6 +19,7 @@ final class SessionView: NSView {
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
   var views: [UInt32: NSView] = [:]
+  var retiredViews = MacRetiredViews()
   var testIdSlots: [UInt32: UInt32] = [:]
   var testIds: [UInt32: String] = [:]
   var identifierCursor: OpaquePointer?
@@ -151,6 +160,7 @@ final class SessionView: NSView {
     retireMacStatusItems(self)
     cancelAppScrollReports(self)
     fieldStorage = nil
+    retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
@@ -165,7 +175,7 @@ final class SessionView: NSView {
     if let s = session {
       closeMacVideos(self)
       closeMacReaders(self)
-      closeMacNativeViews(self)
+      disposeAllNativeViews()
       MacImageResults.detach(from: self)
       closeMacWorldViews(self)
       exact_session_free(s)
@@ -519,6 +529,13 @@ final class SessionView: NSView {
     }
   }
 
+  private func applyWindowScheme(_ scheme: UInt32) {
+    let next = macSchemeAppearance(scheme)
+    window?.appearance = next
+    appearance = next
+    refreshAllAppearances()
+  }
+
   /// Apply host commands in action order after their scene is accepted (LLP 1258.001 D3).
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
@@ -540,13 +557,7 @@ final class SessionView: NSView {
       {
         break
       }
-      let nextAp: NSAppearance? =
-        scheme == 2
-        ? NSAppearance(named: .darkAqua)
-        : (scheme == 1 ? NSAppearance(named: .aqua) : nil)
-      window?.appearance = nextAp
-      self.appearance = nextAp
-      refreshAllAppearances()
+      applyWindowScheme(UInt32(scheme))
     case 10...15, 53:
       sharing.apply(self, kind, arg)
     case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...:
@@ -702,7 +713,9 @@ final class SessionView: NSView {
       }
     }
     let script = probeArgument("--exact-script")
-    if script != nil || routeSheets.front != nil || routeSheets.transitioning {
+    if script != nil || routeSheets.front != nil || routeSheets.transitioning
+      || nativeViewWorkPending
+    {
       runProbeScriptAsync(script ?? "") { [weak self] scriptMetrics in
         self?.finishProbeEmission(
           report: report, png: png, scriptMetrics: script == nil ? [:] : scriptMetrics)
@@ -891,7 +904,7 @@ final class SessionView: NSView {
       while true {
         // Both the next target and the final report depend on the last local turn.
         // Worker wakes and app replies need the main queue to make progress.
-        if routeSheets.probePending || !macLocalTurnsSettled(self) {
+        if routeSheets.probePending || nativeViewWorkPending || !macLocalTurnsSettled(self) {
           let limit = (i == index ? deadline : nil) ?? (.now() + 5)
           guard !retired, DispatchTime.now() < limit else {
             return presentRefusal("probe could not finish local work after step \(i)")
@@ -972,13 +985,7 @@ final class SessionView: NSView {
         case "scheme":
           if parts.count >= 2 {
             let name = parts[1].lowercased()
-            let nextAp: NSAppearance? =
-              name == "dark"
-              ? NSAppearance(named: .darkAqua)
-              : (name == "light" ? NSAppearance(named: .aqua) : nil)
-            window?.appearance = nextAp
-            self.appearance = nextAp
-            refreshAllAppearances()
+            applyWindowScheme(name == "dark" ? 2 : name == "light" ? 1 : 0)
             stepsRun += 1
           }
         case "scroll":

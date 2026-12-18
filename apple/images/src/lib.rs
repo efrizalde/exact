@@ -23,7 +23,7 @@ mod observation {
     include!(concat!(env!("OUT_DIR"), "/observation.rs"));
 }
 use captured::run_captured;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 #[repr(C)]
 struct ImageSession {
@@ -32,6 +32,8 @@ struct ImageSession {
     images: ImageScene,
     shown: Option<ShownIdentity>,
     pending: VecDeque<Pending>,
+    // Protect the live field until the host takes the revision containing its edit.
+    unpublished_edits: BTreeSet<(Node, u32)>,
 }
 
 enum Pending {
@@ -84,6 +86,7 @@ impl ImageSession {
             images: ImageScene::new(id)?,
             shown: None,
             pending: VecDeque::new(),
+            unpublished_edits: BTreeSet::new(),
         })
     }
 
@@ -215,11 +218,16 @@ impl ImageSession {
             later.extend(extra);
             self.base.engine()?.engine.restore_posted_events(later);
         }
-        if result
-            .as_ref()
-            .is_ok_and(|(v, _)| *v != Verdict::OutOfOrder)
-        {
-            self.pending.pop_front();
+        if let Ok((verdict, _)) = result {
+            if let (Verdict::Accepted, Pending::Shown(_, target, Event::Text { .. }, ..)) =
+                (verdict, pending)
+            {
+                self.unpublished_edits
+                    .insert((target.node, target.generation));
+            }
+            if verdict != Verdict::OutOfOrder {
+                self.pending.pop_front();
+            }
         }
         result
     }
@@ -272,7 +280,12 @@ impl ImageSession {
 
     fn finish_take(&mut self, result: Result<Option<scene::Revision>, String>) -> *mut c_void {
         match result {
-            Ok(r) => r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast()),
+            Ok(r) => {
+                if r.is_some() || !self.images.producer.taken {
+                    self.unpublished_edits.clear();
+                }
+                r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
+            }
             Err(error) => {
                 self.base.record(Err(error));
                 ptr::null_mut()
@@ -602,7 +615,10 @@ impl ImageSession {
                     )
             }
             _ => false,
-        }) || self.base.field_edit_queued(target)
+        }) || self
+            .unpublished_edits
+            .contains(&(target.node, target.generation))
+            || self.base.field_edit_queued(target)
     }
 }
 

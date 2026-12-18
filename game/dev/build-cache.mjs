@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cargoEnv } from './line.mjs';
 
+export const DEFAULT_BUILD_JOBS = '4';
+
 /** Short deterministic key for a build configuration `(engineCommit, profile, target)`. */
 export function buildCacheKey({ engineCommit, profile = 'dev', target = 'host' }) {
   return createHash('sha256')
@@ -36,29 +38,20 @@ export function snapshotCargoEnv(game, { targetDir, flags = [], env = process.en
   return {
     ...base,
     CARGO_TARGET_DIR: resolve(targetDir),
-    CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? '4',
+    CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? DEFAULT_BUILD_JOBS,
   };
 }
 
-/** Compiles a frozen snapshot's binary for the host desktop target (`--bin` or default bin). */
-export async function compileNativeCandidate({
-  game,
-  snapshotDir,
-  targetDir,
-  binName = null,
-  profile = 'dev',
-  env = process.env,
-}) {
+async function runCargo({ game, snapshotDir, targetDir, env }, command, flags) {
   mkdirSync(targetDir, { recursive: true });
   const t0 = performance.now();
   const args = [
     'cargo',
-    'build',
+    command,
     '--manifest-path',
     join(snapshotDir, 'Cargo.toml'),
     ...(existsSync(join(snapshotDir, 'Cargo.lock')) ? ['--locked'] : []),
-    ...(profile === 'release' ? ['--release'] : []),
-    ...(binName ? ['--bin', binName] : []),
+    ...flags,
   ];
   const child = Bun.spawn(args, {
     cwd: snapshotDir,
@@ -71,97 +64,46 @@ export async function compileNativeCandidate({
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  const compileMs = Math.round((performance.now() - t0) * 100) / 100;
-  const exe = process.platform === 'win32' ? `${binName ?? game.name}.exe` : (binName ?? game.name);
-  const artifactPath = join(targetDir, profile === 'release' ? 'release' : 'debug', exe);
-  if (code !== 0 || !existsSync(artifactPath)) {
-    return { ok: false, code, compileMs, stdout, stderr, artifactPath: null };
-  }
-  return { ok: true, code: 0, compileMs, stdout, stderr, artifactPath };
+  const ms = Math.round((performance.now() - t0) * 100) / 100;
+  return { stdout, stderr, code, ms };
 }
 
-/** Compiles a frozen snapshot's `cdylib` for `wasm32-unknown-unknown` (development web target). */
-export async function compileWasmCandidate({
-  game,
-  snapshotDir,
-  targetDir,
-  profile = 'dev',
-  env = process.env,
-}) {
-  mkdirSync(targetDir, { recursive: true });
-  const t0 = performance.now();
-  const args = [
-    'cargo',
-    'build',
-    '--manifest-path',
-    join(snapshotDir, 'Cargo.toml'),
-    '--target',
-    'wasm32-unknown-unknown',
-    '--lib',
-    ...(existsSync(join(snapshotDir, 'Cargo.lock')) ? ['--locked'] : []),
-    ...(profile === 'release' ? ['--release'] : []),
-  ];
-  const child = Bun.spawn(args, {
-    cwd: snapshotDir,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: snapshotCargoEnv(game, { targetDir, env }),
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
+async function build(inputs, flags, target, filename) {
+  const release = inputs.profile === 'release';
+  const { stdout, stderr, code, ms: compileMs } = await runCargo(inputs, 'build', [
+    ...flags,
+    ...(release ? ['--release'] : []),
   ]);
-  const compileMs = Math.round((performance.now() - t0) * 100) / 100;
-  const stem = game.name.replace(/-/g, '_');
-  const artifactPath = join(
-    targetDir,
-    'wasm32-unknown-unknown',
-    profile === 'release' ? 'release' : 'debug',
-    `${stem}.wasm`,
-  );
-  if (code !== 0 || !existsSync(artifactPath)) {
-    return { ok: false, code, compileMs, stdout, stderr, artifactPath: null };
-  }
-  return { ok: true, code: 0, compileMs, stdout, stderr, artifactPath };
+  const path = join(inputs.targetDir, target, release ? 'release' : 'debug', filename);
+  const ok = code === 0 && existsSync(path);
+  return { ok, code, compileMs, stdout, stderr, artifactPath: ok ? path : null };
 }
 
-/**
- * Generates the ES module `schema.mjs` text for a frozen snapshot by running its
- * `--example schema` binary against the keyed native target directory.
- */
-export async function generateSchemaSource({
-  game,
-  snapshotDir,
-  targetDir,
-  env = process.env,
-}) {
-  mkdirSync(targetDir, { recursive: true });
-  const t0 = performance.now();
-  const args = [
-    'cargo',
-    'run',
-    '--manifest-path',
-    join(snapshotDir, 'Cargo.toml'),
+/** Build the requested host binary, or the game's default binary. */
+export function compileNativeCandidate(inputs) {
+  const { binName, game } = inputs;
+  const name = binName ?? game.name;
+  const exe = process.platform === 'win32' ? `${name}.exe` : name;
+  return build(inputs, binName ? ['--bin', binName] : [], '', exe);
+}
+
+export function compileWasmCandidate(inputs) {
+  const target = 'wasm32-unknown-unknown';
+  const stem = inputs.game.name.replace(/-/g, '_');
+  return build(inputs, ['--target', target, '--lib'], target, `${stem}.wasm`);
+}
+
+export async function compileSchemaCandidate(inputs) {
+  const { code, stderr, ms: schemaMs } = await runCargo(inputs, 'build', ['--example', 'schema', '--quiet']);
+  return { ok: code === 0, stderr, schemaMs };
+}
+
+export async function generateSchemaSource(inputs) {
+  const { stdout, stderr, code, ms: schemaMs } = await runCargo(inputs, 'run', [
     '--example',
     'schema',
     '--quiet',
-    ...(existsSync(join(snapshotDir, 'Cargo.lock')) ? ['--locked'] : []),
-  ];
-  const child = Bun.spawn(args, {
-    cwd: snapshotDir,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: snapshotCargoEnv(game, { targetDir, env }),
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
   ]);
-  const schemaMs = Math.round((performance.now() - t0) * 100) / 100;
-  if (code !== 0 || !stdout.trim()) {
-    return { ok: false, code, schemaMs, stdout, stderr, schemaSource: null };
-  }
-  return { ok: true, code: 0, schemaMs, stdout, stderr, schemaSource: stdout };
+  const ok = code === 0 && Boolean(stdout.trim());
+  return { ok, code, schemaMs, stdout, stderr, schemaSource: ok ? stdout : null };
 }

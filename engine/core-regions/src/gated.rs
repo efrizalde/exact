@@ -10,13 +10,11 @@ use super::{
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
-use core::marker::PhantomData;
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::schedule::{Group, Site};
 use exact_core::keyed::tree::Node;
-use exact_core_eval::{run, ReadSite, ResourcePart, Scope, Step, Trap};
-use exact_plan::{NodesId, Opcode, Plan, RegionKind, SlotsId, Value};
+use exact_core_eval::{run, ReadSite, Scope, Step, Trap};
+use exact_plan::{NodesId, Opcode, Plan, RegionKind, Value};
 
 /// How a node stands at a gate.
 #[derive(Clone, Copy, PartialEq)]
@@ -50,7 +48,7 @@ struct Walk<'a, 'h, G> {
     writes: &'a LocalWrites<Value>,
     gate: &'a mut G,
     /// The bytes the render's rows charge, together.
-    charged: usize,
+    budget: crate::Budget,
     /// Keeps a keyed region that is a node's only content, where the caller keeps them.
     keep: Option<&'a mut (dyn Sole + 'h)>,
     /// How many open nodes of the gate's enclose the node being rendered.
@@ -74,7 +72,7 @@ pub fn render<G: Gate>(
         previous,
         writes,
         gate,
-        charged: 0,
+        budget: crate::Budget(0),
         track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
         keep: hook.as_deref_mut(),
         inside: 0,
@@ -114,7 +112,7 @@ pub fn occurrence<G: Gate>(
         previous,
         writes,
         gate,
-        charged: 0,
+        budget: crate::Budget(0),
         track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
         keep: hook.as_deref_mut(),
         inside: 0,
@@ -155,43 +153,17 @@ pub fn occurrence<G: Gate>(
     Ok(Rendered {
         nodes: rows,
         reads,
-        bytes: walk.charged + keyed.bytes,
+        bytes: walk.budget.0 + keyed.bytes,
     })
 }
 
 impl<G: Gate> Walk<'_, '_, G> {
     fn outer(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.charge(bytes, body)?;
+        self.budget.charge(bytes, body)?;
         if let Some(keep) = self.keep.as_deref_mut() {
             keep.charge_outer(self.p, bytes)?;
         }
         Ok(())
-    }
-
-    fn charge(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.charged = self.charged.saturating_add(bytes);
-        if self.charged > exact_plan::strings::MAX_STRING {
-            return Err(Trap::ValueTooLarge {
-                pc: body.last().map_or(0, |s| s.pc),
-            });
-        }
-        Ok(())
-    }
-
-    /// A text or test-id binding the reference refuses is unset, not a failure.
-    fn text(&mut self, body: &[Step], scope: &mut dyn Scope) -> Result<Option<Value>, Trap> {
-        let value = match run(body, self.p, scope) {
-            Err(e) if e.refused() => return Ok(None),
-            value => value?,
-        };
-        if !value.is_str() {
-            return Err(Trap::TypeMismatch {
-                pc: body.last().map_or(0, |s| s.pc),
-                op: Opcode::Return,
-            });
-        }
-        self.outer(value.text_len(), body)?;
-        Ok(Some(value))
     }
 
     /// One branch of a region: `(region, branch, path, key)`, in the frame `frame` encloses,
@@ -215,42 +187,17 @@ impl<G: Gate> Walk<'_, '_, G> {
         self.outer(prefix.len(), &self.forest.regions[i].subject)?;
         let next = arm.0 as usize;
         let inner = if self.forest.scoped(next) {
-            let (p, previous, writes) = (self.p, self.previous, self.writes);
-            let initializers = &self.forest.initializers[next];
-            let (value, index) = (frame.value.clone(), frame.index);
-            within_tracking(
-                core::slice::from_ref(&frame),
-                scope,
-                self.track_owned,
-                |frame| {
-                    live.enter_in(
-                        previous,
-                        writes,
-                        context,
-                        prefix.clone(),
-                        value,
-                        index,
-                        Some(region),
-                        || {
-                            let mut init = Init::<G> {
-                                initializing: BTreeMap::new(),
-                                frame: &mut *frame,
-                                gate: PhantomData,
-                            };
-                            for (slot, body) in initializers {
-                                let value = run(body, p, &mut init)?;
-                                let ty = p.slot(*slot).ty;
-                                if !value.conforms(p, ty) {
-                                    return Err(Trap::SlotValue {
-                                        slot: slot.0 as usize,
-                                        typed: value.typed(p, ty),
-                                    });
-                                }
-                                init.initializing.insert(slot.0, value);
-                            }
-                            Ok(init.initializing)
-                        },
-                    )
+            live.enter_in(
+                self.previous,
+                self.writes,
+                context,
+                prefix.clone(),
+                frame.value.clone(),
+                frame.index,
+                Some(region),
+                || {
+                    let mut item = frame.item(scope, self.track_owned);
+                    self.forest.initialize_arm(next, self.p, &mut item)
                 },
             )?
         } else {
@@ -296,8 +243,17 @@ impl<G: Gate> Walk<'_, '_, G> {
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
         let forest = self.forest;
-        for (position, (_, site)) in forest.tree.children(group).iter().enumerate() {
+        let children = forest.tree.children(group);
+        let split = !children.is_empty() && scope.siblings().is_some();
+        for (position, (_, site)) in children.iter().enumerate() {
             let path = format!("{prefix}/{position}");
+            if split
+                && self
+                    .budget
+                    .reuse(scope, position, &path, rows.len(), &mut self.keep)
+            {
+                continue;
+            }
             match site {
                 Site::Node(id) => {
                     if !self.p.node(NodesId(*id)).handlers.is_empty() {
@@ -310,7 +266,8 @@ impl<G: Gate> Walk<'_, '_, G> {
                             .nodes
                             .evaluate(*id, path.clone(), |field, (id, body)| {
                                 let value = if field.unsets_on_refusal() {
-                                    self.text(body, scope)
+                                    crate::text(body, p, scope, &mut self.budget)
+                                        .and_then(|v| super::charge_binding(&mut self.keep, p, v))
                                 } else {
                                     run(body, p, scope).and_then(|v| {
                                         self.outer(v.text_len(), body)?;
@@ -329,7 +286,8 @@ impl<G: Gate> Walk<'_, '_, G> {
                             let site = slots.site(region, path, context);
                             let (children, bytes) =
                                 keep.render(forest, site, p, scope, self.writes, live)?;
-                            self.charge(bytes, &[])
+                            self.budget
+                                .charge(bytes, &[])
                                 .map_err(|e| e.at(ReadSite::Region(region)))?;
                             node.children = children;
                         }
@@ -386,6 +344,9 @@ impl<G: Gate> Walk<'_, '_, G> {
                         self.append(at, &mut caller, context, live, rows, caller_path)?;
                     }
                 }
+            }
+            if split {
+                self.budget.finish(scope, position, rows.len(), &self.keep);
             }
         }
         Ok(())
@@ -453,72 +414,5 @@ impl<G: Gate> Walk<'_, '_, G> {
             rows,
             slots,
         )
-    }
-}
-
-/// An arm's frame while its initializers run: each sees the values of those before it.
-struct Init<'a, G> {
-    initializing: BTreeMap<u32, Value>,
-    frame: &'a mut dyn Scope,
-    gate: PhantomData<G>,
-}
-
-impl<G> Scope for Init<'_, G> {
-    fn component_prop(
-        &mut self,
-        plan: &Plan,
-        derive: u32,
-        pc: usize,
-        depth: usize,
-    ) -> Result<Option<Value>, Trap> {
-        self.frame.component_prop(plan, derive, pc, depth)
-    }
-    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
-        match self.initializing.get(&id.0) {
-            Some(v) => Ok(v.clone()),
-            None => self.frame.slot(id, pc),
-        }
-    }
-    fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
-        self.frame.derive(id, pc)
-    }
-    fn resource(&mut self, index: u32, part: ResourcePart, pc: usize) -> Result<Value, Trap> {
-        self.frame.resource(index, part, pc)
-    }
-    fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-        self.frame.mutation(index, failed, pc)
-    }
-    fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.frame.resource_failure(index, pc)
-    }
-    fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.frame.mutation_failure(index, pc)
-    }
-    fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.frame.executable(id)
-    }
-    fn cut(&self, region: Option<u32>) -> Option<u16> {
-        self.frame.cut(region)
-    }
-    fn clock(&mut self) -> Option<f64> {
-        self.frame.clock()
-    }
-    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.frame.routes()
-    }
-    fn refuse(&mut self, intent: &str, message: &str) {
-        self.frame.refuse(intent, message)
-    }
-    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.frame.bound(depth, pc)
-    }
-    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.frame.item(depth, pc)
-    }
-    fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
-        self.frame.reads()
-    }
-    fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.frame.index(depth, pc)
     }
 }

@@ -56,11 +56,9 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
       dark ? p.bottom_dark : p.bottom_light,
       dark ? p.left_dark : p.left_light,
     ]
-    let sizes = widths
-    let sides = sizes.indices.filter { sizes[$0] > 0 }
+    let sides = widths.indices.filter { [widths] in widths[$0] > 0 }
     activeSides = sides
-    let colors = sideRgba
-    uniformColor = sides.allSatisfy { colors[$0] == colors[sides[0]] }
+    uniformColor = sides.allSatisfy { [sideRgba] in sideRgba[$0] == sideRgba[sides[0]] }
     let radius = radii[0].0
     sameRadius = radii.allSatisfy { $0.0 == radius && $0.1 == radius }
     maxRadius = radii.map { max($0.0, $0.1) }.max() ?? 0
@@ -68,13 +66,15 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     uniform = sameRadius && uniformColor && widths.allSatisfy { $0 == width }
   }
 
-  static func suppress(_ l: CALayer) {
-    l.actions = [
-      "position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
-      "backgroundColor": NSNull(), "borderColor": NSNull(), "borderWidth": NSNull(),
-      "cornerRadius": NSNull(), "path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull(),
-      "mask": NSNull(), "opacity": NSNull(), "zPosition": NSNull(),
-    ]
+  private static let suppressedActions: NSDictionary = [
+    "position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
+    "backgroundColor": NSNull(), "borderColor": NSNull(), "borderWidth": NSNull(),
+    "cornerRadius": NSNull(), "path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull(),
+    "mask": NSNull(), "opacity": NSNull(), "zPosition": NSNull(),
+  ]
+
+  static func suppress(_ layer: CALayer) {
+    layer.setValue(suppressedActions, forKey: #keyPath(CALayer.actions))
   }
 
   static func roundedBoxPath(
