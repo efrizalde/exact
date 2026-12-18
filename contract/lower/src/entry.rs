@@ -375,6 +375,9 @@ fn lower_for_port_tier(
         })
         .unwrap_or_default();
     let mut text_styles = warnings::TextStyles::new();
+    let env_census = crate::components_census::env_enabled();
+    let mut census =
+        (env_census || cx.capture_framing_census).then(|| crate::FramingCensus::new(checked.file));
     let mut selective = if compile_components && origin.is_none() {
         crate::components::prepare_with_expanded_tier(
             checked.file,
@@ -382,10 +385,18 @@ fn lower_for_port_tier(
             full_ex,
             capture != CaptureSites::Verification,
             tier.compiles_frames(),
+            census.as_mut(),
             #[cfg(test)]
             &mut crate::components::AdmissionWork::default(),
         )
     } else {
+        if let Some(c) = &mut census {
+            c.reject_all_unset(if !compile_components {
+                "tier-inline"
+            } else {
+                "collection-origin"
+            });
+        }
         None
     };
     // Hardening fallback (`LLP 1243.002` D4): if frontend checking kept closed components
@@ -413,6 +424,11 @@ fn lower_for_port_tier(
     } else {
         (checked, full_ex, false)
     };
+    if used_fallback {
+        if let Some(c) = &mut census {
+            c.mark_entry_fallback();
+        }
+    }
     if let Some(prep) = &mut selective {
         if !var_tokens.carried_rows().is_empty() {
             crate::var_tokens::carry_view(&mut prep.expanded.root.view, &var_tokens);
@@ -445,6 +461,17 @@ fn lower_for_port_tier(
         #[cfg(test)]
         None,
     );
+    if let Some(c) = &mut census {
+        if let Ok((ref plan, _)) = result {
+            c.finalize(plan, full_ex, selective.as_ref(), used_fallback);
+            if env_census {
+                crate::components_census::emit_env_report(c);
+            }
+        }
+        if cx.capture_framing_census {
+            cx.framing_census = census;
+        }
+    }
     if let Some(cap) = capture_out {
         *cap = cx.take_capture();
     }

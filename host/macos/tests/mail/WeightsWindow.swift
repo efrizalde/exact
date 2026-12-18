@@ -243,6 +243,49 @@ extension ExactMacAppDelegate {
       guard let snapshot = host.snapshot, let bar = find("bar"), let title = find("title-0"),
         macCoreOffMain == expectsWorker
       else { fatalError("missing labels or worker") }
+      guard let size = find("size"), let sized = host.views[size] as? SceneTextView,
+        let sizeLabel = sized.label, sizeLabel.text == "Size",
+        let face = sized.readerText(sizeLabel).attribute(.font, at: 0, effectiveRange: nil)
+          as? NSFont,
+        face.pointSize == (heavy ? 1 : 13)
+      else {
+        fatalError("Markdown lost its text across a zero font size")
+      }
+      for (name, prefix) in [("reply", ""), ("nested", "Prefix ")] {
+        guard let reply = find(name), let view = host.views[reply] as? SceneTextView,
+          let paragraph = view.label, paragraph.text == prefix + "Updated and Today"
+        else { fatalError("Markdown reply lost its displayed text") }
+        let attributed = view.readerText(paragraph)
+        if !prefix.isEmpty {
+          let ink =
+            attributed.attribute(.foregroundColor, at: prefix.utf16.count, effectiveRange: nil)
+            as? NSColor
+          guard ink == packedNSColor(0xFF00_00FF) else {
+            fatalError("Nested Markdown lost the leaf color")
+          }
+        }
+        let bold =
+          attributed.attribute(
+            .font, at: prefix.utf16.count + (heavy ? 0 : 12), effectiveRange: nil) as! NSFont
+        let code =
+          attributed.attribute(
+            .font, at: prefix.utf16.count + (heavy ? 12 : 0), effectiveRange: nil) as! NSFont
+        guard bold.fontDescriptor.symbolicTraits.contains(.bold), code.isFixedPitch,
+          abs(view.frame.width - attributed.size().width) < 2
+        else {
+          fatalError(
+            "Markdown fonts or width differ: \(bold), \(code), \(view.frame.width), \(attributed.size().width)"
+          )
+        }
+      }
+      guard let format = find("format"), let changed = host.views[format] as? SceneTextView,
+        let line = changed.label, line.text == (heavy ? "📌 **Up**" : "📌 Up")
+      else { fatalError("Changing markup lost the source or ignored nowrap") }
+      let styled = changed.readerText(line)
+      let word = styled.attribute(.font, at: 3, effectiveRange: nil) as! NSFont
+      guard word.fontDescriptor.symbolicTraits.contains(.bold) == !heavy,
+        abs(changed.frame.width - styled.size().width) < 2
+      else { fatalError("Changing markup left stale font runs or width") }
       guard let summary = find("summary"),
         let text = host.views[summary] as? SceneTextView, let label = text.label
       else { fatalError("missing inline paragraph") }

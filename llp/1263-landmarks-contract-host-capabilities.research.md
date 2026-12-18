@@ -522,6 +522,12 @@ In the gallery, open the badges and turn the phone sideways. The photo extends b
 
 On both 844 by 390 and 667 by 375 displays the bar ends at y = 78 and the first badge starts at y = 94. Swipe to the last badge and back. The gap above the toggle stays 20 points. On the open 951 by 669 display all five still fit, with the first at y = 117. Check both scroll limits. A stationary toggle alone cannot show whether the list clears the bar.
 
+### R78. A screen distance is not a safe margin
+
+On the map the button ends 16 points above the local safe bottom. Its distance from the window bottom measured 50 points in portrait and 36 in landscape on a phone with a home indicator. On a phone without one it measured 16 in both orientations. A 36 point minimum rejects the second phone and lets a misplaced button pass on the first.
+
+Read the mounted map’s safe layout guide independently (LLP 1245.000 S3). With the window fixed, adding 31 points at the controller bottom moved the expected button bottom from y = 794 to 763 on a 390 by 844 phone. Substituting the window inset left it at 794. Check the right edge and restoration too.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

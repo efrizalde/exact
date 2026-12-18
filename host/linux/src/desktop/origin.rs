@@ -214,6 +214,8 @@ struct Edit {
 #[derive(Default)]
 pub(super) struct Display {
     identity: Option<ShownIdentity>,
+    #[cfg(feature = "commands")]
+    modal_serial: u64,
     focus_serial: u64,
     editor: Option<Edit>,
     scene: Snapshot,
@@ -337,6 +339,8 @@ pub(super) fn drain<
 impl Display {
     pub(super) fn surface<'a>(&'a self, engine: &'a Collecting, size: (u32, u32)) -> Surface<'a> {
         Surface {
+            #[cfg(feature = "commands")]
+            modal_serial: self.modal_serial,
             view: View {
                 snapshot: &self.scene,
                 companion: &self.companion,
@@ -368,6 +372,11 @@ impl Display {
     }
     pub(super) fn update(&mut self, engine: &mut Collecting) -> Result<(), String> {
         if !self.held && self.revision.is_none() {
+            #[cfg(feature = "commands")]
+            if engine.take_terminal_dialog_change() {
+                self.modal_serial += 1;
+                self.dirty = true;
+            }
             if let Some((delta, companion)) =
                 engine.take_revision_with_terminal(Some(&self.companion))?
             {
@@ -447,6 +456,45 @@ impl Display {
             .filter(|s| Some(s) != edit.initial.as_ref())
     }
 
+    #[cfg(feature = "commands")]
+    fn dialog(
+        &self,
+        engine: &mut Collecting,
+        button: Option<(Target, &str)>,
+        name: &str,
+    ) -> Result<(), String> {
+        let Some(dialog) = self.companion.nodes.iter().find_map(|(&node, meta)| {
+            (meta.id.as_deref() == Some(name) && meta.semantic_tag.as_deref() == Some("dialog"))
+                .then_some(node)
+        }) else {
+            return Ok(());
+        };
+        let generation = self
+            .scene
+            .item(dialog)
+            .ok_or("Missing dialog")?
+            .node
+            .generation;
+        let (node, stamp) = button
+            .map(|(t, _)| (t.node, t.generation))
+            .unwrap_or((dialog, generation));
+        let input = exact_engine_api::DialogInput {
+            dialog,
+            generation,
+            name: name.into(),
+            command: button.map(|(_, action)| action.into()),
+            top: self.companion.open_modals.last().cloned(),
+        };
+        self.shown(
+            engine,
+            stamp,
+            Event::Field {
+                node,
+                action: FieldAction::Dialog(Box::new(input)),
+            },
+        )
+    }
+
     fn field(
         &self,
         engine: &mut Collecting,
@@ -457,17 +505,12 @@ impl Display {
         if !engine.engine().terminal_handles_field(node, &action) {
             return Ok(());
         }
-        self.shown(engine, target, Event::Field { node, action })
+        self.shown(engine, target.generation, Event::Field { node, action })
     }
 
-    fn shown(&self, engine: &mut Collecting, target: Target, event: Event) -> Result<(), String> {
+    fn shown(&self, engine: &mut Collecting, generation: u32, event: Event) -> Result<(), String> {
         let identity = self.identity.ok_or("Missing collection presentation")?;
-        match engine.post_shown(
-            identity,
-            self.scene.header.revision,
-            target.generation,
-            event,
-        ) {
+        match engine.post_shown(identity, self.scene.header.revision, generation, event) {
             Verdict::Queued => Ok(()),
             why => Err(format!("Collection field action refused: {why:?}")),
         }
@@ -494,7 +537,7 @@ impl Display {
         let before = engine.next_turn_index();
         self.shown(
             engine,
-            target,
+            target.generation,
             Event::Field {
                 node: target.node,
                 action: FieldAction::Files(Box::new(selection)),
@@ -546,20 +589,36 @@ impl Display {
                     return Ok(());
                 }
                 if let Some(id) = modal {
-                    engine.close_terminal_modal_silently(id);
-                    return Ok(());
+                    #[cfg(feature = "commands")]
+                    return self.dialog(engine, None, id);
+                    #[cfg(not(feature = "commands"))]
+                    {
+                        engine.close_terminal_modal_silently(id);
+                        return Ok(());
+                    }
                 }
                 if !self.nav.back {
                     return Ok(());
                 }
                 Event::Back
             }
-            Action::Press(t) => Event::Press { node: t.node },
+            Action::Press(t) => {
+                #[cfg(feature = "commands")]
+                if let Some((cmd, id)) = self
+                    .companion
+                    .nodes
+                    .get(&t.node)
+                    .and_then(|meta| meta.dialog_command.as_ref())
+                {
+                    return self.dialog(engine, Some((t, cmd)), id);
+                }
+                Event::Press { node: t.node }
+            }
             #[cfg(feature = "commands")]
             Action::Control(t, edit) => {
                 return self.shown(
                     engine,
-                    t,
+                    t.generation,
                     Event::Field {
                         node: t.node,
                         action: FieldAction::Control(edit),
@@ -570,7 +629,7 @@ impl Display {
             Action::Choose(t, _, choice) => {
                 return self.shown(
                     engine,
-                    t,
+                    t.generation,
                     Event::Field {
                         node: t.node,
                         action: FieldAction::Choose(choice),
@@ -579,7 +638,7 @@ impl Display {
             }
             #[cfg(feature = "commands")]
             Action::Pick(t, _, text) => {
-                return self.shown(engine, t, Event::Text { node: t.node, text });
+                return self.shown(engine, t.generation, Event::Text { node: t.node, text });
             }
             Action::Editor(t, n, true) if self.identity.is_some() && n > self.focus_serial => {
                 self.focus_serial = n;

@@ -78,13 +78,18 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     emit_box_shadow_links(selected, swift);
     if selected.inline_paragraphs || selected.origin {
         swift.push_str(include_str!("../swift/InlineRuns.swift"));
+        if selected.archive_plan.mac_markdown {
+            swift.push_str(include_str!("../swift/MarkdownRuns.swift"));
+        } else {
+            swift.push_str("@inline(__always) func macMarkdownRuns(_: SessionView, _: Snapshot, _: UInt32, _: String, _: inout MacUpdateFonts) -> [MacMarkdownSpan] { [] }\n");
+        }
     } else {
         swift.push_str(r#"
 struct MacInlineRuns: Hashable {
   static let enabled = false
   var joined: String? { nil }
   init() {}
-  init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ fonts: inout MacUpdateFonts) {}
+  init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ text: String, _ fonts: inout MacUpdateFonts) {}
   func attributed(_ style: NSParagraphStyle, _ fallback: Any, _ dark: Bool) -> NSAttributedString? { nil }
 }
 "#);

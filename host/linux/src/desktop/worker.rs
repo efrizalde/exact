@@ -952,6 +952,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 surface.nav.visit,
                 surface.nav.panels.clone(),
                 surface.view.companion.open_modals.last().cloned(),
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                surface.modal_serial,
             );
             if previous.as_ref() != Some(&scope) {
                 let new_page = previous

@@ -119,7 +119,7 @@ struct State {
     commands: Vec<(String, Vec<Value>)>,
     validate_dialog_commands: bool,
     last_turn_reset: bool,
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     stopped_key: bool,
     timers: Vec<timers::TimerSlot>,
     split_geometry: Option<exact_core_eval::routes::ViewportGeometry>,
@@ -329,7 +329,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(&self.state.as_ref()?.open_modals)
     }
     /// Belongs to the last committed action, never to the host command queue.
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     pub fn stopped_key(&self) -> bool {
         self.state.as_ref().is_some_and(|state| state.stopped_key)
     }
@@ -1038,12 +1038,12 @@ fn install<const DATA: bool, const SELECT: u32>(
         Some(effects) => (effects.commands, effects.timer_updates, effects.live_times),
         None => (Vec::new(), Vec::new(), None),
     };
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     {
         state.stopped_key = false;
     }
     for (name, args) in commands {
-        #[cfg(exact_host_appkit)]
+        #[cfg(any(exact_host_appkit, exact_key_routes))]
         if name == "stopPropagation" {
             state.stopped_key = true;
             continue;

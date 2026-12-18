@@ -489,26 +489,6 @@ fn emit_registry(
 #[path = "selection_account_tests.rs"]
 mod account_tests;
 
-#[test]
-fn separator_keys_follow_the_authored_handler_without_selecting_fields() {
-    let plan = |body| {
-        contract::compile(&format!(
-            "component App\n  state last = \"\"\n  action move(k: string)\n    last = k\n  view\n    column\n      {body}\n"
-        )).unwrap()
-    };
-    let passive = plan(r#"view role="separator" aria-label="Resize""#);
-    assert!(accessibility(&passive));
-    assert!(!separator_keys(&passive));
-    let active = plan(r#"view role="separator" tabindex=0 keydown=move"#);
-    assert!(separator_keys(&active));
-    assert!(!field_handles(&active, exact_plan::EventKind::Key));
-    assert!(separator_keys(&plan("view role=last keydown=move")));
-    assert!(!separator_keys(&plan(
-        "view role=\"separator\"\n      input aria-label=\"Edit\" keydown=move"
-    )));
-    assert!(!separator_keys(&plan("view role=\"region\" keydown=move")));
-}
-
 #[cfg(test)]
 #[path = "selection_tests.rs"]
 mod tests;
@@ -523,6 +503,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         || field_insets(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
+        || window_keys(plan)
         || fields::content_insets(plan, exact_schema::NodeType::Text)
         || exact_core_link::plan_uses_foreground_blur(plan)
         || plan
@@ -962,24 +943,8 @@ pub fn landmarks(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("LANDMARKS"))
 }
 
-// Keyboard-backed separators have no text editor. Select a key receiver without
-// bringing in the editing window or field handlers for a standalone divider.
-pub(crate) fn separator_keys(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::{BindingKind, EventKind};
-
-    let roles = ["separator".to_owned()];
-    plan.nodes.iter().any(|node| {
-        node.handlers
-            .iter()
-            .any(|h| plan.handler(h).event == EventKind::Key)
-            && node.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                b.kind == BindingKind::Prop
-                    && b.id == PropId::AccessibilityRole as u16
-                    && names_role(plan, b.expr, &roles)
-            })
-    })
-}
+mod keys;
+pub(crate) use keys::{separator_keys, window_keys};
 
 pub(crate) fn status_announcements(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))

@@ -85,7 +85,7 @@ fn dependencies(plan: &Plan, code: Code, selected: &mut Option<u32>) -> Option<(
 enum Rows {
     Selection(usize),
     Text(Vec<Code>),
-    Buttons,
+    Buttons(bool),
     Filtered,
     Compared(Vec<usize>),
     Display,
@@ -498,7 +498,13 @@ fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
                 && root_data(plan)
                 && plan.component_uses.is_empty()
                 && plan.children(Some(parent), None) == (&[][..], &[id][..]))
-                .then_some((arm, Rows::Buttons));
+                .then(|| {
+                    let live = inputs
+                        .iter()
+                        .flat_map(|&c| instructions(plan.code(c)).flatten())
+                        .any(|i| matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive));
+                    (arm, Rows::Buttons(live))
+                });
         }
         if node.node_type != NodeType::Text as u8 || node.handlers.len != 0 {
             return None;
@@ -621,21 +627,23 @@ pub(super) fn emit(
     };
     let helpers = &plan.facts.expr_helpers;
     let (key, inputs, body) = match range {
-        Rows::Selection(_) | Rows::Buttons => {
+        Rows::Selection(_) | Rows::Buttons(_) => {
             let Some(count) = subject
                 .strip_prefix("$range(")
                 .and_then(|s| s.strip_suffix(')'))
             else {
                 return Ok(None);
             };
-            inner.shared_press = matches!(range, Rows::Buttons);
+            inner.shared_press = matches!(range, Rows::Buttons(_));
             let body = numeric(census, &inner)?;
             let render = census.view_functions.declare("v", &body);
             let rows = if let Rows::Selection(selected) = range {
                 plan.facts.range_selection.set(true);
                 format!("pickRange({count},s{selected},{render})")
             } else {
-                plan.facts.fixed_buttons.set(true);
+                let fixed = &plan.facts.fixed_buttons;
+                let live = matches!(range, Rows::Buttons(true));
+                fixed.set(Some(live || fixed.get() == Some(true)));
                 helpers.set(helpers.get().with_mapped_range());
                 format!("$range({count},{render})")
             };

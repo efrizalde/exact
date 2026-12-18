@@ -598,7 +598,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         let p = &*plan;
-        let lower = links.body;
+        let lower = links.body.lower;
         let run = links.run;
         let changes = BTreeMap::new();
         let mut updates: Vec<(

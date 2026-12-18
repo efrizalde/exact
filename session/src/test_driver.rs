@@ -123,6 +123,30 @@ pub struct TestResult {
     pub carrier_asks: usize,
 }
 
+/// A hostless replay cannot substitute a press for a hit test or a transfer.
+pub fn host_requirement(test: &TestDecl) -> Option<String> {
+    if !test.hosts.is_empty() {
+        return Some(format!("requires a host from {}", test.hosts.join(", ")));
+    }
+    for step in &test.steps {
+        let input = match step {
+            Step::Tap { form, .. } | Step::TapRefusal { form, .. } => match form {
+                TapForm::PressAt(..) => "a press at a point",
+                TapForm::DragEnter(_) => "drag entry",
+                TapForm::Drop { .. } => "a drop",
+                _ => continue,
+            },
+            Step::Drag { .. } => "a drag",
+            _ => continue,
+        };
+        return Some(format!(
+            "line {} requires a host for {input}",
+            step.span().line
+        ));
+    }
+    None
+}
+
 pub fn run<T>(
     app: &Path,
     carrying: Carrying,
@@ -130,6 +154,9 @@ pub fn run<T>(
     mode: CompileMode,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
+    if let Some(reason) = host_requirement(test) {
+        return Err(reason);
+    }
     run_case(app, carrying, test, mode, None, read)
 }
 
@@ -214,12 +241,6 @@ pub(crate) fn run_case<T>(
     suite: Option<&crate::startup::SuitePlan>,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
-    if !test.hosts.is_empty() {
-        return Err(format!(
-            "{:?} names hosts; exact test drives a hostless session",
-            test.name
-        ));
-    }
     let dir = Dir::fresh()?;
     let case = Case {
         faults: Faults::default(),

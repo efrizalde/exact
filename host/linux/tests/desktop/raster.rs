@@ -393,6 +393,51 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
     assert!(Opening::prepare(app.images.clone(), &plan, 1)
         .items
         .is_empty());
+    let fixed = contract::compile(
+        r#"component App:
+  state on = false
+  action change:
+    on = !on
+  view:
+    column:
+      button "Change" press=change testId="change"
+      column display=(on ? "none" : "flex"):
+        image "assets/a.png" width=96 height=96
+      image "assets/b.png" width=(on ? 192 : 96) height=96
+      image (on ? "assets/c.png" : "assets/d.png") width=96 height=96
+"#,
+    )
+    .unwrap();
+    let fixed_bytes = api::encode(&app, &fixed).unwrap();
+    for scale in [1, 2] {
+        let (app, plan) = api::open_window::<false, false>(&fixed_bytes).unwrap();
+        let opening = Opening::prepare(app.images, &plan, scale);
+        let mut cache = Cache::new(opening, mpsc::channel().0);
+        let mut host: crate::Host =
+            crate::Host::boot_product(plan, "/", (), (), (360, 480), api::desktop_links()).unwrap();
+        for active in [false, true, false] {
+            host.frame().unwrap();
+            let rows = host.engine.image_and_vector_rows().unwrap().0;
+            let (_, sizes) = cache.resolve(&(), host.snapshot(), &rows, 16.);
+            assert_eq!(sizes.len(), 3);
+            let changing = if active {
+                "assets/c.png"
+            } else {
+                "assets/d.png"
+            };
+            assert!(sizes.iter().any(|size| size.source == changing));
+            for path in ["assets/a.png", "assets/b.png"] {
+                assert_eq!(
+                    cache.inputs.files.contains_key(path),
+                    cfg!(feature = "commands")
+                );
+            }
+            for path in ["assets/c.png", "assets/d.png"] {
+                assert!(cache.inputs.files.contains_key(path));
+            }
+            host.press(host.find("change").unwrap()).unwrap();
+        }
+    }
     let original_bytes = app.images.files.remove("assets/a.png").unwrap();
     for size in [96, 88] {
         let opening = open(1);
@@ -401,6 +446,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         let path = "assets/a.png";
         cache.start(&(), path);
         assert!(cache.prepared.is_empty());
+        assert!(cache.inputs.files.contains_key(path));
         let State::Ready(Asset::Pixels(prepared)) = &cache.current[path] else {
             panic!("missing checked image");
         };

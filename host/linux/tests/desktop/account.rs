@@ -141,7 +141,7 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v3"));
+            .ends_with("/origin-commands-v4"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
     for source in [&source, &menu] {
@@ -154,8 +154,23 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v3"));
+            .ends_with("/origin-commands-v4"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    }
+    for dialog in [
+        r#"dialog id="question" cancel=done"#,
+        r#"dialog id="question" close=done"#,
+        r#"button "Confirm" commandfor="question" command="show-modal"
+        dialog id="question""#,
+    ] {
+        let (app, plan) =
+            compile(&source.replace(r#"button "Done" press=done testId="done""#, dialog)).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v4"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
     }
     let inert = menu.replace(
         "button \"Done\"",

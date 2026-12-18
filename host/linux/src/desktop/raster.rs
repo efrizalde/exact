@@ -48,6 +48,7 @@ pub(super) fn deliver(
 }
 
 pub(super) struct Opening {
+    fixed_tree: bool,
     pub(super) inputs: api::Images,
     items: HashMap<String, Arc<Decoded>>,
 }
@@ -55,6 +56,7 @@ pub(super) struct Opening {
 impl From<api::Images> for Opening {
     fn from(images: api::Images) -> Self {
         Self {
+            fixed_tree: false,
             inputs: images,
             items: HashMap::new(),
         }
@@ -67,6 +69,9 @@ impl Opening {
         use exact_schema::{PropId, StyleId};
 
         let mut opening = Self::from(images);
+        // Admission already excludes routes and component instances.
+        // A command window can revoke its entire cache and restart.
+        opening.fixed_tree = !cfg!(feature = "commands") && plan.regions.is_empty();
         if scale != 1 || !opening.inputs.has_initial() {
             return opening;
         }
@@ -104,6 +109,7 @@ impl Opening {
 }
 
 pub(super) struct Cache {
+    fixed_tree: bool,
     prepared: HashMap<String, Arc<Decoded>>,
     notified: HashMap<u32, Outcome>,
     #[cfg(feature = "commands")]
@@ -131,6 +137,7 @@ fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a 
 impl Cache {
     pub fn new(inputs: impl Into<Opening>, events: Sender<Action>) -> Self {
         let Opening {
+            fixed_tree,
             mut inputs,
             items: prepared,
         } = inputs.into();
@@ -153,6 +160,7 @@ impl Cache {
         Self {
             #[cfg(feature = "commands")]
             imports: Default::default(),
+            fixed_tree,
             prepared,
             aliases,
             inputs,
@@ -260,10 +268,16 @@ impl Cache {
         if self.current.contains_key(url) {
             return;
         }
-        let state = if let Some(image) = self.prepared.remove(url) {
-            self.decoded(Some(image))
-        } else if let Some(image) = self.inputs.take_initial(url) {
-            self.decoded(Some(Decoded::new(image)))
+        let initial = self
+            .prepared
+            .remove(url)
+            .or_else(|| self.inputs.take_initial(url).map(Decoded::new));
+        let state = if let Some(image) = initial {
+            let state = self.decoded(Some(image));
+            if self.fixed_tree && matches!(state, State::Ready(_)) {
+                self.inputs.files.remove(url);
+            }
+            state
         } else if let Some(data) = self.inputs.files.get(url) {
             if url.ends_with(".svg") {
                 match api::illustration(data) {

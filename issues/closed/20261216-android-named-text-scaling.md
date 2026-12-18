@@ -1,6 +1,7 @@
 # Android named text sizes diverge from the platform at large font scales
 
-**Status:** Open
+**Status:** Closed
+**Resolution:** For plans with named styles, Android converts each distinct Material font size and line height from sp to dp at launch and on window changes. The engine applies both before measurement and honours authored caps and line heights. At 200% on API 37 at 420 dpi, the body, title and caption measured 28, 37.33 and 22 dp. The title advanced 114 pixels per line. At 150% the title stayed below the 32 dp cap and wrapped after the same word as a native `TextView`. Taps just inside and outside the resized title confirmed its hit bounds.
 **Systems:** android/hybrid, engine/core
 **Author:** Exact
 **Date:** 2026-12-16

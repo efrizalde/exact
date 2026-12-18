@@ -1,4 +1,6 @@
 //! Authored alpha, inherited pointer gates, disabled ink and content-position snapping.
+#[path = "navigation/applier_helpers.rs"]
+mod applier_helpers;
 #[path = "hourly/mod.rs"]
 mod hourly;
 #[path = "appearance/solid_direct_corner_radius.rs"]
@@ -330,6 +332,7 @@ final class Snapshot {
     let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     deinit { raw.deallocate() }
     var nodesMap: [UInt32: ExactSceneNode] = [:]
+    let entries: [ExactSceneEntry] = []
     var parents: [UInt32: Int64] = [:]
     var childrenMap: [UInt32: [UInt32]] = [:]
     var effects: [UInt32: ExactSceneEffect] = [:]
@@ -415,6 +418,10 @@ final class SessionView: UIView {
     }
     var navigation: [UInt32: UINavigationController] = [:]
     let dialogues = DialogStub()
+    let modals = ModalChain()
+    func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
+        preconditionFailure("The hit probe has no modal entries")
+    }
     var started = false
 
     func dispose() {}
@@ -1118,7 +1125,9 @@ final class SessionView: UIView {
     }
 }
 "#;
-    let probe_swift = probe_swift.replace("// Gesture input", &gesture::swift());
+    let applier = include_str!("../../swift/Applier.swift");
+    let probe_swift = applier_helpers::extract_applier_animation_helpers(applier)
+        + &probe_swift.replace("// Gesture input", &gesture::swift());
     fs::write(dir.join("Probe.swift"), probe_swift).map_err(|e| e.to_string())?;
 
     let sdk = exact_apple_tool::sdk_tool(
@@ -1179,6 +1188,10 @@ final class SessionView: UIView {
             dir.join("HitProbe.h").display().to_string(),
             dir.join("Scene.swift").display().to_string(),
             root().join("apple/swift/App.swift").display().to_string(),
+            root()
+                .join("apple/swift/ModalPresent.swift")
+                .display()
+                .to_string(),
             root()
                 .join("apple/swift/NoTestIdentifiers.swift")
                 .display()

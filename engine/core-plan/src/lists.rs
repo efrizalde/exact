@@ -15,7 +15,8 @@ pub(super) fn lookup(key: &str) -> Option<Lower> {
 
 use crate::code::{Scan, Value as Literal};
 use crate::vocab::{NodeType, PropId, StyleId};
-use crate::AdmissionSite;
+use crate::{AdmissionHost, AdmissionSite};
+use alloc::{collections::BTreeSet, rc::Rc};
 use exact_plan::{ArmsId, BindingKind, BindingsRow, EventKind, NodesId, Plan, RegionKind, Value};
 mod margin;
 use margin::Margin;
@@ -45,9 +46,9 @@ pub fn places(p: &Plan) -> bool {
 
 /// Whether a windowed list opens at its end.
 pub fn starts_at_end(p: &Plan) -> bool {
-    (0..p.nodes.len())
-        .map(|i| NodesId(i as u32))
-        .any(|id| enabled(p, id) && Options::read(p, id).is_ok_and(|o| o.start_end))
+    (0..p.nodes.len()).map(|i| NodesId(i as u32)).any(|id| {
+        enabled(p, id) && Options::read(p, id, AdmissionHost::CURRENT).is_ok_and(|o| o.start_end)
+    })
 }
 
 fn option(b: &BindingsRow, id: PropId) -> bool {
@@ -56,8 +57,8 @@ fn option(b: &BindingsRow, id: PropId) -> bool {
 
 /// Whether `host` applies a list's placement requests, and so opens a list at its end
 /// (LLP 1172.002.001). Admission follows the consumer: other hosts refuse `scroll-start="end"`.
-pub(crate) fn places_end(host: crate::AdmissionHost) -> bool {
-    host == crate::AdmissionHost::UIKit
+pub(crate) fn places_end(host: AdmissionHost) -> bool {
+    host == AdmissionHost::UIKit
 }
 
 #[inline(always)]
@@ -132,13 +133,8 @@ fn unsupported_window_inset(p: &Plan, b: &BindingsRow) -> bool {
 /// outside the windowed fast path (rendered eagerly on contextual hosts).
 pub(crate) fn fallback_eager(p: &Plan, id: NodesId) -> bool {
     bindings(p, id).any(|b| {
-        if window_policy_gap(p, &b, places_end(crate::AdmissionHost::CURRENT)).is_some() {
-            return true;
-        }
-        if unsupported_window_inset(p, &b) {
-            return true;
-        }
-        false
+        window_policy_gap(p, &b, places_end(AdmissionHost::CURRENT)).is_some()
+            || unsupported_window_inset(p, &b)
     })
 }
 
@@ -150,12 +146,18 @@ pub(crate) fn enabled(p: &Plan, id: NodesId) -> bool {
         })
 }
 
+pub(crate) struct FollowReader {
+    pub body: Rc<[exact_core_eval::Step]>,
+    pub reads: BTreeSet<usize>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Options {
     pub estimate: f64,
     pub initial: usize,
     pub margin: Margin,
     pub follow_end: bool,
+    pub follow_reader: Option<Rc<FollowReader>>,
     /// `scroll-start="end"`, admitted only where a host places the list.
     pub start_end: bool,
 }
@@ -173,7 +175,7 @@ fn estimate_expr(p: &Plan, expr: exact_plan::Code) -> Result<exact_plan::Code, &
 }
 
 impl Options {
-    pub fn read(p: &Plan, id: NodesId) -> Result<Self, &'static str> {
+    pub fn read(p: &Plan, id: NodesId, host: AdmissionHost) -> Result<Self, &'static str> {
         use PropId::{
             EstimatedItemHeight, InitialItemCount, ReachMargin, ScrollFollowEnd, ScrollStart,
         };
@@ -182,6 +184,7 @@ impl Options {
         let mut initial = None;
         let mut margin = Margin::default();
         let mut follow_end = false;
+        let mut follow_reader = None;
         let mut start_end = false;
         for b in bindings(p, id).filter(|b| b.kind == BindingKind::Prop) {
             let Some(prop) = PropId::from_wire(b.id) else {
@@ -212,6 +215,18 @@ impl Options {
                 }
                 (ReachMargin, _) => return Err("list.reach-margin"),
                 (ScrollFollowEnd, Ok(Literal::Bool(flag))) => follow_end = flag,
+                (ScrollFollowEnd, Err(_))
+                    if (host == AdmissionHost::AppKit
+                        || host == AdmissionHost::Portable && !cfg!(target_family = "wasm"))
+                        && crate::code::boolean_choice(p, p.node(id).arm, &b) =>
+                {
+                    let body =
+                        exact_core_eval::lower(p.code(expr)).map_err(|_| "list.follow-end")?;
+                    follow_reader = Some(Rc::new(FollowReader {
+                        body: body.into(),
+                        reads: BTreeSet::new(),
+                    }));
+                }
                 (ScrollFollowEnd, _) => return Err("list.follow-end"),
                 (ScrollStart, Ok(Literal::Str(s))) => start_end = p.str(s) == "end",
                 _ => continue,
@@ -224,6 +239,7 @@ impl Options {
             }),
             margin,
             follow_end,
+            follow_reader,
             start_end,
         })
     }
@@ -808,7 +824,7 @@ pub(super) fn inspect<const SELECT: u32>(
     p: &Plan,
     id: NodesId,
     links: crate::Links,
-    host: crate::AdmissionHost,
+    host: AdmissionHost,
     count: &mut impl FnMut(String, AdmissionSite),
 ) {
     let n = p.node(id);
@@ -858,7 +874,7 @@ pub(super) fn inspect<const SELECT: u32>(
     if !virtualized {
         return;
     }
-    if let Err(reason) = Options::read(p, id) {
+    if let Err(reason) = Options::read(p, id, host) {
         count(reason.into(), AdmissionSite::Node(id));
     }
     if links.regions.is_none_or(|r| r.kept.is_none()) {
@@ -875,7 +891,7 @@ pub(super) fn inspect<const SELECT: u32>(
     }
     if !crate::theme::contextual(links) {
         let vertical_padding =
-            host == crate::AdmissionHost::AppKit || host.uikit_viewport(links.style_column);
+            host == AdmissionHost::AppKit || host.uikit_viewport(links.style_column);
         for (site, b) in binding_sites(p, id) {
             let vertical = vertical_padding
                 && b.kind == BindingKind::Style
@@ -1024,7 +1040,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ),
         (
             "list.follow-end",
-            "Set scrollFollowEnd to a literal boolean on a virtualized list",
+            "Use a boolean expression on AppKit or a literal boolean on any virtualized list",
         ),
         (
             "value.prop.virtualized",

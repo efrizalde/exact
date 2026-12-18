@@ -429,6 +429,8 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     let mut plain = String::new();
     SwiftHooks {
         field: true,
+        native_hints: true,
+        text_styles: true,
         typography: true,
         ..SwiftHooks::default()
     }
@@ -458,9 +460,11 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     assert!(wired.contains("func retireTextArea(_ view: SessionView"));
     assert!(wired.contains("func disposeTextArea(_ view: SessionView"));
     assert!(wired.contains("func applyTextAreaGate(_ view: SessionView"));
-    assert!(wired.contains("func applyTextInputHints(_ id: UInt32"));
-    assert!(wired.contains("func textInputAlignmentFor(_ id: UInt32"));
-    assert!(wired.contains("func applyTextInputDirection(_ id: UInt32"));
+    for editor in [&plain, &wired] {
+        assert!(editor.contains("func applyTextInputHints(_ id: UInt32"));
+        assert!(editor.contains("func textInputAlignmentFor(_ id: UInt32"));
+        assert!(editor.contains("func applyTextInputDirection(_ id: UInt32"));
+    }
     assert!(wired.contains("view is UITextView"));
 
     // P9: apps/hello, apps/shop, apps/caltrain, and apps/notes (input-only) must NOT select TextArea.swift.

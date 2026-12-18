@@ -152,8 +152,9 @@ impl Place {
     }
 }
 pub struct Topology {
-    node_offsets: Vec<u32>,
-    arm_offsets: Vec<u32>,
+    // CSR offsets for nodes (`0..=node_count`) followed by arms (`node_count + 1..`).
+    offsets: Vec<u32>,
+    node_count: usize,
     sites: Vec<(u32, Site)>,
     pub root: Group,
 }
@@ -227,53 +228,53 @@ impl Topology {
             add(p, Site::Slot(i as u32))?;
         }
         for (i, p) in nodes.enumerate() {
-            if !outside(p) {
-                if let Some(group) = p.group() {
-                    push_row(group, p.order, Site::Node(i as u32));
-                }
+            if let Some(group) = p.group().filter(|_| !outside(p)) {
+                push_row(group, p.order, Site::Node(i as u32));
             }
         }
-        let mut node_offsets = vec![0u32; max_node + 1];
-        let mut arm_offsets = vec![0u32; max_arm + 1];
+        u32::try_from(rows.len()).map_err(|_| "regions.container")?;
+        let arm_start = max_node + 1;
+        let mut offsets = vec![0u32; arm_start + max_arm + 1];
         for &(group, _, _) in &rows {
-            match group {
-                Group::Node(id) => node_offsets[id as usize] += 1,
-                Group::Arm(id) => arm_offsets[id as usize] += 1,
-            }
+            let idx = match group {
+                Group::Node(id) => id as usize,
+                Group::Arm(id) => arm_start + id as usize,
+            };
+            offsets[idx] += 1;
         }
         let mut cur = 0u32;
-        for c in &mut node_offsets[..max_node] {
+        for c in &mut offsets[..max_node] {
             let n = *c;
             *c = cur;
             cur += n;
         }
-        node_offsets[max_node] = cur;
+        offsets[max_node] = cur;
         let arm_base = cur;
-        for c in &mut arm_offsets[..max_arm] {
+        for c in &mut offsets[arm_start..arm_start + max_arm] {
             let n = *c;
             *c = cur;
             cur += n;
         }
-        arm_offsets[max_arm] = cur;
+        offsets[arm_start + max_arm] = cur;
         let mut sites = vec![(0u32, Site::Node(0)); rows.len()];
         for (group, order, site) in rows {
             let slot = match group {
-                Group::Node(id) => &mut node_offsets[id as usize],
-                Group::Arm(id) => &mut arm_offsets[id as usize],
+                Group::Node(id) => &mut offsets[id as usize],
+                Group::Arm(id) => &mut offsets[arm_start + id as usize],
             };
             sites[*slot as usize] = (order, site);
             *slot += 1;
         }
         if max_node > 0 {
-            node_offsets.copy_within(0..max_node, 1);
-            node_offsets[0] = 0;
+            offsets.copy_within(0..max_node, 1);
+            offsets[0] = 0;
         }
         if max_arm > 0 {
-            arm_offsets.copy_within(0..max_arm, 1);
-            arm_offsets[0] = arm_base;
+            offsets.copy_within(arm_start..arm_start + max_arm, arm_start + 1);
+            offsets[arm_start] = arm_base;
         }
-        for offsets in [&node_offsets, &arm_offsets] {
-            for w in offsets.windows(2) {
+        for range in [0..=max_node, arm_start..=arm_start + max_arm] {
+            for w in offsets[range].windows(2) {
                 let (s, e) = (w[0] as usize, w[1] as usize);
                 if e - s > 1 {
                     let slice = &mut sites[s..e];
@@ -285,16 +286,16 @@ impl Topology {
         }
         Ok(Self {
             root: Group::Node(span.parent),
-            node_offsets,
-            arm_offsets,
+            offsets,
+            node_count: max_node,
             sites,
         })
     }
     #[inline]
     pub fn children(&self, group: Group) -> &[(u32, Site)] {
         let (offsets, id) = match group {
-            Group::Node(id) => (&self.node_offsets, id as usize),
-            Group::Arm(id) => (&self.arm_offsets, id as usize),
+            Group::Node(id) => (&self.offsets[..=self.node_count], id as usize),
+            Group::Arm(id) => (&self.offsets[self.node_count + 1..], id as usize),
         };
         if id + 1 < offsets.len() {
             &self.sites[offsets[id] as usize..offsets[id + 1] as usize]
@@ -314,7 +315,7 @@ impl Topology {
         use_arms: impl Fn(u32) -> (Option<u32>, Option<u32>),
     ) -> Result<Vec<u32>, &'static str> {
         let mut stack = vec![(self.root, 0u16)];
-        let mut nodes = Vec::with_capacity(self.node_offsets.len().saturating_sub(1));
+        let mut nodes = Vec::with_capacity(self.node_count);
         let mut visited_arms: Vec<bool> = Vec::new();
         while let Some((group, depth)) = stack.pop() {
             if depth > 128 {

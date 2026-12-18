@@ -140,12 +140,18 @@ pub(crate) fn runtime(
     } else {
         format!("{state}.next.at(-1)?.key")
     };
-    let origin = format!("({state}.port===n?n.getBoundingClientRect().top+n.clientTop:0)");
+    // An unmounted edge needs no port rectangle, even in a fixed-height list.
+    let ready = if measured_end || (window_rows && !start_only) {
+        "b&&"
+    } else {
+        ""
+    };
     let ordinary = "n.getBoundingClientRect().top+n.clientTop";
+    let origin = format!("{ready}({state}.port===n?{ordinary}:0)");
     let (init, geometry, owns, bounds, top, listen) = match (window_rows, contained) {
         (false, _) => (
             String::new(), "last=n.lastElementChild,len=n.children.length,port=n.clientHeight".into(),
-            String::new(), "last.getBoundingClientRect()".into(), ordinary.into(),
+            String::new(), "last.getBoundingClientRect()".into(), format!("{ready}{ordinary}"),
             "n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
         (true, false) => (
@@ -157,7 +163,7 @@ pub(crate) fn runtime(
             format!("const {state}=windowLists.get(n);if({state}&&{state}.rows!=={state}.next)return;"),
             format!("last={state}?{last}:n.lastElementChild,len={state}?.next.length??n.children.length,port={state}?{state}.height:n.clientHeight"),
             format!("({state}||n.contains(end))&&"), format!("{state}?{bounds}:last.getBoundingClientRect()"),
-            format!("{state}?{}{origin}:{ordinary}", if measured_end { "b&&" } else { "" }),
+            format!("{state}?{origin}:{ordinary}"),
             "if(!windowLists.has(n))n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
     };
@@ -169,35 +175,19 @@ pub(crate) fn runtime(
     } else {
         MARGIN.into()
     };
-    let (settled, bounds, top, ready) = if measured_end {
-        (
-            String::new(),
-            format!("{window_ref}.measured?.(last)===false?0:{bounds}"),
-            if window_rows && contained {
-                top
-            } else {
-                format!("b&&{top}")
-            },
-            "b&&",
-        )
+    let settled = if measured && !measured_end {
+        format!("if({state}?.measured&&!{state}.measured(last))return;")
     } else {
-        (
-            if measured {
-                format!("if({state}?.measured&&!{state}.measured(last))return;")
-            } else {
-                String::new()
-            },
-            bounds,
-            top,
-            if window_rows && !start_only {
-                "b&&"
-            } else {
-                ""
-            },
-        )
+        String::new()
+    };
+    let bounds = if measured_end {
+        format!("{window_ref}.measured?.(last)===false?0:{bounds}")
+    } else {
+        bounds
     };
     let remember = !window_only || start;
-    let window_page = "armed||=w.arm;w.arm=0;";
+    // A new page arms the end. Returning to a measured row disarms it until exit.
+    let window_page = "armed=w.arm??armed;w.arm=null;";
     let dom_page =
         "if(!len||end&&n.contains(end)&&(end!==last||len>size))armed=true;end=last;size=len;";
     let rearm = if start_only {
@@ -263,7 +253,7 @@ pub(crate) fn runtime(
                 // An absent pin can show an exit. Forward travel can lose a
                 // pin while the real tail catches up with the approached rail.
                 if measured_end {
-                    format!("if({end_only}!within&&b!==0&&({window_ref}.scrolling!==1||b?.bottom<=top-before))armed=true;")
+                    format!("if({end_only}!within&&(b!==0||!w.slots.has(len-1))&&({window_ref}.scrolling!==1||b?.bottom<=top-before))armed=true;")
                 } else {
                     format!("if({end_only}!within)armed=true;")
                 }

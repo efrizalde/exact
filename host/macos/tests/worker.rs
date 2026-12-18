@@ -60,7 +60,7 @@ fn layout_pan_selects_captured_input_without_pointer_handlers() {
 }
 
 #[test]
-fn stopping_a_key_is_local_to_appkit_keyboard_dispatch() {
+fn stopping_a_key_is_local_to_apple_keyboard_dispatch() {
     let config = MacosAppConfig::defaults_for("Keys");
     for (event, allowed) in [("keydown", true), ("keycapture", true), ("press", false)] {
         let arg = if allowed { "(k: string)" } else { "" };
@@ -71,7 +71,11 @@ fn stopping_a_key_is_local_to_appkit_keyboard_dispatch() {
         let result =
             exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission);
         assert_eq!(result.is_ok(), allowed, "{event}: {:?}", result.err());
-        assert!(exact_core_link::admit_ios(&plan, false).is_err());
+        assert_eq!(
+            exact_core_link::admit_ios(&plan, false).is_ok(),
+            allowed,
+            "{event}"
+        );
         assert!(!selected.host_commands);
     }
 }

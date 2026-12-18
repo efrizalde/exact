@@ -50,7 +50,13 @@ pub(super) type Interim = exact_core_engine::CoreEngine<
 pub(super) type Interim = exact_core_engine::CoreEngine;
 
 /// Keep per-app and stamped products on the same style metrics.
-pub(super) const COLUMN: Column = if cfg!(all(exact_button_metrics, not(exact_core_product))) {
+pub(super) const COLUMN: Column = if cfg!(all(
+    not(exact_core_product),
+    any(
+        exact_button_metrics,
+        all(exact_key_routes, not(target_os = "ios"))
+    )
+)) {
     // The portable worker harness requests the same UIKit admission as a device.
     Column::Ios
 } else {

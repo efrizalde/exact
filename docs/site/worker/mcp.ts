@@ -141,7 +141,7 @@ async function textAt({ assets, origin }: Context, path: string) {
 
 function pagePath(given: string, { origin, paths }: Context) {
   const url = (given.startsWith('/') || /^https?:\/\//i.test(given)) && URL.canParse(given, origin) ? new URL(given, origin) : null;
-  if (!url || ![origin, site.origin].includes(url.origin)) throw new Error(`path must start with "/", such as /docs/recipes/website, or be a URL of these docs.`);
+  if (!url || ![origin, site.origin].includes(url.origin)) throw new Error(`path must start with "/", such as /docs/start-site, or be a URL of these docs.`);
   const named = url.pathname.replace(/\/index\.html$/, '/').replace(/\.(html|md)$/, '');
   let end = named.length;
   while (end > 1 && named[end - 1] === '/') end--;
@@ -186,7 +186,7 @@ const TOOLS: Tool[] = [
         path: {
           type: 'string',
           minLength: 1,
-          description: 'The page to read: a path that starts with "/", such as /docs/recipes/website, or a URL of these docs. A fragment such as #a-section is ignored.',
+          description: 'The page to read: a path that starts with "/", such as /docs/start-site, or a URL of these docs. A fragment such as #a-section is ignored.',
         },
       },
       required: ['path'],
@@ -194,7 +194,7 @@ const TOOLS: Tool[] = [
     },
     annotations: { title: 'Get Exact docs page as Markdown', ...READ_ONLY },
     async answer({ path }, context) {
-      if (typeof path !== 'string' || !path) throw new Error('path must be a page path, such as /docs/recipes/website.');
+      if (typeof path !== 'string' || !path) throw new Error('path must be a page path, such as /docs/start-site.');
       const page = pagePath(path, context);
       return textAt(context, `${page === '/' ? '/index' : page}.md`);
     },

@@ -106,6 +106,14 @@ grapheme before [recording history](../host/windows/editor/tests/history.rs)
 or [drawing the private field](../host/windows/password/tests/password.rs).
 Leave selection to the text service during a write lock or composition.
 
+An identical replacement still places the caret at the end of the
+range. End the current undo group and forget the column saved for
+vertical movement. Keep Redo and leave tracked text ranges intact.
+[Set the same value](../host/windows/editor/tests/tsf.rs) between
+two Backspaces at different positions. Undo each separately and
+check the range between them. In a [text service write](../host/windows/tests/multiline/reflow/composition.rs),
+replace 京 with itself. The next Down Arrow must follow the new caret.
+
 A text service can set the final selection after replacing text or
 ending composition. At the end of its write lock, save the range and
 active end for Redo on the last edit committed in that lock. A service
@@ -379,6 +387,11 @@ position of the cluster at the upper left of the field. If wrapping,
 scale or fonts change, put the row containing that position at the
 top when space permits. Keep the original position through successive
 resizes to avoid drifting backward by part of a row each time.
+[Move the window](../host/windows/tests/multiline/reflow.rs) after
+scrolling away from the caret. Narrow the field and change scale.
+Check that the reading position still has a text service hit while
+the caret is clipped. Select the caret again and compare its rectangle
+with a fresh layout at each scale.
 
 Keep wheel turns in order while waiting for new rows, including across
 a font change. Apply each turn once at the new line height. Limit each
@@ -1468,6 +1481,10 @@ while its paragraph is still wrapping. From its leading edge, move
 forward over the letter. From its trailing edge, move backward.
 Both edges belong to the same letter even where its neighbor wraps.
 Moving away from the letter can enter a different row or run.
+[While the next paragraph wraps](../host/windows/tests/multiline/reflow.rs),
+move Right over a Latin letter and require Down to wait for the rows.
+Replace the document before the measurement returns. Its late arrival
+must leave the replacement and its caret intact.
 
 Apply this rule in wrapped and single-line fields. Check the shared
 grapheme boundaries on both sides and require one scalar. For Latin,

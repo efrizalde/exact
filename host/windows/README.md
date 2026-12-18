@@ -620,6 +620,18 @@ cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin 
 
 ## Check the editor
 
+In Letter, type W after “Week” in the subject. Have a UI Automation
+client call `SetValue` with the current text. Type X at the new caret.
+Undo should remove X, then W. A text range over “plan” should still
+read “plan” after each step. Check [Undo and Redo](editor/tests/tsf.rs)
+and [vertical movement](tests/multiline/reflow/composition.rs)
+in a signed-in Windows session.
+
+```powershell
+cargo test -p exact-windows-editor --test tsf seeded_same_value_separates_backspaces
+cargo test -p exact-windows --test multiline seeded_unchanged_service_text_moves_the_caret -- --ignored
+```
+
 Run the [submission test](form/tests/desktop/actions.rs) alone in a
 signed-in Windows session. It checks the submitted value, Undo, tab
 order and button activation. A second process checks the button’s

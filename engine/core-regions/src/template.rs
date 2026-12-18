@@ -3,7 +3,6 @@ use super::{Budget, Region};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::borrow::Cow;
 use alloc::rc::Rc;
 use exact_core::keyed::{
     instances::{Context, Instances, LocalWrites},
@@ -19,7 +18,68 @@ mod leaves;
 pub use components::{component_fills, component_scopes, Call, ComponentScope};
 pub use leaves::{LeafBinding, LeafBindingPlan};
 
-type Body = Vec<Step>;
+#[derive(Clone, Copy)]
+pub(crate) struct ProgramId(u32);
+type Binding = (BindingsId, ProgramId);
+
+// A string literal carries its pool index in place of a program table entry.
+const STRING: u32 = 1 << 31;
+
+fn string_index(bytes: &[u8]) -> Option<u32> {
+    match *bytes {
+        [op, a, b, c, d, end] if op == Opcode::Str as u8 && end == Opcode::Return as u8 => {
+            Some(u32::from_le_bytes([a, b, c, d]))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) enum Steps<'a> {
+    Shared(&'a [Step]),
+    Literal([Step; 2]),
+}
+
+impl core::ops::Deref for Steps<'_> {
+    type Target = [Step];
+
+    fn deref(&self) -> &[Step] {
+        match self {
+            Self::Shared(steps) => steps,
+            Self::Literal(pair) => pair,
+        }
+    }
+}
+
+struct Program {
+    code: exact_plan::Code,
+    steps: core::cell::OnceCell<Box<[Step]>>,
+}
+
+// A window can replay a component call after the render that made its frame.
+#[derive(Clone)]
+pub(crate) struct Programs {
+    lower: Lower,
+    entries: Rc<[Program]>,
+    string: Option<[Step; 2]>,
+}
+impl Programs {
+    pub(crate) fn steps(&self, id: ProgramId, p: &Plan) -> Result<Steps<'_>, Trap> {
+        if id.0 & STRING != 0 {
+            let mut pair = self.string.clone().expect("validated string template");
+            pair[0].operand = u64::from(id.0 ^ STRING);
+            return Ok(Steps::Literal(pair));
+        }
+        let entry = &self.entries[id.0 as usize];
+        if let Some(steps) = entry.steps.get() {
+            return Ok(Steps::Shared(steps));
+        }
+        let steps = (self.lower)(p.code(entry.code)).map_err(|_| Trap::Malformed { pc: 0 })?;
+        Ok(Steps::Shared(
+            entry.steps.get_or_init(|| steps.into_boxed_slice()),
+        ))
+    }
+}
+
 pub struct Template {
     tree: Topology,
     nodes: Declarations<BindingsId>,
@@ -35,22 +95,15 @@ pub type Render = fn(
 
 pub struct Forest {
     tree: Topology,
-    nodes: Declarations<(BindingsId, Body)>,
-    regions: Vec<Region>,
-    calls: Vec<Rc<Call>>,
-    initializers: Vec<Vec<(SlotsId, Body)>>,
+    nodes: Declarations<Binding>,
+    regions: Vec<Region<ProgramId>>,
+    programs: Programs,
+    calls: Vec<Call>,
+    initializers: Box<[(u32, SlotsId, ProgramId)]>,
     stateful: bool,
     fill_callers: Vec<bool>,
 }
-type Lower = fn(&[u8]) -> Result<Body, String>;
-/// Where a branch renders: its region, which arm, the path of its site and its key.
-#[derive(Clone, Copy)]
-struct Arm<'a> {
-    region: u32,
-    branch: usize,
-    path: &'a str,
-    key: &'a str,
-}
+type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 /// An occurrence of a keyed region: its identity among the region's keys, its item, the
 /// bytes its key charges to the render's budget, and whether its key read nothing but its
 /// item and index.
@@ -225,7 +278,7 @@ pub struct Enclosing {
     pub index: Option<usize>,
     pub context: Context<Value>,
     /// A lazy argument runs only when a re-entered row reads the prop.
-    pub lazy: Option<Rc<Call>>,
+    pub lazy: Option<Call>,
 }
 /// The enclosing frames as a render descends, innermost first.
 pub struct Link<'a> {
@@ -317,45 +370,25 @@ pub trait Sole {
 }
 pub type Hook<'h> = Option<&'h mut dyn Sole>;
 
-impl Enclosing {
-    fn item<'a>(&'a self, scope: &'a mut dyn Scope, track_owned: bool) -> super::Item<'a> {
-        super::Item {
-            region: Some(self.region),
-            value: self.value.as_ref(),
-            index: self.index,
-            outer: scope,
-            context: self.context.clone(),
-            initializing: Default::default(),
-            track_owned,
-            track: None,
-        }
-    }
-}
-
 /// Run `f` in the scope `frames` enclose, outermost first, over `scope`.
 pub fn within<T>(
     frames: &[Enclosing],
     scope: &mut dyn Scope,
     f: impl FnOnce(&mut dyn Scope) -> T,
 ) -> T {
-    within_tracking(frames, scope, false, f)
-}
-
-pub(crate) fn within_tracking<T>(
-    frames: &[Enclosing],
-    scope: &mut dyn Scope,
-    track_owned: bool,
-    f: impl FnOnce(&mut dyn Scope) -> T,
-) -> T {
     match frames.split_first() {
         None => f(scope),
         Some((e, rest)) => {
             if let Some(call) = &e.lazy {
-                let mut frame = call.frame(e.region, &e.context, scope, track_owned, None);
-                return within_tracking(rest, &mut frame, track_owned, f);
+                let mut frame = call.frame(e.region, &e.context, scope, false, None);
+                return within(rest, &mut frame, f);
             }
-            let mut item = e.item(scope, track_owned);
-            within_tracking(rest, &mut item, track_owned, f)
+            let mut item = super::Item {
+                index: e.index,
+                context: e.context.clone(),
+                ..super::Item::branch(scope, Some(e.region), e.value.as_ref())
+            };
+            within(rest, &mut item, f)
         }
     }
 }
@@ -476,7 +509,10 @@ impl RowStyle {
             track_owned: true,
             ..super::Item::row(scope, Some(site.region), item, index)
         };
-        let value = run(body, p, &mut frame);
+        let value = forest
+            .programs
+            .steps(*body, p)
+            .and_then(|steps| run(&steps, p, &mut frame));
         let reads = scope.reads().unwrap();
         let same = *reads == self.reads;
         *reads = earlier;
@@ -633,9 +669,52 @@ impl Template {
         }))
     }
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
+        // Equal bytes can occupy different ranges. Validate each body even when its
+        // arm is closed, then retain only the plan range until its first use.
+        use alloc::collections::btree_map::{BTreeMap, Entry};
+        let mut bodies = BTreeMap::new();
+        let mut entries = Vec::new();
+        let mut string = None;
+        let mut checked = Vec::new();
+        let mut compile = |code| {
+            let bytes = p.code(code);
+            // A string index identifies the entire body. One bit per pool entry
+            // replaces a map entry per label, including labels in closed arms.
+            if let Some(i) =
+                string_index(bytes).filter(|&i| i < STRING && (i as usize) < p.strings.len())
+            {
+                if checked.is_empty() {
+                    checked.resize(p.strings.len().div_ceil(64), 0u64);
+                }
+                let word = &mut checked[i as usize / 64];
+                let bit = 1u64 << (i % 64);
+                if *word & bit == 0 {
+                    let steps = lower(bytes)?;
+                    let [load, ret] = steps.as_slice() else {
+                        return Err("regions.arm-bindings".to_string());
+                    };
+                    string.get_or_insert_with(|| [load.clone(), ret.clone()]);
+                    *word |= bit;
+                }
+                return Ok(ProgramId(STRING | i));
+            }
+            let slot = match bodies.entry(bytes) {
+                Entry::Occupied(e) => return Ok::<_, String>(*e.get()),
+                Entry::Vacant(e) => e,
+            };
+            lower(bytes)?;
+            let id =
+                ProgramId(i32::try_from(entries.len()).map_err(|_| "regions.arm-bindings")? as u32);
+            entries.push(Program {
+                code,
+                steps: Default::default(),
+            });
+            slot.insert(id);
+            Ok(id)
+        };
         let nodes = self
             .nodes
-            .compile(|id| lower(p.code(p.binding(id).expr)).map(|body| (id, body)))?;
+            .compile(|id| compile(p.binding(id).expr).map(|body| (id, body)))?;
         let regions = p
             .regions
             .iter()
@@ -652,21 +731,36 @@ impl Template {
                 };
                 Ok(Region {
                     computed: !held,
-                    subject: lower(p.code(r.subject))?,
+                    subject: compile(r.subject)?,
                     key: (r.kind == RegionKind::Each)
-                        .then(|| lower(p.code(r.key)))
+                        .then(|| compile(r.key))
                         .transpose()?,
                 })
             })
             .collect::<Result<_, String>>()?;
-        let mut initializers = vec![Vec::new(); p.arms.len()];
+        let mut initializers = Vec::new();
         for (i, s) in p.slots.iter().enumerate() {
             if let Some(arm) = s.owner {
-                initializers[arm.0 as usize].push((SlotsId(i as u32), lower(p.code(s.init))?));
+                initializers.push((arm.0, SlotsId(i as u32), compile(s.init)?));
             }
         }
-        let calls = components::lower_calls(p, lower, &self.scopes)?;
-        let stateful = initializers.iter().any(|v| !v.is_empty())
+        // Slots of different owners can be interleaved. Each arm reads in slot order.
+        initializers.sort_unstable_by_key(|&(arm, slot, _)| (arm, slot));
+        let mut args = Vec::new();
+        for caller in &p.component_uses {
+            for arg in caller.args.iter() {
+                args.push(compile(p.arg(arg).expr)?);
+            }
+        }
+        drop(bodies);
+        drop(checked);
+        let programs = Programs {
+            lower,
+            entries: entries.into(),
+            string,
+        };
+        let calls = components::lower_calls(p, &self.scopes, args, &programs)?;
+        let stateful = !initializers.is_empty()
             || p.nodes
                 .iter()
                 .any(|n| n.arm.is_some() && !n.handlers.is_empty());
@@ -674,8 +768,9 @@ impl Template {
             tree: self.tree,
             nodes,
             regions,
+            programs,
             calls,
-            initializers,
+            initializers: initializers.into_boxed_slice(),
             stateful,
             fill_callers: if stateful {
                 Vec::new()
@@ -707,18 +802,42 @@ fn fill_callers(p: &Plan, scopes: &[ComponentScope]) -> Vec<bool> {
     marked
 }
 
-fn charge_binding(
-    hook: &mut Option<&mut (dyn Sole + '_)>,
-    p: &Plan,
-    value: Option<Value>,
-) -> Result<Option<Value>, Trap> {
-    if let (Some(keep), Some(v)) = (hook.as_deref_mut(), &value) {
-        keep.charge_outer(p, v.text_len())?;
-    }
-    Ok(value)
-}
-
 impl Forest {
+    fn region(&self, index: u32, p: &Plan) -> Result<Region<Steps<'_>>, Trap> {
+        let row = &self.regions[index as usize];
+        Ok(Region {
+            subject: self.programs.steps(row.subject, p)?,
+            key: row.key.map(|key| self.programs.steps(key, p)).transpose()?,
+            computed: row.computed,
+        })
+    }
+
+    fn initializers(&self, arm: u32) -> impl Iterator<Item = (SlotsId, ProgramId)> + '_ {
+        let start = self.initializers.partition_point(|row| row.0 < arm);
+        self.initializers[start..]
+            .iter()
+            .take_while(move |row| row.0 == arm)
+            .map(|&(_, slot, body)| (slot, body))
+    }
+
+    fn initial(
+        &self,
+        slot: SlotsId,
+        body: ProgramId,
+        p: &Plan,
+        scope: &mut dyn Scope,
+    ) -> Result<Value, Trap> {
+        let value = run(&self.programs.steps(body, p)?, p, scope)?;
+        let ty = p.slot(slot).ty;
+        if !value.conforms(p, ty) {
+            return Err(Trap::SlotValue {
+                slot: slot.0 as usize,
+                typed: value.typed(p, ty),
+            });
+        }
+        Ok(value)
+    }
+
     fn scoped(&self, arm: usize) -> bool {
         self.stateful || self.fill_callers.get(arm) == Some(&true)
     }
@@ -731,118 +850,21 @@ impl Forest {
         writes: &LocalWrites<Value>,
         hook: &mut Hook<'_>,
     ) -> Result<(Vec<Node<Value>>, Instances<Value>), Trap> {
-        let mut live = Instances::default();
-        let mut rows = Vec::new();
-        let mut budget = Budget(0);
-        self.append(
-            self.tree.root,
-            Cow::Borrowed(""),
-            p,
-            scope,
-            &Context::default(),
-            previous,
-            writes,
-            &mut live,
-            &mut rows,
-            &mut budget,
-            hook,
-            ScopePath::default(),
-        )?;
-        Ok((rows, live))
+        gated::render(self, p, scope, previous, writes, &mut gated::Ungated, hook)
     }
 
     // Each slot can read the values initialized before it in this arm.
     fn initialize_arm(
         &self,
-        next: usize,
+        arm: u32,
         p: &Plan,
         frame: &mut super::Item<'_>,
     ) -> Result<alloc::collections::BTreeMap<u32, Value>, Trap> {
-        for (slot, body) in &self.initializers[next] {
-            let value = exact_core_eval::run(body, p, frame)?;
-            let ty = p.slot(*slot).ty;
-            if !value.conforms(p, ty) {
-                return Err(Trap::SlotValue {
-                    slot: slot.0 as usize,
-                    typed: value.typed(p, ty),
-                });
-            }
+        for (slot, body) in self.initializers(arm) {
+            let value = self.initial(slot, body, p, frame)?;
             frame.initializing.insert(slot.0, value);
         }
         Ok(core::mem::take(&mut frame.initializing))
-    }
-
-    /// One branch of a region at `path`, keyed `key`, in its frame: the arm's state and
-    /// its nodes, appended to `rows`.
-    #[allow(clippy::too_many_arguments)]
-    fn arm(
-        &self,
-        at: Arm<'_>,
-        p: &Plan,
-        frame: &mut super::Item<'_>,
-        context: &Context<Value>,
-        previous: &Instances<Value>,
-        writes: &LocalWrites<Value>,
-        live: &mut Instances<Value>,
-        rows: &mut Vec<Node<Value>>,
-        budget: &mut Budget,
-        hook: &mut Hook<'_>,
-        slots: ScopePath<'_>,
-    ) -> Result<(), Trap> {
-        frame.track_owned = hook.as_deref().is_some_and(Sole::tracks_owned);
-        let i = at.region as usize;
-        let Some(arm) = p.regions[i].arms.iter().nth(at.branch) else {
-            return Ok(());
-        };
-        let prefix = address(at.path, at.key);
-        budget.charge(prefix.len(), &self.regions[i].subject)?;
-        if let Some(keep) = hook.as_deref_mut() {
-            keep.charge_outer(p, prefix.len())?;
-        }
-        let next = arm.0 as usize;
-        frame.context = if self.scoped(next) {
-            live.enter_in(
-                previous,
-                writes,
-                context,
-                prefix.clone(),
-                frame.value.cloned(),
-                frame.index,
-                Some(at.region),
-                || self.initialize_arm(next, p, frame),
-            )?
-        } else {
-            context.clone()
-        };
-        let context = frame.context.clone();
-        // The enclosing frames are recorded only for a render that keeps nested regions.
-        let link = hook.is_some().then(|| Link {
-            frame: Enclosing {
-                region: at.region,
-                value: frame.value.cloned(),
-                index: frame.index,
-                context: context.clone(),
-                lazy: None,
-            },
-            up: slots.chain,
-        });
-        self.append(
-            Group::Arm(arm.0),
-            Cow::Owned(prefix),
-            p,
-            frame,
-            &context,
-            previous,
-            writes,
-            live,
-            rows,
-            budget,
-            hook,
-            ScopePath {
-                chain: link.as_ref(),
-                ..slots
-            },
-        )
     }
 
     /// The root's keyed region when the root holds exactly that region: its rows can then
@@ -870,7 +892,9 @@ impl Forest {
         scope: &mut dyn Scope,
         kept: &dyn Kept,
     ) -> Result<Occurrences, Trap> {
-        self.charged_occurrences(region, p, scope, kept, |_| Ok(()))
+        self.region(region, p)?
+            .occurrences_with_runs(p, scope, region, kept)
+            .map_err(|e| e.at(ReadSite::Region(region)))
     }
 
     /// Key the suffix of a page turn that preserves every earlier item.
@@ -886,40 +910,15 @@ impl Forest {
         bytes: usize,
         suffix: &[Value],
     ) -> Result<Option<Occurrences>, Trap> {
-        let program = &self.regions[region as usize];
-        let Some(key) = &program.key else {
+        let program = self.region(region, p)?;
+        let Some(key) = program.key.as_deref() else {
             return Ok(None);
         };
         if !delivered::own(p.code(p.regions[region as usize].key)) {
             return Ok(None);
         }
         program
-            .append_keys(
-                suffix,
-                key,
-                p,
-                scope,
-                region,
-                kept,
-                len,
-                Budget(bytes),
-                &mut |_| Ok(()),
-            )
-            .map_err(|e| e.at(ReadSite::Region(region)))
-    }
-
-    /// [`Forest::occurrences`], each key's bytes passed to `charge` as the key is read,
-    /// before the next key runs.
-    pub(crate) fn charged_occurrences(
-        &self,
-        region: u32,
-        p: &Plan,
-        scope: &mut dyn Scope,
-        kept: &dyn Kept,
-        mut charge: impl FnMut(usize) -> Result<(), Trap>,
-    ) -> Result<Occurrences, Trap> {
-        self.regions[region as usize]
-            .occurrences_with_runs(p, scope, region, kept, &mut charge)
+            .append_keys(suffix, key, p, scope, region, kept, len, Budget(bytes))
             .map_err(|e| e.at(ReadSite::Region(region)))
     }
 
@@ -942,249 +941,18 @@ impl Forest {
         index: usize,
         hook: &mut Hook<'_>,
     ) -> Result<Rendered, Trap> {
-        let earlier = scope.reads().map(core::mem::take);
-        let mut frame = super::Item {
-            context: context.clone(),
-            ..super::Item::row(scope, Some(region), &keyed.item, index)
-        };
-        let mut rows = Vec::new();
-        let mut budget = Budget(0);
-        let at = Arm {
-            region,
-            branch: 0,
-            path,
-            key: &keyed.identity,
-        };
-        let result = (|| {
-            if let Some(keep) = hook.as_deref_mut() {
-                keep.charge_outer(p, keyed.bytes)?;
-            }
-            self.arm(
-                at,
-                p,
-                &mut frame,
-                context,
-                previous,
-                writes,
-                live,
-                &mut rows,
-                &mut budget,
-                hook,
-                ScopePath::default(),
-            )
-        })();
-        let reads = match (scope.reads(), earlier) {
-            (Some(now), Some(mut earlier)) => {
-                let mine = core::mem::take(now);
-                earlier.extend(mine.iter().copied());
-                *now = earlier;
-                mine
-            }
-            _ => Default::default(),
-        };
-        result.map_err(|e| e.at(ReadSite::Region(region)))?;
-        Ok(Rendered {
-            nodes: rows,
-            reads,
-            bytes: budget.0 + keyed.bytes,
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn append(
-        &self,
-        at: Group,
-        mut prefix: Cow<'_, str>,
-        p: &Plan,
-        scope: &mut dyn Scope,
-        context: &Context<Value>,
-        previous: &Instances<Value>,
-        writes: &LocalWrites<Value>,
-        live: &mut Instances<Value>,
-        rows: &mut Vec<Node<Value>>,
-        budget: &mut Budget,
-        hook: &mut Hook<'_>,
-        slots: ScopePath<'_>,
-    ) -> Result<(), Trap> {
-        let sites = self.tree.children(at);
-        let split = !sites.is_empty() && scope.siblings().is_some();
-        for (position, (_, site)) in sites.iter().enumerate() {
-            // Only the final sibling can extend the arm address in place.
-            let mut path = match &mut prefix {
-                Cow::Owned(s) if position + 1 == sites.len() => core::mem::take(s),
-                s => {
-                    let mut path = String::with_capacity(s.len() + 4);
-                    path.push_str(s);
-                    path
-                }
-            };
-            path.push('/');
-            push_decimal(&mut path, position);
-            if split && budget.reuse(scope, position, &path, rows.len(), hook) {
-                continue;
-            }
-            match site {
-                Site::Node(id) => {
-                    if !p.node(NodesId(*id)).handlers.is_empty() {
-                        live.bind(path.clone(), *id, context);
-                    }
-                    budget.charge(path.len(), &[])?;
-                    if let Some(keep) = hook.as_deref_mut() {
-                        keep.charge_outer(p, path.len())?;
-                    }
-                    let watch = match at {
-                        Group::Arm(a) if self.initializers[a as usize].is_empty() => {
-                            Some(p.arms[a as usize].region.0)
-                        }
-                        _ => None,
-                    };
-                    let declaration = *id;
-                    let mut last_expr: Option<(exact_plan::Code, Option<Value>)> = None;
-                    let mut node = self.nodes.evaluate(*id, path, |field, (id, body)| {
-                        let expr = p.binding(*id).expr;
-                        let value = if !field.unsets_on_refusal()
-                            && last_expr.as_ref().is_some_and(|(e, _)| *e == expr)
-                        {
-                            Ok(last_expr.as_ref().unwrap().1.clone())
-                        } else if field.unsets_on_refusal() {
-                            super::text(body, p, scope, budget)
-                        } else {
-                            // The row caches the field as it is published: its
-                            // NaNs are the one NaN (LLP 1190 C10).
-                            let watch = watch
-                                .filter(|_| matches!(field, Field::HostStyle(_) | Field::Style(..)))
-                                .and_then(|r| hook.as_deref_mut()?.row_style(r))
-                                .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
-                            run(body, p, scope).and_then(|v| {
-                                budget.charge(v.text_len(), body)?;
-                                let v = exact_core_eval::one_nan(v);
-                                if let Some(slot) = watch {
-                                    RowStyle::capture(slot, scope, declaration, *id, &v);
-                                }
-                                let v = Some(v);
-                                last_expr = Some((expr, v.clone()));
-                                Ok(v)
-                            })
-                        };
-                        value
-                            .and_then(|v| charge_binding(hook, p, v))
-                            .map_err(|e| e.at(ReadSite::Binding(*id)))
-                    })?;
-                    let sole = hook.as_deref_mut().and_then(|h| {
-                        let region = self.sole(Group::Node(*id))?;
-                        h.keeps(p, region, slots.call.is_some())
-                            .then_some((region, h))
-                    });
-                    match sole {
-                        Some((region, sole)) => {
-                            let site = slots.site(region, node.row.key.clone(), context);
-                            let (children, bytes) =
-                                sole.render(self, site, p, scope, writes, live)?;
-                            budget
-                                .charge(bytes, &[])
-                                .map_err(|e| e.at(ReadSite::Region(region)))?;
-                            node.children = children;
-                        }
-                        None => self.append(
-                            Group::Node(*id),
-                            Cow::Borrowed(&node.row.key),
-                            p,
-                            scope,
-                            context,
-                            previous,
-                            writes,
-                            live,
-                            &mut node.children,
-                            budget,
-                            hook,
-                            slots,
-                        )?,
-                    }
-                    rows.push(node);
-                }
-                Site::Branch(i) => self.regions[*i as usize]
-                    .visit(
-                        p,
-                        scope,
-                        *i,
-                        budget,
-                        hook,
-                        |branch, key, frame, budget, hook| {
-                            let at = Arm {
-                                region: *i,
-                                branch,
-                                path: &path,
-                                key: &key,
-                            };
-                            self.arm(
-                                at, p, frame, context, previous, writes, live, rows, budget, hook,
-                                slots,
-                            )
-                        },
-                    )
-                    .map_err(|e| e.at(ReadSite::Region(*i)))?,
-                Site::Use(id) => {
-                    let mut call = self.enter_component(
-                        p,
-                        (*id, &path, slots),
-                        CallerScope {
-                            context,
-                            base: scope,
-                            track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
-                        },
-                        previous,
-                        writes,
-                        live,
-                    )?;
-                    let child = call.frame.context.clone();
-                    self.append(
-                        call.body,
-                        Cow::Borrowed(&call.path),
-                        p,
-                        &mut call.frame,
-                        &child,
-                        previous,
-                        writes,
-                        live,
-                        rows,
-                        budget,
-                        hook,
-                        ScopePath::enter(&call.link),
-                    )?;
-                }
-                Site::Slot(slot_idx) => {
-                    let sl = &p.component_slots[*slot_idx as usize];
-                    if let Some((context, fill_arm, caller_path)) =
-                        slots.fill(sl.def.0, hook.as_deref())
-                    {
-                        let slot_path = address(&path, &format!("s{slot_idx}"));
-                        let mut caller = CallerScope {
-                            context,
-                            base: scope,
-                            track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
-                        };
-                        self.append(
-                            Group::Arm(fill_arm),
-                            Cow::Owned(slot_path),
-                            p,
-                            &mut caller,
-                            context,
-                            previous,
-                            writes,
-                            live,
-                            rows,
-                            budget,
-                            hook,
-                            caller_path,
-                        )?;
-                    }
-                }
-            }
-            if split {
-                budget.finish(scope, position, rows.len(), hook);
-            }
-        }
-        Ok(())
+        gated::occurrence(
+            self,
+            (region, path),
+            context,
+            p,
+            scope,
+            (previous, writes),
+            live,
+            (keyed, index),
+            &mut gated::Ungated,
+            hook,
+        )
     }
 }
 
@@ -1205,7 +973,7 @@ fn is_literal_code(code: &[u8]) -> bool {
     )
 }
 
-/// The panel link's render through a gate; generic, so only a product with the link holds it.
+/// Forest traversal with an optional panel gate.
 #[path = "gated.rs"]
 pub mod gated;
 
@@ -1213,6 +981,43 @@ pub mod delivered;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_compiled_field_holds_three_words() {
+        use super::*;
+        assert_eq!(core::mem::size_of::<(Field, Binding)>(), 12);
+    }
+
+    #[test]
+    fn admission_leaves_all_programs_cold() {
+        use super::*;
+        use exact_plan::{builder::PlanBuilder, BindingKind, BindingsRow};
+        let mut b = PlanBuilder::new(1, 1);
+        let root = b.node(0, None, None, 0, &[], &[], None);
+        let off = b.constant(&Value::Bool(false));
+        let (_, arms) = b.region(RegionKind::When, Some(root), None, 0, off, off, 2);
+        let field = BindingsRow {
+            kind: BindingKind::Prop,
+            id: 0,
+            expr: b.constant(&Value::Number(1.0)),
+            written: true,
+        };
+        b.node(0, None, Some(arms[0]), 0, &[field], &[], None);
+        let p = b.finish().unwrap();
+        let forest = Template::declared::<true>(
+            &p,
+            Vec::new(),
+            |_| Some(LayoutKind::Container),
+            |_| Ok(Some(Field::HostStyle(0))),
+        )
+        .unwrap()
+        .unwrap()
+        .lower_forest(&p, exact_core_eval::lower)
+        .unwrap();
+        let entries = &forest.programs.entries;
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.steps.get().is_none()));
+    }
+
     /// Seed: an address or a count written any other way than the formatter writes it
     /// names another frame.
     #[test]

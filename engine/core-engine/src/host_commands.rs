@@ -98,8 +98,8 @@ where
                 || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
                 || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
-                || (cfg!(exact_host_appkit)
-                    && (exact_core_plan::appkit_command(name) || name == "selectText"))
+                || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "selectText")
+                || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
         });
         let session_id = self.view.scene.session();
         for (name, args) in drained {

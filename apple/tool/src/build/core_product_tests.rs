@@ -219,46 +219,27 @@ fn core_products_admit_session_transport_shown_and_inputs_and_refuse_companions(
 fn auto_promoted_tier2_omits_stress_lab_while_explicit_tier2_includes_it() {
     let mut promoted = Selected::of(&BuildAction::LinkOwn(Own::Core));
     assert!(promoted.promote_tier2());
-    assert!(promoted.is_tier2());
-    assert!(!promoted.has_tier2_stress_lab());
-
     let explicit = Selected::of(&BuildAction::LinkOwn(Own::Tier2));
-    assert!(explicit.is_tier2());
-    assert!(explicit.has_tier2_stress_lab());
-
     let plan = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
-    let (mut h_promoted, mut r_promoted) = (String::new(), String::new());
-    promoted
-        .register(
-            &plan,
-            None,
-            false,
-            false,
-            false,
-            false,
-            &mut h_promoted,
-            &mut r_promoted,
-        )
-        .unwrap();
-    assert!(h_promoted.contains("exact_session_font_ref"));
-    assert!(!h_promoted.contains("exact_session_stress_prepare"));
-
-    let mut explicit = Selected::of(&BuildAction::LinkOwn(Own::Tier2));
-    let (mut h_explicit, mut r_explicit) = (String::new(), String::new());
-    explicit
-        .register(
-            &plan,
-            None,
-            false,
-            false,
-            false,
-            false,
-            &mut h_explicit,
-            &mut r_explicit,
-        )
-        .unwrap();
-    assert!(h_explicit.contains("exact_session_font_ref"));
-    assert!(h_explicit.contains("exact_session_stress_prepare"));
+    for (mut product, stress_lab) in [(promoted, false), (explicit, true)] {
+        assert!(product.is_tier2());
+        assert_eq!(product.has_tier2_stress_lab(), stress_lab);
+        let (mut header, mut registry) = (String::new(), String::new());
+        product
+            .register(
+                &plan,
+                None,
+                false,
+                false,
+                false,
+                false,
+                &mut header,
+                &mut registry,
+            )
+            .unwrap();
+        assert!(header.contains("exact_session_font_ref"));
+        assert_eq!(header.contains("exact_session_stress_prepare"), stress_lab);
+    }
 }
 
 #[test]
@@ -886,6 +867,62 @@ fn ios_hello_links_are_byte_identical_without_semantic_colours() {
     let plan = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
     let reference = exact_core_link::emit_native(&plan, false, false, false, false).unwrap();
     assert_eq!(registered_links(&plan, Own::Core), reference);
+}
+
+#[test]
+fn a_window_listener_selects_a_shown_key_session_without_fields() {
+    for (event, expect) in [
+        ("", false),
+        ("keydown=read", true),
+        ("keycapture=read", true),
+    ] {
+        let source = format!(
+            "component App:\n  state last = \"\"\n  action read(k: string):\n    last = k\n  view:\n    column {event}:\n      text \"Page\"\n"
+        );
+        let app = contract::compile(&source).unwrap();
+        let hints = crate::selection::native_hints(&app);
+        let shown = crate::build::captured_inputs::CapturedInputs::for_plan(
+            &app, false, false, false, false,
+        );
+        assert_eq!(hints, expect);
+        assert_eq!(shown.is_some_and(|inputs| inputs.shown), expect);
+        assert_eq!(
+            crate::build::session_archive::SessionArchive::for_plan(&app, false)
+                .is_some_and(|archive| archive.key_routes),
+            expect
+        );
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.register(
+            &app,
+            None,
+            false,
+            false,
+            hints,
+            true,
+            &mut String::new(),
+            &mut String::new(),
+        )
+        .unwrap();
+        let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+        assert_eq!(args.iter().any(|a| a.contains("exact_key_routes")), expect);
+    }
+}
+
+#[test]
+fn a_separator_that_stops_a_key_selects_the_route_at_runtime() {
+    let plan = contract::compile(
+        r#"component App:
+  action move(k: string):
+    stopPropagation()
+  view:
+    view role="separator" tabindex=0 keydown=move
+"#,
+    )
+    .unwrap();
+    assert!(crate::selection::separator_keys(&plan));
+    let archive = crate::build::session_archive::SessionArchive::for_plan(&plan, false).unwrap();
+    assert!(archive.key_routes);
 }
 
 #[test]

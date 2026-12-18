@@ -19,6 +19,8 @@ pub mod scene_delta;
 mod scene_delta_host;
 pub use scene_delta_host::HostPublication;
 pub mod scene_names;
+mod sha256;
+pub use sha256::sha256;
 mod shared;
 pub mod slot;
 pub mod splices;

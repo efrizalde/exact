@@ -42,7 +42,10 @@ pub(crate) const DYNAMIC: Links = Links {
         | TIMERS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),
-    body: exact_core_eval::lower,
+    body: Bodies {
+        admits: None,
+        lower: exact_core_eval::lower,
+    },
     run: Some(exact_core_eval::run),
     styles: Some(&StyleUnit {
         borders: Some(exact_core::layout_seam::read_border),
@@ -244,12 +247,15 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     // by the links' names, and translation refuses the body.
     let claimed = Links {
         opcodes: |name| name == "CurrentResource" || exact_core_eval::supports(name),
-        body: |bytes| {
-            if bytes.first() == Some(&(Opcode::CurrentResource as u8)) {
-                Err("translation lacks opcode.CurrentResource".into())
-            } else {
-                exact_core_eval::lower(bytes)
-            }
+        body: Bodies {
+            admits: None,
+            lower: |bytes| {
+                if bytes.first() == Some(&(Opcode::CurrentResource as u8)) {
+                    Err("translation lacks opcode.CurrentResource".into())
+                } else {
+                    exact_core_eval::lower(bytes)
+                }
+            },
         },
         ..DYNAMIC
     };

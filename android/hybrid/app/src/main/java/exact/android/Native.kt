@@ -6,6 +6,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 object Native {
     @Volatile
@@ -25,23 +26,12 @@ object Native {
     @JvmStatic external fun launchUrls(planBytes: ByteArray, url: String): Array<String>
     @JvmStatic external fun launchRequests(planBytes: ByteArray, url: String): ByteArray?
 
-    @JvmStatic external fun create(
-        planBytes: ByteArray,
-        width: Float,
-        height: Float,
-        font: Float,
-        insetTop: Float,
-        insetRight: Float,
-        insetBottom: Float,
-        insetLeft: Float,
-        measurer: TextMeasurer,
-    ): Long
     @JvmStatic external fun createWithKept(
         planBytes: ByteArray,
         keptBytes: ByteArray?,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -85,7 +75,7 @@ object Native {
         handle: Long,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -164,7 +154,7 @@ object Native {
         keptBytes: ByteArray?,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -355,8 +345,10 @@ open class TextMeasurer(
             if (ellipsize) builder.setEllipsize(TextUtils.TruncateAt.END)
         }
         if (lineHeight.isFinite() && lineHeight > 0f) {
-            val natural = paint.descent() - paint.ascent()
-            if (natural > 0f) builder.setLineSpacing(lineHeight * density - natural, 1f)
+            // StaticLayout advances in whole pixels. Round the target before subtracting the face's advance.
+            val natural = paint.getFontMetricsInt(null)
+            val pitch = (lineHeight * density).roundToInt()
+            if (natural > 0) builder.setLineSpacing((pitch - natural).toFloat(), 1f)
         }
         return builder.build()
     }

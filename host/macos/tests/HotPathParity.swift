@@ -451,7 +451,7 @@ struct MacInlineRuns {
   static let enabled = false
   var joined: String? = nil
   init() {}
-  init(_ h: SessionView, _ s: Snapshot, _ id: UInt32, _ f: inout MacUpdateFonts) {}
+  init(_ h: SessionView, _ s: Snapshot, _ id: UInt32, _ text: String, _ f: inout MacUpdateFonts) {}
 }
 
 enum MacImageResults {

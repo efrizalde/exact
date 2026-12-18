@@ -411,3 +411,52 @@ fn seeded_collection_files_preview_and_retire_with_the_account() {
         assert_eq!(select(pages).unwrap_err(), "retired");
     });
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_dialogs_back_reaches_the_account_guard_and_retires_on_lock() {
+    let source = fixture::NOTES
+        .replace(
+            "  action home:",
+            r#"  state blocked = false
+  action veto:
+    blocked = true
+    preventDefault()
+  action ask:
+    showModal("confirm")
+  action home:"#,
+        )
+        .replace(
+            "          if !pending(saved):",
+            r#"          button "Ask" press=ask
+          dialog id="confirm" width=340 height=240 aria-label="Confirm" cancel=veto:
+            if blocked:
+              text "Changes pending"
+            button "Commit" press=save commandfor="confirm" command="close"
+          if !pending(saved):"#,
+        );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        send(Action::Presented(editor.receipt.id));
+        send(Action::Press(target(&editor, "Ask").unwrap()));
+        let first = wait_for(input, pages, |f| f.dialog.is_some());
+        send(Action::Presented(first.receipt.id));
+        send(Action::Back(first.back.unwrap()));
+        let guard = wait_for(input, pages, |f| target(f, "Changes pending").is_some());
+        let old = target(&guard, "Commit").unwrap();
+        assert_eq!(guard.back, first.back);
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        assert!(matches!(page(pages).screen, Screen::Waiting));
+        let locked = page(pages);
+        assert!(guard.screen.expired());
+        assert!(locked.dialog.is_none());
+        send(Action::Presented(locked.receipt.id));
+        send(Action::Press(old));
+        send(Action::Back(first.back.unwrap()));
+        send(Action::Size(510, 460));
+        let next = wait_for(input, pages, |f| f.size == (510, 460));
+        assert!(target(&next, "Sign in").is_some());
+    });
+}

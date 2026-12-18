@@ -18,11 +18,28 @@ routes nav:
   startHereSite "/docs/start-site" render=build
   migration "/docs/migrate" render=build
   contractForHumans "/docs/learn/contract-for-humans" render=build
-  webData "/docs/learn/data" render=build
-  webInteractions "/docs/learn/interactions" render=build
+  docsLearnContractForHumansYourFirstComponent "/docs/learn/contract-for-humans/your-first-component" render=build
+  docsLearnContractForHumansFilesIndentationAndLiterals "/docs/learn/contract-for-humans/files-indentation-and-literals" render=build
+  docsLearnContractForHumansValuesAndTypes "/docs/learn/contract-for-humans/values-and-types" render=build
+  docsLearnContractForHumansExpressionsAndFunctions "/docs/learn/contract-for-humans/expressions-and-functions" render=build
+  docsLearnContractForHumansStateDerivesAndActions "/docs/learn/contract-for-humans/state-derives-and-actions" render=build
+  docsLearnContractForHumansViewsAndRepeatedContent "/docs/learn/contract-for-humans/views-and-repeated-content" render=build
+  docsLearnContractForHumansComponentsProvidersAndSlots "/docs/learn/contract-for-humans/components-providers-and-slots" render=build
+  docsLearnContractForHumansRoutesAndOverlays "/docs/learn/contract-for-humans/routes-and-overlays" render=build
+  docsLearnContractForHumansResourcesAndMutations "/docs/learn/contract-for-humans/resources-and-mutations" render=build
+  docsLearnContractForHumansTimeAndLocalization "/docs/learn/contract-for-humans/time-and-localization" render=build
+  typescript "/docs/learn/typescript" render=build
+  forma "/docs/learn/forma" render=build
+  styles "/docs/learn/styles" render=build
+  motion "/docs/learn/motion" render=build
+  studio "/docs/learn/studio" render=build
+  data "/docs/learn/data" render=build
+  webData "/docs/learn/data-on-the-web" render=build
+  signIn "/docs/learn/sign-in" render=build
+  interactions "/docs/learn/interactions" render=build
+  webInteractions "/docs/learn/browser-interactions" render=build
   modules "/docs/modules" render=build
   game "/docs/learn/games" render=build
-  typescript "/docs/learn/typescript" render=build
   notes "/docs/examples/notes" render=build
   stocktake "/docs/examples/stocktake" render=build
   updates "/docs/updates" render=build
@@ -30,6 +47,7 @@ routes nav:
   commands "/docs/reference/cli" render=build
   diagnostics "/docs/reference/diagnostics" render=build
   elements "/docs/reference/elements" render=build
+  controls "/docs/reference/controls" render=build
   webBuild "/docs/reference/web" render=build
   components "/dev-components" render=build
   agents "/docs/agents" render=build
@@ -366,12 +384,13 @@ component App:
       ? archivedRecipePages.find(p => p.slug == current.name)
       : current.name.startsWith("docsExact2Reference")
         ? archivedRefPages.find(p => p.slug == current.name)
-        : (current.name.startsWith("exact2") || current.name.startsWith("docsExact2"))
-          ? archivedOtherPages.find(p => p.slug == current.name)
-          : latestPages.find(p => p.slug == current.name))
+        : latestPages.find(p => p.slug == current.name))
   derive page = match matchedPage {
     case some(p) => p,
-    case none => emptyPage()
+    case none => match archivedOtherPages.find(p => p.slug == current.name) {
+      case some(p) => p,
+      case none => emptyPage()
+    }
   }
   derive missing = current.name == "notfound" || page.slug == "notfound"
   derive isPlaceholder = current.name == "home"

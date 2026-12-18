@@ -367,6 +367,29 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
   view.accessibilityTraits = traits
 }
 
+typealias Receive = @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt32) -> Void
+struct ExactSceneAcknowledgement {
+  let target: UInt32
+}
+func takeFieldCommands(_ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
+  receive(buffer, 60, 1)
+  return 1
+}
+func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
+  receive(buffer, 60, ack.target)
+  return 1
+}
+@MainActor enum KeyboardHost {
+  static func owns(_ input: UIView, in view: SessionView) -> Bool { input.isDescendant(of: view) }
+  static func firstResponder(in view: UIView) -> UIView? {
+    if view.isFirstResponder { return view }
+    for child in view.subviews {
+      if let input = firstResponder(in: child) { return input }
+    }
+    return nil
+  }
+}
+
 @main
 @MainActor
 struct TextAreaProbeMain {
@@ -381,7 +404,7 @@ struct TextAreaProbeMain {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
     window.addSubview(host)
-    window.isHidden = false
+    window.makeKeyAndVisible()
     window.layoutIfNeeded()
     let s = host.snapshot!
 
@@ -508,6 +531,69 @@ struct TextAreaProbeMain {
     host.fieldFace(2)
     check(area.text == "Line 1\nLine 2", "textarea must preserve embedded newlines; got \(String(describing: area.text))")
     check(placeholderLabel?.isHidden == true, "placeholder must hide when textarea has text")
+
+    // Focus and select through the same command drain the engine calls.
+    let owner = host.session!
+    func select(_ id: UInt32) {
+      let ack = id == 1 ? nil : ExactSceneAcknowledgement(target: id)
+      check(host.applyFieldCommands(owner, ack), "missing selection command")
+    }
+    func covers(_ editor: any TextInputView) -> Bool {
+      guard editor.isFirstResponder, let range = editor.selectedTextRange else { return false }
+      return editor.offset(from: editor.beginningOfDocument, to: range.start) == 0
+        && editor.offset(from: range.end, to: editor.endOfDocument) == 0
+    }
+    select(99)
+    check(!single.isFirstResponder && !area.isFirstResponder, "missing field stole focus")
+    // Responder callbacks can retire a field before UIKit returns control.
+    final class RetiringField: UITextField {
+      override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        textInputHost?.views[1] = nil
+        return true
+      }
+    }
+    let retired = RetiringField(frame: single.frame)
+    retired.tag = 1
+    retired.text = "Old"
+    host.views[1] = retired
+    host.installField(retired)
+    host.addSubview(retired)
+    select(1)
+    check(retired.isFirstResponder && host.views[1] == nil && !covers(retired),
+      "selection reached a field retired during focus")
+    retired.removeFromSuperview()
+    host.views[1] = single
+    select(1)
+    check(covers(single), "selectText must focus and select the whole field")
+    single.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+    check(single.markedTextRange != nil, "missing marked field text")
+    select(1)
+    select(2)
+    check(single.isFirstResponder && single.markedTextRange != nil, "selection interrupted composition")
+    single.unmarkText()
+    s.nodes[2]!.flags |= SceneFlag.disabled
+    select(2)
+    check(single.isFirstResponder, "disabled field stole focus")
+    s.nodes[2]!.flags &= ~SceneFlag.disabled
+    area.isHidden = true
+    select(2)
+    check(single.isFirstResponder, "hidden field stole focus")
+    area.isHidden = false
+    s.inertIds.insert(2)
+    select(2)
+    check(single.isFirstResponder, "inert field stole focus")
+    s.inertIds.remove(2)
+    select(2)
+    check(covers(area), "selectText must cover all lines")
+    area.selectedRange = NSRange(location: 2, length: 0)
+    host.applyEditorCommand(2, 2)
+    check(area.selectedRange == NSRange(location: 2, length: 0), "plain focus moved the caret")
+    _ = area.resignFirstResponder()
+    g_posted_focus.removeAll()
+    g_posted_texts.removeAll()
+    single.text = "Single"
+    host.settleFields()
 
     host.textFieldDidBeginEditing(single)
     host.textFieldDidEndEditing(single)
@@ -745,6 +831,9 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
 
     fs::write(&field_path, &field_src).unwrap();
     fs::write(&area_path, &area_src).unwrap();
+    let commands = include_str!("../../swift/FieldCommands.swift");
+    let focus = include_str!("../../swift/FieldFocus.swift");
+    let selection = include_str!("../../swift/SelectEditorText.swift");
     let glass = include_str!("../../glass/GlassHost.swift");
     let effect = &glass[glass.find("private final class GlassEffectView").unwrap()
         ..glass.find("/// Opt-in UIKit").unwrap()];
@@ -752,6 +841,9 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         ..glass.find("entry = Entry(effectView: ev").unwrap()];
     let harness = format!(
         r#"{TEXTAREA_HARNESS_SWIFT}
+{commands}
+{focus}
+{selection}
 {effect}
 @MainActor private func installMaterial(_ hostView: UIView) -> UIVisualEffectView {{
     let isGroup = false
@@ -857,8 +949,14 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "let children = hostView.subviews\n      hostView.insertSubview(ev, at: 0)\n      for child in children { ev.contentView.addSubview(child) }",
     );
     let drifting = harness.replace("effect.frame = editor.bounds", "_ = effect");
+    let retired = harness.replace("views[id] === editor, ", "");
     let mut failures = Vec::new();
     for (name, source, reason) in [
+        (
+            "retired",
+            retired,
+            "selection reached a field retired during focus",
+        ),
         ("captured", captured, "material captured editor content"),
         (
             "drifting",

@@ -54,6 +54,7 @@ object AndroidHybridRegressionTest {
         testMeasurementKeepRules(java.io.File(args.single()).readText())
         testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
+        testVectorIconReuse()
         val raw = "demo://open/a?token=+&next=%2F#é"
         val template = "/inbox?received=%s"
         requireHybridEquals(
@@ -298,6 +299,40 @@ object AndroidHybridRegressionTest {
 
     private fun ByteBuffer.bytes() = array().copyOf(position())
 
+    private fun testVectorIconReuse() {
+        val cache = VectorIconCache<Any>()
+        val record = Any()
+        var paints = 0
+        fun icon(
+            source: Any = record,
+            width: Float = 42.25f,
+            height: Float = 40f,
+            dark: Boolean = false,
+            ink: Int = -1,
+            part: Int = 0,
+        ) = cache.raster(source, width, height, dark, ink, part) { paints++ }
+
+        val first = checkNotNull(icon())
+        requireHybridEquals(43, first.width, "include the trailing partial pixel")
+        requireHybridTrue(icon() === first && paints == 1) { "aliases should share one raster" }
+        requireHybridTrue(icon(Any()) !== first && icon(dark = true) !== first && icon(ink = 0) !== first) {
+            "geometry, scheme and currentColor must each invalidate pixels"
+        }
+        requireHybridTrue(icon(part = -1) !== first && icon() === first) {
+            "a changed part paint must leave the original variant intact"
+        }
+        requireHybridTrue(icon(width = 42.5f) !== first && icon(height = 39.75f) !== first) {
+            "the viewport can change without the bitmap dimensions changing"
+        }
+        requireHybridEquals(null, icon(width = 512f), "large vectors stay on the path renderer")
+        requireHybridEquals(null, icon(height = Float.NaN), "invalid height cannot allocate a bitmap")
+        repeat(32) { icon(ink = it) }
+        requireHybridTrue(icon() !== first) { "old variants must be evicted" }
+        val last = icon()
+        cache.clear()
+        requireHybridTrue(icon() !== last) { "scene clear must release rasters" }
+    }
+
     private fun testNativeButtonCaption() {
         val scene = SceneState()
         val button = SceneNode(1).apply { kind = KIND_BUTTON; children = intArrayOf(7, 6, 2, 3, 4, 5) }
@@ -531,6 +566,17 @@ object AndroidHybridRegressionTest {
         val painted = buildString { scene.textRuns(paragraph, accessible = false) { append(it.text) } }
         requireHybridEquals("Joined 📚", painted, "paint nested runs in order")
         requireHybridEquals("Joined", scene.paragraphText(paragraph), "no synthetic spaces or hidden text")
+
+        val blue = 0xff0000ff.toInt()
+        val run = scene.nodes.getValue(4)
+        paragraph.textFlags = 16
+        paragraph.textColor = blue
+        requireHybridEquals(blue, run.paragraphInk(paragraph.paragraphInk(0)), "absent run ink inherits blue")
+        run.textFlags = 16
+        requireHybridEquals(0, run.paragraphInk(blue), "explicit transparent run keeps zero")
+        paragraph.textColor = 0
+        run.textFlags = 0
+        requireHybridEquals(0, run.paragraphInk(paragraph.paragraphInk(blue)), "absent run ink inherits transparent")
     }
 
     private fun testTranslationHitTargets() {

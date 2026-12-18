@@ -186,6 +186,7 @@ type Nav = {
   tabs: NavTab[],
   groups: NavGroup[],
   archived: VersionNav[],
+  latestLabel: string,
   latestSlugs: string[],
   exploreCards: HomeCard[],
   suggestions: NavSuggestion[],

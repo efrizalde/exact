@@ -1144,6 +1144,9 @@ pub(super) fn pointer_target(
     }
 }
 
+#[cfg(exact_mac_markdown)]
+pub(crate) mod markdown;
+
 #[cfg(not(exact_core_no_std))]
 pub(super) fn markdown_text(text: &str) -> String {
     exact_markdown::pieces(text)

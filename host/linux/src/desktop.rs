@@ -178,6 +178,7 @@ struct WindowState {
     card: gtk4::Frame,
     card_background: native::Background,
     button_focus: std::cell::OnceCell<gtk4::CssProvider>,
+    card_content: gtk4::Overlay,
     popup: Fixed,
     return_to: Option<glib::WeakRef<Widget>>,
     back: Option<Button>,
@@ -382,7 +383,8 @@ impl WindowState {
             );
             self.card
                 .update_property(&[Property::Modal(true), Property::Label(&modal.title)]);
-            self.popup.set_size_request(modal.rect.w, modal.rect.h);
+            self.card_content
+                .set_size_request(modal.rect.w, modal.rect.h);
         }
         let mut extent = (320, 360);
         let mut mounts = Vec::new();
@@ -1072,18 +1074,15 @@ async fn session(
     overlay.add_overlay(&fixed);
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let popup = Fixed::new();
+    let card_content = native::dialog_content(&popup);
     let card = gtk4::Frame::builder()
         .accessible_role(gtk4::AccessibleRole::Dialog)
-        .child(&popup)
+        .child(&card_content)
         .visible(false)
         .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Center)
         .build();
     card.add_css_class("background");
-    popup.set_margin_top(12);
-    popup.set_margin_bottom(12);
-    popup.set_margin_start(12);
-    popup.set_margin_end(12);
     let root = gtk4::Overlay::new();
     root.set_child(Some(&scroll));
     root.add_overlay(&card);
@@ -1252,6 +1251,7 @@ async fn session(
         card,
         card_background: native::Background::default(),
         button_focus: Default::default(),
+        card_content,
         popup,
         return_to: None,
         back,

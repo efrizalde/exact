@@ -3,7 +3,7 @@ import { createHighlighter } from 'shiki';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, normalize, relative, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import * as navigation from '../constants/navigation.ts';
 import type { NavPage, NavSection, NavTab } from '../constants/navigation.ts';
 import { redirects } from '../constants/redirects.ts';
@@ -15,7 +15,7 @@ import { markdownHeadings, pageMarkdown } from './markdown-headings.ts';
 import { siteOverview } from './page-lists.ts';
 import { renderBlocksHtml, type Block } from './render-blocks.ts';
 import { promptOf } from './prompts.ts';
-import { versionIdProblems } from './snapshot-version.ts';
+import { defaultVersionLabel, imageSource, localImagePath, repoPath, versionIdProblems } from './snapshot-version.ts';
 
 const { agentRows, headTitles: latestHeadTitles, searchSuggestions, sections: latestSections, tabs: latestTabs } = navigation;
 const homeCards = navigation.homeCards ?? [];
@@ -26,15 +26,14 @@ const REPO = resolve(DOCS, '..');
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8' });
 const mainPath = (path: string) => path.startsWith('@main/') ? path.slice(6) : undefined;
-const mainFile = (path: string) => readFileSync(join(REPO, path), 'utf8');
 const rootPkgPath = join(REPO, 'package.json');
 if (existsSync(rootPkgPath)) {
   const repoVersion = (JSON.parse(readFileSync(rootPkgPath, 'utf8')) as { name?: unknown }).name;
   if (typeof repoVersion === 'string' && repoVersion && repoVersion !== CURRENT_DOCS_VERSION) {
     const fix = archivedVersions.some(v => v.id === CURRENT_DOCS_VERSION)
-      ? `"${CURRENT_DOCS_VERSION}" is archived. Once top-level docs/ holds the "${repoVersion}" docs, set CURRENT_DOCS_VERSION = "${repoVersion}" there.`
-      : `Snapshot "${CURRENT_DOCS_VERSION}" before building "${repoVersion}" docs:\n  bun --cwd docs/site run snapshot-version ${CURRENT_DOCS_VERSION} --from-git --next ${repoVersion}`;
-    console.error(`Root package.json "name" is "${repoVersion}", but docs/site/constants/versions.ts has CURRENT_DOCS_VERSION = "${CURRENT_DOCS_VERSION}".\n${fix}`);
+      ? `"${CURRENT_DOCS_VERSION}" is archived. Once Latest covers "${repoVersion}", set CURRENT_DOCS_VERSION = "${repoVersion}" in docs/site/constants/versions.ts.`
+      : `Snapshot "${CURRENT_DOCS_VERSION}" before building "${repoVersion}" docs:\n  bun run --cwd docs/site snapshot-version ${CURRENT_DOCS_VERSION} --from-git --next ${repoVersion}`;
+    console.error(`Root package.json "name" is "${repoVersion}", but docs/site/constants/versions.ts has CURRENT_DOCS_VERSION = "${CURRENT_DOCS_VERSION}".\nFollow docs/site/CUTOVER.md before changing versions.\n${fix}`);
     process.exit(1);
   }
 }
@@ -91,7 +90,7 @@ type VersionInput = {
   docsRoot: string;
   promptsDir: string;
   sourcePrefix: string;
-  repoUrl: string;
+  commit: string;
   sections: NavSection[];
   headTitles: Record<string, string>;
   tabs: { id: NavTab; title: string; icon: string }[];
@@ -106,6 +105,17 @@ const highlighter = await createHighlighter({
 });
 const LANG: Record<string, string> = { sh: 'shellscript', bash: 'shellscript', shell: 'shellscript', ts: 'ts', js: 'js', json: 'json', rust: 'rust', swift: 'swift', contract: 'contract', 'contract-test': 'contract', forma: 'contract' };
 const TERMINAL = new Set(['sh', 'bash', 'shell', 'console']);
+
+function localImage(input: VersionInput, from: string, href: string) {
+  const path = localImagePath(href);
+  if (!path) return;
+  const source = imageSource(from, path);
+  if (!source) throw new Error(`${input.sourcePrefix}${from}: image ${href} is outside the repository`);
+  const asset = repoPath(input.sourcePrefix + source);
+  const file = join(REPO, asset);
+  if (!existsSync(file)) throw new Error(`${input.sourcePrefix}${from}: image ${href} does not exist`);
+  return { file, asset, url: `/assets/images/${asset}${href.slice(path.length)}` };
+}
 
 function imageSize(file: string): { width: number; height: number } {
   const b = readFileSync(file);
@@ -153,7 +163,7 @@ async function loadVersionInputs(): Promise<VersionInput[]> {
       docsRoot: DOCS,
       promptsDir: PROMPTS,
       sourcePrefix: '',
-      repoUrl: `${GITHUB_BLOB}/${SHA}`,
+      commit: SHA,
       sections: latestSections,
       headTitles: latestHeadTitles,
       tabs: latestTabs,
@@ -194,7 +204,7 @@ async function loadVersionInputs(): Promise<VersionInput[]> {
       docsRoot: versionDir,
       promptsDir: join(versionDir, 'prompts'),
       sourcePrefix: `versions/${archived.id}/`,
-      repoUrl: `${GITHUB_BLOB}/${archived.commit}`,
+      commit: archived.commit,
       sections: prefixedSections,
       headTitles: prefixedHeadTitles,
       tabs: mod.tabs ?? latestTabs,
@@ -265,6 +275,7 @@ for (const declared of versionInputs) {
       pages: section.pages.map(page => (publishing && page.hidden ? page : { ...page, route: nextRoute(page.path, page.route) })),
     })),
   };
+  const repoUrl = `${GITHUB_BLOB}/${input.commit}`;
   const docsUrlOf = new Map<string, string>();
   for (const p of input.sections.flatMap(s => s.pages)) {
     const key = GITHUB_DOCS + p.source;
@@ -272,7 +283,7 @@ for (const declared of versionInputs) {
   }
 
   const versionStartUrl = input.archived
-    ? (ORIGIN ? `${ORIGIN}${versionPrefix(input.id)}/start.md` : `${input.repoUrl}/docs/start-here.md`)
+    ? (ORIGIN ? `${ORIGIN}${versionPrefix(input.id)}/start.md` : `${repoUrl}/docs/start-here.md`)
     : START_URL;
   const versionStartPrompt = `Read ${versionStartUrl} before building an app with Exact. Use the commands for that version.`;
   const rewriteGithubDocsUrls = (raw: string) =>
@@ -280,15 +291,15 @@ for (const declared of versionInputs) {
       const mapped = docsUrlOf.get(url);
       if (mapped) return mapped;
       if (input.archived && !rel.startsWith('versions/') && existsSync(resolve(input.docsRoot, rel))) {
-        return `${input.repoUrl}/docs/${rel}`;
+        return `${repoUrl}/docs/${rel}`;
       }
       return url;
     });
 
   const read = (nav: NavPage): Doc => {
-    const path = mainPath(nav.source);
+    const sourceRaw = readFileSync(join(REPO, repoPath(input.sourcePrefix + nav.source)), 'utf8');
     // The CLI reference links to explicit diagnostic IDs. Publish those headings with the site's slugs.
-    const raw = path ? mainFile(path).replace(/^<a id="[^"]+"><\/a>\n/gm, '') : readFileSync(join(input.docsRoot, nav.source), 'utf8');
+    const raw = mainPath(nav.source) ? sourceRaw.replace(/^<a id="[^"]+"><\/a>\n/gm, '') : sourceRaw;
     const text = rewriteGithubDocsUrls(raw)
       .replaceAll('{{START_PROMPT}}', versionStartPrompt);
     const tokens = marked.lexer(text, { gfm: true });
@@ -321,12 +332,14 @@ for (const declared of versionInputs) {
   for (const d of docs) if (!bySource.has(d.nav.source)) bySource.set(d.nav.source, d);
 
   const target = (href: string, from: string, record = true): string => {
-    if (/^[a-z]+:/i.test(href)) return href;
+    if (/^[a-z]+:/i.test(href)) {
+      if (!input.archived) return href;
+      return href.replace(/^(https:\/\/github\.com\/expo\/exact\/(?:blob|tree)\/)main\//, `$1${input.commit}/`);
+    }
     const [path, anchor = ''] = href.split('#');
-    const source = path ? normalize(join(dirname(from), path)) : from;
+    const source = path ? posix.join(posix.dirname(from), path) : from;
     const doc = bySource.get(source);
-    if (!doc && mainPath(source)) return `${GITHUB_BLOB}/${SHA}/${mainPath(source)}${anchor ? `#${anchor}` : ''}`;
-    if (!doc) return `${input.repoUrl}/${relative(REPO, resolve(DOCS, source))}${anchor ? `#${anchor}` : ''}`;
+    if (!doc) return `${repoUrl}/${repoPath(source)}${anchor ? `#${anchor}` : ''}`;
     const id = mainPath(source) && anchor ? slugger()(anchor) : anchor;
     const resolved = resolveAnchor(doc.nav.path, !!doc.nav.split, doc.anchors, id, SKIPPED_SECTIONS);
     if (record) links.push({ from: input.sourcePrefix + from, to: `${source}#${anchor}`, anchor, ok: resolved.ok });
@@ -514,15 +527,15 @@ function renderPage(page: SitePage, built: BuiltVersion): { blocks: Block[]; toc
     return rows;
   };
   const image = (t: Tokens.Image, depth: number) => {
-    if (/^[a-z]+:/i.test(t.href)) { block({ kind: 'image', depth, href: t.href, text: t.text, title: t.title ?? '' }); return; }
-    const candidate = resolve(built.input.docsRoot, dirname(source), t.href);
-    const file = existsSync(candidate) ? candidate : resolve(DOCS, dirname(source), t.href);
-    if (!existsSync(file)) throw new Error(`${page.repoSource}: image ${t.href} does not exist`);
-    const path = relative(REPO, file);
-    if (path.startsWith('..')) throw new Error(`${page.repoSource}: image ${t.href} is outside the repository`);
-    mkdirSync(dirname(join(IMAGES, path)), { recursive: true });
-    copyFileSync(file, join(IMAGES, path));
-    block({ kind: 'image', depth, href: `/assets/images/${path}`, text: t.text, title: t.title ?? '', ...imageSize(file) });
+    const local = localImage(built.input, source, t.href);
+    if (local) {
+      mkdirSync(dirname(join(IMAGES, local.asset)), { recursive: true });
+      copyFileSync(local.file, join(IMAGES, local.asset));
+    }
+    block({
+      kind: 'image', depth, href: local?.url ?? t.href, text: t.text, title: t.title ?? '',
+      ...(local ? imageSize(local.file) : {}),
+    });
   };
   const card = (item: Tokens.ListItem): CardLink => {
     const first = item.tokens[0] as Tokens.Text | undefined;
@@ -666,11 +679,9 @@ function renderPage(page: SitePage, built: BuiltVersion): { blocks: Block[]; toc
 const allPageData: Record<string, unknown>[] = [];
 for (const built of builtVersions) {
   const markdownHref = (href: string, from: string, image: boolean): string => {
-    if (/^[a-z]+:/i.test(href)) return href;
     if (image) {
-      const candidate = resolve(built.input.docsRoot, dirname(from), href);
-      const file = existsSync(candidate) ? candidate : resolve(DOCS, dirname(from), href);
-      return `${ORIGIN}/assets/images/${relative(REPO, file)}`;
+      const local = localImage(built.input, from, href);
+      return local ? ORIGIN + local.url : href;
     }
     const at = built.target(href, from, false);
     if (!at.startsWith('/')) return at;
@@ -793,6 +804,7 @@ const nav = {
   tabs: latestBuilt.tabs,
   groups: latestBuilt.groups,
   archived: archivedNavs,
+  latestLabel: defaultVersionLabel(CURRENT_DOCS_VERSION),
   latestSlugs,
   exploreCards,
   suggestions: searchSuggestions.map(({ title, routes }) => ({
@@ -809,9 +821,23 @@ const allPages = builtVersions.flatMap(built => built.pages);
 const allListed = builtVersions.flatMap(built => built.listed);
 const allDocs = builtVersions.flatMap(built => built.docs);
 
+// A new guide can take over the path while the old guide keeps its section links.
+const movedSections = new Map<string, { path: string; hashes: string[] }>();
+for (const doc of latestBuilt.docs) {
+  const from = doc.nav.movedSectionsFrom;
+  if (!from) continue;
+  const current = latestBuilt.docs.find(d => d.nav.path === from);
+  if (!current || current === doc || doc.nav.split || current.nav.split || movedSections.has(from)) {
+    throw new Error(`Cannot forward sections from ${from} to ${doc.nav.path}. Use two distinct, unsplit guides and one destination per path.`);
+  }
+  const hashes = [...doc.anchors.keys()].filter(id => !current.anchors.has(id)).map(id => '#' + id);
+  movedSections.set(from, { path: doc.nav.path, hashes });
+}
+
 const toListedEntry = (built: BuiltVersion) => (p: SitePage) => ({
   version: p.version,
   path: p.path,
+  movedSections: movedSections.get(p.path),
   route: p.route,
   title: p.title,
   headTitle: built.headTitleOf(p),
@@ -869,6 +895,12 @@ const badRedirects = Object.entries(redirects).flatMap(([from, to]) => [
   ...(paths.has(from) ? [`redirect from ${from}: a page lives there`] : []),
   ...(paths.has(to) ? [] : [`redirect ${from} -> ${to}: no page lives at ${to}`]),
 ]);
+const archivedWithoutRedirect = allPages
+  .filter(p => p.version !== LATEST_VERSION)
+  .map(p => ({ archived: p.path, old: `${versionPrefix(LATEST_VERSION)}${slugFromPath(p.path, p.version)}` }))
+  .filter(({ old }) => !paths.has(old) && !Object.hasOwn(redirects, old))
+  .map(({ archived, old }) => `archived page ${archived}: no page lives at its Latest path ${old}, and constants/redirects.ts has no redirect for it. Add one to the Latest page that covers it, or to ${archived}.`);
+badRedirects.push(...archivedWithoutRedirect);
 for (const e of badRedirects) console.error(e);
 const movedPayload = { origin: ORIGIN, redirects, pages: allListed.map(p => ({ path: p.path, title: p.title, route: p.route })) };
 writeFileSync(join(OUT, 'redirects.ts'), `const moved: { origin: string; redirects: Record<string, string>; pages: { path: string; title: string; route: string }[] } = ${JSON.stringify(movedPayload)};\nexport default moved;\n`);

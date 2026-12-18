@@ -1,24 +1,38 @@
 component NativeReaders:
-  state keyCount = 0
+  state arrowCount = 0
+  state routed = ""
   state lastKey = ""
   state hoverCount = 0
   state inside = false
   state touched = 0
+  action capture(name: string, event: KeyboardEvent):
+    if name == "ArrowDown":
+      routed = "capture"
+    elif name == "ArrowUp" && event.shiftKey:
+      routed = "stop"
+      stopPropagation()
+  action bubble(name: string):
+    if name == "ArrowDown":
+      routed = routed + " bubble"
   action keyDown(name: string, keyboard: KeyboardEvent):
-    keyCount = keyCount + 1
-    lastKey = `${name}|${keyboard.code}|${keyboard.repeat}`
+    if name == "ArrowDown":
+      routed = routed + " field"
+    if keyboard.code.startsWith("Arrow"):
+      arrowCount = arrowCount + 1
+      lastKey = `${name}|${keyboard.code}|${keyboard.repeat}`
   action hoverMoved(entered: bool):
     hoverCount = hoverCount + 1
     inside = entered
   action tap:
     touched = touched + 1
   view:
-    column:
+    column keycapture=capture keydown=bubble:
       input keydown=keyDown aria-label="Keyboard field" width=240 height=36
       button "Below hover" press=tap width=240 height=48
       column hover=hoverMoved width=240 height=48 background-color="#ffffff":
         text "Pointer anchor" width=100
-      text `Key ${keyCount} ${lastKey}` width=325 height=34
+      text `Key ${arrowCount} ${lastKey}` width=325 height=34
+      text `Route ${routed}` width=325 height=28
       text `Hover ${hoverCount} ${inside}` width=325 height=34
       text `Touch ${touched}` width=325 height=34
       button "Open prompt" command="show-modal" commandfor="prompt" width=180 height=44

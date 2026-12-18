@@ -1,30 +1,30 @@
 use exact_static_web::{build_with_cold_entries, Build, ColdEntries};
 use std::path::PathBuf;
 
-const REGION_VIEW: &str = r#"routes nav
+const REGION_VIEW: &str = r#"routes nav:
   catalogue "/" render=build
   item "/items/:id" render=request
-component App
+component App:
   state marks = 0
-  action mark
+  action mark:
     marks = marks + 1
-  view
-    column
-      button press=mark testId="mark"
+  view:
+    column:
+      button press=mark testId="mark":
         text "Mark"
       text marks.toString() testId="marked"
 "#;
-const REGION_LINK: &str = r#"      if top(nav).name == "catalogue"
-        link href=path("item", "one") testId="open"
+const REGION_LINK: &str = r#"      if top(nav).name == "catalogue":
+        link href=path("item", "one") testId="open":
           text "Open item"
-      else
+      else:
         text "Item" testId="item"
 "#;
 
 #[test]
 fn cold_scroll_publications() {
     let source = include_str!("../../apps/web-fixture/delivery-turn/startup/app.contract");
-    let covered = "            if visit.name == \"other\" and marks != 0\n";
+    let covered = "            if visit.name == \"other\" && marks != 0:\n";
     assert_eq!(source.matches(covered).count(), 1);
     let (small, _) = source.split_once(covered).unwrap();
     let anchor = "      link href=\"/other\" testId=\"away\"";
@@ -43,7 +43,7 @@ fn cold_scroll_publications() {
         (
             "pane",
             concat!(
-                "      scroll height=80 width=\"100%\" overflow-y=\"auto\" testId=\"scroll-port\"\n",
+                "      scroll height=80 width=\"100%\" overflow-y=\"auto\" testId=\"scroll-port\":\n",
                 "        box height=320 flex-shrink=0 background-color=\"red\"\n",
                 "        box height=900 flex-shrink=0 background-color=\"blue\"\n",
             ),

@@ -136,7 +136,7 @@ export function registerRearmCases({ withPage, frames, portGeometry, goTo, chang
     expect(await failure(withPage('document', 'release', page => open(page, 'document', 4, '-rearm-forward'),
       '-rearm-forward-forward-spent', holdScrollEnd))).toMatch(/R4 settled report count[\s\S]+Received: 1\b/);
   });
-  const pageRule = 'state.arm||=!len||keys.get(before.at(-1)?.key)<len-(len<=before.length);';
+  const pageRule = 'if(!len||keys.get(before.at(-1)?.key)<len-(len<=before.length))state.arm=true;';
   const countLookups = (html, walk) => once(html, pageRule,
     'const lookup=key=>{node.endPageLookups=(node.endPageLookups??0)+1;return keys.get(key);};' +
     (walk ? 'for(const row of before)lookup(row.key);' : '') + pageRule.replace('keys.get', 'lookup'));
@@ -165,13 +165,13 @@ export function registerRearmCases({ withPage, frames, portGeometry, goTo, chang
     expect(await failure(withPage('element', 'development', page => appendLookups(page, 'element', 64),
       '-approach-short-walk-lookups'))).toMatch(/each accepted page looks up at most one retained tail[\s\S]+Received: 65\b/);
   });
-  const exitRule = 'if(!within&&b!==0&&(w.scrolling!==1||b?.bottom<=top-before))armed=true;';
-  const tailAlone = 'state.arm||=!len||before.at(-1)?.key!==rows.at(-1)?.key;';
-  const tailOrCount = 'state.arm||=!len||before.at(-1)?.key!==rows.at(-1)?.key||len>before.length;';
+  const exitRule = 'if(!within&&(b!==0||!w.slots.has(len-1))&&(w.scrolling!==1||b?.bottom<=top-before))armed=true;';
+  const tailAlone = 'if(!len||before.at(-1)?.key!==rows.at(-1)?.key)state.arm=true;';
+  const tailOrCount = 'if(!len||before.at(-1)?.key!==rows.at(-1)?.key||len>before.length)state.arm=true;';
   for (const [scenario, anchor, old] of [
     [1, pageRule, tailAlone],
     [2, pageRule, tailAlone],
-    [3, pageRule, 'state.arm||=!len||keys.get(before.at(-1)?.key)===len-1&&len>before.length;'],
+    [3, pageRule, 'if(!len||keys.get(before.at(-1)?.key)===len-1&&len>before.length)state.arm=true;'],
     [4, exitRule, ''],
     [5, pageRule, tailOrCount],
     [6, pageRule, tailOrCount],

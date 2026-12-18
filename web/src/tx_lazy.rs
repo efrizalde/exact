@@ -671,7 +671,7 @@ component App
             dom.to_owned(),
             true,
             false,
-            false,
+            None,
             "",
             "if(node!==cursor)parent.insertBefore(node,cursor);else cursor=cursor.nextElementSibling;",
             "for(const node of old.values()){controlDrop(node);node.remove();}",

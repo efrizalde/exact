@@ -286,11 +286,6 @@ final class SessionView: UIView {
   @objc func press(_ sender: UIControl) {}
 }
 
-struct ScrollPositionWrites {
-  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
-  func apply(to views: [UInt32: UIView]) {}
-}
-
 @MainActor func resizingWindowOwner(_ host: SessionView) -> Bool {
   host.resizing && UIView.inheritedAnimationDuration > 0
 }

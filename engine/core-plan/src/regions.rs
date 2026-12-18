@@ -136,7 +136,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                         .ok_or("regions.style-binding.computed")
                 }
                 Some(rule) => {
-                    let Some(f) = rule.field(b.written) else {
+                    let Some(mut f) = rule.field(b.written) else {
                         return if ROWS & crate::CONTROLS != 0 {
                             Ok(None)
                         } else {
@@ -155,7 +155,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                             {
                                 return Err("regions.style-binding.computed");
                             }
-                            return Ok(Some(Field::border(b.id, property, b.written).unwrap_or(f)));
+                            f = Field::border(b.id, property, b.written).unwrap_or(f);
                         }
                     }
                     Ok(Some(f))

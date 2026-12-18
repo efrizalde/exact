@@ -186,3 +186,23 @@ fn seeded_sticky_glass_replaces_sharp_ink_inside_the_corner_clip() {
     assert_eq!(capture(white, glass), sharp);
     window.close();
 }
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn seeded_dialog_height_uses_the_message_at_its_displayed_width() {
+    gtk4::init().unwrap();
+    let popup = Fixed::new();
+    let content = dialog_content(&popup);
+    let message = Label::new(Some("Save this note on this device?"));
+    message.set_wrap(true);
+    message.set_wrap_mode(pango::WrapMode::WordChar);
+    message.set_max_width_chars(1);
+    let width = 300;
+    let height = message.measure(gtk4::Orientation::Vertical, width).1;
+    message.set_size_request(width, height);
+    content.set_size_request(width, height);
+    let natural = || content.measure(gtk4::Orientation::Vertical, width).1;
+    let expected = natural();
+    popup.put(&message, 0., 0.);
+    assert_eq!(natural(), expected);
+}
