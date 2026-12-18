@@ -110,6 +110,14 @@ impl Game for Scene {
         let tone = ToneMap {
             curve: ToneCurve::Reinhard,
         };
+        #[cfg(test)]
+        if case.order == 9 {
+            v.post(Grade {
+                exposure: -14.,
+                ..Grade::default()
+            });
+            v.post(bloom);
+        }
         if case.order == 3 {
             v.post(tone);
         }

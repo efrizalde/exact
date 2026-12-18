@@ -536,6 +536,21 @@ impl<E: CoreLifecycle + InsetViewport, P: LifecyclePublisher<E>> InsetViewport f
         }
         self.drive(|engine, _| engine.resize_with_insets(viewport, insets))
     }
+
+    fn resize_with_window_insets(
+        &mut self,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        window: exact_engine_api::WindowInsets,
+    ) -> Verdict {
+        if self.suspended() {
+            return Verdict::Suspended;
+        }
+        if let Err(verdict) = self.drain_before_direct() {
+            return verdict;
+        }
+        self.drive(|engine, _| engine.resize_with_window_insets(viewport, insets, window))
+    }
 }
 
 impl<E: CoreLifecycle + exact_engine_api::EnvViewport, P: LifecyclePublisher<E>>

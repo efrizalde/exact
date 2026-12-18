@@ -292,11 +292,21 @@ fn live_row<'a>(body: &'a [Node], var: &str) -> Result<&'a Node, String> {
         }
         _ => body,
     };
-    let plain = |node: &Node| {
+    let plain_text = |node: &Node, row: Option<&str>| {
         matches!(node,
             Node::Element { tag, positional, attrs, children, .. }
             if tag == "text" && attrs.is_empty() && children.is_empty()
-                && matches!(positional.as_slice(), [expr] if matches!(expr, Expr::Str(..)) || written_path(expr) == Some(var))
+                && matches!(positional.as_slice(), [expr] if row.is_none()
+                    || matches!(expr, Expr::Str(..)) || written_path(expr) == row)
+        )
+    };
+    let plain_list = |node: &Node| {
+        matches!(node,
+            Node::Each { list, var: item, key, body, .. }
+            if written_path(list) == Some(var)
+                && written_path(key) == Some(item.as_str())
+                && !body.is_empty()
+                && body.iter().all(|child| plain_text(child, Some(item)))
         )
     };
     let row_action = |node: &Node| {
@@ -309,7 +319,11 @@ fn live_row<'a>(body: &'a [Node], var: &str) -> Result<&'a Node, String> {
         else {
             return false;
         };
-        let ([press], [label]) = (attrs.as_slice(), children.as_slice()) else {
+        let mut actions = attrs
+            .iter()
+            .filter(|a| !matches!(a.name.as_str(), "aria-expanded" | "disabled"));
+        let (Some(press), None, [label]) = (actions.next(), actions.next(), children.as_slice())
+        else {
             return false;
         };
         let Expr::Call(_, args, _) = &press.value else {
@@ -317,24 +331,24 @@ fn live_row<'a>(body: &'a [Node], var: &str) -> Result<&'a Node, String> {
         };
         tag == "button"
             && press.name == "press"
-            && plain(label)
+            // A button label can also read state, including the selected row.
+            && plain_text(label, None)
             && matches!(args.as_slice(), [arg] if written_path(arg) == Some(var))
     };
-    let mut candidates = body.iter().filter(|node| !plain(node) && !row_action(node));
-    let selected = candidates.next().ok_or(SECOND)?;
-    if candidates.next().is_some() {
-        return Err(SECOND.into());
-    }
-    match selected {
-        Node::When {
-            then, otherwise, ..
-        } if otherwise.iter().all(plain) => {
-            let [text] = then.as_slice() else {
-                return Err(SECOND.into());
-            };
-            Ok(text)
-        }
-        _ => Ok(selected),
+    // The reader belongs to one authored site, including across mutually exclusive arms.
+    let mut candidates = body
+        .iter()
+        .flat_map(|node| match node {
+            Node::When {
+                then, otherwise, ..
+            } => [then.as_slice(), otherwise.as_slice()],
+            _ => [std::slice::from_ref(node), &[]],
+        })
+        .flatten()
+        .filter(|node| !plain_text(node, Some(var)) && !row_action(node) && !plain_list(node));
+    match (candidates.next(), candidates.next()) {
+        (Some(text), None) => Ok(text),
+        _ => Err(SECOND.into()),
     }
 }
 

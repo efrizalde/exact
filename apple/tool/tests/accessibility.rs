@@ -14,6 +14,46 @@ use exact_apple_tool::{
 };
 use std::fs;
 
+#[path = "navigation_forms/observer.rs"]
+mod inline_observer;
+
+#[test]
+#[ignore = "activates inline controls in UIKit and taps the displayed words through XCTest"]
+fn inline_controls_follow_their_words_across_reflow() -> Result<()> {
+    let fixture = root().join("apple/tool/tests/accessibility/inline.contract");
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "inline-access",
+        &fixture,
+    )?;
+    let out = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut device =
+        Simulator::named_for_automation(&format!("inline-access-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        inline_observer::install(&device.id, &product.bundle)?;
+        let path = device.documents(&product)?.join("accessibility.json");
+        let _ = fs::remove_file(path);
+        let pid = device.start(&product, &["--accessibility-suite", "--inline-controls"])?;
+        let report = device.tree(&product, "accessibility.json", pid);
+        device.stop(pid)?;
+        let report = report?;
+        eprintln!("{report}");
+        assert_eq!(report["failures"], serde_json::json!([]), "{report}");
+        assert_eq!(report["steps"].as_array().unwrap().len(), 2, "{report}");
+        let observe = include_str!("accessibility/InlineSnapshot.swift")
+            .replace("BUNDLE_ID", &product.identifier);
+        inline_observer::observe(&device.id, out.path(), &observe, "Inline")?;
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
 #[test]
 #[ignore = "builds the product screen and presents it on a dedicated simulator"]
 fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_change() -> Result<()> {

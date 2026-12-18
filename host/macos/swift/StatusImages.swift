@@ -1,9 +1,8 @@
 // Decoding can complete after the revision that attached the button. Consult the
 // current parent so a reused image cannot update its previous owner.
 func refreshMacStatusImage(_ host: SessionView, _ child: UInt32) {
-  guard let status = (host.menuHostStorage as? MacMenuHost)?.statusStorage as? MacStatusItems,
-    let snapshot = host.snapshot, let id = UInt32(exactly: snapshot.parent(child)),
-    let button = status.items[id]?.button, let image = macStatusImage(host, snapshot, id)
+  guard let snapshot = host.snapshot, let id = UInt32(exactly: snapshot.parent(child)),
+    let button = macStatusButton(host, id), let image = macStatusImage(host, snapshot, id)
   else { return }
   button.image = image
   button.imagePosition = .imageOnly

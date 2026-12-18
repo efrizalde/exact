@@ -44,15 +44,24 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     let (w, h) = loop {
         match channels.events.recv() {
             Ok(Action::Size(w, h)) => break (w, h),
+            // A sibling may finish a submission before this window maps.
+            Ok(Action::Wake) => continue,
             #[cfg(feature = "commands")]
             Ok(Action::Active(value)) => focused = value,
             #[cfg(feature = "commands")]
-            Ok(Action::Open(url)) => early.push(url),
+            Ok(Action::Open(epoch, url)) => early.push((epoch, url)),
             _ => return Ok(()),
         }
     };
     #[cfg(feature = "commands")]
-    let start = windows::start(channels.port.as_ref(), focused, channels.entry.url());
+    let ticket = windows::Ticket::for_port(channels.port.as_ref());
+    #[cfg(feature = "commands")]
+    let start = windows::start(
+        channels.port.as_ref(),
+        focused,
+        channels.entry.url(),
+        &channels.input,
+    );
     #[cfg(not(feature = "commands"))]
     let start = (
         1,
@@ -86,6 +95,11 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     #[cfg(not(feature = "clipboard"))]
     let links = api::desktop_links();
     let symbol_size = font.row;
+    #[cfg(feature = "commands")]
+    let Some(turn) = ticket.enter()?
+    else {
+        return Ok(());
+    };
     let mut host: Host<_, H> = Host::start_measured(
         plan,
         start,
@@ -101,8 +115,10 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     }
     host.settle()?;
     #[cfg(feature = "commands")]
-    for url in early {
-        host.input(Action::Open(url))?;
+    for (epoch, url) in early {
+        if ticket.accepts(epoch) {
+            host.input(Action::Open(epoch, url))?;
+        }
     }
     #[cfg(feature = "wall-clock")]
     let origin = {
@@ -127,6 +143,8 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     // A request can finish between boot and installing the mailbox wake.
     host.settle()?;
     let _ = host.project_positions();
+    #[cfg(feature = "commands")]
+    drop(turn);
     drive::<MOTION>(
         host,
         Interactions { routed, reorder },

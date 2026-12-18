@@ -26,6 +26,10 @@ fn sample(
     dpi: u32,
 ) -> Result<(Option<RECT>, RECT, Vec<u32>)> {
     line.paint(store, AREA, dpi)?;
+    read_field(hwnd, store)
+}
+
+fn read_field(hwnd: HWND, store: &Store) -> Result<(Option<RECT>, RECT, Vec<u32>)> {
     let caret = store.owned_caret()?;
     let selection = store.selection_bounds()?;
     if caret.is_some() {
@@ -122,6 +126,235 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
             println!("dpi {dpi} phase {phase} max {largest} total {total}");
             assert!(32 * total < expected.len() as u64);
         }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_long_markdown_keeps_fresh_pixels_across_a_fence() -> Result<()> {
+    use exact_windows_editor::tsf::Binding;
+    use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
+
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let source =
+        "~~\n\n".to_owned() + &"Latin עברית كتب ".repeat(384) + "**bold** *italic* ~~gone~~ 🦊";
+    let end = source.encode_utf16().count();
+    let create =
+        |text: &str| Store::multiline(hwnd, Document::new(field, 1, text).unwrap().with_markdown());
+    let store = create(&source);
+    store.enable_history();
+    let _binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    for dpi in [96, 120, 144, 192] {
+        store.invalidate_layout();
+        store.select_span(end..end)?;
+        let request = || line.paint(&store, AREA, dpi);
+        // Submit the emphasized line, then open a fence before accepting
+        // the answer. The paragraph text and wrap width do not change.
+        for _ in 0..2 {
+            assert_eq!(request().unwrap_err().code(), TS_E_NOLAYOUT);
+        }
+        store.select_span(2..2)?;
+        store.insert("~")?;
+        for fenced in [true, false, true] {
+            let at = end + usize::from(fenced);
+            store.select_span(at..at)?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while let Err(e) = request() {
+                assert_eq!(e.code(), TS_E_NOLAYOUT);
+                unsafe {
+                    let left = || {
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis() as u32
+                    };
+                    assert!(left() > 0, "Markdown layout did not settle");
+                    while !GetUpdateRect(hwnd, None, false).as_bool() {
+                        assert!(left() > 0, "missing repaint");
+                        MsgWaitForMultipleObjectsEx(None, left(), QS_PAINT, MWMO_INPUTAVAILABLE);
+                    }
+                    ValidateRect(Some(hwnd), None).ok()?;
+                }
+            }
+            let fresh = create(&store.value()?);
+            let full = Line::new()?;
+            // Read the first accepted paint before a second request
+            // has a chance to replace stale ink.
+            for selection in [None, Some(at - 13..at), Some(at..at)] {
+                if let Some(range) = selection {
+                    store.select_span(range)?;
+                    request()?;
+                }
+                fresh.select_span(store.selection())?;
+                let (caret, bounds, ink) = read_field(hwnd, &store)?;
+                let (cursor, expected, pixels) = sample(hwnd, &fresh, &full, dpi)?;
+                assert_eq!(caret, cursor);
+                assert_eq!(bounds, expected);
+                assert!(ink == pixels, "{dpi} DPI, fenced={fenced}");
+                assert_eq!(store.visible_spans()?, fresh.visible_spans()?);
+            }
+            if fenced {
+                assert!(store.undo()?);
+            } else {
+                assert!(store.redo()?);
+            }
+        }
+        assert_eq!(store.value()?, source);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_markdown_edit_keeps_distant_styles_and_rebuilds_one_line() -> Result<()> {
+    markdown_edit("*Report* on visits to the museum")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_link_keeps_distant_markdown_edits_local() -> Result<()> {
+    markdown_edit("*Report* on visits to the [museum](https://example.org)")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_inline_code_keeps_distant_markdown_edits_local() -> Result<()> {
+    markdown_edit("*Report* on visits to the `museum`")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_fenced_code_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("~~~rust")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_checklist_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("- [ ] *Report* on visits to the museum")
+}
+
+#[cfg(feature = "markdown")]
+fn markdown_edit(first_row: &str) -> Result<()> {
+    use exact_windows_editor::tsf::{Binding, Motion};
+    use std::fmt::Write;
+
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            780,
+            550,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )?;
+    }
+    desktop::show(hwnd)?;
+    let area = RECT {
+        left: 14,
+        top: 12,
+        right: 718,
+        bottom: 452,
+    };
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let mut source = String::with_capacity(1 << 20);
+    writeln!(source, "{first_row:<58}00000").unwrap();
+    let fenced = first_row.starts_with("~~~");
+    let prefix = if first_row.starts_with("- [ ] ") {
+        "- [ ] "
+    } else {
+        ""
+    };
+    let row = format!("{prefix}*Report* on visits to the museum");
+    for i in 1..16384 {
+        if fenced && i == 16383 {
+            writeln!(source, "{:<63}", "~~~").unwrap();
+            break;
+        }
+        writeln!(source, "{row:<58}{i:05}").unwrap();
+    }
+    assert_eq!(source.len(), 1 << 20);
+    let point = 8192 * 64 + prefix.len() + 2;
+    let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
+    doc.select(point..point).unwrap();
+    let mut view = doc.markdown().unwrap();
+    let store = Store::multiline(hwnd, doc);
+    store.enable_history();
+    let _binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    let first = line.draw(&store, area, 96, 0)?;
+    assert_eq!(first, 22);
+    let pixels = || -> Result<_> {
+        unsafe { HideCaret(Some(hwnd))? };
+        let image = readback::pixels_across(hwnd, area, area.right - area.left);
+        unsafe { ShowCaret(Some(hwnd))? };
+        image
+    };
+    let before = pixels()?;
+    let mut samples = Vec::new();
+    for i in 0..220 {
+        let start = Instant::now();
+        store.navigate(Motion::Left, true)?;
+        store.insert(if i % 2 == 0 { "X" } else { "R" })?;
+        let rebuilt = line.draw(&store, area, 96, 0)?;
+        unsafe { GdiFlush().ok()? };
+        let elapsed = start.elapsed();
+        assert_eq!(rebuilt, 1);
+        let edit = store.take_edits();
+        assert_eq!(edit.len(), 1);
+        assert_eq!(edit[0].replaced, point - 1..point);
+        if i == 0 {
+            assert!(pixels()? != before);
+        }
+        if i >= 20 {
+            samples.push(elapsed);
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "Markdown edit through flush, n=200 p50={:?} p95={:?} max={:?}",
+        samples[99], samples[189], samples[199]
+    );
+    assert!(before == pixels()?);
+    store.invalidate_layout();
+    assert_eq!(line.draw(&store, area, 96, 0)?, first);
+    assert!(before == pixels()?);
+    let runs = view.line(8192);
+    if fenced {
+        assert_eq!(view.context(8192), 8192..8193);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].range, 0..63);
+        assert_eq!(runs[0].rgba, 0x126553ff);
+    } else {
+        assert!(view.context(8192).len() <= 64);
+        let start = prefix.len() + 1;
+        assert_eq!(
+            runs.iter().find(|s| s.italic).unwrap().range,
+            start..start + 6
+        );
     }
     Ok(())
 }

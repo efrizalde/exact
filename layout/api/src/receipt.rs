@@ -83,6 +83,149 @@ struct Pair {
     old: Option<Visit>,
     new: Option<Visit>,
 }
+#[derive(Clone, Copy)]
+struct Edge {
+    visit: Visit,
+    old: bool,
+}
+
+// A moving window can leave a few edges on widely separated pages. Keep
+// those together, then switch once to indexed lookup for a wider change.
+struct Unmatched {
+    table: EdgeTable,
+    // Parents are allocated after their children. Expand unmatched parents first so a
+    // reparented subtree can meet its other incoming edge before either side walks it.
+    by_id: BinaryHeap<(FragmentId, SceneKey)>,
+}
+
+enum EdgeTable {
+    Small(Vec<(SceneKey, Edge)>),
+    Paged { pages: Pages<Edge>, changes: usize },
+}
+impl Default for Unmatched {
+    fn default() -> Self {
+        Self {
+            table: EdgeTable::Small(Vec::new()),
+            by_id: BinaryHeap::new(),
+        }
+    }
+}
+impl Unmatched {
+    const LIMIT: usize = 32;
+
+    // At the first growth of the vector, one shared page already gives
+    // direct lookup. Keep the buffer for keys spread across pages.
+    fn compact(entries: &[(SceneKey, Edge)], key: SceneKey) -> bool {
+        use crate::pages::PageKey;
+        entries.len() < Self::LIMIT
+            && (entries.len() != 4
+                || entries
+                    .iter()
+                    .any(|(k, _)| k.slot() >> 8 != key.slot() >> 8))
+    }
+
+    // A small shift can match every edge during the walk. Order only
+    // the survivors, before expanding the first one or moving to pages.
+    fn index(by_id: &mut BinaryHeap<(FragmentId, SceneKey)>, entries: &[(SceneKey, Edge)]) {
+        if by_id.is_empty() {
+            by_id.extend(entries.iter().map(|(key, edge)| (edge.visit.id, *key)));
+        }
+    }
+
+    #[inline(always)]
+    fn insert(&mut self, key: SceneKey, edge: Edge) {
+        match &mut self.table {
+            EdgeTable::Small(entries) if Self::compact(entries, key) => {
+                entries.push((key, edge));
+                if self.by_id.is_empty() {
+                    return;
+                }
+            }
+            EdgeTable::Small(entries) => {
+                Self::index(&mut self.by_id, entries);
+                let mut pages = Pages::default();
+                for (k, v) in entries.drain(..) {
+                    pages.insert_fresh(k, v);
+                }
+                pages.insert_fresh(key, edge);
+                self.table = EdgeTable::Paged {
+                    changes: pages.page_count(),
+                    pages,
+                };
+            }
+            EdgeTable::Paged { pages, changes } => {
+                let before = pages.page_count();
+                pages.insert_fresh(key, edge);
+                *changes += pages.page_count() - before;
+            }
+        }
+        self.by_id.push((edge.visit.id, key));
+    }
+
+    fn next_edge(&mut self) -> Option<Pair> {
+        if let EdgeTable::Small(entries) = &self.table {
+            Self::index(&mut self.by_id, entries);
+        }
+        // Its opposite may already have matched it. A stale heap entry
+        // consumes one visit, just as expanding a live edge does.
+        let (id, key) = self.by_id.pop()?;
+        self.take(key, Some(id))
+    }
+
+    #[inline(always)]
+    fn take(&mut self, key: SceneKey, expected: Option<FragmentId>) -> Option<Pair> {
+        let matches = |edge: &Edge| expected.is_none_or(|id| edge.visit.id == id);
+        let edge = match &mut self.table {
+            EdgeTable::Small(entries) => {
+                let i = entries.iter().position(|(k, e)| *k == key && matches(e))?;
+                entries.swap_remove(i).1
+            }
+            EdgeTable::Paged { pages, changes } => {
+                let before = pages.page_count();
+                let edge = pages.remove_if(&key, matches)?;
+                *changes += before - pages.page_count();
+                edge
+            }
+        };
+        Some(Pair {
+            old: edge.old.then_some(edge.visit),
+            new: (!edge.old).then_some(edge.visit),
+        })
+    }
+
+    fn take_page_changes(&mut self) -> usize {
+        match &mut self.table {
+            EdgeTable::Small(_) => 0,
+            EdgeTable::Paged { changes, .. } => core::mem::take(changes),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match &self.table {
+            EdgeTable::Small(entries) => entries.len(),
+            EdgeTable::Paged { pages, .. } => pages.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn retire(self, arena: &FragmentArena) {
+        if let EdgeTable::Paged { pages, .. } = self.table {
+            pages.retire(arena);
+        }
+    }
+
+    #[cfg(test)]
+    fn directory_chunks(&self) -> usize {
+        match &self.table {
+            EdgeTable::Small(_) => 0,
+            EdgeTable::Paged { pages, .. } => pages.directory_chunks(),
+        }
+    }
+}
+
 struct Children {
     old: Option<FragmentId>,
     new: Option<FragmentId>,
@@ -173,10 +316,7 @@ pub struct ReceiptDiffJob {
     ops: Operations,
     initial: Option<Pair>,
     lists: Vec<Children>,
-    unmatched: Pages<Pair>,
-    // Parents are allocated after their children. Expand unmatched parents first so a
-    // reparented subtree can meet its other incoming edge before either side walks it.
-    by_id: BinaryHeap<(FragmentId, SceneKey)>,
+    unmatched: Unmatched,
     finished: bool,
 }
 impl ReceiptDiffJob {
@@ -199,8 +339,7 @@ impl ReceiptDiffJob {
                 new: Some(visit(root)),
             }),
             lists: vec![],
-            unmatched: Pages::default(),
-            by_id: BinaryHeap::new(),
+            unmatched: Unmatched::default(),
             finished: false,
         }
     }
@@ -226,13 +365,14 @@ impl ReceiptDiffJob {
         (receipt, consumed)
     }
 
-    fn has_patched_descendant(&self, id: FragmentId, patches: &Option<DiffOverrides<'_>>) -> bool {
-        let Some(ov) = patches else { return false };
-        self.arena.with(id, |f| ov.above.contains_key(&f.node))
-    }
-    fn unmatched(&mut self, visit: Visit, old: bool, patches: &mut Option<DiffOverrides<'_>>) {
-        let k = self.arena.with(visit.id, key);
-        if let Some(mut pair) = self.unmatched.remove(&k) {
+    fn unmatched(
+        &mut self,
+        k: SceneKey,
+        visit: Visit,
+        old: bool,
+        patches: &mut Option<DiffOverrides<'_>>,
+    ) {
+        if let Some(mut pair) = self.unmatched.take(k, None) {
             if old {
                 pair.old = Some(visit)
             } else {
@@ -240,21 +380,7 @@ impl ReceiptDiffJob {
             }
             self.compare(pair, patches);
         } else {
-            self.by_id.push((visit.id, k));
-            self.unmatched.insert(
-                k,
-                if old {
-                    Pair {
-                        old: Some(visit),
-                        new: None,
-                    }
-                } else {
-                    Pair {
-                        old: None,
-                        new: Some(visit),
-                    }
-                },
-            );
+            self.unmatched.insert(k, Edge { visit, old });
         }
     }
     fn match_entries(
@@ -263,36 +389,39 @@ impl ReceiptDiffJob {
         new: Option<Visit>,
         patches: &mut Option<DiffOverrides<'_>>,
     ) {
-        if self.base.is_none() {
-            self.compare(Pair { old, new }, patches);
-            return;
-        }
-        if let (Some(a), Some(b)) = (old, new) {
-            if a.id == b.id && a.place == b.place && !self.has_patched_descendant(a.id, patches) {
-                return;
+        match (old, new) {
+            (Some(a), Some(b)) if a.id == b.id && a.place == b.place && patches.is_none() => {}
+            (Some(a), None) if self.base.is_some() => {
+                self.unmatched(self.arena.with(a.id, key), a, true, patches)
             }
-            if a.id == b.id
-                || self
-                    .arena
-                    .with_pair(a.id, b.id, |fa, fb| key(fa) == key(fb))
-            {
-                self.compare(Pair { old, new }, patches);
-                return;
+            (None, Some(b)) if self.base.is_some() => {
+                self.unmatched(self.arena.with(b.id, key), b, false, patches)
             }
-        }
-        if let Some(a) = old {
-            self.unmatched(a, true, patches)
-        }
-        if let Some(b) = new {
-            self.unmatched(b, false, patches)
+            (None, None) => {}
+            _ => self.compare(Pair { old, new }, patches),
         }
     }
     fn compare(&mut self, pair: Pair, patches: &mut Option<DiffOverrides<'_>>) {
         let has_children = match (pair.old, pair.new) {
             (Some(a), Some(b)) => {
-                let (k, new_geo, new_has_children) = self.arena.with(b.id, |f| {
-                    (key(f), Geometry::from(f), !f.children.is_empty())
-                });
+                let store = self.arena.store.borrow();
+                let new = &store.fragments.get(&b.id).expect("unknown fragment").0;
+                let k = key(new);
+                let old = if a.id == b.id {
+                    new
+                } else {
+                    let previous = &store.fragments.get(&a.id).expect("unknown fragment").0;
+                    let old_key = key(previous);
+                    if old_key != k {
+                        // Each edge can immediately meet its opposite. Those
+                        // comparisons have equal keys and cannot split again.
+                        drop(store);
+                        self.unmatched(old_key, a, true, patches);
+                        self.unmatched(k, b, false, patches);
+                        return;
+                    }
+                    previous
+                };
                 if a.place.parent != b.place.parent || a.place.offset != b.place.offset {
                     self.ops.push(ReceiptOp::Replace {
                         key: k,
@@ -307,21 +436,19 @@ impl ReceiptDiffJob {
                     })
                 }
                 if a.id == b.id {
-                    if !self.has_patched_descendant(a.id, patches) {
-                        return;
-                    }
-                    new_has_children
+                    !new.children.is_empty()
+                        && patches
+                            .as_ref()
+                            .is_some_and(|ov| ov.above.contains_key(&new.node))
                 } else {
-                    let (old_geo, old_has_children) = self
-                        .arena
-                        .with(a.id, |f| (Geometry::from(f), !f.children.is_empty()));
-                    if new_geo != old_geo {
+                    let new_geo = Geometry::from(new);
+                    if new_geo != Geometry::from(old) {
                         self.ops.push(ReceiptOp::Update {
                             key: k,
                             geometry: new_geo,
                         })
                     }
-                    old_has_children || new_has_children
+                    !old.children.is_empty() || !new.children.is_empty()
                 }
             }
             (_, Some(b)) => {
@@ -422,17 +549,8 @@ impl ReceiptDiffJob {
             }
             return;
         }
-        if let Some((id, k)) = self.by_id.pop() {
-            // Its opposite may already have met this edge. Consuming a stale
-            // heap entry costs one visit, just as expanding a live one does.
-            if self
-                .unmatched
-                .get(&k)
-                .is_some_and(|pair| pair.old.or(pair.new).unwrap().id == id)
-            {
-                let pair = self.unmatched.remove(&k).unwrap();
-                self.compare(pair, patches);
-            }
+        if let Some(pair) = self.unmatched.next_edge() {
+            self.compare(pair, patches);
         }
     }
     /// Each charge admits at most 256 entries or fragment visits.
@@ -652,11 +770,15 @@ impl ReceiptDiffJob {
             if let Some(pair) = self.initial.take() {
                 self.match_entries(pair.old, pair.new, patches)
             }
-            for _ in 0..256 {
+            let mut work = 0;
+            while work < 256 {
                 if self.lists.is_empty() && self.unmatched.is_empty() {
                     break;
                 }
                 self.advance(patches);
+                // A sparse edit can allocate or free two pages per child.
+                // Account for both even when the live page count is unchanged.
+                work += 1 + 3 * self.unmatched.take_page_changes();
             }
             if self.lists.is_empty() && self.unmatched.is_empty() {
                 if let Some(ops) = self.ops.collect_one() {
@@ -785,6 +907,166 @@ mod tests {
                 .collect(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn a_one_row_shift_leaves_only_two_pending_edges() {
+        let arena = FragmentArena::default();
+        let mut ids: Vec<_> = (1..=1024).map(|i| fragment(&arena, i, &[])).collect();
+        let old = fragment(&arena, 0, &ids);
+        ids.rotate_left(1);
+        let new = fragment(&arena, 0, &ids);
+        let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
+        assert!(job.step(&mut Budget::new(1)).is_none());
+        assert_eq!(job.unmatched.len(), 2);
+        assert_eq!(job.unmatched.by_id.capacity(), 0);
+        let receipt = job.step(&mut Budget::new(32)).unwrap();
+        let mut scene = fresh_walk(&arena, old);
+        apply_receipt(&mut scene, &receipt).unwrap();
+        assert_eq!(scene, fresh_walk(&arena, new));
+    }
+
+    #[test]
+    fn a_rotated_window_matches_sparse_keys_across_the_page_threshold() {
+        for count in [32, 34] {
+            let arena = FragmentArena::default();
+            let mut ids: Vec<_> = (1..=count).map(|i| fragment(&arena, i, &[])).collect();
+            let half = ids.len() / 2;
+            let old = fragment(&arena, 0, &ids);
+            ids.rotate_left(half);
+            let new = fragment(&arena, 0, &ids);
+            let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
+            let pair = job.initial.take().unwrap();
+            job.match_entries(pair.old, pair.new, &mut None);
+            for _ in 0..half {
+                job.advance(&mut None);
+            }
+            // All the old and new keys differ until the two halves meet.
+            assert_eq!(job.unmatched.len(), ids.len());
+            assert_eq!(job.unmatched.directory_chunks() == 0, count == 32);
+            let receipt = loop {
+                if let Some(receipt) = job.step(&mut Budget::new(1)) {
+                    break receipt;
+                }
+            };
+            assert_eq!(receipt.ops.len(), ids.len());
+            let mut scene = fresh_walk(&arena, old);
+            apply_receipt(&mut scene, &receipt).unwrap();
+            assert_eq!(scene, fresh_walk(&arena, new));
+        }
+    }
+
+    #[test]
+    fn neighboring_edges_share_one_page_at_the_first_growth() {
+        let arena = FragmentArena::default();
+        let mut table = Unmatched::default();
+        for index in 0..5 {
+            let id = arena.insert(Fragment {
+                node: NodeKey {
+                    index,
+                    generation: 1,
+                },
+                ..Default::default()
+            });
+            let visit = Visit {
+                id,
+                place: Placement::default(),
+            };
+            table.insert(arena.with(id, key), Edge { visit, old: true });
+        }
+        assert_eq!(table.take_page_changes(), 1);
+        table.retire(&arena);
+    }
+
+    #[test]
+    fn matching_requires_the_full_key_and_ignores_stale_heap_entries() {
+        let arena = FragmentArena::default();
+        let id = fragment(&arena, 1, &[]);
+        let stale = fragment(&arena, 2, &[]);
+        let visit = Visit {
+            id,
+            place: Placement::default(),
+        };
+        let node = NodeKey {
+            index: 7,
+            generation: 1,
+        };
+        let other = NodeKey {
+            generation: 2,
+            ..node
+        };
+        let mut table = Unmatched::default();
+        for i in 0..=Unmatched::LIMIT as u32 {
+            table.insert((node, i), Edge { visit, old: true });
+            assert!(table.take((other, i), None).is_none());
+            assert!(table.take((node, i + 1), None).is_none());
+            assert!(table.take((node, i), Some(stale)).is_none());
+        }
+        for i in 0..=Unmatched::LIMIT as u32 {
+            let pair = table.take((node, i), Some(id)).unwrap();
+            assert_eq!(pair.old.unwrap().id, id);
+            assert!(pair.new.is_none());
+        }
+        table.retire(&arena);
+    }
+
+    #[test]
+    fn a_diff_yields_while_indexing_many_sparse_edges() {
+        let arena = FragmentArena::default();
+        let ids: Vec<_> = (1..=256).map(|i| fragment(&arena, i, &[])).collect();
+        let old = fragment(&arena, 0, &ids[..128]);
+        let new = fragment(&arena, 0, &ids[128..]);
+        let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
+        assert!(job.step(&mut Budget::new(1)).is_none());
+        // Each visit costs one unit and creates two pages at three units each.
+        assert_eq!(job.unmatched.len(), 2 * 256usize.div_ceil(7));
+        let mut scene = fresh_walk(&arena, old);
+        loop {
+            if let Some(receipt) = job.step(&mut Budget::new(1)) {
+                apply_receipt(&mut scene, &receipt).unwrap();
+                break;
+            }
+        }
+        assert_eq!(scene, fresh_walk(&arena, new));
+    }
+
+    #[test]
+    fn a_stationary_parent_still_compares_live_descendants() {
+        let arena = FragmentArena::default();
+        let leaf = fragment(&arena, 3, &[]);
+        let group = fragment(&arena, 2, &[leaf]);
+        let root = fragment(&arena, 1, &[group]);
+        let node = arena.with(leaf, |f| f.node);
+        let replacement = arena.insert(Fragment {
+            node,
+            size: LayoutSize {
+                width: LayoutUnit::from_raw(17),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let mut live = PatchedLive::default();
+        live.insert(node, (replacement, Vec::new()));
+        let mut above = Pages::default();
+        for id in [root, group] {
+            above.insert(arena.with(id, |f| f.node), 1);
+        }
+        let mut consumed = Vec::new();
+        let mut diff = ReceiptDiffJob::new(&arena, Some(root), root);
+        let mut patches = Some(DiffOverrides {
+            live: &live,
+            above: &above,
+            consumed: &mut consumed,
+        });
+        let receipt = diff
+            .step_patched(&mut Budget::new(1), &mut patches)
+            .unwrap();
+        assert_eq!(consumed, [node]);
+        let mut scene = fresh_walk(&arena, root);
+        scene.records.get_mut(&(node, 0)).unwrap().geometry =
+            arena.with(replacement, |f| Geometry::from(f));
+        apply_receipt(&mut scene, &receipt).unwrap();
+        assert_eq!(scene, fresh_walk(&arena, root));
     }
 
     #[test]

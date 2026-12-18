@@ -22,8 +22,6 @@ mod wake;
 use raw::{find_class, new_byte_array, read_byte_array, throw_refusal};
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub(crate) mod tier2;
-// A module preview also receives external URLs on launch and on reuse.
-#[cfg(any(exact_core_product, feature = "app-modules"))]
 mod window;
 
 pub use gestures::*;
@@ -146,22 +144,17 @@ unsafe fn call_void_method_a(env: JNIEnv, obj: JObject, mid: JMethodId, args: *c
 /// Create a Java `String` via UTF-16 JNI `NewString` so 4-byte UTF-8 supplementary code points
 /// (emoji, SMP scripts) and embedded NULs never trip ART's Modified-UTF-8 `NewStringUTF` check.
 unsafe fn new_jstring(env: JNIEnv, s: &str) -> JString {
-    let units: Vec<u16> = s.encode_utf16().collect();
-    let Ok(len) = JSize::try_from(units.len()) else {
-        throw_refusal(
-            env,
-            &format!("jni.string-overflow: {} utf16 units", units.len()),
-        );
+    let mut buf = [0; 64];
+    let units = crate::fields::java_units(s, &mut buf);
+    let count = units.len();
+    let Ok(len) = JSize::try_from(count) else {
+        throw_refusal(env, &format!("jni.string-overflow: {count} utf16 units"));
         return ptr::null_mut();
     };
     let f: extern "C" fn(JNIEnv, *const u16, JSize) -> JString =
         std::mem::transmute(env_fn(env, FN_NEW_STRING));
-    let ptr = if units.is_empty() {
-        ptr::null()
-    } else {
-        units.as_ptr()
-    };
-    f(env, ptr, len)
+    let data = units.as_ptr();
+    f(env, if len == 0 { ptr::null() } else { data }, len)
 }
 
 unsafe fn try_read_jstring(env: JNIEnv, s: JString) -> Option<String> {
@@ -377,11 +370,7 @@ impl AndroidMeasure for JniMeasure {
             type JString = JString;
             fn new_string(&mut self, text: &str) -> Option<JString> {
                 let s = unsafe { new_jstring(self.env, text) };
-                if s.is_null() {
-                    None
-                } else {
-                    Some(s)
-                }
+                (!s.is_null()).then_some(s)
             }
             fn invoke_measure(
                 &mut self,
@@ -1109,14 +1098,14 @@ pub unsafe extern "C" fn Java_exact_android_Native_scroll(
     _class: JClass,
     handle: JLong,
     node: JInt,
-    offset_y: JFloat,
+    offset: JFloat,
     now_ms: JLong,
 ) -> JBoolean {
     if handle == 0 {
         return 0;
     }
     let session = &mut *(handle as *mut Session);
-    u8::from(session.scroll(node as u32, f64::from(offset_y), now_ms.max(0) as u64))
+    u8::from(session.scroll(node as u32, f64::from(offset), now_ms.max(0) as u64))
 }
 
 #[no_mangle]

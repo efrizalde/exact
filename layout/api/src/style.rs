@@ -1423,6 +1423,40 @@ impl BoxStyle {
         self.flex_grow.to_bits() == other.flex_grow.to_bits()
             && self.flex_shrink.to_bits() == other.flex_shrink.to_bits()
     }
+
+    /// The box's alignment as an item of the flex container `parent`.
+    pub fn alignment_in(&self, parent: &BoxStyle) -> AlignItems {
+        match self.align_self {
+            AlignSelf::Auto => parent.align_items,
+            AlignSelf::Normal => AlignItems::Normal,
+            AlignSelf::Stretch => AlignItems::Stretch,
+            AlignSelf::Start => AlignItems::Start,
+            AlignSelf::End => AlignItems::End,
+            AlignSelf::FlexStart => AlignItems::FlexStart,
+            AlignSelf::FlexEnd => AlignItems::FlexEnd,
+            AlignSelf::Center => AlignItems::Center,
+            AlignSelf::Baseline => AlignItems::Baseline,
+            AlignSelf::LastBaseline => AlignItems::LastBaseline,
+        }
+    }
+
+    /// Resolve cross-axis alignment in the flex container `parent`, including whether the
+    /// line stretches the box. An automatic cross margin takes precedence over stretching.
+    /// It is here rather than in the flex solver because the core layout driver asks it in
+    /// products that link no solver.
+    pub fn cross_alignment(&self, parent: &BoxStyle, cross: usize) -> (AlignItems, bool) {
+        let alignment = self.alignment_in(parent);
+        let stretches = matches!(alignment, AlignItems::Stretch | AlignItems::Normal)
+            && self.size[cross] == LengthValue::Auto
+            && self.flex_item_keywords.preferred(cross).is_none()
+            && self
+                .writing
+                .axis_sides(cross)
+                .iter()
+                .all(|&i| self.margin[i] != LengthValue::Auto);
+        // Explicit stretch fills the flex line regardless of self-alignment.
+        (alignment, stretches || self.size[cross].is_stretch())
+    }
 }
 
 #[cfg(test)]

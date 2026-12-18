@@ -3,17 +3,27 @@ use exact_text_tables::{
     GraphemeBreakClass, Script,
 };
 
-fn visible_letter(c: char) -> bool {
-    c.is_alphabetic()
-        && matches!(
-            script(c),
+pub(super) fn letter_rtl(c: char) -> Option<bool> {
+    if !c.is_alphabetic() || grapheme_break_class(c) != GraphemeBreakClass::Other {
+        return None;
+    }
+    match (bidi_class(c), script(c)) {
+        (
+            L,
             Script::Latin
-                | Script::Greek
-                | Script::Cyrillic
-                | Script::Han
-                | Script::Hiragana
-                | Script::Katakana
-        )
+            | Script::Greek
+            | Script::Cyrillic
+            | Script::Han
+            | Script::Hiragana
+            | Script::Katakana,
+        ) => Some(false),
+        (R | AL, Script::Hebrew | Script::Arabic) => Some(true),
+        _ => None,
+    }
+}
+
+pub(super) fn base_letter(c: char) -> bool {
+    letter_rtl(c) == Some(false)
 }
 
 // At either end of a level-zero paragraph, a neutral picture or space
@@ -33,7 +43,7 @@ pub(super) fn outer_grapheme(mut chars: impl Iterator<Item = char>) -> bool {
         chars
             .all(|c| matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}') || picture(c))
     } else {
-        visible_letter(base) && bidi_class(base) == L && chars.all(|c| bidi_class(c) == NSM)
+        base_letter(base) && chars.all(|c| bidi_class(c) == NSM)
     }
 }
 
@@ -55,7 +65,7 @@ pub(super) fn rtl(
         let simple = c.is_ascii_graphic() || punctuation;
         if distance == 0
             && (units != c.len_utf16()
-                || (multiline && (units != 1 || !(simple || visible_letter(c))))
+                || (multiline && (units != 1 || !(simple || base_letter(c))))
                 || grapheme_break_class(c) != GraphemeBreakClass::Other)
         {
             return None;

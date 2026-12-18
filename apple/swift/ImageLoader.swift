@@ -39,6 +39,9 @@ final class ImageLoader {
   let delegate: ImageSessionDelegate
   let scheduler: ImageDecodeScheduler
   let backoffEnabled: Bool
+  var slowSite: (host: String?, deadline: TimeInterval)?
+  let nearby = NearbyImageInterests()
+  var lastLookahead: (list: UInt32, revision: UInt64, forward: Bool)?
   var flights: [URL: Flight] = [:]
   var prefetching: Set<URL> = []
   let fetchLock = NSLock()
@@ -322,12 +325,12 @@ final class ImageLoader {
   func refreshPriority(_ flight: Flight) {
     let nextPriority = flight.demands.values.lazy.map(\.priority).max() ?? .prefetch
     flight.lock.lock()
-    let promoted = nextPriority == .visible && flight.trackedPriority != .visible
+    let promoted = nextPriority >= .nearby && nextPriority > flight.trackedPriority
     flight.trackedPriority = nextPriority
     let task = flight.task
     flight.lock.unlock()
     task?.priority = nextPriority.taskPriority
-    // A queued image can use a visible slot without waiting for a fetch to finish.
+    // A promotion can open a slot without waiting for a fetch to finish.
     if promoted && task == nil {
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.drainNetworkFetches() }
     }
@@ -337,20 +340,22 @@ final class ImageLoader {
   }
   func cancel(_ url: URL, _ ticket: UUID) {
     dispatchPrecondition(condition: .onQueue(.main))
-    guard let flight = flights[url], flight.demands.removeValue(forKey: ticket) != nil else {
+    guard let flight = flights[url], let demand = flight.demands.removeValue(forKey: ticket) else {
       return
     }
     if !flight.demands.isEmpty {
       refreshPriority(flight)
       return
     }
+    let speculative = demand.priority == .nearby
     guard !flight.cancellationPosted else { return }
     flight.cancellationPosted = true
     DispatchQueue.main.async { [weak self, weak flight] in
       guard let self, let flight, self.flights[url] === flight else { return }
       flight.cancellationPosted = false
       if flight.demands.isEmpty {
-        if flight.shouldPreserveInFlight(activeDetached: self.detachedFlightCount()) {
+        if !speculative && flight.shouldPreserveInFlight(activeDetached: self.detachedFlightCount())
+        {
           flight.detached = true
           refreshPriority(flight)
           return

@@ -416,21 +416,20 @@ where
         host: HostInputs,
         links: Links,
     ) -> Result<Self, String> {
-        Self::product_with(plan.into_plan(), id, host, links, Admitted::new)
+        Self::product_with(plan, id, host, links, Admitted::new)
     }
 
-    fn product_with(
-        shared: exact_core_plan::PlanRef,
+    fn product_with<P: IntoPlan>(
+        shared: P,
         id: u64,
         host: HostInputs,
         mut links: Links,
-        admit: impl FnOnce(exact_core_plan::PlanRef, Links) -> Result<Admitted<DATA, SELECT>, String>,
+        admit: impl FnOnce(P, Links) -> Result<Admitted<DATA, SELECT>, String>,
     ) -> Result<Self, String> {
         // Explicit product metrics can differ from the host's typography.
         links.style_column.get_or_insert(host.column);
         let column = exact_core_plan::vocab::column_index(host.column);
-        // A product without a router (`ROUTES` false) links no location check either.
-        links.routes = links.routes.filter(|_| ROUTES).map(routing::checked);
+        routing::link::<ROUTES>(&mut links);
         let sample = sample(host.viewport)
             .map_err(LayoutRefusalKey::key)?
             .ok_or("use a representable viewport and body font")?;
@@ -1266,6 +1265,7 @@ where
         let Some(session) = &mut self.session else {
             return Ok(None);
         };
+        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
         // An answer can retire a list's placement request without changing the core.
         #[cfg(exact_native)]
         let placing = session.placements_moved();

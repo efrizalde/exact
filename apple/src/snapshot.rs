@@ -307,7 +307,10 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
                 min_y = min_y.min(y);
                 max_y = max_y.max(y + h);
             }
-            if item.node.flags & exact_scene::flag::SCROLLS == 0 && !item.children.is_empty() {
+            if !item.children.is_empty()
+                && item.node.flags & exact_scene::flag::SCROLLS == 0
+                && scene.row::<exact_scene::ClipRect>(id).is_none()
+            {
                 let (ix0, iy0, ix1, iy1) = walk(scene, &item.children, x, y);
                 min_x = min_x.min(ix0);
                 min_y = min_y.min(iy0);

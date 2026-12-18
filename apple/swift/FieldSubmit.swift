@@ -22,7 +22,7 @@ extension SessionView {
     let submits = (snapshot?.node(id)?.flags ?? 0) & SceneFlag.fieldSubmit != 0
     let pad = field.keyboardType == .numberPad || field.keyboardType == .decimalPad
     guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,
-      pad, submits
+      field.textContentType != .oneTimeCode, pad, submits
     else {
       guard field.inputAccessoryView != nil else { return false }
       field.inputAccessoryView = nil

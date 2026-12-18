@@ -397,6 +397,12 @@ fn set_router_refusal(plan: &Plan, router: Option<exact_route::Router>) {
     LAST_ROUTER_REFUSAL.with(|slot| *slot.borrow_mut() = reason);
 }
 
+/// Check a router link, or drop it at compile time: a run-time drop keeps its tables linked.
+pub(super) fn link<const ROUTES: bool>(links: &mut Links) {
+    let check = |routes| if ROUTES { Some(checked(routes)) } else { None };
+    links.routes = links.routes.take().and_then(check);
+}
+
 /// The router link an engine's session runs: the product's, and beside its check the
 /// location table's check of the visit a written router selects. A turn that writes a URL
 /// the table refuses (a repeated query parameter, a path parameter that encodes a

@@ -1214,6 +1214,7 @@ fn appkit_reports_title_and_toolbar_bands_at_fixed_size() {
     fs::write(
         &source,
         concat!(
+            include_str!("../swift/ViewInsets.swift"),
             include_str!("../swift/Viewport.swift"),
             "\n",
             include_str!("Viewport.swift")
@@ -1419,6 +1420,7 @@ fn build_window_fixture(
         compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
     }
     if selected.tier2 {
+        compile.arg(ws.join("apple/selection/GlyphLayout.swift"));
         compile.arg(work.join("ExglWire.swift"));
     }
     if selected.transport {

@@ -1220,6 +1220,8 @@ pub(crate) fn platform(plan: &exact_plan::Plan, row: &exact_plan::ResourcesRow) 
         exact_plan_analysis::viewport::SOURCE
             | crate::wall_time::SOURCE
             | exact_plan_analysis::page::SOURCE
+            | "exactGeometry"
+            | "exactNativeChain"
     )
 }
 pub(crate) fn subscription_only(plan: &Plan) -> bool {

@@ -169,6 +169,28 @@ extension ExactMacAppDelegate {
       let edge = grid.snap(origin + bottom + growth) - grid.snap(origin)
       check("third", min(resizeOffset, edge - host.views[header("third")]!.frame.height))
     }
+    // The clip keeps the signed margin. The header stays below the toolbar.
+    move(60)
+    let zero = NSEdgeInsets()
+    list.additionalSafeAreaInsets = NSEdgeInsets(top: 32, left: 0, bottom: 0, right: 0)
+    list.setNavigationInsets(primary: true, creditLimit: zero)
+    window.layoutIfNeeded()
+    let band = list.safeAreaInsets.top
+    precondition(band >= 32)
+    for top: CGFloat in [0, 9, 32] {
+      let paid = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+      list.setNavigationInsets(primary: true, creditLimit: paid, padding: paid)
+      for margin: CGFloat in [-12, -60, 0] {
+        let content = NSEdgeInsets(top: margin, left: 0, bottom: 0, right: 0)
+        list.setScrollPolicy(
+          MacScrollPolicy(manual: true, automaticIndicators: false, content: content, track: zero))
+        window.layoutIfNeeded()
+        move(90)
+        precondition(clip.contentInsets.top == max(0, band - top + margin))
+        check("first", clip.bounds.minY + band)
+        expectFront("first", 0xe4ec_f8ff)
+      }
+    }
     print("Verified pinned section positions, hits, paints, insets and section resizing")
   }
 }

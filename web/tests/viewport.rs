@@ -112,7 +112,10 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
             "prefersReducedTransparency",
             "displayMode",
             "keyboardHeight",
+            "safeAreaTop",
+            "safeAreaRight",
             "safeAreaBottom",
+            "safeAreaLeft",
         ]
         .contains(f)
             && !TOPOLOGY_FIELDS.iter().any(|(field, ..)| field == *f)
@@ -450,6 +453,55 @@ fn emit(name: &str, source: &str, development: bool) {
                 std::fs::read(temp.path().join("site/index.html")).unwrap(),
             )
             .unwrap();
+        }
+    }
+}
+
+#[test]
+fn safe_area_bands_are_selected_only_by_live_edge_reads() {
+    let edges = [
+        "safeAreaTop",
+        "safeAreaRight",
+        "safeAreaBottom",
+        "safeAreaLeft",
+    ];
+    for development in [false, true] {
+        let shape = WIDTH_ONLY.replace(
+            "width: number,",
+            "width: number, keyboardHeight: number, safeAreaTop: number, safeAreaRight: number, safeAreaBottom: number, safeAreaLeft: number,",
+        );
+        for field in ["width", "keyboardHeight"].into_iter().chain(edges) {
+            let source = shape.replace("viewport.width", &format!("viewport.{field}"));
+            let (temp, result) = publish("site", &source, false, development);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+            for edge in edges {
+                let side = edge.strip_prefix("safeArea").unwrap().to_lowercase();
+                assert_eq!(
+                    html.contains(&format!("env(safe-area-inset-{side}")),
+                    field == edge,
+                    "{field} selects {edge}"
+                );
+            }
+            if edges.contains(&field) {
+                let (_, invalid) = publish(
+                    "wrong",
+                    &source.replace(&format!("{field}: number"), &format!("{field}: string")),
+                    false,
+                    development,
+                );
+                assert!(
+                    invalid.findings.iter().any(|f| f
+                        .message
+                        .contains(&format!("declare viewport.{field} as number"))),
+                    "{field} must be numeric"
+                );
+            }
+            assert_eq!(
+                html.contains("keyboard?.boundingRect"),
+                field == "keyboardHeight",
+                "{field}"
+            );
         }
     }
 }

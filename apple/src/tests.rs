@@ -650,6 +650,65 @@ fn pressed(session: &mut Session, test_id: &str) -> Verdict {
     engine.run()
 }
 
+#[test]
+fn ordinary_session_delivers_window_intents_and_restores_the_route() {
+    let plan = contract::compile(
+        r#"
+routes nav:
+  home "/"
+  note "/note" window=reuse
+
+component App:
+  action popOut:
+    openWindow(path("note"))
+  view:
+    button press=popOut testId="pop":
+      text "Open Note"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut s =
+        Session::boot_inputs::<true, false>(&plan, 4, 390., 700., 17., Box::new(Measured)).unwrap();
+    assert!(s.open("/note"), "{}", s.error);
+    assert_eq!(pressed(&mut s, "pop"), Verdict::Accepted);
+    let raw = (&mut s as *mut Session).cast();
+    unsafe {
+        let mut len = 0;
+        let take = || {
+            let (mut url, mut length, mut reuse) = (ptr::null(), 0, false);
+            let kind = exact_session_take_window_intent(
+                raw,
+                &mut url,
+                &mut length,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut reuse,
+                ptr::null_mut(),
+            );
+            let path = (!url.is_null()).then(|| slice::from_raw_parts(url, length).to_vec());
+            (kind, path, reuse)
+        };
+        assert_eq!(take(), (1, Some(b"/note".to_vec()), true));
+        assert_eq!(take(), (0, None, false));
+        let data = exact_session_export_nav(raw, &mut len);
+        assert!(!data.is_null() && len > 0);
+        let snapshot = slice::from_raw_parts(data, len).to_vec();
+        assert!(exact_session_open(raw, b"/".as_ptr(), 1));
+        assert!(exact_session_target_id(raw, &mut len).is_null());
+        assert!(exact_session_restore_nav(
+            raw,
+            snapshot.as_ptr(),
+            snapshot.len()
+        ));
+        let site = b"https://example.org";
+        exact_session_set_webpage_origin(raw, site.as_ptr(), site.len());
+        let id = exact_session_target_id(raw, &mut len);
+        assert!(!id.is_null());
+        assert_eq!(slice::from_raw_parts(id, len), b"https://example.org/note");
+    }
+}
+
 /// The walk's shortest panicking sequence on the routed fixture, on the engine a device host
 /// builds: `open /items/1; press refused` pushes `/items/b?unread=1`, whose query parameter no
 /// route declares. The turn is refused by name, and the next input runs.
@@ -1095,4 +1154,61 @@ fn the_wake_record_follows_the_committed_result() {
     };
     assert!(!unsafe { exact_session_wakelock(ptr::null(), &mut kept) });
     assert_eq!(kept.revision, 7);
+}
+
+#[cfg(feature = "ibex-carrier")]
+#[test]
+fn ibex_live_clock_anchors_at_construction_and_validates_samples() {
+    let mut session = hello(1);
+    assert!(
+        session.clock_origin.is_some(),
+        "ibex-carrier session must record clock_origin at construction"
+    );
+    let backdated = std::time::Instant::now() - std::time::Duration::from_millis(25);
+    session.clock_origin = Some(backdated);
+    let uptime = 250_000_000.;
+    let base = session.resolve_uptime_anchor(|| uptime, 0.).unwrap();
+    let elapsed = uptime - base;
+    let upper = backdated.elapsed().as_secs_f64() * 1000. + 5.;
+    assert!(
+        elapsed >= 25. && elapsed <= upper,
+        "anchor must include time since session creation: elapsed={elapsed} upper={upper}"
+    );
+    // Uncommitted resolve leaves uptime_at_zero unchanged (P13).
+    assert_eq!(session.uptime_at_zero(), 0.);
+    session.commit_uptime_anchor(base);
+    assert_eq!(session.uptime_at_zero(), base);
+    // Repeated finite resolve reuses the committed anchor instead of drifting.
+    assert_eq!(
+        session
+            .resolve_uptime_anchor(|| uptime + 50_000., 0.)
+            .unwrap(),
+        base
+    );
+    // Non-finite replacements must still fail after commit so active wakes stay intact (P13).
+    assert!(session.resolve_uptime_anchor(|| f64::NAN, 0.).is_err());
+    assert!(session.resolve_uptime_anchor(|| f64::INFINITY, 0.).is_err());
+    assert_eq!(session.uptime_at_zero(), base);
+
+    // Non-finite samples are rejected and leave a fresh session untouched.
+    let fresh = hello(2);
+    assert!(fresh.resolve_uptime_anchor(|| f64::NAN, 0.).is_err());
+    assert!(fresh.resolve_uptime_anchor(|| f64::INFINITY, 0.).is_err());
+    assert_eq!(fresh.uptime_at_zero(), 0.);
+
+    // Committed engine time floors elapsed so a late lend never moves time backward.
+    let floored = fresh.resolve_uptime_anchor(|| uptime, 5_000.).unwrap();
+    assert!(uptime - floored >= 5_000.);
+}
+
+#[cfg(not(feature = "ibex-carrier"))]
+#[test]
+fn non_ibex_session_keeps_zero_uptime_anchor() {
+    let mut session = hello(3);
+    assert_eq!(
+        session.resolve_uptime_anchor(|| 250_000_000., 0.).unwrap(),
+        0.
+    );
+    session.commit_uptime_anchor(123.);
+    assert_eq!(session.uptime_at_zero(), 0.);
 }

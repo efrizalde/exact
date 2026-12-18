@@ -81,6 +81,7 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
             .collect()
     };
     use StyleId::*;
+    let maximum = matches!(id, MaxWidth | MaxHeight);
     match id {
         FontSmoothing => return quoted(&["auto", "antialiased"]),
         Fill | Stroke | StopColor | FloodColor | LightingColor => {
@@ -142,13 +143,7 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
         }
         Transform => return quoted(&["none", "translate(10px, 5px)", "scale(2)"]),
         TransformOrigin | PerspectiveOrigin => return quoted(&["0px 0px", "50% 50%", "10px 20px"]),
-        TextBoxEdge => {
-            return pairs(&[
-                ("\"cap alphabetic\"", "cap alphabetic"),
-                ("\"ex alphabetic\"", "ex alphabetic"),
-                ("\"text\"", "text"),
-            ])
-        }
+        TextBoxEdge => return quoted(&["cap alphabetic", "ex alphabetic", "text"]),
         Opacity | FillOpacity | StrokeOpacity | StopOpacity | FloodOpacity => {
             return pairs(&[("0.25", "0.25"), ("0.75", "0.75"), ("1", "1")])
         }
@@ -158,13 +153,7 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
         Perspective => return pairs(&[("0", "none"), ("100", "100px"), ("300", "300px")]),
         FontStretch => return pairs(&[("\"75%\"", "75%"), ("\"125%\"", "125%")]),
         ContentVisibility => return quoted(&["visible", "auto"]),
-        ContainIntrinsicHeight => {
-            return pairs(&[
-                ("\"none\"", "none"),
-                ("\"auto 36px\"", "auto 36px"),
-                ("\"auto 36.5px\"", "auto 36.5px"),
-            ])
-        }
+        ContainIntrinsicHeight => return quoted(&["none", "auto 36px", "auto 36.5px"]),
         _ => {}
     }
     match printer {
@@ -192,7 +181,7 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
         Printer::Length => pairs(&[
             ("12", "12px"),
             ("\"50%\"", "50%"),
-            ("\"auto\"", "auto"),
+            ("\"auto\"", if maximum { "none" } else { "auto" }),
             ("\"1.5rem\"", "1.5rem"),
             ("\"10vw\"", "10vw"),
         ]),

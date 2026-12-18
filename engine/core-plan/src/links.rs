@@ -5,55 +5,12 @@ use crate::vocab::no_std_prelude::*;
 use crate::{regions, sites, state, support, theme, StyleUnit};
 use exact_plan::Plan;
 
-/// Shared plan reference: `Arc<Plan>` on `std` targets (supporting `ExactApp` multi-window
-/// sharing per `LLP 1212.000` D1), `Rc<Plan>` on `no_std` targets.
-#[cfg(not(exact_core_no_std))]
-pub type PlanRef = alloc::sync::Arc<Plan>;
-#[cfg(exact_core_no_std)]
-pub type PlanRef = alloc::rc::Rc<Plan>;
-
-/// The plan a session holds for as long as it lives, shared by reference count with the
-/// engine and the sites built on it. A caller that hands its plan over, or shares it, is
-/// not copied; a caller that only lends its plan keeps it, and the session holds a copy.
-pub trait IntoPlan {
-    fn into_plan(self) -> PlanRef;
-}
-impl IntoPlan for PlanRef {
-    fn into_plan(self) -> PlanRef {
-        self
-    }
-}
-impl IntoPlan for &PlanRef {
-    fn into_plan(self) -> PlanRef {
-        self.clone()
-    }
-}
-#[cfg(not(exact_core_no_std))]
-impl IntoPlan for alloc::rc::Rc<Plan> {
-    fn into_plan(self) -> PlanRef {
-        alloc::sync::Arc::new((*self).clone())
-    }
-}
-#[cfg(not(exact_core_no_std))]
-impl IntoPlan for &alloc::rc::Rc<Plan> {
-    fn into_plan(self) -> PlanRef {
-        alloc::sync::Arc::new((**self).clone())
-    }
-}
-impl IntoPlan for Plan {
-    fn into_plan(self) -> PlanRef {
-        PlanRef::new(self)
-    }
-}
-impl IntoPlan for &Plan {
-    fn into_plan(self) -> PlanRef {
-        PlanRef::new(self.clone())
-    }
-}
+pub use exact_plan::input::{IntoPlan, PlanInput, PlanRef};
 
 /// The source book and optional current-time scheduler named by a generated product.
 #[derive(Clone, Copy)]
 pub struct SourceLinks {
+    pub(crate) geometry: Option<crate::state::geometry::Project>,
     pub(crate) viewport: Option<exact_core_data::viewport::Project>,
     pub(crate) terminal_surface: Option<exact_core_data::terminal_surface::Project>,
     pub(crate) host_facts: Option<exact_core_data::host_facts::Project>,
@@ -68,6 +25,14 @@ pub struct SourceLinks {
 }
 
 impl SourceLinks {
+    /// Select the committed layout reader only for plans with geometry resources.
+    pub const fn with_geometry(&self) -> Self {
+        Self {
+            geometry: Some(crate::state::geometry::project),
+            ..*self
+        }
+    }
+
     /// Select synchronous projection in the destination's field order.
     pub const fn with_viewport(&self) -> Self {
         Self {
@@ -155,6 +120,7 @@ impl SourceLinks {
 }
 
 pub const READS: &SourceLinks = &SourceLinks {
+    geometry: None,
     viewport: None,
     terminal_surface: None,
     host_facts: None,
@@ -168,6 +134,7 @@ pub const READS: &SourceLinks = &SourceLinks {
     schedule: false,
 };
 pub const CALL_SENDS: &SourceLinks = &SourceLinks {
+    geometry: None,
     viewport: None,
     terminal_surface: None,
     host_facts: None,
@@ -181,6 +148,7 @@ pub const CALL_SENDS: &SourceLinks = &SourceLinks {
     schedule: false,
 };
 pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
+    geometry: None,
     viewport: None,
     terminal_surface: None,
     host_facts: None,

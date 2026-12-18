@@ -6,9 +6,8 @@ use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan};
 
 /// The core operand for a schema style row, from the same table admission and mount read.
 pub fn style_operand(id: crate::vocab::StyleId) -> Option<exact_core::style_ir::StylePropId> {
-    let key = format!("style.{}", id.name());
-    support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))?
+    support::binding(BindingKind::Style, id as u16)
+        .or_else(|| crate::terminal_style(&format!("style.{}", id.name())))?
         .style()
 }
 
@@ -17,7 +16,7 @@ pub fn style_operand(id: crate::vocab::StyleId) -> Option<exact_core::style_ir::
 pub fn unread_style(id: crate::vocab::StyleId) -> bool {
     support::unread_row(id as u16).is_some()
         || matches!(
-            support::lookup(&format!("style.{}", id.name())),
+            support::binding(BindingKind::Style, id as u16),
             Some(support::Lower::Metadata)
         )
 }
@@ -241,6 +240,19 @@ pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == crate::vocab::StyleId::OutlineStyle as u16
         && literal_none(p, b)
+}
+
+/// AppKit selects text only in a read-only paragraph, so a literal `none` on a node
+/// that is neither a field nor a foreign view keeps what the host already does.
+pub(super) fn appkit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
+    use crate::vocab::NodeType as N;
+    outline_none(p, b)
+        || b.id == crate::vocab::StyleId::UserSelect as u16
+            && literal_none(p, b)
+            && matches!(
+                N::from_wire(node.node_type),
+                Some(N::View | N::Text | N::Image | N::ScrollView | N::List | N::Pressable)
+            )
 }
 
 /// AppKit needs a scene flag only when a plain label cannot already honour the declaration.

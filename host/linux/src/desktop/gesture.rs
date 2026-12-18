@@ -152,6 +152,23 @@ impl Drag {
     }
 }
 
+pub(super) fn native_control(widget: &Widget, x: f64, y: f64) -> bool {
+    let mut hit = widget.pick(x, y, gtk4::PickFlags::DEFAULT);
+    while let Some(child) = hit.filter(|w| w != widget) {
+        if child.is::<gtk4::Editable>()
+            || child.is::<gtk4::TextView>()
+            || child.is::<gtk4::Range>()
+            || child.is::<gtk4::DropDown>()
+            || child.is::<gtk4::CheckButton>()
+            || child.is::<gtk4::Switch>()
+        {
+            return true;
+        }
+        hit = child.parent();
+    }
+    false
+}
+
 fn row(gesture: &GestureDrag) -> Option<(Fixed, Widget)> {
     let widget = gesture.widget()?;
     Some((widget.parent()?.downcast().ok()?, widget))
@@ -193,6 +210,10 @@ pub(super) fn attach(
         let Some(event) = g.current_event() else {
             return;
         };
+        if native_control(&widget, x, y) {
+            g.set_state(EventSequenceState::Denied);
+            return;
+        }
         let Some(down) = sample(&event, Phase::Down, event.time()) else {
             return;
         };

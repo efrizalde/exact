@@ -233,6 +233,33 @@ pub struct Site {
     pub content_sizing: bool,
 }
 impl Site {
+    /// The complete handler must be just `nav = back(nav)`. Arguments, forwarded
+    /// action placeholders and even one extra write can change the outcome.
+    pub fn plain_back(&self, p: &Plan) -> bool {
+        let Some(router) = p.router else { return false };
+        let node = p.node(NodesId(self.declaration));
+        let Some(h) = node
+            .handlers
+            .iter()
+            .map(|id| p.handler(id))
+            .find(|h| h.event == EventKind::Press)
+        else {
+            return false;
+        };
+        let action = p.action(h.action);
+        if h.args.len != 0 || action.params.len != 0 {
+            return false;
+        }
+        let mut code = exact_plan::bytecode::instructions(p.read_code(p.code(action.body)).0);
+        let mut next = || code.next()?.ok().map(|i| (i.op, i.args[0]));
+        let slot = u64::from(router.0);
+        next() == Some((Opcode::LoadSlot, slot))
+            && next() == Some((Opcode::Call, exact_plan::Stdlib::Back as u64))
+            && next() == Some((Opcode::StoreSlot, slot))
+            && next() == Some((Opcode::Return, 0))
+            && code.next().is_none()
+    }
+
     /// Follow the enclosing declarations through conditional and keyed regions.
     pub fn section_header(p: &Plan, id: NodesId) -> bool {
         let tag = |n| literal_prop(p, &p.node(n), PropId::SemanticTag).map(|s| p.str(s));
@@ -481,6 +508,13 @@ pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutK
         _ if role == Some("switch") => LayoutKind::Switch,
         _ => LayoutKind::Checkbox,
     })
+}
+
+/// Products with a date control need the native calendar picker.
+pub fn needs_date_picker(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|n| form_control(p, &n) == Some(LayoutKind::Date))
 }
 
 /// File inputs need a document picker on the target host.

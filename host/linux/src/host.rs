@@ -106,6 +106,9 @@ pub trait Http {
 
     fn finished(&mut self, _capability: &Capability) {}
 
+    #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+    fn window_epoch(&mut self, _epoch: u64) {}
+
     /// A device or network request can return its answer from another thread.
     fn submit(&mut self, work: &exact_engine_api::Work<Capability>, answer: HttpAnswer) {
         answer.give(self.fetch(&work.method, &work.url, &work.body));
@@ -240,6 +243,7 @@ pub struct Host<
     closed: bool,
     /// What is presented no longer shows the session: a new frame is due.
     stale: bool,
+    pub(crate) deliveries: u64,
     /// The focus search an arrow runs.
     search: Search,
     /// The app's pictures, and the one it last gave for each image source.
@@ -475,6 +479,7 @@ where
             }
             // What a function answered at once is here already; the rest arrives later.
             let mail = self.mailbox.take();
+            self.deliveries += mail.len() as u64;
             let quiet =
                 calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
             for arrived in mail {
@@ -496,6 +501,8 @@ where
                     }
                 }
             }
+            #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+            self.http.window_epoch(self.engine.seen_auth_epoch());
             for item in work {
                 let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
                 self.http.submit(&item, answer);
@@ -935,10 +942,7 @@ where
         {
             let fragment = path.split_once('#').map(|(_, part)| part.to_owned());
             if self.engine.open(path).is_ok() {
-                if let Some(target) = fragment {
-                    self.aimed.push((Aimed::Reveal, target));
-                }
-                self.settle()?;
+                self.finish_link(fragment)?;
             }
             return Ok(());
         }
@@ -959,6 +963,13 @@ where
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn finish_link(&mut self, fragment: Option<String>) -> Result<(), String> {
+        if let Some(target) = fragment {
+            self.aimed.push((Aimed::Reveal, target));
+        }
+        self.settle()
     }
 
     fn menu_binding(&self, node: u32) -> Option<exact_core_engine::terminal_menus::Binding> {

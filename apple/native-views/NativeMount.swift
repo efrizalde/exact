@@ -40,6 +40,41 @@ final class NativeMount {
   private var unbind: (() -> Void)?
   private(set) var nonce: UInt64 = 0
   private var pendingEvents: [() -> Void]?
+  #if !os(macOS)
+    private weak var container: UIView?
+    private var savedMask: UIView.AutoresizingMask?
+    private var requestedMask: UIView.AutoresizingMask = []
+    private var accessoryAdopted = false
+
+    private func applyEffectiveMask(_ parent: UIView) {
+      let effective: UIView.AutoresizingMask =
+        accessoryAdopted ? [.flexibleWidth, .flexibleHeight] : requestedMask
+      if !effective.isEmpty {
+        if savedMask == nil { savedMask = parent.autoresizingMask }
+        parent.autoresizingMask = effective
+        container = parent
+      } else if let prior = savedMask, container === parent {
+        parent.autoresizingMask = prior
+        savedMask = nil
+        container = nil
+      }
+    }
+
+    func setAccessoryAdopted(_ adopted: Bool, on parent: UIView) {
+      accessoryAdopted = adopted
+      applyEffectiveMask(parent)
+    }
+
+    private func syncContainerMask(_ parent: UIView, _ mask: UIView.AutoresizingMask) {
+      if let previous = container, previous !== parent, let prior = savedMask {
+        previous.autoresizingMask = prior
+        savedMask = nil
+        container = nil
+      }
+      requestedMask = mask
+      applyEffectiveMask(parent)
+    }
+  #endif
 
   // Widget construction and setProps can synchronously emit events. Only an
   // acknowledged mount may release those events, outside the apply stack.
@@ -88,6 +123,9 @@ final class NativeMount {
       if !accepted { stage(host) }
       do {
         try instance.setProps(props)
+        #if !os(macOS)
+          syncContainerMask(parent, instance.containerAutoresizingMask)
+        #endif
         propsJSON = json
         return
       } catch {
@@ -142,6 +180,7 @@ final class NativeMount {
     #if os(macOS)
       child.autoresizingMask = [.width, .height]
     #else
+      syncContainerMask(parent, created.containerAutoresizingMask)
       child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     #endif
     parent.addSubview(child)
@@ -179,6 +218,10 @@ final class NativeMount {
     unbind = nil
     failure?.removeFromSuperview()
     failure = nil
+    #if !os(macOS)
+      requestedMask = []
+      if let parent = container { applyEffectiveMask(parent) }
+    #endif
     if let existing = instance {
       instance = nil
       existing.destroy()

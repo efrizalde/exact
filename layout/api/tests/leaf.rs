@@ -605,3 +605,65 @@ fn a_vertical_measured_leaf_refuses_before_reading_its_measurement() {
     assert_eq!(calls.get(), before);
     assert_eq!(job.accepted_root(), Some(accepted));
 }
+
+#[test]
+fn intrinsic_inline_sizes_remeasure_wrapped_height_and_baseline() {
+    struct Label;
+    impl MeasureLeaf for Label {
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            let width = known[0].unwrap_or(px(128));
+            let (height, baseline) = if width < px(80) {
+                (48, 10)
+            } else if width < px(128) {
+                (32, 11)
+            } else {
+                (16, 12)
+            };
+            let mut answer = LeafMetrics::fixed([width, known[1].unwrap_or(px(height))]);
+            answer.baseline = Some(px(baseline));
+            answer.contributions[0].min_content = px(40);
+            Ok(answer)
+        }
+    }
+    use LengthValue::{Auto, Keyword, Px};
+    use SizeKeyword::{FitContent, MinContent};
+    for sizing in [
+        LeafSizing::BlockText,
+        LeafSizing::Button,
+        LeafSizing::Intrinsic,
+    ] {
+        for (size, min, max, expected) in [
+            (Keyword(MinContent), Auto, Auto, [40, 48, 10]),
+            (Keyword(FitContent), Auto, Auto, [80, 32, 11]),
+            (Px(20.), Keyword(MinContent), Auto, [40, 48, 10]),
+            (Px(150.), Auto, Keyword(FitContent), [80, 32, 11]),
+        ] {
+            let mut tree = SimpleTree::default();
+            let node = tree.insert(
+                None,
+                BoxStyle {
+                    leaf_sizing: sizing,
+                    size: [size, Auto],
+                    min_size: [min, Auto],
+                    max_size: [max, Auto],
+                    ..Default::default()
+                },
+            );
+            post(&mut tree, node, Rc::new(Label));
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry());
+            let mut space = ConstraintSpace::default();
+            space.available[0] = Available::Definite(px(80));
+            job.start(node, space, Solver::Block).unwrap();
+            let Poll::Done(a) = job.step(&mut Budget::new(u32::MAX)) else {
+                panic!("expected a measured leaf")
+            };
+            let f = job.arena().get(a.root);
+            assert_eq!(
+                [f.size.width, f.size.height, f.baselines.first.unwrap()],
+                expected.map(px),
+                "{sizing:?} {size:?} {min:?} {max:?}"
+            );
+        }
+    }
+}

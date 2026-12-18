@@ -3,7 +3,7 @@ css/CSS2	18	13	0	5	0	0	3fc1a34dcbc5f5af880ead3de4f7d774f8ecb9feaafcc160a6c09cb35
 css/css-align	107	66	0	41	0	0	fc6b8518584a21126a6d587276a5b464a2c816e04d95b5270af51a5892222bbb
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	101	0	134	0	0	2530300b4228dfe1de61568a467db4412c7d86a76e7f0a6cd0b363e9194a0eb8
+css/css-flexbox	235	102	0	133	0	0	c01e15ebcb86403ef6414438a8dc6c93d471ab5917742746f00dd8660fc976b6
 css/css-grid	574	226	0	348	0	0	763bd999802a43ea5195ab86483376023c50a49d6ad9621bc62763aa6da62d19
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-sizing	100	33	0	67	0	0	2d0abda0d00aa96670cfc62737651a5181ab3776c752f2b68518239a43c6336e
@@ -134,6 +134,7 @@ css/css-flexbox/align-content-horiz-002.html
 css/css-flexbox/align-content-vert-001a.html
 css/css-flexbox/align-content-vert-001b.html
 css/css-flexbox/align-content-wrap-005.html
+css/css-flexbox/align-items-baseline-row-horz.html
 css/css-flexbox/alignment/flex-align-baseline-005.html
 css/css-flexbox/alignment/flex-align-baseline-006.html
 css/css-flexbox/alignment/flex-align-baseline-007.html

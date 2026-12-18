@@ -557,16 +557,20 @@ fn seeded_retry_accounts_for_the_inserted_text() {
     // Three words fit after whitespace collapses. Inserting one or
     // 1,025 shifts the wraps until a full-width word realigns them.
     let word = "café  ";
-    for (words, paste, realign) in [
-        (512, 1025, false),
-        (200, 1, false),
-        (144, 1, true),
-        (512, 1, false),
+    for (words, paste, wide_words, attempts) in [
+        (512, 1025, 0, 2),
+        (200, 1, 0, 2),
+        (144, 1, 256, 2),
+        // Recover the old wraps in the third or fourth window.
+        (200, 1, 490, 3),
+        (600, 1, 1400, 4),
+        // No recovery. Leave room for a final pass over the tail.
+        (512, 1, 0, 3),
+        (2900, 1, 0, 4),
+        (7600, 1, 0, 5),
     ] {
         let mut text = word.repeat(words);
-        if realign {
-            text.push_str(&"abcdefghijklmn ".repeat(256));
-        }
+        text.push_str(&"abcdefghijklmn ".repeat(wide_words));
         let mut state = plain_paragraph(&text);
         let at = 120 * word.len();
         let new_text = word.repeat(paste);
@@ -589,20 +593,19 @@ fn seeded_retry_accounts_for_the_inserted_text() {
         assert_eq!(state.lines(), plain_paragraph(&text).lines());
         let tail = text.len() - windows[0].start;
         let total: usize = windows.iter().map(|w| w.len()).sum();
-        if words == 512 && paste == 1 {
-            // A third partial pass would cover most of the tail just
-            // before the full pass. Keep the two smaller attempts.
-            assert_eq!(windows.len(), 3, "{windows:?}");
-            assert!(total <= tail + tail / 2, "{windows:?}");
-        } else {
-            assert!(windows.len() <= 2, "{windows:?}");
-        }
+        assert_eq!(windows.len(), attempts, "{windows:?}");
         assert!(total <= 2 * tail, "{windows:?}");
-        if realign {
-            assert!(total < tail / 4, "{windows:?}");
-        } else {
-            assert_eq!(windows.last().unwrap().end, text.len());
-        }
+        let full = windows.last().unwrap().end == text.len();
+        assert_eq!(full, wide_words == 0, "{windows:?}");
+        let partial = attempts - usize::from(full);
+        let spent = if full { total - tail } else { total };
+        let budget = match partial {
+            1 | 2 => tail,
+            3 => tail / 2,
+            4 => tail / 3,
+            _ => unreachable!(),
+        };
+        assert!(spent <= budget, "{windows:?}");
         assert_eq!(
             cost.new_cp_in_windows,
             windows.len() * paste * word.chars().count()

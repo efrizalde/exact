@@ -7,7 +7,9 @@
 //! moved since the last revision the published scene answers. Where one has, the live
 //! scene is projected once, and what it covers is kept until one of them moves again or a
 //! revision is taken, which the next change is measured from: an edit of anything else,
-//! and the scroll of a list, leave it standing.
+//! and the scroll of a list, leave it standing. Native bars and dialogs can also change
+//! coverage through ordinary row edits. Their scroll and target checks share a snapshot
+//! only for the same reader epoch and router state.
 use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -30,67 +32,64 @@ fn number(id: SlotId) -> u64 {
     u64::from(id.generation) << 32 | u64::from(id.slot)
 }
 
-/// The selected tab's orders, what a live scene covers and the change it was projected
-/// under, where a scroll has asked: the two orders, how long the change is, the change and
-/// the covered nodes in order. It is one list of numbers, so that a product without a
-/// router drops one empty list for it.
 #[derive(Default)]
-pub(super) struct Covered(core::cell::Cell<Vec<u64>>);
+pub(super) struct Covered {
+    /// Selected tab range, change length and contents, then covered node numbers.
+    held: core::cell::Cell<Vec<u64>>,
+    #[cfg(exact_native)]
+    input: core::cell::Cell<Option<(u64, Box<Producer>)>>,
+}
 
 impl Covered {
     /// The router has moved.
     pub fn clear(&self) {
-        self.0.take();
+        self.held.take();
+        #[cfg(exact_native)]
+        self.input.take();
     }
 
     /// A revision has been taken: the next change is measured from it.
     pub fn forget(&self) {
-        let mut held = self.0.take();
+        let mut held = self.held.take();
+        #[cfg(exact_native)]
+        self.input.take();
         held.truncate(2);
-        self.0.set(held);
+        self.held.set(held);
     }
 
     /// The selected tab's orders, read once of a router.
     #[cfg(not(exact_native))]
     fn seat(&self, read: impl FnOnce() -> core::ops::Range<u32>) -> core::ops::Range<u32> {
-        let mut held = self.0.take();
+        let mut held = self.held.take();
         if held.is_empty() {
             let seat = read();
             held.extend([seat.start, seat.end].map(u64::from));
         }
         let seat = held[0] as u32..held[1] as u32;
-        self.0.set(held);
+        self.held.set(held);
         seat
     }
 
     fn hold(&self, moved: &[u64], nodes: &BTreeSet<SlotId>) {
-        let mut held = self.0.take();
+        let mut held = self.held.take();
         held.resize(2, 0);
         held.push(moved.len() as u64);
         held.extend(moved);
         let mut nodes: Vec<_> = nodes.iter().copied().map(number).collect();
         nodes.sort_unstable();
         held.extend(nodes);
-        self.0.set(held);
-    }
-
-    #[cfg(test)]
-    pub fn is_held(&self) -> bool {
-        let held = self.0.take();
-        let is_held = held.len() > 2;
-        self.0.set(held);
-        is_held
+        self.held.set(held);
     }
 
     /// What `read` finds in the covered nodes held under `moved`, or nothing.
     fn read<T>(&self, moved: &[u64], read: impl FnOnce(&[u64]) -> T) -> Option<T> {
-        let held = self.0.take();
+        let held = self.held.take();
         let found = held.get(2..).and_then(|of| {
             let (&width, rest) = of.split_first()?;
             let (change, nodes) = rest.split_at(width as usize);
             (change == moved).then(|| read(nodes))
         });
-        self.0.set(held);
+        self.held.set(held);
         found
     }
 }
@@ -155,6 +154,50 @@ where
         covered
     }
 
+    /// A reader epoch identifies the mounted rows. Router writes (including
+    /// visit-only changes) clear coverage separately. Keep only the input
+    /// snapshot until either changes or publication advances the base.
+    #[cfg(exact_native)]
+    pub(super) fn with_input_scene<T>(
+        &self,
+        read: impl FnOnce(&exact_scene::Snapshot) -> T,
+    ) -> Option<T> {
+        let view = &self.view;
+        let session = self.session.as_ref()?;
+        // A quiet turn can dirty the host without leaving any pending rows.
+        let base = session.core().scene_base();
+        if !view.status.routed()
+            && !view.status.recovering()
+            && view.last.is_some()
+            && base.head == base.frozen.unwrap_or(base.acknowledged)
+        {
+            return Some(read(view.scene.snapshot()));
+        }
+        let cache = &view.covered.input;
+        let producer = match cache.take() {
+            Some((held, scene)) if held == base.head && view.last.is_some() => scene,
+            _ => {
+                let mut numbers = view.numbers.clone();
+                let core = session.style_reader();
+                let projected = view
+                    .sites
+                    .project::<EDITS>(&core, &view.entries, &mut numbers);
+                let tables = projected.ok()?.tables;
+                core.table_work()
+                    .count(|c| c.pending_projected += tables.items.len() as u64);
+                let mut scene =
+                    Box::new(Producer::new(view.scene.session(), view.generation).ok()?);
+                scene
+                    .walk_projection(None, alloc::borrow::Cow::Borrowed(&tables))
+                    .ok()?;
+                scene
+            }
+        };
+        let result = read(producer.snapshot());
+        cache.set(Some((base.head, producer)));
+        Some(result)
+    }
+
     fn judged(&self, id: SlotId, node: u32) -> bool {
         if !self.navigates() {
             return self.view.scene.snapshot().inert(node);
@@ -162,6 +205,12 @@ where
         #[cfg(test)]
         if self.tests.seed == Seed::PresentedScroll {
             return self.view.scene.snapshot().inert(node);
+        }
+        #[cfg(exact_native)]
+        if self.view.status.dirty() && (self.view.sites.dialogs || self.view.sites.navigation) {
+            return self
+                .with_input_scene(|scene| scene.inert(node))
+                .unwrap_or(true);
         }
         let moved = match self.view.status.dirty() {
             true => self.moved(),
@@ -314,10 +363,6 @@ where
         let core = session.style_reader();
         let reader = core.reader();
         let whole = || vec![reader.epoch()];
-        #[cfg(exact_native)]
-        if self.view.sites.dialogs || self.view.sites.navigation {
-            return whole();
-        }
         // A refused revision is published whole: its rows have left the delta.
         let change = match self.view.status.recovering() {
             true => None,

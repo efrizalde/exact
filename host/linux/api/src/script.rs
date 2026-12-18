@@ -27,9 +27,7 @@ pub(super) fn validate(
     module: &[u8],
     native: &[String],
 ) -> Result<(), String> {
-    let (motion, _) = interactions(p);
-    if motion
-        || app.world.is_some()
+    if app.world.is_some()
         || app.regions.is_some()
         || app.binding.is_some()
         || app.images.remote()
@@ -57,11 +55,20 @@ pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
 }
 
 pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), String> {
+    decode_window::<false>(bytes, presenter)
+}
+
+pub fn decode_window<const MOTION: bool>(
+    bytes: &[u8],
+    presenter: Provider,
+) -> Result<(App, Plan), String> {
     let (mut header, payload) = unpack(bytes)?;
-    if header.protocol != presenter.protocol() {
+    if header.protocol != presenter.protocol()
+        || MOTION != matches!(presenter, Provider::MotionWindow(_))
+    {
         return Err("Wrong Linux presenter for these calls".into());
     }
-    let (binding, payload) = if presenter == Provider::Documents {
+    let (binding, payload) = if presenter.base() == Provider::Documents {
         let end = payload
             .iter()
             .position(|&b| b == b'\n')
@@ -85,5 +92,5 @@ pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), Stri
         Some(binding) => Payload::Documents(binding, module.to_owned()),
         None => Payload::Script(module.to_owned()),
     });
-    Ok((validate_header::<false, true>(header, &plan)?, plan))
+    Ok((validate_header::<MOTION, true>(header, &plan)?, plan))
 }

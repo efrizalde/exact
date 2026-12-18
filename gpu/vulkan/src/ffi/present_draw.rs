@@ -11,7 +11,7 @@ use exact_gpu_device::Size;
 use std::collections::BTreeMap;
 
 /// Pre-compiled, `spirv-val`-verified vertex shader (`vs_main`): selects one of four
-/// affine UV rotations (`0°/90°/180°/270°`) via `firstVertex = rotation * 3`.
+/// affine UV rotations (`0°/90°/180°/270°`) via `firstVertex = lookup * 3`.
 pub(crate) const PRESENT_VS_SPV: &[u32] = &[
     119734787, 66304, 28, 89, 0, 131089, 1, 393227, 1, 1280527431, 1685353262, 808793134, 0,
     196622, 0, 1, 589839, 0, 39, 1834972022, 7235937, 29, 32, 34, 36, 327752, 8, 0, 35, 0, 327752,
@@ -57,7 +57,7 @@ pub(crate) const PRESENT_FS_SPV: &[u32] = &[
     22, 32, 65789, 65592,
 ];
 
-/// Clockwise pre-rotation applied by the Vulkan presentation engine (`LLP 1187.001 B3/V5`).
+/// Clockwise pre-rotation promised by the application (`LLP 1187.001 B3/V5`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub(crate) enum PresentRotation {
@@ -96,9 +96,10 @@ impl PresentRotation {
         }
     }
 
-    /// `firstVertex` selecting this rotation inside [`PRESENT_VS_SPV`].
+    /// Each destination pixel looks up its source, so the UVs turn the opposite way.
     pub(crate) fn first_vertex(self) -> u32 {
-        (self as u32) * 3
+        let inverse = (4 - self as u32) % 4;
+        inverse * 3
     }
 }
 
@@ -508,61 +509,40 @@ mod tests {
 
     #[test]
     fn present_rotation_maps_supported_transforms_and_refuses_mirrors() {
+        use PresentRotation::*;
         use vk::SurfaceTransformFlagsKHR as T;
-        assert_eq!(
-            PresentRotation::from_transform(T::IDENTITY),
-            Some(PresentRotation::Deg0)
-        );
-        assert_eq!(
-            PresentRotation::from_transform(T::INHERIT),
-            Some(PresentRotation::Deg0)
-        );
-        assert_eq!(
-            PresentRotation::from_transform(T::ROTATE_90),
-            Some(PresentRotation::Deg90)
-        );
-        assert_eq!(
-            PresentRotation::from_transform(T::ROTATE_180),
-            Some(PresentRotation::Deg180)
-        );
-        assert_eq!(
-            PresentRotation::from_transform(T::ROTATE_270),
-            Some(PresentRotation::Deg270)
-        );
-        assert_eq!(PresentRotation::from_transform(T::HORIZONTAL_MIRROR), None);
-        assert_eq!(
-            PresentRotation::from_transform(T::HORIZONTAL_MIRROR_ROTATE_90),
-            None
-        );
-        assert_eq!(
-            PresentRotation::from_transform(T::HORIZONTAL_MIRROR_ROTATE_180),
-            None
-        );
-        assert_eq!(
-            PresentRotation::from_transform(T::HORIZONTAL_MIRROR_ROTATE_270),
-            None
-        );
 
         let logical = Size {
             width: 800,
             height: 400,
         };
-        assert_eq!(PresentRotation::Deg0.chain_extent(logical), logical);
-        assert_eq!(PresentRotation::Deg180.chain_extent(logical), logical);
-        assert_eq!(
-            PresentRotation::Deg90.chain_extent(logical),
-            Size {
-                width: 400,
-                height: 800
-            }
-        );
-        assert_eq!(
-            PresentRotation::Deg270.chain_extent(logical),
-            Size {
-                width: 400,
-                height: 800
-            }
-        );
+        let swapped = Size {
+            width: 400,
+            height: 800,
+        };
+        // Source corners sampled at (0, 0) by the four triangles in PRESENT_VS_SPV.
+        let origins = ["top left", "top right", "bottom right", "bottom left"];
+        for (transform, turn, size, origin) in [
+            (T::IDENTITY, Deg0, logical, "top left"),
+            (T::INHERIT, Deg0, logical, "top left"),
+            (T::ROTATE_90, Deg90, swapped, "bottom left"),
+            (T::ROTATE_180, Deg180, logical, "bottom right"),
+            (T::ROTATE_270, Deg270, swapped, "top right"),
+        ] {
+            assert_eq!(PresentRotation::from_transform(transform), Some(turn));
+            assert_eq!(turn.chain_extent(logical), size);
+            let first = turn.first_vertex();
+            assert_eq!(first % 3, 0);
+            assert_eq!(origins[(first / 3) as usize], origin, "{turn:?}");
+        }
+        for mirror in [
+            T::HORIZONTAL_MIRROR,
+            T::HORIZONTAL_MIRROR_ROTATE_90,
+            T::HORIZONTAL_MIRROR_ROTATE_180,
+            T::HORIZONTAL_MIRROR_ROTATE_270,
+        ] {
+            assert_eq!(PresentRotation::from_transform(mirror), None);
+        }
         assert_eq!(PRESENT_VS_SPV[0], 0x0723_0203);
         assert_eq!(PRESENT_FS_SPV[0], 0x0723_0203);
     }

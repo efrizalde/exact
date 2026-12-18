@@ -250,9 +250,7 @@ fn mark_in(line: &str, launch: &str) -> Option<Result<Mark>> {
     })
 }
 
-/// The phone a person named, and the one command the tool runs on it.
 struct Phone {
-    xcrun: PathBuf,
     device: String,
     wait: Duration,
 }
@@ -261,8 +259,8 @@ impl Phone {
     /// Launches an installed product with its console attached and reads its one mark, both
     /// streams to their end. The app ends itself after it, which ends the command; the
     /// command is ended here only when it outlasts the wait. Nothing it prints is repeated.
-    fn launch(&self, bundle: &str, launch: &str) -> Result<Mark> {
-        let mut child = tool_command(&self.xcrun)
+    fn launch(&self, mut xcrun: std::process::Command, bundle: &str, launch: &str) -> Result<Mark> {
+        let mut child = xcrun
             .args(["devicectl", "device", "process", "launch", "--device"])
             .arg(&self.device)
             .args(["--terminate-existing", "--console", bundle])
@@ -482,15 +480,15 @@ fn device_core(core: &str, seed: &str) -> Result<Outcome> {
         ));
     }
     let phone = Phone {
-        xcrun: "xcrun".into(),
         device: identifier(std::env::var(PHONE).ok())?,
         wait: Duration::from_secs(60),
     };
     let load = load()?;
-    let reading = read(|arm, name| match arm {
-        Arm::Core => phone.launch(core, name),
-        Arm::Current => phone.launch(seed, name),
-    })?;
+    let bundle = |arm| match arm {
+        Arm::Core => core,
+        Arm::Current => seed,
+    };
+    let reading = read(|arm, name| phone.launch(tool_command("xcrun"), bundle(arm), name))?;
     let mut outcome = Outcome::new(
         json!({"hostLoadAverage": load, "launchProxy": reading, "lines": lines_of(load, &reading)}),
         "The pair's launch was read on the phone.",

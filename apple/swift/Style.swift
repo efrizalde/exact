@@ -28,6 +28,26 @@ final class SceneScroll: SceneScrollBase {
     super.layoutSubviews()
     if hasClipMask { host?.clip(UInt32(tag), self) }
   }
+  // A pop can place UIKit's edge below the retained rows. Move only scene layers,
+  // keeping their order, including backgrounds on wrappers without a view.
+  func lowerBarContent() {
+    guard let host, let snapshot = host.snapshot, let stack = layer.sublayers else { return }
+    var pending = snapshot.children(UInt32(tag))
+    var content = Set<CALayer>()
+    while let id = pending.popLast() {
+      content.formUnion(outerShadowLayers(host, id))
+      if let backing = host.layers[id] { content.insert(backing) }
+      if let view = host.views[id] {
+        content.insert(view.layer)
+      } else {
+        pending += snapshot.children(id)
+      }
+    }
+    if stack.prefix(while: content.contains).count == content.count { return }
+    for item in stack.reversed() where content.contains(item) {
+      layer.insertSublayer(item, at: 0)
+    }
+  }
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
   }
@@ -65,6 +85,7 @@ class SceneBox: UIView {
     sceneHit(self, point, event)
   }
 }
+@MainActor
 private func sceneHitChild(
   _ view: UIView, _ child: UIView, _ point: CGPoint, _ event: UIEvent?,
   _ scrollSurface: inout UIView?
@@ -93,6 +114,7 @@ private func sceneHitChild(
   }
   return nil
 }
+@MainActor
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   #if VISUAL_STYLE
     guard cssCanTraverse(view) else { return nil }
@@ -135,6 +157,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
         #endif
       }
       if view is SceneBox || view is UILabel,
+        !(inside && !clipped && hasMenuInteraction(view)),
         node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
           && !hasGestureBridge(view)
       {
@@ -142,7 +165,10 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
       }
     }
   #endif
-  if let box = view as? SceneBox, let host = box.host, let n = host.snapshot?.node(UInt32(box.tag)),
+  if isInlineLabel(view) { return nil }
+  if let box = view as? SceneBox, let host = box.host,
+    let n = host.snapshot?.node(UInt32(box.tag)),
+    !(inside && !clipped && hasMenuInteraction(view)),
     n.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
       && !hasGestureBridge(box)
   {
@@ -154,6 +180,11 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
     return inside ? view : nil
   #endif
 }
+@MainActor func needsFullscreenBackdrop(_ host: SessionView, _ id: UInt32) -> Bool {
+  guard let paint: ExactScenePaint = host.snapshot?.row(id, .paint) else { return true }
+  return paint.background_light & 255 != 255 || paint.background_dark & 255 != 255
+}
+
 extension SessionView {
   #if HOVER
     func acceptsPointerInput(_ view: UIView, _ node: ExactSceneNode) -> Bool {
@@ -717,12 +748,15 @@ private func presentsTransforms<T: UIView>(_: T) -> Bool { false }
 @inline(__always)
 private func boxShadowFaceHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)
+private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
+@inline(__always)
 private func refreshBoxShadowAppearanceHook<T: UIView>(_: T) {}
 @inline(__always)
 private func refreshMotionAppearanceHook<T: UIView>(_: T) {}
 @inline(__always)
 private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
+@inline(__always) private func isInlineLabel<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func localDropHit<T: UIView>(_: T, clipped: Bool) -> Bool? { nil }
 @inline(__always) private func resolvingLocalDrop<T: UIView>(_: T) -> Bool { false }
 
@@ -754,3 +788,4 @@ private func adjustSidebarPaint<T: UIView>(_: T, _: UInt32, _: inout ExactSceneP
 @inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {
   width
 }
+@MainActor @inline(__always) private func hasMenuInteraction<T: UIView>(_: T) -> Bool { false }

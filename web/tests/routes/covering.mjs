@@ -667,7 +667,7 @@ ${rowPane}`)});
       const dir = join(root,'sites',fixture,'release');
       const html = readFileSync(join(dir,'index.html'),'utf8');
       assert.ok(html.includes('function stamp('),'the fixture has a live router');
-      assert.ok(!html.includes('if(!url&&published&&current().router===nav'),'a slot-free route ships no stamp comparison');
+      assert.ok(!html.includes('if(!url&&published&&record?.router===nav'),'a slot-free route ships no stamp comparison');
     };
     check('slot-free');
     assert.throws(()=>check('private-visit'),

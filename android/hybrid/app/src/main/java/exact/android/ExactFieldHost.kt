@@ -1,6 +1,7 @@
 package exact.android
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -148,6 +149,7 @@ internal class ExactFieldHost(
         var widthPx: Int = -1
         var heightPx: Int = -1
         var bgColor: Int = 0
+        var bgColorSet: Boolean = false
         var radiusPx: Float = -1f
         var borderPx: Int = -1
         var borderColor: Int = 0
@@ -887,7 +889,7 @@ internal class ExactFieldHost(
             binding.hintColor = hColor
             edit.setHintTextColor(hColor)
         }
-        val bg = if (node.bgColor != 0) node.bgColor else if (darkMode) 0xFF1E293B.toInt() else 0xFFF1F5F9.toInt()
+        val bg = resolveFieldBackground(node, darkMode)
         val rad = node.radiusTL * density
         val bPx = if (node.borderTop > 0f && node.borderColorTop != 0) {
             (node.borderTop * density).roundToInt().coerceAtLeast(1)
@@ -895,7 +897,8 @@ internal class ExactFieldHost(
             0
         }
         val bColor = if (bPx > 0) node.borderColorTop else 0
-        if (binding.bgColor != bg || binding.radiusPx != rad || binding.borderPx != bPx || binding.borderColor != bColor) {
+        if (!binding.bgColorSet || binding.bgColor != bg || binding.radiusPx != rad || binding.borderPx != bPx || binding.borderColor != bColor) {
+            binding.bgColorSet = true
             binding.bgColor = bg
             binding.radiusPx = rad
             binding.borderPx = bPx
@@ -1267,6 +1270,12 @@ internal class ExactFieldHost(
         private const val SPELLING_OFF_BIT = 1 shl 16
         private const val SECURE_BIT = 1 shl 17
         private const val PLACEHOLDER_COLOURED_BIT = 1 shl 18
+
+        internal fun resolveFieldBackground(node: SceneNode, darkMode: Boolean): Int = when {
+            (node.bgColor ushr 24) != 0 -> node.bgColor
+            node.isFieldBare -> Color.TRANSPARENT
+            else -> if (darkMode) 0xFF1E293B.toInt() else 0xFFF1F5F9.toInt()
+        }
 
         internal fun clampSelectionUtf16(text: String, offset: Int): Int {
             val clamped = offset.coerceIn(0, text.length)

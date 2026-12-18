@@ -79,6 +79,14 @@ func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {
 func scheduleModalBoundsSyncHook(_ view: SessionView) {
   view.scheduleModalBoundsSync()
 }
+@MainActor @inline(__always)
+func isRefreshControlHook(_: SessionView, _ view: UIView) -> Bool {
+  view is UIRefreshControl
+}
+@MainActor
+func routeInitialDetent(_: SessionView, _ route: UInt32)
+  -> UISheetPresentationController.Detent.Identifier?
+{ route == 5 ? .large : nil }
 
 final class SessionView: UIView {
   var reportedColumns: [CGRect] = []
@@ -120,7 +128,7 @@ final class SessionView: UIView {
   func accessibleContent(_ root: UInt32?) -> [Any] { [] }
   func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController
     .Detent]?
-  { nil }
+  { route == 5 ? [.medium(), .large()] : nil }
   func publishWindowActivity() {}
   func drainWindowIntents() {}
   func syncSplitColumns(
@@ -138,48 +146,6 @@ final class SessionView: UIView {
   }
   func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
   func teardownSplitColumns(_ outlet: UInt32) {}
-}
-
-final class InteractivePopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
-  func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?)
-    -> TimeInterval
-  { 0.25 }
-  func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
-    guard let fromView = transitionContext.view(forKey: .from),
-      let toView = transitionContext.view(forKey: .to)
-    else {
-      transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
-      return
-    }
-    let container = transitionContext.containerView
-    container.insertSubview(toView, belowSubview: fromView)
-    let width = container.bounds.width
-    UIView.animate(
-      withDuration: transitionDuration(using: transitionContext),
-      animations: { fromView.frame.origin.x = width },
-      completion: { _ in
-        let completed = !transitionContext.transitionWasCancelled
-        if !completed { fromView.frame.origin.x = 0 }
-        transitionContext.completeTransition(completed)
-      })
-  }
-}
-
-extension SessionView {
-  func navigationController(
-    _ navigationController: UINavigationController,
-    animationControllerFor operation: UINavigationController.Operation,
-    from fromVC: UIViewController,
-    to toVC: UIViewController
-  ) -> UIViewControllerAnimatedTransitioning? {
-    operation == .pop ? interactiveAnimator : nil
-  }
-  func navigationController(
-    _ navigationController: UINavigationController,
-    interactionControllerFor animationController: UIViewControllerAnimatedTransitioning
-  ) -> UIViewControllerInteractiveTransitioning? {
-    interactiveDriver
-  }
 }
 
 @main
@@ -1216,7 +1182,28 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       writeReport(failures: failures)
       return
     }
+    if shouldRun("bar_refresh") {
+      await Self.runBarRefresh(
+        host: host, home: home, check: check,
+        waitUntil: { timeoutMs, pred in await waitUntil(timeoutMs: timeoutMs, pred) })
+      if CommandLine.arguments.contains("--only=bar_refresh") {
+        writeReport(failures: failures)
+        return
+      }
+    }
+    if shouldRun("detent_order") {
+      await Self.checkLargeFirstDetents(
+        host: host, home: home, check: check,
+        waitUntil: { timeoutMs, pred in await waitUntil(timeoutMs: timeoutMs, pred) })
+      await drainPendingMainTurns()
+      if CommandLine.arguments.contains("--only=detent_order") {
+        writeReport(failures: failures)
+        return
+      }
+    }
     if shouldRun("present") || shouldRun("detent_layout") {
+      recorder.calls.removeAll()
+      host.takeCount = 0
       let snap = Snapshot()
       snap.all = [100, 10, 20]
       snap.entries = [home, sheet]
@@ -1228,7 +1215,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         check(false, "presentEntries threw: \(error)")
       }
       _ = await waitUntil(timeoutMs: 1200) {
-        host.modals.navigation[2]?.viewIfLoaded?.window != nil && !recorder.calls.isEmpty
+        host.modals.navigation[2]?.viewIfLoaded?.window != nil
+          && recorder.calls.contains { $0.group == 2 }
       }
       await drainPendingMainTurns()
 

@@ -25,6 +25,21 @@ impl Drive {
     pub fn encode(&self) -> Vec<u8> {
         data::encode(self)
     }
+    fn check_pins(&self, start: Tick) -> Result<(), String> {
+        let Some(first) = self.pins.first() else {
+            return Err("The replay has no checkpoint. Add \
+                `.expect(exact_game_scenario::Expect::pin(Default::default()))` \
+                after the last step in `drive()` to compare that tick across targets."
+                .into());
+        };
+        if first.tick < start || self.pins.windows(2).any(|p| p[0].tick >= p[1].tick) {
+            return Err(format!(
+                "Place replay pins at distinct, increasing ticks starting at tick {} or later.",
+                start.0
+            ));
+        }
+        Ok(())
+    }
     fn push(&mut self, enqueue: Tick, player: Player, kind: InputKind) {
         let event = InputEvent {
             at: enqueue,
@@ -141,6 +156,7 @@ impl Scenario {
                 Line::Expect(_) => {}
             }
         }
+        drive.check_pins(Tick(0))?;
         Ok(drive)
     }
 }
@@ -241,12 +257,7 @@ fn continue_drive(
     drive: &Drive,
     load: Option<Load>,
 ) -> Result<Vec<DriveHash>, String> {
-    if drive.pins.is_empty()
-        || drive.pins.windows(2).any(|p| p[0].tick >= p[1].tick)
-        || drive.pins.first().is_some_and(|p| p.tick < sim.tick())
-    {
-        return Err("drive pins must be nonempty and increasing; add ordered ticks".into());
-    }
+    drive.check_pins(sim.tick())?;
     if drive.inputs.windows(2).any(|p| p[0].enqueue > p[1].enqueue) {
         return Err("drive inputs must be ordered by enqueue tick; order the script".into());
     }

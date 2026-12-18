@@ -38,7 +38,7 @@ where
         let Some(session) = self.session.as_ref() else {
             return Ok(());
         };
-        if !self.view.status.ready(session.core()) {
+        if !self.view.status.has_scene(session.core()) {
             return Ok(());
         }
         for id in session.virtualized_list_slots() {
@@ -177,12 +177,20 @@ where
         Verdict::Accepted
     }
 
-    pub(crate) fn horizontal_scroll(style: &exact_core::style_ir::ComputedStyle) -> bool {
-        // A horizontal scrollport can contain a single row in a block.
-        // Overflow codes 2 and 3 mean scroll and auto respectively.
-        matches!(style.overflow, [2 | 3, 0 | 1 | 4])
-            || (style.display == exact_core::style_ir::Display::Flex
-                && style.flex_direction == exact_core::style_ir::FlexDirection::Row)
+    /// The axis of a scalar host observation (LLP 1172.002 E7). A measured
+    /// list reports its vertical window even when a row overflows sideways.
+    pub fn reports_scroll_x(&self, node: u32) -> bool {
+        let listener = || {
+            let session = self.session.as_ref()?;
+            let id = self.view.numbers.resolve(&session.reader(), node)?;
+            session.handler(id, exact_plan::EventKind::Scroll)?;
+            if SELECT & exact_core_plan::WINDOWS != 0 && session.window_position(id).is_some() {
+                return None;
+            }
+            session.core().computed_style(id)
+        };
+        SELECT & exact_core_plan::SCROLL_ACTIONS != 0
+            && listener().is_some_and(|s| s.horizontal_scroll())
     }
 
     pub(super) fn scroll_event(
@@ -396,6 +404,7 @@ where
                             .as_mut()
                             .unwrap()
                             .observe_native_offset(id, shown.offset);
+                        self.view.forget_frames();
                     }
                     let dispatched = self.scroll_action(id, offset, shown, false, writes)?;
                     #[cfg(not(exact_native))]
@@ -420,7 +429,7 @@ where
         let extended = core.layout_extended(id);
         let port = layout.scroll_port(extended);
         let style = core.computed_style(id).ok_or(Verdict::AppRefused)?;
-        let horizontal = Self::horizontal_scroll(&style);
+        let horizontal = style.horizontal_scroll();
         // A host reports its adjusted range. For a command or an offset alone,
         // use the reachable overflow and end padding in the published document.
         let maximum = if let Some(maximum) = native_maximum {
@@ -472,26 +481,22 @@ where
             offset
         };
         self.view.numbers.remember_offset(id, reported);
-        let position = ScrollPosition { offset, maximum };
-        let prior_action = self.scroll_action(
-            id,
-            previous,
-            ScrollPosition {
-                offset: reported,
-                ..position
-            },
-            horizontal,
-            writes,
-        )?;
+        if previous != reported {
+            self.view.forget_frames();
+        }
+        let observed = ScrollPosition {
+            offset: reported,
+            maximum,
+        };
+        let prior_action = self.scroll_action(id, previous, observed, horizontal, writes)?;
         #[cfg(exact_native)]
         let _ = prior_action;
         Ok(Some(ScrollOutcome {
-            position,
+            position: ScrollPosition { offset, maximum },
             #[cfg(not(exact_native))]
             prior_action,
             #[cfg(not(exact_native))]
-            scrollend_generation: scrollend_generation
-                .filter(|_| previous.max(0.) != position.offset),
+            scrollend_generation: scrollend_generation.filter(|_| previous.max(0.) != offset),
         }))
     }
 
@@ -503,10 +508,7 @@ where
         horizontal: bool,
         writes: &mut Vec<Write>,
     ) -> Result<bool, Verdict> {
-        if const { SELECT & exact_core_plan::SCROLL_ACTIONS == 0 } {
-            return Ok(false);
-        }
-        if previous == position.offset {
+        if const { SELECT & exact_core_plan::SCROLL_ACTIONS == 0 } || previous == position.offset {
             return Ok(false);
         }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
@@ -521,13 +523,8 @@ where
         };
         let (x, y) = (Value::Number(left), Value::Number(top));
         // Contract accepts the two offsets and an optional trailing ScrollEvent.
-        let arity = self
-            .plan
-            .action(handler.action)
-            .params
-            .len
-            .saturating_sub(handler.args.len);
-        let record = if arity == 3 {
+        let params = self.plan.action(handler.action).params.len;
+        let record = if params.checked_sub(handler.args.len) == Some(3) {
             let port = session.core().scroll_port(id).ok_or(Verdict::Dropped)?;
             let (w, h) = (f64::from(port.width), f64::from(port.height));
             let (key, within) = session
@@ -546,16 +543,13 @@ where
         } else {
             None
         };
-        #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
         let verdict = match record {
             Some(record) => self.deliver_action_args(id, kind, &[x, y, record], writes),
             None => self.deliver_action_args(id, kind, &[x, y], writes),
         };
-        if verdict == Verdict::Accepted {
-            Ok(true)
-        } else {
-            Err(verdict)
+        match verdict {
+            Verdict::Accepted => Ok(true),
+            other => Err(other),
         }
     }
 
@@ -597,6 +591,8 @@ where
                     self.log.refused.push((self.recorded(), reason));
                     Verdict::CommitRefused
                 })?;
+            // A window can move within the mounted rows without a scene edit.
+            self.view.forget_frames();
             self.view.status.changed(false);
             let reached_kind = if frame.reached_start {
                 Some(exact_plan::EventKind::Reachstart)

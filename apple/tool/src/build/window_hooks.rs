@@ -32,36 +32,163 @@ pub(super) fn route_detent_specs(plan: &exact_plan::Plan) -> Vec<(u32, Vec<Strin
         .collect()
 }
 
-fn swift_detent_expr(word: &str, route: u32, idx: usize) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetentKind {
+    FitContent,
+    Points,
+    Fraction,
+    Large,
+}
+
+struct SwiftDetent {
+    expr: String,
+    identifier: String,
+    kind: DetentKind,
+    value: f64,
+    declared: usize,
+}
+
+fn swift_detent_spec(word: &str, route: u32, idx: usize) -> Option<SwiftDetent> {
     if word == "medium" {
-        return Some(".medium()".into());
+        return Some(SwiftDetent {
+            expr: ".medium()".into(),
+            identifier: ".medium".into(),
+            kind: DetentKind::Fraction,
+            value: 50.0,
+            declared: idx,
+        });
     }
     if word == "large" {
-        return Some(".large()".into());
+        return Some(SwiftDetent {
+            expr: ".large()".into(),
+            identifier: ".large".into(),
+            kind: DetentKind::Large,
+            value: 100.0,
+            declared: idx,
+        });
     }
     if word == "fit-content" {
-        return Some(format!(
-            ".custom(identifier: .init(\"exact.route.{route}.fit.{idx}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
-        ));
+        let id = format!("exact.route.{route}.fit.{idx}");
+        return Some(SwiftDetent {
+            expr: format!(
+                ".custom(identifier: .init(\"{id}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
+            ),
+            identifier: format!(".init(\"{id}\")"),
+            kind: DetentKind::FitContent,
+            value: 0.0,
+            declared: idx,
+        });
     }
     if let Some(pct) = word.strip_suffix('%') {
         if let Ok(v) = pct.parse::<f64>() {
             if v.is_finite() && v > 0.0 && v <= 100.0 {
+                let id = format!("exact.route.{route}.pct.{idx}");
                 let frac = v / 100.0;
-                return Some(format!(
-                    ".custom(identifier: .init(\"exact.route.{route}.pct.{idx}\")) {{ ctx in max(1, ctx.maximumDetentValue * CGFloat({frac:e})) }}"
-                ));
+                return Some(SwiftDetent {
+                    expr: format!(
+                        ".custom(identifier: .init(\"{id}\")) {{ ctx in max(1, ctx.maximumDetentValue * CGFloat({frac:e})) }}"
+                    ),
+                    identifier: format!(".init(\"{id}\")"),
+                    kind: if v >= 100.0 {
+                        DetentKind::Large
+                    } else {
+                        DetentKind::Fraction
+                    },
+                    value: v,
+                    declared: idx,
+                });
             }
         }
     }
     if let Ok(h) = word.parse::<f64>() {
         if h.is_finite() && h > 0.0 {
-            return Some(format!(
-                ".custom(identifier: .init(\"exact.route.{route}.pt.{idx}\")) {{ ctx in min(max(1, CGFloat({h:e})), ctx.maximumDetentValue) }}"
-            ));
+            let id = format!("exact.route.{route}.pt.{idx}");
+            return Some(SwiftDetent {
+                expr: format!(
+                    ".custom(identifier: .init(\"{id}\")) {{ ctx in min(max(1, CGFloat({h:e})), ctx.maximumDetentValue) }}"
+                ),
+                identifier: format!(".init(\"{id}\")"),
+                kind: DetentKind::Points,
+                value: h,
+                declared: idx,
+            });
         }
     }
     None
+}
+
+/// Sort comparable detents into UIKit's ascending height order, giving `medium` a nominal 50%
+/// sort key and always placing `large` (and `100%`) last without reordering cross-kind detents
+/// across one another. Reports the first declared detent's identifier when sorting moves it out
+/// of index 0 (`LLP 1212`, `P18`). Actual system detent heights and availability remain UIKit's.
+fn ordered_route_detents(route: u32, words: &[String]) -> Option<(Vec<String>, Option<String>)> {
+    let mut specs: Vec<SwiftDetent> = words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| swift_detent_spec(w, route, i))
+        .collect();
+    if specs.is_empty() {
+        return None;
+    }
+    let first_declared = specs[0].declared;
+    let first_id = specs[0].identifier.clone();
+    let non_large_kind = specs
+        .iter()
+        .find(|s| s.kind != DetentKind::Large)
+        .map(|s| s.kind);
+    let comparable = non_large_kind.map_or(true, |kind| {
+        specs
+            .iter()
+            .all(|s| s.kind == DetentKind::Large || s.kind == kind)
+    });
+    if comparable {
+        specs.sort_by(|a, b| {
+            (a.kind == DetentKind::Large)
+                .cmp(&(b.kind == DetentKind::Large))
+                .then_with(|| a.value.total_cmp(&b.value))
+                .then_with(|| a.declared.cmp(&b.declared))
+        });
+    } else {
+        specs.sort_by(|a, b| {
+            (a.kind == DetentKind::Large)
+                .cmp(&(b.kind == DetentKind::Large))
+                .then_with(|| a.declared.cmp(&b.declared))
+        });
+    }
+    let initial = (specs[0].declared != first_declared).then_some(first_id);
+    let exprs = specs.into_iter().map(|s| s.expr).collect();
+    Some((exprs, initial))
+}
+
+/// Emit module-scope `routeInitialDetent` hook when any route's first declared detent
+/// is not its shortest ascending UIKit detent (`P9`: omitted when unused).
+pub(super) fn emit_initial_detent_hook(
+    out: &mut String,
+    window_host: bool,
+    route_detents: &[(u32, Vec<String>)],
+) {
+    if !window_host {
+        return;
+    }
+    let cases: Vec<String> = route_detents
+        .iter()
+        .filter_map(|(route, words)| {
+            let (_, Some(initial)) = ordered_route_detents(*route, words)? else {
+                return None;
+            };
+            Some(format!("  case {route}: return {initial}"))
+        })
+        .collect();
+    if cases.is_empty() {
+        return;
+    }
+    out.push_str(
+        "@MainActor func routeInitialDetent(_ view: SessionView, _ route: UInt32) -> UISheetPresentationController.Detent.Identifier? {\n  switch route {\n",
+    );
+    for line in cases {
+        let _ = writeln!(out, "{line}");
+    }
+    out.push_str("  default: return nil\n  }\n}\n");
 }
 
 #[cfg(test)]
@@ -154,13 +281,8 @@ pub(super) fn emit_session_hooks(
         let cases: Vec<String> = route_detents
             .iter()
             .filter_map(|(route, words)| {
-                let exprs: Vec<String> = words
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, w)| swift_detent_expr(w, *route, i))
-                    .collect();
-                (!exprs.is_empty())
-                    .then(|| format!("    case {route}: return [{}]", exprs.join(", ")))
+                let (exprs, _) = ordered_route_detents(*route, words)?;
+                Some(format!("    case {route}: return [{}]", exprs.join(", ")))
             })
             .collect();
         if cases.is_empty() {
@@ -317,6 +439,9 @@ pub(crate) struct OwnerPolicy {
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
+    pub chain: bool,
+    pub vertical_bar: bool,
+    pub view_geometry: bool,
     pub regions: bool,
     pub inspector: bool,
     pub search_detail: bool,
@@ -325,9 +450,21 @@ pub(crate) struct OwnerPolicy {
     pub scroll_credit: bool,
     pub reorder_credit: bool,
     pub element_scroll: bool,
+    pub scroll_policy: bool,
+    pub view_margins: bool,
+    pub controller_margins: bool,
+    pub scroll_geometry: bool,
     pub scroll_indicators: bool,
+    pub scroll_changes: bool,
     pub scroll_completion: bool,
     pub routed: bool,
+}
+
+fn fitted_routes(specs: &[(u32, Vec<String>)]) -> impl Iterator<Item = u32> + '_ {
+    specs
+        .iter()
+        .filter(|(_, stops)| stops.iter().any(|stop| stop == "fit-content"))
+        .map(|(route, _)| *route)
 }
 
 pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
@@ -341,7 +478,8 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         .and_then(|b| crate::selection::literal_string(plan, b.expr));
     use exact_schema::StyleId::{self, PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
     let region = exact_kernel_style::style::env::reads_local_region;
-    let regions = crate::selection::style_reads(plan, |_, _, s| region(s));
+    let regions = crate::selection::geometry_observations(plan, true)
+        || crate::selection::style_reads(plan, |_, _, s| region(s));
     let reads_local = |s: &str| {
         crate::selection::reads_local_safe_area(s)
             || s.contains("--exact-keyboard-inset-bottom")
@@ -386,7 +524,9 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             }
             clear && scroll
         });
-    let scroll_credit = clear_scroll || safe_padding;
+    let scroll_credit = clear_scroll
+        || safe_padding
+        || crate::selection::native_property(plan, &[exact_schema::PropId::ScrollContentInset]);
     let reorder_credit = scroll_credit
         && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor]);
     let arrangement = routed
@@ -396,6 +536,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                 && crate::selection::literal_string(plan, b.expr) == Some("arranged-panes")
         });
     let inspector = !plan.route_inspectors.is_empty();
+    let keyboard_reader = exact_core_plan::geometry_keyboard(plan);
     let owner_keyboard = inspector
         || routed
             && (crate::selection::header_search(plan)
@@ -403,19 +544,52 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                     b.kind == exact_plan::BindingKind::Style
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
+    let chain = crate::selection::native_chain(plan);
+    let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
+    let scroll_policy =
+        crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
+        chain,
+        vertical_bar,
+        view_geometry: exact_core_plan::geometry_view(plan)
+            || crate::selection::view_region_styles(plan),
         arrangement,
-        enabled: arrangement || widget.is_some() || local || owner_keyboard || clear_scroll,
+        scroll_policy,
+        controller_margins: crate::selection::native_property(
+            plan,
+            &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
+        ),
+        view_margins: crate::selection::native_property(
+            plan,
+            &exact_schema::safe_area::MARGIN_PROPERTIES,
+        ),
+        enabled: chain
+            || vertical_bar
+            || scroll_policy
+            || arrangement
+            || widget.is_some()
+            || local
+            || owner_keyboard
+            || keyboard_reader
+            || clear_scroll
+            || crate::selection::geometry_observations(plan, false)
+            // Fitted sheets need the controller's safe area before their content resizes.
+            || fitted_routes(&route_detent_specs(plan)).next().is_some(),
         regions,
         routed,
-        owner_keyboard,
+        owner_keyboard: owner_keyboard || keyboard_reader,
         inspector,
         search_detail: owner_keyboard
             && plan.bindings.iter().any(|b| {
                 b.kind == exact_plan::BindingKind::Prop
                     && b.id == exact_schema::PropId::SearchResultsPlacement as u16
             }),
+        scroll_geometry: crate::selection::geometry_scroll(plan),
         scroll_indicators: crate::selection::scroll_indicators(plan),
+        scroll_changes: plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Scroll),
         scroll_completion: plan
             .handlers
             .iter()
@@ -426,11 +600,29 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         reorder_credit,
         element_scroll: exact_core_link::plan_uses_element_scroll(plan),
         keep_height: owner_keyboard
+            || (routed && keyboard_reader)
             || matches!(widget, Some("overlays-content" | "resizes-visual")),
     }
 }
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
+    // Only the native scene catalogue declares the margin tables these writers read.
+    let reloaded_margins = hooks.native_hints && (hooks.resident || hooks.development);
+    if hooks.window_host && (hooks.owner.controller_margins || reloaded_margins) {
+        out.push_str(include_str!("../../../swift/ControllerMargins.swift"));
+    }
+    if hooks.owner.view_margins || reloaded_margins {
+        out.push_str(include_str!("../../../swift/ViewMargins.swift"));
+    }
+    if hooks.owner.view_geometry && !hooks.canvas {
+        out.push_str(include_str!("../../../swift/ViewGeometry.swift"));
+    }
+    if hooks.owner.chain || hooks.owner.vertical_bar {
+        out.push_str(&format!(
+            "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
+            hooks.owner.chain, hooks.owner.vertical_bar
+        ));
+    }
     if !hooks.chrome_badges {
         no_chrome_badges(out);
     }
@@ -488,16 +680,24 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.owner.regions && hooks.window_host {
         out.push_str("@MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }\n");
     }
-    if hooks.owner.owner_keyboard && hooks.window_host {
+    if owner && hooks.window_host {
         out.push_str(
-            r#"@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
-@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
-  reportSearchKeyboards(view)
+            r#"@MainActor func refreshMountedOwners(_ view: SessionView) {
   for controller in view.controllers.values {
     if let content = controller.viewIfLoaded as? SceneContent, content.window != nil {
       view.scheduleOwnerReport(content)
     }
   }
+}
+"#,
+        );
+    }
+    if hooks.owner.owner_keyboard && hooks.window_host {
+        out.push_str(
+            r#"@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
+@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
+  reportSearchKeyboards(view)
+  refreshMountedOwners(view)
 }
 "#,
         );
@@ -546,8 +746,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         }
         out.push_str(r#"@MainActor func usesScrollPadding(_ view: SessionView) -> Bool { true }
 @MainActor func stripBacking(_ view: UIView, _ frame: CGRect) -> CGRect {
-  guard let strip = view as? ViewportScroll, strip.stripInsets != .zero else { return frame }
-  return strip.stripFrame(frame)
+  (view as? ViewportScroll)?.stripFrame(frame) ?? frame
 }
 @MainActor func stripClipWidth(_ view: UIView, _ width: CGFloat) -> CGFloat {
   guard let strip = view as? ViewportScroll else { return width }
@@ -559,6 +758,13 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
   return exact_session_scroll_clearance(session, revision, node, &insets) ? insets : nil
 }
 "#);
+    }
+    if hooks.scroll
+        && hooks.viewport
+        && (hooks.owner.scroll_policy || hooks.resident || hooks.development)
+        && !hooks.canvas
+    {
+        out.push_str(include_str!("../../../swift/ScrollPolicy.swift"));
     }
     if owner && hooks.scroll {
         out.push_str(r#"@MainActor func usesScrollTerms(_ view: SessionView) -> Bool { true }
@@ -586,16 +792,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.modal_sheets {
         out.push_str("@MainActor func scheduleModalBoundsSyncHook(_ view: SessionView) { view.scheduleModalBoundsSync() }\n");
     }
-    let fit: Vec<_> = hooks
-        .route_detents
-        .iter()
-        .filter_map(|(route, words)| {
-            words
-                .iter()
-                .any(|word| word == "fit-content")
-                .then_some(*route)
-        })
-        .collect();
+    let fit: Vec<_> = fitted_routes(&hooks.route_detents).collect();
     if !fit.is_empty() {
         if hooks.appearance {
             out.push_str(include_str!("../../../swift/FitSheet.swift"));
@@ -637,6 +834,18 @@ fn no_chrome_badges(out: &mut String) {
     );
 }
 
+/// Give isolated fold tests the same hooks as a linked app.
+pub fn emit_fold_hooks(appearance: bool) -> String {
+    let mut out = String::from("import UIKit\n");
+    super::SwiftHooks {
+        fold_env: true,
+        appearance,
+        ..Default::default()
+    }
+    .emit_fold_hooks_body(&mut out);
+    out
+}
+
 impl super::SwiftHooks {
     pub(crate) fn select_chrome_badges(&mut self, chrome: bool, sources: &mut Vec<PathBuf>) {
         self.chrome_badges = chrome && self.appearance;
@@ -645,6 +854,20 @@ impl super::SwiftHooks {
             if self.owner.inspector && self.window_host {
                 sources.push(crate::root().join("apple/swift/InspectorPaint.swift"));
             }
+        }
+    }
+
+    pub(crate) fn select_chrome_extras(
+        &mut self,
+        chrome: bool,
+        plan: &exact_plan::Plan,
+        reloadable: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
+        self.select_chrome_badges(chrome, sources);
+        self.chrome_readouts = chrome && (reloadable || crate::selection::status_role(plan));
+        if self.chrome_readouts {
+            sources.push(crate::root().join("apple/swift/ChromeReadout.swift"));
         }
     }
 
@@ -688,11 +911,11 @@ impl super::SwiftHooks {
         if self.grouped_rows {
             let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
             let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
-            // Only a scene with image records can name a leading symbol.
+            // Only a scene with image records can name a list symbol.
             out.push_str(if self.images {
                 include_str!("../../../image-pipeline/GroupedSymbol.swift")
             } else {
-                "@inline(__always) func groupedLeadingSymbol(_ snapshot: Snapshot, _ child: ExactSceneNode) -> Bool { false }\n"
+                "@inline(__always) func groupedSymbol(_ snapshot: Snapshot, _ child: ExactSceneNode) -> Bool { false }\n"
             });
             if !self.sidebar_lists() {
                 out.push_str("struct SidebarLists {}\n");
@@ -720,14 +943,82 @@ impl super::SwiftHooks {
         }
     }
 
+    fn emit_fold_hooks_body(&self, out: &mut String) {
+        let paint_lookup = if self.appearance {
+            "host.layers[node]"
+        } else {
+            "nil"
+        };
+        let paint_layers = if self.appearance {
+            "frames.compactMap { id in !replaced.contains(id) ? view.layers[id].map { (id, $0) } : nil }"
+        } else {
+            "[]"
+        };
+        let capture_layers = if self.appearance {
+            "view.layers"
+        } else {
+            "[:]"
+        };
+        let height_policy = if self.transform {
+            ", heightPolicy: { id in (view.snapshot?.row(id, .transform) as ExactSceneTransform?).map { ($0.transitions & 16) == 0 && ($0.transitions & 8) != 0 } ?? false }"
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            "@MainActor func prepareFoldHost(_ view: SessionView) {{ FoldHost.ensure(on: view) }}\n\
+             @MainActor func sendViewportSample(_ view: SessionView, _ session: UnsafeMutableRawPointer, _ size: CGSize, _ font: Float, _ insets: ExactSafeAreaInsets, _ changed: Bool) -> Int32? {{ FoldHost.ensure(on: view).sendSample(session: session, view: view, size: size, font: font, insets: insets, changed: changed) }}\n\
+             @MainActor func engineSplitColumnFrames(_ view: SessionView, activeCols: [UInt32], height: CGFloat) -> [CGRect] {{ FoldHost.columnFrames(session: view.session, activeCols: activeCols, height: height) }}\n\
+             @MainActor func settleFoldDisplay(_ view: SessionView) {{ FoldHost.attached(to: view)?.settleDisplayed() }}\n\
+             @MainActor func closeFoldHost(_ view: SessionView) {{ FoldHost.detach(from: view) }}\n\
+             @MainActor func foldInstantFrame(_ view: SessionView, _ id: UInt32, _ object: UIView, _ target: UIView) -> Bool {{ FoldHost.attached(to: view)?.instantFrame(id, object, target) ?? false }}\n\
+             @MainActor func foldFrameView(_ view: SessionView, _ id: UInt32, _ object: UIView, _ apply: () -> Void) {{ if let host = FoldHost.attached(to: view) {{ host.recordViewFrame(id, object, apply) }} else {{ apply() }} }}\n\
+             @MainActor func cancelFoldAnimations(_ host: SessionView, _ layer: CALayer, verticalOnly: Bool) {{ FoldHost.attached(to: host)?.cancelFoldAnimations(on: layer, verticalOnly: verticalOnly) }}\n\
+             @MainActor func cancelFoldViewAnimations(_ host: SessionView, _ view: UIView) {{ FoldHost.attached(to: host)?.cancelFoldAnimations(on: view.layer, verticalOnly: false) }}\n\
+             @MainActor func cancelFoldPaintTree(_ host: SessionView, _ layer: CALayer) {{ FoldHost.attached(to: host)?.cancelPaintTree(layer) }}\n\
+             @MainActor func captureFoldPaint(_ view: SessionView, enabled: Bool) {{ FoldHost.attached(to: view)?.capturePaint(for: view, enabled: enabled, views: view.views, layers: {capture_layers}) }}\n\
+             @MainActor func applyFoldLayout(_ view: SessionView, enabled: Bool, frames: [UInt32], replaced: Set<UInt32>, layout: () -> Void) {{\n\
+               guard let host = FoldHost.attached(to: view) else {{ return layout() }}\n\
+               host.applyLayout(view, enabled: enabled, replaced: replaced, layout: layout, viewForNode: {{ view.views[$0] }}{height_policy}) {{\n\
+                 {paint_layers}\n\
+               }}\n\
+             }}\n"
+        );
+        if self.gestures {
+            let _ = write!(
+                out,
+                "@MainActor func syncFoldGestureDrag(_ session: GestureSessionHost, _ recognizer: ExactGestureBridge, height: CGFloat) {{\n\
+                   guard let host = session.sessionView, let node = UInt32(exactly: recognizer.nodeId) else {{ return }}\n\
+                   let active = height.isFinite && height >= 0 && (recognizer.state == .began || recognizer.state == .changed)\n\
+                   FoldHost.attached(to: host)?.syncVerticalDrag(recognizer: recognizer, node: node, view: recognizer.view, active: active, paint: {paint_lookup})\n\
+                 }}\n\
+                 @MainActor func cancelFoldGestureHeight(_ session: GestureSessionHost, _ view: UIView, _ paint: CALayer?) {{\n\
+                   guard let host = session.sessionView, let fold = FoldHost.attached(to: host) else {{ return }}\n\
+                   fold.cancelFoldAnimations(on: view.layer, verticalOnly: true)\n\
+                   if let paint {{ fold.cancelFoldAnimations(on: paint, verticalOnly: true) }}\n\
+                 }}\n\
+                 @MainActor func clearFoldGestureDrag(_ session: GestureSessionHost, _ recognizer: AnyObject) {{\n\
+                   guard let host = session.sessionView else {{ return }}\n\
+                   FoldHost.attached(to: host)?.syncVerticalDrag(recognizer: recognizer, node: 0, view: nil, active: false, paint: nil)\n\
+                 }}\n\
+                 @MainActor func syncFoldHeightDrag(_ recognizer: ExactHeightDrag, node: UInt32, view: UIView?, active: Bool) {{\n\
+                   guard let host = recognizer.session?.sessionView else {{ return }}\n\
+                   FoldHost.attached(to: host)?.syncVerticalDrag(recognizer: recognizer, node: node, view: view, active: active, paint: active ? {paint_lookup} : nil)\n\
+                 }}\n"
+            );
+        }
+    }
+
     pub(super) fn emit_viewport_hooks(&self, out: &mut String) {
         if self.fold_env {
+            self.emit_fold_hooks_body(out);
+        }
+        if self.field && self.scroll {
             out.push_str(
-                "@MainActor func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }\n\
-                 @MainActor func foldSampleNeedsReport(_ view: SessionView) -> Bool { FoldHost.ensure(on: view).needsReport(for: view) }\n\
-                 @MainActor func sendViewportSample(_ view: SessionView, _ session: UnsafeMutableRawPointer, _ size: CGSize, _ font: Float, _ insets: ExactSafeAreaInsets) -> Int32 { FoldHost.ensure(on: view).sendSample(session: session, view: view, size: size, font: font, insets: insets) }\n\
-                 @MainActor func engineSplitColumnFrames(_ view: SessionView, activeCols: [UInt32], height: CGFloat) -> [CGRect] { FoldHost.columnFrames(session: view.session, activeCols: activeCols, height: height) }\n\
-                 @MainActor func closeFoldHost(_ view: SessionView) { FoldHost.detach(from: view) }\n",
+                r#"@MainActor func revealEditor(_ owner: SessionView, _ scroll: UIScrollView, _ previous: CGFloat?, _ clearance: CGFloat) {
+  KeyboardHost.revealCaret(in: scroll, owner: owner, previous: previous, clearance: clearance)
+}
+"#,
             );
         }
         if self.field || self.fold_env || self.native_views {
@@ -755,10 +1046,10 @@ impl super::SwiftHooks {
 }
 
 pub const SCROLL_EDGE_HOOKS: &str = "\
-@MainActor @inline(__always) func scrollEdgeFaceHook(_ view: SessionView, _ id: UInt32) { view.syncScrollEdgeFace(id) }\n\
-@MainActor @inline(__always) func retireScrollEdgeHook(_ view: SessionView, _ id: UInt32, _ child: UIView?, _ departing: Bool) { view.retireScrollEdge(id, child, keepingDisplay: departing) }\n\
-@MainActor @inline(__always) func resetRecycledScrollEdge(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledScrollEdgeView(id, child) }\n\
-@MainActor @inline(__always) func closeScrollEdgeHost(_ view: SessionView) { view.detachScrollEdgeHost() }\n";
+@MainActor @inline(__always) func scrollEdgeFaceHook(_ view: SessionView, _ id: UInt32) { ScrollEdgeHost.sync(id, on: view) }\n\
+@MainActor @inline(__always) func retireScrollEdgeHook(_ view: SessionView, _ id: UInt32, _ child: UIView?, _ departing: Bool) { ScrollEdgeHost.attached(to: view)?.retire(id, child, keepingDisplay: departing) }\n\
+@MainActor @inline(__always) func resetRecycledScrollEdge(_ view: SessionView, _ id: UInt32, _ child: UIView) { ScrollEdgeHost.attached(to: view)?.resetRecycled(id, child) }\n\
+@MainActor @inline(__always) func closeScrollEdgeHost(_ view: SessionView) { ScrollEdgeHost.detach(from: view) }\n";
 
 pub(crate) fn attach_effect_hosts(
     plan: &exact_plan::Plan,
@@ -836,3 +1127,7 @@ pub(crate) fn select_menus(
         out.push_str("@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
     }
 }
+
+#[cfg(test)]
+#[path = "geometry_tests.rs"]
+mod geometry_tests;

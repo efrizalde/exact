@@ -66,11 +66,7 @@ impl crate::paint::PaintUnit {
             &const {
                 RotationChecks {
                     binding: |p, b, host| {
-                        if host == AdmissionHost::AppKit {
-                            planar_rotation(p, b).is_some()
-                        } else {
-                            rotation_choices::<CHOICES>(p, b, false).is_some()
-                        }
+                        rotation_choices::<CHOICES>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
                     node: |p, node, host| match host {
                         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas => {
@@ -248,26 +244,19 @@ impl Presentation {
         }
         self.transitions &= 16;
         for row in &rows.0 {
-            let slot = match row.property {
-                TransitionProperty::Property(Property::Scale) => 0,
-                TransitionProperty::Property(Property::Opacity) => 1,
-                TransitionProperty::Property(Property::Translate) => 2,
-                TransitionProperty::Property(Property::Height) => 3,
-                TransitionProperty::Property(Property::Rotate) => {
-                    self.rotate = Self::timing(row)?;
-                    self.transitions |= 128;
-                    continue;
-                }
-                TransitionProperty::Property(Property::BackgroundColor) => {
-                    self.background = Self::timing(row)?;
-                    self.transitions |= 64;
-                    continue;
-                }
+            use TransitionProperty::Property as Named;
+            let (bit, timing) = match row.property {
+                Named(Property::Scale) => (1, &mut self.timing[0]),
+                Named(Property::Opacity) => (2, &mut self.timing[1]),
+                Named(Property::Translate) => (4, &mut self.timing[2]),
+                Named(Property::Height) => (8, &mut self.timing[3]),
+                Named(Property::Rotate) => (128, &mut self.rotate),
+                Named(Property::BackgroundColor) => (64, &mut self.background),
                 _ => return None,
             };
             // As in Transitions::matching, the last declaration for a property wins.
-            self.timing[slot] = Self::timing(row)?;
-            self.transitions |= 1 << slot;
+            *timing = Self::timing(row)?;
+            self.transitions |= bit;
         }
         Some(())
     }
@@ -299,21 +288,28 @@ impl Presentation {
         {
             // Compile one timing list per declaration. Each mounted instance
             // chooses between the list and none without parsing on a drag.
-            let mut list = None;
+            // Layout choices may differ in duration alone, which the mount carries.
+            let layout = id == StyleId::LayoutTransition;
+            let mut list: Option<(String, Presentation)> = None;
             crate::code::guarded_values::<{ u32::MAX }>(plan, b, |value| {
-                let text = value.as_str()?.trim();
-                if text != "none" {
-                    if list.as_deref().is_some_and(|old| old != text) {
+                let text = transition_text(&value)?;
+                if text == "none" || list.as_ref().is_some_and(|(old, _)| old == text) {
+                    return Some(());
+                }
+                let mut arm = Presentation::default();
+                arm.transition(text, layout)?;
+                if let Some((_, first)) = &list {
+                    arm.layout.duration = first.layout.duration;
+                    if !layout || arm.transitions != first.transitions || arm.layout != first.layout
+                    {
                         return None;
                     }
-                    list = Some(text.to_owned());
+                } else {
+                    list = Some((text.to_owned(), arm));
                 }
                 Some(())
             })?;
-            return self.transition(
-                list.as_deref().unwrap_or("none"),
-                id == StyleId::LayoutTransition,
-            );
+            return self.transition(list.as_ref().map_or("none", |(text, _)| text), layout);
         }
         let text = plan.str(StrId(crate::direct(plan.code(b.expr), Opcode::Str)?));
         match id {
@@ -381,6 +377,22 @@ pub fn carries(plan: &Plan, binding: &BindingsRow) -> bool {
     binding.kind == BindingKind::Style
         && (binding.id == StyleId::Scale as u16
             || (resolves_policy(binding) && Presentation::default().style(plan, binding).is_some()))
+}
+
+/// A reduced-motion rule with no base transition selects an absent value
+/// on the other branch (LLP 1223.001 D2).
+pub fn transition_text(value: &exact_plan::Value) -> Option<&str> {
+    match value {
+        exact_plan::Value::Option(None) => Some("none"),
+        _ => value.as_str().map(str::trim),
+    }
+}
+
+/// The duration in seconds that a mount's layout timing text selects.
+pub fn layout_duration(text: &str) -> Option<f32> {
+    let mut policy = Presentation::default();
+    policy.transition(text, true)?;
+    (policy.transitions & 16 != 0).then_some(policy.layout.duration)
 }
 
 fn layout_policy(plan: &Plan, binding: &BindingsRow) -> Option<Presentation> {

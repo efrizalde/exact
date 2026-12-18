@@ -446,11 +446,13 @@ private final class PresentationPolicy {
       } else {
         if row.transitions & 2 != 0 { update(keys[2], CGFloat(layer.opacity), row.opacity_timing) }
         if row.transitions & 16 != 0 {
+          cancelFoldAnimations(host, layer, verticalOnly: false)
           update(keys[5], layer.bounds.height, row.layout_timing)
           update(keys[6], layer.position.y, row.layout_timing)
           update(keys[7], layer.bounds.width, row.layout_timing)
           update(keys[8], layer.position.x, row.layout_timing)
         } else if row.transitions & 8 != 0 {
+          cancelFoldAnimations(host, layer, verticalOnly: true)
           update(keys[5], layer.bounds.height, row.height_timing)
           update(keys[6], layer.position.y, row.height_timing)
         }
@@ -459,6 +461,9 @@ private final class PresentationPolicy {
     }
   }
 }
+
+@MainActor @inline(__always)
+private func cancelFoldAnimations<T: UIView>(_: T, _: CALayer, verticalOnly: Bool) {}
 
 @MainActor func detachBackgroundPaint(_ host: SessionView, _ id: UInt32) {
   TransformHost.attached(to: host)?.detachPaint(id)

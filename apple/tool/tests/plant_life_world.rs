@@ -15,7 +15,15 @@ fn plant_life_builds_embedded_hud_with_metal_world_and_hello_links_zero_world() 
 
     let plant =
         build::build_app_core(sim, "plant-life").expect("build apps/plant-life for iOS Simulator");
-    let plant_bin = plant.bundle.join("Hello");
+    assert_eq!(
+        plant.bundle.file_name().and_then(|name| name.to_str()),
+        Some("Plant Life.app")
+    );
+    let plant_bin = &plant.executable;
+    assert_eq!(
+        plant_bin.file_name().and_then(|name| name.to_str()),
+        Some("Plant Life")
+    );
     assert!(
         plant_bin.is_file(),
         "missing Plant Life executable at {}",
@@ -63,8 +71,28 @@ fn plant_life_builds_embedded_hud_with_metal_world_and_hello_links_zero_world() 
         );
     }
 
+    let plant_plist = std::fs::read_to_string(plant.bundle.join("Info.plist"))
+        .expect("read Plant Life Info.plist");
+    assert!(
+        plant_plist.contains("<key>CFBundleExecutable</key><string>Plant Life</string>"),
+        "Plant Life Info.plist must name Plant Life executable"
+    );
+    assert!(
+        plant_plist.contains("<key>CFBundleName</key><string>Plant Life</string>"),
+        "Plant Life Info.plist must name Plant Life bundle"
+    );
+    assert!(
+        plant_plist.contains(
+            "<key>UISceneDelegateClassName</key><string>Plant_Life.SceneDelegate</string>"
+        ),
+        "Plant Life Info.plist must bind Plant_Life.SceneDelegate"
+    );
     let plant_symbols = std::fs::read_to_string(plant.bundle.parent().unwrap().join("symbols.txt"))
         .expect("read Plant Life symbols.txt");
+    assert!(
+        plant_symbols.contains("10Plant_Life13SceneDelegate"),
+        "Plant Life symbols must define Plant_Life.SceneDelegate matching Info.plist"
+    );
     assert!(
         plant_symbols.contains("exact_snapshot_admits_canvas"),
         "Plant Life must link exact_snapshot_admits_canvas"
@@ -77,7 +105,7 @@ fn plant_life_builds_embedded_hud_with_metal_world_and_hello_links_zero_world() 
         !hello_symbols.contains("exact_snapshot_admits_canvas"),
         "P9: apps/hello must not link exact_snapshot_admits_canvas"
     );
-    let hello_bin = hello.bundle.join("Hello");
+    let hello_bin = &hello.executable;
     let hello_otool = Command::new("xcrun")
         .args(["otool", "-L", &hello_bin.display().to_string()])
         .output()

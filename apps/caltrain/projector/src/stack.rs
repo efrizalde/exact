@@ -171,4 +171,44 @@ impl Card {
             opacity: p.alpha,
         })
     }
+
+    /// Keep a four-point margin inside the canvas, even at full zoom.
+    pub fn fitted(&self, view: [f32; 2], size: [f32; 2]) -> Option<Placement> {
+        if view.iter().any(|&v| v <= 8.) || size.iter().any(|&s| s <= 0.) {
+            return None;
+        }
+        let mut placement = self.placement(view, size)?;
+        let m = &mut placement.homography;
+        let mut lo = [f32::INFINITY; 2];
+        let mut hi = [f32::NEG_INFINITY; 2];
+        for x in [0., size[0]] {
+            for y in [0., size[1]] {
+                let d = m[6] * x + m[7] * y + m[8];
+                for i in 0..2 {
+                    let a = 3 * i;
+                    let v = (m[a] * x + m[a + 1] * y + m[a + 2]) / d;
+                    lo[i] = lo[i].min(v);
+                    hi[i] = hi[i].max(v);
+                }
+            }
+        }
+        let mut scale = 1.0_f32;
+        for i in 0..2 {
+            scale = scale.min((view[i] - 8.) / (hi[i] - lo[i]));
+        }
+        // Scale about the canvas center, then translate only as far as needed.
+        for i in 0..2 {
+            let offset = (view[i] * (1. - scale) / 2.).clamp(
+                4. - lo[i] * scale,
+                (view[i] - 4. - hi[i] * scale).max(4. - lo[i] * scale),
+            );
+            for j in 0..3 {
+                let k = 3 * i + j;
+                m[k] = m[k] * scale + m[6 + j] * offset;
+            }
+        }
+
+        placement.opacity = placement.opacity.min(1.);
+        Some(placement)
+    }
 }

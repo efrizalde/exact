@@ -195,7 +195,16 @@ extension ExactMacAppDelegate {
     }
     let move = edit.items.first { $0.title == "Move" }!
     let moveKey = key("u", .command, 32)
-    let expand = host.testIds.first { $0.value == "expand" }!.key
+    let expandKey = key("b", .command, 11)
+    let actions = host.testIds.first { $0.value == "actions" }!.key
+    let scene = host.snapshot!
+    var commands = handler.commands
+    let roots = scene.all.filter { scene.parent($0) < 0 }
+    precondition(
+      !commands.update(
+        whole: false, candidates: [], changed: [actions], removed: [], reordered: false,
+        refreshAll: false, roots: roots, parent: { scene.parent($0) }, children: scene.children
+      ) { _ in preconditionFailure("resizing a row decoded a command") })
     func checkOwner(_ winner: NSMenuItem) {
       let owners = [send, retry, redo].filter { $0.keyEquivalent == "Z" }
       guard owners.count == 1, owners.first === winner,
@@ -228,12 +237,15 @@ extension ExactMacAppDelegate {
       else { fatalError("hidden command changed the owner of ⌘U") }
     }
     checkAlternate(false)
-    precondition(host.performAccessiblePress(expand))
+    let revision = scene.header.revision
+    precondition(window.performKeyEquivalent(with: expandKey))
+    precondition(scene.header.revision > revision && scene.node(actions)?.width == 380)
     checkAlternate(true)
     precondition(move.menu === edit && move.keyEquivalent.isEmpty)
     precondition(!bar.performKeyEquivalent(with: moveKey))
     precondition(handler.dispatchKeyEquivalent(moveKey) && recorded() == "SSRRO")
-    precondition(host.performAccessiblePress(expand) && move.keyEquivalent == "u")
+    precondition(window.performKeyEquivalent(with: expandKey) && move.keyEquivalent == "u")
+    precondition(scene.node(actions)?.width == 350 && move.isEnabled)
     checkAlternate(false)
     precondition(bar.performKeyEquivalent(with: moveKey) && recorded() == "SSRROM")
     let preview = edit.items.first { $0.title == "Preview" }!

@@ -98,3 +98,20 @@ fn metadata_neither_stops_a_list_nor_hides_a_real_obstruction() {
     );
     assert!(warned(&two).contains(&("lower-header-no-bar".into(), 16)));
 }
+
+/// Only neighbours in flow obstruct the list. An inline override wins over its class.
+#[test]
+fn styled_overlays_leave_the_list_edge_free() {
+    let styled = |body: &str| {
+        route(body).replace(
+            "component App",
+            "style Overlay\n  position=\"absolute\"\nstyle Hidden\n  display=\"none\"\ncomponent App",
+        )
+    };
+    let screen = styled(&format!(
+        "{LIST}\ntext \"A\" class=Overlay\ntext \"B\" class=Hidden\ntext \"C\" class=Overlay position=\"relative\"\ntext \"D\" class=Hidden display=\"block\""
+    ));
+    assert_eq!(warnings(&screen), [(ID.into(), 24), (ID.into(), 25)]);
+    let side = styled("row flex=1\n  list flex=1\n    text \"row\"\n  text \"A\" class=Overlay");
+    assert!(warnings(&side).is_empty());
+}

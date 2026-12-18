@@ -1,24 +1,24 @@
 use super::{parse_nm_symbol_line, HashSet, Result};
+use exact_plan::Plan;
 
-pub(super) fn verify(
-    plan: &exact_plan::Plan,
-    calls: bool,
-    classes: &HashSet<String>,
-    symbols: &str,
-) -> Result<()> {
+pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &str) -> Result<()> {
+    let settings = plan.root_settings_required();
     let wake = exact_core_plan::wakelock_required(plan);
+    let date = exact_core_plan::needs_date_picker(plan);
     for (name, required) in [
+        ("exact.android.ExactPickerHost", date),
+        ("exact.android.ExactPickerHostStubKt", false),
+        ("exact.android.SettingsNative", settings),
         ("exact.android.LocalCalls", calls),
         ("exact.android.app.GeneratedLocalCalls", calls),
         ("exact.android.power.WakeNative", wake),
     ] {
-        if classes.contains(name) != required {
-            return Err(format!(
-                "Android class {name} disagrees with the packaged plan (required={required})"
-            ));
+        if dex.contains(name) != required {
+            return Err(format!("DEX class {name} mismatch (required={required})"));
         }
     }
     for (name, required) in [
+        ("Java_exact_android_SettingsNative_createApp", settings),
         ("Java_exact_android_LocalCalls_take", calls),
         ("Java_exact_android_LocalCalls_complete", calls),
         ("Java_exact_android_LocalCalls_sample", calls),
@@ -29,9 +29,7 @@ pub(super) fn verify(
             .filter_map(parse_nm_symbol_line)
             .any(|(ty, symbol)| matches!(ty, 'T' | 'W') && symbol == name);
         if exported != required {
-            return Err(format!(
-                "Android JNI export {name} disagrees with the packaged plan (required={required})"
-            ));
+            return Err(format!("JNI export {name} mismatch (required={required})"));
         }
     }
     Ok(())

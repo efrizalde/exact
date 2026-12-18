@@ -348,6 +348,9 @@ routes nav:
 
 component App:
   state count = 0
+  state draft = ""
+  action edit(value: string):
+    draft = value
   action inc:
     count = count + 1
   derive currentArticle = articles.find(a => a.slug == top(nav).params.slug)
@@ -372,6 +375,7 @@ component App:
         h1("Counter")
         text(`${count}`)
         button("Add", press=inc)
+        textarea id="draft" aria-label="Draft" value=draft markup="markdown" input=edit
       else:
         h1("Not found")
 "#,
@@ -398,9 +402,12 @@ component App:
         );
     }
 
-    // Counter stays interactive (has script).
     let counter = fs::read_to_string(out.join("counter/index.html")).unwrap();
     assert!(counter.contains("<script"), "counter must stay interactive");
+    assert!(
+        counter.contains("data-exact-editor"),
+        "missing Markdown editor"
+    );
 
     // `routes.json` omits wildcard `/articles/:slug` and includes concrete exact URLs!
     let routes_json: Vec<serde_json::Value> =

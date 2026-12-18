@@ -29,40 +29,42 @@ pub(crate) type Admit = fn(&mut Renderer, &Registered);
 pub(crate) type Draw =
     fn(&mut Renderer, &Sim, &View, f32, PresentTarget, &[ScheduledPass]) -> Frame;
 
-// The final encoded pass can use the scene's adjacent prepass when that depth
-// still represents the scene, or any prepass of the scene's size when no
-// registered pipeline can draw in it: then nothing tests against that depth,
-// and the scene keeps its samples. Custom chains keep their declared attachments.
+// An override names the encoded pass and its depth. With no depth reader,
+// reuse the prepass when present or leave the attachment out entirely.
 pub(crate) fn resolved_post_depth(
     renderer: &mut Renderer,
     passes: &[ScheduledPass],
     plans: &[Vec<Plan>],
-) -> Option<(usize, PassTarget)> {
-    scene_post_depth(renderer, passes, plans).or_else(|| idle_post_depth(renderer, passes))
-}
-
-fn idle_post_depth(
-    renderer: &mut Renderer,
-    passes: &[ScheduledPass],
-) -> Option<(usize, PassTarget)> {
+) -> Option<(usize, Option<PassTarget>)> {
     let encoded_at = passes.iter().rposition(|pass| pass.encoded_only)?;
     let encoded = &passes[encoded_at];
-    let earlier = &passes[..encoded_at];
     let scene = encoded.depth_from?;
-    let prepass = earlier.iter().find(|pass| {
-        pass.name == "post.depth"
-            && pass.role == Role::DepthOnly
-            && matches!((pass.target, scene),
-                (PassTarget::Depth("post.depth", a), PassTarget::Linear(_, b)) if a == b)
-    })?;
+    if let Some(depth) = scene_post_depth(renderer, passes, plans, encoded_at, scene) {
+        return Some((encoded_at, Some(depth)));
+    }
+    let PassTarget::Linear(name, size) = scene else {
+        return None;
+    };
+    let depth = PassTarget::Depth("post.depth", size);
+    let found = passes[..encoded_at]
+        .iter()
+        .any(|p| p.name == "post.depth" && p.role == Role::DepthOnly && p.target == depth);
+    // Only the built-in overlay may omit depth. Custom passes keep their attachments.
+    if !found
+        && (name != "post.scene"
+            || encoded.name != "post.encoded"
+            || encoded.target != PassTarget::View)
+    {
+        return None;
+    }
     let after_uses_depth = passes[encoded_at + 1..].iter().any(|pass| {
         !pass.color_only && {
             let src = pass.depth_from.unwrap_or(pass.target);
-            src == scene || src == prepass.target
+            src == scene || src == depth
         }
     });
     let idle = !after_uses_depth && !encoded.reads.contains(&"post.depth");
-    (idle && !encodes(renderer, encoded)).then_some((encoded_at, prepass.target))
+    (idle && !encodes(renderer, encoded)).then_some((encoded_at, found.then_some(depth)))
 }
 
 /// What the depth choice keeps across frames, in the multisampling that alone
@@ -131,12 +133,12 @@ fn scene_post_depth(
     renderer: &mut Renderer,
     passes: &[ScheduledPass],
     plans: &[Vec<Plan>],
-) -> Option<(usize, PassTarget)> {
-    let encoded_at = passes.iter().rposition(|pass| pass.encoded_only)?;
+    encoded_at: usize,
+    scene: PassTarget,
+) -> Option<PassTarget> {
     let encoded = &passes[encoded_at];
     let tail = &passes[encoded_at + 1..];
     let passes = &passes[..encoded_at];
-    let scene = encoded.depth_from?;
     let source = |pass: &ScheduledPass| pass.depth_from.unwrap_or(pass.target);
     let colour_at = passes
         .iter()
@@ -216,7 +218,7 @@ fn scene_post_depth(
             return None;
         }
         if prepass.clear_depth {
-            return Some((encoded_at, depth));
+            return Some(depth);
         }
     }
     None

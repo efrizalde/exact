@@ -2,8 +2,7 @@ use crate::device;
 use crate::socket_scene;
 use exact_game_3d::{ModelAssets, Solids};
 use exact_game_asset::animation::AnimatedModel;
-use exact_game_asset::{Cells, Entry, Kind, Place, Sampling, Shelf, START};
-use exact_game_core::data::Hasher;
+use exact_game_asset::{Model, Refused, Shelf};
 use exact_game_render_core::Renderer;
 use socket_scene::animation_scene;
 
@@ -173,36 +172,36 @@ fn an_animated_producer_admits_node_local_geometry() {
         std::fs::write(path, text).unwrap();
     }
     let model = AnimatedModel::read(&baked.record).unwrap();
-    let n = model.geometry.counts();
-    let mut h = Hasher::new();
-    h.bytes(&baked.record);
-    let digest = h.finish();
-    let entry = Entry {
-        handle: 1,
-        digest,
-        group: START,
-        bytes: baked.record.len() as u32,
-        kind: Kind::Model,
-        place: Place::Unplaced,
-        sampling: Sampling::Nearest,
-        border: 0,
-        layer: 0,
-        origin: [0; 2],
-        size: [n[0], n[1]],
-        cells: Cells::Grid([n[2], n[3]]),
-        keepers: 0,
-    };
+    assert_eq!((model.node_count(), model.joint_count()), (3, 2));
+    let entry = animation_scene::entry(1, &baked.record);
     let catalogue = exact_game_asset::catalogue::write(256, [0; 2], &[entry], &[]);
-    let assets = ModelAssets::new(Shelf::default(), &catalogue).unwrap();
-    let (solids, state) = Solids::new().animated_models(assets, 8, 8).unwrap();
-    let mut renderer = Renderer::new(Default::default(), 1, 1);
-    renderer.add(solids);
-    let mut arrival = state.assets().group("start", 256).unwrap();
-    arrival.record(digest, baked.record).unwrap();
-    while !arrival.step(&mut renderer).unwrap() {
-        assert!(arrival.written() <= 256);
+    let arrive = |sockets, rows| -> Result<(), Refused> {
+        let assets = ModelAssets::new(Shelf::default(), &catalogue).unwrap();
+        let (solids, state) = if sockets {
+            Solids::new().socket_models(assets, 8, rows)
+        } else {
+            Solids::new().animated_models(assets, 8, rows)
+        }
+        .unwrap();
+        let mut renderer = Renderer::new(Default::default(), 1, 1);
+        renderer.add(solids);
+        let mut arrival = state.assets().group("start", 256).unwrap();
+        arrival.record(entry.digest, baked.record.clone()).unwrap();
+        while !arrival.step(&mut renderer)? {
+            assert!(arrival.written() <= 256);
+        }
+        assert!(state.assets().ready(Model(1)));
+        Ok(())
+    };
+    for sockets in [false, true] {
+        arrive(sockets, 5).unwrap();
+        let error = arrive(sockets, 4).unwrap_err();
+        assert_eq!(error.code(), "E0840");
+        assert_eq!(
+            error.fix(),
+            "set `rows` in `animated_models` or `socket_models` to at least `node_count() + joint_count()` for every model"
+        );
     }
-    assert!(state.assets().ready(exact_game_asset::Model(1)));
 }
 
 #[test]

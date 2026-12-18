@@ -1,5 +1,56 @@
 import AppKit
 
+class RecordingScrollView: NSScrollView {
+  var insetWrites = 0
+  override var contentInsets: NSEdgeInsets { didSet { insetWrites += 1 } }
+  override var scrollerInsets: NSEdgeInsets { didSet { insetWrites += 1 } }
+  var wheels: [NSEvent] = []
+  override func scrollWheel(with event: NSEvent) { wheels.append(event) }
+}
+
+func appDialogRowsChanged(_ revision: Revision) -> Bool { !revision.dialogs.isEmpty }
+
+struct Revision {
+  struct Header { var whole = 0 }
+  var header = Header()
+  var nodes: [UInt32] = []
+  var dialogs: [UInt32] = []
+  var scroll_extents: [UInt32] = []
+  var removals: [UInt32] = []
+}
+
+MainActor.assumeIsolated {
+  let list = SceneScrollView(nodeId: 1, frame: NSMakeRect(0, 0, 320, 200))
+  var reads = 0
+  var placements = 0
+  var document = CGSize(width: 320, height: 2000)
+  func measure() -> CGSize {
+    reads += 1
+    return document
+  }
+  @MainActor func place(_ revision: Revision) {
+    updateAppScrollExtent(list, measure(), revision: revision) { placements += 1 }
+  }
+  place(Revision())
+  precondition(reads == 1 && list.flippedDoc.frame.size == document)
+  list.contentView.scroll(to: CGPoint(x: 0, y: 340))
+  for _ in 0..<8 { place(Revision()) }
+  precondition(reads == 1 && placements == 9, "a repaint measured the scroll subtree again")
+  precondition(list.contentView.bounds.minY == 340)
+  for revision in [
+    Revision(header: .init(whole: 1)), Revision(nodes: [2]), Revision(dialogs: [3]),
+    Revision(scroll_extents: [1]), Revision(removals: [4]),
+  ] {
+    document.height += 40
+    place(revision)
+    precondition(list.flippedDoc.frame.size == document)
+  }
+  list.resetForRecycle(oldId: 1, newId: 2, host: nil)
+  document.height = 1200
+  place(Revision())
+  precondition(reads == 7 && list.flippedDoc.frame.size == document)
+}
+
 // The engine can publish the new credit after AppKit has laid out the changed
 // safe area. Check the row on both sides of that boundary, including a stale
 // refresh of the previously published clearance.
@@ -276,6 +327,60 @@ MainActor.assumeIsolated {
   }
 }
 
+// A page can expand under fixed controls. Its top padding still reads
+// the same safe edge, so the engine has no new credit to publish.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 830, 240)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  pane.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: 84, right: 84)
+  for layoutFirst in [true, false] {
+    for start in [CGPoint(x: 91, y: 91), CGPoint(x: 288, y: 138), .zero] {
+      let owner = SessionView()
+      let page = SceneScrollView(nodeId: 33, frame: NSMakeRect(0, 100, 580, 140))
+      owner.views[33] = page
+      page.host = owner
+      pane.addSubview(page)
+      defer { page.removeFromSuperview() }
+      let size = CGSize(width: 868, height: 278)
+      page.updateExtent(size)
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      let clip = page.contentView
+      precondition(clip.scrollRange.size == CGSize(width: 288, height: 138))
+      clip.scrollToPosition(start)
+      owner.enqueueMacScroll(page, allowQuiet: false, interactive: false)
+      owner.flushMacScrollReports()
+      owner.ends.removeAll()
+      let count = owner.scrollReports.postedCount
+      updateAppScrollExtent(page, size, paneSize: frame.size) { page.frame = frame }
+      if layoutFirst { pane.layoutSubtreeIfNeeded() }
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      let expected = CGPoint(x: min(start.x, 122), y: min(start.y, 122))
+      precondition(
+        clip.scrollRange.size == CGSize(width: 122, height: 122),
+        "unexpected pane range \(clip.scrollRange)")
+      precondition(
+        clip.scrollPosition == expected,
+        "layout first \(layoutFirst), pane moved \(start) to \(clip.scrollPosition), expected \(expected)"
+      )
+      owner.flushMacScrollReports()
+      precondition(owner.scrollReports.postedCount == count + 1 && owner.ends.isEmpty)
+      precondition(
+        owner.lastStrip?.0 == expected.y && owner.lastStrip?.1 == 122, "reported the interim clip")
+      let writes = page.insetWrites
+      page.updateExtent(CGSize(width: size.width + 90, height: size.height + 90))
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      precondition(
+        clip.scrollPosition == expected, "an append moved the reader to \(clip.scrollPosition)")
+      precondition(page.insetWrites == writes, "unchanged clearance rewrote insets")
+    }
+  }
+}
+
 // The cards and the pane grow together. Compare the mounted clip with
 // the same AppKit document at its new size before the pane widens.
 MainActor.assumeIsolated {
@@ -373,6 +478,176 @@ MainActor.assumeIsolated {
     page.layoutSubtreeIfNeeded()
     precondition(page.contentView.scrollPosition == reader, "lost reader during reflow")
     precondition(page.mainAxis().maximum == document.height - pane.height)
+  }
+}
+
+// A change to the clip's clearance can coincide with new cards or rows.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 320, 200)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  let band = NSEdgeInsets(top: 0, left: 0, bottom: 32, right: 84)
+  let size = CGSize(width: 920, height: 800)
+  for layoutFirst in [false, true] {
+    for (cards, right): (CGFloat, CGFloat) in [(0, 0), (80, 0), (80, 84)] {
+      // A fixed minimum can gain credit while the other axis gains padding.
+      for (rows, bottom): (CGFloat, CGFloat) in [(0, 0), (60, 0), (60, 32)] {
+        pane.additionalSafeAreaInsets = NSEdgeInsets()
+        let page = SceneScrollView(nodeId: 33, frame: frame)
+        pane.addSubview(page)
+        defer { page.removeFromSuperview() }
+        page.updateExtent(size)
+        let padding = NSEdgeInsets(top: 0, left: 0, bottom: bottom, right: right)
+        page.setNavigationInsets(
+          primary: true, creditLimit: NSEdgeInsets(), padding: padding, readsInset: true)
+        pane.layoutSubtreeIfNeeded()
+        let clip = page.contentView
+        clip.scrollToPosition(CGPoint(x: 600, y: 600))
+        pane.additionalSafeAreaInsets = band
+        if layoutFirst { pane.layoutSubtreeIfNeeded() }
+        let before = layoutFirst ? CGPoint(x: 684, y: 632) : CGPoint(x: 600, y: 600)
+        precondition(clip.scrollPosition == before)
+        let document = CGSize(
+          width: size.width + cards + band.right - right,
+          height: size.height + rows + band.bottom - bottom
+        )
+        page.updateExtent(document)
+        pane.layoutSubtreeIfNeeded()
+        precondition(
+          clip.scrollPosition == before,
+          "pending padding moved the clip from \(before) to \(clip.scrollPosition)")
+        page.setNavigationInsets(primary: true, creditLimit: band, padding: band, readsInset: true)
+        pane.layoutSubtreeIfNeeded()
+        precondition(
+          clip.scrollRange.size
+            == CGSize(
+              width: 684 + cards - right, height: 632 + rows - bottom))
+        let x = right > 0 ? 600 + cards : (cards == 0 ? 684 : before.x)
+        let y = bottom > 0 ? 600 + rows : (rows == 0 ? 632 : before.y)
+        let expected = CGPoint(x: x, y: y)
+        precondition(
+          clip.scrollPosition == expected,
+          "gallery: layout \(layoutFirst), cards \(cards), rows \(rows), padding \(padding), moved \(before) to \(clip.scrollPosition), expected \(expected)"
+        )
+        precondition(NSEdgeInsetsEqual(page.scrollerInsets, band))
+        precondition(NSEdgeInsetsEqual(clip.contentInsets, NSEdgeInsets()))
+        let writes = page.insetWrites
+        page.setNavigationInsets(primary: true, creditLimit: band, padding: band, readsInset: true)
+        precondition(page.insetWrites == writes && clip.scrollPosition == expected)
+      }
+    }
+  }
+}
+
+// Cards and rows can replace the space vacated by a sidebar and a header
+// without changing the document size. Compare the same item in both views.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 320, 200)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  let size = CGSize(width: 920, height: 800)
+  let zero = NSEdgeInsets()
+  for (left, top): (CGFloat, CGFloat) in [(84, 0), (0, 32), (84, 32)] {
+    let band = NSEdgeInsets(top: top, left: left, bottom: 0, right: 0)
+    pane.additionalSafeAreaInsets = band
+    let native = NSScrollView(frame: frame)
+    native.documentView = FlippedDocumentView(frame: CGRect(origin: .zero, size: size))
+    native.automaticallyAdjustsContentInsets = true
+    let page = SceneScrollView(nodeId: 34, frame: frame)
+    pane.addSubview(native)
+    pane.addSubview(page)
+    defer {
+      page.removeFromSuperview()
+      native.removeFromSuperview()
+    }
+    let filled = CGSize(width: size.width + left, height: size.height + top)
+    page.updateExtent(filled)
+    page.setNavigationInsets(primary: true, creditLimit: band, padding: band, readsInset: true)
+    pane.layoutSubtreeIfNeeded()
+    let end = CGPoint(x: 600 + left, y: 600 + top)
+    for clip in [native.contentView, page.contentView] {
+      clip.scrollToPosition(end)
+      precondition(clip.scrollPosition == end)
+    }
+    pane.additionalSafeAreaInsets = zero
+    pane.layoutSubtreeIfNeeded()
+    native.documentView!.frame.size = filled
+    page.updateExtent(filled)
+    page.setNavigationInsets(primary: true, creditLimit: zero, padding: zero, readsInset: true)
+    pane.layoutSubtreeIfNeeded()
+    let expected = native.contentView.scrollPosition
+    precondition(expected == CGPoint(x: 600, y: 600))
+    let clip = page.contentView
+    precondition(clip.scrollRange == native.contentView.scrollRange)
+    precondition(
+      clip.scrollPosition == expected,
+      "gallery: released \(band) at fixed size, expected \(expected), got \(clip.scrollPosition)")
+  }
+}
+
+// A 32-point header can collapse as one, two or three 16-point rows arrive.
+// Only the follow policy can ask to move from the old last row to a new one.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 320, 200)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  let center = NotificationCenter.default
+  enum Change: CaseIterable { case idle, live, appendAgain, moveAway }
+  for change in Change.allCases {
+    for slack in [0.0, 4] {
+      for rows in 1...3 {
+        for distance in (change == .moveAway ? [0.0] : [0.0, 2, 4]) {
+          let host = SessionView()
+          let list = SceneScrollView(nodeId: 8, frame: frame)
+          host.views[8] = list
+          host.snapshot?.childIds[8] = [111]
+          list.host = host
+          host.endSlack = slack
+          pane.addSubview(list)
+          defer { list.removeFromSuperview() }
+          func show(_ count: Int, top: CGFloat) {
+            let edges = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+            pane.additionalSafeAreaInsets = edges
+            pane.layoutSubtreeIfNeeded()
+            host.rowCount = count
+            host.snapshot?.frames[111] = NSMakeRect(0, top, 320, 16)
+            list.updateExtent(CGSize(width: 320, height: CGFloat(count * 16) + top))
+            list.setNavigationInsets(
+              primary: true, creditLimit: edges, padding: edges, readsInset: true)
+            pane.layoutSubtreeIfNeeded()
+          }
+          show(50, top: 32)
+          let start = 632 - distance
+          list.contentView.scrollToPosition(CGPoint(x: 0, y: start))
+          if change != .idle {
+            center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+          }
+          show(50 + rows, top: 0)
+          var end = Double(600 + rows * 16)
+          precondition(list.mainAxis().maximum == end)
+          if change != .idle {
+            precondition(list.mainAxis().offset == min(start, end))
+            if change == .appendAgain {
+              show(51 + rows, top: 0)
+              end += 16
+              precondition(list.mainAxis().offset == min(start, end - 16))
+            }
+            if change == .moveAway {
+              list.contentView.scrollToPosition(CGPoint(x: 0, y: 440))
+            }
+            center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+          }
+          let expected = change == .moveAway ? 440 : (distance < slack ? end : 600 - distance)
+          precondition(
+            list.mainAxis().offset == expected,
+            "After \(change) with \(rows) new rows, slack \(slack), distance \(distance), expected \(expected), got \(list.mainAxis().offset)"
+          )
+        }
+      }
+    }
   }
 }
 
@@ -535,4 +810,136 @@ MainActor.assumeIsolated {
     precondition(clip.bounds.origin == rest, "an invalid command moved the document")
     precondition(NSEdgeInsetsEqual(scroll.scrollerInsets, credit))
   }
+}
+
+// The track endpoints are independent of the document's resting position.
+MainActor.assumeIsolated {
+  let rect = NSMakeRect(0, 0, 400, 300)
+  let sheet = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: rect)
+  sheet.contentView = pane
+  let list = SceneScrollView(nodeId: 1, frame: pane.bounds)
+  pane.addSubview(list)
+  list.updateExtent(CGSize(width: 1200, height: 1200))
+  let zero = NSEdgeInsets()
+  let safe = NSEdgeInsets(top: 50, left: 20, bottom: 12, right: 14)
+  let paid = NSEdgeInsets(top: 14, left: 6, bottom: 4, right: 2)
+  let extra = NSEdgeInsets(top: -3, left: 2, bottom: 8, right: 5)
+  let track = NSEdgeInsets(top: 5, left: 7, bottom: 9, right: 11)
+  pane.additionalSafeAreaInsets = safe
+  list.setNavigationInsets(primary: true, creditLimit: paid, padding: paid)
+  pane.layoutSubtreeIfNeeded()
+  let position = NSPoint(x: 194, y: 163)
+  list.contentView.scrollToPosition(position)
+  func verify(_ inset: NSEdgeInsets, _ delta: NSEdgeInsets) {
+    pane.layoutSubtreeIfNeeded()
+    precondition(NSEdgeInsetsEqual(list.contentView.contentInsets, inset))
+    precondition(NSEdgeInsetsEqual(list.scrollerInsets, delta))
+    precondition(list.contentView.scrollPosition == position)
+    let visible = list.visibleDocumentTop - list.contentView.bounds.minY
+    precondition(visible == safe.top, "heading at \(visible), toolbar ends at \(safe.top)")
+    let credit = list.documentCredit
+    precondition(
+      credit.left == paid.left && credit.right == paid.right && credit.bottom == paid.bottom)
+    precondition(list.verticalScroller!.frame.minY == inset.top + delta.top)
+    precondition(list.horizontalScroller!.frame.minX == inset.left + delta.left)
+  }
+  let inset = NSEdgeInsets(top: 33, left: 16, bottom: 16, right: 17)
+  var policy = MacScrollPolicy(
+    manual: false, automaticIndicators: true, content: extra, track: track)
+  list.setScrollPolicy(policy)
+  verify(inset, NSEdgeInsets(top: 22, left: 11, bottom: 5, right: 8))
+  policy.automaticIndicators = false
+  list.setScrollPolicy(policy)
+  verify(inset, NSEdgeInsets(top: -28, left: -9, bottom: -7, right: -6))
+  // The clip clamps signed insets at zero. Restore only what was actually lost.
+  policy.content = NSEdgeInsets(top: -90, left: -7, bottom: -8, right: -10)
+  list.setScrollPolicy(policy)
+  pane.layoutSubtreeIfNeeded()
+  let clip = list.contentView
+  precondition(
+    NSEdgeInsetsEqual(clip.contentInsets, NSEdgeInsets(top: 0, left: 7, bottom: 0, right: 2)))
+  let protected = NSEdgeInsets(top: 50, left: 13, bottom: 12, right: 12)
+  precondition(NSEdgeInsetsEqual(list.documentCredit, protected))
+  precondition(clip.scrollPosition == position)
+  precondition(clip.scrollRange.width == 1200 - clip.bounds.width + 9)
+  precondition(clip.scrollRange.height == 1200 - clip.bounds.height)
+
+  // A nested reveal crosses two native clips. Compare the final row in
+  // the outer clip with the pane's safe rectangle on all four edges.
+  let nested = SceneScrollView(nodeId: 2, frame: NSMakeRect(520, 510, 180, 110))
+  list.flippedDoc.addSubview(nested)
+  nested.updateExtent(CGSize(width: 640, height: 590))
+  nested.setScrollPolicy(policy)
+  pane.layoutSubtreeIfNeeded()
+  precondition(NSEdgeInsetsEqual(nested.documentCredit, zero))
+  let host = SessionView()
+  host.window = sheet
+  host.views[1] = list
+  host.views[2] = nested
+  let target = NSMakeRect(370, 310, 45, 36)
+  host.snapshot?.frames = [1: list.frame, 2: nested.frame, 3: target]
+  host.snapshot?.parents = [3: 2, 2: 1]
+  var commands = MacReveal()
+  for alignment: UInt32 in [0, 10] {
+    commands.apply(host, 3, alignment)
+    let row = nested.flippedDoc.convert(target, to: clip)
+    let visible = pane.convert(pane.safeAreaRect, to: clip)
+    if alignment == 0 {
+      precondition(row.origin == visible.origin, "row starts at \(row), safe area \(visible)")
+    } else {
+      precondition(
+        row.maxX == visible.maxX && row.maxY == visible.maxY,
+        "row ends at \(row), safe area \(visible)")
+    }
+  }
+  nested.removeFromSuperview()
+  clip.scrollToPosition(position)
+  policy.content = extra
+  list.setScrollPolicy(policy)
+  pane.layoutSubtreeIfNeeded()
+  let writes = list.insetWrites
+  list.setScrollPolicy(policy)
+  list.layout()
+  precondition(list.insetWrites == writes)
+  list.setScrollPolicy(nil)
+  verify(NSEdgeInsets(top: 36, left: 14, bottom: 8, right: 12), paid)
+  list.setNavigationInsets(primary: true, creditLimit: zero)
+  precondition(list.automaticallyAdjustsContentInsets)
+  policy.content = zero
+  for manual in [false, true] {
+    policy.manual = manual
+    list.setScrollPolicy(policy)
+    for depth: CGFloat in [64, 30, 50] {
+      var next = safe
+      next.top = depth
+      pane.additionalSafeAreaInsets = next
+      pane.layoutSubtreeIfNeeded()
+      precondition(list.automaticallyAdjustsContentInsets == !manual)
+      precondition(NSEdgeInsetsEqual(list.contentView.contentInsets, next))
+      precondition(list.verticalScroller!.frame.minY == track.top)
+    }
+  }
+  policy.content = extra
+  list.setScrollPolicy(policy)
+  list.setScrollPolicy(nil)
+  pane.layoutSubtreeIfNeeded()
+  precondition(list.automaticallyAdjustsContentInsets)
+  precondition(NSEdgeInsetsEqual(list.contentView.contentInsets, safe))
+  list.setNavigationInsets(primary: false, creditLimit: zero)
+  policy.content = extra
+  list.setScrollPolicy(policy)
+  pane.layoutSubtreeIfNeeded()
+  precondition(
+    NSEdgeInsetsEqual(
+      list.contentView.contentInsets,
+      NSEdgeInsets(top: 0, left: 2, bottom: 8, right: 5)))
+  precondition(NSEdgeInsetsEqual(list.documentCredit, zero), "secondary port used the outer band")
+  list.resetForRecycle(oldId: 1, newId: 2, host: nil)
+  precondition(NSEdgeInsetsEqual(list.contentView.contentInsets, zero))
+  precondition(NSEdgeInsetsEqual(list.scrollerInsets, zero))
+  let row = NSView()
+  list.flippedDoc.addSubview(row)
+  // The pointer refresh holds hover while the row's own list is live.
+  precondition(row.enclosingScrollView === list && !list.isLiveScrolling)
 }

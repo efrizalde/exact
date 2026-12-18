@@ -38,12 +38,13 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     if condition == no && (no.contains('?') || no.contains("||") || no.contains("&&")) {
         return format!("({no}&&{yes})");
     }
-    if condition
-        .strip_prefix("(!")
-        .and_then(|s| s.strip_suffix(')'))
-        == Some(no)
-    {
+    let test = condition.strip_suffix(')').unwrap_or_default();
+    if test.strip_prefix("(!") == Some(no) {
         return format!("({no}||{yes})");
+    }
+    // $num returns a number or null. Its fallback must stay lazy even for zero.
+    if yes.starts_with("$num(") && condition == format!("({yes}!==null)") {
+        return format!("({yes}??{no})");
     }
     format!("({condition}?{yes}:{no})")
 }

@@ -1,13 +1,12 @@
 //! Sizing and placement of an absolutely positioned box within the padding
 //! box of its containing block (CSS Position 3 §4). Block and flex step it;
 //! it is solver support, not part of the layout interface.
+use super::geometry::{physical_sides, U, Z};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_layout::*;
 
-type U = LayoutUnit;
-const Z: U = U::ZERO;
 const SIDES: [[usize; 2]; 2] = [[3, 1], [0, 2]];
 
 enum Stage {
@@ -396,15 +395,6 @@ impl PositionedBox {
             solver: self.solver,
             kind: question,
         })
-    }
-}
-
-fn physical_sides([top, right, bottom, left]: [U; 4]) -> LayoutSides {
-    LayoutSides {
-        top,
-        right,
-        bottom,
-        left,
     }
 }
 

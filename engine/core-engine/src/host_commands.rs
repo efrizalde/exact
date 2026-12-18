@@ -127,6 +127,8 @@ where
                     PendingHostCommand::OpenUrl(url.to_owned())
                 }
                 ("scrollIntoView", args) => {
+                    // Revealing a row can move its window without a scene edit.
+                    self.view.forget_frames();
                     let Some(command) = reveal(session, args) else {
                         continue;
                     };

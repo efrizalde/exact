@@ -7,6 +7,7 @@ use gtk4::{EventSequenceState, GestureDrag};
 pub(super) struct Event {
     pub binding: Binding,
     pub sequence: u64,
+    pub deliveries: u64,
     pub input: Input,
 }
 
@@ -21,6 +22,7 @@ impl Event {
 pub(super) struct Handle {
     pub binding: Binding,
     pub height: f64,
+    pub deliveries: u64,
 }
 
 pub(super) fn resolve(surface: &backend::Surface<'_>, node: u32) -> Option<Box<Handle>> {
@@ -30,16 +32,21 @@ pub(super) fn resolve(surface: &backend::Surface<'_>, node: u32) -> Option<Box<H
             .engine
             .terminal_height_binding(scene, surface.view.companion, node, |n| surface.inert(n))?;
     let height = scene.item(binding.owner.node)?.node.height.into();
-    Some(Box::new(Handle { binding, height }))
+    Some(Box::new(Handle {
+        binding,
+        height,
+        deliveries: 0,
+    }))
 }
 
 pub(super) struct Mount {
     pub binding: Binding,
-    pub displayed: Rc<Cell<f64>>,
+    pub displayed: Rc<Cell<(f64, u64)>>,
 }
 
 struct Drag {
     sequence: u64,
+    deliveries: u64,
     start: u32,
     origin: f64,
     height: f64,
@@ -63,18 +70,19 @@ pub(super) fn attach(
     target: Target,
     (tx, serial): (Sender<Action>, Rc<Cell<u64>>),
 ) -> Box<Mount> {
-    let displayed = Rc::new(Cell::new(handle.height));
+    let displayed = Rc::new(Cell::new((handle.height, handle.deliveries)));
     let mount = Box::new(Mount {
         binding: handle.binding.clone(),
         displayed: displayed.clone(),
     });
     let binding = handle.binding.clone();
-    let send = move |sequence, input| {
+    let send = move |drag: &Drag, input| {
         let _ = tx.send(Action::Height(
             target,
             Box::new(Event {
                 binding: binding.clone(),
-                sequence,
+                sequence: drag.sequence,
+                deliveries: drag.deliveries,
                 input,
             }),
         ));
@@ -92,11 +100,12 @@ pub(super) fn attach(
         };
         let sequence = serial.get() + 1;
         serial.set(sequence);
-        let height = displayed.get();
+        let (height, deliveries) = displayed.get();
         let mut speed = VelocityTracker::new();
         speed.push(0., Value::scalar(height));
         begin.replace(Some(Drag {
             sequence,
+            deliveries,
             start: event.time(),
             origin,
             height,
@@ -122,10 +131,10 @@ pub(super) fn attach(
                 return;
             }
             drag.claimed = true;
-            push(drag.sequence, Input::Begin);
+            push(&drag, Input::Begin);
         }
         if let Some((height, _)) = drag.sample(&event).filter(|_| drag.claimed) {
-            push(drag.sequence, Input::Drag(height));
+            push(&drag, Input::Drag(height));
         }
         update.replace(Some(drag));
     });
@@ -133,7 +142,7 @@ pub(super) fn attach(
     let abort = send.clone();
     let stop = move || {
         if let Some(drag) = cancel.take().filter(|d| d.claimed) {
-            abort(drag.sequence, Input::Cancel);
+            abort(&drag, Input::Cancel);
         }
     };
     let hide = stop.clone();
@@ -160,7 +169,7 @@ pub(super) fn attach(
                     .is_some_and(|w| !w.settings().is_gtk_enable_animations()),
             })
             .unwrap_or(Input::Cancel);
-        send(drag.sequence, release);
+        send(&drag, release);
     });
     widget.add_controller(gesture);
     mount

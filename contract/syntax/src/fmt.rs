@@ -1004,11 +1004,22 @@ impl<'a> Layout<'a> {
         let mut end = start;
         let mut brackets = 0usize;
         for (i, t) in self.tokens.iter().enumerate().skip(start) {
-            if matches!(t.kind, TokenKind::Newline | TokenKind::Eof)
-                && t.span.line >= last.span.line
-            {
-                end = i;
-                break;
+            if matches!(t.kind, TokenKind::Newline | TokenKind::Eof) {
+                // Continued attributes can follow the block colon. Wrapping
+                // the head would move that colon onto an attribute line.
+                if !component
+                    && self.tokens[start..i]
+                        .iter()
+                        .rev()
+                        .find(|t| ordinary(t))
+                        .is_some_and(|t| t.kind == TokenKind::Punct(":"))
+                {
+                    return;
+                }
+                if t.span.line >= last.span.line {
+                    end = i;
+                    break;
+                }
             }
             if matches!(t.kind, TokenKind::Punct("(" | "[" | "{")) {
                 brackets += 1;
@@ -1027,13 +1038,7 @@ impl<'a> Layout<'a> {
             self.append(&mut one, previous, t);
             previous = Some(t);
         }
-        let ends_with_colon = !component
-            && self.tokens[start..end]
-                .iter()
-                .rev()
-                .find(|t| ordinary(t))
-                .is_some_and(|t| t.kind == TokenKind::Punct(":"));
-        if !ends_with_colon && indent * 2 + one.chars().count() > WIDTH {
+        if indent * 2 + one.chars().count() > WIDTH {
             for (at, a) in attrs.iter().enumerate().skip(usize::from(!component)) {
                 // Positional expressions are legal anywhere on the element's
                 // head, but not on an attribute-only continuation. Keep that

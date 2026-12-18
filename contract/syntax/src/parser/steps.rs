@@ -796,11 +796,10 @@ impl Parser<'_> {
                 } else {
                     String::new()
                 };
-                Step::Tap {
-                    target,
-                    form,
-                    modifiers,
-                    span,
+                if self.expect_refusal_suffix()? {
+                    Step::TapRefusal { target, form, modifiers, span }
+                } else {
+                    Step::Tap { target, form, modifiers, span }
                 }
             }
             "type" => {
@@ -850,11 +849,10 @@ impl Parser<'_> {
                     if append {
                         self.next();
                     }
-                    Step::Type {
-                        target,
-                        text,
-                        append,
-                        span,
+                    if self.expect_refusal_suffix()? {
+                        Step::TypeRefusal { target, text, append, span }
+                    } else {
+                        Step::Type { target, text, append, span }
                     }
                 }
             }
@@ -1458,33 +1456,15 @@ fn iso_date(s: &str) -> bool {
 }
 
 impl Parser<'_> {
-    fn state_literal(&mut self) -> R<Expr> {
-        let start = self.pos;
-        let span = self.peek().span;
-        let mut value = if self.at_punct("-") || matches!(self.peek_kind(), TokenKind::Number(_)) {
-            Expr::Number(self.step_number("a literal number")?, span)
-        } else {
-            match self.next().kind {
-                TokenKind::Str(value) => Expr::Str(value, span),
-                TokenKind::Ident(word) if word == "true" || word == "false" => {
-                    Expr::Bool(word == "true", span)
-                }
-                TokenKind::Ident(word) if word == "none" => Expr::None(span),
-                TokenKind::Punct("[") => {
-                    self.expect_punct("]")?;
-                    Expr::List(Vec::new(), span)
-                }
-                _ => {
-                    return Err(SyntaxError {
-                        id: "syntax-expected-step",
-                        message: "`expect state` takes a number, a string, a bool, `none`, or `[]`"
-                            .into(),
-                        span,
-                    });
-                }
-            }
-        };
-        self.record_expression(start, &mut value);
-        Ok(value)
+    fn expect_refusal_suffix(&mut self) -> R<bool> {
+        if !self.at_ident("expect") {
+            return Ok(false);
+        }
+        self.next();
+        if !self.at_ident("refusal") {
+            return self.err("syntax-expected-step", "use `expect refusal`");
+        }
+        self.next();
+        Ok(true)
     }
 }

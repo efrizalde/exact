@@ -373,3 +373,90 @@ fn intrinsic_minima_distinguish_inline_and_block_grid_tracks() {
         }
     }
 }
+
+#[test]
+fn a_flex_row_exports_the_shared_line_before_the_edge_item() {
+    let item = |align, margin| {
+        format!(
+            r#"<div style="align-self:{align};margin-top:{margin}px;line-height:0;width:20px;flex:none"><span
+                style="display:inline-block;width:20px;height:20px"></span><br><span
+                style="display:inline-block;width:20px;height:20px"></span></div>"#
+        )
+    };
+    for (first, second, flow, width, offsets) in [
+        ("baseline", "start", "row", 80, [10, 10]),
+        ("last baseline", "start", "row", 80, [90, 90]),
+        ("baseline", "last baseline", "row", 80, [10, 90]),
+        ("last baseline", "baseline", "row", 80, [20, 90]),
+        (
+            "baseline",
+            "last baseline",
+            "row wrap-reverse",
+            80,
+            [40, 70],
+        ),
+        (
+            "last baseline",
+            "baseline",
+            "row wrap-reverse",
+            80,
+            [30, 70],
+        ),
+        (
+            "baseline",
+            "last baseline",
+            "row wrap-reverse",
+            20,
+            [40, 70],
+        ),
+        ("start", "start", "row-reverse", 80, [20, 30]),
+    ] {
+        let children = item(first, 0) + &item(second, 10);
+        for (outer, y) in ["baseline", "last baseline"].into_iter().zip(offsets) {
+            let page = format!(
+                r#"<div id="t" style="position:relative;display:flex;align-items:{outer};width:200px">
+                    <div style="display:flex;flex-flow:{flow};height:100px;width:{width}px">{children}</div>
+                    <div style="height:10px;width:10px" data-offset-y="{y}"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
+fn alphanumeric_ahem_lines_share_their_first_baseline_with_an_orthogonal_item() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="position:relative;display:flex;align-items:baseline;width:min-content">
+        <div style="font:30px/1 Ahem" data-offset-y="16" data-expected-width="90" data-expected-height="60">A12<br>2B</div>
+        <div style="font:20px/1 Ahem" data-offset-y="24" data-expected-width="40" data-expected-height="40">21<br>B</div>
+        <div style="writing-mode:vertical-rl;width:40px;height:40px" data-offset-y="0"></div></div>"#
+    );
+    admit(&page, READY);
+    refuse(&page, CHECK, "font");
+    refuse(&page.replace("A12", "A-2"), READY, "br context");
+}
+
+#[test]
+fn reversing_a_vertical_row_preserves_its_last_baseline_participant() {
+    admit(
+        r#"<div id="t" style="display:flex;position:relative;writing-mode:vertical-rl;align-items:last baseline">
+            <div style="display:flex;flex-direction:row-reverse;width:100px">
+                <div style="align-self:start;width:20px;height:20px"></div>
+                <div style="align-self:last baseline;width:20px;height:20px"></div>
+            </div>
+            <div style="width:20px;height:20px" data-offset-x="0"></div></div>"#,
+        CHECK,
+    );
+}
+
+#[test]
+fn a_forced_text_break_cannot_replace_float_clearance() {
+    let page = format!(
+        r#"{AHEM}<div style="float:left;height:100px;width:10px"></div>
+        <div id="t" style="font:20px/1 Ahem" data-expected-height="40">1<br>2</div>"#
+    );
+    admit(&page, READY);
+    for clearing in [r#"<br clear="all">"#, r#"<br style="clear:both">"#] {
+        refuse(&page.replace("<br>", clearing), READY, "br context");
+    }
+}

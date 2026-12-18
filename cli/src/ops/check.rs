@@ -223,7 +223,7 @@ pub(super) fn check_source(
     let mut holes = Vec::new();
     let mut unmapped = Vec::new();
     let mut overall_ok = report.ok;
-    let mut activities = false;
+    let mut activities = None;
     let mut regions = None;
 
     let mut ranges = std::collections::BTreeMap::new();
@@ -371,7 +371,10 @@ pub(super) fn check_source(
             if !is_origin {
                 match super::linux::check(app_dir, &plan) {
                     Ok(app) => {
-                        activities = app.provider(&plan).has_activities();
+                        if app.provider(&plan).has_activities() {
+                            use exact_linux_api::activity;
+                            activities = Some((activity::summary(&app), activity::report(&app)));
+                        }
                         regions = app.regions;
                     }
                     Err(message) => refuse(message, None, None, Default::default()),
@@ -446,8 +449,8 @@ pub(super) fn check_source(
     } else {
         unmapped.join("\n")
     };
-    if activities {
-        text.push_str(&format!("\n{}", exact_linux_api::activity::LIFETIME));
+    if let Some((message, _)) = &activities {
+        text.push_str(&format!("\n{message}"));
     }
     if let Some(profile) = regions {
         text.push_str(&format!("\n{}", profile.summary()));
@@ -456,8 +459,8 @@ pub(super) fn check_source(
         json!({ "file": target, "ok": overall_ok, "errors": error_count, "holes": holes, "grammar": null }),
         text,
     );
-    if activities {
-        out.result["activities"] = exact_linux_api::activity::report();
+    if let Some((_, report)) = activities {
+        out.result["activities"] = report;
     }
     if let Some(profile) = regions {
         out.result["regions"] = profile.report();

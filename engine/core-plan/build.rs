@@ -27,6 +27,11 @@ macro_rules! admission {
     (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_readers { $(($bit:literal, [$($reader:ident),*]),)* } scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* } native_tables { $($shown:ident,)* } scene_nodes { $($node:ident => $kind:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } plain_text_none { $($none:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
+            let mut keys = Vec::new();
+            let mut emit = |key: &str, rule: &str| {
+                keys.push(key.to_owned());
+                writeln!(out, "({key:?}, {rule}),").unwrap();
+            };
             // A property with no row of its own is carried as a column of the schema's
             // kind for it: its ordinal and kind, in ordinal order.
             let mut carried = std::collections::BTreeMap::new();
@@ -53,7 +58,7 @@ macro_rules! admission {
                         continue;
                     }
                 };
-                writeln!(out, "(\"prop.{}\", {rule}),", prop.name()).unwrap();
+                emit(&format!("prop.{}", prop.name()), rule);
             }
             let field = if env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
                 || env::var_os("CARGO_CFG_EXACT_VECTORS").is_some() {
@@ -71,20 +76,24 @@ macro_rules! admission {
                     _ => None,
                 };
                 if let Some(prop) = text {
-                    writeln!(out, "(\"style.{name}\", Style(P::{prop})),").unwrap();
+                    emit(&format!("style.{name}"), &format!("Style(P::{prop})"));
                 } else if field(name).is_some() {
-                    writeln!(out, "(\"style.{name}\", Paint({})),", id as u16).unwrap();
+                    emit(&format!("style.{name}"), &format!("Paint({})", id as u16));
                 }
             }
             $(if (image_nodes || $key != "node.Image")
                 && ($key != "style.control_size" || env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
                     || env::var_os("CARGO_CFG_EXACT_BUTTON_METRICS").is_some()) {
-                writeln!(out, "({:?}, {}),", $key, stringify!($lower)).unwrap();
+                emit($key, stringify!($lower));
             })*
-            if native { $(writeln!(out,"({:?}, Metadata),",$native).unwrap();)* }
-            if metadata || !native { $(writeln!(out, "(\"node.{}\", Node(LayoutKind::{})),", NodeType::$node.name(), stringify!($kind)).unwrap();)* }
-            if field_events { $(writeln!(out,"({:?}, Metadata),",$field).unwrap();)* }
+            if native { $(emit($native, "Metadata");)* }
+            if metadata || !native {
+                $(emit(&format!("node.{}", NodeType::$node.name()), concat!("Node(LayoutKind::", stringify!($kind), ")"));)*
+            }
+            if field_events { $(emit($field, "Metadata");)* }
             out.push_str("];\n");
+            binding_index(&mut out, &keys, "prop", &PropId::ALL.map(|v| (v as u16, v.name())));
+            binding_index(&mut out, &keys, "style", &StyleId::ALL.map(|v| (v as u16, v.name())));
             writeln!(out, "pub(crate) const VISIBILITY_ID: u16 = {};\npub(crate) const VISIBILITY_KEY: &str = \"style.{}\";",
                 HIDDEN_TEXT_STYLE as u16, HIDDEN_TEXT_STYLE.name()).unwrap();
             out.push_str("#[cfg(exact_native)] pub(crate) fn native_reader(prop: u16) -> u8 { match prop {\n");
@@ -120,6 +129,19 @@ macro_rules! admission {
     };
 }
 include!("tables/admission.in");
+
+// Keep the admission table authoritative. A hole or an unlinked row indexes past its end.
+fn binding_index(out: &mut String, keys: &[String], kind: &str, rows: &[(u16, &str)]) {
+    let missing = keys.len();
+    let len = rows.iter().map(|r| usize::from(r.0) + 1).max().unwrap_or(0);
+    let mut index = vec![missing; len];
+    for &(id, name) in rows {
+        let key = format!("{kind}.{name}");
+        index[id as usize] = keys.iter().position(|k| k == &key).unwrap_or(missing);
+    }
+    let table = kind.to_uppercase();
+    writeln!(out, "const {table}_RULES: &[u16] = &{index:?};").unwrap();
+}
 
 fn main() {
     println!("cargo:rerun-if-changed=tables/admission.in");

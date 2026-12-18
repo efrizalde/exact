@@ -78,6 +78,10 @@ fn from_plan(
             "plan uses node.Video, which requires --cfg exact_video on android/hybrid".into(),
         );
     }
+    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_date_input))))]
+    if exact_core_plan::needs_date_picker(plan) {
+        return Err("date inputs require --cfg exact_native --cfg exact_date_input".into());
+    }
     #[cfg(all(not(exact_core_product), not(exact_dialogs)))]
     if exact_core_link::plan_uses_dialogs(plan) {
         return Err(

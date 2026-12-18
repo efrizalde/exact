@@ -1,4 +1,3 @@
-use super::viewport::publish_overflow;
 use super::*;
 use crate::carried::remove_rows;
 #[cfg(exact_core_no_std)]
@@ -36,6 +35,7 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(feature = "development")]
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
+    uikit: bool,
     #[cfg(exact_canvas_images)]
     pub portable_symbols: bool,
     #[cfg(exact_native)]
@@ -169,6 +169,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
+            uikit: links.uikit_scene(),
             #[cfg(exact_canvas_images)]
             portable_symbols: false,
             #[cfg(exact_native)]
@@ -263,9 +264,6 @@ impl<const SELECT: u32> Sites<SELECT> {
     /// A site's literal control type, read from the plan these sites were made from.
     pub(super) fn control(&self, site: Site) -> Option<&str> {
         site.control(&self.plan)
-    }
-    fn has_press(&self, core: &exact_core::CoreSession, slot: SlotId) -> bool {
-        self.site(core, slot).is_some_and(|(_, site)| site.press)
     }
     #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
     pub(super) fn button_caption(&self, core: &exact_core::CoreSession, row: &TextNode) -> bool {
@@ -415,7 +413,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             structure::apply_back_guards(
                 &reader,
                 |n| numbers.id(n),
-                |slot| self.has_press(core, slot),
+                |slot, allow_pop| self.guards_back(core, slot, allow_pop),
                 &mut tables.sides.entries,
             );
         }
@@ -590,7 +588,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
     }
 
-    fn stacking_inputs(
+    pub(super) fn stacking_inputs(
         core: &exact_core_plan::paint::Reader<'_>,
         row: &TextNode,
         kind: Kind,
@@ -606,13 +604,8 @@ impl<const SELECT: u32> Sites<SELECT> {
     fn keep_paint_order(&self, node: u32, held: &exact_scene::Sides, new: &mut exact_scene::Sides) {
         if const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking {
             let key = u64::from(node);
-            match held.stacking.get(&key) {
-                Some(row) => {
-                    new.stacking.insert(key, row.clone());
-                }
-                None => {
-                    new.stacking.remove(&key);
-                }
+            if let Some(row) = held.stacking.get(&key) {
+                new.stacking.insert(key, row.clone());
             }
         }
     }
@@ -738,7 +731,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                 staged.dialog_updates.push((node, entry));
             }
             let record = self.row(core, host, &mut fresh)?.node;
-            self.keep_paint_order(node, &last.tables.sides, &mut fresh);
             core.table_work().count(|c| {
                 c.sites_projected += 1;
                 c.entries_compared += 1;
@@ -758,6 +750,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             let compared = crate::carried::diff_node_sides(
                 u64::from(node),
+                self.stacking,
                 &last.tables.sides,
                 &fresh,
                 &mut staged.rows,
@@ -875,9 +868,13 @@ impl<const SELECT: u32> Sites<SELECT> {
                     exact_scene::FieldInsets::new(node, top, right, bottom, left),
                 );
             }
+            if kind == Kind::Box && SELECT & exact_core_plan::STYLED != 0 {
+                helpers::mount_view_reader(core, row.id, node, sides);
+            }
             if let Some(tables) = linked {
                 if let Some(viewport) = tables.viewport {
-                    viewport(&row.properties, node, sides)?;
+                    let root = self.roots.first() == Some(&row.id);
+                    viewport(&row.properties, node, root, sides)?;
                 }
                 if let Some(effect) = tables.effect {
                     let disabled = SELECT & exact_core_plan::CARRIED != 0
@@ -930,6 +927,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             )? {
                 side(sides, paint);
             }
+        }
+        #[cfg(any(exact_apple_world, test))]
+        if kind == Kind::Canvas {
+            side(sides, exact_scene::Site::new(node, site.declaration));
         }
         #[cfg(exact_native)]
         let presentation = self
@@ -986,19 +987,21 @@ impl<const SELECT: u32> Sites<SELECT> {
                         if s.with_str(|w| exact_schema::MATERIALS.contains(&w))
                 )
             });
-        let button = SELECT & exact_core_plan::CARRIED != 0
-            && kind == Kind::Button
-            && site.node_type == NodeType::Control as u8
-            && crate::carried::button_policy(&row.properties);
-        if let Some((positioned, policy)) = row.paint_position_for(
-            tinted || button || has_material || kind == Kind::Canvas,
-            SELECT & exact_core_plan::PROPERTY_WORDS != 0,
-        ) {
-            let rank = i64::from(positioned || policy);
-            side(
-                sides,
-                exact_scene::PaintOrder::new(node, rank, 0, policy.into()),
-            );
+        if !self.stacking {
+            let button = SELECT & exact_core_plan::CARRIED != 0
+                && kind == Kind::Button
+                && site.node_type == NodeType::Control as u8
+                && crate::carried::button_policy(&row.properties);
+            if let Some((positioned, policy)) = row.paint_position_for(
+                tinted || button || has_material || kind == Kind::Canvas,
+                SELECT & exact_core_plan::PROPERTY_WORDS != 0,
+            ) {
+                let rank = i64::from(positioned || policy);
+                side(
+                    sides,
+                    exact_scene::PaintOrder::new(node, rank, 0, policy.into()),
+                );
+            }
         }
         // A text whose paragraph resolves to right-to-left under a direction its author
         // wrote is flagged, as the current engine's walk flags it; a direction the compiler
@@ -1039,11 +1042,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             | indicators
             | helpers::header_flags::<SELECT>(&self.plan, site, row)
             | if rtl { exact_scene::flag::LAYOUTRTL } else { 0 }
-            | if kind == Kind::Field {
-                helpers::editor_flags(row)
-            } else {
-                0
-            };
+            | helpers::editor_flags(kind, row);
         #[cfg(exact_native)]
         let flags =
             if presentation.target && row.layout.is_some_and(|layout| layout.pinned_bottom()) {
@@ -1052,17 +1051,12 @@ impl<const SELECT: u32> Sites<SELECT> {
                 flags
             };
         #[cfg(exact_native)]
-        let (flags, preview) = crate::submit::native_flags(self, site, &row.properties, flags);
+        let (mut flags, preview) = crate::submit::native_flags(self, site, &row.properties, flags);
         #[cfg(exact_native)]
         crate::native::publish_drop(node, &row.properties, sides, preview);
         #[cfg(exact_native)]
-        let (flags, implicit_role) = match row
-            .properties
-            .owned(StringProperty::Href)
-            .map_err(fault)?
-            .filter(|s| !s.is_empty())
-        {
-            Some(href) => {
+        let implicit_role = match row.properties.owned(StringProperty::Href).map_err(fault)? {
+            Some(href) if !href.is_empty() => {
                 crate::native::publish_drag_offer(node, &row.properties, sides, &self.plan, site)?;
                 let external = !href.starts_with('/') || href.starts_with("//");
                 if external
@@ -1078,24 +1072,29 @@ impl<const SELECT: u32> Sites<SELECT> {
                         "href `{href}` needs an absolute app path or URL; write a path starting / or include the URL scheme"
                     ));
                 }
-                insert(
-                    sides,
-                    exact_scene::Href::new(
-                        node,
-                        u32::from(external),
-                        u32::from(
-                            !external
-                                && row.properties.flag(PropId::Springload as u16) == Some(true),
-                        ),
-                    ),
-                    href,
-                );
-                (
-                    flags | exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE,
-                    Some(exact_scene::Role::Link as u32),
-                )
+                let springload =
+                    !external && row.properties.flag(PropId::Springload as u16) == Some(true);
+                let link = exact_scene::Href::new(node, external.into(), springload.into());
+                insert(sides, link, href);
+                flags |= exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
+                Some(exact_scene::Role::Link as u32)
             }
-            None => (flags, crate::carried::separator_role(kind, &row.properties)),
+            // An inline button retains its text kind for shaping. The shown
+            // target still needs to accept presses on the run itself.
+            #[cfg(target_os = "ios")]
+            _ if SELECT & exact_core_plan::PROPERTY_WORDS != 0
+                && kind == Kind::Text
+                && site.press
+                && row.properties.role() == Some(exact_scene::Role::Button as u32)
+                && row
+                    .layout
+                    .and_then(|l| self.site(core, l.parent?))
+                    .is_some_and(|(k, _)| k == Kind::Text) =>
+            {
+                flags |= exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
+                None
+            }
+            _ => crate::carried::separator_role(kind, &row.properties),
         };
         // A carried `focusable` or `disabled` is the node's flag, as the current engine's
         // walk reads the property, and a carried accessibility state is a bit of its
@@ -1148,7 +1147,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         crate::native::press_feedback(sides, node, flags, paint.as_ref());
         let item = Node::new(node, generation, kind as u32, flags, x, y, width, height);
         if site.clips || flags & exact_scene::flag::SCROLLS != 0 {
-            publish_overflow::<SELECT>(
+            super::viewport::publish_overflow::<SELECT>(
+                core,
                 sides,
                 &host,
                 site.clips,
@@ -1388,12 +1388,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                     let typography = extended.map_or_else(Default::default, |row| row.typography);
                     let whitespace = exact_schema::WhiteSpace::from_wire(typography.whitespace)
                         .ok_or("publish a valid white-space operand")?;
-                    let whitespace =
-                        if is_markdown && whitespace == exact_schema::WhiteSpace::Normal {
-                            exact_schema::WhiteSpace::PreWrap
-                        } else {
-                            whitespace
-                        };
                     TextStyle {
                         direction: text.direction,
                         clamp: typography.clamp,
@@ -1406,8 +1400,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                         slant: text.face.slant.into(),
                         numeric: text.face.numeric.into(),
                         family: text.face.family.into(),
-                        whitespace: crate::viewport::field_white_space(
+                        whitespace: crate::viewport::text_white_space(
                             site.node_type == NodeType::TextInput as u8,
+                            is_markdown,
                             whitespace,
                         ) as u32,
                         baseline: text.baseline,

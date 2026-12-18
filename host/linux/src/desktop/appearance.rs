@@ -1,17 +1,25 @@
 //! Desktop input stays live while the app has a pinned preference.
 use super::{worker::Action, Sender};
 use crate::paint::Palette;
-use gtk4::{gio, glib, prelude::*, Settings};
+use gtk4::{gio, glib, prelude::*, Settings, Window};
 
-pub(super) fn resolve(preference: u8, system_dark: bool) -> Palette {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct System {
+    pub dark: bool,
+    pub accent: Option<u32>,
+}
+
+pub(super) fn resolve(preference: u8, system: System) -> Palette {
     let dark = match preference {
         1 => false,
         2 => true,
-        _ => system_dark,
+        _ => system.dark,
     };
     Palette {
         dark,
         styled: dark || preference == 1,
+        system_accent: system.accent,
+        ..Default::default()
     }
 }
 
@@ -23,7 +31,7 @@ fn desktop() -> Option<gio::Settings> {
         .then(|| gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None))
 }
 
-fn read(gtk: &Settings, desktop: Option<&gio::Settings>) -> bool {
+fn dark(gtk: &Settings, desktop: Option<&gio::Settings>) -> bool {
     if let Some(settings) = desktop {
         match settings.string("color-scheme").as_str() {
             "prefer-dark" => return true,
@@ -44,33 +52,54 @@ pub(super) struct Watch {
     desktop: Option<(gio::Settings, glib::SignalHandlerId)>,
 }
 
-pub(super) fn current(gtk: &Settings) -> bool {
-    read(gtk, desktop().as_ref())
+#[allow(deprecated)]
+fn read(window: &Window, desktop: Option<&gio::Settings>) -> System {
+    let context = window.style_context();
+    let accent = context
+        .lookup_color("accent_bg_color")
+        .or_else(|| context.lookup_color("theme_selected_bg_color"))
+        .map(|c| {
+            u32::from_be_bytes(
+                [c.red(), c.green(), c.blue(), c.alpha()].map(|v| (v * 255.).round() as u8),
+            )
+        });
+    System {
+        dark: dark(&window.settings(), desktop),
+        accent,
+    }
+}
+
+pub(super) fn current(window: &Window) -> System {
+    read(window, desktop().as_ref())
 }
 
 impl Watch {
-    pub fn start(gtk: Settings, send: &Sender<Action>, initial: bool) -> Self {
+    pub fn start(window: &Window, send: &Sender<Action>, initial: System) -> Self {
+        let gtk = window.settings();
         let desktop = desktop();
-        let update = {
+        let changed = {
             let tx = send.clone();
-            let os = desktop.clone();
-            move |gtk: &Settings| {
-                let _ = tx.send(Action::SystemDark(read(gtk, os.as_ref())));
+            let weak = window.downgrade();
+            move |os: Option<&gio::Settings>| {
+                if let Some(window) = weak.upgrade() {
+                    let _ = tx.send(Action::Appearance(read(&window, os)));
+                }
             }
+        };
+        let update = {
+            let changed = changed.clone();
+            let os = desktop.clone();
+            move |_: &Settings| changed(os.as_ref())
         };
         let theme = gtk.connect_gtk_theme_name_notify(update.clone());
         let prefer = gtk.connect_gtk_application_prefer_dark_theme_notify(update);
         let desktop = desktop.map(|os| {
-            let gtk = gtk.clone();
-            let tx = send.clone();
-            let id = os.connect_changed(Some("color-scheme"), move |os, _| {
-                let _ = tx.send(Action::SystemDark(read(&gtk, Some(os))));
-            });
+            let id = os.connect_changed(Some("color-scheme"), move |os, _| changed(Some(os)));
             (os, id)
         });
-        let dark = read(&gtk, desktop.as_ref().map(|(os, _)| os));
-        if dark != initial {
-            let _ = send.send(Action::SystemDark(dark));
+        let now = read(window, desktop.as_ref().map(|(os, _)| os));
+        if now != initial {
+            let _ = send.send(Action::Appearance(now));
         }
         Self {
             gtk,

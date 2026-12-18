@@ -23,11 +23,16 @@ pub struct SelectedPlan {
     pub visual_effects: bool,
     pub snap: bool,
     pub scroll_indicators: bool,
+    pub scroll_policy: bool,
+    pub scroll_geometry: bool,
     pub scroll: bool,
     pub virtual_lists: bool,
     pub pinned_headers: bool,
     pub grouped_rows: bool,
     pub viewport: bool,
+    pub window_content_insets: bool,
+    pub screen_insets: bool,
+    pub native_chain: bool,
     pub opening_cover: bool,
     pub window_page: bool,
     pub window_name: bool,
@@ -105,6 +110,7 @@ pub struct SelectedPlan {
     pub native_views: bool,
     pub launch: Vec<String>,
     pub worlds: bool,
+    pub(crate) world_selector: String,
     pub origin: bool,
     pub workspace: bool,
     pub captured: Option<CapturedInputs>,
@@ -396,7 +402,10 @@ pub(crate) fn select_with_modules(
     let transitions = layout_transitions || uses_timing(exact_schema::StyleId::Transition);
     let transform = transitions || exact_core_link::plan_uses_translate(plan)
         || plan.bindings.iter().any(|b| {
-            exact_core_plan::presentation::planar_rotation(plan, &b).is_some_and(|angle| angle % 360. != 0.)
+            exact_core_plan::presentation::planar_rotation(plan, &b).map_or_else(
+                || exact_core_plan::presentation::rotates(&b) && exact_core_plan::literal_value(plan, &b).is_none(),
+                |angle| angle % 360. != 0.,
+            )
                 || (b.kind == exact_plan::BindingKind::Style
                     && b.id == exact_schema::StyleId::Scale as u16
                     && !matches!(exact_core_plan::literal_value(plan, &b), Some(exact_plan::Value::Number(n)) if n as f32 == 1.0))
@@ -405,7 +414,8 @@ pub(crate) fn select_with_modules(
     let webview = crate::reader::selected(plan);
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
-    let viewport = selection::appkit_viewport(plan);
+    let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
+    let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
     let mouse_press = takes_mouse_record(plan);
     let pointer = plan.handlers.iter().any(|h| {
         use exact_plan::EventKind::{Pan, Pointerdown, Pointermove, Pointerup};
@@ -454,7 +464,13 @@ pub(crate) fn select_with_modules(
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
+    let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
+        .iter()
+        .any(|&key| plan_uses_prop(plan, key));
+    let scroll_geometry = selection::geometry_scroll(plan);
     let native_hints = native_views
+        || scroll_geometry
+        || scroll_policy
         || image_events.any()
         || growing_textarea
         || focus_ring_override
@@ -542,7 +558,7 @@ pub(crate) fn select_with_modules(
         arrangement: false,
         file_picker: false,
         bound_path: false,
-        date_picker: false,
+        date_picker: selection::date_picker(plan, false, false),
         select_control: false,
         wall_clock: false,
         button_metrics: false,
@@ -622,6 +638,8 @@ pub(crate) fn select_with_modules(
         visual_effects,
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
+        scroll_policy,
+        scroll_geometry,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
             .bindings
@@ -630,21 +648,12 @@ pub(crate) fn select_with_modules(
         scroll,
         virtual_lists,
         viewport,
-        // Only the first unconditional root is known before the worker opens its URL.
+        window_content_insets,
+        screen_insets,
+        native_chain: selection::native_chain(plan),
         opening_cover: worker_engine
             && viewport
-            && plan.nodes.iter().any(|node| {
-                node.parent.is_none()
-                    && node.arm.is_none()
-                    && node.surface.is_none()
-                    && node.order == 0
-                    && node.bindings.iter().any(|id| {
-                        exact_core_plan::native_tables::literal_viewport_cover(
-                            plan,
-                            &plan.binding(id),
-                        )
-                    })
-            }),
+            && exact_core_plan::native_tables::opening_viewport_cover(plan),
         keep_running: config.window.keep_running,
         accessory: config.accessory,
         window_name: plan.resources.iter().any(|row| {
@@ -746,6 +755,7 @@ pub(crate) fn select_with_modules(
         reader_closes: crate::reader::listeners(plan, exact_plan::EventKind::Close),
         native_views,
         launch: config.launch.clone(),
+        world_selector: exact_apple_tool::build::world_surface_selector(plan, "world"),
         worlds: false,
         origin: false,
         workspace: config.workspace.is_some(),
@@ -786,7 +796,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
             arrangement: false,
             file_picker: false,
             bound_path: false,
-            date_picker: false,
+            date_picker: true,
             select_control: false,
             wall_clock: false,
             button_metrics: false,
@@ -806,11 +816,16 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         visual_effects: true,
         snap: true,
         scroll_indicators: true,
+        scroll_policy: true,
+        scroll_geometry: true,
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,
         grouped_rows: true,
         viewport: true,
+        window_content_insets: true,
+        screen_insets: true,
+        native_chain: true,
         opening_cover: false,
         window_page: true,
         window_name: true,
@@ -890,6 +905,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         reader_closes: Vec::new(),
         native_views: false,
         launch: Vec::new(),
+        world_selector: String::new(),
         worlds: false,
         origin: false,
         workspace: true,

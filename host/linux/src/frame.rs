@@ -13,12 +13,16 @@ pub struct Rect {
     pub h: i32,
 }
 
+// Adding half a pixel in f32 would round the neighbour below 0.5 up to one.
+pub(crate) fn pixel(n: f32) -> i32 {
+    (f64::from(n) + 0.5_f64.copysign(n.into())) as i32
+}
+
 impl Rect {
     /// A layout rectangle with each edge moved to the nearest pixel boundary, so that
     /// boxes that share an edge in layout share it on the display.
     pub fn snap(x: f32, y: f32, w: f32, h: f32) -> Self {
-        let (left, top) = (x.round() as i32, y.round() as i32);
-        let (right, bottom) = ((x + w).round() as i32, (y + h).round() as i32);
+        let [left, top, right, bottom] = [x, y, x + w, y + h].map(pixel);
         Self {
             x: left,
             y: top,

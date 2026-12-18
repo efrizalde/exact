@@ -475,9 +475,13 @@ impl CoreLayoutDriver {
         }
     }
 
-    pub(crate) fn table_before_unmount(&mut self, id: SlotId, parent: Option<SlotId>) {
+    pub(crate) fn table_before_unmount(
+        &mut self,
+        id: SlotId,
+        parent: Option<SlotId>,
+    ) -> Vec<SlotId> {
         if self.tables.is_none() {
-            return;
+            return Vec::new();
         }
         if let Some(p) = parent {
             self.mark_table_stale_for(p);
@@ -486,7 +490,7 @@ impl CoreLayoutDriver {
             }
         }
         self.mark_table_stale_for(id);
-        let anon_nodes: Vec<NodeKey> = {
+        let (parts, anon_nodes) = {
             let tables = self.tables_mut();
             tables.stale.remove(&id);
             tables.dirty_parts.remove(&id);
@@ -494,18 +498,14 @@ impl CoreLayoutDriver {
             tables.placed.remove(&id);
             tables.spans.remove(&id);
             tables.placed.retain(|_, p| p.table != id);
-            let removed = tables.formed.remove(&id);
+            let removed = tables.formed.remove(&id).unwrap_or_default();
             let mut nodes = Vec::new();
-            if let Some(f) = removed {
-                for g in f.anon {
-                    if let Some(node) = g.node {
-                        tables.anon_owner.remove(&node);
-                        tables.anon_offsets.remove(&node);
-                        nodes.push(node);
-                    }
-                }
+            for node in removed.anon.into_iter().filter_map(|g| g.node) {
+                tables.anon_owner.remove(&node);
+                tables.anon_offsets.remove(&node);
+                nodes.push(node);
             }
-            nodes
+            (removed.parts, nodes)
         };
         for anon in anon_nodes {
             if let Some(table_key) = self.key_of(id) {
@@ -518,6 +518,37 @@ impl CoreLayoutDriver {
             }
             self.remove_anon_grid(anon);
         }
+        parts
+    }
+
+    /// Unflatten rows and groups before their parent's solver children become roots.
+    pub(super) fn restore_table_parts(
+        &mut self,
+        parts: impl Iterator<Item = SlotId>,
+    ) -> Result<(), CoreFault> {
+        for slot in parts {
+            if self
+                .tables
+                .as_deref()
+                .is_some_and(|t| t.placed.contains_key(&slot))
+            {
+                continue;
+            }
+            let Some(key) = self.key_of(slot) else {
+                continue;
+            };
+            let kids: Vec<NodeKey> = self
+                .dom_children_of(slot)
+                .into_iter()
+                .filter_map(|c| self.key_of(c))
+                .collect();
+            self.set_solver_children(key, &kids);
+            let meta = self.nodes.find(&slot_key(slot)).unwrap();
+            let (k, s) = (meta.kind, meta.style.clone());
+            let (_, box_style) = self.styled_for(slot, k, &s)?;
+            self.job.txn_set_shared_style(key, box_style);
+        }
+        Ok(())
     }
 
     fn remove_anon_grid(&mut self, anon: NodeKey) {
@@ -579,10 +610,6 @@ impl CoreLayoutDriver {
         self.nodes
             .find(&slot_key(slot))
             .is_some_and(|m| m.style.display != CoreDisplay::None && !m.is_caption)
-    }
-
-    fn is_box_child(&self, owner: SlotId, child: SlotId) -> bool {
-        self.is_shown(child) && self.table_of(child) != Some(owner)
     }
 
     fn form(&self, table: SlotId) -> (Formed, Vec<Item>) {
@@ -886,67 +913,29 @@ impl CoreLayoutDriver {
             grid.node = Some(node);
         }
 
-        let placed_records: Vec<(SlotId, Placed)> = placed
-            .iter()
-            .map(|item| {
-                let flat = matches!(self.part_of(item.slot), Some(Part::Group | Part::Row));
-                (
-                    item.slot,
-                    Placed {
-                        table,
-                        area: item.area,
-                        spans: item.spans,
-                        flat,
-                        grid: item.grid,
-                    },
-                )
-            })
-            .collect();
-        let (before, was) = {
-            let tables = self.tables_mut();
-            let before = tables.formed.remove(&table).unwrap_or_default();
-            let was: BTreeMap<SlotId, Placed> = tables
-                .placed
-                .iter()
-                .filter(|(_, p)| p.table == table)
-                .map(|(&s, &p)| (s, p))
-                .collect();
-            tables.placed.retain(|_, p| p.table != table);
-            for (slot, entry) in placed_records {
-                tables.placed.insert(slot, entry);
+        let tables = self.tables_mut();
+        let before = tables.formed.remove(&table).unwrap_or_default();
+        let mut was = BTreeMap::new();
+        tables.placed.retain(|&slot, p| {
+            if p.table == table {
+                was.insert(slot, *p);
+                false
+            } else {
+                true
             }
-            (before, was)
-        };
-
-        // Restore any part that left this table and is not placed in another table.
-        let kept: BTreeSet<SlotId> = formed.parts.iter().copied().collect();
-        let left: Vec<SlotId> = before
-            .parts
-            .iter()
-            .copied()
-            .filter(|s| {
-                !kept.contains(s)
-                    && self.nodes.find(&slot_key(*s)).is_some()
-                    && !self
-                        .tables
-                        .as_deref()
-                        .is_some_and(|t| t.placed.contains_key(s))
-            })
-            .collect();
-        for slot in left {
-            if let Some(key) = self.key_of(slot) {
-                let kids: Vec<NodeKey> = self
-                    .dom_children_of(slot)
-                    .into_iter()
-                    .filter_map(|c| self.key_of(c))
-                    .collect();
-                self.set_solver_children(key, &kids);
-                let meta = self.nodes.find(&slot_key(slot)).unwrap();
-                let (k, s) = (meta.kind, meta.style.clone());
-                let (_, box_style) = self.styled_for(slot, k, &s)?;
-                self.job.txn_set_shared_style(key, box_style);
-            }
+        });
+        for item in placed {
+            let flat = matches!(self.part_of(item.slot), Some(Part::Group | Part::Row));
+            let placement = Placed {
+                table,
+                area: item.area,
+                spans: item.spans,
+                flat,
+                grid: item.grid,
+            };
+            self.tables_mut().placed.insert(item.slot, placement);
         }
+        self.restore_table_parts(before.parts.into_iter())?;
 
         if !formed.anon.is_empty() {
             for grid in &formed.anon {
@@ -1048,13 +1037,7 @@ impl CoreLayoutDriver {
             let Some(p) = cur_placed else { continue };
             let moved = was.get(&slot) != Some(&p);
             let is_caption = self.part_of(slot) == Some(Part::Caption);
-            let dirtied = self
-                .tables
-                .as_deref()
-                .is_some_and(|t| t.dirty_parts.contains(&slot));
-            if dirtied {
-                self.tables_mut().dirty_parts.remove(&slot);
-            }
+            let dirtied = self.tables_mut().dirty_parts.remove(&slot);
             let needs_restyle =
                 moved || dirtied || (padded && is_caption) || before.columns != columns;
             if !needs_restyle {
@@ -1076,8 +1059,6 @@ impl CoreLayoutDriver {
             self.job.txn_set_shared_style(key, Rc::new(out));
         }
 
-        // Re-check shown boxes if a block table gained/lost box children.
-        let _ = self.is_box_child(table, table);
         Ok(())
     }
 

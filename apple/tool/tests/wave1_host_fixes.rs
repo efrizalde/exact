@@ -148,8 +148,12 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
+@MainActor func hasMenuInteraction(_ view: UIView) -> Bool {
+  view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction }
+}
 
 struct ExactScenePaintOrder { var node: UInt32 = 0; var rank: Int32 = 0 }
 struct ExactSceneClipRect { var x: Float = 0; var y: Float = 0; var width: Float = 0; var height: Float = 0 }
@@ -187,11 +191,15 @@ final class Snapshot {
     table == .paintorder ? ranks[id] as? T : nil
   }
   func parent(_ id: UInt32) -> Int64 { parents[id] ?? -1 }
-  func children(_ id: UInt32) -> [UInt32] { [] }
+  func children(_ id: UInt32) -> [UInt32] { parents.keys.filter { parents[$0] == Int64(id) } }
+}
+@MainActor func outerShadowLayers(_ host: SessionView, _ id: UInt32) -> [CALayer] {
+  host.shadows[id] ?? []
 }
 final class SessionView: UIView {
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
+  var shadows: [UInt32: [CALayer]] = [:]
   var layers: [UInt32: CALayer] = [:]
   var paintCache: [ObjectIdentifier: LayerPaint] = [:]
   var inkCache: [UInt64: UIColor] = [:]
@@ -303,6 +311,20 @@ struct StyleHitTestMain {
       let positioned = host.applyPaintOrder(2, scene)
       check(positioned == 0, "positioned content obscures the native scroll edge")
       check(plain < positioned && backing.zPosition == positioned, "scroll order lost a layer")
+      scroll.host = host
+      scroll.tag = 5
+      scroll.layer.insertSublayer(backing, below: lower.layer)
+      let shadows = [CALayer(), CALayer()]
+      host.shadows[2] = shadows
+      for shadow in shadows { scroll.layer.insertSublayer(shadow, below: backing) }
+      let edge = CALayer()
+      scroll.layer.insertSublayer(edge, at: 0)
+      let views = scroll.subviews
+      let offset = scroll.contentOffset
+      scroll.lowerBarContent()
+      let expected = shadows + [backing, lower.layer, elevated.layer, edge]
+      check(scroll.layer.sublayers!.filter(expected.contains) == expected, "shadow or edge order changed")
+      check(scroll.subviews == views && scroll.contentOffset == offset, "bar layout moved content")
       check(scroll.hitTest(CGPoint(x: 60, y: 60), with: nil) === lower, "scroll content lost its tap")
       scene.ranks[1] = .init(node: 1, rank: -2)
       host.paintOrderNodes.insert(1)
@@ -320,6 +342,40 @@ struct StyleHitTestMain {
       check(host.applyPaintOrder(1, scene) == 0, "removed elevation shifted ordinary content")
       print("STYLE_SCROLL_EDGE_CHECKED")
     }
+
+    // A non-pressable view hosting a UIEditMenuInteraction or UIContextMenuInteraction receives hits.
+    final class MenuDelegate: NSObject, UIContextMenuInteractionDelegate {
+      func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+      ) -> UIContextMenuConfiguration? { nil }
+    }
+    let menuHost = SceneBox(frame: CGRect(x: 130, y: 130, width: 50, height: 50))
+    menuHost.host = host
+    menuHost.tag = 6
+    scene.nodes[6] = ExactSceneNode(node: 6, flags: 0, frame: menuHost.frame)
+    host.addSubview(menuHost)
+    check(
+      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) == nil,
+      "plain non-pressable SceneBox must not intercept hits"
+    )
+    let editMenu = UIEditMenuInteraction(delegate: nil)
+    menuHost.addInteraction(editMenu)
+    check(
+      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) === menuHost
+        && host.hitTest(CGPoint(x: 150, y: 150), with: nil) === menuHost,
+      "SceneBox with UIEditMenuInteraction must receive hits"
+    )
+    menuHost.removeInteraction(editMenu)
+    let menuDelegate = MenuDelegate()
+    let contextMenu = UIContextMenuInteraction(delegate: menuDelegate)
+    menuHost.addInteraction(contextMenu)
+    check(
+      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) === menuHost
+        && host.hitTest(CGPoint(x: 150, y: 150), with: nil) === menuHost,
+      "SceneBox with UIContextMenuInteraction must receive hits"
+    )
+    menuHost.removeInteraction(contextMenu)
+    withExtendedLifetime(menuDelegate) {}
 
     print("STYLE_ZPOSITION_HITTEST_PASSED")
     exit(0)
@@ -382,6 +438,13 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     let unbounded = style_src.replacen("return z - scroll.topPaintRank", "return z", 1);
     assert_ne!(unbounded, style_src);
     let over_edge = compile(tmp.path(), &unbounded, "style_over_edge");
+    let no_menu = style_src.replacen(
+        "!(inside && !clipped && hasMenuInteraction(view)),\n    n.flags",
+        "n.flags",
+        1,
+    );
+    assert_ne!(no_menu, style_src, "W1 menuInteractive anchor must exist");
+    let no_menu_bin = compile(tmp.path(), &no_menu, "style_no_menu");
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -394,30 +457,23 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
         res.status.success() && stdout.contains("STYLE_ZPOSITION_HITTEST_PASSED"),
         "style hitTest failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
+    let expect_failure = |bin: &Path, message: &str| {
+        let failure = run_on_sim(&sim, bin);
+        let stderr = String::from_utf8_lossy(&failure.stderr);
+        assert!(!failure.status.success(), "accepted fault: {message}");
+        assert!(stderr.contains(message), "{message}: {stderr}");
+    };
     if stdout.contains("STYLE_SCROLL_EDGE_CHECKED") {
-        let failure = run_on_sim(&sim, &over_edge);
-        assert!(
-            !failure.status.success()
-                && String::from_utf8_lossy(&failure.stderr)
-                    .contains("positioned content obscures the native scroll edge")
+        expect_failure(
+            &over_edge,
+            "positioned content obscures the native scroll edge",
         );
     }
-    let failure = run_on_sim(&sim, &flattened);
-    assert!(
-        !failure.status.success()
-            && String::from_utf8_lossy(&failure.stderr)
-                .contains("positioned wrapper lost its paint rank")
-    );
-    let seeded_res = run_on_sim(&sim, &seeded_bin);
-    assert!(
-        !seeded_res.status.success(),
-        "W1 seeded Style.swift ignoring zPosition MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&seeded_res.stderr)
-            .contains("higher zPosition child must win hitTest"),
-        "unexpected seeded stderr: {}",
-        String::from_utf8_lossy(&seeded_res.stderr)
+    expect_failure(&flattened, "positioned wrapper lost its paint rank");
+    expect_failure(&seeded_bin, "higher zPosition child must win hitTest");
+    expect_failure(
+        &no_menu_bin,
+        "SceneBox with UIEditMenuInteraction must receive hits",
     );
 }
 
@@ -883,7 +939,7 @@ extension SessionView: UINavigationControllerDelegate {
   func controlFace(_ id: UInt32) {}
   func refreshAppearance() {}
   func refreshImages() {}
-  func layoutEntries() {}
+  func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
@@ -894,7 +950,7 @@ extension SessionView: UINavigationControllerDelegate {
     dirtyFields[id] = nil
     composingFields[id] = nil
   }
-  func installField(_ field: UITextField) {}
+  func installField(_ field: UITextField, inPrompt: Bool = false) {}
   func fieldFace(_ id: UInt32) {}
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
   func updateTestIdentifier(_ id: UInt32) {}
@@ -1276,7 +1332,7 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
         // UIKit shows the selected slot while the stack is still in the previous one.
         "selects-empty-slot",
         "    let entered = adoptOutletNav(",
-        "    selectTab(tbc: tbc, index: selectedTabIndex)\n    let entered = adoptOutletNav(",
+        "    selectTab(tbc: tbc, index: selectedTabIndex, animate: false)\n    let entered = adoptOutletNav(",
         "switch: UIKit selected a tab before its slot held the navigation controller",
     ),
     (
@@ -1342,6 +1398,9 @@ fn a_tab_switch_shows_its_stack_and_a_hidden_bar_stays_hidden() {
         );
     }
 }
+
+#[path = "navigation/tab_stacks.rs"]
+mod tab_stacks;
 
 #[test]
 fn reorder_viewport_tracks_the_native_row_during_inset_changes() {

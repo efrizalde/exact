@@ -1,0 +1,147 @@
+//! Host snapshots use the order of actual parents, followed by related views.
+use super::*;
+
+const RELATIONS: [&str; 8] = [
+    "",
+    "presenter",
+    "session",
+    "root",
+    "window",
+    "tab-content",
+    "window-content",
+    "screen",
+];
+const KINDS: [&str; 4] = ["navigation", "tab", "split", "column"];
+
+/// Physical left-to-right window frame and the view's own unconsumed insets.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NativeBand {
+    pub relation: u32,
+    pub kinds: u16,
+    /// Zero when unmeasured, then unspecified, leading or trailing.
+    pub vertical_bar_edge: u16,
+    pub available: u32,
+    pub frame: [f32; 4],
+    pub insets: [f32; 4],
+}
+
+impl NativeBand {
+    pub fn valid_chain(entries: &[Self]) -> bool {
+        let mut seen = 0u32;
+        for (index, e) in entries.iter().enumerate() {
+            if e.relation == 0 {
+                if seen != 0 {
+                    return false;
+                }
+            } else {
+                if index == 0
+                    || e.relation as usize >= RELATIONS.len()
+                    || seen & (1 << e.relation) != 0
+                {
+                    return false;
+                }
+                seen |= 1 << e.relation;
+            }
+            if e.available > 1
+                || e.vertical_bar_edge > 3
+                || (e.vertical_bar_edge != 0 && (index != 0 || e.available == 0))
+                || e.kinds >= 1 << KINDS.len()
+                || !e.frame.iter().all(|n| n.is_finite())
+                || e.frame[2] < 0.
+                || e.frame[3] < 0.
+                || !e.insets.iter().all(|n| n.is_finite() && *n >= 0.)
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn unbounded(plan: &Plan, ty: TypesId) -> Option<TypesId> {
+    let list = plan.type_(ty);
+    if list.kind != TypeKind::List || plan.list_maximum(ty).is_some() {
+        return None;
+    }
+    list.elem
+}
+
+fn entry(fields: Projection<'_>, ty: TypesId, index: usize, band: &NativeBand) -> Option<Value> {
+    let plan = fields.plan;
+    let numbered = band.relation == 0;
+    record(plan, ty, |name, field| match name {
+        "number" => fields.optional(field, numbered, |_| Some(Value::Number((index + 1) as f64))),
+        "relation" => fields.optional(field, !numbered, |_| {
+            Some(Value::str(RELATIONS.get(band.relation as usize)?))
+        }),
+        "kinds" => {
+            if plan.type_(unbounded(plan, field)?).kind != TypeKind::String {
+                return None;
+            }
+            Some(Value::list(
+                KINDS
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| band.kinds & (1 << i) != 0)
+                    .map(|(_, kind)| Value::str(kind))
+                    .collect(),
+            ))
+        }
+        "frame" | "insets" => fields.optional(field, band.available != 0, |inner| {
+            let (names, values) = if name == "frame" {
+                (["x", "y", "width", "height"], band.frame)
+            } else {
+                (["top", "right", "bottom", "left"], band.insets)
+            };
+            record(plan, inner, |key, _| {
+                Some(Value::Number(f64::from(
+                    values[names.iter().position(|&s| s == key)?],
+                )))
+            })
+        }),
+        _ => None,
+    })
+}
+
+pub(super) fn project(fields: Projection<'_>, ty: TypesId, reading: &Reading) -> Option<Value> {
+    let plan = fields.plan;
+    let entries = reading.chain.as_deref();
+    record(plan, ty, |name, field| match name {
+        "available" => Some(Value::Bool(entries.is_some())),
+        "generation" => Some(Value::Number(reading.generation as f64)),
+        "entries" => fields.optional(field, entries.is_some(), |list| {
+            let ty = unbounded(plan, list)?;
+            if let Some(entries) = entries {
+                return Some(Value::list(
+                    entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| entry(fields, ty, i, e))
+                        .collect::<Option<Vec<_>>>()?,
+                ));
+            }
+            // Check every nested field at admission, including optional payloads.
+            entry(
+                fields,
+                ty,
+                0,
+                &NativeBand {
+                    available: 1,
+                    ..Default::default()
+                },
+            )?;
+            entry(
+                fields,
+                ty,
+                1,
+                &NativeBand {
+                    relation: 2,
+                    ..Default::default()
+                },
+            )?;
+            Some(Value::list(Vec::new()))
+        }),
+        _ => None,
+    })
+}

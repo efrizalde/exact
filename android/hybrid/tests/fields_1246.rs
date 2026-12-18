@@ -9,15 +9,12 @@ mod wire;
 
 #[cfg(exact_native)]
 use exact_android::window::AndroidApp;
-#[cfg(exact_native)]
-use exact_android::{FixedMeasure, Session};
-#[cfg(exact_native)]
+use exact_android::{FixedMeasure, Session, FLAG_FIELD_BARE};
 use exact_engine_api::{SafeAreaInsets, Viewport};
 use std::fs;
 use std::path::PathBuf;
 use wire::Mirror;
 
-#[cfg(exact_native)]
 fn viewport() -> Viewport {
     Viewport {
         width: 390.0,
@@ -26,7 +23,6 @@ fn viewport() -> Viewport {
     }
 }
 
-#[cfg(exact_native)]
 fn compile_plan(source: &str) -> Vec<u8> {
     contract::compile(source)
         .expect("compile contract")
@@ -125,6 +121,7 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
     assert!(scene.contains("if (node.kind == KIND_FIELD || node.isEditable) return"));
     assert!(scene.contains("check(!isNew || (mask and MASK_GEOM) != 0)"));
     assert!(scene.contains("FLAG_FIELD_SUBMIT = 1 shl 16"));
+    assert!(scene.contains("FLAG_FIELD_BARE = 1 shl 17"));
     assert!(scene.contains("FLAG_FIELD_READONLY = 1 shl 9"));
 
     // Native.kt carries UI-captured secure flag, submit, and fieldEditQueued.
@@ -150,6 +147,8 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
         "EditorInfo.IME_NULL",
         "EditorInfo.IME_ACTION_UNSPECIFIED",
         "PLACEHOLDER_COLOURED_BIT",
+        "resolveFieldBackground(",
+        "node.isFieldBare",
     ] {
         assert!(
             host.contains(needle),
@@ -535,4 +534,157 @@ fn shop_search_input_projects_exact_field_hints_over_android_wire() {
         "apps/shop search-input autocomplete=off"
     );
     assert!(!hints.secure);
+}
+
+#[test]
+fn bare_and_transparent_fields_keep_transparent_background_while_default_fields_keep_surface_fill()
+{
+    let src = r##"
+component App:
+  state clear = false
+  action toggle:
+    clear = !clear
+  view:
+    column width="100%" height="100%" background-color="#F8CF68":
+      button "Toggle" press=toggle testId="toggle"
+      input placeholder="Default" aria-label="Default" testId="plain"
+      input background-color="transparent" placeholder="Trans" aria-label="Trans" testId="trans"
+      input appearance="none" background-color="transparent" placeholder="BareTrans" aria-label="BareTrans" testId="bare-trans"
+      input background-color="rgba(255,255,255,0)" placeholder="Rgba" aria-label="Rgba" testId="rgba"
+      input background-color="rgba(255,255,255,0)" border="1px solid #cbd5e1" placeholder="RgbaBorder" aria-label="RgbaBorder" testId="rgba-border"
+      input appearance="none" placeholder="None" aria-label="None" testId="none"
+      input background-color="light-dark(transparent, #1e293b)" placeholder="LightDark" aria-label="LightDark" testId="light-dark"
+      input background-color=(clear ? "transparent" : "#e0f2fe") placeholder="Dyn" aria-label="Dyn" testId="dyn"
+      textarea placeholder="AreaDefault" aria-label="AreaDefault" testId="ta-plain"
+      textarea background-color="transparent" placeholder="AreaTrans" aria-label="AreaTrans" testId="ta-trans"
+"##;
+    let plan = compile_plan(src);
+    let mut session = Session::boot(
+        &plan,
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().expect("initial delta"));
+
+    let id = |name: &str| {
+        mirror
+            .by_test_id(name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let plain = id("plain");
+    let trans = id("trans");
+    let bare_trans = id("bare-trans");
+    let rgba = id("rgba");
+    let rgba_border = id("rgba-border");
+    let none = id("none");
+    let light_dark = id("light-dark");
+    let dyn_field = id("dyn");
+    let ta_plain = id("ta-plain");
+    let ta_trans = id("ta-trans");
+    let toggle = id("toggle");
+
+    // Default fields keep FLAG_FIELD_BARE clear and get the default surface fill.
+    for fid in [plain, ta_plain] {
+        let node = &mirror.nodes[&fid];
+        assert_eq!(
+            node.flags & FLAG_FIELD_BARE,
+            0,
+            "default field {fid} must not be bare"
+        );
+        assert_eq!(
+            node.background, 0xFFF1_F5F9,
+            "default field {fid} light fill"
+        );
+    }
+    assert_ne!(
+        mirror.nodes[&ta_plain].flags & exact_scene::flag::FIELDMULTILINE,
+        0
+    );
+
+    // Transparent and appearance="none" fields carry FLAG_FIELD_BARE and alpha-0 fill.
+    for fid in [trans, bare_trans, rgba, none, ta_trans] {
+        let node = &mirror.nodes[&fid];
+        assert_ne!(
+            node.flags & FLAG_FIELD_BARE,
+            0,
+            "bare field {fid} must set FLAG_FIELD_BARE"
+        );
+        assert_eq!(
+            node.background, 0,
+            "bare field {fid} must not receive #F1F5F9 fallback"
+        );
+    }
+    assert_ne!(
+        mirror.nodes[&ta_trans].flags & exact_scene::flag::FIELDMULTILINE,
+        0
+    );
+    assert_ne!(mirror.nodes[&rgba_border].flags & FLAG_FIELD_BARE, 0);
+    assert_eq!(
+        mirror.nodes[&rgba_border].background >> 24,
+        0,
+        "rgba(255,255,255,0) with border must stay transparent"
+    );
+
+    // light-dark(transparent, #1e293b) is transparent in light mode and #1e293b in dark mode.
+    assert_ne!(mirror.nodes[&light_dark].flags & FLAG_FIELD_BARE, 0);
+    assert_eq!(mirror.nodes[&light_dark].background, 0);
+
+    // Dynamic transparent <-> solid starts solid (#e0f2fe) with FLAG_FIELD_BARE set.
+    assert_ne!(mirror.nodes[&dyn_field].flags & FLAG_FIELD_BARE, 0);
+    assert_eq!(mirror.nodes[&dyn_field].background, 0xFFE0_F2FE);
+
+    // Flip dynamic field to transparent: incremental delta drops fill to 0 instead of #F1F5F9.
+    let toggle_gen = mirror.nodes[&toggle].generation;
+    assert!(session.press(mirror.revision, toggle, toggle_gen, 10));
+    mirror.apply(
+        &session
+            .take_and_acknowledge_delta()
+            .expect("toggle to transparent"),
+    );
+    assert_ne!(mirror.nodes[&dyn_field].flags & FLAG_FIELD_BARE, 0);
+    assert_eq!(mirror.nodes[&dyn_field].background, 0);
+
+    // Dark mode: default fields switch to #1e293b, light-dark switches to #1e293b,
+    // while bare/transparent fields stay alpha 0.
+    assert!(session.set_dark(true));
+    mirror.apply(
+        &session
+            .take_and_acknowledge_delta()
+            .expect("dark mode delta"),
+    );
+    for fid in [plain, ta_plain] {
+        assert_eq!(
+            mirror.nodes[&fid].background, 0xFF1E_293B,
+            "default field {fid} dark fill"
+        );
+    }
+    for fid in [trans, bare_trans, rgba, none, ta_trans, dyn_field] {
+        assert_eq!(
+            mirror.nodes[&fid].background, 0,
+            "bare field {fid} stays transparent in dark"
+        );
+    }
+    assert_eq!(mirror.nodes[&rgba_border].background >> 24, 0);
+    assert_eq!(mirror.nodes[&light_dark].background, 0xFF1E_293B);
+
+    // Back to light mode and flip dynamic field back to solid #e0f2fe.
+    assert!(session.set_dark(false));
+    mirror.apply(
+        &session
+            .take_and_acknowledge_delta()
+            .expect("light mode delta"),
+    );
+    assert_eq!(mirror.nodes[&light_dark].background, 0);
+    let toggle_gen = mirror.nodes[&toggle].generation;
+    assert!(session.press(mirror.revision, toggle, toggle_gen, 20));
+    mirror.apply(
+        &session
+            .take_and_acknowledge_delta()
+            .expect("toggle back to solid"),
+    );
+    assert_eq!(mirror.nodes[&dyn_field].background, 0xFFE0_F2FE);
 }

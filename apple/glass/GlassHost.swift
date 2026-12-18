@@ -27,6 +27,17 @@ private final class GlassEffectView: UIVisualEffectView {
   }
 }
 
+// A text view scrolls and can move its subviews by the text inset during rotation.
+// Only the backdrop follows the visible bounds.
+@MainActor
+func layoutTextMaterial(_ editor: UITextView) {
+  if let effect = editor.subviews.first(where: { $0 is GlassEffectView }),
+    effect.frame != editor.bounds
+  {
+    effect.frame = editor.bounds
+  }
+}
+
 /// Opt-in UIKit Liquid Glass and system material presenter (`LLP 1053.000`, `LLP 1069.011`,
 /// `P9` opt-in link unit, `P12` session-scoped via associated object on `SessionView`).
 ///
@@ -106,7 +117,8 @@ final class GlassHost {
 
     // Native button styles (`buttonStyle="glass"`, `"prominent-glass"`, etc.) apply to `UIButton`.
     if let button = hostView as? UIButton, row.button_style != 0 {
-      retire(id, restoringTo: hostView, on: session)
+      // Replace a live configuration directly so UIKit never sees a missing configuration.
+      if entries[id] != nil { retire(id, restoringTo: hostView, on: session) }
       styledButtons.insert(id)
       applyButtonStyle(button, id: id, row: row, session: session)
       return
@@ -148,11 +160,9 @@ final class GlassHost {
       // Respect the box's overflow policy for groups so visible overflow children are not cut off;
       // material backdrop views clip their own corners via `clipCorners`.
       ev.clipsToBounds = !isGroup
-      let existingChildren = hostView.subviews
+      // Only scene children belong inside the effect. UIKit owns the editor's
+      // scrolling text, selection and cursor.
       hostView.insertSubview(ev, at: 0)
-      for child in existingChildren {
-        ev.contentView.addSubview(child)
-      }
       entry = Entry(effectView: ev, isGroup: isGroup)
       entries[id] = entry
       containerChanged = true
@@ -380,6 +390,7 @@ final class GlassHost {
   ) {
     var config = buttonConfiguration(
       style: row.button_style, size: row.control_size, traits: session.traitCollection)
+    button.tintAdjustmentMode = .automatic
     let measured = measuredButton(session, row.button_style, row.control_size)
     if let snapshot = session.snapshot {
       let ids = snapshot.subtree([id])
@@ -395,9 +406,8 @@ final class GlassHost {
       #endif
       // UIKit can replace the title label while updating a configuration.
       // Resolve an authored title from the same snapshot as its symbol.
-      if !measured,
-        let font = caption.first.map({ session.platformFont($0) }) ?? button.titleLabel?.font
-      {
+      if !measured, let titleNode = caption.first {
+        let font = session.platformFont(titleNode)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
           incoming in
           var out = incoming
@@ -412,8 +422,77 @@ final class GlassHost {
     if row.tinted != 0 && ((row.tint_light & 0xFF) != 0 || (row.tint_dark & 0xFF) != 0) {
       config.baseBackgroundColor = dynamicColor(light: row.tint_light, dark: row.tint_dark)
     }
-    button.configuration = config
+    #if VISUAL_STYLE
+      // Preserve an authored disabled appearance without enabling the control.
+      if (session.snapshot?.node(id)?.flags ?? 0) & SceneFlag.disabled != 0,
+        let effect: ExactSceneEffect = session.snapshot?.row(id, .effect),
+        effect.disabled_styled == 1
+      {
+        // UIKit replaces a filled button's background on disable. Keep the button's
+        // own filled style and pin its fill and contrasting foreground when authored.
+        let keepFill = row.button_style == 4 || row.button_style == 8
+        // A nil background color resolves against the view's current tint in UIKit.
+        if keepFill { config.background.backgroundColor = config.baseBackgroundColor }
+        if let foreground = config.baseForegroundColor {
+          let title = config.titleTextAttributesTransformer
+          config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+            incoming in
+            var attributes = title?(incoming) ?? incoming
+            attributes.foregroundColor = foreground
+            return attributes
+          }
+          config.imageColorTransformer = UIConfigurationColorTransformer { _ in foreground }
+        } else if keepFill {
+          let fill = config.baseBackgroundColor
+          let title = config.titleTextAttributesTransformer
+          config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+            [weak button] incoming in
+            var attributes = title?(incoming) ?? incoming
+            attributes.foregroundColor = GlassHost.contrastingFilledForeground(
+              fill: fill, button: button)
+            return attributes
+          }
+          config.imageColorTransformer = UIConfigurationColorTransformer { [weak button] _ in
+            GlassHost.contrastingFilledForeground(fill: fill, button: button)
+          }
+        }
+      }
+    #endif
+    button.applySceneConfiguration(config)
+    // A newly installed configuration also needs its state-dependent content
+    // when the control state itself did not change.
+    if button.configurationUpdateHandler != nil { button.setNeedsUpdateConfiguration() }
   }
+
+  #if VISUAL_STYLE
+    private static func linearizeSRGB(_ channel: CGFloat) -> CGFloat {
+      let c = min(max(channel, 0), 1)
+      return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+    }
+
+    private static func contrastingFilledForeground(fill: UIColor?, button: UIButton?) -> UIColor {
+      let traits = button?.traitCollection ?? .current
+      let base = (fill ?? button?.tintColor ?? .tintColor).resolvedColor(with: traits)
+      var r: CGFloat = 0
+      var g: CGFloat = 0
+      var b: CGFloat = 0
+      var a: CGFloat = 0
+      // Relative luminance crossover where black contrast (L+0.05)/0.05 > white 1.05/(L+0.05).
+      let crossover: CGFloat = 0.179128784747792
+      if base.getRed(&r, green: &g, blue: &b, alpha: &a) {
+        if a < 0.01 { return UIColor.label.resolvedColor(with: traits) }
+        let lum =
+          0.2126 * linearizeSRGB(r) + 0.7152 * linearizeSRGB(g) + 0.0722 * linearizeSRGB(b)
+        return lum > crossover ? .black : .white
+      }
+      var w: CGFloat = 0
+      if base.getWhite(&w, alpha: &a) {
+        if a < 0.01 { return UIColor.label.resolvedColor(with: traits) }
+        return linearizeSRGB(w) > crossover ? .black : .white
+      }
+      return .white
+    }
+  #endif
 
   /// Dynamic `UIColor` that automatically resolves against the view's effective `UITraitCollection`
   /// (including local `color-scheme` overrides applied by `ColourScopes.swift`).
@@ -472,4 +551,9 @@ extension SessionView {
   func detachMaterialHost() {
     GlassHost.detach(from: self)
   }
+}
+
+@MainActor
+func usesButtonMaterialStyle(_ session: SessionView, _ id: UInt32) -> Bool {
+  (session.snapshot?.row(id, .material) as ExactSceneMaterial?)?.button_style ?? 0 != 0
 }

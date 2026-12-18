@@ -1156,7 +1156,7 @@ fn state_steps_compare_numeric_bounds_and_literal_membership() {
         "offset in",
         "offset in 1 + 2",
         "offset == computed",
-        "offset == [1, 2]",
+        "offset == [1, computed]",
     ] {
         assert!(
             contract::tests(&format!("test \"bad\"\n  expect state {line}\n")).is_err(),
@@ -1287,4 +1287,156 @@ fn drag_assertions_keep_the_type_value_and_export_name_separate() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn tap_and_type_expect_refusal_parse_and_emit_json() {
+    let src = r#"test "refusals"
+  tap "plain"
+  tap "pending" expect refusal
+  tap "btn" modifiers "Shift" expect refusal
+  tap "menu" contextmenu expect refusal
+  tap "chart" pinch 2 at 4 -2 expect refusal
+  type "ok" "2000-01-01"
+  type "day" "1970-01-01" expect refusal
+  type "day" "1970-01-01" append expect refusal
+"#;
+    let tests = contract::tests(src).unwrap();
+    let steps = &tests[0].steps;
+    assert_eq!(steps.len(), 8);
+    assert!(matches!(
+        &steps[0],
+        Step::Tap {
+            target,
+            form: TapForm::Press,
+            ..
+        } if target == "plain"
+    ));
+    assert!(matches!(
+        &steps[1],
+        Step::TapRefusal {
+            target,
+            form: TapForm::Press,
+            ..
+        } if target == "pending"
+    ));
+    assert!(matches!(
+        &steps[2],
+        Step::TapRefusal {
+            target,
+            form: TapForm::Press,
+            modifiers,
+            ..
+        } if target == "btn" && modifiers == "Shift"
+    ));
+    assert!(matches!(
+        &steps[3],
+        Step::TapRefusal {
+            target,
+            form: TapForm::Contextmenu,
+            ..
+        } if target == "menu"
+    ));
+    assert!(matches!(
+        &steps[4],
+        Step::TapRefusal {
+            target,
+            form: TapForm::Pinch {
+                scale,
+                at: Some((x, y)),
+            },
+            ..
+        } if target == "chart" && *scale == 2.0 && *x == 4.0 && *y == -2.0
+    ));
+    assert!(matches!(
+        &steps[5],
+        Step::Type {
+            target,
+            text,
+            append: false,
+            ..
+        } if target == "ok" && text == "2000-01-01"
+    ));
+    assert!(matches!(
+        &steps[6],
+        Step::TypeRefusal {
+            target,
+            text,
+            append: false,
+            ..
+        } if target == "day" && text == "1970-01-01"
+    ));
+    assert!(matches!(
+        &steps[7],
+        Step::TypeRefusal {
+            target,
+            text,
+            append: true,
+            ..
+        } if target == "day" && text == "1970-01-01"
+    ));
+
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    assert_eq!(
+        json[0]["steps"],
+        serde_json::json!([
+            {"op": "tap", "target": "plain", "form": "press", "line": 2},
+            {"op": "tap", "target": "pending", "form": "press", "expectRefusal": true, "line": 3},
+            {"op": "tap", "target": "btn", "form": "press", "modifiers": "Shift", "expectRefusal": true, "line": 4},
+            {"op": "tap", "target": "menu", "form": "contextmenu", "expectRefusal": true, "line": 5},
+            {"op": "tap", "target": "chart", "form": "pinch", "scale": 2, "at": [4, -2], "expectRefusal": true, "line": 6},
+            {"op": "type", "target": "ok", "text": "2000-01-01", "append": false, "line": 7},
+            {"op": "type", "target": "day", "text": "1970-01-01", "append": false, "expectRefusal": true, "line": 8},
+            {"op": "type", "target": "day", "text": "1970-01-01", "append": true, "expectRefusal": true, "line": 9},
+        ])
+    );
+
+    for bad in [
+        "tap \"pending\" expect",
+        "tap \"pending\" expect acceptance",
+        "tap \"pending\" expect refusal extra",
+        "tap \"pending\" expect refusal expect refusal",
+        "tap \"btn\" expect refusal modifiers \"Shift\"",
+        "type \"day\" \"1970-01-01\" expect",
+        "type \"day\" \"1970-01-01\" expect 409",
+        "type \"day\" \"1970-01-01\" expect refusal extra",
+        "type \"day\" \"1970-01-01\" expect refusal append",
+    ] {
+        let err = contract::tests(&format!("test \"bad\"\n  {bad}\n")).unwrap_err();
+        if bad.ends_with("expect")
+            || bad.contains("expect acceptance")
+            || bad.contains("expect 409")
+        {
+            assert!(err.message.contains("expect refusal"), "{bad}: {err}");
+        }
+    }
+}
+
+#[test]
+fn state_literals_preserve_option_and_list_structure() {
+    let tests = contract::tests(
+        r#"test "structured":
+  expect state tags == ["blue", "red"]
+  expect state score == some(-2)
+  expect state marks in [] [some(3), none]
+"#,
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    let steps = &json[0]["steps"];
+    assert_eq!(steps[0]["value"], serde_json::json!(["blue", "red"]));
+    assert_eq!(steps[1]["value"], serde_json::json!({"some": -2}));
+    assert_eq!(
+        steps[2]["value"],
+        serde_json::json!([[], [{"some": 3}, null]])
+    );
+    for bad in ["some()", "some(n)", "[1 + 1]", "[some(1), n]", "[1, 2"] {
+        assert!(contract::tests(&format!("test \"bad\"\n  expect state x == {bad}\n")).is_err());
+    }
+    let nested = format!("{}0{}", "[".repeat(100), "]".repeat(100));
+    let bad = format!("test \"bad\"\n  expect state x == {nested}\n");
+    assert_eq!(
+        contract::tests(&bad).unwrap_err().id,
+        "syntax-expression-depth"
+    );
 }

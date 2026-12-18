@@ -102,24 +102,66 @@ fn lock_of(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.lock", path.display()))
 }
 
+fn bake_color(changed: bool) -> exact_gpu_bake::RewrittenRecording {
+    let mut frame = exact_gpu_ring_fixture::case(1, 15, 0);
+    if changed {
+        let needle = b"return input.color; ";
+        let at = frame
+            .bytes
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap();
+        frame.bytes[at..at + needle.len()].copy_from_slice(b"return -input.color;");
+    }
+    exact_gpu_bake::rewrite_frames(&[frame], crate::target(), MetalMathMode::DefaultFast).unwrap()
+}
+
+#[test]
+fn an_archive_from_a_shorter_run_can_lack_a_registered_pipeline() {
+    let a = bake_color(false);
+    let b = bake_color(true);
+    let folder = Scratch::create(&std::env::temp_dir()).unwrap();
+    let path = folder.0.join("partial");
+    let device = || {
+        let mut d = MetalDevice::new(Default::default()).unwrap();
+        let mut variants = a.metal_variants.clone();
+        variants.extend(b.metal_variants.clone());
+        d.register_shaders(variants).unwrap();
+        d
+    };
+    let draw = |d: &mut MetalDevice, frame: &Frame| {
+        d.submit(SubmissionId(1), frame);
+        d.poll()
+            .into_iter()
+            .map(|reply| reply.body)
+            .collect::<Vec<_>>()
+    };
+    let committed =
+        |replies: &[ReplyBody]| replies.iter().any(|r| matches!(r, ReplyBody::Committed));
+    let mut first = device();
+    assert!(!first.install_binary_archive(None).unwrap());
+    assert!(committed(&draw(&mut first, &a.frames[0])));
+    first.save_binary_archive(&path).unwrap();
+
+    let mut strict = device();
+    assert!(strict.install_binary_archive(Some(&path)).unwrap());
+    assert!(matches!(
+        draw(&mut strict, &b.frames[0]).as_slice(),
+        [ReplyBody::Refused(_)]
+    ));
+
+    let mut game = device();
+    assert!(game.install_pipeline_cache(&path).unwrap());
+    assert!(
+        committed(&draw(&mut game, &b.frames[0])),
+        "partial cache refused a later pipeline"
+    );
+}
+
 #[test]
 fn stale_library_archive_is_ignored_and_rebuilt() {
-    let bake = |changed| {
-        let mut frame = exact_gpu_ring_fixture::case(1, 15, 0);
-        if changed {
-            let needle = b"return input.color; ";
-            let at = frame
-                .bytes
-                .windows(needle.len())
-                .position(|w| w == needle)
-                .unwrap();
-            frame.bytes[at..at + needle.len()].copy_from_slice(b"return -input.color;");
-        }
-        exact_gpu_bake::rewrite_frames(&[frame], crate::target(), MetalMathMode::DefaultFast)
-            .unwrap()
-    };
-    let a = bake(false);
-    let b = bake(true);
+    let a = bake_color(false);
+    let b = bake_color(true);
     // The edited fragment entry's library changes.
     let digests = |r: &exact_gpu_bake::RewrittenRecording| {
         r.metal_variants[0]
@@ -208,8 +250,8 @@ fn seeded_cached_archive_open_exception_is_a_miss() {
     fs::write(&path, envelope(key, b"cached archive".to_vec())).unwrap();
     let mut attempted = false;
     let loaded = d
-        .install_archive(Some(&path), |_, staged| {
-            assert_eq!(fs::read(staged).unwrap(), b"cached archive");
+        .install_archive(Some(&path), MTLPipelineOption::empty(), |_, staged| {
+            assert_eq!(fs::read(staged.unwrap()).unwrap(), b"cached archive");
             attempted = true;
             objc2_quartz_core::CAMetalLayer::new().setMaximumDrawableCount(1);
             unreachable!("invalid drawable count must throw");
@@ -342,7 +384,7 @@ fn refuse_serialize(
 /// Deletes the staged payload `d`'s loaded archive was opened from, which Metal reads again to
 /// serialize it.
 fn lose_payload(d: &MetalDevice) {
-    let Some(Archive::Loaded(_, restored)) = &d.archive else {
+    let Some(Archive::Loaded(_, restored, _)) = &d.archive else {
         unreachable!("a loaded archive")
     };
     // Serializing the archive may have consumed it already. The stage directory stays: its
@@ -403,7 +445,7 @@ fn save_unlinking_destination(
     path: &Path,
     serialize: Serialize,
 ) -> Result<(), String> {
-    let Some(Archive::Loaded(raw, _)) = &d.archive else {
+    let Some(Archive::Loaded(raw, ..)) = &d.archive else {
         unreachable!("a loaded archive")
     };
     match save(raw, d.archive_key()?, path, serialize) {
@@ -449,7 +491,7 @@ fn an_unserializable_loaded_archive_is_discarded_not_frozen() {
 fn seeded_unserializable_loaded_archive_kept_frozen_is_refused() {
     // The behaviour before: the refusal is returned and the file stays.
     let refusal = unserializable_loaded_archive_goes(|d, path| {
-        let Some(Archive::Loaded(raw, _)) = &d.archive else {
+        let Some(Archive::Loaded(raw, ..)) = &d.archive else {
             unreachable!("a loaded archive")
         };
         save(raw, d.archive_key()?, path, &refuse_serialize)
@@ -601,7 +643,7 @@ fn a_stage_that_takes_no_file_fails_the_save() {
 fn seeded_every_serializer_error_counted_a_refusal_is_refused() {
     // The behaviour before: any serializer error discarded the archive and answered Ok.
     let refusal = unwritable_save_fails(|d, path, serialize| {
-        let Some(Archive::Loaded(raw, restored)) = &d.archive else {
+        let Some(Archive::Loaded(raw, restored, _)) = &d.archive else {
             unreachable!("a loaded archive")
         };
         let refused = std::cell::Cell::new(false);
@@ -702,7 +744,7 @@ fn seeded_refusal_judged_by_a_probe_write_alone_is_refused() {
     // The behaviour before: a serializer error from a stage that takes a small file discarded
     // the file read and answered Ok, whether or not the payload was gone.
     let refusal = ambiguous_errors_keep_the_file_read(|d, path, serialize| {
-        let Some(Archive::Loaded(raw, restored)) = &d.archive else {
+        let Some(Archive::Loaded(raw, restored, _)) = &d.archive else {
             unreachable!("a loaded archive")
         };
         match save(raw, d.archive_key()?, path, serialize) {

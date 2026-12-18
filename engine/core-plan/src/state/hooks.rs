@@ -6,6 +6,13 @@ use super::*;
 use alloc::rc::Rc;
 use core::cell::RefCell;
 
+/// Only boxes whose visible bounds differ from layout need a second entry.
+#[derive(Default)]
+pub(super) struct ActionFrames {
+    layout: BTreeMap<String, [f64; 4]>,
+    transformed: BTreeMap<String, [f64; 4]>,
+}
+
 /// A session's host preferences for declared root `state ... persist` values.
 /// Return `None` for absent or unreadable settings. Saves follow accepted turns.
 pub trait RootSettings: Send + Sync {
@@ -68,9 +75,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Update the laid-out border-box frames (`[x, y, width, height]`) indexed by element `id`,
     /// used to answer `measure(id)` and `frame(id)` calls during action evaluation.
-    pub fn set_geometry_frames(&mut self, frames: BTreeMap<String, [f64; 4]>) {
+    pub fn set_geometry_frames(&mut self, layout: BTreeMap<String, [f64; 4]>) {
+        self.set_action_frames(layout, BTreeMap::new());
+    }
+
+    /// Install the layout boxes and their viewport overrides from one publication.
+    pub fn set_action_frames(
+        &mut self,
+        layout: BTreeMap<String, [f64; 4]>,
+        transformed: BTreeMap<String, [f64; 4]>,
+    ) {
         if let Some(state) = self.state.as_mut() {
-            state.geometry_frames = frames;
+            state.geometry_frames = ActionFrames {
+                layout,
+                transformed,
+            };
         }
     }
 
@@ -1017,7 +1036,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 }
 
 pub(super) fn eval_geometry(
-    frames: &BTreeMap<String, [f64; 4]>,
+    frames: &ActionFrames,
     op: exact_plan::Stdlib,
     args: &[Value],
     pc: usize,
@@ -1029,7 +1048,13 @@ pub(super) fn eval_geometry(
                 op: Opcode::Call,
             });
         };
-        let answer = match frames.get(id) {
+        let bounds = match op {
+            exact_plan::Stdlib::Frame => {
+                frames.transformed.get(id).or_else(|| frames.layout.get(id))
+            }
+            _ => frames.layout.get(id),
+        };
+        let answer = match bounds {
             Some(&[x, y, w, h]) => alloc::vec![
                 Value::Number(x),
                 Value::Number(y),

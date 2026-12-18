@@ -89,6 +89,16 @@ impl History {
     // layout. Replaying an edit saves the other side for the return trip.
     pub fn remember(&mut self, old: &Rc<Layout>, next: &Layout) {
         let edited = old.revision != next.revision;
+        // A jump or resize can use the spare slot beside an undo view.
+        if let Some(undo) = self.saved[0]
+            .as_deref()
+            .filter(|l| !edited && l.revision != old.revision)
+        {
+            if old.can_save(next, self.saved[1].as_deref()) && old.fits_with(Some(undo)) {
+                self.saved[1] = Some(old.clone());
+            }
+            return;
+        }
         if edited && old.revision != self.keep {
             // A paste can still be waiting for layout when typing starts.
             // Keep the previous keystroke even then, without evicting Undo.
@@ -110,7 +120,14 @@ impl History {
         if old.can_save(next, self.saved[0].as_deref()) {
             // On undo the view we just restored can give up its slot.
             let mut views = self.saved.iter().flatten();
-            let spare = views.find(|l| edited && !l.same_ink(next) && old.fits_with(Some(l)));
+            let spare = views.find(|l| {
+                let useful = if edited {
+                    !l.same_ink(next)
+                } else {
+                    l.revision == old.revision && l.can_save(next, None)
+                };
+                useful && old.fits_with(Some(l))
+            });
             self.saved = [Some(old.clone()), spare.cloned()];
         } else if edited {
             // Short rows can move a distant paragraph without changing it.
@@ -179,6 +196,35 @@ impl History {
 }
 
 impl Store {
+    // A service can set the final selection after SetText or EndComposition.
+    // Committing an earlier composition can add a group without changing text.
+    pub(super) fn with_service_history(&self, grant: impl FnOnce() -> Result<()>) -> Result<()> {
+        let previous = self
+            .history
+            .borrow()
+            .as_ref()
+            .and_then(|h| h.groups.back().map(|g| g.after.revision));
+        let result = grant();
+        if let Some(group) = self
+            .history
+            .borrow_mut()
+            .as_mut()
+            .and_then(|h| h.groups.back_mut())
+        {
+            let after = &mut group.after;
+            let doc = self.document.borrow();
+            if Some(after.revision) != previous
+                && after.revision == doc.revision()
+                && doc.composition().is_none()
+            {
+                after.selection = doc.selection();
+                after.style = self.style.get();
+                after.trailing = self.trailing.get();
+            }
+        }
+        result
+    }
+
     pub fn enable_history(&self) {
         self.history
             .borrow_mut()

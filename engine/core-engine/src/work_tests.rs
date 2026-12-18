@@ -506,6 +506,7 @@ fn list_changes_do_not_compare_the_window_for_an_unrelated_dialog() {
             host.apply(&Op::Open("/"));
             assert!(host.apply(&Op::Present).starts_with("taken"));
             assert!(host.engine.view.sites.dialogs);
+            assert!(host.engine.view.scene.acknowledged_tables().is_none());
             if full {
                 host.engine.tests.seed = Seed::FullProjection;
             }
@@ -553,9 +554,8 @@ fn list_changes_do_not_compare_the_window_for_an_unrelated_dialog() {
                 println!("{op}, {retained} retained, full {full}: {compared} entries");
                 in_place_equals_rebuild(&mut host.engine);
                 if matches!(op, "advance" | "swap") {
-                    assert_eq!(
-                        host.engine.view.scene.acknowledged_tables().is_some(),
-                        full,
+                    assert!(
+                        host.engine.view.scene.acknowledged_tables().is_none(),
                         "{op} retained a second copy of the projection"
                     );
                     assert!(host.engine.view.scene.based());
@@ -1470,5 +1470,28 @@ fn a_clean_scroll_with_no_tab_reads_no_declaration() {
         assert_eq!(run("", visits, Seed::None), 0, "{visits} visits");
         assert_eq!(run("tab ", visits, Seed::None), 1, "{visits} visits");
         assert_eq!(run("", visits, Seed::ScannedRoutes), 4, "{visits} visits");
+    }
+}
+
+#[test]
+fn a_label_update_keeps_the_verified_rank() {
+    use exact_scene::{Label, PaintOrder, Sides, Table};
+    let mut held = Sides::default();
+    held.stacking
+        .insert(7, (PaintOrder::new(7, 4, 0, 0), String::new()));
+    let mut fresh = Sides::default();
+    fresh.labels.insert(7, (Label::default(), String::new()));
+    for keep in [true, false] {
+        let mut rows = Sides::default();
+        let mut removed = Vec::new();
+        let count =
+            crate::carried::diff_node_sides(7, keep, &held, &fresh, &mut rows, &mut removed);
+        assert_eq!(rows.labels, fresh.labels);
+        assert!(rows.stacking.is_empty());
+        assert_eq!(removed.len(), usize::from(!keep));
+        if !keep {
+            assert_eq!(removed[0].table, Table::PaintOrder as u32);
+        }
+        assert_eq!(count, 1 + u64::from(!keep));
     }
 }

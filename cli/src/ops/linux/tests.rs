@@ -1,0 +1,127 @@
+#[test]
+fn seeded_release_pngs_keep_samples_and_never_grow() {
+    let mut images = exact_linux_api::Images::default();
+    for color in [png::ColorType::Rgb, png::ColorType::Rgba] {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 63, 31);
+        encoder.set_color(color);
+        encoder.set_compression(png::Compression::NoCompression);
+        let mut writer = encoder.write_header().unwrap();
+        let pixels = (0..63 * 31 * color.samples())
+            .map(|i| i as u8)
+            .collect::<Vec<_>>();
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        for suffix in ["a", "b"] {
+            images
+                .files
+                .insert(format!("assets/{color:?}-{suffix}.png"), bytes.clone());
+        }
+    }
+    let source = images.files.clone();
+    let photo = source.values().next().unwrap().clone();
+    super::compact_pngs(&mut images);
+    for (path, original) in source {
+        let packed = &images.files[&path];
+        assert!(packed.len() < original.len(), "{path}");
+        let before = exact_linux_api::png(&original).unwrap();
+        let after = exact_linux_api::png(packed).unwrap();
+        assert_eq!((after.width, after.height), (63, 31));
+        assert_eq!(after.rgba, before.rgba);
+    }
+    images.files.insert("assets/sample.jpg".into(), photo);
+    let packed = images.files.clone();
+    super::compact_pngs(&mut images);
+    assert_eq!(images.files, packed);
+
+    // Expanding these one-bit samples to bytes would grow the file.
+    let mut tiny = Vec::new();
+    let mut encoder = png::Encoder::new(&mut tiny, 256, 8);
+    encoder.set_depth(png::BitDepth::One);
+    encoder.set_filter(png::Filter::NoFilter);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&(0..=255).collect::<Vec<u8>>())
+        .unwrap();
+    writer.finish().unwrap();
+    images.files.insert("assets/gray.png".into(), tiny.clone());
+    super::compact_pngs(&mut images);
+    assert_eq!(images.files["assets/gray.png"], tiny);
+
+    let mut tagged = Vec::new();
+    let mut encoder = png::Encoder::new(&mut tagged, 63, 31);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_compression(png::Compression::NoCompression);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[117; 63 * 31 * 3]).unwrap();
+    writer.finish().unwrap();
+    images
+        .files
+        .insert("assets/tagged.png".into(), tagged.clone());
+    super::compact_pngs(&mut images);
+    assert_eq!(images.files["assets/tagged.png"], tagged);
+
+    let cut = images.files.values_mut().next().unwrap();
+    cut.truncate(cut.len() - 12);
+    assert!(super::refilter_png(cut).is_none());
+    let damaged = images.files.clone();
+    super::compact_pngs(&mut images);
+    assert_eq!(images.files, damaged);
+}
+
+#[test]
+fn presenter_verification_and_handoff_keep_their_scopes() {
+    use exact_linux_api::{MotionWindow as Window, Provider::*, World as Scene};
+    let handoff = [
+        DrawingActivities,
+        World(Scene::ChronoBounce),
+        World(Scene::VectorSwarm),
+        World(Scene::PlantLife),
+        Regions,
+        Script,
+        MotionWindow(Window::Script),
+        Facts,
+        TimedFacts,
+        Queries,
+        Activities,
+        ActivityQueries,
+        TimedQueries,
+    ];
+    let verify_only = [
+        Account,
+        Providers,
+        Documents,
+        MotionWindow(Window::Documents),
+    ];
+    let ordinary = [
+        Plain,
+        Live,
+        Transfer,
+        Commands,
+        Origin,
+        Motion,
+        Local,
+        Reads,
+        Sends,
+        LocalCommands,
+        ReadsCommands,
+        SendsCommands,
+        MotionWindow(Window::Commands),
+        MotionWindow(Window::Local),
+        MotionWindow(Window::Reads),
+        MotionWindow(Window::Sends),
+    ];
+    for provider in handoff.into_iter().chain(verify_only).chain(ordinary) {
+        assert_eq!(
+            super::can_prelaunch(provider),
+            handoff.contains(&provider),
+            "{provider:?}"
+        );
+        assert_eq!(
+            super::needs_verification(provider),
+            handoff.contains(&provider) || verify_only.contains(&provider),
+            "{provider:?}"
+        );
+    }
+}

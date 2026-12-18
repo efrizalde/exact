@@ -672,8 +672,25 @@ enum Main {
       snap.tabBarItems[42]?.flags = 1
       session.syncTabBarHost()
       selection.invalidate()
-      check(controller.selectedIndex == 1 && nav.view.window === window,
-            "the committed tab must immediately host the navigation stack")
+      guard let target = controller.selectedViewController else { fatalError("missing tab") }
+      check(controller.selectedIndex == 1 && nav.parent === target && nav.view.superview === target.view,
+            "the committed tab must immediately own the navigation stack")
+      if nav.view.window !== window {
+        // UIKit can start the transition before it attaches the destination.
+        guard let transition = controller.transitionCoordinator, transition.isAnimated,
+          transition.viewController(forKey: .to) === target,
+          let source = transition.viewController(forKey: .from)?.viewIfLoaded,
+          source.window === window
+        else { fatalError("detached stack without a native tab transition") }
+        let frames = source.subviews.filter { view in
+          view.frame == source.bounds && !view.isHidden && view.alpha == 1
+            && !view.isUserInteractionEnabled && view.accessibilityElementsHidden
+        }
+        check(frames.count == 1, "the visible tab needs one preview during the handoff")
+        let children = source.subviews
+        session.syncTabBarHost()
+        check(source.subviews == children, "an unchanged sync replaced the outgoing preview")
+      }
       check(animated == !UIAccessibility.isReduceMotionEnabled,
             "a visible tab change must respect the system motion preference")
     }
@@ -699,6 +716,59 @@ enum Main {
     snap.nodes[30] = nil
     session.applyNavigationChrome(changed: false, coverage: [], nodesRemoved: true)
     check(!session.chromeOwnsBackTestIdentifier(30), "removed controls must release their Back binding")
+
+    if #available(iOS 18.0, *) {
+      session.testIdentifiers.names[45] = (slot: 1, value: "overflow")
+      snap.tabBars[40]?.count = 7
+      for id: UInt32 in 43...47 {
+        snap.nodes[id] = ExactSceneNode(node: id, generation: 1)
+        snap.kids[40]?.append(id)
+        snap.tabBarItems[id] = ExactSceneTabBarItem(node: id, bar: 40, ordinal: id - 41, flags: 0)
+        snap.store.texts[(UInt64(SceneTable.tabbaritem.rawValue) << 32) | UInt64(id)] = "5:Extra4:book0:"
+      }
+      session.syncTabBarHost()
+      guard let c = rootVC.children.compactMap({ $0 as? UITabBarController }).first,
+        c.tabs.count == 7
+      else { fatalError("missing overflow tabs") }
+      c.view.layoutIfNeeded()
+      let more = c.moreNavigationController
+      if c.tabBar.items?.last === more.tabBarItem {
+        check(more.tabBarItem.accessibilityIdentifier != "overflow", "More took a tab identifier")
+        c.selectedViewController = more
+        c.view.layoutIfNeeded()
+        check(session.tabBarAccessibleViews().contains(c.view), "More must expose the list of tabs")
+        let before = session.pressed.count
+        func list(in view: UIView) -> UITableView? {
+          if let table = view as? UITableView { return table }
+          for child in view.subviews {
+            if let table = list(in: child) { return table }
+          }
+          return nil
+        }
+        guard let table = list(in: more.view) else { fatalError("missing More list") }
+        let path = IndexPath(row: 0, section: 0)
+        table.selectRow(at: path, animated: false, scrollPosition: .none)
+        UIView.performWithoutAnimation {
+          table.delegate?.tableView?(table, didSelectRowAt: path)
+          more.view.layoutIfNeeded()
+        }
+        await withCheckedContinuation { done in
+          DispatchQueue.main.async { done.resume() }
+        }
+        check(session.pressed.count == before + 1 && session.pressed.last?.0 == 45,
+              "a More row must dispatch one press to its own tab")
+        snap.tabBars[40]?.selected_index = 4
+        snap.tabBarItems[42]?.flags = 0
+        snap.tabBarItems[45]?.flags = 1
+        session.syncTabBarHost()
+        check(nav.parent === more.topViewController && session.pressed.count == before + 1,
+              "commit must adopt the visible slot without another press")
+        check(more.isNavigationBarHidden, "the detail must have a single Back control")
+        nav.popViewController(animated: false)
+        session.layoutTabBarHost()
+        check(!more.isNavigationBarHidden, "the root must restore the way back to More")
+      }
+    }
 
     print("NATIVE_BAR_IDENTIFIERS_SIM_PASSED")
     exit(0)

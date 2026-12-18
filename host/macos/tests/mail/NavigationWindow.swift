@@ -289,32 +289,43 @@ extension ExactMacAppDelegate {
     guard let order = mounted("reorder"), let first = mounted("first"), let last = mounted("last"),
       let inline = mounted("inline-back")
     else { fatalError("missing Tab controls") }
+    func stroke(
+      _ text: String, _ code: UInt16, _ target: NSWindow, _ modifiers: NSEvent.ModifierFlags = []
+    ) -> NSEvent {
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: modifiers,
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
+        context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
+        keyCode: code)!
+    }
+    func sendKey(
+      _ text: String, code: UInt16, to target: NSWindow, modifiers: NSEvent.ModifierFlags = []
+    ) {
+      target.sendEvent(stroke(text, code, target, modifiers))
+    }
     func checkOrder(_ ranked: Bool) {
       // A new window or a removed editor can leave either responder at the root.
       for origin in [host, nil] {
         precondition(window.makeFirstResponder(origin))
-        let key = ranked ? "\t" : "\u{19}"
-        let tab = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: ranked ? [] : .shift,
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-          context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
-          keyCode: 48)!
-        window.sendEvent(tab)
-        guard window.firstResponder === (ranked ? first : last) else {
-          fatalError(
-            "Tab from \(String(describing: origin)), ranked=\(ranked) reached \(String(describing: window.firstResponder))"
-          )
-        }
+        sendKey(ranked ? "\t" : "\u{19}", code: 48, to: window, modifiers: ranked ? [] : .shift)
+        let target = ranked ? first : last
+        precondition(window.firstResponder === target, "wrong Tab destination from the root")
         precondition(window.makeFirstResponder(origin))
         if ranked {
           window.selectNextKeyView(nil)
         } else {
           window.selectPreviousKeyView(nil)
         }
-        precondition(window.firstResponder === (ranked ? first : last))
+        precondition(window.firstResponder === target)
       }
       let expected = ranked ? [first, order, last] : [order, first, last]
-      if ranked { precondition(host.nextKeyView === first) }
+      if ranked {
+        precondition(host.nextKeyView === first)
+      } else {
+        precondition(window.makeFirstResponder(host))
+        window.selectKeyView(preceding: host)
+        precondition(window.firstResponder === last)
+      }
       for (left, right) in zip(expected, expected.dropFirst()) {
         guard left.nextKeyView === right && right.previousKeyView === left else {
           fatalError("wrong Tab order with ranked=\(ranked)")
@@ -464,20 +475,6 @@ extension ExactMacAppDelegate {
     expectMore("DMSKU")
     paneWindow.becomeKey()
     func labels() -> [String] { paneWindow.toolbar?.items.map(\.label) ?? [] }
-    func stroke(
-      _ text: String, _ code: UInt16, _ target: NSWindow, _ modifiers: NSEvent.ModifierFlags = []
-    ) -> NSEvent {
-      NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: modifiers,
-        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
-        context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
-        keyCode: code)!
-    }
-    func sendKey(
-      _ text: String, code: UInt16, to target: NSWindow, modifiers: NSEvent.ModifierFlags = []
-    ) {
-      target.sendEvent(stroke(text, code, target, modifiers))
-    }
     func checkKeys(_ expected: String) {
       until("sheet keys \(expected)") {
         find("sheet-keys").flatMap { host.snapshot?.text($0) } == expected
@@ -800,6 +797,10 @@ extension ExactMacAppDelegate {
         "\(UUID().uuidString).png")
       defer { try? FileManager.default.removeItem(at: url) }
       do {
+        // Sample the authored red and blue in sRGB regardless of the display profile.
+        let original = content.window?.colorSpace
+        if dark != nil { content.window?.colorSpace = .sRGB }
+        defer { if dark != nil { content.window?.colorSpace = original } }
         _ = try host.captureSnapshotPNG(to: url)
         let data = try Data(contentsOf: url)
         let size = content.convertToBacking(content.bounds).integral.size
@@ -962,16 +963,14 @@ extension ExactMacAppDelegate {
       let rebuilds = host.keyLoopRebuildCount
       precondition(paneWindow.makeFirstResponder(nil))
       sendKey("\t", code: 48, to: paneWindow)
-      guard paneWindow.firstResponder === head else {
-        fatalError("Tab did not enter the sheet in order")
-      }
+      precondition(paneWindow.firstResponder === head, "Tab did not enter the sheet in order")
       sendKey("\t", code: 48, to: paneWindow)
-      precondition(paneWindow.firstResponder === middle)
+      precondition(paneWindow.firstResponder === middle, "wrong second Tab (ranked=\(ranked))")
+      sendKey("\u{19}", code: 48, to: paneWindow, modifiers: .shift)
+      precondition(paneWindow.firstResponder === head)
       precondition(paneWindow.makeFirstResponder(nil))
       sendKey("\u{19}", code: 48, to: paneWindow, modifiers: .shift)
-      guard paneWindow.firstResponder === done else {
-        fatalError("Shift-Tab missed the last control")
-      }
+      precondition(paneWindow.firstResponder === done, "Shift-Tab missed the last control")
       paneWindow.selectNextKeyView(nil)
       precondition(paneWindow.firstResponder === head)
       paneWindow.selectPreviousKeyView(nil)

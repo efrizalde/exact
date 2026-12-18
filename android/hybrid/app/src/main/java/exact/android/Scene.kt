@@ -34,6 +34,7 @@ const val FLAG_FIELD_CHANGE = 1 shl 11
 const val FLAG_FIELD_FOCUS = 1 shl 12
 const val FLAG_FIELD_BLUR = 1 shl 13
 const val FLAG_FIELD_SUBMIT = 1 shl 16
+const val FLAG_FIELD_BARE = 1 shl 17
 const val FLAG_FIELD_MULTILINE = 1 shl 19
 const val FLAG_AX_SELECTED = 1 shl 20
 const val FLAG_AX_CHECKED = 1 shl 21
@@ -153,6 +154,12 @@ class SceneNode(var id: Int) {
     var textFlags: Int = 0
     val isPointerNone: Boolean get() = (textFlags and 32) != 0
     val italic: Boolean get() = (textFlags and 2) != 0
+    val singleLine: Boolean get() = (textFlags and 64) != 0
+    val ellipsize: Boolean get() = (textFlags and 128) != 0
+
+    fun layoutText(source: String): String =
+        if (singleLine) source.replace('\n', ' ').replace('\r', ' ') else source
+
     var lineHeight: Float = 0f
     var textAlign: Int = 0
     val tabularNums: Boolean get() = (textFlags and 1) != 0
@@ -167,6 +174,8 @@ class SceneNode(var id: Int) {
 
     var contentWidth: Float = 0f
     var contentHeight: Float = 0f
+    var reportsScrollX: Boolean = false
+    val reportOffset: Float get() = if (reportsScrollX) scrollX else scrollY
     var quietLo: Float = Float.POSITIVE_INFINITY
     var quietHi: Float = Float.NEGATIVE_INFINITY
     var inert: Boolean = false
@@ -228,6 +237,7 @@ class SceneNode(var id: Int) {
     val listensFieldFocus: Boolean get() = (flags and FLAG_FIELD_FOCUS) != 0
     val listensFieldBlur: Boolean get() = (flags and FLAG_FIELD_BLUR) != 0
     val acceptsSubmit: Boolean get() = (flags and FLAG_FIELD_SUBMIT) != 0
+    val isFieldBare: Boolean get() = (flags and FLAG_FIELD_BARE) != 0
     val isFieldMultiline: Boolean get() = (flags and FLAG_FIELD_MULTILINE) != 0
     val isAxSelected: Boolean get() = (flags and FLAG_AX_SELECTED) != 0
     val isAxChecked: Boolean get() = (flags and FLAG_AX_CHECKED) != 0
@@ -260,6 +270,7 @@ class SceneNode(var id: Int) {
         textAlign = 0; opacity = 1f; objectFit = FIT_FILL
         clipEnabled = false; clipX = 0f; clipY = 0f; clipW = 0f; clipH = 0f
         contentWidth = 0f; contentHeight = 0f
+        reportsScrollX = false
         quietLo = Float.POSITIVE_INFINITY; quietHi = Float.NEGATIVE_INFINITY
         inert = false; axValue = 0; lastApplyStamp = 0; children = EMPTY_INTS
         text = ""; label = ""; testId = ""; imageUrl = ""; placeholder = ""
@@ -285,7 +296,7 @@ private class SavedScroll(
     val y: Float,
 )
 
-class SceneState {
+class SceneState : ExactPickerHost() {
     internal val layoutMotion = LayoutMotion(this)
     internal val transforms = ExactTransforms()
     var revision: Long = 0L
@@ -396,6 +407,10 @@ class SceneState {
     private fun clearNodes(hardReset: Boolean) {
         for (old in nodes.values) recycleNode(old)
         nodes.clear()
+        if (DATE_PICKERS) {
+            if (hardReset) dismissPicker()
+            clearPickers()
+        }
         imageNodesByUrl.clear()
         editableIds.clear()
         _liveRegionIds?.clear()
@@ -486,6 +501,7 @@ class SceneState {
         } else {
             for (id in removedIds) {
                 val old = nodes.remove(id)
+                if (DATE_PICKERS) removePicker(id)
                 vectorRemoveHook?.invoke(id)
                 layoutMotion.remove(id)
                 if (transforms.removeNode(id)) gesturesChanged = true
@@ -623,7 +639,9 @@ class SceneState {
                 node.y = buf.float
                 node.width = buf.float
                 node.height = buf.float
-                node.inert = buf.get().toInt() != 0
+                val geometry = buf.get().toInt()
+                node.inert = geometry and 1 != 0
+                node.reportsScrollX = geometry and 2 != 0
                 if ((node.flags and FLAG_AX_VALUED) != 0) {
                     (expectedValuedIds ?: HashSet<Int>(4).also { expectedValuedIds = it }).add(id)
                     if (trackAx && !isNew && oldGen == node.generation) {
@@ -740,12 +758,18 @@ class SceneState {
                 node.imageUrl = readUtf8(buf)
                 node.placeholder = readUtf8(buf)
                 val hasHints = buf.get().toInt() and 0xFF
+                if (DATE_PICKERS) removePicker(id)
                 if (hasHints == 1) {
                     node.hasFieldHints = true
                     node.fieldHints = buf.int
                     node.placeholderColor = buf.int
                 } else {
-                    check(hasHints == 0) { "unexpected field_hints tag $hasHints" }
+                    if (DATE_PICKERS && hasHints == 2) {
+                        check(mask and MASK_TEXT_STR != 0)
+                        readPicker(node, buf)
+                    } else {
+                        check(hasHints == 0) { "unexpected field_hints tag $hasHints" }
+                    }
                     node.hasFieldHints = false
                     node.fieldHints = 0
                     node.placeholderColor = 0
@@ -1219,6 +1243,7 @@ class SceneState {
         }
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
+        if (DATE_PICKERS) reconcilePicker()
     }
 
     internal fun isOverflowAncestor(id: Int): Boolean =

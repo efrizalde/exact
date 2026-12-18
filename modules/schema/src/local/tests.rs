@@ -617,3 +617,27 @@ fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
         assert!(linux().is_err());
     }
 }
+
+#[test]
+fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
+    let app = App::new();
+    app.file(
+        "modules/scanner/module.contract",
+        "module:\n  requires photos.library\n  present scan() -> string\n",
+    );
+    let record = |purpose: &str| {
+        let doc = serde_json::json!({
+            "packages":["local/scanner"],"grants":["photos.library"],
+            "apple":{"permissions":{"NSPhotoLibraryUsageDescription":purpose}}
+        });
+        app.file("app.json", &doc.to_string());
+        release_for(&app.0, Target::Ios, "shop", &["local/scanner"])
+    };
+    let reader = record("Read test album").unwrap();
+    assert!(reader
+        .check(&record("Read a different album").unwrap())
+        .is_err());
+    assert!(record("  ")
+        .unwrap_err()
+        .contains("NSPhotoLibraryUsageDescription"));
+}

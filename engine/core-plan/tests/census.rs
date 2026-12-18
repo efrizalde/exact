@@ -57,45 +57,14 @@ fn write_row(ledger: &mut String, label: &str, counts: &Counts) {
     ledger.push('\n');
 }
 
-/// The shared fixtures include metadata refusals from catalogues without scene admission.
-/// With it, the web fixture's arms admit `Head` and clear `regions.arm-shape`.
+/// Scene admission accepts document metadata without changing its use counts.
 fn with_scene_metadata(stored: &str) -> String {
-    const ARM: &str = "regions.arm-shape";
     let metadata = |key| matches!(key, "node.Head" | "prop.headTitle");
-    let count = |key, n: &str| {
-        let n: usize = n.parse().unwrap();
-        if key == ARM {
-            n - 1
-        } else {
-            n
-        }
-    };
     let mut result = String::new();
-    let mut rank = Vec::new();
-    let mut refused = Vec::new();
     for line in stored.lines() {
         let fields: Vec<_> = line.split('\t').collect();
         let (prefix, pairs) = match fields.as_slice() {
-            ["used", key, n] => {
-                let n = count(*key, n);
-                if n > 0 {
-                    writeln!(result, "used\t{key}\t{n}").unwrap();
-                }
-                continue;
-            }
-            ["missing", key, apps, uses] => {
-                if !metadata(*key) {
-                    let (a, u) = (count(*key, apps), count(*key, uses));
-                    if u > 0 {
-                        rank.push((std::cmp::Reverse(a), std::cmp::Reverse(u), *key));
-                    }
-                }
-                continue;
-            }
-            ["refused", ..] => {
-                refused.push(line);
-                continue;
-            }
+            ["missing", key, ..] if metadata(*key) => continue,
             ["plan", app, entry, _, _, pairs] => (format!("plan\t{app}\t{entry}"), *pairs),
             ["app", app, _, _, pairs] => (format!("app\t{app}"), *pairs),
             _ => {
@@ -103,23 +72,13 @@ fn with_scene_metadata(stored: &str) -> String {
                 continue;
             }
         };
-        let mut counts: Counts = pairs
+        let counts: Counts = pairs
             .split_ascii_whitespace()
             .map(|pair| pair.split_once('=').unwrap())
             .filter(|(key, _)| !metadata(*key))
             .map(|(key, n)| (key.to_owned(), n.parse().unwrap()))
             .collect();
-        if prefix == "plan\tweb-fixture\tapp" {
-            assert_eq!(counts.remove(ARM), Some(1));
-        }
         write_row(&mut result, &prefix, &counts);
-    }
-    rank.sort();
-    for (apps, uses, key) in rank {
-        writeln!(result, "missing\t{key}\t{}\t{}", apps.0, uses.0).unwrap();
-    }
-    for line in refused {
-        writeln!(result, "{line}").unwrap();
     }
     result
 }
