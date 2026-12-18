@@ -54,14 +54,7 @@ where
             column: StyleColumn::Neutral,
         };
         #[cfg(all(target_os = "linux", feature = "desktop"))]
-        let media = plan
-            .nodes
-            .iter()
-            .any(|node| {
-                use exact_core_plan::vocab::NodeType;
-                node.node_type == NodeType::Image as u8 || node.node_type == NodeType::Svg as u8
-            })
-            .then(Box::default);
+        let media = media_for(&plan);
         let mut engine = CoreEngine::product(plan, session, inputs, links)?;
         configure(&mut engine);
         engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
@@ -119,6 +112,7 @@ where
             blur: None,
             closed: false,
             stale: true,
+            deliveries: 0,
             search: |direction, from, stops| nearest(direction, from, stops.iter().copied()),
             pictures: None,
             given: HashMap::new(),

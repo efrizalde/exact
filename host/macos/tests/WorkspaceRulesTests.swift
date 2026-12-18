@@ -4,6 +4,7 @@ import Foundation
 struct WorkspaceRulesTests {
   static func main() throws {
     for size in [100, 800] { checkProjection(size) }
+    checkMenuInheritance()
     let limits: [ClosedRange<CGFloat>] = [128...420, 160...520]
     var layout = MacWorkspaceLayout()
     layout.widths = ["source": 380, "items": 430]
@@ -159,6 +160,44 @@ struct WorkspaceRulesTests {
     precondition(projection.values == ["two", "one"])
     precondition(apply(roots: [1, 3]) && projection.values == ["one", "two"])
     precondition(apply(whole: true) && projection.values.isEmpty)
+  }
+
+  static func checkMenuInheritance() {
+    var commands = MacProjectionIndex<String>(inheritedChangesIncluded: true)
+    var parent: Int64 = 1
+    var blocked = false
+    var reads = 0
+    func apply(_ changed: Set<UInt32>, whole: Bool = false, refresh: Bool = false) -> Bool {
+      commands.update(
+        whole: whole, candidates: whole ? [4] : [], changed: changed, removed: [],
+        reordered: false, refreshAll: refresh, roots: parent < 0 ? [0, 3] : [0],
+        parent: { id in
+          switch id {
+          case 0: return -1
+          case 3: return parent
+          case 4: return 3
+          default: return 0
+          }
+        },
+        children: { _ in preconditionFailure("only one command path") },
+        read: { id in
+          precondition(id == 4)
+          reads += 1
+          return blocked ? "blocked" : "enabled"
+        })
+    }
+    precondition(apply([], whole: true))
+    precondition(!apply([1]) && reads == 1)
+    // A retained branch moves under an inert container without changing the button.
+    parent = 2
+    blocked = true
+    precondition(apply([3]) && commands.values == ["blocked"])
+    // Promotion to a root only changes the old parent's child list.
+    parent = -1
+    blocked = false
+    precondition(apply([2]) && commands.values == ["enabled"])
+    blocked = true
+    precondition(apply([], refresh: true) && commands.values == ["blocked"])
   }
 
   static func tryPlain(_ data: Data) -> String? {

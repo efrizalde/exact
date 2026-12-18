@@ -50,7 +50,7 @@ function routeMove(op,live,raw,d,arrival){
     /*split-push{*/const saved=arrival.stack,stack=out.stack;if(id!=null&&saved.length===stack.length&&stack.length>1&&saved.at(-1)?.[2]===raw&&stack.slice(0,-1).every((e,i)=>saved[i]?.[0]===e[0]&&saved[i]?.[2]===e[2])){d??=routeURL(raw);out.stack=[...stack.slice(0,-1),mint(d.row,d.url/*visit-params{*/,d.params/*}else{*//*}visit-params*//*tabs{*/,out.tab/*}else{*//*}tabs*/,d.fragment||'')];return out;}/*}else{*//*}split-push*/
   }/*}redo*/
   /*tabs{*/
-  /*select{*/if(op==='select'){const tab=routeTab(out.tabs,raw);if(!tab)throw Error('select needs a declared tab');if(out.tab===raw)tab[1]=tab[1].slice(0,1);out.tab=raw;/*guards{*/const curTop=tab[1].at(-1);if(curTop&&typeof routeAdmit==='function'){const cd=routeURL(curTop[2]+(curTop[5]?'#'+curTop[5]:''),true),adm=routeAdmit(cd);if(adm.redirected)return routeMove('open',out,adm.url+(adm.fragment?'#'+adm.fragment:''),adm);}/*}else{*//*}guards*/return out;}/*}else{*//*}select*/
+  /*select{*/if(op==='select'){const tab=routeTab(out.tabs,raw);if(!tab)throw Error('select needs a declared tab');if(out.tab===raw)tab[1]=tab[1].slice(0,1);out.tab=raw;/*guards{*/if(typeof edits!=='undefined'&&edits.length)return out;const curTop=tab[1].at(-1);if(curTop&&typeof routeAdmit==='function'){const cd=routeURL(curTop[2]+(curTop[5]?'#'+curTop[5]:''),true),adm=routeAdmit(cd);if(adm.redirected)return routeMove('open',out,adm.url+(adm.fragment?'#'+adm.fragment:''),adm);}/*}else{*//*}guards*/return out;}/*}else{*//*}select*/
   /*}else{*//*}tabs*//*back{*/if(op==='back'){out.stack=out.stack.slice(0,Math.max(1,out.stack.length-1));return out;}/*}else{*//*}back*/
   /*modal{*/if(op==='dismiss'){let cut=Math.max(1,out.stack.length-1);for(let i=out.stack.length-1;i>0;i--){const pr=routeRows.find(r=>r.name===out.stack[i][1])?.presentation;if(pr==='sheet'||pr==='fullscreen'||(pr==='modalOnCompact'&&(typeof routeSplitWidth==='function'?routeSplitWidth():(typeof r!=='undefined'&&r.clientWidth>0?r.clientWidth:(typeof matchMedia==='function'&&matchMedia('(max-width:599px)').matches?0:1024)))<600)){cut=i;break;}}out.stack=out.stack.slice(0,cut);return out;}/*}else{*//*}modal*/d??=routeURL(raw);/*guards{*/if(typeof routeAdmit==='function'){const adm=routeAdmit(d);if(adm.redirected){d=adm;if(op==='push')op='open';}}/*}else{*//*}guards*/
   /*tabs{*//*reset{*/if(op==='reset'){out.tabs=[];/*auth-fence{*/routeFenceBump(d.url);/*}else{*//*}auth-fence*/}/*}else{*//*}reset*//*}else{*//*reset{*/if(op==='reset'){out.stack=[];/*auth-fence{*/routeFenceBump(d.url);/*}else{*//*}auth-fence*/}/*}else{*//*}reset*//*}tabs*/
@@ -117,6 +117,8 @@ function writeRecord(fields){
   const old=published?record=readRecord():current(),state={/*startup{*/scope:routeScope,router:published,/*}else{*//*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*//*}startup*/...old,...fields/*auth-fence{*/,authGen:routeAuthGen/*}else{*//*}auth-fence*/};
   /*owner-kept{*//*startup{*/state.kept??=keptCopy();/*}else{*//*}startup*//*}else{*//*}owner-kept*/
   /*owner-kept{*//*}else{*/delete state.kept;/*}owner-kept*/delete state.visitState;
+  /*owner-kept{*//*}else{*//*focus-only{*/if(fields.focus&&old.router&&old.scope===routeScope&&!('kept' in old||'visitState' in old)&&old.focusVisit===fields.focusVisit&&old.focusFrame===fields.focusFrame
+    &&Array.isArray(old.focus)&&fields.focus.length===old.focus.length&&fields.focus.every((key,i)=>key===old.focus[i]))return;/*}else{*//*}focus-only*//*}owner-kept*/
   writing=true;
   try{navigation.updateCurrentEntry({state});if(record===old)record=state;}finally{writing=false;}
 }
@@ -129,7 +131,7 @@ function writeRecord(fields){
   /*continuation{*/const arrival=traversing===true&&url?current():null;/*}else{*//*}continuation*/
   if(url){/*embed{*/routeEmbedStamp(url,push);/*}else{*/history[push?'pushState':'replaceState'](null,'',/*stack-hash{*/url+(routeTop()[5]?'#'+routeTop()[5]:'')/*}else{*//*startup{*//*continuation{*/url+(!published||traversing===true?location.hash:'')/*}else{*/published?url:url+location.hash/*}continuation*//*}else{*//*continuation{*/url+(traversing===true?location.hash:'')/*}else{*/published?url:url+location.hash/*}continuation*//*}startup*//*}stack-hash*/);/*}embed*/record=null;}
   else if(routeTop()[2]!==routeAddress())return;
-  /*stamp-skip{*/if(!url&&published&&current().router===nav/*owner-kept{*/&&!keptVersion/*}else{*//*}owner-kept*/)return;
+  /*stamp-skip{*/if(!url&&published&&record?.router===nav/*owner-kept{*/&&!keptVersion/*}else{*//*}owner-kept*/)return;
   /*}else{*//*}stamp-skip*//*owner-kept{*/const router=nav,version=keptVersion,kept=keptCopy();/*}else{*//*}owner-kept*/
   writeRecord({/*continuation{*/...arrival,/*}else{*//*}continuation*/scope:routeScope,router:nav/*owner-kept{*/,kept/*}else{*//*}owner-kept*/});
   /*owner-kept{*/if(keptVersion===version){
@@ -166,6 +168,15 @@ function writeRecord(fields){
 /*startup{*/}/*}else{*//*}startup*/
 function routeFocus(){/*embed{*/const a=doc.activeElement;if(a&&r.contains(a))a.blur();/*}else{*/document.activeElement?.blur();/*}embed*/}
 /*route.path*/
-function routeNode(path/*frame-record{*/,visit,frame/*}else{*//*}frame-record*//*split-scroll-reader{*/,skipHidden/*}else{*//*}split-scroll-reader*//*scroll-index{*/,index/*}else{*//*}scroll-index*/){let node=r;for(let key of path||[]){/*visit-frame{*/if(frame!==null&&visit!==undefined&&visit!==routeTop()[0]){const match=/^(n\d+)(\[.*\])$/.exec(key);if(match){const pairs=JSON.parse(match[2]),pair=pairs.find(p=>p[0]===frame&&p[1]===visit+':0');if(pair)pair[1]=routeTop()[0]+':0';key=match[1]+JSON.stringify(pairs);}}/*}else{*//*}visit-frame*//*scroll-index{*/if(node&&index){const keys=index.get(node)||new Map(Array.from(node.children,n=>[n.dataset.k,n]).reverse());index.set(node,keys);node=keys.get(key);}else /*}else{*//*}scroll-index*/node=node&&Array.from(node.children).find(n=>n.dataset.k===key);/*split-scroll-reader{*/if(skipHidden&&node&&(node===skipHidden||(!routeSplitShown||node!==routeSplitPane/*split-decl{*/&&!routeSplitPanes.includes(node)/*}else{*//*}split-decl*/)&&node.dataset.routeTop==='false'))return false;/*}else{*//*}split-scroll-reader*/}return path?.length?node:null;}
+function routeNode(path/*frame-record{*/,visit,frame/*}else{*//*}frame-record*//*split-scroll-reader{*/,skipHidden/*}else{*//*}split-scroll-reader*//*scroll-index{*/,index/*}else{*//*}scroll-index*/){let node=r;for(let key of path||[]){/*visit-frame{*/if(frame!==null&&visit!==undefined&&visit!==routeTop()[0]){const match=/^(n\d+)(\[.*\])$/.exec(key);if(match){const pairs=JSON.parse(match[2]),pair=pairs.find(p=>p[0]===frame&&p[1]===visit+':0');if(pair)pair[1]=routeTop()[0]+':0';key=match[1]+JSON.stringify(pairs);}}/*}else{*//*}visit-frame*//*scroll-index{*/if(node&&index){const keys=index.get(node)||new Map(Array.from(node.children,n=>[n.dataset.k,n]).reverse());index.set(node,keys);node=keys.get(key);}else /*}else{*//*}scroll-index*/{/*wide-lookup{*/const parent=node;let steps=0;
+node=parent?.firstElementChild;
+while(node&&node.dataset.k!==key){
+  if(++steps===8&&typeof key==='string'){
+    const found=parent.querySelector(':scope>[data-k="'+CSS.escape(key)+'"]');
+    if(found?.dataset.k===key){node=found;break;}
+  }
+  node=node.nextElementSibling;
+}
+/*}else{*/node=node?.firstElementChild;while(node&&node.dataset.k!==key)node=node.nextElementSibling;/*}wide-lookup*/}/*split-scroll-reader{*/if(skipHidden&&node&&(node===skipHidden||(!routeSplitShown||node!==routeSplitPane/*split-decl{*/&&!routeSplitPanes.includes(node)/*}else{*//*}split-decl*/)&&node.dataset.routeTop==='false'))return false;/*}else{*//*}split-scroll-reader*/}return path?.length?node:null;}
 /*visit-frame{*/function routeOwner(node){for(;node&&node!==r;node=node.parentElement){const frame=node.getAttribute('data-route-frame');if(frame)return JSON.parse(frame).at(-1)?.[0]??null;}return null;}/*}else{*//*frame-record{*/const routeOwner=()=>null;/*}else{*//*}frame-record*//*}visit-frame*/
 const routeVisible=node=>node&&!node.disabled&&!node.closest('[inert],[hidden],[aria-hidden=true]')&&node.getClientRects().length&&getComputedStyle(node).visibility==='visible';

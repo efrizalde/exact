@@ -1,6 +1,7 @@
 //! Stable keys for the root settings explicitly listed by a standalone web publication.
 use super::{slot_decoder, Plan};
 use crate::resource::quote;
+use crate::routes::select_template;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, num::NonZeroU32};
@@ -37,6 +38,16 @@ struct Legacy {
     key: String,
     #[serde(default)]
     path: Vec<String>,
+}
+
+pub(super) fn script(settings: bool, imports: bool, window: bool) -> String {
+    let script = select_template(include_str!("web-settings.js"), "legacy", imports);
+    let script = select_template(&script, "window", window);
+    select_template(&script, "settings", settings)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .collect()
 }
 
 impl Settings {
@@ -91,12 +102,10 @@ impl Settings {
                 quote(&key)
             ));
         }
-        let runtime =
-            crate::routes::select_template(include_str!("web-settings.js"), "legacy", has_imports);
         Ok(format!(
             "const PERSIST_SLOTS=[{}];\n{}",
             rows.join(","),
-            crate::routes::select_template(&runtime, "window", has_window)
+            script(true, has_imports, has_window)
         ))
     }
 

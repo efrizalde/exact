@@ -20,6 +20,7 @@
 #![deny(missing_docs)]
 
 mod a11y_merge;
+mod action_bodies;
 mod alert_parts;
 pub mod anatomy;
 mod asserts;

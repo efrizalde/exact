@@ -22,14 +22,19 @@ extension SessionView {
     let submits = (snapshot?.node(id)?.flags ?? 0) & SceneFlag.fieldSubmit != 0
     let pad = field.keyboardType == .numberPad || field.keyboardType == .decimalPad
     guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,
-      pad, submits
+      field.textContentType != .oneTimeCode, pad, submits
     else {
       guard field.inputAccessoryView != nil else { return false }
       field.inputAccessoryView = nil
       return true
     }
-    if field.inputAccessoryView != nil { return false }
+    // The keyboard window does not inherit the field's accent color.
+    if let accessory = field.inputAccessoryView {
+      if accessory.tintColor != field.tintColor { accessory.tintColor = field.tintColor }
+      return false
+    }
     let toolbar = UIToolbar()
+    toolbar.tintColor = field.tintColor
     let done = UIBarButtonItem(
       barButtonSystemItem: pad && submits ? .done : .cancel, target: field,
       action: #selector(UITextField.submitFromAccessory))

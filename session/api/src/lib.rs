@@ -21,7 +21,8 @@ pub struct Request {
     pub seq: u64,
     pub op: Op,
 }
-/// A single leaf observed by an authored test. A list reveals only whether it is empty.
+/// A scalar observation or an authored literal. A read reports only list
+/// emptiness. A comparison sends its literal to the session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TestValue {
@@ -31,8 +32,19 @@ pub enum TestValue {
     None,
     EmptyList,
     NonemptyList,
+    Some(Box<TestValue>),
+    List(Vec<TestValue>),
     /// The path is valid but its value is absent, for example an item in an empty list.
     Unavailable(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestComparison {
+    Equal(TestValue),
+    In(Vec<TestValue>),
+    AtLeast(f64),
+    AtMost(f64),
 }
 
 /// One failed reply. Retries have distinct tickets even when the message repeats.
@@ -80,6 +92,11 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    /// Match one committed value without exporting its contents.
+    TestMatches {
+        path: String,
+        comparison: TestComparison,
+    },
     /// Take failed resource and send deliveries since the preceding authored assertion read.
     TestFailures,
     Screen,
@@ -268,6 +285,7 @@ pub enum Answer {
     PublishedSite(Result<(String, exact_engine_api::Site, String), String>),
     State(Result<Vec<String>, String>),
     TestValue(Result<TestValue, String>),
+    TestMatches(Result<(), String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
     Layout(Result<Vec<f64>, String>),

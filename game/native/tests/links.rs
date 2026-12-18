@@ -140,3 +140,34 @@ fn a_symbol_is_its_root_crates() {
     assert_eq!(root(instance), Some("alloc"));
     assert_eq!(root("literal string: exact_gpu_metal"), None);
 }
+
+#[test]
+fn sound_leaves_screen_selection_to_the_game() {
+    let tree = Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            "exact-game-native-sound",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        tree.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tree.stderr)
+    );
+    let crates = String::from_utf8(tree.stdout).unwrap();
+    assert!(crates
+        .lines()
+        .any(|line| line.starts_with("exact-game-native ")));
+    assert!(!crates
+        .lines()
+        .any(|line| line.starts_with("exact-gpu-wgpu ")));
+}

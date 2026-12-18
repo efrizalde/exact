@@ -1,5 +1,5 @@
 //! What a host observes of each tick, printed for comparison between two builds:
-//! the saved bytes' digest, the step report or the refusal and its reason, the
+//! the uncompressed save digest, the step report or the refusal and its reason, the
 //! published events, and the store writes the step made in revision order. The
 //! worlds reach the edges of binary32 and of admission. Run it in two trees and
 //! compare the outputs line by line (`observe` in the physics hourly rows).
@@ -105,7 +105,7 @@ fn observe(
         );
         lines.push(format!(
             "obs {label} {t} save={:016x} events={:016x} {outcome}",
-            digest(&sim.save()),
+            digest(&sim.save_uncompressed()),
             digest(events.as_bytes())
         ));
         let order: Vec<String> = out.into_iter().map(|(r, s)| format!("{r}={s}")).collect();
@@ -518,14 +518,14 @@ fn expected(name: &str) -> std::path::PathBuf {
 fn continuation(name: &str, build: &dyn Fn(&mut World)) -> (Vec<u8>, Vec<String>) {
     let mut s = sim();
     s.edit(build);
-    let mut first = s.save();
+    let mut first = s.save_uncompressed();
     OUTCOME.with(|o| *o.borrow_mut() = None);
     s.step(1);
     let refused = OUTCOME
         .with(|o| o.borrow().clone())
         .is_none_or(|o| o.starts_with("refused"));
     if !refused {
-        first = s.save();
+        first = s.save_uncompressed();
     }
     let mut loaded = Sim::load::<Observed>(&first).unwrap();
     (first, observe(name, &mut loaded, 20, |_, _| {}).0)
@@ -550,7 +550,9 @@ fn saved_worlds_continue_with_the_pinned_observations() {
             unhex(&std::fs::read_to_string(saves().join(format!("{name}.save.hex"))).unwrap());
         let expected = std::fs::read_to_string(expected(&name)).unwrap();
         let mut loaded = Sim::load::<Observed>(&save).unwrap();
-        assert_eq!(loaded.save(), save, "{name}: loaded boundary");
+        assert_eq!(loaded.save_uncompressed(), save, "{name}: loaded boundary");
+        let compact = exact_game_core::compact_save(&save).unwrap();
+        assert_eq!(loaded.save(), compact, "{name}: compact boundary");
         if let Some(index) = first_difference::rate_bound(&name) {
             let mut trial = Sim::load::<Observed>(&save).unwrap();
             let refusal = trial.edit(step).unwrap_err();
@@ -559,7 +561,8 @@ fn saved_worlds_continue_with_the_pinned_observations() {
                 body, bound: exact_game_physics_core::SweepBound::Rate, value_bits,
             } if body.index == index && f64::from_bits(value_bits) > f64::from(exact_game_physics_core::SWEEP_MAX_RATE))
             );
-            assert_eq!(trial.save(), save);
+            assert_eq!(trial.save_uncompressed(), save);
+            assert_eq!(trial.save(), compact);
         }
         let (lines, _) = observe(&name, &mut loaded, 20, |_, _| {});
         if let Some(change) = first_difference::pinned(&name) {

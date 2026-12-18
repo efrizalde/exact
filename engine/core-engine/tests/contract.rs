@@ -1374,6 +1374,10 @@ fn native_button_sizing_follows_the_label_from_open() {
 #[path = "contract/positioned.rs"]
 mod positioned;
 
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+#[path = "contract/input_frames.rs"]
+mod input_frames;
+
 #[cfg(feature = "typed-drag")]
 #[path = "contract/drag.rs"]
 mod drag;

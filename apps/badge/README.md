@@ -1,7 +1,7 @@
 # Badge
 
 Badge turns an illustration into a round avatar on Linux and iOS.
-On iOS it presents the native editor from [TOCropViewController 3.3.0](https://api.github.com/repositories/36997653/releases/tags/3.3.0).
+On iOS it presents the native editor from [TOCropViewController 3.3.0](https://github.com/TimOliver/TOCropViewController/releases/tag/3.3.0).
 The image stays in memory. The app uses no network or photo library.
 
 [Contract](app.contract) opens the editor from a button, handles
@@ -83,9 +83,9 @@ To build the host from source, run these commands at the repository root.
 ```sh
 cargo run -p exact-apple-tool --bin exact-apple-tool -- build simulator core development \
   --app "$work/badge/app.contract"
-bundle=target/skelios/simulator-badge-core-development/Hello.app
+bundle=target/skelios/simulator-badge-core-development/Badge.app
 codesign --verify --deep --strict "$bundle"
-xcrun otool -L "$bundle/Hello" | grep TOCropViewController
+xcrun otool -L "$bundle/Badge" | grep TOCropViewController
 xcrun simctl install booted "$bundle"
 xcrun simctl launch booted "$(plutil -extract CFBundleIdentifier raw "$bundle/Info.plist")"
 ```

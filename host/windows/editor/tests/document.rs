@@ -83,6 +83,45 @@ fn seeded_whole_document_publication_exceeds_a_local_edit() {
 }
 
 #[test]
+fn seeded_adjacent_replacements_keep_the_composition_anchored() {
+    let mut doc = Document::new(FIELD, 1, "🦊東京X").unwrap();
+    doc.mark(Some(2..4)).unwrap();
+    doc.replace(0..2, "A").unwrap();
+    assert_eq!(doc.composition(), Some(1..3));
+    doc.replace(3..4, "🎨").unwrap();
+    assert_eq!(doc.composition(), Some(1..3));
+
+    // Input at either edge can extend the current reading.
+    doc.replace(1..1, "旧").unwrap();
+    doc.replace(4..4, "駅").unwrap();
+    assert_eq!(doc.composition(), Some(1..5));
+    doc.replace(1..5, "").unwrap();
+    assert_eq!(doc.composition(), Some(1..1));
+    doc.replace(1..1, "新宿").unwrap();
+    assert_eq!(doc.composition(), Some(1..3));
+}
+
+#[test]
+fn seeded_composition_projects_only_whole_scalars_inside_the_windows_range() {
+    let mut doc = Document::new(FIELD, 1, "東京").unwrap();
+    doc.mark(Some(1..2)).unwrap();
+    doc.replace(0..2, "🎨駅").unwrap();
+    assert_eq!(doc.composition(), Some(2..3));
+    doc.replace(0..3, "西京").unwrap();
+    assert_eq!(doc.composition(), Some(1..2));
+
+    doc.mark(Some(0..1)).unwrap();
+    doc.replace(0..2, "🎨").unwrap();
+    assert_eq!(doc.composition(), Some(0..0));
+    doc.replace(0..2, "京都").unwrap();
+    assert_eq!(doc.composition(), Some(0..1));
+    doc.mark(Some(1..1)).unwrap();
+    doc.replace(0..2, "🎨").unwrap();
+    assert_eq!(doc.composition(), Some(2..2));
+    assert!(doc.mark(Some(1..2)).is_err());
+}
+
+#[test]
 fn seeded_composition_cannot_be_truncated_or_overwritten() {
     let mut doc = Document::new(FIELD, 1, "a").unwrap().with_limit(2);
     assert!(matches!(doc.replace(1..1, "🦊"), Err(Refused::TooLong)));
@@ -321,4 +360,46 @@ fn seeded_late_limit_preserves_mark_until_commit_and_restores_selection() {
     assert!(matches!(doc.replace(3..3, "!"), Err(Refused::TooLong)));
     doc.replace(1..3, "京").unwrap();
     assert_eq!(doc.units(), 2);
+}
+
+#[path = "../src/tsf/wheel.rs"]
+mod wheel;
+
+#[test]
+fn seeded_wheel_runs_match_each_clipped_turn() {
+    // Include pages shorter than one step and a last page that starts
+    // between rows. Compare every possible start in these small documents.
+    for code in 0..4_usize.pow(6) {
+        let turns: [i32; 6] = std::array::from_fn(|i| [-2, -1, 1, 2][(code >> (2 * i)) & 3]);
+        let mut pending = wheel::Wheel::default();
+        assert!(pending.is_empty());
+        for turn in turns {
+            assert!(!pending.full());
+            pending.push(turn);
+        }
+        for (pitch, page, end) in [(1, 3, 8), (3, 2, 7), (2, 3, 5)] {
+            let move_by =
+                |at: i32, lines: i32| (at + (lines * pitch).clamp(-page, page)).clamp(0, end);
+            for start in 0..=end {
+                assert_eq!(
+                    pending.steps().fold(start, move_by),
+                    turns.into_iter().fold(start, move_by),
+                    "turns {turns:?} from {start} at pitch {pitch}, page {page}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_wheel_runs_bound_replay_even_at_extreme_distances() {
+    for step in [i32::MIN, i32::MAX, 1] {
+        let mut pending = wheel::Wheel::default();
+        for _ in 0..505 {
+            assert!(!pending.full());
+            pending.push(step);
+        }
+        assert!(pending.full());
+        assert!(pending.steps().eq(std::iter::repeat_n(step, 505)));
+    }
 }

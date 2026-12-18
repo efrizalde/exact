@@ -18,7 +18,7 @@ To build the host from source, run these commands at the repository root.
 
 ```sh
 cargo run -p exact-apple-tool --bin exact-apple-tool -- build simulator core development --app "$PWD/apps/frame/app.contract"
-bundle=target/skelios/simulator-frame-core-development/Hello.app
+bundle=target/skelios/simulator-frame-core-development/Frame.app
 xcrun simctl install booted "$bundle"
 xcrun simctl launch booted "$(plutil -extract CFBundleIdentifier raw "$bundle/Info.plist")"
 ```

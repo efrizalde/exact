@@ -142,19 +142,19 @@ component App:
 
   resource homeRaw = shopApi.home("Home", homeDocument(), NoVariables()) else empty() keep
   resource collectionPages = shopApi.collection(
-      "CollectionProducts",
-      collectionProductsDocument(),
-      CollectionVariables(handle=collectionHandle, first=24, after=cursor, sortKey=sortKey, reverse=sort == "price-desc")
-    )
+    "CollectionProducts",
+    collectionProductsDocument(),
+    CollectionVariables(handle=collectionHandle, first=24, after=cursor, sortKey=sortKey, reverse=sort == "price-desc")
+  )
     pages cursor: string
     next page => collectionHasNext(page) ? collectionCursor(page) : none
     limit 16
     when collectionHandle != ""
   resource searchPages = shopApi.search(
-      "Search",
-      searchDocument(),
-      SearchVariables(query=submitted, first=24, after=cursor)
-    )
+    "Search",
+    searchDocument(),
+    SearchVariables(query=submitted, first=24, after=cursor)
+  )
     pages cursor: string
     next page => page.search.pageInfo.hasNextPage ? page.search.pageInfo.endCursor : none
     limit 16
@@ -711,7 +711,8 @@ component SearchRoute(visitId: string):
       column(flex=1, min-height=0, padding-top="env(safe-area-inset-top)"):
         view(padding-top=4, padding-left=16, padding-right=16, padding-bottom=12):
           row(
-            height=44, border-radius="0.75rem", background-color="#F4F1EC", align-items="center", gap=8,
+            height=44, border-radius="0.75rem", background-color="#F4F1EC", align-items="center",
+            gap=8,
             padding-left=12, padding-right=12, color="#6E6A63"
           ):
             Icon(name="search", size=20, stroke=1.75)

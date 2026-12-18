@@ -9,6 +9,8 @@ struct Fragment {
 
 Fragment vertex(uint index : SV_VertexID, int4 bounds : BOUNDS, int4 clipBox : LIMITS,
                 int radius : RADIUS, uint rgba : RGBA, float2 scale : SCALE) {
+    clipBox.zw += clipBox.xy;
+    bounds.zw += bounds.xy;
     int2 edge = int2((index & 1) ? clipBox.z : clipBox.x,
                      (index & 2) ? clipBox.w : clipBox.y);
     Fragment result;

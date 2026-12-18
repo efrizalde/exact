@@ -230,6 +230,12 @@ and caret return. While measuring a paragraph, the editor can
 [reuse a font choice](editor/src/tsf/fallback.rs) when Windows asks
 the same question again. It drops the answers after measurement.
 
+Paste a list of stations with zero-width spaces between numbers and
+names. Type in the middle of a name, select across a line break and
+undo. Repeat with halfwidth katakana, or with a mix of English and
+Ethiopic labels. A zero-width space can affect wrapping. Check that
+the caret stays beside the letters you enter.
+
 Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
@@ -269,6 +275,18 @@ spaces and punctuation within left-to-right text. Try pasting a long
 line ending in “Hello!”, then press Left and type immediately. The new
 text goes before the exclamation point.
 
+In Notes, paste a long paragraph ending in “draft”. Press Ctrl+Left
+and then Right. Hold Shift and press Left to select the d. Type X and
+check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
+Left and Shift+Right to select the first letter. Undo after typing
+should restore the word in either case.
+
+In Notes, paste a long paragraph starting with a word in English.
+Press Ctrl+A, then Right and type X. The field can append X while
+the paragraph is still wrapping. Undo and try Left instead. X should
+appear at the start. If both ends read right to left, the arrow
+waits for Windows to order the selection on screen.
+
 In Notes, paste a long paragraph ending in `Done.`, press Left and
 immediately type X. The note should end in `DoneX.`. Press Ctrl+Z to
 restore the sentence. Repeat with `v2.0`, `(end)` and `東京。`. Look for
@@ -295,14 +313,28 @@ Try Backspace, Ctrl+Delete, Ctrl+Backspace or Enter in place of Delete.
 These keys keep their order while Windows wraps the paragraph. Tab
 finishes the edits before moving focus.
 
-Moving the window keeps a scrolled note in place. In Notes, separate
-two long paragraphs by several screens of short lines. Jump between
-them with **Ctrl+Home** and **Ctrl+End**. Once both have appeared,
-the editor can reuse the paragraph you just left. Type a letter at
-the end, jump to the start and undo. The caret should return to the
-end. Each ordinary field keeps at most one extra view. Undo and redo
-take priority, followed by restoring the window size. A new width,
-scale or font can require a new layout.
+Moving the window keeps a scrolled note in place. Try scrolling far
+enough to hide the caret, then resize the window or change the text
+size in Windows. The passage at the top should stay in view. Type a
+letter to return to the insertion point. Press **Ctrl+Z** to undo.
+
+Scroll quickly while resizing a long note. Try a long run in one
+direction, then several quick reversals. The window should respond
+while the text wraps. Each turn counts, even across several screens.
+At the top, scroll up and then down. The first downward turn should
+move the text. Click a word while the text wraps, type a letter and
+undo. Check that the caret returns to the word you clicked.
+
+In Notes, separate two long paragraphs by several screens of short
+lines. Jump between them with **Ctrl+Home** and **Ctrl+End**. Try
+this with two copies of the same paragraph. The editor can reuse
+the layout and place the caret in the right copy. Type a letter at
+the end, jump to the start and undo. The caret should return to the end.
+
+Each ordinary field can keep two extra views within a shared limit
+of 64 paragraphs and 131,072 UTF-16 units. Undo and redo take priority,
+followed by restoring the window size. A new width, scale or font
+can require a new layout.
 
 All three fields use the system caret width and blink settings.
 The field draws the new text before moving the system caret. If the
@@ -489,6 +521,34 @@ distinct string state for each field, even in mutually exclusive branches.
 The form preview rejects repeated rows, styled or disabled buttons,
 other controls, services and password fields in supplied plans.
 
+## Edit Markdown source
+
+In a copy of [Letter](form/letter.contract), add `markup="markdown"` to
+the editable `textarea`. Leave the value and input action in place.
+Save the copy as `target/Markdown.contract`.
+
+```powershell
+cargo run -p contract --bin contract -- build target/Markdown.contract --target windows -o target/Markdown.plan
+cargo run -p exact-windows-form --features apps,markdown,exact-windows/directwrite -- target/Markdown.plan
+```
+
+In **Message**, type `*future*` on the third line. Enter three backticks
+on the first line. The word changes from italics to code. Press Ctrl+Z
+to restore italics. All the punctuation stays visible and editable.
+Links are text and never open a browser. Markdown uses software drawing
+even with `gpu-fields`.
+
+Inside a code block, edit a word or split a line. Only the changed
+lines need a style check. Three consecutive backticks or tildes can
+close the block and change the meaning of everything below it. In
+ordinary text, keep blank lines between paragraphs to limit how far
+the editor looks for a missing link bracket or emphasis marker.
+
+In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
+on one line and `the museum*` on the next. The words on both lines
+are italic. Start the second line with `- [ ] ` to make a separate
+task. The stars no longer pair. Undo to restore the continuation.
+
 ## Compare hardware and software field painting
 
 To try hardware Direct2D for ordinary editable fields, run
@@ -497,7 +557,10 @@ The form still copies the pixels to each child window through GDI.
 For a focused plain field, both painters can save up to 1 MiB each
 of ordinary and highlighted pixels. Moving a selection within the
 painted area only copies pixels. Password fields use software.
-Omit the feature for the default software build.
+If a draw fails, the field repaints in software. A previously working
+target gets one retry on the next paint. Display changes and session
+reconnects let the form try hardware again. Omit the feature for the
+default software build.
 
 Run each comparison alone in a signed-in session. Each uses a separate
 desktop. The first two compare each edit with a fresh paint on the
@@ -508,7 +571,9 @@ the selection grows over color emoji and right-to-left text, shrinks,
 crosses the anchor and switches ends of the paragraph.
 The third compares software and hardware pixels, selection and
 accessibility geometry. The fourth times local editing through the
-window copy in a single line and a five-line note. All except the first
+window copy in a single line and a five-line note. The fifth sends
+display and session messages to the form and checks that a selection
+and Undo survive a switch to software and back. All except the first
 require hardware rendering.
 
 ```powershell
@@ -516,6 +581,7 @@ cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::seeded_hardware_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test -p exact-windows-form --features gpu-fields --test mixed device::seeded_device_field -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin exact-windows-form seeded_display_change_recovers -- --ignored
 ```
 
 ## Check the editor
@@ -819,6 +885,25 @@ a short selection covering the visible rows. Check the pixels, text ranges
 and bounds at the top, middle and end. The test also times three queries
 together on a warm layout. It reads the visible text ranges, document
 rectangles and selection bounds.
+
+The [line range test](tests/multiline.rs) checks UI Automation
+movement against text service rectangles. It inserts an emoji above
+a wrapped line, changes CRLF to LF and widens the field. It also
+compares moving 4,096 rows one at a time with moving the full distance
+in one request. Run it on an isolated desktop in an optimized build.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_line_ranges -- --ignored --nocapture
+```
+
+In a long document, a UI Automation client can move a range by many
+paragraphs in one call. A line move counts the wraps in the current
+view even when both endpoints are several screens away. Check a jump
+to the middle of a wrapped paragraph from both ends of a note.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_paragraph_ranges -- --ignored --nocapture
+```
 
 The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
 after several widths and two scales. Check the caret, text service hit

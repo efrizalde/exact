@@ -371,6 +371,74 @@ pub(super) unsafe fn check_text_size(window: &Window) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gpu-fields")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with hardware Direct2D"]
+fn seeded_display_change_recovers_the_field_device() -> Result<()> {
+    run(include_str!("../../letter.contract"), Trial::Recovery)
+}
+
+#[cfg(feature = "gpu-fields")]
+pub(super) unsafe fn check_recovery(window: &Window) -> Result<()> {
+    assert!(window.session_events, "missing session subscription");
+    let fields = &window.children().fields;
+    let (subject, message) = (&fields[0], &fields[1]);
+    window.activate(1);
+    let store = message.store();
+    let start = store.value()?;
+    store.select_span(0..0)?;
+    store.insert("Hi ")?;
+    store.select_span(0..3)?;
+    let pixels = || -> Result<_> {
+        UpdateWindow(message.hwnd).ok()?;
+        let mut area = RECT::default();
+        GetClientRect(message.hwnd, &mut area)?;
+        readback::pixels_across(message.hwnd, area, area.right)
+    };
+    UpdateWindow(subject.hwnd).ok()?;
+    let selected = pixels()?;
+    assert!(selected.contains(&GetSysColor(COLOR_HIGHLIGHT)));
+    let bounds = store.selection_bounds()?;
+    assert!(window.device.active());
+    SendMessageW(
+        window.hwnd,
+        WM_WTSSESSION_CHANGE,
+        Some(WPARAM(WTS_SESSION_LOCK as usize)),
+        None,
+    );
+    assert!(window.device.active());
+    for (event, connected) in [
+        (0, true),
+        (WTS_CONSOLE_DISCONNECT, false),
+        (0, false),
+        (WTS_REMOTE_CONNECT, true),
+        (WTS_REMOTE_DISCONNECT, false),
+        (WTS_CONSOLE_CONNECT, true),
+    ] {
+        let msg = if event == 0 {
+            WM_DISPLAYCHANGE
+        } else {
+            WM_WTSSESSION_CHANGE
+        };
+        SendMessageW(window.hwnd, msg, Some(WPARAM(event as usize)), None);
+        assert!(!window.device.active(), "retained target after {event}");
+        assert!(store.selection_bounds().is_err(), "stale geometry");
+        let after = pixels()?;
+        assert_eq!(window.device.active(), connected);
+        if connected {
+            assert!(after == selected);
+        }
+        assert!(after.contains(&GetSysColor(COLOR_HIGHLIGHT)));
+        assert_eq!(store.selection_bounds()?, bounds);
+        assert_eq!(store.selection(), 0..3);
+        assert_eq!(GetFocus(), message.hwnd);
+        assert_eq!(store.value()?, format!("Hi {start}"));
+    }
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, start);
+    Ok(())
+}
+
 pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
     let mut stale = Viewport::read(window.hwnd)?;
     stale.contrast = if stale.contrast.is_some() {
@@ -437,6 +505,60 @@ pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
     assert!(pixels(hint)? == original_hint);
     assert!(pixels(note)? == before);
     assert_eq!(store.value()?, original);
+    Ok(())
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_markdown_repaints_unchanged_text_after_a_fence_edit() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", r"``\n\n*future*");
+    run(&source, Trial::Markdown)
+}
+
+#[cfg(feature = "markdown")]
+pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
+    let note = &window.children().fields[1];
+    window.activate(1);
+    let store = note.store();
+    let text: ITextProvider2 = note
+        .automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()?;
+    let row = |ticks: &str| -> Result<_> {
+        InvalidateRect(Some(note.hwnd), None, false).ok()?;
+        UpdateWindow(note.hwnd).ok()?;
+        let expected = format!("{ticks}\n\n*future*");
+        assert_eq!(store.value()?, expected);
+        assert_eq!(text.DocumentRange()?.GetText(-1)?.to_string(), expected);
+        let offset = ticks.len() + 2;
+        let rows = store.span_rects(offset..offset + 8)?;
+        assert_eq!(rows.len(), 1);
+        let mut area = RECT::default();
+        GetClientRect(note.hwnd, &mut area)?;
+        let mut origin = POINT::default();
+        ClientToScreen(note.hwnd, &mut origin).ok()?;
+        area.top = rows[0].top - origin.y;
+        area.bottom = rows[0].bottom - origin.y;
+        assert!(area.top >= 0 && area.bottom > area.top);
+        let pixels = readback::pixels_across(note.hwnd, area, area.right)?;
+        let width = area.right as usize;
+        assert!(pixels
+            .chunks_exact(width)
+            .any(|row| row[3..width - 3].iter().any(|&p| p != row[3])));
+        Ok(pixels)
+    };
+    store.select_span(2..2)?;
+    let before = row("``")?;
+    store.insert("`")?;
+    let code = row("```")?;
+    assert!(code != before, "stale emphasis after opening a fence");
+    assert!(store.undo()?);
+    assert!(row("``")? == before);
+    assert!(store.redo()?);
+    assert!(row("```")? == code);
     Ok(())
 }
 
@@ -679,6 +801,85 @@ pub(super) unsafe fn check(
     };
     let long = "Latin עברית كتب ".repeat(4096);
     let expected = long.encode_utf16().count();
+    // Type before the paste is drawn. Backspace should restore WX
+    // immediately and report just the deletion to the app.
+    paste(form, &long)?;
+    assert!(note.store().preparing());
+    let mut carets = Vec::new();
+    for (i, &ch) in b"WXY".iter().enumerate() {
+        let at = expected + i;
+        note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1))?;
+        assert_eq!(drain(form, None), [(at..at, char::from(ch).to_string())]);
+        carets.push(settle(hwnd)?);
+    }
+    press(VK_BACK, false, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, carets[1]);
+    assert_eq!(
+        drain(form, None),
+        [(expected + 2..expected + 3, String::new())]
+    );
+    assert_eq!(note.store().value()?, format!("{long}WX"));
+
+    // Leave room for both the pre-edit layout and the last paragraph.
+    // Ctrl+End should restore the edited caret before another paint.
+    note.store().invalidate_layout();
+    let draft = "Latin עברית كتب ".repeat(512);
+    let first = format!("A{draft}\n{}", "row\n".repeat(40));
+    let text = format!("{first}B{draft}\n{draft}Z");
+    let end = text.encode_utf16().count();
+    paste(form, &text)?;
+    let before = settle(hwnd)?;
+    note.handle(window, WM_CHAR, WPARAM(b'W' as usize), LPARAM(1))?;
+    assert_eq!(drain(form, None), [(end..end, "W".into())]);
+    let edited = settle(hwnd)?;
+    // Reverse the jump before submission, then before the reply is painted.
+    for (submit, shift) in [(false, false), (true, true)] {
+        press_key(window, note, VK_HOME, true, shift, 1)?;
+        if submit {
+            paint(hwnd)?;
+        }
+        assert!(note.store().preparing());
+        assert_eq!(note.store().selection(), 0..if shift { end + 1 } else { 0 });
+        press_key(window, note, VK_END, true, shift, 1)?;
+        assert!(
+            !note.store().preparing(),
+            "return waited, submitted={submit}"
+        );
+        assert_eq!(caret(hwnd)?, edited);
+        assert_eq!(
+            note.store().painted_selection().unwrap().0,
+            end + 1..end + 1
+        );
+        assert!(drain(form, None).is_empty());
+    }
+    // A jump to a different cold paragraph must request its own paint.
+    press(VK_HOME, true, 1)?;
+    paint(hwnd)?;
+    ValidateRect(Some(hwnd), None).ok()?;
+    press(VK_DOWN, true, 41)?;
+    assert!(
+        GetUpdateRect(hwnd, None, false).as_bool(),
+        "missing redirect"
+    );
+    let middle = first.encode_utf16().count();
+    assert_eq!(note.store().selection(), middle..middle);
+    settle(hwnd)?;
+    assert_eq!(note.store().painted_selection().unwrap().0, middle..middle);
+    press(VK_END, true, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, edited);
+    press(VK_HOME, true, 1)?;
+    settle(hwnd)?;
+    press(VK_END, true, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, edited);
+    assert!(drain(form, None).is_empty());
+    press(VK_Z, true, 1)?;
+    assert_eq!(caret(hwnd)?, before);
+    assert_eq!(drain(form, None), [(end..end + 1, String::new())]);
+    assert_eq!(note.store().value()?, text);
+
     let mut late = Vec::new();
     for tail in [" ", "🦊", "👩‍🚒", "e\u{301}", "🇬🇧"] {
         let text = format!("{long}{tail}");
@@ -707,6 +908,124 @@ pub(super) unsafe fn check(
         assert_eq!(drain(form, None), [(expected..expected, "X".into())]);
     }
     assert!(late.is_empty(), "Left waited for layout before {late:?}");
+
+    // Compare both active ends before and after layout, across a hard
+    // break and with one visible left-to-right endpoint on the same line.
+    for (i, (key, reverse)) in [
+        (VK_LEFT, false),
+        (VK_RIGHT, false),
+        (VK_LEFT, true),
+        (VK_RIGHT, true),
+    ]
+    .into_iter()
+    .cycle()
+    .take(8)
+    .enumerate()
+    {
+        let body = "Latin עברית كتب ".repeat(256);
+        let text = match i {
+            0..4 => format!("אבג{i}{body}\n🦊{body}{i} كتب"),
+            4 | 5 => format!("Αθήνα{i}{body} كتب"),
+            _ => format!("אבג{i}{body}東京"),
+        };
+        let end = text.encode_utf16().count();
+        let at = if key == VK_LEFT { 0 } else { end };
+        paste(form, &text)?;
+        let select = || {
+            if reverse {
+                press_key(window, note, VK_HOME, true, true, 1)
+            } else {
+                press(VK_A, true, 1)
+            }
+        };
+        assert!(note.store().preparing());
+        select()?;
+        assert_eq!(note.store().selection(), 0..end);
+        press(key, false, 1)?;
+        assert_eq!(
+            note.store().selection(),
+            at..at,
+            "waiting for {key:?}, reversed={reverse}"
+        );
+        assert!(note.store().preparing());
+        assert_eq!(
+            note.store().selection_bounds().unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        assert_eq!(drain(form, None), [(at..at, "X".into())]);
+        let placed = settle(hwnd)?;
+        assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        settle(hwnd)?;
+        assert_eq!(drain(form, None), [(at..at + 1, String::new())]);
+        press(VK_END, true, 1)?;
+        settle(hwnd)?;
+        select()?;
+        while note.store().preparing() {
+            paint(hwnd)?;
+        }
+        assert_eq!(note.store().painted_selection().unwrap().0, 0..end);
+        press(key, false, 1)?;
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        assert_eq!(settle(hwnd)?, placed);
+        assert_eq!(drain(form, None), [(at..at, "X".into())]);
+    }
+    // Jump back to a word, step into it, then select that letter
+    // from its other side. Replay with painted rows after Undo.
+    for (word, step, back) in [
+        ("draft", VK_RIGHT, VK_LEFT),
+        ("שלום", VK_LEFT, VK_RIGHT),
+        ("كتب", VK_LEFT, VK_RIGHT),
+    ] {
+        let text = format!("{}{word}", "Latin עברית كتب ".repeat(256));
+        let expected = text.encode_utf16().count() - word.encode_utf16().count();
+        paste(form, &text)?;
+        let replace = || -> Result<()> {
+            press(VK_LEFT, true, 1)?;
+            assert_eq!(note.store().selection(), expected..expected);
+            press(step, false, 1)?;
+            press_key(window, note, back, false, true, 1)?;
+            assert_eq!(note.store().selection(), expected..expected + 1);
+            note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+            Ok(())
+        };
+        replace()?;
+        assert!(note.store().preparing());
+        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
+        let placed = settle(hwnd)?;
+        assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        // Undo restores the selected letter, so there is no caret.
+        while note.store().preparing() {
+            paint(hwnd)?;
+        }
+        assert_eq!(
+            note.store().painted_selection().unwrap().0,
+            expected..expected + 1
+        );
+        assert_eq!(
+            drain(form, None),
+            [(
+                expected..expected + 1,
+                word.chars().next().unwrap().to_string()
+            )]
+        );
+        press(VK_END, true, 1)?;
+        settle(hwnd)?;
+        replace()?;
+        assert_eq!(settle(hwnd)?, placed);
+        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
+    }
+    // The break before a selected paragraph is outside the selection.
+    // Its endpoints may be in visual order only after layout.
+    let text = format!("first\nאבג{long}");
+    paste(form, &text)?;
+    press_key(window, note, VK_UP, true, true, 1)?;
+    let selected = note.store().selection();
+    assert_eq!(selected, 6..text.encode_utf16().count());
+    press(VK_LEFT, false, 1)?;
+    assert_eq!(note.store().selection(), selected);
+    settle(hwnd)?;
+    assert_eq!(note.store().selection(), 6..6);
 
     let mut early = Vec::new();
     let mut times = Vec::new();

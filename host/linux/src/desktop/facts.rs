@@ -1,10 +1,10 @@
 use super::*;
 
 pub fn run_facts(provider: api::Provider) -> Result<(), String> {
-    let Some((bytes, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package(provider)? else {
         return Ok(());
     };
-    let (app, plan) = api::delivery::decode_for(&bytes, provider)?;
+    let (app, plan) = bundle.decode(|data| api::delivery::decode_for(data, provider))?;
     if dev && !app.dev {
         return Err("wrong Linux launch mode".into());
     }

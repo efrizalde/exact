@@ -1,0 +1,17 @@
+check = "cargo test -p exact-apple-tool --lib build::seed_patches::tests::"
+measured_ms = 484
+budget_ms = 1000
+readings_ms = [484, 377, 403, 378, 419]
+
+gate = true
+
+platform = "macos"
+
+paths = [
+    "apple/swift",
+    "apple/tests/seed_patches.json",
+    "apple/tool/src/build/seed_patches.rs",
+    "apple/tool/src/build/seed_patches_tests.rs",
+]
+
+reason = "A stale fault patch prevents the simulator host from building. Apply every patch together and each seed alone before compiling UIKit."

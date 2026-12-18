@@ -8,8 +8,10 @@ use super::*;
 
 /// Boxed layout environment and fold state owned by `WindowState` (`LLP 1245.000` S1).
 /// Allocated lazily on non-default regions/fold/keyboard so `apps/hello` pays `+0 B`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoxedEnv {
+    pub(super) chain: Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+    pub(super) keyboard_reported: bool,
     pub(super) announced_keyboard: f32,
     pub(super) preferences: u32,
     pub(super) env: exact_core::layout_seam::LayoutEnv,
@@ -165,7 +167,14 @@ impl WindowState {
     pub(super) fn sibling(&self) -> Self {
         Self {
             viewport: self.viewport,
-            env: self.env.as_deref().copied().map(Box::new),
+            // A sibling has its own native view hierarchy from the first frame.
+            env: self.env.as_deref().map(|env| {
+                Box::new(BoxedEnv {
+                    chain: None,
+                    keyboard_reported: false,
+                    ..*env
+                })
+            }),
             rooted: self.rooted,
             back_to_first_tab: self.back_to_first_tab,
             webpage_origin: self.webpage_origin.clone(),
@@ -224,11 +233,11 @@ impl WindowState {
     }
 
     pub(super) fn split_geometry(&self) -> exact_route::ViewportGeometry {
-        routing::viewport_geometry_from_fold(self.viewport, &self.fold())
+        self.split_geometry_at(self.viewport)
     }
 
     pub(super) fn split_geometry_at(&self, viewport: Constraints) -> exact_route::ViewportGeometry {
-        routing::viewport_geometry_from_fold(viewport, &self.fold())
+        routing::viewport_geometry_from_fold(viewport, &self.fold(), self.preferences())
     }
 }
 
@@ -439,6 +448,9 @@ pub(super) struct PublicationState<const SELECT: u32> {
     pub(super) sites: publication::Sites<SELECT>,
     pub(super) numbers: exact_core::scene_names::NodeNumbers,
     pub(super) last: Option<publication::Projection>,
+    /// Live reader epoch used with the last publication and current scroll offsets.
+    #[cfg(not(exact_core_no_std))]
+    pub(super) frame_epoch: Option<u64>,
     pub(super) entries: routing::Entries,
     pub(super) covered: covered::Covered,
     #[cfg(exact_native)]
@@ -474,6 +486,8 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             sites,
             numbers: Default::default(),
             last: None,
+            #[cfg(not(exact_core_no_std))]
+            frame_epoch: None,
             entries: Default::default(),
             covered: Default::default(),
             #[cfg(exact_native)]
@@ -496,6 +510,13 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         }
     }
 
+    pub(super) fn forget_frames(&mut self) {
+        #[cfg(not(exact_core_no_std))]
+        {
+            self.frame_epoch = None;
+        }
+    }
+
     /// Whether the pending delta alone can build the revision.
     pub(super) fn delta_allowed(&self, allowed: bool, #[cfg(test)] seed: Seed) -> bool {
         #[cfg(test)]
@@ -505,6 +526,35 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             return false;
         }
         allowed && !self.status.recovering()
+    }
+
+    // Every routed product keeps the published node-to-visit index. The
+    // live navigation key may already describe the next projection.
+    pub(super) fn owner_modal_route(
+        &self,
+        scene: &exact_scene::Snapshot,
+        node: u32,
+        #[cfg(all(test, not(exact_native)))] reads: &core::cell::Cell<u64>,
+    ) -> Option<u32> {
+        let entries = scene.rows::<exact_scene::Entry>();
+        let matches = |entry: &exact_scene::Entry| {
+            #[cfg(all(test, not(exact_native)))]
+            reads.set(reads.get() + 1);
+            entry.node == node
+                && entry.modal_group != 0
+                && entry.presentation != exact_scene::Presentation::FullScreen as u32
+        };
+        let Some(published) = &self.last else {
+            // A design replacement can discard the index before the next publication.
+            return entries
+                .values()
+                .find(|(entry, _)| matches(entry))
+                .map(|(entry, _)| entry.route);
+        };
+        let (visit, _) = published.keyed.nodes.get(&node)?;
+        let (entry, _) = entries.get(visit)?;
+        // Several nodes can declare the same key. Only one hosts the visit.
+        matches(entry).then_some(entry.route)
     }
 
     pub(super) fn is_active_modal_slot(
@@ -671,7 +721,7 @@ pub(super) struct TestState {
     pub(super) policy_scans: core::cell::Cell<u32>,
     pub(super) seed: Seed,
     pub(super) check: Option<(usize, Vec<String>)>,
-    /// The entries that coverage has been read from.
+    /// Entries inspected for input coverage or a controller allocation.
     #[cfg(not(exact_native))]
     pub(super) entries_read: core::cell::Cell<u64>,
     /// The route declarations that coverage has read.

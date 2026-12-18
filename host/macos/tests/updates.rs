@@ -21,6 +21,10 @@ fn seeded_worker_and_window_lifetimes_are_bounded() {
     let hooks = include_str!("../src/updates.rs");
     let (setup, window) = app.split_once("let win = ExactWindow(").unwrap();
     assert!(setup.contains("startMacCalls(earlyView, planData)"));
+    // The kept plan stays clean, evictable file pages instead of a heap copy.
+    assert!(setup.contains("Data(contentsOf: planURL, options: .mappedIfSafe)"));
+    let vectors = include_str!("../swift/Vectors.swift");
+    assert!(vectors.contains("Data(contentsOf: url, options: .mappedIfSafe)"));
     assert!(window.contains("let view = earlyView ?? makeView()"));
     assert!(app.contains("sessionView = nil"));
     assert!(chrome.contains("sv.retireWindow()"));

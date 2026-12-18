@@ -1,7 +1,9 @@
-function remainingRows(parent,from){
-  const children=parent.children,old=new Map();
-  for(let i=from;i<children.length;i++){
-    const node=children[i],key=node.dataset.k;
+function remainingRows(parent,node,retire){
+  const old=retire?[]:new Map();
+  const end=node.parentNode===parent?null:parent.firstElementChild.nextElementSibling;
+  for(;node!==end;node=node.nextElementSibling){
+    if(retire){old.push(node);continue;}
+    const key=node.getAttribute('data-k');
     old.set(old.has(key)?Symbol():key,node);
   }
   return old;

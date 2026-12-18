@@ -13,7 +13,7 @@ extension SessionView {
     recyclePool = p
     return p
   }
-  private func resetRecycledCommon(_ id: UInt32, _ view: UIView) {
+  private func resetRecycledCommon(_ id: UInt32, _ view: UIView, next: UInt32? = nil) {
     if let control = view as? UIControl {
       if control.isTracking { control.cancelTracking(with: nil) }
       (control.isHighlighted, control.isSelected) = (false, false)
@@ -25,12 +25,21 @@ extension SessionView {
     (view.isAccessibilityElement, view.accessibilityTraits, view.semanticContentAttribute) = (
       isLabel, isLabel ? .staticText : [], .unspecified
     )
+    resetViewMargins(self, view)
     resetRecycledLabel(self, view)
     resetRecycledParagraph(self, view)
     if let label = view as? UILabel {
-      (label.numberOfLines, label.textColor, label.lineBreakMode, label.textAlignment) = (
-        0, .label, .byWordWrapping, .natural
+      (label.numberOfLines, label.lineBreakMode, label.textAlignment) = (
+        0, .byWordWrapping, .natural
       )
+      // The incoming snapshot is installed before paired views detach.
+      var colour = UIColor.label
+      #if APPEARANCE
+        if let next, !paragraphOwner(self, next) {
+          colour = labelInk(snapshot?.row(next, .textcolour))
+        }
+      #endif
+      if label.textColor != colour { label.textColor = colour }
       if label.layer.cornerRadius != 0 { label.layer.cornerRadius = 0 }
       if label.layer.masksToBounds { label.layer.masksToBounds = false }
     }
@@ -91,7 +100,7 @@ extension SessionView {
     rows.reserveCapacity(revision.nodes.count)
     // Two records for one node: the snapshot refuses the revision before any view moves.
     for n in revision.nodes where rows.updateValue(n, forKey: n.node) != nil { return [] }
-    let shapeFlags = rowRecycleShapeFlags()
+    let shapeFlags = viewShapeFlags()
     func children(_ n: ExactSceneNode) -> Slice<UnsafeBufferPointer<UInt32>>? {
       let start = Int(n.children_offset)
       let end = start + Int(n.children_count)
@@ -134,7 +143,7 @@ extension SessionView {
       var keptView: UIView?
       if let view = views.removeValue(forKey: old) {
         containerAccess.remove(ObjectIdentifier(view))
-        resetRecycledCommon(old, view)
+        resetRecycledCommon(old, view, next: new)
         resetRecycledImage(old, view)
         resetRecycledScroll(old, view)
         resetRecycledButton(view)
@@ -226,4 +235,8 @@ private func resetPooledLayerScope<T>(_ layer: T) {}
 
 @inline(__always) private func resetGradient<T: UIView>(_: T) {}
 
+@inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
+
 @inline(__always) private func resetRecycledParagraph<T: UIView>(_: T, _: UIView) {}
+
+@inline(__always) private func resetViewMargins<T: UIView>(_: T, _: UIView) {}

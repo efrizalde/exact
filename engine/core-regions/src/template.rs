@@ -16,6 +16,7 @@ use exact_plan::{BindingsId, NodesId, Opcode, Plan, RegionKind, SlotsId, Value};
 mod components;
 mod leaves;
 pub use components::{component_fills, component_scopes, Call, ComponentScope};
+pub use leaves::{LeafBinding, LeafBindingPlan};
 
 type Body = Vec<Step>;
 pub struct Template {
@@ -30,11 +31,6 @@ pub type Render = fn(
     &Instances<Value>,
     &LocalWrites<Value>,
 ) -> Result<(Vec<Node<Value>>, Instances<Value>), Trap>;
-pub struct LeafBindingPlan {
-    declaration: u32,
-    branch_regions: Vec<u32>,
-    dynamic_indices: Vec<usize>,
-}
 
 pub struct Forest {
     tree: Topology,
@@ -520,13 +516,18 @@ pub struct Rendered {
 /// (`u.arm.is_none()`) enter the common interval so component-only and mixed plans mount
 /// through the same keyed forest (`LLP 1243.002` D2).
 pub fn interval(p: &Plan) -> Option<exact_core::keyed::schedule::Interval<NodesId>> {
+    outer_interval(p, &p.component_regions())
+}
+
+fn outer_interval(
+    p: &Plan,
+    skip: &[bool],
+) -> Option<exact_core::keyed::schedule::Interval<NodesId>> {
     let regions = p
         .regions
         .iter()
         .enumerate()
-        .filter(|(i, r)| {
-            r.arm.is_none() && !p.is_component_region(exact_plan::RegionsId(*i as u32))
-        })
+        .filter(|(i, r)| r.arm.is_none() && !skip[*i])
         .map(|(_, r)| (r.parent, r.order));
     let uses = p
         .component_uses
@@ -543,26 +544,7 @@ pub fn interval(p: &Plan) -> Option<exact_core::keyed::schedule::Interval<NodesI
 /// directly to the enclosing region's parent. For a node inside a compiled-once
 /// component def carrier arm, returns the parent of the first use site (or `None`).
 pub fn layout_parent(p: &Plan, n: &exact_plan::NodesRow) -> Option<NodesId> {
-    let mut arm = n.arm;
-    let mut parent = n.parent;
-    while parent.is_none() {
-        let arm_id = arm?;
-        let region_id = p.arm(arm_id).region;
-        if p.is_component_region(region_id) {
-            let def_idx = p.component_defs.iter().position(|d| d.arm == arm_id)?;
-            let u = p
-                .component_uses
-                .iter()
-                .find(|u| u.def.0 as usize == def_idx)?;
-            parent = u.parent;
-            arm = u.arm;
-            continue;
-        }
-        let region = p.region(region_id);
-        parent = region.parent;
-        arm = region.arm;
-    }
-    parent
+    p.layout_parent(n)
 }
 
 impl Template {
@@ -575,7 +557,10 @@ impl Template {
         if scopes.len() != p.component_uses.len() {
             return Err("components.unlinked");
         }
-        let span = interval(p).ok_or("regions.container")?.map(|id| id.0);
+        let skip_regions = p.component_regions();
+        let span = outer_interval(p, &skip_regions)
+            .ok_or("regions.container")?
+            .map(|id| id.0);
         let root = p.node(NodesId(span.parent));
         use LayoutKind as K;
         const CONTAINERS: &[K] = &[
@@ -598,44 +583,30 @@ impl Template {
         if root.arm.is_some() || !kind(&root).is_some_and(|k| CONTAINERS.contains(&k)) {
             return Err("regions.container");
         }
+        let place = |arm: Option<exact_plan::ArmsId>, parent: Option<NodesId>, order| Place {
+            arm: arm.map(|id| id.0),
+            parent: parent.map(|id| id.0),
+            order,
+        };
         let places = p
             .nodes
             .iter()
-            .map(|n| Place {
-                arm: n.arm.map(|id| id.0),
-                parent: n.parent.map(|id| id.0),
-                order: n.order,
-            })
+            .map(|row| place(row.arm, row.parent, row.order))
             .collect::<Vec<_>>();
         let regions = p
             .regions
             .iter()
-            .map(|r| Place {
-                arm: r.arm.map(|id| id.0),
-                parent: r.parent.map(|id| id.0),
-                order: r.order,
-            })
-            .collect::<Vec<_>>();
-        let skip_regions = (0..p.regions.len())
-            .map(|i| p.is_component_region(exact_plan::RegionsId(i as u32)))
+            .map(|row| place(row.arm, row.parent, row.order))
             .collect::<Vec<_>>();
         let uses = p
             .component_uses
             .iter()
-            .map(|u| Place {
-                arm: u.arm.map(|id| id.0),
-                parent: u.parent.map(|id| id.0),
-                order: u.order,
-            })
+            .map(|row| place(row.arm, row.parent, row.order))
             .collect::<Vec<_>>();
         let slots = p
             .component_slots
             .iter()
-            .map(|sl| Place {
-                arm: sl.arm.map(|id| id.0),
-                parent: sl.parent.map(|id| id.0),
-                order: sl.order,
-            })
+            .map(|row| place(row.arm, row.parent, row.order))
             .collect::<Vec<_>>();
         let tree = Topology::with_uses(span, &places, &regions, &uses, &slots, &skip_regions)?;
         if p.regions.iter().enumerate().any(|(i, r)| {
@@ -949,148 +920,6 @@ impl Forest {
             .map_err(|e| e.at(ReadSite::Region(region)))
     }
 
-    /// Pre-validated leaf binding plan for a single declaration inside a keyed region.
-    pub fn prepare_leaf_plan(
-        &self,
-        region: u32,
-        declaration: u32,
-        p: &Plan,
-    ) -> Option<LeafBindingPlan> {
-        if self.stateful || !self.tree.children(Group::Node(declaration)).is_empty() {
-            return None;
-        }
-        let arm = p.regions.get(region as usize)?.arms.iter().next()?;
-        let mut group = Group::Arm(arm.0);
-        let mut branch_regions: Vec<u32> = Vec::new();
-        loop {
-            let kids = self.tree.children(group);
-            if kids.len() != 1 {
-                return None;
-            }
-            match kids[0].1 {
-                Site::Node(id) => {
-                    if id != declaration {
-                        return None;
-                    }
-                    break;
-                }
-                Site::Branch(branch_region) => {
-                    let r = &p.regions[branch_region as usize];
-                    if r.kind != RegionKind::When || code_reads_external(p.code(r.subject)) {
-                        return None;
-                    }
-                    let next_arm = r
-                        .arms
-                        .iter()
-                        .find(|a| self.arm_contains_node(p, Group::Arm(a.0), declaration))?
-                        .0;
-                    branch_regions.push(branch_region);
-                    group = Group::Arm(next_arm);
-                }
-                Site::Use(_) | Site::Slot(_) => return None,
-            }
-        }
-        let fields = self.nodes.fields(declaration)?;
-        let mut dynamic_indices = Vec::new();
-        for (idx, (field, (bid, _))) in fields.iter().enumerate() {
-            if is_literal_code(p.code(p.binding(*bid).expr)) {
-                continue;
-            }
-            if !matches!(field, Field::HostStyle(_)) {
-                return None;
-            }
-            dynamic_indices.push(idx);
-        }
-        Some(LeafBindingPlan {
-            declaration,
-            branch_regions,
-            dynamic_indices,
-        })
-    }
-
-    /// Execute a pre-validated [`LeafBindingPlan`] for one occurrence without re-checking
-    /// tree topology or static bindings.
-    #[allow(clippy::too_many_arguments)]
-    pub fn run_leaf_plan(
-        &self,
-        region: u32,
-        plan: &LeafBindingPlan,
-        p: &Plan,
-        scope: &mut dyn Scope,
-        item: &Value,
-        index: usize,
-        mut emit: impl FnMut(Field, &Value) -> Result<(), Trap>,
-    ) -> Result<(), Trap> {
-        let fields = self.nodes.fields(plan.declaration).unwrap();
-        fn eval_nested_when(
-            branches: &[u32],
-            indices: &[usize],
-            fields: &[(Field, (BindingsId, Body))],
-            p: &Plan,
-            scope: &mut dyn Scope,
-            emit: &mut impl FnMut(Field, &Value) -> Result<(), Trap>,
-        ) -> Result<(), Trap> {
-            if let Some((&branch_region, rest)) = branches.split_first() {
-                let mut inner = super::Item {
-                    region: Some(branch_region),
-                    value: None,
-                    index: None,
-                    outer: scope,
-                    context: Default::default(),
-                    initializing: Default::default(),
-                    track_owned: false,
-                    track: None,
-                };
-                return eval_nested_when(rest, indices, fields, p, &mut inner, emit);
-            }
-            let mut last_expr: Option<(exact_plan::Code, Value)> = None;
-            for &idx in indices {
-                let (field, (bid, body)) = &fields[idx];
-                let expr = p.binding(*bid).expr;
-                if let Some((e, val)) = &last_expr {
-                    if *e == expr {
-                        emit(*field, val)?;
-                        continue;
-                    }
-                }
-                let v = exact_core_eval::one_nan(
-                    run(body, p, scope).map_err(|e| e.at(ReadSite::Binding(*bid)))?,
-                );
-                emit(*field, &v)?;
-                last_expr = Some((expr, v));
-            }
-            Ok(())
-        }
-        let mut frame = super::Item::row(scope, Some(region), item, index);
-        eval_nested_when(
-            &plan.branch_regions,
-            &plan.dynamic_indices,
-            fields,
-            p,
-            &mut frame,
-            &mut emit,
-        )
-    }
-
-    fn arm_contains_node(&self, p: &Plan, group: Group, target: u32) -> bool {
-        for (_, site) in self.tree.children(group) {
-            match *site {
-                Site::Node(id) if id == target => return true,
-                Site::Branch(branch_region) => {
-                    if let Some(r) = p.regions.get(branch_region as usize) {
-                        for a in r.arms.iter() {
-                            if self.arm_contains_node(p, Group::Arm(a.0), target) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
     /// One occurrence of the keyed region `region` at `index`, the region's site at `path`
     /// in the enclosing `context`: its nodes at the region's parent, the cells it read and
     /// the bytes it charged. Its live frames and handler sites go into `live`; a keyed
@@ -1367,37 +1196,6 @@ fn is_literal_code(code: &[u8]) -> bool {
         exact_core_eval::instruction(&mut r),
         Ok((Opcode::Return, _))
     )
-}
-
-fn code_reads_external(code: &[u8]) -> bool {
-    let mut r = exact_plan::bytes::Reader::new(code);
-    while let Ok((op, _)) = exact_core_eval::instruction(&mut r) {
-        if matches!(
-            op,
-            Opcode::LoadSlot
-                | Opcode::LoadDerive
-                | Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-                | Opcode::PendingMutation
-                | Opcode::FailedMutation
-                | Opcode::FailureMutation
-                | Opcode::Call
-        ) {
-            return true;
-        }
-        if op == Opcode::Return {
-            break;
-        }
-    }
-    false
 }
 
 /// The panel link's render through a gate; generic, so only a product with the link holds it.

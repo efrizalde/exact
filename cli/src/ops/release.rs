@@ -954,17 +954,14 @@ fn macos_build_refusal(cwd: &Path, failure: exact_macos::build::PresentationFail
         plan: &failure.plan,
         map: &failure.map,
         cwd,
-        target: "app.contract",
         host: "macos",
     };
-    let mut lines = Vec::new();
     let mut out = Outcome::default();
     for r in failure.refusals {
         let ranges = admit::refusal_ranges(&ctx, r.key.as_deref(), &r.sites);
-        let finding = admit::host_finding(&ctx, r.message, r.key, r.guidance, ranges, &mut lines);
+        let finding = admit::host_finding(r.message, r.key, r.guidance, ranges);
         out.findings.push(finding.fix(check_source_fix("macos")));
     }
-    out.text = lines.join("\n");
     out
 }
 

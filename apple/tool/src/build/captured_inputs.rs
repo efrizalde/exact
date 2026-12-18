@@ -26,10 +26,10 @@ impl CapturedInputs {
         clock: bool,
         scroll: bool,
         companion: bool,
-        dialogs: bool,
+        host_shown: bool,
     ) -> Option<Self> {
         use exact_plan::EventKind;
-        let shown = dialogs
+        let shown = host_shown
             || super::sharing::uses_share(plan)
             || crate::selection::alerts(plan)
             || crate::selection::hrefs(plan)
@@ -153,42 +153,21 @@ impl CapturedInputs {
             "void",
             "void *, bool, uint32_t, uint32_t",
         );
-        emit(
-            navigation,
-            "attach_inspector",
-            "int32_t",
-            "void *, uint64_t, ExactContentOwnerId, bool",
-        );
-        emit(
-            navigation,
-            "update_owner",
-            "int32_t",
-            "void *, ExactContentOwnerId, const ExactOwnerSample *",
-        );
-        emit(
-            navigation,
-            "update_owner_with_keyboard",
-            "int32_t",
-            "void *, ExactContentOwnerId, const ExactOwnerSample *, float",
-        );
-        emit(
-            navigation,
-            "update_controller",
-            "int32_t",
-            "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *",
-        );
-        emit(
-            navigation && native,
-            "update_controller_regions",
-            "int32_t",
-            "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *",
-        );
-        emit(
-            navigation,
-            "set_modal_bounds",
-            "int32_t",
-            "void *, uint32_t, float, float",
-        );
+        for (name, args) in [
+            ("attach_inspector", "void *, uint64_t, ExactContentOwnerId, bool"),
+            ("update_owner", "void *, ExactContentOwnerId, const ExactOwnerSample *"),
+            ("update_owner_with_keyboard", "void *, ExactContentOwnerId, const ExactOwnerSample *, float"),
+            ("update_controller", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *"),
+            ("set_modal_bounds", "void *, uint32_t, float, float"),
+        ] {
+            emit(navigation, name, "int32_t", args);
+        }
+        for (name, args) in [
+            ("update_controller_chain", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t"),
+            ("update_controller_regions", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *"),
+        ] {
+            emit(navigation && native, name, "int32_t", args);
+        }
         emit(
             navigation,
             "target_id",
@@ -291,30 +270,49 @@ impl CapturedInputs {
             "bool",
             "void *, ExactSceneNativeDecision *",
         );
-        emit(
-            native,
-            "resize_with_insets",
-            "int32_t",
-            "void *, float, float, float, ExactSafeAreaInsets",
-        );
-        emit(
-            native,
-            "resize_with_sample",
-            "int32_t",
-            "void *, const ExactViewportSample *",
-        );
-        emit(native, "keyboard_settled", "int32_t", "void *, float");
-        emit(
-            native,
-            "resize_placed",
-            "int32_t",
-            "void *, const ExactViewportSample *, float",
-        );
+        for (name, args) in [
+            (
+                "resize_with_insets",
+                "void *, float, float, float, ExactSafeAreaInsets",
+            ),
+            ("resize_with_sample", "void *, const ExactViewportSample *"),
+            ("keyboard_settled", "void *, float"),
+            (
+                "update_view_geometry",
+                "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *",
+            ),
+            (
+                "update_scroll_geometry",
+                "void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *",
+            ),
+            (
+                "resize_placed",
+                "void *, const ExactViewportSample *, float",
+            ),
+            (
+                "resize_placed_chain",
+                "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t",
+            ),
+        ] {
+            emit(native, name, "int32_t", args);
+        }
         emit(
             native,
             "column_rects",
             "size_t",
             "void *, ExactColumnRect *, size_t",
+        );
+        emit(
+            native,
+            "next_view_geometry",
+            "uint8_t",
+            "void *, size_t *, ExactContentOwnerId *",
+        );
+        emit(
+            native,
+            "next_scroll_geometry",
+            "bool",
+            "void *, size_t *, ExactContentOwnerId *",
         );
         for (name, output) in [
             ("scroll_terms", "ExactScrollTerms"),
@@ -605,6 +603,7 @@ pub(super) fn no_header_search(swift: &mut String) {
              @MainActor @inline(__always) func applySearchGate(_ view: UIView, _ scene: Snapshot, _ node: ExactSceneNode) {}\n\
              @MainActor @inline(__always) func nativeSearchField(_ view: UIView?) -> Bool { false }\n\
              @MainActor @inline(__always) func preserveSearchFont(_ field: UITextField, _ scene: Snapshot, _ id: UInt32) -> Bool { false }\n\
+             @MainActor @inline(__always) func searchKeyboardDefaults(_ field: UITextField, _ keyboard: inout UIKeyboardType, _ correction: inout UITextAutocorrectionType) {}\n\
              @MainActor @inline(__always) func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }\n"
         );
 }
@@ -1086,7 +1085,7 @@ mod field_observation_selection {
                     );
                     if companion {
                         let (image_header, image_swift) =
-                            super::super::images::image_api().unwrap();
+                            super::super::images::image_api(false).unwrap();
                         header += &image_header;
                         swift += &image_swift;
                     }
@@ -1290,6 +1289,11 @@ mod turn_record_selection {
             "exact_session_update_owner_with_keyboard",
             "exact_session_update_controller",
             "exact_session_update_controller_regions",
+            "exact_session_update_controller_chain",
+            "exact_session_next_view_geometry",
+            "exact_session_update_view_geometry",
+            "exact_session_next_scroll_geometry",
+            "exact_session_update_scroll_geometry",
             "exact_session_scroll_terms",
             "exact_session_scroll_padding",
             "exact_session_scroll_clearance",

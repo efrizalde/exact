@@ -8,12 +8,31 @@ use exact_core::demand::bindings::DependencyOrder;
 use exact_core_regions::template::component_scopes;
 use exact_plan::{ArmsId, BindingsRow, Opcode, Plan, RegionKind};
 
-type FillCallers = BTreeMap<ArmsId, Vec<Option<ArmsId>>>;
+#[derive(Default)]
+pub(super) struct FillCallers {
+    callers: BTreeMap<ArmsId, Vec<Option<ArmsId>>>,
+    bodies: Vec<bool>,
+    regions: Vec<bool>,
+}
+
+impl FillCallers {
+    fn caller(&self, id: ArmsId) -> Option<(bool, Option<ArmsId>, &[Option<ArmsId>])> {
+        let (&first, others) = self.callers.get(&id)?.split_first()?;
+        Some((self.bodies[id.0 as usize], first, others))
+    }
+
+    fn add(&mut self, p: &Plan, fill: ArmsId, caller: Option<ArmsId>) {
+        if self.callers.is_empty() {
+            self.bodies = p.component_bodies();
+        }
+        self.callers.entry(fill).or_default().push(caller);
+    }
+}
 
 // A shared fill can re-enter itself even when its guard reads only root state.
 // Resolve the caller paths once, including branches nested under each fill.
 fn blocked_by_fill_cycle(p: &Plan, fills: &FillCallers) -> Vec<bool> {
-    if fills.is_empty() {
+    if fills.callers.is_empty() {
         return Vec::new();
     }
     let mut paths = DependencyOrder::new(p.arms.len());
@@ -22,7 +41,7 @@ fn blocked_by_fill_cycle(p: &Plan, fills: &FillCallers) -> Vec<bool> {
             paths.reads(i, parent.0 as usize);
         }
     }
-    for (fill, callers) in fills {
+    for (fill, callers) in &fills.callers {
         for caller in callers.iter().flatten() {
             paths.reads(fill.0 as usize, caller.0 as usize);
         }
@@ -52,8 +71,8 @@ fn guard_frames<const SHARED: bool>(
     while steps <= exact_plan::MAX_SITE_DEPTH {
         let Some(id) = arm else { return false };
         steps += 1;
-        if let Some((&first, others)) = fills.and_then(|f| f.get(&id)?.split_first()) {
-            if !SHARED && !others.is_empty() || p.component_defs.iter().any(|d| d.arm == id) {
+        if let Some((body, first, others)) = fills.and_then(|f| f.caller(id)) {
+            if body || !SHARED && !others.is_empty() {
                 return false;
             }
             for &other in others {
@@ -82,28 +101,36 @@ fn guard_frames<const SHARED: bool>(
 }
 
 pub(super) fn guard_in_scope(p: &Plan, arm: Option<ArmsId>, owner: ArmsId) -> bool {
-    let mut fills = FillCallers::new();
+    let mut fills = FillCallers::default();
     for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
         if p.component_def(caller.def).arm == owner && !scope.captured {
             return false;
         }
         if let Some(fill) = scope.slot_arm {
-            fills.entry(fill).or_default().push(caller.arm);
+            fills.add(p, fill, caller.arm);
         }
     }
     guard_frames::<false>(p, Some(&fills), arm, |id, _| id == owner, |_, _| true)
 }
 
-fn payload_region<const COMPONENTS: bool>(
-    p: &Plan,
+fn payload_region<'p, const COMPONENTS: bool>(
+    p: &'p Plan,
     id: ArmsId,
     op: Opcode,
-) -> Option<&exact_plan::RegionsRow> {
+    fills: Option<&FillCallers>,
+) -> Option<&'p exact_plan::RegionsRow> {
     let region = p.arm(id).region;
-    if COMPONENTS && p.is_component_region(region) {
+    let row = p.region(region);
+    if COMPONENTS
+        && row.arm.is_none()
+        && row.parent.is_none()
+        && fills.map_or_else(
+            || p.is_component_region(region),
+            |f| f.regions.get(region.0 as usize) == Some(&true),
+        )
+    {
         return None;
     }
-    let row = p.region(region);
     let carries = if op == Opcode::LoadBound {
         row.kind == RegionKind::Match && row.arms.start == id.0
     } else {
@@ -120,9 +147,22 @@ pub(super) fn guard_source(
     depth: u64,
     op: Opcode,
 ) -> Option<&exact_plan::RegionsRow> {
-    let mut fills = FillCallers::new();
+    // Fill arms are roots. Most scalar reads resolve before reaching one.
+    let mut current = arm;
+    for level in 0..=depth.min(exact_plan::MAX_SITE_DEPTH as u64) {
+        let id = current?;
+        let region = p.region(p.arm(id).region);
+        if region.arm.is_none() && region.parent.is_none() {
+            break;
+        }
+        if level == depth {
+            return payload_region::<false>(p, id, op, None);
+        }
+        current = region.arm;
+    }
+    let mut fills = FillCallers::default();
     for (caller, fill) in exact_core_regions::template::component_fills(p) {
-        fills.entry(fill).or_default().push(caller.arm);
+        fills.add(p, fill, caller.arm);
     }
     let mut source = None;
     let found = guard_frames::<false>(
@@ -131,7 +171,7 @@ pub(super) fn guard_source(
         arm,
         |_, level| level as u64 == depth,
         |id, _| {
-            source = payload_region::<true>(p, id, op);
+            source = payload_region::<true>(p, id, op, None);
             source.is_some()
         },
     );
@@ -150,7 +190,7 @@ pub(super) fn guard_payload<const COMPONENTS: bool>(
         fills,
         arm,
         |_, level| level == depth,
-        |id, _| payload_region::<COMPONENTS>(p, id, op).is_some(),
+        |id, _| payload_region::<COMPONENTS>(p, id, op, fills).is_some(),
     )
 }
 
@@ -219,7 +259,7 @@ fn caller_inputs(
     let mut inputs = vec![Vec::new(); p.derives.len()];
     for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
         if let Some(fill) = scope.slot_arm {
-            fills.entry(fill).or_default().push(caller.arm);
+            fills.add(p, fill, caller.arm);
         }
         let def = p.component_def(caller.def);
         let body = &mut calls[def.arm.0 as usize];
@@ -401,8 +441,9 @@ impl DisplayScope<'_> {
         };
 
         let mut calls = Vec::new();
-        let mut fills = FillCallers::new();
+        let mut fills = FillCallers::default();
         let callers = (COMPONENTS && !p.component_defs.is_empty()).then(|| {
+            fills.regions = p.component_regions();
             calls.resize(p.arms.len(), BodyCalls::default());
             caller_inputs(p, &mut calls, &mut fills)
         });

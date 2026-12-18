@@ -140,30 +140,12 @@ fn publish_fixture(
 ) -> Result<PathBuf> {
     let manifest = directory.join("Cargo.toml");
     let source = directory.join("src/lib.rs");
-    let rustc = run("rustc", &strings(&["-vV"]))?;
-    let host = rustc
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .unwrap();
+    let host = tests::fixture_host()?;
     let entries = (0..count)
         .map(|i| {
             let target = format!("{SKELIOS}/fixture-{i}");
-            let args = strings(&[
-                "rustc",
-                "--offline",
-                "--manifest-path",
-                manifest.to_str().unwrap(),
-                "-p",
-                "archive-publication",
-                "--lib",
-                "--release",
-                "--target",
-                host,
-                "--crate-type",
-                "staticlib",
-                "--target-dir",
-                &target,
-            ]);
+            let args =
+                tests::fixture_args(&manifest, "archive-publication", &host, Path::new(&target));
             Ok(Entry {
                 archive: archive_path(&root(), &args)?,
                 args,
@@ -176,7 +158,7 @@ fn publish_fixture(
         key: "a".repeat(64),
         directory: directory.join("published"),
         scratch: directory.join("build"),
-        inputs: inputs::Inputs::fixture("archive-publication", host, &[&manifest, &source]),
+        inputs: inputs::Inputs::fixture("archive-publication", &host, &[&manifest, &source]),
     };
     let compile = std::sync::Mutex::new(compile);
     publish_with_compiler(

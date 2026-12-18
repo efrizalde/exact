@@ -194,9 +194,6 @@ struct Device {
 }
 
 impl Backend for Device {
-    fn durable(&self) -> bool {
-        true
-    }
     fn surface(&self) -> Surface<'_> {
         self.view.surface(&self.session.engine.0, self.size)
     }
@@ -239,7 +236,11 @@ impl Backend for Device {
         self.session.engine.0.clock_to(now);
         self.settle()
     }
-    fn finish(self, events: &Receiver<Action>) -> Result<(), String> {
+    fn finish(
+        self,
+        events: &Receiver<Action>,
+        #[cfg(feature = "commands")] _: &super::windows::Ticket,
+    ) -> Result<(), String> {
         let notify = self.input;
         let closing = self.session.begin_close(move || {
             let _ = notify.send(Action::Wake);

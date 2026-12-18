@@ -40,3 +40,40 @@ int32_t exact_session_update_controller_regions(void *s, ExactContentOwnerId id,
     g_regions = *regions;
     return exact_session_update_controller(s, id, sample, left, right, keyboard);
 }
+
+static ExactNativeBand g_chain[16];
+static size_t g_count;
+ExactNativeBand probe_band(size_t i) {
+    return i < g_count ? g_chain[i] : (ExactNativeBand){0};
+}
+int32_t exact_session_update_controller_chain(void *s, ExactContentOwnerId id, const ExactOwnerSample *sample, float left, float right, const float *keyboard, const ExactLayoutRegions *regions, const ExactNativeBand *chain, size_t count) {
+    if (count > 16 || !chain || !count) return -1;
+    g_count = count;
+    memcpy(g_chain, chain, count * sizeof(*chain));
+    return exact_session_update_controller_regions(s, id, sample, left, right, keyboard, regions);
+}
+
+int32_t exact_session_resize_placed_chain(void *s, const ExactViewportSample *sample, float gap, const ExactNativeBand *chain, size_t count) {
+    if (count > 16 || !chain || !count) return -1;
+    g_count = count;
+    memcpy(g_chain, chain, count * sizeof(*chain));
+    return exact_session_resize_placed(s, sample, gap);
+}
+
+static ExactLayoutRegions view_regions;
+static ExactSafeAreaInsets view_guide;
+ExactLayoutRegions probe_view_regions(void) { return view_regions; }
+ExactSafeAreaInsets probe_guide(void) { return view_guide; }
+uint8_t exact_session_next_view_geometry(void *s, size_t *cursor, ExactContentOwnerId *out) {
+    if (*cursor != 0) return 0;
+    *cursor = 1;
+    *out = (ExactContentOwnerId){.node = 93, .generation = 2};
+    return 3;
+}
+int32_t exact_session_update_view_geometry(void *s, uint64_t revision, ExactContentOwnerId id, const ExactLayoutRegions *regions, const ExactSafeAreaInsets *guide) {
+    if (id.node != 93 || id.generation != 2) return -1;
+    bool changed = regions || guide || view_regions.present || view_guide.left != 0;
+    view_regions = regions ? *regions : (ExactLayoutRegions){0};
+    view_guide = guide ? *guide : (ExactSafeAreaInsets){0};
+    return changed;
+}

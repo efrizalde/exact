@@ -70,6 +70,7 @@ final class AccessibilityChecks {
     guard snapshot.header.revision > waitingFor, host.acknowledgement == nil, host.failure == nil
     else { return poll() }
     if visibilityWork { return measureVisibility(host, snapshot) }
+    if CommandLine.arguments.contains("--inline-controls") { return checkInline(host, snapshot) }
     if reference == nil, let parent = host.superview {
       let screen = ReferenceScreen(frame: host.frame)
       parent.insertSubview(screen, belowSubview: host)
@@ -109,6 +110,122 @@ final class AccessibilityChecks {
     waitingFor = snapshot.header.revision
     control.sendActions(for: .touchUpInside)
     reference.press(press)
+    poll()
+  }
+  private func checkInline(_ host: SessionView, _ snapshot: Snapshot) {
+    guard let window = host.window else { return poll() }
+    window.layoutIfNeeded()
+    let elements = (host.accessibilityElements ?? []).compactMap { $0 as? UIView }
+    func element(_ id: String) -> UIView? {
+      let matches = elements.filter {
+        $0.accessibilityIdentifier == id && $0.isAccessibilityElement
+      }
+      return matches.count == 1 ? matches.first : nil
+    }
+    guard let line = element("line"), let guide = element("guide"),
+      let button = element("inline"), let counter = element("counter") as? UILabel,
+      let wrapped = element("wrapped"), let link = element("map"),
+      let actions = element("actions"), let more = element("more"),
+      let plain = element("plain"), let clamped = element("clamped"),
+      let partial = element("partial"), let route = element("route"),
+      let hidden = clamped.subviews.first(where: { $0 is UIControl }),
+      let scroll = host.views.values.first(where: { $0.accessibilityIdentifier == "reader" })
+        as? UIScrollView
+    else {
+      failures.append("missing or duplicate inline element")
+      return finish()
+    }
+    func checkHit(_ point: CGPoint, _ expected: UIView, _ name: String) {
+      let selector = NSSelectorFromString("_accessibilityHitTest:withEvent:")
+      guard window.responds(to: selector) else {
+        failures.append("accessibility hit testing unavailable")
+        return
+      }
+      typealias Hit =
+        @convention(c) (UIWindow, Selector, CGPoint, UIEvent?) -> Unmanaged<AnyObject>?
+      let hit = unsafeBitCast(window.method(for: selector), to: Hit.self)(
+        window, selector, point, nil)?.takeUnretainedValue()
+      if hit !== expected {
+        failures.append(
+          "accessibility missed \(name): \((hit as? UIView)?.accessibilityIdentifier ?? "nil")")
+      }
+    }
+    for paragraph in [line, plain, wrapped] {
+      let point = paragraph.convert(CGPoint(x: 4, y: 9), to: window)
+      checkHit(point, paragraph, paragraph.accessibilityIdentifier!)
+      if window.hitTest(point, with: nil) === paragraph {
+        failures.append("paragraph captured a plain word")
+      }
+    }
+    for control in [guide, button] {
+      if !control.isDescendant(of: scroll) || !scroll.touchesShouldCancel(in: control) {
+        failures.append("scroll cannot cancel \(control.accessibilityIdentifier!)")
+      }
+    }
+    let ellipsis = clamped.convert(CGPoint(x: 106, y: 10), to: window)
+    if step == 0 {
+      checkHit(ellipsis, clamped, "ellipsis")
+      if !hidden.frame.isEmpty || hidden.isAccessibilityElement || elements.contains(hidden)
+        || window.hitTest(ellipsis, with: nil) === hidden || hidden.accessibilityActivate()
+      {
+        failures.append("truncated link remains live at \(hidden.frame)")
+      }
+    } else if element("hidden") !== hidden || hidden.frame.width <= 10 {
+      failures.append("link did not return after widening")
+    }
+    let tail = partial.convert(CGPoint(x: 106, y: 10), to: window)
+    checkHit(tail, partial, "partial ellipsis")
+    if route.frame.width <= 10 || window.hitTest(tail, with: nil) === route {
+      failures.append("partial link includes the ellipsis at \(route.frame)")
+    }
+    let before = link.frame
+    host.frameView(link, .zero)
+    window.layoutIfNeeded()
+    if link.frame != before { failures.append("retained span lost its inline frame") }
+    for (control, owner, name) in [
+      (guide, line, "guide"), (button, line, "add one"), (link, wrapped, "park directions"),
+      (more, actions, "adding another one"),
+    ] {
+      let frame = control.accessibilityFrame
+      if control.accessibilityLabel != name || frame.width <= 10 || frame.height <= 10
+        || !owner.accessibilityFrame.insetBy(dx: -1, dy: -1).contains(frame)
+      {
+        failures.append("\(name) frame \(frame), label \(control.accessibilityLabel ?? "")")
+      }
+      let point = window.convert(
+        control.accessibilityActivationPoint, from: window.screen.coordinateSpace)
+      checkHit(point, control, name)
+      if window.hitTest(point, with: nil) !== control { failures.append("missed \(name)") }
+    }
+    if !guide.accessibilityTraits.contains(.link) || !button.accessibilityTraits.contains(.button)
+      || guide.accessibilityFrame.minX <= line.accessibilityFrame.minX
+      || button.accessibilityFrame.minX <= guide.accessibilityFrame.maxX
+    {
+      failures.append("incorrect inline roles or order")
+    }
+    if (link.accessibilityFrame.height > line.accessibilityFrame.height * 1.5) != (step == 0)
+      || more.accessibilityFrame.height < line.accessibilityFrame.height * 1.5
+    {
+      failures.append("wrapped bounds did not follow the paragraph width")
+    }
+    if step == 0 {
+      let prefix = wrapped.convert(CGPoint(x: 4, y: 9), to: window)
+      if window.hitTest(prefix, with: nil) === link { failures.append("link stole the prefix") }
+    }
+    if counter.text != "Count: \(step)" { failures.append("wrong count after activation") }
+    var frames: [String: String] = [:]
+    frames["hidden"] = NSCoder.string(for: hidden.accessibilityFrame)
+    for view in [line, guide, button, wrapped, link, actions, more, route] {
+      frames[view.accessibilityIdentifier!] = NSCoder.string(for: view.accessibilityFrame)
+    }
+    records.append(["step": step, "frames": frames])
+    guard failures.isEmpty, step == 0 else { return finish() }
+    waitingFor = snapshot.header.revision
+    step += 1
+    guard button.accessibilityActivate() else {
+      failures.append("inline activation refused")
+      return finish()
+    }
     poll()
   }
   private func measureVisibility(_ host: SessionView, _ snapshot: Snapshot) {

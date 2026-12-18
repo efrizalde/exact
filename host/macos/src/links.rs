@@ -40,10 +40,10 @@ func workerLabelText(_ owner: WorkerCoreTextMeasurer, _ text: String, _ whitespa
   normalizeMacWhitespace(text, whitespace: whitespace)
 }
 func workerSingleLabel(
-  _: WorkerCoreTextMeasurer, _ text: String, _ font: CTFont, _ spacing: Float,
+  _: WorkerCoreTextMeasurer, _ text: String, _ label: CFAttributedString, _ font: CTFont, _ spacing: Float,
   _ width: CGFloat, _ clamp: Int, _ lineHeight: CGFloat?
 ) -> ExactSceneMetrics? {
-  measureMacLabel(text, font: font, spacing: spacing, width: width, clamp: clamp, lineHeight: lineHeight)
+  measureMacLabel(text, label as NSAttributedString, font: font, spacing: spacing, width: width, clamp: clamp, lineHeight: lineHeight)
 }
 func workerTextFrame(
   _: WorkerCoreTextMeasurer, _ text: CFAttributedString, _ width: CGFloat, _ clamp: Int

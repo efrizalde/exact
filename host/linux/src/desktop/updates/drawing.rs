@@ -1,4 +1,4 @@
-//! One signed generation per process. Reload reconstructs only its session.
+//! The launcher owns the active signed generation across drawing reloads.
 use super::*;
 use api::delivery::linked::{self, Content};
 use std::io::Seek;
@@ -15,13 +15,21 @@ impl Installation {
 
 pub(in crate::desktop) struct Launch {
     pub facts: DeliveryFacts,
+    #[cfg(all(feature = "signed-live", exact_canvas_draw))]
+    pub active: Option<live::drawing::Active>,
     bytes: Vec<u8>,
     domain: String,
     profile: String,
 }
 
 impl Launch {
-    pub(in crate::desktop) fn open(&self) -> Result<Content, String> {
+    pub(in crate::desktop) fn open(&mut self) -> Result<Content, String> {
+        #[cfg(all(feature = "signed-live", exact_canvas_draw))]
+        if let Some(active) = &self.active {
+            let (facts, content) = active.open()?;
+            self.facts = facts;
+            return Ok(content);
+        }
         linked::open(&self.bytes, &self.domain, &self.profile)
     }
 }
@@ -81,9 +89,27 @@ pub(in crate::desktop) fn installed(
         name: embedded.session.name,
         config,
     };
-    app.private()?.observed(
-        |app, session| {
+    let app = app.private()?;
+    #[cfg(all(feature = "signed-live", exact_canvas_draw))]
+    if package::live_target(&app.config.envelope.target) {
+        let active = live::drawing::Active::new(app)?;
+        let result = active.open().and_then(|(facts, content)| {
             let launch = Launch {
+                facts,
+                active: Some(active.clone()),
+                bytes: Vec::new(),
+                domain: boot.domain,
+                profile: boot.target,
+            };
+            show(launch, content, None)
+        });
+        return active.finish(result);
+    }
+    app.observed(
+        |app, session| {
+            let mut launch = Launch {
+                #[cfg(all(feature = "signed-live", exact_canvas_draw))]
+                active: None,
                 facts: app.release_facts(session.active_release()),
                 bytes: session.open_asset(ASSET).map_err(detail)?,
                 domain: app.config.bootstrap.domain.clone(),

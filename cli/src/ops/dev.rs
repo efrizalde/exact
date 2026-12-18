@@ -1,6 +1,8 @@
 //! `exact dev`: local web development server with live reload and interactive
 //! platform shortcuts, including human iOS Simulator targets (LLP 1199).
 
+#[cfg(test)]
+mod interactive_tests;
 mod server;
 mod terminal;
 pub(super) mod watch;
@@ -682,14 +684,7 @@ impl Drop for MacosRunner {
 }
 
 fn preflight_interactive_ios(app: &Path) -> Result<(), String> {
-    match Resident::preflight(DEV_SESSION, app) {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(
-            "interactive iOS mode does not yet host app-source carriers; run `exact open ios /` for a deterministic carrier session"
-                .into(),
-        ),
-        Err(err) => Err(err.to_string()),
-    }
+    Resident::preflight_interactive(DEV_SESSION, app).map_err(|err| err.to_string())
 }
 
 fn installed_for_app(app: &Path, candidates: &[HumanSimulator]) -> BTreeSet<String> {

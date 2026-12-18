@@ -42,6 +42,29 @@ fn text_facing_interface_owns_names_targets_and_exposes_the_journal() {
     assert_eq!(pin.position, 1);
 }
 
+#[test]
+fn portable_drive_needs_a_pin_even_if_its_world_check_passes() {
+    let scenario = Scenario::new("world only", Start::new(&(), 1, Identity::default()))
+        .step(Step::advance(1))
+        .expect(Expect::world(Condition::new("tick one", tick_one)));
+    scenario.run::<Empty>().assert();
+    let refusal = scenario.drive().unwrap_err();
+    assert!(refusal.contains(".expect(exact_game_scenario::Expect::pin(Default::default()))"));
+    let fixed = scenario.expect(exact_game_scenario::Expect::pin(Default::default()));
+    let mut drive = fixed.drive().unwrap();
+    let hashes = exact_game_scenario::drive::<Empty>(&drive.encode()).unwrap();
+    assert_eq!(hashes.len(), 1);
+    assert_eq!(hashes[0].tick, Tick(1));
+
+    drive.pins.clear();
+    assert_eq!(
+        exact_game_scenario::drive::<Empty>(&drive.encode()).unwrap_err(),
+        refusal
+    );
+    let repeated = fixed.expect(Expect::pin(Default::default()));
+    assert!(repeated.drive().unwrap_err().contains("distinct"));
+}
+
 fn drive_agrees(scenario: &Scenario, drive: &Drive) -> Result<(), String> {
     let hashes = exact_game_scenario::drive::<Empty>(&drive.encode())?;
     let report = scenario.run::<Empty>();

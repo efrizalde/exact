@@ -1,3 +1,4 @@
+use ScrollPolicies from "./scroll-policies.contract"
 use ArrangementScreen from "./arrangement.contract"
 use ArrangementView, ArrangementSettings from "./arrangement-view.contract"
 
@@ -10,6 +11,7 @@ routes nav:
   tab reflow "/reflow"
   tab combos "/combos":
     note "/combos/note"
+    scroll-policies "/safe-areas/scroll-policies"
   tab keyboard "/keyboard":
     keyboard-editor "/keyboard/editor"
     keyboard-form "/keyboard/form"
@@ -141,6 +143,8 @@ component DuoLab:
     selected = id
   action selectTab(name: string):
     nav = select(nav, name)
+  action openScrollPolicies:
+    nav = push(nav, path("scroll-policies"))
   action openNote:
     nav = push(nav, path("note"))
   action openPanesNext:
@@ -403,7 +407,9 @@ component DuoLab:
                   seed=arrangementSeed,
                   openNext=openArrangement
                 )
-              if entry.name != "images" && entry.name != "reflow" && t.name != "keyboard" && t.name != "panes" && t.name != "arrangement":
+              if entry.name == "scroll-policies":
+                ScrollPolicies(routeKey=`${entry.id}`)
+              if entry.name != "scroll-policies" && entry.name != "images" && entry.name != "reflow" && t.name != "keyboard" && t.name != "panes" && t.name != "arrangement":
                 column navigationKey=`${entry.id}` navigationBar="none" class=Screen testId=`screen-${entry.name}`:
                   if entry.name == "fold":
                     if twoAcross || (!twoDown && viewport.width >= 700):
@@ -434,6 +440,7 @@ component DuoLab:
                           text "Push the note screen" font-size=16
                             font-weight=600
                             color="AccentColorText"
+                        button "Scroll Policies" press=openScrollPolicies buttonStyle="bordered" testId="open-scroll-policies"
                         text `Draft so far: ${title == "" && draft == "" ? "(nothing)" : title + " / " + draft}` testId="draft-echo"
                           font-size=14
                           color="-exact-secondary-label"

@@ -857,32 +857,17 @@ fn unlinked_dialog_plan_fails_closed_without_exact_dialogs_cfg() {
 #[test]
 fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let stub = std::fs::read_to_string(
-        root.join("app/src/main/java/exact/android/ExactDialogHostStub.kt"),
-    )
-    .unwrap();
-    let real = std::fs::read_to_string(
-        root.join("app/src/main/java/exact/android/dialogs/ExactDialogHost.kt"),
-    )
-    .unwrap();
+    let kotlin = root.join("app/src/main/java/exact/android");
+    let read = |name: &str| std::fs::read_to_string(kotlin.join(name)).unwrap();
+    let stub = read("ExactDialogHostStub.kt");
+    let real = read("dialogs/ExactDialogHost.kt");
     let build_sh = std::fs::read_to_string(root.join("build.sh")).unwrap();
-    let canvas_kt =
-        std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactCanvasView.kt"))
-            .unwrap();
-    let ax_kt = std::fs::read_to_string(
-        root.join("app/src/main/java/exact/android/CanvasAccessibility.kt"),
-    )
-    .unwrap();
-    let field_kt =
-        std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactFieldHost.kt"))
-            .unwrap();
-    let scene_kt =
-        std::fs::read_to_string(root.join("app/src/main/java/exact/android/Scene.kt")).unwrap();
-    let activity_kt =
-        std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactActivity.kt"))
-            .unwrap();
-    let native_kt =
-        std::fs::read_to_string(root.join("app/src/main/java/exact/android/Native.kt")).unwrap();
+    let canvas_kt = read("ExactCanvasView.kt");
+    let ax_kt = read("CanvasAccessibility.kt");
+    let field_kt = read("ExactFieldHost.kt");
+    let scene_kt = read("Scene.kt");
+    let activity_kt = read("ExactActivity.kt");
+    let native_kt = read("Native.kt");
     let lib_rs = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
 
     // P9 zero-cost stub and core Native bridge have no dialog / AlertDialog references.
@@ -927,6 +912,11 @@ fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
     // 3. Disabled destructive buttons use ColorStateList + alpha dimming.
     assert!(real.contains("destructiveButtonColorStateList()"));
     assert!(real.contains("btn.alpha = if (spec.enabled) 1f else 0.38f"));
+    // Sheet callbacks can run before the next sync. Palette changes still rebuild alerts.
+    let (_, theme) = real.split_once("fun onThemeChanged(").unwrap();
+    let (before_redraw, _) = theme.split_once("for (").unwrap();
+    assert!(before_redraw.contains("lastDarkMode = darkMode"));
+    assert!(before_redraw.contains("pendingThemeRebuild = true"));
     // 4. presentSheet constructs PresentedDialog before attaching OnApplyWindowInsetsListener (no lateinit race).
     let sheet_fn = &real[real.find("private fun presentSheet(").unwrap()..];
     assert!(

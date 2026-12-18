@@ -3,7 +3,7 @@
 //! container (`scroll_quiet_interval == (-Inf, +Inf)`), installs and launches it on an attached
 //! Android emulator, drives real multi-frame touch drags via `adb shell input swipe`, verifies
 //! outside-process via `uiautomator dump` that the content genuinely scrolled on screen, and
-//! reads the live session's counted `Native.scroll` wakes via `dumpsys activity top`
+//! reads the live session's counted `Native.scroll` wakes via `dumpsys activity org.exact.scrollprobe`
 //! (`ExactSession: scrollWakes=...`), asserting zero wakes during and after a quiet scroll.
 //!
 //! It also verifies bounded virtualized-list quiet intervals via `Session::quiet_interval`, then
@@ -299,9 +299,9 @@ fn find_by_id<'a>(nodes: &'a [AxNode], id: &str) -> Option<&'a AxNode> {
 }
 
 fn read_scroll_wake_count(serial: &str) -> Result<u64, String> {
-    let (ok, out, err) = adb(serial, &["shell", "dumpsys", "activity", "top"]);
+    let (ok, out, err) = adb(serial, &["shell", "dumpsys", "activity", PKG]);
     if !ok {
-        return Err(format!("dumpsys activity top failed: {err}"));
+        return Err(format!("dumpsys activity {PKG} failed: {err}"));
     }
     for line in out.lines() {
         if let Some(rest) = line.split("ExactSession: scrollWakes=").nth(1) {
@@ -311,7 +311,9 @@ fn read_scroll_wake_count(serial: &str) -> Result<u64, String> {
                 .map_err(|e| format!("parse scrollWakes from {line:?}: {e}"));
         }
     }
-    Err("ExactSession: scrollWakes= missing from dumpsys activity top".to_owned())
+    Err(format!(
+        "ExactSession: scrollWakes= missing from dumpsys activity {PKG}"
+    ))
 }
 
 fn install_and_launch(serial: &str, apk: &Path) {

@@ -209,6 +209,7 @@ struct NodeMeta {
     /// Held only by a root or a box told its space: most boxes are neither.
     root: Option<Box<RootMeta>>,
     is_caption: bool,
+    markdown: bool,
     /// Children without solver boxes, in display order. Shared with the undo record.
     captions: Option<Rc<Vec<SlotId>>>,
     placed_parent: Option<NodeKey>,
@@ -307,7 +308,7 @@ pub struct CoreLayoutDriver {
     dirty_buttons: BTreeSet<SlotId>,
     dirty_buttons_before: Option<BTreeSet<SlotId>>,
     /// An unmount some of whose box's children are still to be made roots.
-    unmounting: Option<Box<unmount::Unmounting>>,
+    unmounting: Option<unmount::Unmounting>,
     columns: Option<templates::Columns>,
     typography: Option<leaf::Typography>,
     late_shaper: Option<inline::LateShaperSlot>,
@@ -671,6 +672,7 @@ impl CoreLayoutDriver {
         kind: LayoutKind,
         style: &ComputedStyle,
         text: &DriverText,
+        markdown: bool,
         parent: Option<NodeKey>,
         space: Constraints,
     ) -> Result<NewBox, CoreFault> {
@@ -682,7 +684,7 @@ impl CoreLayoutDriver {
         let key = self.job.txn_insert_shared(host, box_style.clone());
         let mut first_line = None;
         if self.uses_measured_leaf(kind, style) {
-            let (leaf, cell) = self.make_leaf(id, kind, style, text);
+            let (leaf, cell) = self.make_leaf(id, kind, style, text, markdown);
             self.job.txn_set_leaf(key, Some(leaf));
             first_line = Some(cell);
         } else {
@@ -707,9 +709,10 @@ impl CoreLayoutDriver {
         };
         let (kind, style, text) = (meta.kind, meta.style.clone(), meta.text.clone());
         let space = meta.root_space().unwrap_or_default();
+        let markdown = meta.markdown;
         self.save_meta(slot);
         let (key, viewport, shared, first_line) =
-            self.new_box(slot, kind, &style, &text, parent, space)?;
+            self.new_box(slot, kind, &style, &text, markdown, parent, space)?;
         self.key_to_slot.insert(key, slot);
         if self.txn_active {
             self.undo.push(DriverUndo::Keyed(key));
@@ -990,6 +993,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 text,
                 root: NodeMeta::root(root_space, None),
                 is_caption: true,
+                markdown: false,
                 captions: None,
                 placed_parent: None,
                 placed_offset: LayoutPoint::default(),
@@ -1030,7 +1034,7 @@ impl LayoutDriver for CoreLayoutDriver {
             self.set_viewport_space(space);
         }
         let (key, viewport, shared, first_line) =
-            self.new_box(id, kind, style, &text, parent_key, space)?;
+            self.new_box(id, kind, style, &text, false, parent_key, space)?;
         let was_root = viewport.is_some();
         if was_root {
             self.roots.push(id);
@@ -1046,6 +1050,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 text,
                 root: NodeMeta::root(meta_space, viewport),
                 is_caption: false,
+                markdown: false,
                 captions: None,
                 placed_parent: None,
                 placed_offset: LayoutPoint::default(),
@@ -1177,7 +1182,7 @@ impl LayoutDriver for CoreLayoutDriver {
                         && meta.style.text_transform() != style.text_transform()
                 });
         self.save_meta(id);
-        let (shared, box_style) = self.styled_for(id, kind, style)?;
+        let (shared, box_style) = self.restyle_reader(id, kind, style)?;
         self.nodes.find_mut(&slot_key(id)).unwrap().style = shared.clone();
         self.update_button_registration(key, kind, &box_style);
         let display = self.job.tree().style(key).display;
@@ -1266,6 +1271,7 @@ impl LayoutDriver for CoreLayoutDriver {
         }
         let key = meta.key.ok_or(CoreFault::StaleSlot)?;
         let old_kind = meta.kind;
+        let markdown = meta.markdown;
         let style = meta.style.clone();
         let text = meta.text.clone();
         self.save_meta(id);
@@ -1278,7 +1284,7 @@ impl LayoutDriver for CoreLayoutDriver {
         self.job.txn_set_shared_style(key, box_style);
         self.clear_inline_on_kind(id, key, kind, &style);
         let first_line = if self.uses_measured_leaf(kind, &style) {
-            let (leaf, cell) = self.make_leaf(id, kind, &style, &text);
+            let (leaf, cell) = self.make_leaf(id, kind, &style, &text, markdown);
             self.job.txn_set_leaf(key, Some(leaf));
             Some(cell)
         } else {
@@ -1292,6 +1298,27 @@ impl LayoutDriver for CoreLayoutDriver {
         self.releafed.push(id);
         self.table_on_kind(id, old_kind, kind);
         Ok(())
+    }
+
+    fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<bool, CoreFault> {
+        unmounted!(self, "set_markdown");
+        let Some(meta) = self.nodes.find(&slot_key(id)) else {
+            return Ok(false);
+        };
+        if meta.markdown == enabled
+            || !matches!(meta.kind, LayoutKind::Text | LayoutKind::AbsentText)
+        {
+            return Ok(false);
+        }
+        let key = meta
+            .key
+            .filter(|_| self.uses_measured_leaf(meta.kind, &meta.style));
+        self.save_meta(id);
+        self.nodes.find_mut(&slot_key(id)).unwrap().markdown = enabled;
+        if let Some(key) = key {
+            self.refresh_leaf(id, key);
+        }
+        Ok(key.is_some())
     }
 
     fn set_text_runs(
@@ -1356,17 +1383,15 @@ impl LayoutDriver for CoreLayoutDriver {
         owner: Option<exact_core::layout_seam::OwnerBlock>,
         container: Option<(i32, Option<i32>)>,
     ) {
-        let state = Rc::make_mut(self.observations.get_or_insert_with(Default::default));
-        if let Some(size) = container {
-            state.containers.insert(id, size);
-        } else {
-            state.containers.remove(&id);
-        }
-        if let Some(report) = owner {
-            state.owners.insert(id, report);
-        } else {
-            state.owners.remove(&id);
-        }
+        self.record_owner(id, owner, container)
+    }
+    fn view_regions(
+        &self,
+    ) -> Option<&BTreeMap<SlotId, exact_core::layout_seam::driver::ViewRegions>> {
+        Some(&self.observations.as_ref()?.views)
+    }
+    fn set_view_regions(&mut self, id: SlotId, generation: u32, bands: Option<[[i32; 4]; 4]>) {
+        self.record_view_regions(id, generation, bands)
     }
 
     fn set_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {

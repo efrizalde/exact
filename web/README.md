@@ -775,11 +775,12 @@ the focus order, role, name, disabled flag and inertness. Hostless
 emitted elements. In Chrome (`keyboard-browser.mjs`, hourly), a plain page with
 one native element per scene node records Tab order, Enter, Space and the
 accessibility tree; the emitted page must record the same, and the plain page's
-order must be the scene's. Four seeds are refused by both carriers: a pressable
-that is not focusable, a `tabindex` that reorders focus, a click handler without
-keys on an anchor, and a disabled pressable that activates. Notes' documents
-grow 243 raw bytes (48 to 55 Brotli); screenshots of the list, detail and
-not-found states at 390 and 1200 wide are byte-identical before and after.
+order must be the scene's. Both carriers check exactly which observations
+change for each seed. The seeds take a pressable out of Tab order, reorder
+focus with `tabindex`, leave an anchor clickable only by pointer, and let
+a disabled pressable activate. Notes' documents grow 243 raw bytes (48 to
+55 Brotli). Screenshots of the list, detail and not-found states at 390 and
+1200 wide are byte-identical before and after.
 
 The refused-turn comparison (`tests/refusals.rs`) runs 211 programs through the
 engine and the emitted development and release documents: 2,462 checkpoints
@@ -928,6 +929,8 @@ A standalone document can read `width`, `height`, `pointer`, `devicePosture`,
 `horizontalViewportSegments` and `verticalViewportSegments` from `exactViewport()`.
 `accessibilityTextSize: bool` is always false. Browsers have no native text size categories.
 `arrangementAvailable: bool` is false. Use the authored pane layout in a browser.
+`screenReader: string` is always `"unknown"`. A browser document does not
+report whether a screen reader is running.
 The baked size is 390 × 844 CSS pixels, from the runner's default viewport.
 A read of `prefersReducedMotion: bool` follows the browser’s
 `(prefers-reduced-motion: reduce)` media query. Contract’s

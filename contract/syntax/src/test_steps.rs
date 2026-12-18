@@ -106,6 +106,17 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `tap "testId" … expect refusal`: a tap that must be refused or dropped by the engine.
+    TapRefusal {
+        /// The node, by `testId`.
+        target: String,
+        /// Which input: a press, unless the step names another.
+        form: TapForm,
+        /// `modifiers "Shift+Meta"`: the keys held through a press; the empty string means none.
+        modifiers: String,
+        /// Where.
+        span: Span,
+    },
     /// `tap "testId" drag dx dy [from x y] [mouse] [press ms] [over ms] [hold ms] [into
     /// keyboard] [during "op" …]`: one whole drag from the node's middle, or from `from` in
     /// its box, a finger's or the left button's; the driver's `tap … drag`. `tap "A" drag to
@@ -278,6 +289,17 @@ pub enum Step {
     },
     /// `type "testId" "text"`, or `… append`.
     Type {
+        /// The field, by `testId`.
+        target: String,
+        /// The text.
+        text: String,
+        /// `append`: after the field's value, not in place of it.
+        append: bool,
+        /// Where.
+        span: Span,
+    },
+    /// `type "testId" "text" [append] expect refusal`: a write that must be refused or dropped.
+    TypeRefusal {
         /// The field, by `testId`.
         target: String,
         /// The text.

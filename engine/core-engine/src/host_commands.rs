@@ -174,12 +174,6 @@ where
                     let Some(url) = url.as_str() else { continue };
                     OpenUrl(url.to_owned())
                 }
-                ("scrollIntoView", args) => {
-                    let Some(command) = reveal(session, args) else {
-                        continue;
-                    };
-                    command
-                }
                 ("setScheme", [arg, ..]) => {
                     let Some(raw) = arg.as_str() else { continue };
                     let scheme = match raw.trim().to_ascii_lowercase().as_str() {
@@ -208,10 +202,16 @@ where
                     };
                     SetWindowOpacity(opacity.to_bits())
                 }
-                _ => {
-                    let Some(command) = element_command(&name, &args) else {
-                        continue;
+                (name, args) => {
+                    let command = match name {
+                        "scrollIntoView" => {
+                            // Revealing a row can move its window without a scene edit.
+                            self.view.forget_frames();
+                            reveal(session, args)
+                        }
+                        _ => element_command(name, args),
                     };
+                    let Some(command) = command else { continue };
                     command
                 }
             };
@@ -253,11 +253,8 @@ where
         numbers: &'a NodeNumbers,
     ) -> impl Iterator<Item = (String, u32, SlotId)> + 'a {
         self.mounted_slots(reader).filter_map(move |slot| {
-            let id = reader
-                .get(slot)?
-                .properties
-                .owned(StringProperty::Id)
-                .ok()??;
+            let row = reader.get(slot)?;
+            let id = row.properties.owned(StringProperty::Id).ok()??;
             let node = numbers.held(slot).or_else(|| reader.number(slot))?;
             Some((id, node, slot))
         })

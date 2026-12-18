@@ -517,7 +517,24 @@ fn heads_follow_document_order_and_the_active_route() -> Result<()> {
         assert_eq!(depths[0], depths[1], "the initial Heads must tie in depth");
         assert_eq!(
             tree["headOrder"],
-            json!(["Second title", "First title", "Detail title", "First title"]),
+            json!([
+                "Second title",
+                "First title",
+                "Detail title",
+                "First title",
+                ""
+            ]),
+            "{tree}"
+        );
+        assert_eq!(
+            tree["backTitles"],
+            json!([
+                ["Second title"],
+                ["First title"],
+                ["First title", "Detail title"],
+                ["First title"],
+                [""]
+            ]),
             "{tree}"
         );
     }

@@ -788,103 +788,16 @@ impl Rows {
                             return Ok(Some(patch));
                         }
                     }
-                    let mut plans: BTreeMap<
-                        u32,
-                        Option<exact_core_regions::template::LeafBindingPlan>,
-                    > = BTreeMap::new();
-                    let mut all_valid = true;
-                    let check_one = |kept: &Kept,
-                                     plans: &mut BTreeMap<
-                        u32,
-                        Option<exact_core_regions::template::LeafBindingPlan>,
-                    >|
-                     -> bool {
-                        if !kept.nested.is_empty() || kept.slots.len() != 1 {
-                            return false;
-                        }
-                        let Some(decl) = turn.declaration(kept.slots[0]) else {
-                            return false;
-                        };
-                        plans
-                            .entry(decl)
-                            .or_insert_with(|| forest.prepare_leaf_plan(self.region, decl, p))
-                            .is_some()
-                    };
-                    if all_readers_dirty || dirty.len() == self.kept.len() {
-                        for kept in &self.kept {
-                            if !check_one(kept, &mut plans) {
-                                all_valid = false;
-                                break;
-                            }
-                        }
-                    } else {
-                        for &id in &dirty {
-                            let kept = &self.kept[self.at[id]];
-                            if !check_one(kept, &mut plans) {
-                                all_valid = false;
-                                break;
-                            }
-                        }
-                    }
-                    if all_valid {
-                        let mut publish_err: Option<CoreFault> = None;
-                        if all_readers_dirty || dirty.len() == self.kept.len() {
-                            for (index, kept) in self.kept.iter().enumerate() {
-                                let slot = kept.slots[0];
-                                let decl = turn.declaration(slot).unwrap();
-                                let plan = plans[&decl].as_ref().unwrap();
-                                forest.run_leaf_plan(
-                                    self.region,
-                                    plan,
-                                    p,
-                                    scope,
-                                    &kept.item,
-                                    index,
-                                    |field, val| {
-                                        if publish_err.is_none() {
-                                            if let Err(e) =
-                                                (program.publish)(field, turn, slot, Some(val))
-                                            {
-                                                publish_err = Some(e);
-                                            }
-                                        }
-                                        Ok(())
-                                    },
-                                )?;
-                                if let Some(e) = publish_err {
-                                    return Err(e.into());
-                                }
-                            }
-                        } else {
-                            for &id in &dirty {
-                                let index = self.at[id];
-                                let kept = &self.kept[index];
-                                let slot = kept.slots[0];
-                                let decl = turn.declaration(slot).unwrap();
-                                let plan = plans[&decl].as_ref().unwrap();
-                                forest.run_leaf_plan(
-                                    self.region,
-                                    plan,
-                                    p,
-                                    scope,
-                                    &kept.item,
-                                    index,
-                                    |field, val| {
-                                        if publish_err.is_none() {
-                                            if let Err(e) =
-                                                (program.publish)(field, turn, slot, Some(val))
-                                            {
-                                                publish_err = Some(e);
-                                            }
-                                        }
-                                        Ok(())
-                                    },
-                                )?;
-                                if let Some(e) = publish_err {
-                                    return Err(e.into());
-                                }
-                            }
-                        }
+                    if let Some(updates) = self.retained_host_styles(
+                        forest,
+                        p,
+                        turn,
+                        scope,
+                        previous,
+                        all_readers_dirty,
+                        &dirty,
+                    )? {
+                        self.publish_host_styles(updates, turn, previous, program, &mut patch)?;
                         return Ok(Some(patch));
                     }
                 }

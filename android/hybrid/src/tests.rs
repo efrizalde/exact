@@ -22,6 +22,30 @@ fn find_scroll(snap: &Snapshot, id: u32) -> Option<u32> {
 }
 
 #[test]
+fn short_java_strings_borrow_only_the_encoded_prefix() {
+    let mut scratch = [0xffff; 64];
+    for text in [
+        "",
+        "coffee",
+        "10000,10000",
+        "ab\0🚀",
+        &"é".repeat(32),
+        &"a".repeat(64),
+    ] {
+        let units = fields::java_units(text, &mut scratch);
+        assert!(matches!(units, std::borrow::Cow::Borrowed(_)), "{text:?}");
+        assert_eq!(fields::decode_utf16_strict(&units).as_deref(), Some(text));
+    }
+    for text in ["a".repeat(65), "🚀".repeat(40)] {
+        let units = fields::java_units(&text, &mut scratch);
+        assert_eq!(
+            fields::decode_utf16_strict(&units).as_deref(),
+            Some(text.as_str())
+        );
+    }
+}
+
+#[test]
 fn seeded_dropped_quiet_interval_is_detected() {
     let src = r##"
 type Row = {
@@ -71,9 +95,20 @@ component App:
         .expect("list node");
     assert!(session.scroll(list_id, 1.0, 15));
     let _ = session.take_and_acknowledge_delta();
-    assert!(session.quiet_interval(list_id).is_some());
+    let (lo, hi) = session.quiet_interval(list_id).unwrap();
+    let revision = session.snapshot().header.revision;
+    let generation = session.snapshot().header.generation;
+    session.encode_whole_from_snapshot(revision, generation);
+    let original = session.delta_buf.clone();
+    assert_eq!(session.prev_quiet[&list_id], (lo, hi, false));
     session.seed_drop_quiet_interval = true;
-    assert!(session.quiet_interval(list_id).is_none());
+    session.encode_whole_from_snapshot(revision, generation);
+    assert_ne!(original, session.delta_buf);
+    assert_eq!(session.quiet_interval(list_id), None);
+    assert_eq!(
+        session.prev_quiet[&list_id],
+        (f32::INFINITY, f32::NEG_INFINITY, false)
+    );
 }
 
 #[test]
@@ -681,7 +716,7 @@ fn reparented_subtree_updates_wire_inert_incrementally() {
             let mask = delta[at];
             at += 1;
             if mask & (1 << 0) != 0 {
-                out.insert(id, delta[at + 30] != 0);
+                out.insert(id, delta[at + 30] & 1 != 0);
                 at += 31;
             }
             if mask & (1 << 1) != 0 {
@@ -866,7 +901,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
             let mask = delta[at];
             at += 1;
             if mask & (1 << 0) != 0 {
-                out.insert(id, delta[at + 30] != 0);
+                out.insert(id, delta[at + 30] & 1 != 0);
                 at += 31;
             }
             if mask & (1 << 1) != 0 {

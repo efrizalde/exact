@@ -321,8 +321,8 @@ internal class ExactDialogHost(
     private var pendingThemeRebuild: Boolean = false
 
     fun onThemeChanged(darkMode: Boolean) {
-        // Mark alerts for rebuild on the next `sync(darkMode)` so open native `AlertDialog`s pick
-        // up both light/dark transitions and wallpaper palette updates.
+        // Insets and local scroll can run before sync rebuilds the alerts.
+        lastDarkMode = darkMode
         pendingThemeRebuild = true
         for ((id, held) in presented) {
             if (held.isAlert) continue
@@ -1098,7 +1098,7 @@ internal class ExactDialogHost(
             vectors = vectors,
             themeState = themeState,
             onPress = onPress,
-            onScrollReport = { nodeId, offsetY -> onScrollReport(sheetCanvas, nodeId, offsetY) },
+            onScrollReport = { nodeId, offset -> onScrollReport(sheetCanvas, nodeId, offset) },
             onGestureCommit = { rev, node, gen, wireKind, payload ->
                 onGestureCommit(sheetCanvas, rev, node, gen, wireKind, payload)
             },

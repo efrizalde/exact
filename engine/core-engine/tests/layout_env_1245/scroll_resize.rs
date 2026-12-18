@@ -116,10 +116,19 @@ component App
 }
 
 #[cfg(exact_native)]
+fn controller_plans(source: &str) -> [Plan; 2] {
+    // A sheet in a cover window and a pushed page in a default window
+    // both start inside the controller’s safe area.
+    let page = source
+        .replace("/sheet\" modal", "/sheet\"")
+        .replace(" viewport-fit=\"cover\"", "");
+    [compile(source), compile(&page)]
+}
+
+#[cfg(exact_native)]
 #[test]
 fn sheet_scroll_under_a_clear_bar_keeps_the_other_controller_edges() {
-    let plan = compile(
-        r#"
+    let source = r#"
 routes nav
   home "/"
     sheet "/sheet" modal
@@ -150,8 +159,14 @@ component App
               column height=1200
         else
           column navigationKey=`${e.id}` position="absolute" inset=0
-"#,
-    );
+"#;
+    for plan in controller_plans(source) {
+        check_controller_edges(plan);
+    }
+}
+
+#[cfg(exact_native)]
+fn check_controller_edges(plan: Plan) {
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
     engine.open("/sheet").unwrap();
     let mut scene = Snapshot::default();
@@ -225,8 +240,7 @@ component App
 #[cfg(exact_native)]
 #[test]
 fn sheet_top_tracks_a_late_scroll_binding_without_another_measurement() {
-    let plan = compile(
-        r#"
+    let source = r#"
 routes nav
   home "/"
     sheet "/sheet" modal
@@ -253,8 +267,14 @@ component App
           column navigationKey=`${e.id}` position="absolute" inset=0
             scroll id="body" height=300
               text "Presenter"
-"#,
-    );
+"#;
+    for plan in controller_plans(source) {
+        check_late_binding(plan);
+    }
+}
+
+#[cfg(exact_native)]
+fn check_late_binding(plan: Plan) {
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
     engine.open("/sheet").unwrap();
     let mut scene = Snapshot::default();
@@ -308,4 +328,361 @@ component App
         engine.update_controller(sheet, report, None, [16., 16.]),
         Verdict::Idle
     );
+}
+
+#[test]
+fn scroll_reports_follow_the_listener_axis_even_without_layout_overflow() {
+    let plan = compile(
+        r#"
+component App
+  state vertical = false
+  state left = 0
+  action toggle
+    vertical = !vertical
+  action moved(x: number, y: number)
+    left = x + y
+  action settled
+    left = 0
+  view
+    column
+      scroll testId="port" width=240 height=40 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(vertical ? "column" : "row") scroll=moved
+        -exact-scroll-content-inset="10px 84px 10px 16px"
+        column width=220 height=40
+      scroll testId="completion" width=240 height=40 overflow-x="auto" overflow-y="hidden" scrollend=settled
+        column width=220 height=40
+      scroll testId="plain" width=240 height=40
+        column width=220 height=40
+      list testId="list" virtualized=true listStyle="none" estimated-item-height=40 height=120 scroll=moved
+        for i in range(20) key=i
+          row width=720 height=40
+            text `Row ${i}`
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let port = node_id(&mut engine, "port");
+    let list = node_id(&mut engine, "list");
+    let plain = node_id(&mut engine, "plain");
+    let toggle = node_id(&mut engine, "toggle");
+    let completion = node_id(&mut engine, "completion");
+    for horizontal in [true, false, true] {
+        assert_eq!(engine.reports_scroll_x(port), horizontal);
+        let axis = |id| {
+            scene
+                .row::<exact_scene::ScrollExtent>(id)
+                .map(|(row, _)| row.report_axis)
+        };
+        assert_eq!(axis(port), Some(if horizontal { 1 } else { 2 }));
+        assert_eq!(axis(list), Some(2));
+        assert_eq!(axis(completion), Some(1));
+        assert_eq!(axis(plain).unwrap_or(0), 0);
+        engine.post(exact_engine_api::Event::Press { node: toggle });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn authored_scroll_policy_is_local_signed_and_reactive_without_a_layout_edit() {
+    let source = r#"
+component App
+  state changed = false
+  action toggle
+    changed = !changed
+  view
+    column
+      scroll testId="port" height=140 -exact-scroll-inset-adjustment=(changed ? "never" : "automatic") -exact-scroll-content-inset=(changed ? "20px" : "-1.5px 2px 0 4px") -exact-scroll-indicator-adjustment=(changed ? "none" : "auto") -exact-scroll-vertical-indicator-insets="1px -2px" -exact-scroll-horizontal-indicator-insets="3px 4px 5px"
+        column height=420 testId="child"
+      scroll testId="temporary" height=100 -exact-scroll-content-inset=(changed ? "unset" : "6px") -exact-scroll-inset-adjustment=(changed ? "unset" : "always")
+        column height=200
+      scroll testId="plain" height=100
+        column height=200
+      button "Toggle" press=toggle testId="toggle"
+"#;
+    let plan = compile(source);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let port = node_id(&mut engine, "port");
+    let plain = node_id(&mut engine, "plain");
+    let child = node_id(&mut engine, "child");
+    let revision = scene.header.revision;
+    use exact_scene::ScrollPolicy;
+    let (first, _) = scene.row::<ScrollPolicy>(port).unwrap();
+    assert_eq!((first.mode, first.indicators), (1, 1));
+    assert_eq!(
+        [
+            first.content_top,
+            first.content_right,
+            first.content_bottom,
+            first.content_left
+        ],
+        [-1.5, 2., 0., 4.]
+    );
+    assert_eq!(
+        [
+            first.vertical_top,
+            first.vertical_right,
+            first.vertical_bottom,
+            first.vertical_left
+        ],
+        [1., -2., 1., -2.]
+    );
+    assert_eq!(
+        [
+            first.horizontal_top,
+            first.horizontal_right,
+            first.horizontal_bottom,
+            first.horizontal_left
+        ],
+        [3., 4., 5., 4.]
+    );
+    assert!(scene.row::<ScrollPolicy>(child).is_none());
+    assert!(scene.row::<ScrollPolicy>(plain).is_none());
+    let temporary = node_id(&mut engine, "temporary");
+    assert_eq!(
+        scene.row::<ScrollPolicy>(temporary).unwrap().0.content_top,
+        6.
+    );
+    let frame = node_frame(&mut engine, &scene, "child");
+    let node = node_id(&mut engine, "toggle");
+    engine.post(exact_engine_api::Event::Press { node });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert!(scene.header.revision > revision);
+    let (next, _) = scene.row::<ScrollPolicy>(port).unwrap();
+    assert!(scene.row::<ScrollPolicy>(temporary).is_none());
+    assert_eq!((next.mode, next.indicators), (4, 2));
+    assert_eq!(
+        [
+            next.content_top,
+            next.content_right,
+            next.content_bottom,
+            next.content_left
+        ],
+        [20.; 4]
+    );
+    let work = engine.work().unwrap().1;
+    assert_eq!(
+        (
+            work.child_visits,
+            work.nodes_measured,
+            work.containers_laid_out
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
+    for (value, invalid) in [
+        ("1px -2px", "1rem"),
+        ("3px 4px 5px", "1px 2px 3px 4px 5px"),
+        ("1px -2px", "NaNpx"),
+    ] {
+        assert!(
+            contract::compile(&source.replace(value, invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn authored_view_margins_keep_direction_and_defaults_without_layout_work() {
+    use exact_scene::ViewMargins;
+    let plan = compile(
+        r#"
+component App
+  state changed = false
+  action toggle
+    changed = !changed
+  view
+    column
+      column testId="logical" -exact-directional-layout-margins=(changed ? "unset" : "0 30 0 5") -exact-preserves-superview-layout-margins=(changed ? "false" : "true") -exact-insets-layout-margins-from-safe-area=(changed ? "unset" : "false")
+        text "Body" testId="child"
+      column testId="physical" -exact-layout-margins=(changed ? "2.5px 0 8" : "unset")
+      column testId="plain"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let logical = node_id(&mut engine, "logical");
+    let physical = node_id(&mut engine, "physical");
+    let child = node_id(&mut engine, "child");
+    let plain = node_id(&mut engine, "plain");
+    assert!(scene.row::<ViewMargins>(child).is_none());
+    assert!(scene.row::<ViewMargins>(plain).is_none());
+    let edges = |r: &ViewMargins| [r.top, r.right_or_leading, r.bottom, r.left_or_trailing];
+    let row = scene.row::<ViewMargins>(logical).unwrap().0;
+    assert_eq!((row.mode, row.preserve, row.from_safe_area), (2, 1, 2));
+    assert_eq!(edges(&row), [0., 30., 0., 5.]);
+    assert_eq!(scene.row::<ViewMargins>(physical).unwrap().0.mode, 0);
+    let frame = node_frame(&mut engine, &scene, "child");
+    let node = node_id(&mut engine, "toggle");
+    engine.post(exact_engine_api::Event::Press { node });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let row = scene.row::<ViewMargins>(logical).unwrap().0;
+    assert_eq!((row.mode, row.preserve, row.from_safe_area), (0, 2, 0));
+    let row = scene.row::<ViewMargins>(physical).unwrap().0;
+    assert_eq!(row.mode, 1);
+    assert_eq!(edges(&row), [2.5, 0., 8., 0.]);
+    let work = engine.work().unwrap().1;
+    assert_eq!(
+        (
+            work.child_visits,
+            work.nodes_measured,
+            work.containers_laid_out
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn controller_minimum_is_scoped_to_the_owner_without_allocating_a_view() {
+    use exact_scene::{ControllerMargins, ViewMargins};
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  state relaxed = false
+  action toggle
+    relaxed = !relaxed
+  view
+    main viewport-fit="cover"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` testId="owner" -exact-respects-system-minimum-layout-margins=(relaxed ? "false" : "unset")
+          column testId="child" -exact-layout-margins="3"
+          button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let root = node_id(&mut engine, "owner");
+    let child = node_id(&mut engine, "child");
+    let node = node_id(&mut engine, "toggle");
+    let frame = node_frame(&mut engine, &scene, "child");
+    for expected in [0, 2, 0] {
+        assert_eq!(
+            scene.row::<ControllerMargins>(root).unwrap().0.minimum,
+            expected
+        );
+        assert!(scene.row::<ControllerMargins>(child).is_none());
+        assert!(scene.row::<ViewMargins>(root).is_none());
+        assert_eq!(scene.row::<ViewMargins>(child).unwrap().0.top, 3.);
+        assert_eq!(node_frame(&mut engine, &scene, "child"), frame);
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        let work = engine.work().unwrap().1;
+        assert_eq!((work.nodes_measured, work.containers_laid_out), (0, 0));
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn viewport_fit_belongs_to_the_first_window_root() {
+    for (root, child, expected) in [
+        ("", "cover", false),
+        ("auto", "cover", false),
+        ("cover", "auto", true),
+        ("contain", "cover", false),
+    ] {
+        let fit = if root.is_empty() {
+            String::new()
+        } else {
+            format!(r#"viewport-fit="{root}""#)
+        };
+        let plan = compile(&format!(
+            r#"
+component App
+  view
+    main {fit} width="100%" height="100%" testId="document"
+      column viewport-fit="{child}" testId="child" -exact-layout-margins="3"
+        text "Notes"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 844.).viewport())).unwrap();
+        let opening = engine.viewport_cover();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            scene.roots().first().copied(),
+            Some(node_id(&mut engine, "document"))
+        );
+        let child_id = node_id(&mut engine, "child");
+        assert!(scene.row::<exact_scene::ViewportFit>(child_id).is_none());
+        assert_eq!(
+            scene
+                .row::<exact_scene::ViewMargins>(child_id)
+                .unwrap()
+                .0
+                .top,
+            3.
+        );
+        assert_eq!(
+            (opening, engine.viewport_cover()),
+            (expected, expected),
+            "{root:?} child {child}"
+        );
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn viewport_fit_changes_only_with_the_document() {
+    for (root, expected) in [
+        ("", [false, false, false]),
+        (
+            r#"viewport-fit=(covered ? "cover" : "auto")"#,
+            [false, true, false],
+        ),
+    ] {
+        let plan = compile(&format!(
+            r#"
+component App
+  state covered = false
+  action toggle
+    covered = !covered
+  view
+    main {root} width="100%" height="100%"
+      column viewport-fit=(covered ? "auto" : "cover")
+        button testId="toggle" press=toggle
+          text "Change fit"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 844.).viewport())).unwrap();
+        assert!(!engine.viewport_cover());
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let mut observed = [engine.viewport_cover(); 3];
+        for value in &mut observed[1..] {
+            let node = node_id(&mut engine, "toggle");
+            assert_eq!(
+                engine.post(exact_engine_api::Event::Press { node }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                scene.rows::<exact_scene::ViewportFit>().len(),
+                usize::from(!root.is_empty())
+            );
+            *value = engine.viewport_cover();
+        }
+        assert_eq!(observed, expected, "{root:?}");
+    }
 }

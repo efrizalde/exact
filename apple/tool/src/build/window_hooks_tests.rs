@@ -85,21 +85,14 @@ component Huge
     text "Huge"
 "#;
     let plan = contract::compile(src).unwrap();
+    assert!(owner_policy(&plan).enabled);
+    let fixed = contract::compile(&src.replace("fit-content ", "")).unwrap();
+    assert!(!owner_policy(&fixed).enabled);
     let specs = route_detent_specs(&plan);
     assert_eq!(specs.len(), 3);
     assert_eq!(specs[0], (2, vec!["medium".into(), "large".into()]));
-    assert_eq!(
-        specs[1],
-        (
-            3,
-            vec![
-                "240".into(),
-                "60%".into(),
-                "fit-content".into(),
-                "large".into(),
-            ]
-        )
-    );
+    assert_eq!(specs[1].0, 3);
+    assert_eq!(specs[1].1, ["240", "60%", "fit-content", "large"]);
     assert_eq!(specs[2], (4, vec!["1e70".into()]));
     let mut out = String::new();
     emit_session_hooks(&mut out, true, false, false, false, false, &[], &specs);
@@ -259,7 +252,7 @@ fn a_clear_navigation_bar_tracks_the_scroll_even_without_inset_reads() {
 }
 
 #[test]
-fn a_clear_navigation_bar_preserves_clearance_for_scroll_consumers() {
+fn signed_margins_and_clear_bars_preserve_clearance_for_scroll_consumers() {
     let source = r#"routes nav:
   home "/"
 component App:
@@ -274,8 +267,20 @@ component App:
             for card in cards key=card:
               box reorderFor="places" height=40
 "#;
-    for mode in ["transparent", "auto"] {
-        let plan = contract::compile(&source.replace("transparent", mode)).unwrap();
+    for (mode, property, needed) in [
+        ("transparent", "padding=0", true),
+        ("auto", "padding=0", false),
+        ("auto", r#"-exact-scroll-content-inset="-14px""#, true),
+        (
+            "auto",
+            r#"-exact-scroll-vertical-indicator-insets="-14px""#,
+            false,
+        ),
+    ] {
+        let source = source
+            .replace("transparent", mode)
+            .replace("padding=0", property);
+        let plan = contract::compile(&source).unwrap();
         let owner = owner_policy(&plan);
         assert!(!owner.inset_padding);
         for (gestures, snap, reveal) in [
@@ -296,7 +301,7 @@ component App:
                 ..Default::default()
             }
             .emit(&mut out);
-            assert_eq!(out.contains("scrollInsets.applied["), mode == "transparent");
+            assert_eq!(out.contains("scrollInsets.applied["), needed, "{property}");
         }
     }
 }

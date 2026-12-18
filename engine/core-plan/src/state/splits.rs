@@ -48,6 +48,7 @@ pub(super) struct SavedPane {
     bounds: Option<PaneBounds>,
     compact_width: Option<i32>,
     owner: Option<OwnerBlock>,
+    chain: Option<alloc::rc::Rc<[super::NativeBand]>>,
     clearance: [i32; 4],
     intrinsic_height: bool,
     policy: OwnerPolicy,
@@ -56,15 +57,15 @@ pub(super) struct SavedPane {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct OwnerPolicy {
     resize_content: bool,
-    // Only a visible sheet bar with a bound scroll view can release the top.
-    sheet_bar: Option<bool>,
+    // Only a visible bar with a bound scroll view can release the top.
+    scroll_bar: Option<bool>,
     ignored: u8,
 }
 
 impl OwnerPolicy {
     fn reserved(self, cover: bool) -> u8 {
         let container = if cover { 0 } else { 15 };
-        let top = u8::from(self.sheet_bar == Some(true));
+        let top = u8::from(self.scroll_bar == Some(true));
         let keyboard = if self.resize_content { 16 } else { 0 };
         ((container & !top) | keyboard) & !self.ignored
     }
@@ -80,6 +81,9 @@ impl SavedPane {
             return false;
         }
         self.owner = owner;
+        if owner.is_none() {
+            self.chain = None;
+        }
         if let Some(block) = owner {
             self.clearance = block.band;
             retain_edges(&mut self.clearance, block.reserved);
@@ -99,8 +103,8 @@ impl SavedPane {
     fn changed_policy(&self, turn: &Turn<'_>, slot: SlotId) -> Option<OwnerPolicy> {
         self.owner?;
         let mut next = self.policy;
-        if next.sheet_bar.is_some() {
-            next.sheet_bar = turn.staged_transparent_bar(slot).or(next.sheet_bar);
+        if next.scroll_bar.is_some() {
+            next.scroll_bar = turn.staged_transparent_bar(slot).or(next.scroll_bar);
         }
         if let Some(StyleOperand::Value(StyleValue::Keyword(bits))) =
             turn.inline_style_value(slot, StylePropId::SAFE_AREA)
@@ -235,7 +239,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
     }
 
     /// A named scroll can mount or retire without a new controller measurement.
-    /// Stage the sheet changes with native headers so a refusal leaves both intact.
+    /// Stage the controller changes with native headers so a refusal leaves both intact.
     pub fn set_navigation_coverage(
         &mut self,
         leaving: &[SlotId],
@@ -249,14 +253,14 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                 let Some(pane) = state.split_saved_styles.saved.get(&slot) else {
                     continue;
                 };
-                if pane.policy.sheet_bar == bar
+                if pane.policy.scroll_bar == bar
                     || !pane.owner.is_some_and(|o| o.minimum_margins.is_some())
                 {
                     continue;
                 }
                 let mut next = pane.clone();
                 let policy = OwnerPolicy {
-                    sheet_bar: bar,
+                    scroll_bar: bar,
                     ..pane.policy
                 };
                 let resize = next.set_owner(pane.owner, policy);
@@ -296,7 +300,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         owner: Option<OwnerBlock>,
         modal_route: Option<u32>,
         resize_content: bool,
-        sheet_bar: Option<bool>,
+        scroll_bar: Option<bool>,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
             return Ok(false);
@@ -320,7 +324,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                 }));
         let policy = OwnerPolicy {
             resize_content,
-            sheet_bar,
+            scroll_bar,
             ignored: self.ignored_edges(slot),
         };
         let previous = pane.overrides();
@@ -342,6 +346,39 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             saved.insert(slot, pane);
         }
         Ok(changed)
+    }
+
+    pub fn set_native_chain(&mut self, slot: SlotId, entries: &[super::NativeBand]) -> bool {
+        let Some(pane) = self
+            .state
+            .as_mut()
+            .and_then(|state| state.split_saved_styles.saved.get_mut(&slot))
+        else {
+            return false;
+        };
+        if pane.owner.is_none() || pane.chain.as_deref().unwrap_or_default() == entries {
+            return false;
+        }
+        pane.chain = (!entries.is_empty()).then(|| entries.into());
+        true
+    }
+
+    pub(super) fn native_chain(
+        &self,
+        slot: SlotId,
+        document: Option<&alloc::rc::Rc<[super::NativeBand]>>,
+    ) -> Option<alloc::rc::Rc<[super::NativeBand]>> {
+        let saved = &self.state.as_ref()?.split_saved_styles.saved;
+        let mut id = slot;
+        loop {
+            if let Some(pane) = saved.get(&id).filter(|p| p.owner.is_some()) {
+                return pane.chain.clone();
+            }
+            let Some(parent) = self.core.layout_output(id)?.parent else {
+                return document.cloned();
+            };
+            id = parent;
+        }
     }
 
     /// Depth of the nearest reported band's overlap with a box, in layout units.
@@ -367,6 +404,41 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         slot: SlotId,
         document: Option<OwnerBlock>,
     ) -> Option<([i32; 4], [i32; 4], i64, Option<i32>)> {
+        let OwnerFrame {
+            owner,
+            rect: [x, y, width, height],
+            consumed,
+        } = self.owner_frame(slot, document)?;
+        let owner = owner?;
+        if consumed {
+            return Some(([0; 4], [0; 4], i64::MAX, None));
+        }
+        let overlap = owner.overlap(x, y, width, height);
+        let gaps = [
+            y,
+            i64::from(owner.size.width) - x - width,
+            i64::from(owner.size.height) - y - height,
+            x,
+        ];
+        let mut reach = [0; 4];
+        for (i, gap) in gaps.into_iter().enumerate() {
+            if !owner.cover && gap == i64::from(owner.band[i]) {
+                reach[i] = owner.band[i];
+            }
+        }
+        Some((
+            overlap,
+            reach,
+            (gaps[2] - i64::from(reach[2])).max(0),
+            owner.keyboard,
+        ))
+    }
+
+    pub(super) fn owner_frame(
+        &self,
+        slot: SlotId,
+        document: Option<OwnerBlock>,
+    ) -> Option<OwnerFrame> {
         let saved = &self.state.as_ref()?.split_saved_styles.saved;
         let mut id = slot;
         let mut layout = self.core.layout_output(id)?;
@@ -377,29 +449,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             x += i64::from(layout.rect.x);
             y += i64::from(layout.rect.y);
             let reported = saved.get(&id).and_then(|pane| pane.owner);
-            if let Some(owner) = reported.or_else(|| document.filter(|_| layout.parent.is_none())) {
-                if consumed {
-                    return Some(([0; 4], [0; 4], i64::MAX, None));
-                }
-                let overlap = owner.overlap(x, y, width, height);
-                let gaps = [
-                    y,
-                    i64::from(owner.size.width) - x - width,
-                    i64::from(owner.size.height) - y - height,
-                    x,
-                ];
-                let mut reach = [0; 4];
-                for (i, gap) in gaps.into_iter().enumerate() {
-                    if !owner.cover && gap == i64::from(owner.band[i]) {
-                        reach[i] = owner.band[i];
-                    }
-                }
-                return Some((
-                    overlap,
-                    reach,
-                    (gaps[2] - i64::from(reach[2])).max(0),
-                    owner.keyboard,
-                ));
+            if reported.is_some() || layout.parent.is_none() {
+                return Some(OwnerFrame {
+                    owner: reported.or(document),
+                    rect: [x, y, width, height],
+                    consumed,
+                });
             }
             id = layout.parent?;
             layout = self.core.layout_output(id)?;
@@ -409,6 +464,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                 .is_some_and(|e| e.scroll().is_some());
         }
     }
+}
+
+pub(super) struct OwnerFrame {
+    pub(super) owner: Option<OwnerBlock>,
+    pub(super) rect: [i64; 4],
+    pub(super) consumed: bool,
 }
 
 fn retain_edges(depths: &mut [i32; 4], mask: u8) {

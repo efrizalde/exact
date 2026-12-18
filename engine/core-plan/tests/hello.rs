@@ -96,7 +96,7 @@ fn plain_text_accepts_only_inert_selection_and_outline_literals() {
             let mac = exact_core_link::DYNAMIC.admit_appkit(&control).unwrap();
             assert_eq!(
                 mac.missing.contains_key(&format!("value.style.{key}")),
-                name != "outline-style",
+                name != "outline-style" && node.starts_with("input"),
                 "{node} {name}"
             );
             let missing = admit(&control).unwrap().missing;

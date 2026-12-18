@@ -292,7 +292,7 @@ fn auto_promoted_tier2_builds_without_stress_lab() {
     };
     let product = crate::build::build_app_core(sim, "tier2-text")
         .expect("auto-promoted build_app_core(tier2-text) must succeed");
-    let bin = std::fs::read(product.bundle.join("Hello")).expect("read binary");
+    let bin = std::fs::read(&product.executable).expect("read binary");
     assert!(
         bin.windows(b"GlyphTextView".len())
             .any(|w| w == b"GlyphTextView"),
@@ -1048,4 +1048,18 @@ fn uikit_text_box_trim_selects_typography_only_for_native_paragraphs() {
     assert!(style_refusals_for_tier(&mixed, true)
         .iter()
         .any(|(_, name)| *name == "text_box_trim"));
+}
+
+#[test]
+fn markdown_labels_select_paragraph_styles_without_font_declarations() {
+    let uses_styles = |markup: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    text \"one\\ntwo\" {markup}\n"
+        ))
+        .unwrap();
+        crate::selection::typography(&plan)
+    };
+    assert!(uses_styles(r#"markup="markdown""#));
+    assert!(!uses_styles(r#"markup="none""#));
+    assert!(!uses_styles(""));
 }

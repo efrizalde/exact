@@ -147,11 +147,25 @@ fn start_process(
     begun.verifier = verifier;
     begun.test_faults = case.as_ref().map(|test| test.faults.clone());
     begun.compile_mode = mode;
+    let clock = case.as_ref().and_then(|test| test.clock.as_ref());
     let (plan, map) = match plan {
         AppPlan::Ordinary(plan, map) => (plan, map),
         AppPlan::Collection(prepared) => {
             if let Some(start) = carriers.origin {
-                return start(begun, ready, &app, prepared, carriers.process);
+                let boot = || start(begun, ready, &app, prepared, carriers.process);
+                if let Some((time, zone)) = clock {
+                    use exact_origin_state::time::{launching_with, Launch, Place};
+                    let launch = Launch {
+                        time: Some(*time),
+                        place: Some(Place {
+                            time_zone: zone.clone(),
+                            ..Place::default()
+                        }),
+                        ..Launch::NONE
+                    };
+                    return launching_with(launch, boot);
+                }
+                return boot();
             }
             return ready
                 .send(Err(carried::COLLECTION_LINK.into()))
@@ -167,6 +181,13 @@ fn start_process(
         Ok(engine) => engine,
         Err(e) => return ready.send(Err(e)).unwrap_or(()),
     };
+    if let Some((time, zone)) = clock {
+        engine.update_host_facts(|facts| {
+            facts.epoch_at_zero = time.epoch_at_zero;
+            facts.utc_offset = time.utc_offset;
+            facts.time_zone.clone_from(zone);
+        });
+    }
     if let Some(store) = case.and_then(|test| test.settings) {
         engine.set_root_settings(store);
     }

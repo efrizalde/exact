@@ -728,7 +728,7 @@ where
     }
 
     /// [`Self::walk`] for a caller that holds the session apart from the engine.
-    fn walked(
+    pub(super) fn walked(
         session: &Session<DATA, SELECT>,
         view: &PublicationState<SELECT>,
         dev: Option<&DevState>,

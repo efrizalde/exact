@@ -70,5 +70,45 @@ fn a_painted_stack_stays_inside_its_sheet() -> Result<()> {
             }
         }
     }
+    transparent_fullscreen_keeps_the_presenting_page_visible(&mut device)?;
     device.delete()
+}
+
+fn transparent_fullscreen_keeps_the_presenting_page_visible(device: &mut Simulator) -> Result<()> {
+    let source = fixture(
+        "painted-fullscreen",
+        include_str!("painted_fullscreen.contract"),
+    );
+    let product = build::build_app_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "painted-fullscreen",
+        &source,
+    )?;
+    let record = walk(
+        device,
+        &product,
+        "/",
+        &[json!({"press":"Show overlay"})],
+        "",
+    )?;
+    let row = last(&record);
+    assert_eq!(row["refusal"], "");
+    assert!(
+        row["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|label| { label["text"] == "Dismiss" && label["shown"] == true }),
+        "overlay did not open"
+    );
+    let pixel = samples(&record, &[[120., 210.]])[0];
+    assert!(
+        near(pixel, [20, 101, 187]),
+        "expected blue behind overlay, saw {pixel:?}"
+    );
+    Ok(())
 }

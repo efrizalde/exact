@@ -116,7 +116,7 @@ fn walk_swift(
         if canon.starts_with(base.join("apple/launch")) {
             continue;
         }
-        if canon.is_dir() && !(dir == base && name == "Frameworks") {
+        if canon.is_dir() && !(dir == base && (name == "Frameworks" || name == "SDK")) {
             walk_swift(base, &canon, seen, out)?;
         } else if canon.is_file() && canon.extension().is_some_and(|e| e == "swift") {
             out.push(canon);
@@ -152,6 +152,21 @@ pub(crate) fn select(
 #[cfg(test)]
 mod framework_tests {
     use super::*;
+
+    #[test]
+    fn swift_package_sources_stay_out_of_the_app_module() {
+        let app = tempfile::tempdir().unwrap();
+        let base = app.path().join("modules/apple");
+        let package = base.join("SDK/Tiles");
+        fs::create_dir_all(package.join("Sources")).unwrap();
+        fs::write(package.join("Package.swift"), "").unwrap();
+        fs::write(package.join("Sources/Tiles.swift"), "").unwrap();
+        fs::write(base.join("View.swift"), "").unwrap();
+        assert_eq!(
+            discover_swift_sources(app.path()).unwrap(),
+            [base.join("View.swift").canonicalize().unwrap()]
+        );
+    }
 
     #[test]
     fn only_link_the_selected_sdk_and_copy_its_resources() {

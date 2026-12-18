@@ -318,3 +318,123 @@ component Choice(id: string, choose: action):
         assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("one0/0")));
     }
 }
+
+#[test]
+fn an_unnamed_list_keeps_static_names_in_document_order() {
+    let names = |s: &Session| {
+        let mut names = Vec::new();
+        s.for_each_test_identifier(|slot, name| {
+            assert_eq!(s.target(name), Some(slot));
+            names.push(name.to_owned());
+        });
+        names
+    };
+    let p = contract::compile(
+        r#"component App
+  view
+    column
+      text "before" testId="leading"
+      list listStyle="none" virtualized=true estimated-item-height=36 height=160 width=120 testId="items"
+        for i in range(500) key=i
+          text `Item ${i}` height=36
+      text "after" testId="trailing"
+"#,
+    )
+    .unwrap();
+    let mut s = crate::boot(&p, 1, Constraints::new(120 * 64, 300 * 64)).unwrap();
+    let id = s.target("items").unwrap();
+    s.report_window(id, 0.).unwrap();
+    s.report_window(id, 300.).unwrap();
+    assert_eq!(s.unnamed_windows().unwrap().total_count(id), Some(500));
+    assert_eq!(names(&s), ["leading", "items", "trailing"]);
+}
+
+#[test]
+fn sibling_windows_keep_their_identifiers_and_skip_unnamed_children() {
+    let source = r#"component App
+  view
+    row
+      list listStyle="none" virtualized=true estimated-item-height=36 height=160 width=120 testId="first"
+        for i in range(500) key=i
+          text `Item ${i}` height=36
+      text "middle" testId="middle"
+      list listStyle="none" virtualized=true estimated-item-height=36 height=160 width=120 testId="last"
+        for i in range(500) key=i
+          text `Entry ${i}` height=36
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut s = crate::boot(&plan, 1, Constraints::new(500 * 64, 300 * 64)).unwrap();
+    let first = s.target("first").unwrap();
+    let last = s.target("last").unwrap();
+    for y in [0., 350., 0.] {
+        s.report_window(first, y).unwrap();
+        let skip = s.unnamed_windows().unwrap();
+        let mut seen = Vec::new();
+        let visits = core::cell::Cell::new(0);
+        let omit = |id| {
+            visits.set(visits.get() + 1);
+            skip.total_count(id).is_some()
+        };
+        let parent = s.position().unwrap().parent;
+        for (id, name, _) in exact_core::keyed::text::named_except(s.core(), parent, omit) {
+            seen.push((id, name.to_owned()));
+        }
+        assert_eq!(visits.get(), 4);
+        assert_eq!(
+            seen,
+            [
+                (first, "first".into()),
+                (s.target("middle").unwrap(), "middle".into()),
+                (last, "last".into())
+            ]
+        );
+        let mut reported = Vec::new();
+        s.for_each_test_identifier(|id, name| reported.push((id, name.to_owned())));
+        assert_eq!(reported, seen);
+    }
+}
+
+#[test]
+fn nested_identifiers_follow_the_mounted_rows() {
+    let plan = contract::compile(r#"component App
+  view
+    list listStyle="none" virtualized=true estimated-item-height=36 height=160 width=120 testId="list"
+      for i in range(500) key=i
+        row height=36
+          text `Item ${i}` testId=`row-${i}`
+"#).unwrap();
+    let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 160 * 64)).unwrap();
+    let list = s.target("list").unwrap();
+    for y in [0., 9000., 0.] {
+        s.report_window(list, y).unwrap();
+        assert!(s.unnamed_windows().is_none());
+        let mut names = Vec::new();
+        s.for_each_test_identifier(|id, name| {
+            assert_eq!(Some(id), s.target(name));
+            names.push(name.to_owned());
+        });
+        assert_eq!(names.contains(&"row-0".into()), y == 0.);
+        assert_eq!(names.contains(&"row-250".into()), y == 9000.);
+    }
+}
+
+#[test]
+fn draining_named_commands_preserves_both_subsequences() {
+    let plan =
+        contract::compile("component App\n  state label = \"hello\"\n  view\n    text label\n")
+            .unwrap();
+    let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+    let command = |name: &str, arg| (name.to_owned(), vec![Value::Number(arg)]);
+    s.restore_commands(vec![
+        command("open", 0.),
+        command("one", 1.),
+        command("open", 2.),
+        command("two", 3.),
+    ]);
+    assert!(s.drain_named_commands("unknown").is_empty());
+    assert_eq!(
+        s.drain_named_commands("open"),
+        [vec![Value::Number(0.)], vec![Value::Number(2.)]]
+    );
+    assert_eq!(s.drain_commands(), [command("one", 1.), command("two", 3.)]);
+}

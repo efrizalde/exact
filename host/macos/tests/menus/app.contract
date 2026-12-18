@@ -60,8 +60,8 @@ component Commands:
         button "Send now" -exact-menu="help" aria-keyshortcuts="Meta+Shift+Z" disabled=muted press=record("S")
         button "Retry" -exact-menu="edit" aria-keyshortcuts="Meta+Shift+Z" press=record("R")
         text(called, testId="called")
-      row height=28:
-        button "Expand" testId="expand" press=expand
+      row height=28 width=(expanded ? 380 : 350) testId="actions":
+        button "Expand" testId="expand" aria-keyshortcuts="Meta+B" press=expand
         button "Other" aria-keyshortcuts="Meta+J Meta+U" disabled=(!expanded) press=record("O")
         button "Alternate" display=(expanded ? "flex" : "none") -exact-menu="edit" aria-keyshortcuts="Meta+U" press=record("A")
         button "Move" -exact-menu="edit" aria-keyshortcuts="Meta+U" press=record("M")

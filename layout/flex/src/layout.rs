@@ -20,13 +20,17 @@ struct Line {
     extras: i64,
     bases: Bases,
     cross: U,
-    ascent: Option<U>,
-    descent: U,
-    last_ascent: Option<U>,
-    last_descent: U,
+    groups: [Option<[U; 2]>; 2],
     main_used: i64,
     auto_margins: usize,
     has_baseline: bool,
+}
+
+impl Line {
+    fn baseline(&self, end: bool) -> Option<U> {
+        let [above, below] = self.groups[usize::from(end)]?;
+        Some(if end { self.cross - below } else { above })
+    }
 }
 
 #[derive(Default)]
@@ -231,7 +235,7 @@ impl Layout {
                         && in_flow(cs)
                         && cs.writing.mode == WritingMode::HorizontalTb
                         && cs.flex_basis == LengthValue::Auto
-                        && cs.flex_item_keywords == FlexItemKeywords::default()
+                        && !has_item_keywords(cs)
                         && cs.aspect_ratio.is_none())
             })
     }
@@ -402,10 +406,7 @@ impl Layout {
         l.bases.add(item.node, target.css.base, s);
         target.through = l.bases.grows;
         l.auto_margins += c.sides(a).iter().filter(|&&i| item.auto[i]).count();
-        let [cb, ca] = c.sides(1 - a);
-        l.has_baseline |= matches!(item.align, AlignItems::Baseline | AlignItems::LastBaseline)
-            && !item.auto[cb]
-            && !item.auto[ca];
+        l.has_baseline |= item.baseline_group(c).is_some();
         self.targets.push(target);
     }
     #[inline(never)]
@@ -443,7 +444,7 @@ impl Layout {
                 && !item.basis_definite
                 && fitted_inline.is_none()
                 && (style.flex_grow == 0. || self.c.inner[0].is_none())
-                && style.flex_item_keywords == FlexItemKeywords::default()
+                && !item.has_keywords(style, 0)
                 && style.aspect_ratio.is_none()
                 && (style.min_size[0] == LengthValue::Auto || style.min_size[0].is_zero_px())
                 && style.max_size[0] == LengthValue::Auto
@@ -532,10 +533,7 @@ impl Layout {
         let [before, after] = c.sides(b);
         let outer = item.natural + item.margin[before] + item.margin[after];
         l.cross = l.cross.max(outer);
-        if matches!(item.align, AlignItems::Baseline | AlignItems::LastBaseline)
-            && !item.auto[before]
-            && !item.auto[after]
-        {
+        if let Some(end) = item.baseline_group(c) {
             #[cfg(debug_assertions)]
             {
                 budget.layout_work.flex_baseline_items += 1;
@@ -543,13 +541,9 @@ impl Layout {
             item.baseline = item.cross_baseline(c, ctx.tree.style(item.node).writing, f_baselines);
             let ascent = item.baseline + item.margin[before];
             let descent = item.natural - item.baseline + item.margin[after];
-            let (above, below) = if item.baseline_at_end(c) {
-                (&mut l.last_ascent, &mut l.last_descent)
-            } else {
-                (&mut l.ascent, &mut l.descent)
-            };
-            *below = above.map_or(descent, |_| (*below).max(descent));
-            *above = Some(above.map_or(ascent, |old| old.max(ascent)));
+            let [above, below] = l.groups[usize::from(end)].get_or_insert([ascent, descent]);
+            *above = (*above).max(ascent);
+            *below = (*below).max(descent);
         }
         l.main_used += i64::from(self.targets[self.i].size.raw());
         if keep_new {
@@ -659,19 +653,18 @@ impl Layout {
         let [before, after] = c.sides(b);
         let free_cross =
             i64::from(l.cross.raw()) - i64::from(size[b].raw()) - item.margin_sum(c, b);
-        let delta = if item.auto[before] || item.auto[after] {
+        let group = item.baseline_group(c);
+        let delta = if let Some(end) = group {
+            let shared = l
+                .baseline(end)
+                .expect("baseline collected before placement");
+            i64::from((shared - item.baseline - item.margin[before]).raw())
+        } else if item.auto[before] || item.auto[after] {
             if item.auto[before] {
                 free_cross.max(0) / (1 + i64::from(item.auto[after]))
             } else {
                 0
             }
-        } else if matches!(item.align, AlignItems::Baseline | AlignItems::LastBaseline) {
-            let shared = if item.baseline_at_end(c) {
-                l.cross - l.last_descent
-            } else {
-                l.ascent.unwrap_or(ZERO)
-            };
-            i64::from((shared - item.baseline - item.margin[before]).raw())
         } else {
             cross_offset(item.align, c.flex_reverse[b], free_cross)
         };
@@ -730,7 +723,7 @@ impl Layout {
         } else {
             f_baselines
         };
-        let aligned = item.align == AlignItems::Baseline && !item.auto[before] && !item.auto[after];
+        let aligned = group.is_some() && item.align == AlignItems::Baseline;
         let block_start = match c.writing.mode {
             WritingMode::HorizontalTb => flow_offset.y,
             WritingMode::VerticalLr | WritingMode::SidewaysLr => flow_offset.x,
@@ -738,25 +731,41 @@ impl Layout {
                 self.border_size().width - flow_offset.x - f_size.width
             }
         };
-        // With no aligned participant, a reversed row exports the
-        // fallback of the item at its inline start, visited last.
-        let reverse_row = c.main == 0 && c.flex_reverse[0];
-        let reverse_lines = c.main == 0 && c.flex_reverse[1];
-        let first_line = if reverse_lines {
-            self.lines.len() - 1
+        let reverse_lines = a == 0 && c.flex_reverse[1];
+        let last = self.lines.len() - 1;
+        let (first_line, last_line) = if reverse_lines { (last, 0) } else { (0, last) };
+        if a == 0 && !vertical(c.writing) && l.has_baseline {
+            // The opposite group supplies the baseline if the edge's own group is absent.
+            let export = |end: bool| {
+                let line = l.baseline(end).or(l.baseline(!end))?;
+                let y = self.line_offset + i64::from(line.raw());
+                Some(c.point([0, y], [ZERO; 2], [self.main, self.cross]).y)
+            };
+            if self.i == l.start && self.line == first_line {
+                self.baselines.first = export(reverse_lines);
+            }
+            if self.i == l.start && self.line == last_line {
+                self.baselines.last = export(!reverse_lines);
+            }
         } else {
-            0
-        };
-        let last_line = self.lines.len() - 1 - first_line;
-        if self.line == first_line
-            && (self.baselines.first.is_none() || !self.first_aligned && (aligned || reverse_row))
-        {
-            self.baselines.first = Some(block_start + f_baselines.first.unwrap_or(size[1]));
-            self.first_aligned = aligned;
-        }
-        if self.line == last_line && (!self.last_aligned || aligned) {
-            self.baselines.last = Some(block_start + f_baselines.last.unwrap_or(size[1]));
-            self.last_aligned = aligned;
+            // A reversed row visits the item at its inline start last.
+            let reverse_row = a == 0 && c.flex_reverse[0];
+            if self.line == first_line
+                && (self.baselines.first.is_none()
+                    || !self.first_aligned && (aligned || reverse_row))
+            {
+                self.baselines.first = Some(block_start + f_baselines.first.unwrap_or(size[1]));
+                self.first_aligned = aligned;
+            }
+            let last_fallback = if reverse_row && !vertical(c.writing) {
+                self.baselines.last.is_none()
+            } else {
+                !self.last_aligned
+            };
+            if self.line == last_line && (last_fallback || aligned) {
+                self.baselines.last = Some(block_start + f_baselines.last.unwrap_or(size[1]));
+                self.last_aligned = aligned;
+            }
         }
         self.proved &= f_proof != HeightProof::Unproved;
         if parent.is_scroll_container() {
@@ -1072,7 +1081,7 @@ impl Layout {
                         && self.space.fragmentainer.is_none()
                         && s.flex_grow >= 1.
                         && s.flex_shrink >= 1.
-                        && s.flex_item_keywords == FlexItemKeywords::default()
+                        && !item.has_keywords(s, a)
                         && s.aspect_ratio.is_none()
                         && !s.leaf_sizing.is_replaced()
                         && item.axis == a
@@ -1213,10 +1222,9 @@ impl Layout {
                     charge!();
                     let l = &mut self.lines[self.line];
                     if self.i == l.end {
-                        l.cross = l
-                            .cross
-                            .max(l.ascent.unwrap_or(ZERO) + l.descent)
-                            .max(l.last_ascent.unwrap_or(ZERO) + l.last_descent);
+                        for [above, below] in l.groups.into_iter().flatten() {
+                            l.cross = l.cross.max(above + below);
+                        }
                         self.cross_sum += i64::from(l.cross.raw());
                         if self.line > 0 {
                             self.cross_sum += i64::from(self.c.gap[b].raw());

@@ -611,7 +611,9 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
      const color = (onlyStyle ? value === 'none' : value === 'coarse') ? 'rgb(255, 0, 0)' : 'rgb(0, 0, 255)';
      expect(await page.getByTestId('pointer-style').evaluate(node => getComputedStyle(node).color)).toBe(color);
      if (onlyStyle) {
-      expect(await page.getByTestId('pointer-box').isVisible()).toBe(value !== 'none');
+      const box = page.getByTestId('pointer-box');
+      expect(await box.isVisible()).toBe(value !== 'none');
+      expect(await box.evaluate(node => getComputedStyle(node).display)).toBe(value === 'none' ? 'none' : 'flex');
       expect(await page.getByTestId('pointer-detail').isVisible()).toBe(value !== 'coarse');
       expect(await page.getByTestId('pointer-large').isVisible()).toBe(value === 'coarse');
      }

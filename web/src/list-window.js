@@ -20,7 +20,7 @@ function windowRows(node,row){
       state.scrollTime=event.timeStamp;
       // Only a scroll can demand a new band before paint. Replacing slots
       // during ResizeObserver delivery can invalidate that same delivery.
-      const y=port===node?port.scrollTop:scrollY;
+      const y=port===node?port.scrollTop/*control.queue-inset*/:scrollY;
       const h=port.clientHeight||innerHeight;
       if(h&&state.rows&&Math.abs(y-state.offset)>h*0.35){
         if(state.frame){cancelAnimationFrame(state.frame);state.frame=0;}
@@ -29,7 +29,7 @@ function windowRows(node,row){
       }
       queue();
     };
-    state={rail,node,port,pitch,slots:new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,/*control.item-selection*//*control.recycle-selection*/
+    state={rail,node,port,pitch,slots:new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,/*control.item-selection*//*control.recycle-selection*//*control.padding-selection*/
       /*control.make-extent*//*control.scroll-record*//*control.edge-margin*/
       close(){/*control.keep-leading*//*control.close-scopes*/abort.abort();observer.disconnect();cancelAnimationFrame(state.frame);/*control.fragment-close*/}
     };
@@ -82,7 +82,7 @@ function windowSlot(state,i){
 function windowBand(node,state/*control.fragment-argument*//*control.placement-argument*/){
   const {rail,port,slots,next:rows,rowAt,offsetAt}=state;
   if(!node.isConnected/*control.detached-pins*/)return;
-  const height=/*control.edge-height*/port.clientHeight;/*control.port-rect*/
+  const height=/*control.edge-height*/port.clientHeight;/*control.port-rect*//*control.read-padding*/
   let actual=/*control.read-offset*/;
   /*control.work-frame*/
   if(!height/*control.hidden-pins*//*control.hidden-document-rail*/)return;

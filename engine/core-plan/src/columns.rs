@@ -5,7 +5,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use crate::{binding_name, catalog, panels, support, support::Lower, Admission};
+use crate::{catalog, panels, support, support::Lower, Admission};
 use exact_core::scene_delta::columns::{link, Kind, Link, Value};
 use exact_plan::{BindingKind, BindingsRow, Plan};
 
@@ -100,6 +100,13 @@ fn publish(
             StylePropId::BUTTON_STYLE,
             ordinal.map(|i| StyleOperand::Value(StyleValue::Keyword(i as u16 + 1))),
         )?;
+    }
+    if column == crate::vocab::PropId::Markup as u16 {
+        let markdown = ok
+            && value
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("markdown"));
+        turn.set_markdown(id, markdown)?;
     }
     if column == crate::vocab::PropId::ViewBox as u16 {
         let size = if ok {
@@ -281,10 +288,10 @@ pub(crate) fn column(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> O
 /// A binding's lowering: its row in the admission table, else its column.
 #[inline(always)]
 pub(crate) fn rule_of(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> Option<Lower> {
-    let key = binding_name(b);
-    support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))
-        .or_else(|| column(b, columns))
+    support::binding(b.kind, b.id).or_else(|| match b.kind {
+        BindingKind::Style => crate::terminal_style(&crate::binding_name(b)),
+        BindingKind::Prop => column(b, columns),
+    })
 }
 
 fn admit(p: &Plan, a: &mut Admission) {

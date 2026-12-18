@@ -240,6 +240,17 @@ final class SessionView: UIView {
   #endif
   #if VIEWPORT
     var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
+
+    func applyViewportFit(cover: Bool, revision: Revision) {
+      // Changing fit can leave UIKit’s bounds and safe area unchanged.
+      if revision.header.whole != 0 || !revision.viewports.isEmpty
+        || revision.removals.contains(where: { $0.table == SceneTable.viewportfit.rawValue })
+      {
+        fitViewport(cover: cover)
+        refreshMountedOwners(self)
+      }
+    }
+
     // https://developer.apple.com/documentation/uikit/uiview/safeareainsetsdidchange()
     override func safeAreaInsetsDidChange() {
       super.safeAreaInsetsDidChange()
@@ -841,3 +852,5 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeClipboardWriter<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func closeWakelock<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func updateWakelockWindow<T: UIView>(_: T) {}
+
+@inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}

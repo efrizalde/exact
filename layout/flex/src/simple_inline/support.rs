@@ -663,14 +663,11 @@ pub(super) fn child_is_simple_inner(
         || cs.float != FloatSide::None
         || cs.writing != Writing::default()
         || cs.columns.is_some()
-        || cs.flex_item_keywords != FlexItemKeywords::default()
-        || cs.size[0].is_intrinsic_keyword()
-        || cs.min_size[0].is_intrinsic_keyword()
-        || cs.max_size[0].is_intrinsic_keyword()
+        || crate::item::has_item_keywords(cs)
         || cinfo.has_text
         || cinfo.deps.nan_lengths != 0
         || matches!(
-            align(parent, cs),
+            cs.alignment_in(parent),
             AlignItems::Baseline | AlignItems::LastBaseline
         )
     {

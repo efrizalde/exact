@@ -32,7 +32,7 @@ fn misplaced(script: &str, admitted: bool) -> Vec<&'static str> {
 /// A dialog a refused turn can open, beside `view`.
 fn source(view: &str) -> String {
     format!(
-        "component App\n  state count = 0\n  action reveal\n    count = count + 1\n    showModal(\"confirm\")\n  view\n    column\n      button press=reveal testId=\"reveal\"\n        text \"Reveal\"\n      dialog id=\"confirm\"\n        text \"Confirm\"\n{view}"
+        "component App\n  state count = 0\n  action reveal\n    count = count + 1\n    showModal(\"confirm\")\n  view\n    column\n      button press=reveal testId=\"reveal\"\n        text \"Reveal\"\n      dialog id=\"confirm\" max-width=\"none\" max-height=\"none\"\n        text \"Confirm\"\n{view}"
     )
 }
 
@@ -52,6 +52,13 @@ fn published(source: &str, development: bool, fragment: Option<&str>) -> String 
     });
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     std::fs::read_to_string(dir.path().join("site/index.html")).unwrap()
+}
+
+#[test]
+fn dialog_can_clear_both_browser_size_limits() {
+    let page = published(&source(""), false, None);
+    assert!(page.contains("max-width:none;"));
+    assert!(page.contains("max-height:none;"));
 }
 
 /// A dialog page with no popover ships none of the stack, nor does one whose menu is not a

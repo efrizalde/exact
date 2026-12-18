@@ -8,18 +8,18 @@ class SceneBoxView: SceneIdentifiedView {
   var incarnation: UInt64 = 1
   var backgroundTransition = MacBackground()
   var paint: ExactScenePaint?
-  var hasAuthoredPaint: Bool = false
+  var hasAuthoredPaint: Bool { paint != nil }
   var headerFace = MacHeaderFace()
   var groupedLines = MacGroupedLines()
   var pointerEventsNone: Bool = false
   var isDisabled: Bool = false
   var isPressable: Bool = false
   var isFocusableNode: Bool = false
-  var axRole: NSAccessibility.Role = .group
+  private(set) var axRole: NSAccessibility.Role? = .group
+  private var assignedSubrole: NSAccessibility.Subrole?
   var axLabel: String = ""
-  var axEnabled: Bool = true
+  private var axEnabled = true
   var axHidden: Bool = false
-  private var hasAccessibilityState = false
   private var borderLayers: [CALayer] = []
   private var fillLayer: CALayer? {
     willSet {
@@ -114,7 +114,6 @@ class SceneBoxView: SceneIdentifiedView {
     nodeId = newId
     incarnation &+= 1
     paint = nil
-    hasAuthoredPaint = false
     headerFace = MacHeaderFace()
     groupedLines.clear()
     pointerEventsNone = false
@@ -159,7 +158,7 @@ class SceneBoxView: SceneIdentifiedView {
       groupedLines.paint(layer, fillLayer, dark)
       CATransaction.commit()
     }
-    guard hasAuthoredPaint, let p = paint else {
+    guard let p = paint else {
       layer.backgroundColor = headerFace.ground(dark)
       layer.borderWidth = 0
       layer.borderColor = nil
@@ -310,23 +309,39 @@ class SceneBoxView: SceneIdentifiedView {
     }
   }
 
-  /// Write-diffed accessibility update to avoid redundant AppKit AX notifications (`LLP 1252` D3).
+  // Serve the initial group and enabled state without allocating AppKit attribute storage.
+  override func accessibilityRole() -> NSAccessibility.Role? { axRole }
+  override func isAccessibilityEnabled() -> Bool { axEnabled }
+
+  override func setAccessibilityRole(_ value: NSAccessibility.Role?) {
+    axRole = value
+    super.setAccessibilityRole(value)
+    assignedSubrole = accessibilitySubrole()
+  }
+
+  override func setAccessibilityEnabled(_ value: Bool) {
+    axEnabled = value
+    super.setAccessibilityEnabled(value)
+  }
+
+  override func setAccessibilitySubrole(_ value: NSAccessibility.Subrole?) {
+    assignedSubrole = value
+    super.setAccessibilitySubrole(value)
+  }
+
   func syncAccessibility(
-    role: NSAccessibility.Role, label: String, identifier: String, enabled: Bool,
-    hidden: Bool = false
+    role: NSAccessibility.Role, subrole: NSAccessibility.Subrole? = nil, label: String,
+    identifier: String, enabled: Bool, hidden: Bool = false
   ) {
-    let writeRole = !hasAccessibilityState || axRole != role
-    let writeLabel = !hasAccessibilityState || !axLabel.utf8.elementsEqual(label.utf8)
-    let writeEnabled = !hasAccessibilityState || axEnabled != enabled
-    hasAccessibilityState = true
-    axRole = role
-    axLabel = label
-    axEnabled = enabled
     axHidden = hidden
-    if writeRole { setAccessibilityRole(role) }
-    if writeLabel { setAccessibilityLabel(label.isEmpty ? nil : label) }
+    if axRole != role { setAccessibilityRole(role) }
+    if assignedSubrole != subrole { setAccessibilitySubrole(subrole) }
+    if !axLabel.utf8.elementsEqual(label.utf8) {
+      axLabel = label
+      setAccessibilityLabel(label.isEmpty ? nil : label)
+    }
     syncMacIdentifier(identifier)
-    if writeEnabled { setAccessibilityEnabled(enabled) }
+    if axEnabled != enabled { setAccessibilityEnabled(enabled) }
   }
 
   override func isAccessibilityElement() -> Bool {
@@ -338,10 +353,7 @@ class SceneBoxView: SceneIdentifiedView {
 
   override func accessibilityPerformPress() -> Bool {
     guard isPressable && !isDisabled else { return false }
-    if let host = enclosingSessionView() {
-      return host.performAccessiblePress(nodeId)
-    }
-    return false
+    return enclosingSessionView()?.performAccessiblePress(nodeId) ?? false
   }
 
   func enclosingSessionView() -> SessionView? {
@@ -417,6 +429,35 @@ class SceneBoxView: SceneIdentifiedView {
   }
 }
 
+@MainActor
+final class MacButtonBezels {
+  private typealias Context = (NSAppearance, NSAppearance, NSAppearance?, CGFloat)
+  private var recent:
+    [(title: String, font: NSFont, context: Context, style: NSButton.BezelStyle)] = []
+
+  func bezel(
+    _ title: String, _ font: NSFont, in view: NSView, measure: () -> NSButton.BezelStyle
+  ) -> NSButton.BezelStyle {
+    guard title.utf8.count <= 256 else { return measure() }
+    let window = view.window
+    // A window appearance can change before the view inherits it.
+    let context = (
+      view.effectiveAppearance, NSAppearance.currentDrawing(), window?.appearance,
+      window?.backingScaleFactor ?? 0
+    )
+    if let i = recent.firstIndex(where: {
+      $0.font === font && $0.context == context && $0.title.utf8.elementsEqual(title.utf8)
+    }) {
+      if i > 0 { recent.insert(recent.remove(at: i), at: 0) }
+      return recent[0].style
+    }
+    let style = measure()
+    if recent.count == 8 { recent.removeLast() }
+    recent.insert((title, font, context, style), at: 0)
+    return style
+  }
+}
+
 /// AppKit owns caption layout and highlighting. The enclosing control stays
 /// the only hit target, responder and accessibility element.
 final class MacButtonFace: NSView {
@@ -484,7 +525,8 @@ class SceneControlView: MacChoiceBox {
   }
 
   func applyNativeButton(
-    title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool
+    title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool,
+    bezels: MacButtonBezels
   ) -> MacButtonFace {
     let selected = drawBezel && choiceSelected
     let bordered = drawBezel && !selected
@@ -515,8 +557,17 @@ class SceneControlView: MacChoiceBox {
     } else {
       cell.title = title
     }
-    if cell.image == nil { view.fitBezel() }
     cell.isHighlighted = pressed
+    if bordered, cell.image == nil {
+      if ink == nil && !pressed {
+        cell.bezelStyle = bezels.bezel(title, font, in: view) {
+          view.fitBezel()
+          return cell.bezelStyle
+        }
+      } else {
+        view.fitBezel()
+      }
+    }
     view.needsDisplay = true
     return view
   }

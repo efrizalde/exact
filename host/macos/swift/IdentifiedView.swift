@@ -1,18 +1,16 @@
 import AppKit
 
-/// Keep the last assignment, including direct writes, so applying a row never has
-/// to ask AppKit for the identifier it just set.
+/// Track direct assignments too so row updates need no native identifier lookup.
 class SceneIdentifiedView: NSView {
-  private var assignedIdentifier: String?
-  var axIdentifier: String { assignedIdentifier ?? "" }
+  private(set) var axIdentifier = ""
 
   override func setAccessibilityIdentifier(_ value: String?) {
-    assignedIdentifier = value
+    axIdentifier = value ?? ""
     super.setAccessibilityIdentifier(value)
   }
 
   func syncMacIdentifier(_ identifier: String) {
-    if let assignedIdentifier, assignedIdentifier.utf8.elementsEqual(identifier.utf8) { return }
+    if axIdentifier.utf8.elementsEqual(identifier.utf8) { return }
     setAccessibilityIdentifier(identifier)
   }
 }

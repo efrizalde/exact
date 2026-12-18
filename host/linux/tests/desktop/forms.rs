@@ -28,6 +28,30 @@ fn seeded_select_requires_a_current_desktop_presenter() {
 const WINDOWS: &str = include_str!("windows.contract");
 
 #[test]
+fn seeded_guarded_windows_require_a_host_that_fences_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let source = include_str!("guarded.contract");
+    let plan = contract::compile(source).unwrap();
+    assert!(!plan.route_guards.is_empty());
+    let app = describe(root.path(), &plan, false).unwrap();
+    assert_eq!(app.provider(&plan), Provider::Commands);
+    let bytes = encode(&app, &plan).unwrap();
+    let (_, loaded) = exact_linux_api::decode_desktop::<false, false>(&bytes).unwrap();
+    assert!(!loaded.route_guards.is_empty());
+    let mut obsolete = bytes;
+    use sha2::{Digest, Sha256};
+    let current = b"commands-v6";
+    let at = obsolete
+        .windows(current.len())
+        .position(|w| w == current)
+        .unwrap();
+    obsolete[at + current.len() - 1] = b'5';
+    let digest = Sha256::digest(&obsolete[32..]);
+    obsolete[..32].copy_from_slice(&digest);
+    assert!(exact_linux_api::decode_desktop::<false, false>(&obsolete).is_err());
+}
+
+#[test]
 fn seeded_window_requests_select_a_host_that_can_deliver_them() {
     let root = tempfile::tempdir().unwrap();
     let plan = contract::compile(WINDOWS).unwrap();
@@ -35,16 +59,6 @@ fn seeded_window_requests_select_a_host_that_can_deliver_them() {
     assert_eq!(app.provider(&plan), Provider::Commands);
     let bytes = encode(&app, &plan).unwrap();
     assert!(exact_linux_api::decode_desktop::<false, false>(&bytes).is_ok());
-    let guarded = WINDOWS
-        .replace(
-            "note \"/note\"",
-            "note \"/note\":\n    when signedIn else redirect home",
-        )
-        .replace("  state edits", "  state signedIn = true\n  state edits");
-    let guarded = contract::compile(&guarded).unwrap();
-    assert!(describe(root.path(), &guarded, false)
-        .unwrap_err()
-        .contains("guarded routes"));
     let simple = contract::compile(
         r#"routes nav:
   home "/"
@@ -96,6 +110,13 @@ fn seeded_workspace_needs_real_panes_and_matching_range_inputs() {
     let ok = app(serde_json::json!({})).unwrap();
     let bytes = encode(&ok, &plan).unwrap();
     assert_eq!(encode(&decode(&bytes).unwrap().0, &plan).unwrap(), bytes);
+    let data = include_str!("workspace.contract")
+        .replace("component App:", "source load() -> number:\n  url \"https://example.org/count\"\ncomponent App:\n  resource count = load() as shape number")
+        .replace("    openWindow(path(\"home\"), reuse=false)", "    refresh count")
+        .replace(" aria-keyshortcuts=\"Meta+N\" -exact-menu=\"file\"", "");
+    let data = contract::compile(&data).unwrap();
+    let (workspace, _) = decode(&encode(&ok, &data).unwrap()).unwrap();
+    assert_eq!(workspace.provider(&data), Provider::ReadsCommands);
     let mut swapped = ok.clone();
     swapped
         .workspace
@@ -105,6 +126,10 @@ fn seeded_workspace_needs_real_panes_and_matching_range_inputs() {
         .dividers
         .swap(0, 1);
     assert!(decode(&encode(&swapped, &plan).unwrap()).is_err());
+    let (notes, local) = super::app("notes");
+    let mut data = describe(&notes, &local, false).unwrap();
+    data.workspace = ok.workspace.clone();
+    assert!(decode(&encode(&data, &local).unwrap()).is_err());
     let workspace = ok.workspace.as_ref().unwrap();
     let mut changed = contract::compile(include_str!("workspace.contract")).unwrap();
     let inputs: Vec<_> = changed
@@ -206,4 +231,123 @@ fn seeded_document_typing_preferences_reach_each_field() {
         let plan = contract::compile(&changed).unwrap();
         assert!(describe(root.path(), &plan, false).is_err(), "{attr}");
     }
+}
+
+#[test]
+fn seeded_data_commands_preserve_the_transport_and_its_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let check = |dir: &Path, plan: &exact_plan::Plan, bare: Provider, name: &str| {
+        let app = describe(dir, plan, false).unwrap();
+        let presenter = app.provider(plan);
+        assert_eq!(presenter.runner(), format!("exact-linux-{name}-commands"));
+        assert!(presenter
+            .protocol()
+            .ends_with(&format!("/{name}-commands-v3")));
+        assert_ne!(presenter.protocol(), bare.protocol());
+        let bytes = encode(&app, plan).unwrap();
+        let refused = exact_linux_api::decode_desktop::<false, false>(&bytes);
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("Linux application requires a data provider")
+        );
+        let (copy, restored) = decode(&bytes).unwrap();
+        assert_eq!(copy.provider(&restored), presenter);
+        copy
+    };
+
+    let source = r#"type Prefs = { enabled: bool }
+source load() -> Prefs:
+  url "https://prefs.example/settings"
+component App:
+  resource prefs = load() as shape Prefs
+  action reload(checked: bool):
+    refresh prefs
+  view:
+    input type="checkbox" checked=prefs.enabled change=reload aria-label="Alerts"
+"#;
+    let plan = contract::compile(source).unwrap();
+    check(root.path(), &plan, Provider::Reads, "reads");
+    let page = source.replace(
+        "component App:",
+        "type Page = { hasFocus: bool }\ncomponent App:\n  resource page = exactPage() as shape Page",
+    );
+    let page = page.replace(
+        "input type=\"checkbox\" checked=prefs.enabled change=reload aria-label=\"Alerts\"",
+        "text (page.hasFocus ? \"Active\" : \"Inactive\")",
+    );
+    let page = contract::compile(&page).unwrap();
+    check(root.path(), &page, Provider::Reads, "reads");
+    let invalid = contract::compile(&source.replace("https:", "http:")).unwrap();
+    assert!(describe(root.path(), &invalid, false).is_err());
+
+    let (notes, _) = app("notes");
+    let original = std::fs::read_to_string(notes.join("app.contract")).unwrap();
+    let edited = original.replace("press=save", r#"press=save aria-keyshortcuts="Control+s""#);
+    let file = root.path().join("app.contract");
+    std::fs::write(&file, &edited).unwrap();
+    std::fs::copy(notes.join("app.forma"), root.path().join("app.forma")).unwrap();
+    let plan = contract::compile_path(&file).unwrap();
+    let mut local = check(&notes, &plan, Provider::Local, "local");
+    local.binding.as_mut().unwrap().rows.clear();
+    assert!(decode(&encode(&local, &plan).unwrap()).is_err());
+    assert!(describe(root.path(), &plan, false)
+        .unwrap_err()
+        .contains("app.id"));
+
+    std::fs::write(
+        root.path().join("app.json"),
+        r#"{"app":{"id":"org.exact.remote","name":"Notes"}}"#,
+    )
+    .unwrap();
+    let plan = contract::compile_path(&file).unwrap();
+    let mut sends = check(root.path(), &plan, Provider::Sends, "sends");
+    sends.id = "org.exact.other".into();
+    assert!(decode(&encode(&sends, &plan).unwrap()).is_err());
+
+    let windows = original.replace(
+        "component Notes:",
+        "type Page = { hasFocus: bool }\ntype Size = { width: number }\ncomponent Notes:\n  resource page = exactPage() as shape Page\n  resource size = exactViewport() as shape Size",
+    ).replace(
+        "action home:",
+        "action home:\n    openWindow(path(\"notes\"))",
+    );
+    std::fs::write(&file, windows).unwrap();
+    let plan = contract::compile_path(&file).unwrap();
+    check(&notes, &plan, Provider::Local, "local");
+    check(root.path(), &plan, Provider::Sends, "sends");
+}
+
+#[test]
+fn seeded_data_windows_keep_host_facts_out_of_the_transport() {
+    let root = tempfile::tempdir().unwrap();
+    let text = WINDOWS
+        .replace("component App:", "source load() -> number:\n  url \"https://example.org/count\"\ntype Size = { width: number }\ncomponent App:\n  resource count = load() as shape number\n  resource size = exactViewport() as shape Size");
+    let mut plan = contract::compile(&text).unwrap();
+    let app = describe(root.path(), &plan, false).unwrap();
+    assert_eq!(app.provider(&plan), Provider::ReadsCommands);
+    let mut bytes = encode(&app, &plan).unwrap();
+    decode(&bytes).unwrap();
+    use sha2::{Digest, Sha256};
+    let version = b"reads-commands-v3";
+    let at = bytes
+        .windows(version.len())
+        .position(|w| w == version)
+        .unwrap();
+    bytes[at + version.len() - 1] = b'2';
+    let digest = Sha256::digest(&bytes[32..]);
+    bytes[..32].copy_from_slice(&digest);
+    assert_eq!(
+        decode(&bytes).err().unwrap(),
+        "incompatible Linux application"
+    );
+    let page = plan
+        .sources
+        .iter()
+        .find(|s| plan.str(s.name) == "exactPage")
+        .unwrap()
+        .name;
+    let slot = plan.fetches[0].source.0 as usize;
+    plan.sources[slot].name = page;
+    assert!(describe(root.path(), &plan, false).is_err());
+    assert!(decode(&encode(&app, &plan).unwrap()).is_err());
 }

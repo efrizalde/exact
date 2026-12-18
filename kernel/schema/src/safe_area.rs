@@ -80,3 +80,84 @@ impl Ignore {
         }
     }
 }
+
+/// The per-port properties that share the native inset writer (LLP 1123 D14).
+pub const SCROLL_PROPERTIES: [crate::PropId; 5] = [
+    crate::PropId::ScrollInsetAdjustment,
+    crate::PropId::ScrollIndicatorAdjustment,
+    crate::PropId::ScrollContentInset,
+    crate::PropId::ScrollVerticalIndicatorInsets,
+    crate::PropId::ScrollHorizontalIndicatorInsets,
+];
+
+/// Per-view margin inputs. Physical and directional declarations are alternatives.
+pub const MARGIN_PROPERTIES: [crate::PropId; 4] = [
+    crate::PropId::LayoutMargins,
+    crate::PropId::DirectionalLayoutMargins,
+    crate::PropId::PreservesSuperviewLayoutMargins,
+    crate::PropId::InsetsLayoutMarginsFromSafeArea,
+];
+
+/// A native choice or signed insets in declaration order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InsetValue {
+    /// Restore the host default.
+    Unset,
+    /// Host policy ordinal, starting at one.
+    Policy(u32),
+    /// Four physical or directional edge lengths.
+    Edges([f32; 4]),
+}
+
+/// Parse the same language for literal declarations and reactive updates.
+pub fn inset_value(prop: crate::PropId, value: &str) -> Option<InsetValue> {
+    use crate::PropId::*;
+    let value = value.trim();
+    if value == "unset"
+        && (SCROLL_PROPERTIES.contains(&prop)
+            || MARGIN_PROPERTIES.contains(&prop)
+            || prop == RespectsSystemMinimumLayoutMargins)
+    {
+        return Some(InsetValue::Unset);
+    }
+    let policy = |names: &[&str]| {
+        names
+            .iter()
+            .position(|name| *name == value)
+            .map(|i| InsetValue::Policy(i as u32 + 1))
+    };
+    match prop {
+        ScrollInsetAdjustment => policy(&["automatic", "scrollable-axes", "always", "never"]),
+        ScrollIndicatorAdjustment => policy(&["auto", "none"]),
+        PreservesSuperviewLayoutMargins
+        | InsetsLayoutMarginsFromSafeArea
+        | RespectsSystemMinimumLayoutMargins => policy(&["true", "false"]),
+        LayoutMargins
+        | DirectionalLayoutMargins
+        | ScrollContentInset
+        | ScrollVerticalIndicatorInsets
+        | ScrollHorizontalIndicatorInsets => {
+            let points = matches!(prop, LayoutMargins | DirectionalLayoutMargins);
+            let mut edges = [0.; 4];
+            let mut count = 0;
+            for token in value.split_ascii_whitespace() {
+                let number = token.strip_suffix("px").unwrap_or(token);
+                let length = number.parse::<f32>().ok()?;
+                if !length.is_finite() || (!points && length != 0. && number == token) {
+                    return None;
+                }
+                *edges.get_mut(count)? = length;
+                count += 1;
+            }
+            let [t, r, b, l] = edges;
+            Some(InsetValue::Edges(match count {
+                1 => [t; 4],
+                2 => [t, r, t, r],
+                3 => [t, r, b, r],
+                4 => [t, r, b, l],
+                _ => return None,
+            }))
+        }
+        _ => None,
+    }
+}

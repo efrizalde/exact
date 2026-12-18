@@ -21,6 +21,9 @@ pub struct Receipt {
     #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) native: Option<Box<delivery::linked::Native>>,
+    #[cfg(all(feature = "signed-live", feature = "drawing-activities"))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) live_drawing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) installed: Option<delivery::Identity>,
     #[cfg(feature = "drawing-activities")]
@@ -63,8 +66,23 @@ pub(super) fn services(
     activities: bool,
     identity: Option<&delivery::Identity>,
 ) -> Result<(), String> {
+    check_services(p, providers, bundled_page, activities, identity, false)
+}
+
+pub(super) fn check_services(
+    p: &Plan,
+    providers: &[(String, usize)],
+    bundled_page: bool,
+    activities: bool,
+    identity: Option<&delivery::Identity>,
+    live_drawing: bool,
+) -> Result<(), String> {
     let clock = cfg!(feature = "query-clock");
-    let mut missing = delivery::unavailable(p, identity, clock)?;
+    let mut missing = if live_drawing {
+        delivery::unavailable_fields(p, identity, clock)?
+    } else {
+        delivery::unavailable(p, identity, clock)?
+    };
     for row in &p.sources {
         let name = p.str(row.name);
         #[cfg(feature = "activity-queries")]
@@ -190,6 +208,8 @@ impl Receipt {
             digest: None,
             #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
             native: None,
+            #[cfg(all(feature = "signed-live", feature = "drawing-activities"))]
+            live_drawing: false,
             installed,
             #[cfg(feature = "drawing-activities")]
             drawing: None,
@@ -213,6 +233,13 @@ impl Receipt {
         Ok(())
     }
 
+    pub(super) fn live_drawing(&self) -> bool {
+        #[cfg(all(feature = "signed-live", feature = "drawing-activities"))]
+        return self.live_drawing;
+        #[cfg(not(all(feature = "signed-live", feature = "drawing-activities")))]
+        false
+    }
+
     fn linked(&self) -> bool {
         #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
         return self.native.is_some();
@@ -226,7 +253,10 @@ impl Receipt {
         presenter: Provider,
     ) -> Result<(Self, &'a [u8]), String> {
         let (r, body) = Self::parse(bytes, presenter)?;
-        if r.linked() || r.digest != Some(fingerprint(file, presenter, body, &r)?) {
+        if r.linked()
+            || r.live_drawing()
+            || r.digest != Some(fingerprint(file, presenter, body, &r)?)
+        {
             return Err("Linux query worker and plan do not match".into());
         }
         Ok((r, body))

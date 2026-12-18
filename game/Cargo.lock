@@ -1026,6 +1026,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-2d",
  "exact-game-3d",
+ "exact-game-asset",
  "exact-game-audio",
  "exact-game-camera",
  "exact-game-clips",

@@ -67,6 +67,12 @@ fn step_json(step: &Step, s: &mut String) {
             form,
             modifiers,
             ..
+        }
+        | Step::TapRefusal {
+            target,
+            form,
+            modifiers,
+            ..
         } => {
             s.push_str("{\"op\":\"tap\",\"target\":");
             q(target, s);
@@ -102,6 +108,9 @@ fn step_json(step: &Step, s: &mut String) {
             if !modifiers.is_empty() {
                 s.push_str(",\"modifiers\":");
                 q(modifiers, s);
+            }
+            if matches!(step, Step::TapRefusal { .. }) {
+                s.push_str(",\"expectRefusal\":true");
             }
         }
         Step::Drag {
@@ -199,12 +208,21 @@ fn step_json(step: &Step, s: &mut String) {
             text,
             append,
             ..
+        }
+        | Step::TypeRefusal {
+            target,
+            text,
+            append,
+            ..
         } => {
             s.push_str("{\"op\":\"type\",\"target\":");
             q(target, s);
             s.push_str(",\"text\":");
             q(text, s);
             s.push_str(&format!(",\"append\":{append}"));
+            if matches!(step, Step::TypeRefusal { .. }) {
+                s.push_str(",\"expectRefusal\":true");
+            }
         }
         Step::Reload { .. } => s.push_str("{\"op\":\"reload\""),
         Step::Close { .. } => s.push_str("{\"op\":\"close\""),
@@ -747,6 +765,11 @@ fn state_literal(value: &Expr, s: &mut String) {
         Expr::Number(n, _) => s.push_str(&format!("{n}")),
         Expr::Str(t, _) => q(t, s),
         Expr::Bool(b, _) => s.push_str(&format!("{b}")),
+        Expr::Some(inner, _) => {
+            s.push_str("{\"some\":");
+            state_literal(inner, s);
+            s.push('}');
+        }
         Expr::List(items, _) => {
             s.push('[');
             for (i, item) in items.iter().enumerate() {

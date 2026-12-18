@@ -718,18 +718,16 @@ pub(crate) const WRITE_KEY: (&str, &str) = (
 
 // While the next node has the requested key, placement only advances the
 // cursor. The first mismatch needs the original keyed lookup on the suffix.
-// Use the supplied children even when the target is a single-row patch.
+// A single-row patch passes a stand-in parent. Stop before the real next
+// sibling, even when the placement cursor already points at it.
 pub(crate) fn ordered_dom(
     plan: &Plan,
     js: &mut String,
     mut source: String,
     plain: bool,
 ) -> Result<String, String> {
-    js.extend(
-        include_str!("remaining-rows.js")
-            .lines()
-            .map(str::trim_start),
-    );
+    let remaining = include_str!("remaining-rows.js");
+    js.extend(remaining.lines().map(str::trim_start));
     if plain {
         // Fresh text has no listeners or attributes to reconcile. Later edits
         // still use the same descriptor and the normal lazy text-node writer.
@@ -742,23 +740,22 @@ pub(crate) fn ordered_dom(
     // A fixed text row has no handlers or children. Once its text node
     // exists, change it in place and let the normal cursor step run.
     let matched = if plan.facts.range_prior.get() && !crate::leaf_updates::text_preview(plan) {
-        "{matched++;if(node._text&&node._row.attrs===row.attrs&&Object.hasOwn(row,'path')){const value=String(row.text);if(node._text.data!==value)node._text.data=value;node._row=row;}}"
+        "else if(node?._text&&node._row?.attrs===row.attrs&&Object.hasOwn(row,'path')){const value=String(row.text);if(node._text.data!==value)node._text.data=value;node._row=row;}"
     } else {
-        "matched++;"
+        ""
     };
-    const LOAD: &str = "old??=remainingRows(parent,matched);";
     for (from, to) in [
         (
             "const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);",
-            "let old,matched=0;",
+            "let old;",
         ),
         (
             "let node=old.get(row.key);const fresh=!node;old.delete(row.key);",
-            &format!("let node=cursor;if(!old&&node?._row?.key===row.key){matched}else if(old||node){{{LOAD}node=old.get(row.key);old.delete(row.key);}}const fresh=!node;"),
+            &format!("let node=cursor;if(old||node&&node._row?.key!==row.key){{old??=remainingRows(parent,node);node=old.get(row.key);old.delete(row.key);}}{matched}const fresh=!node;"),
         ),
         (
             "for(const node of old.values())",
-            &format!("if(cursor){LOAD}if(old)for(const node of old.values())"),
+            "if(cursor)old??=remainingRows(parent,cursor,true);if(old)for(const node of old.values())",
         ),
         ATTRIBUTE_KEYS,
     ] {
@@ -794,11 +791,8 @@ pub(crate) fn unbound_dom(plan: &Plan, mut source: String) -> Checked<String> {
     let door =
         "if(!node._door){node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';}";
     if source.contains(door) {
-        source = crate::active::events::replace_once(
-            &source,
-            door,
-            &door.replacen("if(!node._door)", "if(row.press&&!node._door)", 1),
-        )?;
+        let guarded = door.replacen("if(!node._door)", "if(row.press&&!node._door)", 1);
+        source = crate::active::events::replace_once(&source, door, &guarded)?;
     }
     Ok(source)
 }
@@ -816,7 +810,12 @@ pub(crate) fn dom(mut source: String) -> Result<String, String> {
     ] {
         source = crate::active::events::replace_once(&source, from, to)?;
     }
-    Ok(source)
+    // Only the ordered template compares the cursor key. A direct node
+    // keeps the key on the element and has no retained row description.
+    let key = "(direct?node.getAttribute('data-k'):node._row?.key)";
+    Ok(source
+        .replace(WRITE_KEY.0, WRITE_KEY.1)
+        .replace("node._row?.key", key))
 }
 
 #[cfg(test)]

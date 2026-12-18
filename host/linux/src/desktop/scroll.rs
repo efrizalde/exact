@@ -26,10 +26,48 @@ pub(super) fn watch_size(
     report
 }
 
+// Each unmounted prefix or suffix is one spacer. At the real document
+// edges keep the list's own padding available for scrolling.
+pub(super) fn mounted_rows(scene: &exact_scene::Snapshot, children: &[u32]) -> Option<(i32, i32)> {
+    let spacer = |node| {
+        let item = scene.item(node)?;
+        (scene.role(node) != Some(exact_scene::Role::Listitem)).then_some(item.node)
+    };
+    let start = spacer(*children.first()?).map_or(0, |n| (n.y + n.height).round() as i32);
+    let end = spacer(*children.last()?).map_or(i32::MAX, |n| n.y.round() as i32);
+    (start < end).then_some((start, end))
+}
+
+#[derive(Default)]
+struct Rows {
+    bounds: Cell<Option<(i32, i32)>>,
+    shift: Cell<i32>,
+    pins: RefCell<Vec<Pin>>,
+}
+
+impl Rows {
+    // GTK keeps the full input and scrollbar position. Move the entire
+    // control layer together until the worker delivers the missing rows.
+    fn place(&self, axis: &Adjustment, document: &Overlay) {
+        let shift = self.bounds.get().map_or(0, |(top, bottom)| {
+            let y = axis.value() as i32;
+            let last = (bottom - axis.page_size() as i32).max(top);
+            y - y.clamp(top, last)
+        });
+        if self.shift.replace(shift) != shift {
+            document.queue_allocate();
+        }
+    }
+
+    fn visible(&self, axis: &Adjustment) -> f64 {
+        axis.value() - f64::from(self.shift.get())
+    }
+}
+
 pub(super) struct Scroll {
+    rows: Rc<Rows>,
     pub window: ScrolledWindow,
     pub content: Fixed,
-    pins: Rc<RefCell<Vec<Pin>>>,
     document: Overlay,
     snap: Rc<RefCell<[Stops; 2]>>,
     quiet: Rc<Cell<Option<(f64, f64)>>>,
@@ -39,7 +77,9 @@ impl Scroll {
     pub fn new(target: Target, tx: Sender<Action>) -> Self {
         // Keep the document's measured size independent of the minimum size of
         // a GTK control and of which rows the engine has mounted.
-        let content = Fixed::new();
+        let layer = glib::Object::new::<Layer>();
+        let rows = layer.imp().rows.clone();
+        let content = layer.upcast::<Fixed>();
         let document = Overlay::new();
         document.add_overlay(&content);
         let viewport = Viewport::builder()
@@ -47,13 +87,32 @@ impl Scroll {
             .child(&document)
             .build();
         let window = ScrolledWindow::builder().child(&viewport).build();
-        let pins = Rc::new(RefCell::new(Vec::<Pin>::new()));
-        let pinned = pins.clone();
-        window.vadjustment().connect_value_changed(move |axis| {
-            for pin in pinned.borrow().iter() {
-                pin.update(axis.value());
-            }
+        let wheels: Rc<[_]> = window
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|c| c.downcast::<gtk4::EventControllerScroll>().ok())
+            .map(|c| c.downgrade())
+            .collect();
+        let placed = rows.clone();
+        document.connect_get_child_position(move |view, _| {
+            let y = placed.shift.get();
+            (y != 0).then(|| gdk::Rectangle::new(0, y, view.width(), view.height()))
         });
+        let live = rows.clone();
+        let layer = document.downgrade();
+        let place = move |axis: &Adjustment| {
+            if live.bounds.get().is_some() {
+                if let Some(doc) = layer.upgrade() {
+                    live.place(axis, &doc);
+                }
+            }
+            for pin in live.pins.borrow().iter() {
+                pin.update(live.visible(axis));
+            }
+        };
+        window.vadjustment().connect_value_changed(place.clone());
+        window.vadjustment().connect_page_size_notify(place);
         let quiet = Rc::new(Cell::new(None));
         let snap = Rc::new(RefCell::new([Stops::default(), Stops::default()]));
         for (i, axis) in [window.hadjustment(), window.vadjustment()]
@@ -64,7 +123,21 @@ impl Scroll {
             let timer = Rc::new(RefCell::new(None::<glib::SourceId>));
             let tx = tx.clone();
             let quiet = quiet.clone();
+            let port = window.downgrade();
+            let wheels = wheels.clone();
+            let live = rows.clone();
             axis.connect_value_changed(move |axis: &Adjustment| {
+                // Only the controller consuming this step has a current event.
+                let events = wheels.iter().filter_map(|c| {
+                    let event = c.upgrade()?.current_event()?;
+                    let step = event.downcast_ref::<gdk::ScrollEvent>()?;
+                    Some((step.unit(), step.is_stop()))
+                });
+                if native::wheel_step(live.shift.get(), events) {
+                    if let Some(port) = port.upgrade() {
+                        native::draw_input(port.upcast_ref());
+                    }
+                }
                 let offset = axis.value();
                 if let Some(source) = timer.take() {
                     source.remove();
@@ -110,7 +183,7 @@ impl Scroll {
             window,
             content,
             document,
-            pins,
+            rows,
             quiet,
             snap,
         }
@@ -122,19 +195,22 @@ impl Scroll {
             rect,
             sticky,
         };
-        pin.update(self.window.vadjustment().value());
-        self.pins.borrow_mut().push(pin);
+        pin.update(self.rows.visible(&self.window.vadjustment()));
+        self.rows.pins.borrow_mut().push(pin);
     }
 
     pub fn apply(&self, port: &worker::Port) {
-        self.pins.borrow_mut().clear();
+        self.rows.pins.borrow_mut().clear();
         let policy = if port.hide_bars {
             gtk4::PolicyType::External
         } else {
             gtk4::PolicyType::Automatic
         };
         self.window.set_policy(policy, policy);
-        let y = self.window.vadjustment().value();
+        let axis = self.window.vadjustment();
+        self.rows.bounds.set(port.rows);
+        self.rows.place(&axis, &self.document);
+        let y = axis.value();
         self.quiet
             .set(port.quiet.filter(|&(lo, hi)| lo <= y && y < hi));
         self.snap.replace(port.snap.clone());
@@ -155,6 +231,22 @@ struct Pin {
 }
 
 impl Pin {
+    fn inset(&self, field: &Widget, layer: &Layer, x: f32, y: f32) -> Option<f32> {
+        let header = self.widget.upgrade()?;
+        if !header.is_mapped() || header.opacity() == 0. || field.is_ancestor(&header) {
+            return None;
+        }
+        let bounds = header.compute_bounds(layer)?;
+        let h = bounds.height();
+        // Reserve space only where the heading can pass over this line.
+        let start = self.sticky.top + h;
+        (x >= bounds.x()
+            && x < bounds.x() + bounds.width()
+            && y >= start
+            && y < start + self.sticky.travel)
+            .then_some(h)
+    }
+
     fn update(&self, scroll: f64) {
         let Some(widget) = self.widget.upgrade() else {
             return;
@@ -164,6 +256,296 @@ impl Pin {
                 (scroll - f64::from(self.sticky.top)).clamp(0., f64::from(self.sticky.travel));
             parent.move_(&widget, self.rect.x.into(), f64::from(self.rect.y) + shift);
         }
+    }
+}
+
+// The control layer ties a native descendant to the live pins of its
+// own scroll port, including after reparenting.
+glib::wrapper! {
+    struct Layer(ObjectSubclass<LayerData>)
+        @extends Fixed, Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+#[derive(Default)]
+struct LayerData {
+    rows: Rc<Rows>,
+}
+
+#[glib::object_subclass]
+impl ObjectSubclass for LayerData {
+    const NAME: &'static str = "ExactDesktopScrollLayer";
+    type Type = Layer;
+    type ParentType = Fixed;
+}
+impl ObjectImpl for LayerData {}
+impl FixedImpl for LayerData {}
+impl WidgetImpl for LayerData {}
+
+fn layers(field: &Widget) -> impl Iterator<Item = Layer> {
+    let mut next = field.parent();
+    std::iter::from_fn(move || {
+        let layer = next
+            .take()?
+            .ancestor(Layer::static_type())?
+            .downcast::<Layer>()
+            .ok()?;
+        next = layer.parent();
+        Some(layer)
+    })
+}
+
+pub(super) fn watch_caret(field: &Widget, applying: Rc<Cell<bool>>) -> impl Fn(bool) {
+    let weak = field.downgrade();
+    let pending = Rc::new(Cell::new(false));
+    let anchor = Rc::new(RefCell::new(None::<Candidate>));
+    let composing = anchor.clone();
+    let request = move || {
+        let Some(field) = weak.upgrade() else { return };
+        // A focus notification can precede the window's change of logical
+        // focus. Check the settled owner again before moving any port.
+        if pending.get()
+            || applying.get()
+            || !(field.is_focus() || field.has_focus())
+            || field.ancestor(Layer::static_type()).is_none()
+        {
+            return;
+        }
+        pending.set(true);
+        let pending = pending.clone();
+        let weak = weak.clone();
+        let composing = composing.clone();
+        // GTK can move the insertion mark several times while replacing a
+        // selection. Read its final position after the input signal returns.
+        glib::idle_add_local_once(move || {
+            pending.set(false);
+            if let Some(field) = weak.upgrade().filter(|w| w.is_focus() && w.is_mapped()) {
+                let context = composing
+                    .borrow()
+                    .as_ref()
+                    .and_then(|c| c.context.upgrade());
+                reveal_caret(&field, context.as_ref());
+            }
+        });
+    };
+    let active = anchor.clone();
+    let focus = request.clone();
+    field.connect_has_focus_notify(move |w| {
+        if w.has_focus() {
+            focus();
+        } else {
+            active.take();
+        }
+    });
+    let changed = request.clone();
+    if let Some(text) = field.downcast_ref::<gtk4::Text>() {
+        text.connect_cursor_position_notify(move |_| changed());
+    } else if let Some(view) = field.downcast_ref::<gtk4::TextView>() {
+        view.buffer()
+            .connect_cursor_position_notify(move |_| changed());
+    }
+    let field = field.downgrade();
+    move |marked| {
+        if marked {
+            request();
+            if anchor.borrow().is_none() {
+                anchor.replace(field.upgrade().and_then(|w| Candidate::follow(&w)));
+            }
+        } else {
+            anchor.take();
+        }
+    }
+}
+
+struct Candidate {
+    context: glib::WeakRef<gtk4::IMContext>,
+    clock: gdk::FrameClock,
+    handler: Option<glib::SignalHandlerId>,
+}
+
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        if let Some(id) = self.handler.take() {
+            self.clock.disconnect(id);
+        }
+    }
+}
+
+impl Candidate {
+    fn follow(field: &Widget) -> Option<Self> {
+        if !field.has_focus() {
+            return None;
+        }
+        let clock = field.frame_clock()?;
+        let context = field
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
+            .find_map(|k| k.im_context())?
+            .downgrade();
+        let weak = field.downgrade();
+        let input = context.clone();
+        let last = Cell::new(None);
+        // GTK owns changes within the editor. A scroll or layout can move
+        // the whole editor without changing its local insertion rectangle.
+        let handler = clock.connect_after_paint(move |_| {
+            let Some(field) = weak.upgrade().filter(|w| w.has_focus() && w.is_mapped()) else {
+                return;
+            };
+            let Some(origin) = field
+                .root()
+                .and_downcast::<Window>()
+                .and_then(|root| field.compute_point(&root, &graphene::Point::new(0., 0.)))
+                .map(|p| (p.x(), p.y()))
+            else {
+                return;
+            };
+            if last.replace(Some(origin)) == Some(origin) {
+                return;
+            }
+            let Some(context) = input.upgrade() else {
+                return;
+            };
+            let (x, y, height) = if let Some(view) = field.downcast_ref::<gtk4::TextView>() {
+                insertion_line(view)
+            } else if let Some(text) = field.downcast_ref::<gtk4::Text>() {
+                let (_, _, preedit) = context.preedit_string();
+                let position = text.position() + preedit;
+                let (cursor, _) = text.compute_cursor_extents(position as usize);
+                (
+                    (cursor.x() as i32).clamp(0, field.width()),
+                    0,
+                    field.height(),
+                )
+            } else {
+                return;
+            };
+            // Some input methods compare local rectangles before translating
+            // to the surface. Report the caret pixel and then GTK's insertion
+            // edge at the same point so even a cached edge gets translated.
+            context.set_cursor_location(&gdk::Rectangle::new(x, y, 1, height));
+            context.set_cursor_location(&gdk::Rectangle::new(x, y, 0, height));
+        });
+        Some(Self {
+            context,
+            clock,
+            handler: Some(handler),
+        })
+    }
+}
+
+fn insertion_line(view: &gtk4::TextView) -> (i32, i32, i32) {
+    // Passing no iterator includes the preedit cursor.
+    let (rect, _) = view.cursor_locations(None);
+    let (x, y) = view.buffer_to_window_coords(gtk4::TextWindowType::Widget, rect.x(), rect.y());
+    (x, y, rect.height())
+}
+
+fn reveal_caret(field: &Widget, context: Option<&gtk4::IMContext>) {
+    let mut marked = None;
+    let (at, height) = if let Some(text) = field.downcast_ref::<gtk4::Text>() {
+        let start = text.position() as usize;
+        let at = |pos| text.compute_cursor_extents(pos).0;
+        let cursor = if let Some(context) = context {
+            // An input method can leave the cursor at the start of the word.
+            let (word, _, offset) = context.preedit_string();
+            let a = at(start).x();
+            let b = at(start + word.chars().count()).x();
+            marked = Some((a.min(b), a.max(b)));
+            at(start + offset as usize)
+        } else {
+            at(start)
+        };
+        let x = cursor.x();
+        let frame = text
+            .parent()
+            .and_downcast::<Entry>()
+            .and_then(|entry| entry.compute_bounds(field))
+            .unwrap_or(cursor);
+        (graphene::Point::new(x, frame.y()), frame.height())
+    } else if let Some(view) = field.downcast_ref::<gtk4::TextView>() {
+        // Keep the same clearance under the heading as at the start of the view.
+        let (x, y, height) = insertion_line(view);
+        let margin = view.top_margin().min(y).max(0);
+        (
+            graphene::Point::new(x as f32, (y - margin) as f32),
+            (height + margin) as f32,
+        )
+    } else {
+        return;
+    };
+    let (mut dx, mut dy) = (0., 0.);
+    for layer in layers(field) {
+        let rows = &layer.imp().rows;
+        let Some(point) = field.compute_point(&layer, &at) else {
+            return;
+        };
+        let x = point.x() + dx;
+        let y = point.y() + dy;
+        let inset = rows
+            .pins
+            .borrow()
+            .iter()
+            .filter_map(|pin| pin.inset(field, &layer, x, y))
+            .fold(0., f32::max);
+        let Some(port) = layer
+            .ancestor(Viewport::static_type())
+            .and_downcast::<Viewport>()
+        else {
+            return;
+        };
+        // Until GTK allocates again an enclosing port sees the old
+        // transform. Account for the distance the displayed rows moved,
+        // even while a pending list refill holds them at a spacer.
+        if let Some(axis) = port.vadjustment() {
+            let before = rows.visible(&axis);
+            fit(&port, &axis, y - inset, y + height);
+            dy += (before - rows.visible(&axis)) as f32;
+        }
+        if let Some(axis) = port.hadjustment() {
+            let before = axis.value();
+            let left = x - at.x();
+            let width = field.width() as f32;
+            if f64::from(width) <= axis.page_size() {
+                fit(&port, &axis, left, left + width);
+            } else {
+                // Leave room on both sides of the caret at fractional scales.
+                let page = axis.page_size() as f32;
+                let (a, b) = marked
+                    .map(|(a, b)| (left + a.min(at.x()), left + b.max(at.x())))
+                    .filter(|(a, b)| b - a + 1. <= page)
+                    .unwrap_or((x, x));
+                let pad = ((page - (b - a) - 1.) / 2.).clamp(0., 8.);
+                fit(&port, &axis, a - pad, b + 1. + pad);
+            }
+            dx += (before - axis.value()) as f32;
+        }
+    }
+}
+
+fn fit(port: &Viewport, axis: &Adjustment, start: f32, end: f32) {
+    let scroll = axis.value();
+    let next = scroll
+        .min(f64::from(start).floor())
+        .max(f64::from(end).ceil() - axis.page_size());
+    if next != scroll {
+        stop_kinetic(port);
+        // Setting the value cancels the viewport's focus animation.
+        // Clamping the page lets its next tick hide the caret again.
+        axis.set_value(next);
+    }
+}
+
+fn stop_kinetic(port: &Viewport) {
+    if let Some(window) = port
+        .parent()
+        .and_downcast::<ScrolledWindow>()
+        .filter(|w| w.is_kinetic_scrolling())
+    {
+        // Cancel overshoot. Its next tick would restore the old end of the document.
+        window.set_kinetic_scrolling(false);
+        window.set_kinetic_scrolling(true);
     }
 }
 
@@ -178,15 +560,7 @@ pub(super) fn reveal(widget: &Widget, focus: bool) {
         let Ok(port) = parent.downcast::<Viewport>() else {
             continue;
         };
-        if let Some(window) = port
-            .parent()
-            .and_downcast::<ScrolledWindow>()
-            .filter(|w| w.is_kinetic_scrolling())
-        {
-            // Cancel overshoot. Its next tick would restore the old end of the document.
-            window.set_kinetic_scrolling(false);
-            window.set_kinetic_scrolling(true);
-        }
+        stop_kinetic(&port);
         if let Some(rect) = port.child().and_then(|doc| child.compute_bounds(&doc)) {
             for (axis, start, len) in [
                 (port.hadjustment(), rect.x(), rect.width()),

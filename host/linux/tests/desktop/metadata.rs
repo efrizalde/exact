@@ -2,6 +2,9 @@ use super::*;
 
 #[test]
 fn seeded_metadata_cannot_claim_a_gesture_or_a_native_view() {
+    let swipe = r#"{"exact-gesture":"swipe(left)"}"#;
+    assert!(exact_linux_api::check_dataset_for::<true>(swipe, true).is_ok());
+    assert!(exact_linux_api::check_dataset_for::<false>(swipe, true).is_err());
     let source = r#"component App:
   state changed = false
   action change:
@@ -135,5 +138,45 @@ fn seeded_gtk_tables_keep_the_writer_when_the_scene_is_native() {
     for linked in [true, false] {
         let result = gtk.with_clipboard_writer(linked).admit(&plan).unwrap();
         assert_eq!(result.missing.contains_key("command.copyText"), !linked);
+    }
+}
+
+#[test]
+fn seeded_focus_guide_keeps_the_same_controls_in_order() {
+    let (root, _) = app("hello");
+    for hint in ["", " focusGuide=\"auto\"", " focusGuide=guide"] {
+        let source = format!(
+            r#"component App:
+  state guide = "auto"
+  state clicked = false
+  action choose:
+    clicked = true
+  view:
+    column:
+      button "Before" id="first" press=choose
+      column id="group"{hint}:
+        button "Middle" id="middle" press=choose
+      button "After" id="last" press=choose
+      text (clicked ? "Chosen" : "Ready") id="status"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let info = describe(&root, &plan, false).unwrap();
+        let (_, loaded) = decode(&encode(&info, &plan).unwrap()).unwrap();
+        let mut host: exact_linux::Host =
+            exact_linux::Host::boot(loaded, "/", (), (), (460, 450)).unwrap();
+        host.frame().unwrap();
+        let buttons = ["first", "middle", "last"].map(|id| host.find(id).unwrap());
+        let order = host
+            .presented()
+            .unwrap()
+            .controls
+            .iter()
+            .map(|c| c.node)
+            .collect::<Vec<_>>();
+        assert_eq!(order, buttons, "{hint}");
+        host.press(buttons[1]).unwrap();
+        host.frame().unwrap();
+        assert_eq!(host.text("status").as_deref(), Some("Chosen"));
     }
 }

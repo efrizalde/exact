@@ -308,15 +308,16 @@ fn plain_plans_keep_their_wire_image() {
     assert!(plan.resource_pages.is_empty());
     let mut bytes = plan.encode();
     assert_eq!(bytes.len(), 257);
-    // The kernel schema evolves independently of Format 7.
+    // The two tables can change independently of Hello's plan layout.
+    assert_eq!(bytes[8..16], exact_plan::FORMAT_DIGEST.to_le_bytes());
     assert_eq!(
         bytes[16..24],
         exact_kernel_style::SCHEMA_DIGEST.to_le_bytes()
     );
-    bytes[16..24].fill(0);
+    bytes[8..24].fill(0);
     assert_eq!(
         format!("{:x}", Sha256::digest(bytes)),
-        "394a5da3ced8988c47a835b84e062d59d0cdefe2f4a2f880011d09f95bb31d8b"
+        "704a97aefb46bbfb39633930a38a976f02832643a709b145840b8ad4094b6638"
     );
 }
 

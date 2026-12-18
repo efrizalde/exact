@@ -3,6 +3,7 @@
 pub(crate) mod admission;
 #[path = "control/facts.rs"]
 mod facts;
+pub(crate) use facts::unconditional;
 #[path = "control/gesture-values.rs"]
 pub(crate) mod gesture_values;
 #[path = "control/needs.rs"]
@@ -1275,7 +1276,7 @@ impl Hooks {
         hooks.press = if hooks.control_dispatch == Some(true) { "controlRun(node,e,e=>node._press(e))" } else { "node._press(e)" };
         hooks.click = "if(!row.control||row.event?.[0]==='click')";
         // Leave the focused subtree in place. Later rows can move around it.
-        hooks.stable_focus = self.text_rows && conditional && !self.routed;
+        hooks.stable_focus = self.text_rows && conditional;
 
         if self.input_text() {
             hooks.attrs.push_str(textarea);
