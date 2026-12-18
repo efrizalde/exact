@@ -13,7 +13,7 @@ import UIKit
 /// (`no-store`, `must-revalidate`, `no-cache`, `Vary: *`, `Age`, `ETag`/`304`,
 /// `stale-while-revalidate`).
 final class ImageDiskCache: @unchecked Sendable {
-  static let encodedLimit = 16 * 1024 * 1024
+  static let encodedLimit = ImagePixels.encodedLimit
 
   struct EntryMeta {
     let url: String
@@ -524,49 +524,16 @@ final class ImageDiskCache: @unchecked Sendable {
     return try? decode(CGImageSourceCreateWithURL(url as CFURL, nil))
   }
 
-  // The host can preview its own files (LLP 1069.002 D7). Paths are literal filesystem
-  // components. Split on bytes so a combining mark cannot hide a separator.
+  // The host can preview its own files (LLP 1069.002 D7), each root in the app's container.
   private static func appImageSource(_ name: String) throws -> CGImageSource? {
-    let parts = name.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
-      .map { String(decoding: $0, as: UTF8.self) }
-    guard parts.count >= 3, parts[0] == "app:",
-      !name.utf8.contains(0), !name.utf8.contains(UInt8(ascii: "\\")),
-      !name.utf8.contains(UInt8(ascii: "%")),
-      parts.dropFirst(2).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
-    else { throw CocoaError(.fileReadInvalidFileName) }
-
-    // Resolve the system's /var alias before opening anything inside the container.
-    guard let container = realpath(NSHomeDirectory(), nil) else {
-      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    let data = try ImagePixels.appFile(name) {
+      switch $0 {
+      case "data": (NSHomeDirectory(), "/Library/Application Support/data/")
+      case "cache": (NSHomeDirectory(), "/Library/Caches/cache/")
+      case "tmp": (NSHomeDirectory(), "/tmp/")
+      default: nil
+      }
     }
-    defer { free(container) }
-    let home = String(cString: container)
-    let root: String
-    switch parts[1] {
-    case "data": root = home + "/Library/Application Support/data/"
-    case "cache": root = home + "/Library/Caches/cache/"
-    case "tmp": root = home + "/tmp/"
-    default: throw CocoaError(.fileReadInvalidFileName)
-    }
-    let path = root + parts.dropFirst(2).joined(separator: "/")
-    guard let resolved = realpath(path, nil) else {
-      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-    }
-    defer { free(resolved) }
-    guard String(cString: resolved).utf8.starts(with: root.utf8) else {
-      throw CocoaError(.fileReadNoPermission)
-    }
-    // A component can change after realpath. Refuse links throughout the open and pass
-    // ImageIO bytes from that descriptor so it never reopens a mutable path.
-    let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
-    guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-    defer { try? file.close() }
-    var info = stat()
-    guard fstat(fd, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-      info.st_size > 0, info.st_size <= encodedLimit,
-      let data = try file.read(upToCount: Int(info.st_size)), data.count == Int(info.st_size)
-    else { throw CocoaError(.fileReadCorruptFile) }
     return CGImageSourceCreateWithData(data as CFData, nil)
   }
 

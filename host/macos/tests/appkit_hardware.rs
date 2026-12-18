@@ -1493,3 +1493,5 @@ mod select;
 
 #[path = "buttons/mod.rs"]
 mod buttons;
+
+mod images;

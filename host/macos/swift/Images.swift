@@ -597,13 +597,39 @@ final class MacImageLoader {
   }
 
   private var assetWaiters: [CacheKey: [(Result<MacLoadedImage, Error>) -> Void]] = [:]
+  private var appFileReads = 0
 
-  var hasPendingLoads: Bool { !flights.isEmpty || !assetWaiters.isEmpty }
+  var hasPendingLoads: Bool { !flights.isEmpty || !assetWaiters.isEmpty || appFileReads > 0 }
+  lazy var appRoots = Self.appRoots(Bundle.main.bundleIdentifier ?? "org.exact.macos")
+
+  // Folders named by the bundle identifier, under the home directory (a sandboxed app's container).
+  static func appRoots(_ id: String) -> [String: (base: String, under: String)] {
+    [
+      "data": (NSHomeDirectory(), "/Library/Application Support/\(id)/data/"),
+      "cache": (NSHomeDirectory(), "/Library/Caches/\(id)/cache/"),
+      "tmp": (NSTemporaryDirectory(), "/\(id)/"),
+    ]
+  }
 
   func loadBundledAsset(
     _ relPath: String, pixels: CGSize, fit: UInt32 = 0, scale: CGFloat,
     done: @escaping (Result<MacLoadedImage, Error>) -> Void
   ) {
+    if relPath.utf8.starts(with: "app:/".utf8) {
+      // The app may replace its file, so each request reads it again, one at a time.
+      appFileReads += 1
+      diskQueue.async { [weak self, roots = appRoots] in
+        let result = Result {
+          let data = try ImagePixels.appFile(relPath) { roots[$0] }
+          return try Self.decodeCGImage(data, pixels: pixels, fit: fit, scale: scale)
+        }
+        DispatchQueue.main.async {
+          self?.appFileReads -= 1
+          done(result)
+        }
+      }
+      return
+    }
     let key = CacheKey(relPath, pixels, fit, bundled: true)
     if let cached = cachedImage(key) {
       done(.success(cached))
@@ -753,9 +779,10 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   func resetForRecycle(newId: UInt32, bundledSource: @autoclosure () -> String? = nil) {
     imageEdges = 0
     nodeId = newId
-    // A finished bundled raster is immutable. The new row still owns
-    // a fresh size report, even if both nodes had the same generation.
+    // A finished bundled raster is immutable, unlike a file the app wrote. The new row still
+    // owns a fresh size report, even if both nodes had the same generation.
     if kind == 1, !loadingRaster, currentImage != nil, renderedTint == nil,
+      !source.utf8.starts(with: "app:/".utf8),
       let next = bundledSource(), source.utf8.elementsEqual(next.utf8)
     {
       incarnation &+= 1
