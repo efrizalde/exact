@@ -1089,6 +1089,22 @@ fn a_url_in_a_registered_scheme_opens_its_location_cold_and_warm() {
 }
 
 #[test]
+fn a_selection_preserves_both_offsets_and_its_place_after_focus() {
+    let commands = [
+        HostCommand::Focus(9),
+        HostCommand::SelectionRange(9, [2, u32::MAX]),
+        HostCommand::Blur,
+    ];
+    assert!(commands.into_iter().flat_map(host_command_wire).eq([
+        (2, 9),
+        (66, 9),
+        (67, 2),
+        (68, u32::MAX),
+        (3, 0),
+    ]));
+}
+
+#[test]
 fn list_reveal_wire_keeps_the_row_and_distinguishes_alignment_from_signed_offsets() {
     use exact_core_engine::RevealPosition::{Align, Offset};
     let row = u32::MAX;
@@ -1211,20 +1227,4 @@ fn non_ibex_session_keeps_zero_uptime_anchor() {
     );
     session.commit_uptime_anchor(123.);
     assert_eq!(session.uptime_at_zero(), 0.);
-}
-
-#[test]
-fn a_selection_preserves_both_offsets_and_its_place_after_focus() {
-    let commands = [
-        HostCommand::Focus(9),
-        HostCommand::SelectionRange(9, [2, u32::MAX]),
-        HostCommand::Blur,
-    ];
-    assert!(commands.into_iter().flat_map(host_command_wire).eq([
-        (2, 9),
-        (66, 9),
-        (67, 2),
-        (68, u32::MAX),
-        (3, 0),
-    ]));
 }
