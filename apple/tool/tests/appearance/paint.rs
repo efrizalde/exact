@@ -262,7 +262,10 @@ fn shaped_search_match_loses_its_highlight_when_only_the_background_changes() ->
 
 fn check_paint_colours(fixture: &str, mode: &str, check: impl Fn(&Value)) -> Result<()> {
     let _lease = super::appearance_lease()?;
-    super::hourly::catalogue(true)?;
+    // The Markdown fixture builds its own session archive in both configurations.
+    if mode != "--paint-runs" {
+        super::hourly::catalogue(true)?;
+    }
     let source = paint_source(fixture)?;
     let mut device =
         Simulator::named_for_automation(&format!("paint-colours-{}", std::process::id()))?;
