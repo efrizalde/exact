@@ -351,16 +351,10 @@ pub(crate) fn run_case<T>(
     let (app, _) = roots;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let case = Case {
-        faults: Faults::default(),
+        faults: Faults::watching(&test.steps),
         settings: reloads(test).then(Arc::default),
         clock: launch_time(initial)?,
     };
-    case.faults.lock().watch_failures = test.steps.iter().any(|step| {
-        matches!(
-            step,
-            Step::ExpectNoFailures { .. } | Step::ExpectRefusal { .. }
-        )
-    });
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
         let ended = crate::close(dir.path()).map_err(|refusal| refusal.message)?;
@@ -498,7 +492,7 @@ pub fn checks_requests(steps: &[Step]) -> bool {
     steps.iter().any(|step| {
         matches!(
             step,
-            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. }
+            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. } | Step::ExpectFetch { .. }
         )
     })
 }
@@ -804,6 +798,23 @@ fn run_lines(
                 watch.observe(client, faults)?;
                 watch.report(assertions);
             }
+            Step::ExpectFetch {
+                prefix,
+                method,
+                times,
+                ..
+            } => {
+                let actual = faults.lock().releases(prefix, method);
+                if actual != u64::from(*times) {
+                    let filter = method
+                        .as_ref()
+                        .map(|m| format!(" method {m}"))
+                        .unwrap_or_default();
+                    assertions.push(format!(
+                        "fetch {prefix:?}{filter} expected {times}, got {actual}"
+                    ));
+                }
+            }
             Step::ExpectNoRequests { .. } => {
                 let issued = take_requests(client)?;
                 if !issued.is_empty() {
@@ -998,13 +1009,12 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
 }
 
 fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), String> {
-    let field = |target: &str| {
-        find(client, target)?.ok_or_else(|| format!("the Contract test found no field {target:?}"))
+    let require = |target: &str, kind: &str| {
+        find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
     };
     let event = match step {
         Step::Pick { target, paths, .. } => {
-            let node = find(client, target)?
-                .ok_or_else(|| format!("the Contract test found no file input {target:?}"))?;
+            let node = require(target, "file input")?;
             let root = fixtures.ok_or("pick needs a test file")?;
             let root = root.canonicalize().map_err(|err| err.to_string())?;
             let batch = step.span().line;
@@ -1042,9 +1052,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             ..
         } if modifiers.is_empty() && matches!(form, TapForm::Contextmenu | TapForm::Press) => {
             if *form == TapForm::Contextmenu {
-                let node = find(client, target)?.ok_or_else(|| {
-                    format!("the Contract test found no context target {target:?}")
-                })?;
+                let node = require(target, "context target")?;
                 Event::ContextMenu { node }
             } else {
                 let node = match find(client, target)? {
@@ -1057,11 +1065,11 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
         Step::Clipboard {
             target, edit, text, ..
         } if edit == "paste" => Event::Paste {
-            node: field(target)?,
+            node: require(target, "field")?,
             text: text.clone(),
         },
         Step::Key { target, .. } if is_enter(step) => Event::Enter {
-            node: field(target)?,
+            node: require(target, "field")?,
         },
         Step::Type {
             target,
@@ -1075,7 +1083,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             append,
             ..
         } => {
-            let node = field(target)?;
+            let node = require(target, "field")?;
             let text = if *append {
                 let current = read_text(client, node, target)?;
                 format!("{current}{text}")

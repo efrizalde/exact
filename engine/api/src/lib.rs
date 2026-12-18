@@ -1064,6 +1064,8 @@ pub struct WindowInsets {
     pub content: Option<SafeAreaInsets>,
     pub screen: Option<SafeAreaInsets>,
     pub frames: Option<WindowFrames>,
+    /// Geometry-only reports retain the last system scheme.
+    pub system_dark: Option<bool>,
 }
 
 /// A native host reports all four insets with the viewport before opening the

@@ -1,8 +1,10 @@
 # Reject fixtures: one per diagnostic id. Format: `id` line, then the source
 # until the next `---` line. The test asserts the compiler rejects each with
 # exactly that id (LLP 1004 D6: a reject fixture per rule).
+# contract/reference/DIAGNOSTICS.md shows the first fixture of each id; refresh
+# it with `EXACT_BLESS=1 cargo test -p contract --test behavior rejects::`.
 == contract-no-imports
-use theme from "@exact/facet-contract"
+use theme from "./theme.ts"
 component A:
   view:
     text "a"
@@ -102,10 +104,22 @@ component A:
         text "b"
 ---
 == syntax-expression-depth
+component A:
+  derive d = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  view:
+    text "a"
+---
+== syntax-expression-depth
 component A
   derive d = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
   view
     text "a"
+---
+== syntax-unquoted-length
+component A:
+  view:
+    column width=10foo:
+      text "a"
 ---
 == syntax-unquoted-length
 component A
@@ -158,6 +172,14 @@ component Label:
     accent: string
   view:
     text accent
+---
+== syntax-writes-clause
+component A:
+  state n = 1
+  action bump writes n:
+    n = 2
+  view:
+    text "a"
 ---
 == syntax-writes-clause
 # An action's effects are inferred from its body (LLP 1035.005.000 D1).
@@ -221,6 +243,13 @@ type Item = {
 component A
   state items = [Item(id="a")] persist
   view
+    text "a"
+---
+== syntax-persist-derive
+component A:
+  state x = 1
+  derive d = x persist
+  view:
     text "a"
 ---
 == syntax-persist-derive
@@ -296,6 +325,16 @@ component A:
     text "a"
 ---
 == contract-task-body
+component A:
+  state n = 1
+  action tick:
+    n = n + 1
+  task t mount:
+    later(60, tick)
+  view:
+    text "a"
+---
+== contract-task-body
 component A
   state n = 1
   action tick
@@ -303,6 +342,16 @@ component A
   task t mount
     later(60, tick)
   view
+    text "a"
+---
+== syntax-task-start
+component A:
+  state n = 1
+  action tick:
+    n = n + 1
+  task t:
+    after(60, tick)
+  view:
     text "a"
 ---
 == syntax-task-start
@@ -450,6 +499,13 @@ component A:
     text `${n}`
 ---
 == contract-style-literal
+style Card:
+  padding=16 gap=n
+component A:
+  view:
+    text "a"
+---
+== contract-style-literal
 style Card
   padding=16 gap=n
 component A
@@ -524,6 +580,18 @@ component Label:
     text text color=accent
 ---
 == syntax-provide-in-view
+component App:
+  view:
+    column:
+      provide accent = "#fff":
+        Label()
+component Label:
+  inject:
+    accent: string
+  view:
+    text accent
+---
+== syntax-provide-in-view
 # `provide` is a component section (LLP 1035.005.000 D9).
 component App
   view
@@ -565,11 +633,24 @@ component A:
     text `${f(1)}`
 ---
 == syntax-expected-step
+test "t":
+  jump "a"
+component A:
+  view:
+    text "a"
+---
+== syntax-expected-step
 test "t"
   jump "a"
 component A
   view
     text "a"
+---
+== syntax-empty-block
+component A:
+  view:
+    if true:
+    text "always"
 ---
 == syntax-empty-block
 component A
@@ -588,6 +669,15 @@ component A:
 component A:
   props:
     callback: actionable
+  view:
+    text "a"
+---
+== syntax-duplicate-declaration
+component A:
+  props:
+    a: string
+  props:
+    b: string
   view:
     text "a"
 ---
@@ -622,6 +712,13 @@ component A
   slot
   view
     children
+---
+== syntax-contract-block
+component A:
+  contract:
+    has text "first"
+  view:
+    text "a"
 ---
 == syntax-contract-block
 # Assertions belong in `test` blocks beside the app (LLP 1017 P7, 1035.005.000 D8).
@@ -781,7 +878,6 @@ component A
   view
     text `${viewport.depth}`
 ---
----
 == bake-page-field
 # LLP 1069.000 D2: the runner cannot fill an unknown page field.
 type Page = {
@@ -791,7 +887,6 @@ component A
   resource page = exactPage() as shape Page
   view
     text (page.focused ? "yes" : "no")
----
 ---
 == lower-scheme-color
 # LLP 1069.000 D1: a colour branches on the system's scheme; `light-dark()` does it.
@@ -898,7 +993,6 @@ type Entry = {
 component App:
   view:
     text "home"
-
 ---
 == lower-navigate-root
 component A:
@@ -939,6 +1033,13 @@ component A
             text e.url
 ---
 == syntax-continuation-indent
+component A:
+  view:
+    column gap=8:
+      text "a"
+    width=40
+---
+== syntax-continuation-indent
 # LLP 1035.005 D1: an element's attributes continue only on lines deeper
 # than the element's; at its own depth `width=` is neither a child nor a
 # continuation.
@@ -970,7 +1071,11 @@ component Row
   view
     button press=pick(item.id)
       text item.id
-
+---
+== syntax-named-argument
+component App:
+  view:
+    canvas surface=world(seed: 7)
 ---
 == syntax-named-argument
 component App
@@ -1250,6 +1355,13 @@ component A:
     text "a"
 ---
 == syntax-keyframe-selector
+keyframes grow:
+  halfway opacity=1
+component A:
+  view:
+    text "a"
+---
+== syntax-keyframe-selector
 keyframes grow
   halfway opacity=1
 component A
@@ -1303,11 +1415,23 @@ component A:
     text xs.map((a, a) => a).join(",")
 ---
 == syntax-method-call
+component A:
+  resource xs = xs() as shape number[]
+  view:
+    text xs.reduce(x => x * 2).toString()
+---
+== syntax-method-call
 # A method Contract does !have: `reduce` is computed in the data source.
 component A
   resource xs = xs() as shape number[]
   view
     text xs.reduce(x => x * 2).toString()
+---
+== syntax-method-form
+component A:
+  state s = " a "
+  view:
+    text trim(s)
 ---
 == syntax-method-form
 # LLP 1116.015 D2: a roster function is called on its value, `s.trim()`.
@@ -1324,12 +1448,27 @@ component A
     text toString(length(xs))
 ---
 == syntax-method-shadowed
+fn trim(s: string) -> string = "x"
+component A:
+  state s = " a "
+  view:
+    text s.trim()
+---
+== syntax-method-shadowed
 # LLP 1116.016 D2: a method call is the built-in, which a `fn` of its name would capture.
 fn trim(s: string) -> string = "x"
 component A
   state s = " a "
   view
     text s.trim()
+---
+== syntax-list-type
+type S = {
+  xs: list<number>,
+}
+component A:
+  view:
+    text "a"
 ---
 == syntax-list-type
 # LLP 1116.015 D2: a list type is `T[]`.
@@ -1339,6 +1478,13 @@ type S = {
 component A
   view
     text "a"
+---
+== syntax-map-view
+component A:
+  resource xs = xs() as shape string[]
+  view:
+    column:
+      map(xs, x => text x)
 ---
 == syntax-map-view
 # The JSX habit: children repeat with `for`.
@@ -1355,6 +1501,13 @@ component A
   view
     column
       xs.map(x => text x)
+---
+== syntax-view-keyword
+component A:
+  state n = 0
+  view:
+    when n > 0:
+      text "a"
 ---
 == syntax-view-keyword
 # LLP 1116.015 D1: a view chooses with `if`, !`when`.
@@ -1380,6 +1533,17 @@ component A:
     text label
 ---
 == syntax-else-keyword
+component A:
+  state n = 0
+  action a:
+    if n > 0:
+      n = 1
+    else when n < 0:
+      n = 2
+  view:
+    text "a" press=a
+---
+== syntax-else-keyword
 # `else when` is not a construct: `else if` here.
 component A
   state n = 0
@@ -1390,6 +1554,12 @@ component A
       n = 2
   view
     text "a" press=a
+---
+== syntax-callback-view
+component A:
+  resource xs = xs() as shape string[]
+  view:
+    text xs.map(x => text x).join("")
 ---
 == syntax-callback-view
 component A
@@ -1695,6 +1865,16 @@ component A:
     audio "assets/a.mp3" seekforward=skip
 ---
 == contract-sequence-body
+component A:
+  state on = false
+  action go:
+    on = true
+  sequence s when on:
+    every(100, go)
+  view:
+    text "a"
+---
+== contract-sequence-body
 # LLP 1125 D2: a sequence holds one `play(...)`, !a task's schedule.
 component A
   state on = false
@@ -1871,6 +2051,16 @@ component A
     text m.state
 ---
 == syntax-expected-statement
+component A:
+  state on = false
+  action play:
+    on = true
+  action toggle:
+    play
+  view:
+    button "t" press=toggle
+---
+== syntax-expected-statement
 # Another action is called with its parentheses: `play()`.
 component A
   state on = false
@@ -1972,7 +2162,6 @@ component A:
   view:
     iframe "https://example.com" partition="work" apple.inactiveSchedulingPolicy = "sometimes"
 ---
-
 == lower-timer-wait
 component App:
   state count = 0
@@ -2181,10 +2370,30 @@ component App:
 type G = {
   phase: string,
 }
+component A:
+  state urls = ["a"]
+  resource got = receive(u) for u in urls with "x" as shape G
+  view:
+    text "a"
+---
+== syntax-resource-for-with
+type G = {
+  phase: string,
+}
 component A
   state urls = ["a"]
   resource got = receive(u) for u in urls with "x" as shape G
   view
+    text "a"
+---
+== syntax-resource-for-else
+type G = {
+  phase: string,
+}
+component A:
+  state urls = ["a"]
+  resource got = receive(u) for u in urls as shape G else empty()
+  view:
     text "a"
 ---
 == syntax-resource-for-else

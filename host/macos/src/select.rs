@@ -139,6 +139,7 @@ selection_flags! {
         pinned_headers: true,
         grouped_rows: true,
         viewport: true,
+        system_scheme: true,
         window_content_insets: true,
         screen_insets: true,
         native_chain: true,
@@ -485,7 +486,9 @@ pub(crate) fn select_with_modules(
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
-    let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
+    let system_scheme = selection::reads_resource(plan, "exactViewport", &["prefersColorScheme"]);
+    let viewport =
+        system_scheme || window_content_insets || screen_insets || selection::appkit_viewport(plan);
     let mouse_press = plan.takes_mouse_record();
     let has_style = |id: StyleId| {
         plan.bindings
@@ -708,6 +711,7 @@ pub(crate) fn select_with_modules(
         scroll,
         virtual_lists,
         viewport,
+        system_scheme,
         window_content_insets,
         screen_insets,
         native_chain: selection::native_chain(plan),
@@ -716,14 +720,7 @@ pub(crate) fn select_with_modules(
             && exact_core_plan::native_tables::opening_viewport_cover(plan),
         keep_running: config.window.keep_running,
         accessory: config.accessory,
-        window_name: plan.resources.iter().any(|row| {
-            plan.str(row.source) == exact_plan::page::SOURCE
-                && plan
-                    .type_(row.ty)
-                    .fields
-                    .iter()
-                    .any(|id| plan.str(plan.field(id).name) == "name")
-        }),
+        window_name: selection::reads_resource(plan, exact_plan::page::SOURCE, &["name"]),
         window_page: plan
             .resources
             .iter()

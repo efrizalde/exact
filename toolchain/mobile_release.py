@@ -430,7 +430,9 @@ def require_simple_app(info, signed, entries):
           "use an externally signed archive for additional capabilities")
     check(not any(n.startswith(("PlugIns/", "Watch/", "Frameworks/", "AppClips/"))
                   or n.endswith(".dylib") or any(p.endswith((".framework", ".appex", ".app"))
-                  for p in Path(n).parts) for n in entries), "nested code requires an external archive")
+                  for p in Path(n).parts) for n in entries),
+          "The simple iOS archive cannot contain nested code. Use ios-archive to import an "
+          "externally signed App Store archive or ios-payload to build an unsigned IPA for AppDrop signing.")
     check(info.get("DTPlatformName") == "iphoneos" and info.get("DTPlatformBuild")
           and info.get("DTXcode") and info.get("DTSDKName", "").startswith("iphoneos")
           and info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconName"),

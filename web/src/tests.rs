@@ -59,6 +59,45 @@ fn source_to_document_and_provenance() {
 }
 
 #[test]
+fn icons_and_install_manifest_publish_with_or_without_an_empty_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let request = options(app, &app.join("site"));
+    std::fs::copy(hello().join("app.contract"), app.join("app.contract")).unwrap();
+    std::fs::create_dir(app.join("assets")).unwrap();
+    let icon = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    std::fs::write(app.join("assets/icon.svg"), icon).unwrap();
+    let publish = |web: serde_json::Value| {
+        let manifest = json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "start_url": "/",
+            "icons": [{"src": "assets/icon.svg"}],
+            "host": {"web": web},
+        });
+        std::fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        prepare(&request).unwrap().files
+    };
+    let files = publish(json!({}));
+    let empty = publish(json!({"head": []}));
+    assert!(
+        files == empty,
+        "omitted head produced {:?}, empty head produced {:?}",
+        files.keys(),
+        empty.keys()
+    );
+
+    let html = std::str::from_utf8(&files["index.html"]).unwrap();
+    let href = |rel: &str| {
+        let prefix = format!(r#"rel="{rel}" href="/"#);
+        let (_, url) = html.split_once(&prefix).unwrap();
+        url.split_once('"').unwrap().0
+    };
+    assert_eq!(files[href("icon")], icon);
+    let install: serde_json::Value = serde_json::from_slice(&files[href("manifest")]).unwrap();
+    assert_eq!(install["icons"][0]["src"], format!("/{}", href("icon")));
+}
+
+#[test]
 fn handler_refusal_names_command_range_and_fix_and_preserves_output() {
     let temp = tempfile::tempdir().unwrap();
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/active");

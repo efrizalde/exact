@@ -1185,15 +1185,14 @@ fn ask<E: Carries + Resolved + Provenance>(
         if let Some(faults) = faults {
             for work in state.take_test_work() {
                 let ticket = work.capability.ticket;
+                let mut table = faults.lock();
                 if !state.test_live(ticket) {
+                    table.cancelled(&work);
                     continue;
                 }
-                if faults
-                    .lock()
-                    .deliver(&work.url, Some(&work.method), |reply| {
-                        state.test_delivery(ticket, reply)
-                    })
-                {
+                if table.deliver(&work.url, Some(&work.method), |reply| {
+                    state.test_delivery(ticket, reply)
+                }) {
                     fetched = true;
                 } else {
                     state.release_test_work(work);

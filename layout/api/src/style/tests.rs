@@ -119,6 +119,23 @@ fn restyling_keeps_child_and_text_reads_separate_through_rollback() {
 }
 
 #[test]
+fn anonymous_text_inherits_orientation_after_a_style_change() {
+    let mut tree = SimpleTree::default();
+    let mut grid = BoxStyle {
+        display: Display::Grid,
+        ..Default::default()
+    };
+    grid.writing.mode = WritingMode::VerticalLr;
+    let root = tree.insert(None, grid.clone());
+    tree.set_text(root, "X".into());
+    let text = root.anonymous_text();
+    assert_eq!(tree.style(text).text_orientation, TextOrientation::Mixed);
+    grid.text_orientation = TextOrientation::Sideways;
+    tree.set_style_local(root, grid, &mut Vec::new());
+    assert_eq!(tree.style(text).text_orientation, TextOrientation::Sideways);
+}
+
+#[test]
 fn box_children_restarts_a_text_scan_after_replacement() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, BoxStyle::default());

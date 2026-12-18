@@ -4532,8 +4532,8 @@ exact verify: Check hostless app facts and print a receipt.
 Usage: exact verify [--depth <integer>] [--states <integer>] [--merge <string>] [--handle]
 
 Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. Authored tests in app.test.contract
-use `at`, `before data`, inputs, `expect no requests`, and `expect request`.
+Exhaustive walks merge and cut no paths. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method METHOD] times == N`.
 Fresh sessions replay counterexamples. Long walks return a wait handle.
 
 Hosts: none; it takes no host.

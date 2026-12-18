@@ -223,6 +223,18 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the calculation table, and sequences over 256 expanded actions.
   [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
+
+  A named load handler that waits for fonts may iterate pairs of literal
+  track limits with nested `forEach` calls. The minimum list extends the
+  maximum list. Entries are `auto`, `min-content`, `max-content` or
+  integer lengths from 0 px to 65,535 px. The handler appends the current
+  limits to each original ID, writes a single `minmax()` track on rows or
+  columns, then checks each generated ID. Count all three operations per
+  target toward the 256-action limit. Preserve the order of writes and
+  checks and require a unique ID for every check. Refuse ID and attribute
+  selectors, later-sibling dependencies and a preexisting harness log.
+  Keep local names distinct and preserve the bindings of `document`,
+  `checkLayout` and `done`.
 - **Intrinsic flex sizes.** A script may iterate one literal class
   with `for (const item of document.querySelectorAll(".class"))` and finish
   with `checkLayout` on that class. The loop may read `offsetWidth` or
@@ -294,7 +306,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,
   including an out-of-flow box, separates runs. Runs made entirely of document
   whitespace are suppressed.
-- **Vertical baseline alignment.** A vertical line with a positive, even
+- **Vertical baseline alignment.** The inherited `text-orientation: sideways`
+  uses the alphabetic baseline without changing the writing mode or direction.
+  Verify Ahem before measuring the ascent. In a vertical grid, a missing
+  horizontal baseline then comes from the bottom border edge.
+  [CSS Writing Modes 4 §4.2](https://www.w3.org/TR/css-writing-modes-4/#text-baselines)
+
+  With `text-orientation: mixed`, a vertical line with a positive, even
   integer pixel line height has a central baseline halfway across the line.
   The converter can pass that height and baseline to the solver without
   measuring the word's advance. Each line must contain a single word of
@@ -367,12 +385,18 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSS 2 §10.3.9–10](https://www.w3.org/TR/CSS22/visudet.html#inlineblock-width)
 - **Offsets inside floated grids.** An unstyled paragraph of plain text can
   move following floats without changing their local geometry. The solver
-  can leave the paragraph text unmeasured when every following box is a
-  relatively positioned grid float with a fixed inline size. The checker
-  may observe border-box sizes on a grid or its direct children and child
-  offsets relative to that grid. The root, body and any empty blocks before
-  the paragraph must be unstyled. All use the default writing mode. Generated
-  boxes, absolute or fixed positioning and scripted mutations exclude this case.
+  can leave the paragraph text unmeasured when the checker observes only
+  border-box sizes on a relatively positioned grid float and its direct
+  children or child offsets relative to that grid. The root and any empty
+  blocks before the paragraph must be unstyled. Generated boxes and absolute
+  or fixed positioning exclude this case.
+
+  For static checks, require an unstyled body and fixed inline sizes in
+  the default writing mode. For track edits, the body may set margins and
+  each grid must have an automatic inline size and a fixed block size.
+  The paragraph cannot change the available width or the track limits.
+  Allow breaks that clear both sides. Only the grids may receive track
+  edits and checks. Check all expectation attributes for locality up front.
   Both browser documents keep the paragraph and must fit the viewport.
   [CSS 2 §9.5](https://www.w3.org/TR/CSS22/visuren.html#floats) ·
   [CSSOM View §7](https://www.w3.org/TR/cssom-view-1/#extensions-to-the-htmlelement-interface)

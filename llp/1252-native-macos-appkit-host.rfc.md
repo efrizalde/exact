@@ -1053,9 +1053,21 @@ The worker selects the opening style at build time. A direct session asks Core a
 
 For the optional document edges in LLP 1263.000 D2, convert `NSWindow.contentLayoutRect` from window coordinates into the content view and account for its flipped axis. Read `NSScreen.safeAreaInsets` directly from the window’s current display. Observe the content rectangle only for a window read and display changes only for a screen read. Schedule a layout on notification. Send the settled edges with the session view sample in one direct call or one queued event. A detached source withdraws its value. Skip identical samples and retry a refused enqueue.
 
-The session view supplies all four edges from `NSView.safeAreaInsets`. Observe changes to schedule layout even when the bounds stay fixed. At startup and during layout, send size, font and edges together through the session’s `resize_with_insets` entry point. Skip a sample equal to the last accepted one. A refused sample remains eligible for retry. Open once the first report succeeds. Resample before leaving layout if opening first reveals cover. This lets content such as the shop header use `env(safe-area-inset-top)` without measuring a title bar or toolbar.
+The session view supplies all four edges from `NSView.safeAreaInsets`. Observe changes to schedule layout even when the bounds stay fixed. At startup and during layout, send size, font and edges together. Use the session’s `resize_with_insets` entry point unless the sample also carries document edges or the system scheme. Skip a sample equal to the last accepted one. A refused sample remains eligible for retry. Open once the first report succeeds. Resample before leaving layout if opening first reveals cover. This lets content such as the shop header use `env(safe-area-inset-top)` without measuring a title bar or toolbar.
 
 Select this observer for a local or window read of the safe area or any of its five layout regions (LLP 1263.000 D2). A region can depend on the safe area even when the style has no explicit safe-area read. Select the observer for any safe edge of `exactViewport()` even without a fit or style declaration. Check fixed-size changes with `mail::viewport_edges_without_fit_or_style_reads`. A window can have additional insets at a fixed size with its ordinary title bar. Leave the window style alone unless the fit requests cover. Inspect the style expression’s string operands, including conditional branches. Text labels and keyboard-only reads do not select the observer. A name supplied entirely at runtime requires an explicit fit to select reporting. Check selection in `inset_reads_select_appkit_samples_without_changing_window_style` and vary the insets in both `header_search` window tests.
+
+A read of `exactViewport().prefersColorScheme` alone selects viewport reports. Observe
+`NSApp.effectiveAppearance` before opening and on changes, even at a fixed size
+(LLP 1069.000 D1). Window and view overrides affect painting only. While
+`NSApp.appearance` is set, keep the last system reading or the initial light
+default. Sample again when the application clears its override.
+
+Send the scheme with the same size and edges in one direct or queued report.
+Update only bit 4 of the preferences. A full queue leaves the sample pending
+and delays open. Release the observer when the session retires.
+`appkit_reports_the_system_scheme_under_window_overrides` exercises these
+changes in a fixed-size window.
 
 Plans without viewport support and the size-only local origin archive retain the size callback. They install no observer.
 

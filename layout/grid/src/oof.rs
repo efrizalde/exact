@@ -7,8 +7,8 @@ use crate::no_std_prelude::*;
 impl GridBaselines {
     fn export(&self, rows: &AxisSizing, start: LayoutUnit) -> Baselines {
         let line = |row, last, fallback| {
-            let first = self.shared[1].get(&row);
-            let end = self.shared_last[1].get(&row);
+            let first = self.shared[1][0].get(&row);
+            let end = self.shared[1][1].get(&(row + 1));
             if first.is_none() && end.is_none() {
                 return fallback;
             }
@@ -124,34 +124,37 @@ impl GridFrame {
                 !f.out_of_flow.is_empty(),
             )
         });
-        let writing = self.geometry.as_ref().unwrap().writing;
+        let parent = self.geometry.as_ref().unwrap();
+        let writing = parent.writing;
         let size = logical_size(writing, f_size);
         let row = self.range(item, 1);
         let column = self.range(item, 0).start;
         let mut offset = core::array::from_fn(|axis| geometry.offset(axis, size[axis]));
         for axis in 0..2 {
-            let Some((b, use_end)) = geometry.baseline(writing, axis, size[axis], f_baselines)
+            let Some((b, use_end)) = geometry.baseline(parent, axis, size[axis], f_baselines)
             else {
                 continue;
             };
-            let track = self.range(item, axis);
-            if !use_end {
-                if let Some(&shared) = self.baselines.shared[axis].get(&track.start) {
-                    offset[axis] = geometry.origin[axis] + shared - i64::from(b.raw());
-                }
+            let (side, line) = sharing_edge(self.range(item, axis), use_end);
+            let Some(&distance) = self.baselines.shared[axis][side].get(&line) else {
+                continue;
+            };
+            let shared = if use_end {
+                i64::from(geometry.size[axis].raw()) - distance
             } else {
-                let key = track.end.saturating_sub(1);
-                if let Some(&shared_descent) = self.baselines.shared_last[axis].get(&key) {
-                    offset[axis] = geometry.origin[axis] + i64::from(geometry.size[axis].raw())
-                        - shared_descent
-                        - i64::from(b.raw());
-                }
-            }
+                distance
+            };
+            offset[axis] = geometry.origin[axis] + shared - i64::from(b.raw());
         }
         let first = (row.start, column);
         let last = (row.end, column);
         let [start, end] = f_baselines
-            .for_export(writing.mode, style.writing.mode, size[1])
+            .for_export(
+                writing.mode,
+                parent.text_orientation,
+                style.writing.mode,
+                size[1],
+            )
             .map(|b| unit(offset[1] + i64::from(b.raw())));
         if self.baselines.first.is_none_or(|(key, _)| first < key) {
             self.baselines.first = Some((first, start));

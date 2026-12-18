@@ -733,12 +733,15 @@ class Products(unittest.TestCase):
         self.assertIn("signing", result["pending"])
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             release.sign_apple(root, meta, self.root, self.root)
-        for path in ("embedded.mobileprovision", "_CodeSignature/CodeResources",
-                     "Frameworks/Unknown.framework/Other", "PlugIns/Extra.appex/Extra"):
+        nested = "nested code.*ios-archive.*externally signed App Store.*ios-payload.*unsigned IPA.*AppDrop"
+        for path, reason in (("embedded.mobileprovision", "unsigned"),
+                             ("_CodeSignature/CodeResources", "unsigned"),
+                             ("Frameworks/Unknown.framework/Other", nested),
+                             ("PlugIns/Extra.appex/Extra", nested)):
             extra = app / path
             extra.parent.mkdir(exist_ok=True, parents=True)
             extra.write_bytes(b"extra")
-            with self.assertRaises(ValueError, msg=path):
+            with self.assertRaisesRegex(ValueError, reason, msg=path):
                 self.preview(root, meta)
             extra.unlink()
         (app / "Info.plist").write_bytes(plist(dict(info, DTPlatformName="iphonesimulator")))

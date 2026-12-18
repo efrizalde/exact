@@ -1391,6 +1391,7 @@ impl Build<'_, '_, '_> {
                                     Display::Contents
                                 },
                                 writing: computed.style.writing,
+                                text_orientation: computed.style.text_orientation,
                                 ..Default::default()
                             },
                         );

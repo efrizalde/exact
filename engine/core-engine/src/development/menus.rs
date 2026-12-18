@@ -1,4 +1,4 @@
-//! The active surface for authored taps and auto menus (LLP 1021).
+//! The active surface for authored taps, dialog commands and auto menus (LLP 1021).
 //! The menu stays mounted while closed.
 use super::{CoreEngine, DataPath, Event, EventKind, Kind, StringProperty, Verdict, Write};
 use exact_core::scene_delta::{columns::Value, Properties, ReaderProjection, Text, TextNode};
@@ -118,13 +118,14 @@ impl<'a> Surface<'a> {
             })
     }
 
-    fn target(&self, name: &Text) -> Option<TextNode> {
-        let mut matches = (0..self.reader.len())
+    fn named<'b>(&'b self, name: &'b Text) -> impl Iterator<Item = TextNode> + 'b {
+        (0..self.reader.len())
             .filter_map(|i| self.reader.node_at(i))
-            .filter(|row| {
-                row.properties.string(StringProperty::Id).as_ref() == Some(name)
-                    && self.contains(row.id)
-            });
+            .filter(|row| row.properties.string(StringProperty::Id).as_ref() == Some(name))
+    }
+
+    fn target(&self, name: &Text) -> Option<TextNode> {
+        let mut matches = self.named(name).filter(|row| self.contains(row.id));
         let root = matches.next()?;
         (matches.next().is_none() && auto_menu(&root.properties)).then_some(root)
     }
@@ -240,11 +241,35 @@ where
             return Some(Verdict::Accepted);
         }
         let set = columns.as_ref()?;
-        if nonempty(set.get(PropId::Commandfor as u16)).is_some() {
-            return None;
+        let from = self.surface(&reader, id);
+        if let Some(name) = nonempty(set.get(PropId::Commandfor as u16)) {
+            let command = nonempty(set.get(PropId::Command as u16))?;
+            if !command.with_str(|s| matches!(s, "show-modal" | "close" | "request-close")) {
+                return None;
+            }
+            let dialog = from
+                .dialog
+                .and_then(|slot| reader.get(slot))
+                .filter(|row| row.properties.string(StringProperty::Id).as_ref() == Some(name))
+                .or_else(|| {
+                    from.named(name)
+                        .find(|row| !self.covers(row.id, row.number))
+                })?;
+            let input = exact_engine_api::DialogInput {
+                command: Some(command.try_string().ok()?),
+                name: name.try_string().ok()?,
+                dialog: dialog.number,
+                generation: dialog.mount_generation,
+                top: from.modal.map(str::to_owned),
+            };
+            // Earlier showModal and close calls have already updated the live stack.
+            self.take_terminal_dialog_change();
+            return Some(self.dispatch_dialog(id, &input, writes, |engine| {
+                engine.covers(id, button.number)
+            }));
         }
         let name = nonempty(set.get(PropId::Popovertarget as u16))?;
-        let root = self.surface(&reader, id).target(name)?;
+        let root = from.target(name)?;
         let has_press = session.handler(id, EventKind::Press).is_some();
         if !matches!(
             self.view.sites.site(session.core(), id),

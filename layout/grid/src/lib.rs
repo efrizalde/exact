@@ -118,8 +118,16 @@ enum Pending {
 struct GridBaselines {
     first: Option<((usize, usize), LayoutUnit)>,
     last: Option<((usize, usize), LayoutUnit)>,
-    shared: [BTreeMap<usize, i64>; 2],
-    shared_last: [BTreeMap<usize, i64>; 2],
+    /// Distance from a grid line, by axis and alignment edge.
+    shared: [[BTreeMap<usize, i64>; 2]; 2],
+}
+
+fn sharing_edge(span: core::ops::Range<usize>, end: bool) -> (usize, usize) {
+    if end {
+        (1, span.end)
+    } else {
+        (0, span.start)
+    }
 }
 
 struct LaidOutItem {
@@ -792,8 +800,16 @@ impl GridFrame {
                 && !logical_edges(parent.writing, style.margin)[axis].contains(&LengthValue::Auto)
                 && !cyclic_baseline(style, child_axis, lines, last, calc)
             {
-                let group =
-                    |size| lines.in_axis(parent.writing, axis, style.writing.mode, size, last);
+                let group = |size| {
+                    lines.in_axis(
+                        parent.writing,
+                        parent.text_orientation,
+                        axis,
+                        style.writing.mode,
+                        size,
+                        last,
+                    )
+                };
                 let (min, end) = group(min_content);
                 let (max, _) = group(max_content);
                 let distances = if end {
@@ -1021,7 +1037,7 @@ impl GridFrame {
             .arena
             .with(id, |f| (logical_size(parent.writing, f.size), f.baselines));
         for (axis, sz) in size.into_iter().enumerate() {
-            let Some((b, use_end)) = geometry.baseline(parent.writing, axis, sz, lines) else {
+            let Some((b, use_end)) = geometry.baseline(parent, axis, sz, lines) else {
                 continue;
             };
             let track = self.range(item, axis);
@@ -1045,19 +1061,12 @@ impl GridFrame {
                 geometry.safe[axis] = true;
                 continue;
             }
-            let (group, key, distance) = if use_end {
-                (
-                    &mut self.baselines.shared_last[axis],
-                    track.end.saturating_sub(1),
-                    sz - b,
-                )
-            } else {
-                (&mut self.baselines.shared[axis], track.start, b)
-            };
-            let margin = geometry.margin[axis][usize::from(use_end)].unwrap_or_default();
+            let (side, line) = sharing_edge(track, use_end);
+            let distance = if use_end { sz - b } else { b };
+            let margin = geometry.margin[axis][side].unwrap_or_default();
             let extent = i64::from(distance.raw()) + i64::from(margin.raw());
-            group
-                .entry(key)
+            self.baselines.shared[axis][side]
+                .entry(line)
                 .and_modify(|cur| *cur = (*cur).max(extent))
                 .or_insert(extent);
         }

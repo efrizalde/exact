@@ -319,7 +319,8 @@ record_variants! {
         ExpectSound { src, present, at, gain, ends, playback_rate, pan, by, span },
         ExpectMediaSession { field, value, span }, ExpectMediaSessionAction { action, present, span },
         Midi { step, span }, ExpectWakelock { held, span },
-        Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
+        Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectFetch { prefix, method, times, span },
+        ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
     }
 }
 impl VisitSpans for crate::FetchFailure {
@@ -636,6 +637,7 @@ impl Step {
             | Step::ExpectMediaSessionAction { span, .. }
             | Step::Perf { span, .. }
             | Step::ExpectPerf { span, .. }
+            | Step::ExpectFetch { span, .. }
             | Step::ExpectRequest { span, .. }
             | Step::ExpectNoRequests { span }
             | Step::ExpectNoFailures { span } => *span,

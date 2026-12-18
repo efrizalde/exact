@@ -129,13 +129,15 @@ python3 -B toolchain/mobile_worker.py ios-payload apps/shop \
   --version 1.0.1 --build-number 1 --out "${out:?}/shop-payload"
 ```
 
-This produces an unsigned arm64 device IPA for later signing. The payload
-is unsuitable for installation or store submission as it stands. Account
-Notes needs host support before it can use this route.
+Use `ios-payload` to prepare an [AppDrop preview](#choose-a-service), even
+if the app embeds frameworks. It produces an unsigned arm64 device IPA
+for service signing. This command does not take `--icon` or `--privacy`.
+You cannot install the unsigned IPA or use it for store export.
+Account Notes needs host support before it can use this route.
 
-For a single app with basic entitlements, start in the trusted checkout.
-Set `app` to the app directory. Supply an opaque 1024 by 1024 PNG and a
-privacy manifest reviewed for your app and dependencies.
+Use `ios` for a single app with basic entitlements and no nested code.
+In the trusted checkout, set `app` to the app directory. Supply an opaque
+1024 by 1024 PNG and a privacy manifest reviewed for your app and dependencies.
 
 ```sh
 python3 -B toolchain/mobile_worker.py ios "$app" --icon "$icon" \
@@ -146,8 +148,9 @@ This uses Xcode to package the prelinked arm64 app and compile the icon.
 Inspect `App.xcarchive` and the matching dSYM before approving the input.
 Use `--rehearsal` for example IDs. Such an archive can be inspected only.
 
-For additional capabilities, supply an existing distribution-signed
-device `.xcarchive` from your trusted build instead. Include one signed
+For App Store distribution with embedded frameworks, extensions or
+additional capabilities, use `ios-archive` to import a distribution-signed
+device `.xcarchive` from your trusted build. Include one signed
 application, its Exact `hello.plan`, a compiled app icon, a reviewed
 privacy manifest and its matching dSYM. Include `launch.exls` when the
 compiler emits it. Check the compiled plan against the known source revision.

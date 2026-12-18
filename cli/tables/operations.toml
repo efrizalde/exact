@@ -1932,8 +1932,8 @@ verb = "verify"
 summary = "Check hostless app facts and print a receipt."
 description = """
 Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. Authored tests in app.test.contract
-use `at`, `before data`, inputs, `expect no requests`, and `expect request`.
+Exhaustive walks merge and cut no paths. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method METHOD] times == N`.
 Fresh sessions replay counterexamples. Long walks return a wait handle."""
 handler = "crate::ops::verify::verify"
 flags = [

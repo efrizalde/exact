@@ -113,6 +113,24 @@ describe('public-hygiene helpers', () => {
     const generated = '# CLI\n\nMentions LLP 1172.025 and owners.toml.\n\n- [ ] Stray task\n';
     expect(findHygieneProblems(generated, '@main/cli/REFERENCE.md').map(p => p.kind)).toEqual(['todo-checkbox']);
   });
+
+  test('the compiler reference allows design citations in reports and checks the surrounding guide', () => {
+    const page = [
+      'See LLP 1024.',
+      '```text',
+      '3:57 [lower-native-attr] message (LLP 1024 D1)',
+      '```',
+      'Run EXACT_BLESS.',
+      '```contract',
+      '// LLP 1024',
+      '```',
+    ].join('\n');
+    expect(findHygieneProblems(page, '@main/contract/reference/DIAGNOSTICS.md').map(p => [p.kind, p.line])).toEqual([
+      ['llp-citation', 1],
+      ['internal-harness', 5],
+      ['llp-citation', 7],
+    ]);
+  });
 });
 
 describe('published Exact Docs hygiene', () => {

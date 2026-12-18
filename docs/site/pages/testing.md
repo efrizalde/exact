@@ -56,6 +56,7 @@ A step finds a node by its `testId`. Give each control and each value you check 
 | `expect tree has "id"`, `expect tree missing "id"` | Checks that the node is or is not on screen. |
 | `expect state name == value` | Checks a state, derive or resource. `>=` and `<=` also work. |
 | `expect disabled "id"`, `expect enabled "id"` | Checks a control's `disabled`. |
+| `expect fetch "prefix" method PATCH times == 1` | Counts matching requests since the test began, including across reloads. Omit `method PATCH` to count every method. |
 | `expect request PATCH "url" {…}`, `expect no requests` | Checks the request the last input sent, or that it sent none. |
 | `fail fetch "url" times 1` | Fails the next matching request, as a lost connection does. |
 
@@ -81,6 +82,16 @@ test "A lost connection shows the error":
   expect tree has "error"
   expect tree missing "title"
 ```
+
+To check that opening a note sends no PATCH requests, filter by method. The two GETs for the list and the note can still run.
+
+```contract-test
+test "Opening a note sends no edits":
+  at "/notes/1"
+  expect fetch "https://notes.example/notes/1" method PATCH times == 0
+```
+
+A request counts as soon as the app sends it, even if it gets no answer, fails or is cancelled. You can read the count before or after `expect request` without changing what either check sees.
 
 The [Notes tests](../../@main/apps/notes/app.test.contract) check the body of each save request with `expect request` and retry after a failed read.
 
@@ -120,7 +131,7 @@ Add `--json` for each test's inputs, failures, injected replies and checkpoint. 
 
 Each claim is `held`, `false` or `unknown`. The verdict is `verified (hostless)` only when no claim is false and none is unknown. An unknown claim names what would decide it, and a false one carries a counterexample: the inputs from launch and a failing test you can add to `app.test.contract`. Either one makes the command exit with status 1.
 
-`exact verify` also picks up every test in `app.test.contract` that contains `expect request` or `expect no requests`, and lists each one as a claim. For `exact verify` to confirm such a test, it must start with `before data`, use only `at`, `tap` and `type` steps, and end with a `tap` immediately before the request assertion. Keep multi-step `answer fetch` tests that also assert `expect request` in a separate `*.test.contract` file so they do not leave `unknown` claims in `exact verify`.
+`exact verify` also runs each test in `app.test.contract` as a separate claim. Each test starts with fresh counts and runs its own steps, even when the walk has a lower depth limit.
 
 The walk stops at 6 inputs after an open and 400 states. Change those bounds with `--depth` and `--states`. A long walk can return a handle at once (`--handle`); take its receipt with `exact wait`.
 

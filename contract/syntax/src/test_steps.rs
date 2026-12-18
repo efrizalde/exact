@@ -629,6 +629,17 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// Count matching HTTP releases since the test began, including earlier launches.
+    ExpectFetch {
+        /// Prefix of the released request URL.
+        prefix: String,
+        /// Optional HTTP method restriction.
+        method: Option<String>,
+        /// Expected number of releases.
+        times: u32,
+        /// Where.
+        span: Span,
+    },
     /// The final tap released exactly this HTTP request (and optional JSON body).
     ExpectRequest {
         /// HTTP method.

@@ -23,37 +23,6 @@ pub(crate) fn physical_axis_sides(writing: Writing, s: LayoutSides) -> [[U; 2]; 
     [writing.axis_sides(0), writing.logical_sides(1)].map(|pair| pair.map(|i| edges[i]))
 }
 
-/// Convert logical `(inline_from_low, block_from_block_start)` of a child box with physical `child_size`
-/// inside a parent whose final physical border-box size is `parent_size` into a physical top-left point.
-///
-/// Notice:
-/// - `inline_from_low` is already measured from the physical low edge of the inline axis (left in HTB,
-///   top in vertical modes), because `inline_offset` computes RTL from the high edge!
-/// - `block_from_start` is measured from the parent's block-start edge (top in HTB, left in VLR, right in VRL).
-#[inline]
-pub(crate) fn physical_child_origin(
-    writing: Writing,
-    parent_physical: LayoutSize,
-    child_physical: LayoutSize,
-    logical_inline_from_low: U,
-    logical_block_from_start: U,
-) -> LayoutPoint {
-    match writing.mode {
-        WritingMode::HorizontalTb => LayoutPoint {
-            x: logical_inline_from_low,
-            y: logical_block_from_start,
-        },
-        WritingMode::VerticalLr | WritingMode::SidewaysLr => LayoutPoint {
-            x: logical_block_from_start,
-            y: logical_inline_from_low,
-        },
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => LayoutPoint {
-            x: parent_physical.width - logical_block_from_start - child_physical.width,
-            y: logical_inline_from_low,
-        },
-    }
-}
-
 /// Whether `child` has a perpendicular block axis relative to `parent`.
 #[inline]
 pub(crate) fn is_orthogonal(parent: Writing, child: Writing) -> bool {
@@ -83,9 +52,7 @@ impl LogicalMargins {
     }
 }
 
-/// Convert a physical relative-positioning delta `(dx, dy)` into logical `(d_inline_low, d_block_start)`
-/// for a parent writing mode so that when `remap_vertical_placements` maps logical coordinates back
-/// to physical coordinates, the exact physical shift `(dx, dy)` is applied!
+/// A physical shift in block flow's coordinates, before vertical placement.
 #[inline]
 pub(crate) fn physical_shift_to_logical(writing: Writing, delta: LayoutPoint) -> LayoutPoint {
     match writing.mode {
@@ -101,8 +68,7 @@ pub(crate) fn physical_shift_to_logical(writing: Writing, delta: LayoutPoint) ->
     }
 }
 
-/// Convert a vertical block's `Bubble` list and placed children/pending OOFs to physical coordinates
-/// after flow and content-alignment complete, BEFORE `Phase::Position` resolves positioned boxes.
+/// Convert offsets once the final block size and content alignment are known.
 pub(crate) fn finalize_vertical_flow(
     writing: Writing,
     parent_physical: LayoutSize,
@@ -111,38 +77,30 @@ pub(crate) fn finalize_vertical_flow(
     arena: &FragmentArena,
     tree: &dyn LayoutTree,
 ) {
-    if !writing.mode.is_vertical() {
-        return;
-    }
-    // A point has no extent. A static rectangle needs its width to find its left edge.
+    debug_assert!(writing.mode.is_vertical());
+    let from_right = writing.reversed_physical_axes()[0];
+    // Inline offsets are already measured from the top, even for RTL text.
+    let origin = |offset: LayoutPoint, width: U| LayoutPoint {
+        x: if from_right {
+            parent_physical.width - offset.y - width
+        } else {
+            offset.y
+        },
+        y: offset.x,
+    };
     for entry in pending_oof.iter_mut() {
-        let rect_size = entry.static_rect.map_or(LayoutSize::default(), |r| r.size);
-        entry.static_position = physical_child_origin(
-            writing,
-            parent_physical,
-            rect_size,
-            entry.static_position.x,
-            entry.static_position.y,
-        );
+        let width = entry.static_rect.map_or(U::ZERO, |r| r.size.width);
+        entry.static_position = origin(entry.static_position, width);
     }
     for i in 0..children.len() {
         let placed = *children.get(i).unwrap();
-        let child_size = arena.with(placed.fragment, |f| f.size);
-        let phys = physical_child_origin(
-            writing,
-            parent_physical,
-            child_size,
-            placed.offset.x,
-            placed.offset.y,
-        );
-        children[i] = phys;
-        let has_oof = arena.with(placed.fragment, |f| !f.out_of_flow.is_empty());
-        if has_oof {
-            let frag = arena.get(placed.fragment);
-            for oof in frag.out_of_flow.iter() {
-                pending_oof.push_back(oof.forwarded(phys, &frag, tree));
+        children[i] = arena.with(placed.fragment, |fragment| {
+            let point = origin(placed.offset, fragment.size.width);
+            for entry in fragment.out_of_flow.iter() {
+                pending_oof.push_back(entry.forwarded(point, fragment, tree));
             }
-        }
+            point
+        });
     }
 }
 

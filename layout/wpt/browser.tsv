@@ -280,6 +280,8 @@ css/css-grid/alignment/grid-alignment-style-changes-003.html	pass	6	2
 css/css-grid/alignment/grid-alignment-style-changes-004.html	pass	6	2
 css/css-grid/alignment/grid-alignment-style-changes-005.html	pass	6	2
 css/css-grid/alignment/grid-alignment-style-changes-006.html	pass	6	2
+css/css-grid/alignment/grid-alignment-style-changes-007.html	pass	6	2
+css/css-grid/alignment/grid-alignment-style-changes-008.html	pass	6	2
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-001.html	pass	2	2
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-002.html	pass	2	2
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-003.html	pass	2	2
@@ -423,6 +425,12 @@ css/css-grid/grid-model/grid-float-002.html	pass	1	1
 css/css-grid/implicit-grids/grid-implicit-columns-auto-resolution-001.html	pass	3	1
 css/css-grid/implicit-grids/grid-implicit-rows-auto-resolution-001.html	pass	3	1
 css/css-grid/implicit-grids/grid-item-placed-in-trailing-implicit-column-001.html	pass	4	1
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-001.html	pass	48	48
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-002.html	pass	48	48
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-003.html	pass	24	24
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-004.html	pass	24	24
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-005.html	pass	24	24
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-006.html	pass	24	24
 css/css-grid/layout-algorithm/flex-sizing-columns-min-max-width-001.html	pass	12	1
 css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-001.html	pass	12	1
 css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-border-box-001.html	pass	6	1

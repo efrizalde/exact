@@ -1176,14 +1176,7 @@ pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool)
 }
 
 pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
-    plan.resources.iter().any(|row| {
-        plan.str(row.source) == "exactGeometry"
-            && plan
-                .type_(row.ty)
-                .fields
-                .iter()
-                .any(|i| plan.str(plan.field(i).name) == "scroll")
-    })
+    reads_resource(plan, "exactGeometry", &["scroll"])
 }
 
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
@@ -1246,9 +1239,13 @@ pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
 }
 
 fn reads_viewport(plan: &exact_plan::Plan, names: &[&str]) -> bool {
+    reads_resource(plan, "exactViewport", names)
+}
+
+pub fn reads_resource(plan: &exact_plan::Plan, source: &str, names: &[&str]) -> bool {
     plan.resources.iter().any(|res| {
         let reads = |id| names.contains(&plan.str(plan.field(id).name));
-        plan.str(res.source) == "exactViewport" && plan.type_(res.ty).fields.iter().any(reads)
+        plan.str(res.source) == source && plan.type_(res.ty).fields.iter().any(reads)
     })
 }
 
