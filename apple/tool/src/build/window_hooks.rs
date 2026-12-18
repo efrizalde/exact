@@ -468,7 +468,7 @@ fn fitted_routes(specs: &[(u32, Vec<String>)]) -> impl Iterator<Item = u32> + '_
 }
 
 pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
-    use crate::selection::{self, literal_string, native_property, style_reads};
+    use crate::selection::{self, hears, literal_string, native_property, props, style_reads};
     use exact_plan::{BindingKind, EventKind};
     use exact_schema::{safe_area, PropId, StyleId};
     let binds = |prop| native_property(plan, &[prop]);
@@ -505,19 +505,14 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     // A clear bar needs the controller's top edge even without a CSS inset read.
     let clear_scroll = routed
         && plan.nodes.iter().any(|node| {
-            let mut clear = false;
-            let mut scroll = false;
-            for id in node.bindings.iter() {
-                let b = plan.binding(id);
-                if b.kind != BindingKind::Prop {
-                    continue;
-                }
-                if b.id == PropId::NavigationBar as u16 {
-                    clear = literal_string(plan, b.expr).is_none_or(|s| s == "transparent");
-                }
-                scroll |= b.id == PropId::NavigationScroll as u16;
-            }
-            clear && scroll
+            props(plan, &node, PropId::NavigationScroll)
+                .next()
+                .is_some()
+                && props(plan, &node, PropId::NavigationBar)
+                    .last()
+                    .is_some_and(|code| {
+                        literal_string(plan, code).is_none_or(|s| s == "transparent")
+                    })
         });
     let scroll_credit = clear_scroll || safe_padding || binds(PropId::ScrollContentInset);
     let reorder_credit = scroll_credit && binds(PropId::ReorderFor);
@@ -539,7 +534,6 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let chain = selection::native_chain(plan);
     let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
     let scroll_policy = native_property(plan, &safe_area::SCROLL_PROPERTIES);
-    let hears = |event| plan.handlers.iter().any(|h| h.event == event);
     OwnerPolicy {
         chain,
         vertical_bar,
@@ -567,8 +561,8 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         search_detail: owner_keyboard && binds(PropId::SearchResultsPlacement),
         scroll_geometry: selection::geometry_scroll(plan),
         scroll_indicators: selection::scroll_indicators(plan),
-        scroll_changes: hears(EventKind::Scroll),
-        scroll_completion: hears(EventKind::Scrollend),
+        scroll_changes: hears(plan, &[EventKind::Scroll]),
+        scroll_completion: hears(plan, &[EventKind::Scrollend]),
         inset_padding,
         dynamic_inset_padding,
         scroll_credit,
