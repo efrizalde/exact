@@ -313,6 +313,13 @@ fn seeded_headings_keep_unfinished_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_indented_blanks_keep_unfinished_markdown_edits_local() -> Result<()> {
+    markdown_edit("Status *pending")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -346,6 +353,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
     let sections = first_row.starts_with("## ");
+    let indented = first_row == "Status *pending";
     let fenced = first_row.starts_with("~~~");
     let prefix = if first_row.starts_with("- [ ] ") {
         "- [ ] "
@@ -358,7 +366,12 @@ fn markdown_edit(first_row: &str) -> Result<()> {
             writeln!(source, "{:<63}", "~~~").unwrap();
             break;
         }
+        if indented && i % 8 == 7 {
+            writeln!(source, "{:62}\r", "").unwrap();
+            continue;
+        }
         let text = match i % 8 {
+            6 if indented => first_row,
             0 if sections => first_row,
             7 if sections => "Status *pending",
             _ => &row,
@@ -371,7 +384,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
-    if sections {
+    if sections || indented {
         assert_eq!(view.context(edited), 8192..8200);
     }
     let store = Store::multiline(hwnd, doc);

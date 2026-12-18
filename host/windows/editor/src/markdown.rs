@@ -1,4 +1,4 @@
-//! Markdown source stays editable at every UTF-16 offset. Empty lines
+//! Markdown source stays editable at every UTF-16 offset. Blank lines
 //! separate independent parses unless they lie inside a fenced block.
 use crate::{Decoration, Document};
 use exact_markdown as md;
@@ -17,7 +17,7 @@ fn style(source: &str) -> md::Styled {
 }
 
 // Each rope has one character per hard line. Newlines in blocks mark
-// empty lines outside fences. Keep the parser's fence and code lines
+// blank lines outside fences. Keep the parser's fence and code lines
 // here so a group can end at each one without losing its context.
 const FENCE: char = 'f';
 const BODY: char = 'c';
@@ -39,8 +39,8 @@ fn lines(text: &Rope, range: Range<usize>) -> RopeSlice<'_> {
     text.slice(text.line_to_char(range.start)..text.line_to_char(range.end))
 }
 
-fn empty(line: RopeSlice<'_>) -> bool {
-    line == "\n" || line == "\r\n"
+fn blank(line: RopeSlice<'_>) -> bool {
+    line.chars().all(char::is_whitespace)
 }
 
 impl Index {
@@ -78,7 +78,7 @@ impl Index {
         }
         let part = lines(text, group.start..end);
         let last = self.blocks.char(group.end - 1);
-        if part.lines().take(size - 1).any(empty) || empty(part.line(size - 1)) != (last == '\n') {
+        if part.lines().take(size - 1).any(blank) || blank(part.line(size - 1)) != (last == '\n') {
             return false;
         }
         let spaces = || " ".repeat(size - 1);
@@ -270,7 +270,7 @@ fn restarts(source: &str, count: usize) -> String {
             FENCE
         } else if inside {
             BODY
-        } else if matches!(line, "\n" | "\r\n") {
+        } else if line.trim().is_empty() {
             '\n'
         } else {
             ' '

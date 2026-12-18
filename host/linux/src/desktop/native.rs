@@ -6,6 +6,7 @@ use gtk4::{
     accessible::State, AccessibleRole as Ar, AccessibleTristate as Tri, InputHints, InputPurpose,
     ProgressBar, ScrolledWindow, Spinner, TextView,
 };
+use std::cell::LazyCell;
 use std::fmt::Write;
 
 #[cfg(feature = "glass-trial")]
@@ -339,10 +340,9 @@ pub(super) struct Native {
     role: Role,
     pressed_state: bool,
     expanded_state: bool,
-    applying: Rc<Cell<bool>>,
+    applying: LazyCell<Rc<Cell<bool>>>,
     edit: Option<Rc<FieldEdit>>,
     tint: Option<gtk4::CssProvider>,
-    advance: Rc<Cell<bool>>,
 }
 
 fn label() -> Label {
@@ -696,6 +696,7 @@ struct FieldEdit {
     serial: Rc<Cell<u64>>,
     input: Sender<Action>,
     focus_serial: Cell<u64>,
+    advance: Cell<bool>,
     sent: Cell<u64>,
     marked: Cell<bool>,
     settling: Cell<bool>,
@@ -711,6 +712,7 @@ impl FieldEdit {
             serial,
             input,
             focus_serial: Cell::default(),
+            advance: Cell::default(),
             sent: Cell::default(),
             marked: Cell::default(),
             settling: Cell::default(),
@@ -762,6 +764,17 @@ impl FieldEdit {
                     let _ = input.send(Action::RefreshField(edit.target));
                 }
             });
+        }
+    }
+
+    fn changed(self: &Rc<Self>, applying: Rc<Cell<bool>>) -> impl Fn(String) + 'static {
+        let weak = Rc::downgrade(self);
+        move |text| {
+            if !applying.get() {
+                if let Some(edit) = weak.upgrade() {
+                    edit.publish(text);
+                }
+            }
         }
     }
 
@@ -911,23 +924,12 @@ impl Native {
         button_focus: &std::cell::OnceCell<gtk4::CssProvider>,
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
-        let applying = Rc::new(Cell::new(false));
+        let applying: LazyCell<Rc<Cell<bool>>> = LazyCell::default();
         let edit =
             (c.kind == Kind::Field).then(|| FieldEdit::new(c.target, serial.clone(), tx.clone()));
         let target = c.target;
         let motion = tx.clone();
-        let advance = Rc::new(Cell::new(false));
-        let guard = applying.clone();
-        let weak = edit.as_ref().map(Rc::downgrade);
         let drag = (tx.clone(), serial);
-        let changed = move |text| {
-            if !guard.get() {
-                let Some(edit) = weak.as_ref().and_then(std::rc::Weak::upgrade) else {
-                    return;
-                };
-                edit.publish(text);
-            }
-        };
         let scroll = c
             .port
             .as_ref()
@@ -988,11 +990,9 @@ impl Native {
             Kind::Scroll => scroll.as_ref().unwrap().window.clone().upcast(),
             Kind::Field if c.multiline => {
                 let field = hints::new();
-                let observe = edit.as_ref().unwrap().observe(
-                    tx.clone(),
-                    field.upcast_ref(),
-                    applying.clone(),
-                );
+                let editor = edit.as_ref().unwrap();
+                let observe = editor.observe(tx.clone(), field.upcast_ref(), applying.clone());
+                let changed = editor.changed(applying.clone());
                 field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
@@ -1017,14 +1017,14 @@ impl Native {
                 let editor = edit.as_ref().unwrap();
                 let observe = editor.observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
+                let changed = editor.changed(applying.clone());
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
-                let should_advance = advance.clone();
                 let weak = Rc::downgrade(editor);
                 field.connect_activate(move |entry| {
                     let Some(editor) = weak.upgrade() else { return };
                     let _ = submit.send(Action::Submit(target, editor.focus_serial.get()));
-                    if should_advance.get() {
+                    if editor.advance.get() {
                         if let Some(root) = entry.root().and_then(|r| r.downcast::<Window>().ok()) {
                             root.child_focus(gtk4::DirectionType::TabForward);
                         }
@@ -1155,7 +1155,6 @@ impl Native {
             applying,
             edit,
             tint: None,
-            advance,
         })
     }
 
@@ -1375,14 +1374,14 @@ impl Native {
             let (purpose, hints) = field_hints(&c.meta);
             field.set_input_purpose(purpose);
             field.set_input_hints(hints);
-            self.advance.set(
+            let edit = self.edit.as_ref().unwrap();
+            edit.advance.set(
                 c.meta
                     .preferences
                     .as_ref()
                     .and_then(|p| p.enter_key.as_deref())
                     == Some("next"),
             );
-            let edit = self.edit.as_ref().unwrap();
             let differs = || field.text().as_str() != c.title;
             if edit.ready(ack, differs) && differs() {
                 self.applying.set(true);

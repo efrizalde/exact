@@ -336,6 +336,51 @@ fn mounted_field(c: &Control, tx: mpsc::Sender<Action>) -> (Native, Widget) {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
+fn seeded_composition_submit_follows_the_current_hint() {
+    let mut frames = replies(note(), [Action::End]);
+    let field = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.kind == Kind::Field && !c.multiline)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (mut native, editor) = mounted_field(field, tx);
+    let entry = native.widget.downcast_ref::<gtk4::Entry>().unwrap().clone();
+    let next = Button::new();
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    column.append(&entry);
+    column.append(&next);
+    let window = Window::new();
+    window.set_child(Some(&column));
+    window.present();
+    for advance in [false, true, false] {
+        field.meta.preferences = advance.then(|| {
+            Box::new(exact_core_engine::FieldPreferences {
+                enter_key: Some("next".into()),
+                ..Default::default()
+            })
+        });
+        field.title.push('a');
+        native.apply(field, 0, &mut Default::default());
+        gtk4::prelude::GtkWindowExt::set_focus(&window, Some(&editor));
+        entry.emit_by_name::<()>("activate", &[]);
+        assert!(matches!(rx.try_recv(), Ok(Action::Submit(t, _)) if t == field.target));
+        assert!(rx.try_recv().is_err());
+        let focus = gtk4::prelude::GtkWindowExt::focus(&window).unwrap();
+        assert_eq!(
+            focus,
+            if advance {
+                next.clone().upcast()
+            } else {
+                editor.clone()
+            }
+        );
+    }
+    window.close();
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
 fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
     let frames = replies(note(), [Action::End]);
     for c in frames[0].controls.iter().filter(|c| c.kind == Kind::Field) {

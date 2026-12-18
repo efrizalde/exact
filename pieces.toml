@@ -642,6 +642,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [7, "Distinguish a new bottom anchor from an intentional scroll during UIKit bar selection (LLP 1245.000 S3)."],
   [22, "Share the UIKit push decision with split navigation and settle native insets before resolving scroll positions (LLP 1172.007 and LLP 1245.000 S3)."],
   [3, "Keep the selected list behind the home indicator when fractional UIKit edges round differently (LLP 1245.000 S3)."],
   [10, "Match UIKit and layout edges at fractional insets and share list clearance across galleries in one update (LLP 1245.000 S3)."],

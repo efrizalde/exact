@@ -612,6 +612,9 @@ extension SessionView {
     }
     scheduleModalBoundsSyncHook(self)
   }
+  private func scrollEnd(_ reader: UIScrollView) -> CGFloat {
+    reader.contentSize.height + reader.adjustedContentInset.bottom - reader.bounds.height
+  }
   private func applyBar(
     _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot,
     column: Bool = false, deferHidden: (Bool) -> Bool = { _ in false }
@@ -637,16 +640,20 @@ extension SessionView {
       }
       if !arrangementOwnsBar(self, c) {
         let reader = scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)
-        // Selecting the list can add the bar to its adjusted inset without moving
-        // the origin. Keep a resting list at the top before UIKit sizes the title.
+        // When a fitting document first gains travel, UIKit can anchor its
+        // old bottom to the new bottom. It was resting at the top as well.
         let top = reader.map { -$0.adjustedContentInset.top }
         let atTop = reader?.contentOffset.y == top
+        let fitted = atTop && reader.map { scrollEnd($0) <= $0.contentOffset.y } == true
         c.setContentScrollView(reader, for: .top)
-        if atTop, let reader, reader.contentOffset.y == top,
-          !reader.isTracking, !reader.isDragging, !reader.isDecelerating
-        {
+        if atTop, let reader, !reader.isTracking, !reader.isDragging, !reader.isDecelerating {
           let adjusted = -reader.adjustedContentInset.top
-          if adjusted != top { reader.contentOffset.y = adjusted }
+          if adjusted != top,
+            reader.contentOffset.y == top
+              || (fitted && abs(reader.contentOffset.y - scrollEnd(reader)) <= 0.5)
+          {
+            reader.contentOffset.y = adjusted
+          }
         }
       }
       applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)

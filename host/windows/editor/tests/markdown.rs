@@ -402,3 +402,46 @@ fn seeded_starting_emphasis_stays_within_a_short_section() {
     assert!(view.line(line + 1).iter().any(|s| s.italic));
     assert_eq!(view.context(line + 1), 96..99);
 }
+
+#[test]
+fn seeded_whitespace_ends_emphasis_only_outside_fences() {
+    for gap in ["  \n", "\t\r\n", " \u{a0}\u{2003}\n"] {
+        let mut source = format!("*first\n{gap}last*\n\n~~~\n{gap}*code*\n~~~\n");
+        let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+        let before = doc.markdown().unwrap();
+        let at = "*first\n".len();
+        let mut previous = gap;
+        for (add, end) in [
+            ("\u{200b}\n", 4),
+            (gap, 2),
+            ("🦊\r\n", 4),
+            (gap, 2),
+            ("", 3),
+            (gap, 2),
+        ] {
+            doc.replace(at..at + previous.encode_utf16().count(), add)
+                .unwrap();
+            source.replace_range(at..at + previous.len(), add);
+            previous = add;
+            let mut view = doc.markdown().unwrap();
+            assert_eq!(view.context(0), 0..end);
+            assert_eq!(view.line(0).iter().any(|s| s.italic), add != gap);
+            check_styles(&doc, &source, add);
+        }
+        assert_eq!(before.context(0), 0..2);
+        assert_eq!(before.context(2), 2..4);
+    }
+}
+
+#[test]
+fn seeded_blank_line_inside_an_indexed_markdown_group_splits_the_parse() {
+    let row = "museum\n";
+    let mut source = row.repeat(128);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let start = 71 * row.len();
+    doc.replace(start..start + 6, "   ").unwrap();
+    source.replace_range(start..start + 6, "   ");
+    assert_eq!(doc.markdown().unwrap().context(72).start, 72);
+    assert_eq!(doc.markdown().unwrap().context(71).end, 72);
+    check_styles(&doc, &source, "   ");
+}
