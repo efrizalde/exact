@@ -1,34 +1,39 @@
 use exact_text_tables::{
-    bidi_class, grapheme_break_class, is_extended_pictographic, script, BidiClass::*,
-    GraphemeBreakClass, Script,
+    bidi_class, grapheme_break_class, is_extended_pictographic, script,
+    BidiClass::*,
+    GraphemeBreakClass,
+    Script::{Arabic, Cyrillic, Greek, Han, Hebrew, Hiragana, Katakana, Latin},
 };
 
-pub(super) fn letter_rtl(c: char) -> Option<bool> {
+// Nonspacing marks inherit the direction of the letter (UAX #9 W1).
+pub(super) fn letter_rtl(mut chars: impl Iterator<Item = char>) -> Option<bool> {
+    let c = chars.next()?;
     if !c.is_alphabetic() || grapheme_break_class(c) != GraphemeBreakClass::Other {
         return None;
     }
     match (bidi_class(c), script(c)) {
-        (
-            L,
-            Script::Latin
-            | Script::Greek
-            | Script::Cyrillic
-            | Script::Han
-            | Script::Hiragana
-            | Script::Katakana,
-        ) => Some(false),
-        (R | AL, Script::Hebrew | Script::Arabic) => Some(true),
+        (L, Latin | Greek | Cyrillic | Han | Hiragana | Katakana) => {
+            chars.all(|mark| bidi_class(mark) == NSM).then_some(false)
+        }
+        // Keep RTL marks to the pairs checked in both directions in LLP 1197 D2.
+        (R | AL, Hebrew | Arabic) => match (c, chars.next()) {
+            (_, None) => Some(true),
+            ('\u{5d0}'..='\u{5ea}', Some('\u{5b0}'..='\u{5bc}'))
+            | ('\u{621}'..='\u{63a}' | '\u{641}'..='\u{64a}', Some('\u{64b}'..='\u{652}')) => {
+                chars.next().is_none().then_some(true)
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
 
 pub(super) fn base_letter(c: char) -> bool {
-    letter_rtl(c) == Some(false)
+    letter_rtl(std::iter::once(c)) == Some(false)
 }
 
 // At either end of a level-zero paragraph, a neutral picture or space
-// resolves to L even next to an RTL run (UAX #9 N1, N2). A mark on a
-// left-to-right letter inherits its direction (W1).
+// resolves to L even next to an RTL run (UAX #9 N1, N2).
 pub(super) fn outer_grapheme(mut chars: impl Iterator<Item = char>) -> bool {
     let Some(base) = chars.next() else {
         return false;
@@ -43,7 +48,7 @@ pub(super) fn outer_grapheme(mut chars: impl Iterator<Item = char>) -> bool {
         chars
             .all(|c| matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}') || picture(c))
     } else {
-        base_letter(base) && chars.all(|c| bidi_class(c) == NSM)
+        letter_rtl(std::iter::once(base).chain(chars)) == Some(false)
     }
 }
 

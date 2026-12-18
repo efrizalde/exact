@@ -781,3 +781,115 @@ fn edited_text_rows_allocate_the_identity_and_path_once() {
     // Each of two rows needs the occurrence identity and the rendered path.
     assert!(long.1 <= short.1 + 2 * 2 * 500);
 }
+
+#[test]
+fn stationary_labels_keep_only_identical_field_storage() {
+    let source = r#"component App
+  state tick = 9
+  action edit
+    tick = tick + 1
+  view
+    column
+      for i in [0, 1] key=i
+        text tick.toString() font-size=16 height=(20 + i * tick)
+"#;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut s = crate::boot(&p, 1, Default::default()).unwrap();
+    for tick in [10, 11] {
+        let before = installed_rows(&s).1.clone();
+        s.action(ActionsId(0), &[]).unwrap();
+        for i in 0..2 {
+            let node = s.reader().node_at(i + 1).unwrap();
+            assert_eq!(node.text, tick.to_string().as_str());
+            let current = s.row_fields(node.id);
+            assert_eq!(current.len(), 2);
+            assert_eq!(core::ptr::eq(before.fields(node.id), current), i == 0);
+            assert!(current
+                .iter()
+                .any(|(_, v)| *v == Some(Value::Number((20 + i * tick) as f64))));
+        }
+    }
+}
+
+#[test]
+fn a_stationary_leaf_records_a_zero_sign_change() {
+    let source = r#"component App
+  state sign = 1
+  action flip
+    sign = -1 * sign
+  view
+    column
+      for i in [0, 1] key=i
+        text sign.toString() left=(sign * i)
+"#;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut s = crate::boot(&p, 1, Default::default()).unwrap();
+    for sign in [-1.0_f64, 1.0] {
+        s.action(ActionsId(0), &[]).unwrap();
+        for i in 0..2 {
+            let id = s.reader().node_at(i + 1).unwrap().id;
+            let [(_, Some(Value::Number(value)))] = s.row_fields(id) else {
+                panic!("left field");
+            };
+            assert_eq!(value.to_bits(), (sign * f64::from(i)).to_bits());
+        }
+    }
+}
+
+#[test]
+fn keyed_placement_reuses_the_edits_for_publication() {
+    use exact_core::keyed::{text::Row, Scalar};
+    let source = r#"component App
+  view
+    column
+      for i in range(16) key=i
+        text ""
+"#;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut s = crate::boot(&p, 1, Default::default()).unwrap();
+    let parent = s.reader().node_at(0).unwrap().id;
+    let rows = s.core.collection(parent).unwrap();
+    let edits: Vec<_> = rows
+        .iter()
+        .map(|id| {
+            let Some(Scalar::Utf8(key)) = rows.row(id).unwrap().key(0) else {
+                panic!("row key");
+            };
+            Placed::Update {
+                id,
+                node: Node {
+                    row: Row {
+                        key: key.clone(),
+                        text: Some(Value::from("")),
+                        test_id: None,
+                    },
+                    declaration: s.core.declaration(id).unwrap(),
+                    kind: exact_core::layout_seam::LayoutKind::Text,
+                    fields: Vec::new(),
+                    children: Vec::new(),
+                },
+            }
+        })
+        .collect();
+    assert_eq!(edits.len(), 16);
+    s.core
+        .turn(|turn| {
+            let (allocations, _) = allocation_work(|| {
+                place(
+                    turn,
+                    parent,
+                    edits,
+                    &Instances::default(),
+                    &mut Instances::default(),
+                    Value::text,
+                    crate::held,
+                    |_, _, _, _| unreachable!(),
+                )
+                .unwrap();
+            });
+            // One receipt vector and at most one scalar vector per row.
+            assert!(allocations <= 17, "{allocations} allocations");
+            Ok(())
+        })
+        .unwrap();
+}

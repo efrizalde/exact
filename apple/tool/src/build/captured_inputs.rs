@@ -1166,3 +1166,6 @@ mod field_observation_selection {
 #[cfg(test)]
 #[path = "captured_turn_tests.rs"]
 mod turn_record_selection;
+
+#[cfg(test)]
+mod focus_tests;

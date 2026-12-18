@@ -727,7 +727,7 @@ impl Layout {
             }
             doc.adjacent(row.start, false).map_err(super::position)?
         };
-        if inward(&doc, at, start, true).is_none() || !store.implicit(&doc) {
+        if inward(&doc, at, start, true).is_none() || !store.direction_known(&doc, at, false) {
             return Err(TS_E_NOLAYOUT.into());
         }
         Ok(Hit {
@@ -1137,10 +1137,8 @@ fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Op
     }
     let next = doc.adjacent(at, forward).ok()?;
     let units = next.abs_diff(at);
-    let mut outward = text.chars_at(i);
-    if !forward {
-        outward.reverse();
-    }
+    let chars = text.chars_at(i);
+    let outward = if forward { chars } else { chars.reversed() };
     if units != 0 && super::edge::rtl(outward, units, true) == Some(false) {
         return Some(next);
     }
@@ -1160,13 +1158,14 @@ impl Store {
         // cross a wrap. The opposite key may enter another row or run.
         let forward = !self.trailing.get();
         let next = doc.adjacent(at, forward).ok()?;
-        if next != at {
-            let i = doc.text.utf16_cu_to_char(at.min(next));
-            let c = doc.text.char(i);
-            if at.abs_diff(next) == c.len_utf16()
-                && super::edge::letter_rtl(c) == Some(right != forward)
+        let text = &doc.text;
+        let index = text.utf16_cu_to_char(at);
+        if (1..=64).contains(&at.abs_diff(next)) {
+            let other = text.utf16_cu_to_char(next);
+            let letter = text.slice(index.min(other)..index.max(other));
+            if super::edge::letter_rtl(letter.chars()) == Some(right != forward)
                 && doc.adjacent(next, !forward).ok() == Some(at)
-                && self.implicit(&doc)
+                && self.direction_known(&doc, at, true)
             {
                 return Some(Hit {
                     at: next,
@@ -1175,30 +1174,26 @@ impl Store {
             }
         }
         if self.multiline {
-            let next = inward(&doc, at, right, false)?;
-            return self.implicit(&doc).then_some(Hit {
-                at: next,
+            let at = inward(&doc, at, right, false)?;
+            return self.direction_known(&doc, at, false).then_some(Hit {
+                at,
                 trailing: right,
             });
         }
-        let text = &doc.text;
-        let index = text.utf16_cu_to_char(at);
         let neighbor = |forward| {
             let next = doc.adjacent(at, forward).ok()?;
             if next == at {
                 // At the field edge, allow movement into LTR text only.
                 return (right != forward).then_some((at, false));
             }
-            let mut outward = text.chars_at(index);
-            if !forward {
-                outward.reverse();
-            }
+            let chars = text.chars_at(index);
+            let outward = if forward { chars } else { chars.reversed() };
             let rtl = super::edge::rtl(outward, next.abs_diff(at), false)?;
             Some((next, rtl))
         };
         let (before, rtl) = neighbor(false)?;
         let (after, next_rtl) = neighbor(true)?;
-        if rtl != next_rtl || !self.implicit(&doc) {
+        if rtl != next_rtl || !self.direction_known(&doc, at, false) {
             return None;
         }
         let forward = right != rtl;
@@ -1208,17 +1203,26 @@ impl Store {
         })
     }
 
-    fn implicit(&self, doc: &crate::Document) -> bool {
-        if self.implicit_direction.get() != Some(doc.revision()) {
-            if doc.text.chunks().any(|s| {
-                s.chars()
-                    .any(|c| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-            }) {
-                return false;
+    // UAX #9 I1 and I2 preserve a strong letter's direction inside
+    // an embedding or isolate. Only an override can reverse the letter.
+    fn direction_known(&self, doc: &crate::Document, at: usize, strong: bool) -> bool {
+        let line = doc.text.char_to_line(doc.text.utf16_cu_to_char(at));
+        if let Some((revision, number, restricted)) = self.direction_check.get() {
+            if revision == doc.revision() && number == line {
+                return strong || !restricted;
             }
-            self.implicit_direction.set(Some(doc.revision()));
         }
-        true
+        let mut restricted = false;
+        for c in doc.text.line(line).chunks().flat_map(str::chars) {
+            match c {
+                '\u{2028}' | '\u{2029}' | '\u{202d}' | '\u{202e}' => return false,
+                '\u{202a}'..='\u{202c}' | '\u{2066}'..='\u{2069}' => restricted = true,
+                _ => (),
+            }
+        }
+        self.direction_check
+            .set(Some((doc.revision(), line, restricted)));
+        strong || !restricted
     }
 
     pub(super) fn arrow(
@@ -1252,7 +1256,7 @@ impl Store {
                     if !inside_break
                         && (super::edge::base_letter(text.char(start))
                             || super::edge::base_letter(last))
-                        && self.implicit(&doc)
+                        && self.direction_known(&doc, at, false)
                     {
                         return Ok(Hit {
                             trailing: right,

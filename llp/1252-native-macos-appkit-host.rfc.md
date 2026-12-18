@@ -274,20 +274,27 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      allocations across 32-row openings and 40-row scrolls, and tracks
      1,000 retired boxes through teardown with weak references.
    - **Accessibility updates.** A new box reports an enabled group with
-     no label, subrole or identifier. Answer role, subrole, label and enabled
-     queries directly from the box. Updating these facts during scrolling
-     calls no AppKit accessibility setters. An empty
-     identifier also needs no initial write on a text or image view.
-     Use the subrole to distinguish
-     landmarks that share the group role. Only a named region gets the
-     region landmark subrole. Role selection reads the accessible name only
-     for a region. For other roles, a second lookup can walk a button’s
-     caption subtree again. Read a link’s name once and use its text when
-     the name is empty. Track direct assignments to the native view too.
-     The scroll window checks both landmark subroles and the exact UTF-8
-     bytes of labels and identifiers across updates.
-     When recycling, restore the native group role and clear the subrole,
-     name and identifier. Restore the enabled state and reset hidden state.
+     no label, subrole or identifier. Store the role, subrole, label and
+     enabled state on the box. Scene updates write these fields without
+     calling accessibility setters so AppKit need not allocate attribute
+     storage. Accessibility getters and explicit setter calls use the same
+     fields. Track the identifier on the box and call its AppKit setter
+     once whenever the identifier’s UTF-8 bytes change.
+     An empty identifier needs no initial write on a box, text or image view.
+     Use the subrole to distinguish landmarks that share the group role.
+     Only a named region gets the region landmark subrole. Role selection
+     reads the accessible name only for a region. For other roles, a
+     second lookup can walk a button’s caption subtree again. Read a
+     link’s name once and use its text when the name is empty.
+     When recycling, restore the group role and clear the subrole,
+     label and identifier. Restore the enabled state and reset hidden state.
+     A default row needs no accessibility setter calls on mount or reuse.
+     Preserve the exact UTF-8 bytes of box and image labels. Two
+     canonically equivalent spellings can have different glyphs.
+     The scroll window counts getter and setter calls, checks each landmark
+     subrole and compares label and identifier bytes across updates. It
+     checks that recycling clears explicit assignments too. The image test
+     changes the spelling of a symbol label and checks it after reuse.
      Every button remembers native selection assignments and clears
      selection on reuse. Draw the bezel and restore focus when a strip
      wraps using that selection. In plans with choices, remember native
@@ -312,12 +319,6 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      keeps the same control, focus and selection. Check assignment and
      removal in Product Tabs, selection in Fieldbook and hiding and showing
      the focused Period strip in the keyboard window.
-     A default row can then reuse those values without another write.
-     Compare identifiers and box and image labels by their exact UTF-8.
-     Two canonically equivalent spellings can have different glyphs.
-     The scroll window counts native reads and writes through reuse
-     and checks the reset before the next row arrives. The image test
-     changes the spelling of a symbol label and checks it after reuse.
      Native buttons follow LLP 1258.003 D1 for the accessible name.
    - **Inherited accessibility.** A change to `aria-hidden` updates the
      mounted descendants of that node, even through layout-only parents.

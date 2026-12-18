@@ -373,16 +373,10 @@ fn button_size_word(p: &Plan, raw: &str) -> Option<u32> {
 }
 
 pub fn measured_button_style(word: &str) -> Option<u32> {
-    if !matches!(
-        word,
-        "plain" | "bordered" | "bordered-prominent" | "glass" | "prominent-glass" | "clear-glass"
-    ) {
-        return None;
-    }
-    exact_schema::BUTTON_STYLES
+    let index = exact_schema::BUTTON_STYLES
         .iter()
-        .position(|&s| s == word)
-        .map(|i| i as u32 + 1)
+        .position(|&s| s == word)?;
+    exact_core::layout_seam::measured_button_ordinal(index as u32 + 1)
 }
 
 #[cfg(any(not(exact_core_product), exact_button_metrics))]

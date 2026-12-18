@@ -248,6 +248,7 @@ extension SessionView {
         let clip: ExactSceneClipRect = snapshot?.row(id, .cliprect),
         fullListClip(id, clip)
       else { return rect }
+      if (parent.next as? UIViewController)?.inPresentedSheet == true { return rect }
       if (snapshot?.row(id, .scrollpolicy) as ExactSceneScrollPolicy?) != nil { return rect }
       if let paint: ExactScenePaint = snapshot?.row(id, .paint), hasCornerRadii(paint) {
         return rect

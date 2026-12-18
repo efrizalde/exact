@@ -1487,14 +1487,32 @@ Replace the document before the measurement returns. Its late arrival
 must leave the replacement and its caret intact.
 
 Apply this rule in wrapped and single-line fields. Check the shared
-grapheme boundaries on both sides and require one scalar. For Latin,
-Greek, Cyrillic, Han and kana letters of class L, Right enters from
-the leading edge. For Hebrew and Arabic letters of class R or AL,
+grapheme boundaries on both sides. Require one strong letter and
+limit the grapheme to 64 UTF-16 units. For Latin, Greek, Cyrillic,
+Han and kana letters of class L, Right enters from the leading
+edge. For Hebrew and Arabic letters of class R or AL,
 Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
-and [I1](https://www.unicode.org/reports/tr9/#I1) give these letters
-opposite directions in a field with implicit direction changes.
-Preserve the new edge and the selection anchor. Keep screen geometry
+turns AL into R. Under [I1](https://www.unicode.org/reports/tr9/#I1)
+and [I2](https://www.unicode.org/reports/tr9/#I2), L ends at an even
+level and R at an odd one. An isolate or embedding can change the
+level while preserving this parity. A directional override can
+change the letter's type. Wait for layout in that case. Preserve
+the new edge and the selection anchor. Keep screen geometry
 unavailable until paint.
+
+[UAX #9 W1](https://www.unicode.org/reports/tr9/#W1) gives
+nonspacing marks the direction of the preceding letter. Accept
+them on the left-to-right letters above. On Hebrew letters U+05D0
+through U+05EA accept one mark from U+05B0 through U+05BC. On
+Arabic letters U+0621 through U+063A and U+0641 through U+064A
+accept one from U+064B through U+0652. Wait for layout on other
+right-to-left combinations and on letters with joiners.
+
+Direction alone cannot predict every trailing hit. At a width of
+six pixels on Windows 11 x64, step left over alef with U+0301 and
+then right. The painted caret stayed after the mark. Using direction
+alone returned it to the start. [Require layout](../host/windows/tests/multiline/reflow.rs)
+in this case and on shin with two identical vowel points.
 
 [Compare both steps](../host/windows/tests/multiline/bidi.rs) with
 painted text at four scales, with and without Shift. Check that a
@@ -1503,7 +1521,9 @@ In the [mounted form](../host/windows/form/tests/desktop/reflow.rs),
 press Ctrl+Left after a paste to reach the last word. Move into the
 first letter, select it with Shift and the opposite arrow, then type
 X. Undo and repeat on painted rows. Require the same edit and caret
-in English, Hebrew and Arabic.
+in English, Hebrew and Arabic. Repeat with a decomposed acute accent
+in `école` and the first vowel marks in `סֵפֶר` and `كُتب`.
+Undo must restore the exact sequence and select the entire letter.
 
 On Windows 11 x64, paste a number and 4,096 copies of
 `Latin עברית كتب ` followed by a word. Press Ctrl+Left. For
@@ -1513,17 +1533,15 @@ GDI flush. Use four optimized build pairs, reversing the middle
 two. Discard two of seven cycles per case and build.
 
 The median fell from 177.5 to 89.4 ms over 60 pairs. All 60 edits
-reached the form before a layout reply. With a combining accent on
-the first letter or a directional isolate around the number, all 40
-edits waited. Their median went from 181.3 to 179.1 ms. Every caret
-matched. The interval excludes physical input and display refresh.
-The final layout still exceeds the 16 ms echo target.
+reached the form before a layout reply. Every caret matched. The
+interval excludes physical input and display refresh. The final
+layout still exceeds the 16 ms echo target.
 
-During unwrapped layout an arrow can use the shared grapheme stops
-between simple letters of the same strong direction. Follow the
-direction of the run. At a field edge allow movement into a
-left-to-right run. Require a single scalar of grapheme break class
-Other on each occupied side of the caret.
+In a single-line field the arrow can also move away from the
+current edge between simple letters of the same strong direction.
+Follow the direction of the run. At a field edge allow movement
+into a left-to-right run. For this check require a single scalar of
+grapheme break class Other on each occupied side of the caret.
 
 For digits and punctuation require left-to-right bounds on both sides.
 Scan past up to 64 printable ASCII characters or marks from the
@@ -1586,8 +1604,8 @@ collapse. Keep geometry unavailable until paint. A break outside the
 selection gives no information about which endpoint is farther right.
 
 On one hard line the leading hit of the first selected scalar and
-the trailing hit of the last can lie on the same row. In a field with
-implicit directions, a visible left-to-right letter at either endpoint
+the trailing hit of the last can lie on the same row. In a paragraph
+with implicit directions, a visible left-to-right letter at either endpoint
 separates the hits in logical order. The letter stays at level zero
 under [UAX #9 I1](https://www.unicode.org/reports/tr9/#I1), so [L2](https://www.unicode.org/reports/tr9/#L2)
 cannot reverse a run across it. Wrapping can move the second hit to a
@@ -1638,13 +1656,69 @@ layout reply. With two right-to-left endpoints or an explicit
 override, all 40 waited. Their median went from 181.3 to 181.0 ms.
 Every final caret matched. The 16 ms echo target remains open.
 
-For an arrow moving by one grapheme before layout, exclude U+2028,
-U+2029 and explicit embeddings, overrides and isolates.
-Remember a successful check only for that text revision. Wait on a
-step into an unknown run or row, uncertain selection order,
-open composition or uncertain cluster. Withhold geometry until paint.
-[Compare selection, active end and side](../host/windows/tests/multiline/reflow.rs)
-with a painted reference.
+DirectWrite lays out each hard paragraph separately. For a step
+before layout or a collapse within one paragraph, wait on U+2028,
+U+2029 or an explicit override in that paragraph. Wait on embeddings
+and isolates too, except when stepping into one strong letter from
+its known edge. For a move into a missing row across a hard break,
+check the destination paragraph.
+
+Cache the presence of isolates and embeddings by paragraph number
+and text revision. [Step into A](../host/windows/tests/multiline/bidi.rs)
+in an unterminated right-to-left isolate containing `AB!`. Return
+to its leading edge. Left at the end and Left on the selection AB
+must still wait for layout. Wait on an unknown run or row, uncertain
+selection order, open composition or uncertain cluster. Withhold
+geometry until paint.
+
+[Compare the middle paragraph](../host/windows/tests/multiline/bidi.rs)
+with painted text between an override and an isolate. Move to each
+neighbor without editing, then insert an override in the middle
+paragraph. Require layout in all three cases. [Move Down from
+column zero](../host/windows/tests/multiline/reflow.rs) into a paragraph
+that starts with `(W`. A control in the destination must delay the
+move. A control in an earlier paragraph must leave it available.
+[Replace a letter and undo](../host/windows/form/tests/desktop/reflow.rs)
+in English and Hebrew after a separate paragraph with a control.
+
+On Windows 11 x64 repeat the Ctrl+Left replacement above with
+4,096 copies of the mixed text before the word. Put an override
+in the preceding paragraph for `draft` or an isolate there for
+`עברית`. Use four pairs of optimized builds, reversing the middle
+two. Discard two of seven cycles per case and build.
+
+All 40 edits reached the form before layout, up from zero. Median
+time from paste through GDI flush fell from 174.2 to 88.3 ms. With
+16,384 plain 64-byte lines and 256 copies before `draft`, median
+dispatch for the two arrows and X fell from 0.630 to 0.085 ms.
+These timings exclude physical input and display refresh.
+
+Repeat in one paragraph with an isolated number before the mixed
+text, an open left-to-right isolate or an open right-to-left
+embedding. Replace the first letter of `ירושלים` in the second
+case and `draft` in the others. All 60 edits reached the form
+before layout, up from zero. Across these pairs median time from
+paste through GDI flush fell from 175.3 to 87.4 ms. At p95 it fell
+from 202.7 to 95.6 ms. The two arrows and X took 0.137 ms to
+dispatch at the median, up from 0.022 ms to queue them.
+
+With an override around earlier text all 20 edits waited in both
+builds. Without controls all 20 went through before layout in both
+builds. All 100 paired caret rectangles matched. The long paragraph
+still exceeds the 16 ms target.
+
+Repeat with the marked letters in `école`, `סֵפֶר` and `كُتب`.
+Open a left-to-right isolate before the mixed text in the Arabic
+case. All 60 replacements reached the form before layout, up from
+zero. Time from paste through GDI flush fell from 184.7 to
+88.6 ms at the median and from 238.0 to 98.2 ms at p95.
+
+With precomposed é all 20 edits went through early in both builds.
+With a directional override on earlier text in the same paragraph,
+all 20 waited in both builds. All 100 paired caret rectangles
+matched. Both controls also ran about 10% faster, so the timings
+include variation between runs. They exclude physical input and
+display refresh.
 
 In plain fields, apply edits directly until a movement needs missing
 geometry. Save that movement and subsequent keys in order. Include
@@ -2411,13 +2485,23 @@ dismissal against the picker window itself.
   - Use [Unicode clipboard text](https://learn.microsoft.com/en-us/windows/win32/dataxchg/standard-clipboard-formats)
     with a terminator and CRLF on export, LF in multiline fields and no
     hard breaks in single-line fields on paste. Bound each transfer to
-    16 MiB including the terminator in this trial. Refuse malformed text.
-    Prepare the allocation before clearing the clipboard. Apply a cut
-    only after a successful copy. Delayed clipboard rendering can dispatch
+    16 MiB including the terminator in this trial. Count the extra units
+    for lone line breaks in the selection. Write the shared text chunks
+    directly to the [Windows allocation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata)
+    before clearing the clipboard. Apply a cut only after a successful copy.
+    On paste, look for the terminator within the limit. The [allocation size](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globalsize)
+    can include padding. Validate UTF-16 while decoding into the result,
+    before discarding line breaks. Delayed clipboard rendering can dispatch
     messages, so recheck focus, mount, revision and selection before
     replacing text. Check secure input associations around a private paste.
   - Run the [Unicode transfer test](../host/windows/form/tests/clipboard.rs)
-    on its own noninteractive window station. On the interactive desktop,
+    on its own noninteractive window station. Check the exact limit and a
+    cut one unit over. A refusal must preserve the selection, document
+    and clipboard sequence. Test a 1 MiB selection of Han characters
+    and a 16 MiB selection of ASCII, each with two newlines and an emoji.
+    For these cases, keep Rust allocation requests below 64 KiB for Copy
+    and below the UTF-8 result length plus 64 KiB for Paste. Exclude
+    the Windows block from these counts. On the interactive desktop,
     verify that copy, cut and undo on a selected code leave the mask and
     clipboard sequence unchanged. Test delayed rendering by moving
     the caret and changing focus before returning synthetic paste data.

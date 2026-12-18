@@ -133,6 +133,9 @@ pub struct Hidden {
     pub lines: Option<(u32, u32)>,
 }
 
+/// A native view's event names and argument types, shared with lowering.
+pub type ViewEvents = std::sync::Arc<BTreeMap<String, Vec<String>>>;
+
 /// One source file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct File {
@@ -190,6 +193,8 @@ pub struct File {
     pub sources: Vec<SourceDecl>,
     /// Native modules' sources and sends, read from packages (LLP 1133.001).
     pub modules: Vec<crate::ModuleDecl>,
+    /// Events declared by app-local views, keyed by the resolved tag.
+    pub view_events: BTreeMap<String, ViewEvents>,
     /// `test` declarations, in order (LLP 1017 P7) — normally in a file of
     /// their own beside the app, `app.test.contract`.
     pub tests: Vec<TestDecl>,

@@ -435,6 +435,21 @@ fn a_login_write_that_failed_leaves_the_engines_requests_live() {
     assert_eq!(host.sent.len(), 3);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_childs_copy_of_the_lock_file_does_not_extend_a_credential_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path());
+    let lease = store.lease_within(Duration::ZERO).unwrap();
+    let _inherited = lease.lock.try_clone().unwrap();
+    assert!(matches!(
+        store.try_lease(),
+        Err(exact_secrets::SecretError::Busy)
+    ));
+    drop(lease);
+    store.try_lease().unwrap();
+}
+
 /// The lease, once a hook took it as another process would; dropping it lets it go.
 type Holder = Arc<Mutex<Option<File>>>;
 

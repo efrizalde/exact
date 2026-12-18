@@ -67,6 +67,23 @@ fn only_moves_that_change_a_parent_fraction_revisit_its_descendants() {
 }
 
 #[test]
+fn one_pixel_of_title_motion_keeps_the_rows_on_their_grid() {
+    let mut s = tree();
+    let mut g = PixelGrid::default();
+    g.update(&s, true, 2., &[], []);
+    let before = project(&g, 2, 0., 52.);
+    for delta in [-0.5, 1.5, -1.] {
+        s.items.get_mut(&1).unwrap().node.y += delta;
+        assert!(g.update(&s, false, 2., &[1], []).is_empty());
+        assert_eq!(project(&g, 2, 0., 52.), before);
+    }
+    // At three pixels per point, half a point changes the descendant's phase.
+    g.update(&s, true, 3., &[], []);
+    s.items.get_mut(&1).unwrap().node.y -= 0.5;
+    assert!(g.update(&s, false, 3., &[1], []).contains(&3));
+}
+
+#[test]
 fn delta_frames_match_the_absolute_edges_of_a_fresh_tree() {
     let mut s = Snapshot { roots: vec![1], ..Snapshot::default() };
     for id in 1..=96 {

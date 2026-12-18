@@ -67,6 +67,28 @@ impl Pending {
     }
 }
 
+// Converting even an empty option through a closure can keep the renderer's
+// vtable alive. Select both trait conversions before creating the vtables.
+pub(in crate::state) fn row_hook<'a, const SELECT: u32>(
+    sites: Option<&'a RefCell<Sites<'_>>>,
+) -> Option<&'a dyn rows::WindowHook> {
+    if const { SELECT & crate::WINDOWS != 0 } {
+        sites.map(|s| s as &dyn rows::WindowHook)
+    } else {
+        None
+    }
+}
+
+pub(in crate::state) fn sole<'a, const SELECT: u32>(
+    sites: Option<&'a mut Sites<'_>>,
+) -> exact_core_regions::template::Hook<'a> {
+    if const { SELECT & crate::WINDOWS != 0 } {
+        sites.map(|s| s as &mut dyn Sole)
+    } else {
+        None
+    }
+}
+
 impl Sole for Sites<'_> {
     fn keeps(&self, _: &Plan, region: u32, _: bool) -> bool {
         self.keeps_window(region)

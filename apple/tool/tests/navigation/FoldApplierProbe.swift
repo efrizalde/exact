@@ -88,8 +88,6 @@ final class SceneRevision {
   var removals: [ExactSceneRemoval] = []
   var texts: [ExactSceneText] = []
   var paints: [ExactScenePaint] = []
-  var nodeChildren: [UInt32: [UInt32]] = [:]
-  func children(of n: ExactSceneNode) -> [UInt32] { nodeChildren[n.node] ?? [] }
 }
 
 func exact_snapshot_row(
@@ -114,7 +112,11 @@ final class Snapshot {
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func node(_ id: Int64) -> ExactSceneNode? { id >= 0 ? nodes[UInt32(id)] : nil }
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
-  func parent(_ id: UInt32) -> Int64 { parents[id] ?? -1 }
+  var parentReads = 0
+  func parent(_ id: UInt32) -> Int64 {
+    parentReads += 1
+    return parents[id] ?? -1
+  }
   func parent(_ id: Int64) -> Int64 { id >= 0 ? (parents[UInt32(id)] ?? -1) : -1 }
   func text(_ id: UInt32) -> String { "" }
   func name(_ id: UInt32) -> String { "" }
@@ -148,7 +150,8 @@ final class Snapshot {
     }
     for n in rev.nodes {
       nodes[n.node] = n
-      let ch = rev.children(of: n)
+      let offset = Int(n.children_offset)
+      let ch = Array(rev.children[offset..<(offset + Int(n.children_count))])
       kids[n.node] = ch
       for c in ch { parents[c] = Int64(n.node) }
     }
@@ -328,10 +331,10 @@ struct FoldApplierProbeMain {
     sendFold(active: false)
     let r1 = SceneRevision()
     r1.header = ExactSceneHeader(revision: 1, whole: 1, roots: 1)
-    r1.children = [1]
+    r1.children = [1, 2, 3, 10, 12]
     r1.nodes = [
-      ExactSceneNode(node: 1, width: 951, height: 669),
-      ExactSceneNode(node: 2, width: 450, height: 669),
+      ExactSceneNode(node: 1, children_offset: 1, children_count: 2, width: 951, height: 669),
+      ExactSceneNode(node: 2, children_offset: 3, children_count: 2, width: 450, height: 669),
       ExactSceneNode(node: 3, x: 495, width: 456, height: 669),
       ExactSceneNode(
         node: 10, kind: SceneKind.button.rawValue, flags: SceneFlag.pressable, x: 20, y: 40,
@@ -340,7 +343,6 @@ struct FoldApplierProbeMain {
         node: 12, kind: SceneKind.button.rawValue, flags: SceneFlag.pressable, x: 20, y: 160,
         width: 140, height: 44),
     ]
-    r1.nodeChildren = [1: [2, 3], 2: [10, 12], 3: []]
     _ = try! hostView.apply(r1)
     window.layoutIfNeeded()
     RunLoop.main.run(until: Date().addingTimeInterval(0.03))
@@ -356,10 +358,11 @@ struct FoldApplierProbeMain {
     sendFold(active: true)
     let r2 = SceneRevision()
     r2.header = ExactSceneHeader(revision: 2, whole: 0, roots: 1)
-    r2.children = [1]
+    r2.children = [1, 10, 11, 12]
     r2.nodes = [
-      ExactSceneNode(node: 2, width: 450, height: 669),
-      ExactSceneNode(node: 3, x: 495, width: 456, height: 669),
+      ExactSceneNode(node: 2, children_offset: 1, children_count: 2, width: 450, height: 669),
+      ExactSceneNode(
+        node: 3, children_offset: 3, children_count: 1, x: 495, width: 456, height: 669),
       ExactSceneNode(
         node: 10, kind: SceneKind.button.rawValue, flags: SceneFlag.pressable, x: 20, y: 40,
         width: 180, height: 76),
@@ -370,7 +373,6 @@ struct FoldApplierProbeMain {
         node: 12, kind: SceneKind.button.rawValue, flags: SceneFlag.pressable, x: 20, y: 20,
         width: 160, height: 44),
     ]
-    r2.nodeChildren = [2: [10, 11], 3: [12]]
     _ = try! hostView.apply(r2)
 
     guard let btn11 = hostView.views[11] as? UIButton else { fail("Frame 2 missing fresh btn11") }
@@ -428,7 +430,6 @@ struct FoldApplierProbeMain {
         node: 10, kind: SceneKind.button.rawValue, flags: SceneFlag.pressable, x: 20, y: 40,
         width: 240, height: 76)
     ]
-    r3.nodeChildren = [10: []]
     sendFold(active: false)
     _ = try! hostView.apply(r3)
     var sawReverseIncrease = false
@@ -481,6 +482,7 @@ struct FoldApplierProbeMain {
     func layoutWidth(_ width: Float, revision: UInt64, resizing: Bool) {
       let change = SceneRevision()
       change.header = ExactSceneHeader(revision: revision, whole: 0, roots: 1)
+      change.children = [1]
       change.nodes = [
         ExactSceneNode(
           node: 10, kind: SceneKind.button.rawValue, flags: SceneFlag.pressable, x: 20, y: 40,
@@ -499,6 +501,54 @@ struct FoldApplierProbeMain {
     layoutWidth(320, revision: 5, resizing: true)
     check(btn10.bounds.width == 320, "the rotating placement did not reach the button")
     check(btn10.layer.animation(forKey: "bounds.size") != nil, "rotation snapped to final width")
+
+    // The column moves with the title. Its child list travels in the frame record.
+    let list = SessionView(frame: window.bounds)
+    window.addSubview(list)
+    let scene = Snapshot()
+    list.snapshot = scene
+    let rows = Array(UInt32(100)..<614)
+    func moveColumn(_ top: Float, whole: Bool) {
+      let change = SceneRevision()
+      change.header = ExactSceneHeader(revision: whole ? 1 : 2, whole: whole ? 1 : 0, roots: 1)
+      change.children = [2] + rows
+      change.nodes = [
+        ExactSceneNode(
+          node: 1, children_offset: 1, children_count: UInt32(rows.count), y: top,
+          width: 390, height: Float(rows.count * 44))
+      ]
+      if whole {
+        change.children.append(1)
+        change.nodes.insert(
+          ExactSceneNode(
+            node: 2, flags: SceneFlag.scrolls,
+            children_offset: UInt32(rows.count + 1), children_count: 1, width: 390, height: 669),
+          at: 0)
+        change.nodes.append(
+          ExactSceneNode(
+            node: 100, kind: SceneKind.button.rawValue,
+            flags: SceneFlag.pressable, width: 390, height: 44))
+        for index in 1..<rows.count {
+          change.nodes.append(
+            ExactSceneNode(node: rows[index], y: Float(index * 44), width: 390, height: 44))
+        }
+      }
+      _ = try! list.apply(change)
+    }
+    moveColumn(106, whole: true)
+    let first = list.views[100]!
+    let target = CGPoint(x: 20, y: 102)
+    check(list.hitTest(target, with: nil) !== first, "first row started above the column")
+    let lastID = rows.last!
+    let last = list.views[lastID]!
+    let before = last.convert(CGPoint.zero, to: list)
+    scene.parentReads = 0
+    moveColumn(98, whole: false)
+    check(list.hitTest(target, with: nil) === first, "hit target did not follow the column")
+    check(scene.parentReads < 10, "moving a column read \(scene.parentReads) parents")
+    check(
+      list.views[lastID] === last && last.convert(CGPoint.zero, to: list).y == before.y - 8,
+      "the column left the last row behind")
     print("FOLD_APPLIER_PASSED")
     exit(0)
   }

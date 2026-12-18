@@ -95,10 +95,7 @@ extension SessionView {
     #endif
     let shapeFlags = viewShapeFlags() | SceneFlag.stickyTopHeader
     for n in revision.nodes {
-      let (old, children) = (
-        snapshot.node(n.node),
-        Array(revision.children[Int(n.children_offset)..<Int(n.children_offset + n.children_count)])
-      )
+      let old = snapshot.node(n.node)
       collectAutofocus(n, replacing: old, into: &autofocus)
       #if AUTHORED_INERT
         if inertRoots != nil && ((old?.flags ?? 0) ^ n.flags) & SceneFlag.authoredInert != 0 {
@@ -116,6 +113,12 @@ extension SessionView {
       }
       if shape { replaced.append(n.node) }
       if let old, old.generation != n.generation { generations.append(n.node) }
+      // A frame change carries the entire child list. Equal lists already
+      // establish every parent link, even when a title moves a long column.
+      let oldKids = snapshot.children(n.node)
+      let start = Int(n.children_offset)
+      let children = revision.children[start..<(start + Int(n.children_count))]
+      guard !oldKids.elementsEqual(children) else { continue }
       for child in children where snapshot.parent(child) != Int64(n.node) {
         geometry.append(child)
         movedChildren.append(child)
@@ -126,15 +129,13 @@ extension SessionView {
           reparented?.append(child)
         #endif
       }
-      let oldKids = snapshot.children(n.node)
-      if oldKids != children {
-        if views[n.node] != nil {
-          oldChildren[n.node] = oldKids
-        } else {
-          viewlessReordered.append(n.node)
-        }
-        reordered += oldKids + children
+      if views[n.node] != nil {
+        oldChildren[n.node] = oldKids
+      } else {
+        viewlessReordered.append(n.node)
       }
+      reordered += oldKids
+      reordered += children
     }
     let newRoots = Array(revision.children.prefix(Int(revision.header.roots)))
     let movedRoots = newRoots.filter { snapshot.parent($0) >= 0 }
@@ -528,7 +529,7 @@ extension SessionView {
           let port = mounting as? UIScrollView
           #if VIEWPORT && SCROLL
             let oldHeight = framing ? port?.bounds.height : nil
-            if framing, let port { recordInspectorFrame(id, port, &positions) }
+            if framing, let port { recordScrollFrame(id, port, &positions) }
           #endif
           if let port, !(port is UITextView) { scrolls.insert(id) }
           if let scroll = previousParent as? UIScrollView, !(scroll is UITextView) {

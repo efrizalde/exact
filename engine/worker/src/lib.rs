@@ -122,6 +122,7 @@ impl<C> Call<C> {
                 | WindowEvent::Column(..)
                 | WindowEvent::Inspector(..),
             ) => true,
+            #[cfg(exact_native)]
             Self::Post(Event::Observed { record, .. }, _) => {
                 record.kind == Observed::Placement as u32
             }

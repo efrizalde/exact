@@ -61,6 +61,9 @@ struct DropPath {
     }
   }
 
+  // A blank hit in a new sheet supersedes the previous preview. A callback
+  // from a covered root can only dismiss its own preview.
+  var hitRoot = false
   private(set) var hasReceiver = false
   private(set) var receiver: Visit?
   private(set) var listeners: [Visit] = []
@@ -180,7 +183,11 @@ extension LocalLinkTransfer {
   func propose(_ path: DropPath, on host: SessionView, root: AnyObject, scene: Snapshot) {
     guard !ended else { return }
     guard !path.listeners.isEmpty else {
-      exit(root)
+      if path.hitRoot {
+        preview?.finish()
+      } else {
+        exit(root)
+      }
       return
     }
     let current: LinkPreview

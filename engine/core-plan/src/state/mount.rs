@@ -278,21 +278,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         }
     }
     let changes = BTreeMap::new();
-    for g in &p.route_guards {
-        let steps = lower(p.code(g.predicate))?;
-        let resources: Vec<usize> = p
-            .route_guard_resources(g)
-            .into_iter()
-            .map(|r| r as usize)
-            .collect();
-        state.route_guards.push(guards::RouteGuardSpec {
-            route: g.route.0 as usize,
-            steps,
-            redirect_to: g.redirect_to.0 as usize,
-            resources,
-            hold_slot: g.hold_slot,
-        });
-    }
+    let guard_res = match state.router {
+        Some(link) => (link.operations.lower)(p, &mut state, lower)?,
+        None => BTreeSet::new(),
+    };
     for (i, row) in p.slots.iter().enumerate() {
         if row.owner.is_some() || row.late {
             if let Some(seed) = carry.as_deref_mut().filter(|_| CARRY) {
@@ -482,9 +471,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     } else {
         // 3-phase guarded boot (`LLP 1212.001` D1/D2):
         // Phase 1: evaluate R(guard) boot questions and non-router root derives.
-        let guard_res = guards::guard_resources_set(&state.route_guards);
         let router_slot_idx = p.router.map(|s| s.0);
-        let hold_slot_idx = guards::hold_slot(&state.route_guards).map(|s| s.0);
+        let hold_slot_idx = p.route_hold_slot().map(|s| s.0);
         let mut deferred_derives = BTreeSet::new();
         let mut deferred_order = Vec::new();
         for index in root_order {
@@ -534,7 +522,18 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         }
         // Phase 2: enforce route guards (Allow / Hold / Redirect) before router-dependent work.
-        guards::enforce_boot::<DATA>(p, &mut state)?;
+        let link = state.router.ok_or("link the guarded router")?;
+        let writes =
+            (link.operations.guards)(p, &state, &changes, &state.settled_guard_resources, true)
+                .ok_or("route guard redirect refused at boot")?;
+        for (index, value) in writes.slots.into_iter().flatten() {
+            state
+                .graph
+                .slots
+                .get_mut(index)
+                .ok_or("missing guard slot")?
+                .value = value;
+        }
         // Phase 3: evaluate remaining router-dependent derives and lifted `each` resources.
         for index in deferred_order {
             if DATA && index >= p.derives.len() {
@@ -646,7 +645,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             Some((kept_links, index)) => {
                 let mut live = Instances::default();
                 let mut program = base.expect("kept rows link");
-                program.hook = sites.as_ref().map(|sites| sites as &dyn rows::WindowHook);
+                program.hook = list::forest::row_hook::<SELECT>(sites.as_ref());
                 let (rows, kept) = (kept_links.fns.whole)(
                     &program,
                     p,
@@ -661,9 +660,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             None => {
                 let mut borrowed = sites.as_ref().map(|sites| sites.borrow_mut());
-                let mut hook = borrowed
-                    .as_deref_mut()
-                    .map(|sites| sites as &mut dyn exact_core_regions::template::Sole);
+                let mut hook = list::forest::sole::<SELECT>(borrowed.as_deref_mut());
                 image.siblings = Some(Box::default());
                 let (mut rows, live) = (link.render)(
                     program.as_ref(),
@@ -680,10 +677,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 (rows, live, None)
             }
         };
-        let landed = sites.map(|sites| sites.into_inner().into_landing());
-        let windows = windows
-            .zip(landed)
-            .map(|pending| Box::new(pending) as Box<dyn core::any::Any>);
+        let windows = if const { SELECT & crate::WINDOWS != 0 } {
+            let landed = sites.map(|sites| sites.into_inner().into_landing());
+            windows
+                .zip(landed)
+                .map(|pending| Box::new(pending) as Box<dyn core::any::Any>)
+        } else {
+            None
+        };
         journal.append(&mut image.journal);
         Some((
             parent,

@@ -29,8 +29,7 @@ pub struct PackageView {
     pub binds: Vec<String>,
     /// The interface's agent vocabulary, including interfaces with no names.
     pub agent: String,
-    /// Its declared props' types and its events beyond the nine, which the
-    /// lowering holds the tag's attributes to (LLP 1133.021 §9 items 1, 2).
+    /// The prop and event types checked at each use (LLP 1133.021 §9).
     pub declared: contract_lower::DeclaredView,
 }
 
@@ -270,7 +269,7 @@ fn declared_view(
     .collect();
     Ok(contract_lower::DeclaredView {
         props,
-        events,
+        events: std::sync::Arc::new(events),
         ..Default::default()
     })
 }

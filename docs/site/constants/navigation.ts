@@ -150,11 +150,23 @@ export const sections: NavSection[] = [
         description: 'Build interactive controls with events, state and browser navigation.',
       },
       {
-        route: 'modules',
-        path: '/docs/modules',
-        source: '@main/modules/AUTHORING.md',
-        description: 'Define an interface in Contract and implement it on each host.',
+        route: 'iosHaptics',
+        path: '/docs/learn/ios-haptics',
+        source: 'site/pages/ios-haptics.md',
+        description: 'Bind iOS haptic cues to custom AHAP files in app.json, validate patterns with exact check ios, and fall back cleanly to UIKit.',
       },
+      {
+        route: 'testing',
+        path: '/docs/learn/testing',
+        source: 'site/pages/testing.md',
+        description: 'Write Contract tests, run them without a device, and let exact verify walk every screen and request.',
+      },
+    ],
+  },
+  {
+    title: 'Games',
+    tab: 'learn',
+    pages: [
       {
         route: 'game',
         path: '/docs/learn/games',
@@ -162,16 +174,22 @@ export const sections: NavSection[] = [
         description: 'Create a Rust game, simulate it one tick at a time and verify its behavior.',
       },
       {
+        route: 'gamesSpatial',
+        path: '/docs/learn/games-3d',
+        source: '@main/game/guide/SPATIAL.md',
+        description: 'Build 3D compound bodies, sealed meshes, calibrated lighting and per-view culling in Exact games.',
+      },
+      {
+        route: 'aseprite',
+        path: '/docs/learn/aseprite',
+        source: '@main/game/asset-bake/ASEPRITE.md',
+        description: 'Import Aseprite sprite sheets, layered outfits, animation timelines and pivot or hitbox channels into a game.',
+      },
+      {
         route: 'twoFinger',
         path: '/docs/learn/two-finger-input',
         source: '@main/game/guide/TWO-FINGER.md',
         description: 'Let a game world on iOS read two contacts in one view, so one thumb steers while the other jumps.',
-      },
-      {
-        route: 'iosHaptics',
-        path: '/docs/learn/ios-haptics',
-        source: 'site/pages/ios-haptics.md',
-        description: 'Bind iOS haptic cues to custom AHAP files in app.json, validate patterns with exact check ios, and fall back cleanly to UIKit.',
       },
     ],
   },
@@ -220,6 +238,30 @@ export const sections: NavSection[] = [
         path: '/docs/platforms/terminal',
         source: 'site/pages/platforms/terminal.md',
         description: 'Write a view in character cells, run it in a terminal with live reload and build one executable.',
+      },
+    ],
+  },
+  {
+    title: 'Modules',
+    tab: 'learn',
+    pages: [
+      {
+        route: 'packages',
+        path: '/docs/packages',
+        source: '@main/modules/PACKAGES.md',
+        description: 'Add a standard @exact package to an app and call its operations from Contract.',
+      },
+      {
+        route: 'builtins',
+        path: '/docs/builtins',
+        source: '@main/modules/BUILTINS.md',
+        description: 'Read the time and screen size, open links, copy text and keep the screen on without a package.',
+      },
+      {
+        route: 'modules',
+        path: '/docs/modules',
+        source: '@main/modules/AUTHORING.md',
+        description: 'Define an interface in Contract and implement it on each host.',
       },
     ],
   },
@@ -286,12 +328,33 @@ export const sections: NavSection[] = [
         path: '/docs/reference/cli',
         source: '@main/cli/REFERENCE.md',
         description: 'Look up Exact commands, arguments, exit codes and JSON results.',
+        split: true,
+        sectionDescriptions: {
+          'help-and-feedback': 'Print help, the version and the operation table, explain a diagnostic ID, list the designs that govern a path, and send authoring feedback.',
+          'set-up-and-develop': 'Check host prerequisites, move the toolchain pin, serve an app with live reload, create native modules and print the Exact 2 migration checklist.',
+          'check-format-and-fix': 'Check Contract files and host admission, format a Contract file, and apply the machine-applicable fixes from diagnostic records.',
+          'drive-a-session': "Open a URL in the app's session, press, type, go back, scroll, advance the clock, wait for a condition, read screen text and close the session.",
+          'inspect-and-edit': 'Select a node, trace it to its source, read its styles and tokens, set a Forma token or a style literal, and undo the last source edit.',
+          'requests-records-and-checkpoints': "List and answer the app's outstanding requests, read what turns did and why, read or reopen a checkpoint, and list leases and long-running work.",
+          'studio-scenarios': 'Declare Studio scenarios, make them live, send them input and token edits, refresh stale previews and read the board as JSON.',
+          'test-and-verify': "Run authored Contract tests in fresh hostless sessions, and check an app's hostless facts to print a receipt.",
+          'build-and-release': 'Build for the web, Mac or Linux, export mobile packages, inspect, sign or stage a mobile release, publish updates and resolve fault records.',
+        },
       },
       {
         route: 'diagnostics',
         path: '/docs/reference/diagnostics',
         source: '@main/diag/REFERENCE.md',
         description: 'Find an error by its diagnostic ID and compare failing and corrected examples.',
+        split: true,
+        sectionDescriptions: {
+          'command-line': 'Refusals from the command parser, output and internal CLI errors, and the IDs that explain, governs and feedback report, each with a failing command and its fix.',
+          compiler: 'Contract compiler findings: a read after an assignment, controls with no accessible name, press on a non-control, list-step limits and inherited Forma dials.',
+          'checks-and-fixes': 'What check, fmt, fix and verify report: compiler errors and warnings, unformatted files, fixes that cannot apply and facts the app does not hold.',
+          sessions: 'Refusals from a running session: no app or session, a missing test ID or selection, a stale or refused edit, a missed wait and checkpoint replays.',
+          'studio-boards': 'Studio board refusals: an unknown or duplicate scenario, no launcher for its host, the live bound, a selection that does not reproduce and a refused token edit.',
+          'development-and-delivery': 'Refusals from dev, build and push: no app to serve, missing build prerequisites, signing or producers, iOS stamping, and OTA updates that cannot publish.',
+        },
       },
       {
         route: 'contractFunctions',
@@ -316,6 +379,12 @@ export const sections: NavSection[] = [
         path: '/docs/reference/web',
         source: '@main/web/README.md',
         description: 'Inspect a static build, its output files and the checks the web compiler performs.',
+      },
+      {
+        route: 'gameInput',
+        path: '/docs/reference/game-input',
+        source: '@main/web/GAME-INPUT.md',
+        description: 'Handle message queue limits, capacity signals and per-send input acceptance outcomes on web game mounts.',
       },
       {
         route: 'replay',
@@ -353,7 +422,13 @@ export const sections: NavSection[] = [
         route: 'agents',
         path: '/docs/agents',
         source: 'site/pages/agents.md',
-        description: 'Give your coding agent the Exact guides, examples and command reference.',
+        description: 'Choose where code goes, drive a running app from the terminal, and check Contract from an MCP client.',
+      },
+      {
+        route: 'contractCard',
+        path: '/docs/agents/contract-card',
+        source: '@main/contract/reference/CARD.md',
+        description: 'Every Contract function, tag, part and test step on one page, as contract vocab prints it.',
       },
     ],
   },
@@ -361,7 +436,7 @@ export const sections: NavSection[] = [
 
 export const searchSuggestions: { title: string; routes: string[] }[] = [
   { title: 'Get started', routes: ['startHere', 'startHereSite', 'migration'] },
-  { title: 'Learn', routes: ['contractForHumans', 'platforms', 'data', 'interactions', 'forma', 'motion', 'modules'] },
+  { title: 'Learn', routes: ['contractForHumans', 'platforms', 'data', 'interactions', 'forma', 'motion', 'packages', 'modules'] },
   { title: 'Reference', routes: ['commands', 'diagnostics', 'elements', 'controls'] },
 ];
 

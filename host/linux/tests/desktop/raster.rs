@@ -294,7 +294,20 @@ fn thumbnail(shared: bool) {
     };
     let before = original();
     let other = other.as_ref().unwrap_or(&pattern);
+    // The first 48 pixels leave room for 48 more.
+    assert!(!image.thumbnail(other, &cr, (9, 6), [0., 0., 9., 6.]));
+    let mut smaller = ImageSurface::create(cairo::Format::ARgb32, 6, 8).unwrap();
+    let resized = cairo::Context::new(&smaller).unwrap();
+    assert!(image.thumbnail(other, &resized, (6, 8), [0., 0., 6., 8.]));
+    let second = other.preview.take().unwrap();
+    assert_eq!((second.width(), second.height()), (6, 8));
+    let pointer = second.to_raw_none();
+    other.preview.set(Some(second));
     assert!(!image.thumbnail(other, &cr, (7, 6), [0., 0., 7., 6.]));
+    resized.set_operator(cairo::Operator::Source);
+    assert!(image.thumbnail(other, &resized, (6, 8), [0., 0., 6., 8.]));
+    drop(resized);
+    assert_eq!(other.preview.take().unwrap().to_raw_none(), pointer);
     cr.set_operator(cairo::Operator::Source);
     assert!(image.thumbnail(other, &cr, size, full));
     assert_eq!(
@@ -303,13 +316,16 @@ fn thumbnail(shared: bool) {
     );
     drop(cr);
 
-    let mut direct = cairo::ImageSurface::create(cairo::Format::ARgb32, 8, 6).unwrap();
-    let cr = cairo::Context::new(&direct).unwrap();
-    cr.scale(8. / 48., 6. / 32.);
-    image.paint(&cr, &pattern).unwrap();
-    assert_eq!(original(), before);
-    drop(cr);
-    assert_eq!(&*actual.data().unwrap(), &*direct.data().unwrap());
+    for target in [&mut actual, &mut smaller] {
+        let (w, h) = (target.width(), target.height());
+        let mut direct = ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        let cr = cairo::Context::new(&direct).unwrap();
+        cr.scale(f64::from(w) / 48., f64::from(h) / 32.);
+        image.paint(&cr, &pattern).unwrap();
+        assert_eq!(original(), before);
+        drop(cr);
+        assert_eq!(&*target.data().unwrap(), &*direct.data().unwrap());
+    }
 }
 
 #[test]
@@ -439,7 +455,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         }
     }
     let original_bytes = app.images.files.remove("assets/a.png").unwrap();
-    for size in [96, 88] {
+    for size in [96, 80, 88] {
         let opening = open(1);
         assert_eq!(opening.items.len(), 1);
         let mut cache = Cache::new(opening, mpsc::channel().0);
@@ -454,7 +470,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         let preview = source.preview.take().unwrap();
         assert_eq!((preview.width(), preview.height()), (96, 96));
         let first = preview.to_raw_none();
-        source.preview.set(Some(preview));
+        source.preview.replace(Some(preview));
         let paint = |image: &Decoded, pattern: &Pattern, n| {
             let mut target = cairo::ImageSurface::create(cairo::Format::ARgb32, n, n).unwrap();
             let cr = cairo::Context::new(&target).unwrap();
@@ -475,9 +491,23 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         let small = source.small.get().unwrap().as_ref().unwrap();
         assert_eq!(small.width(), size);
         if size == 96 {
-            assert_eq!(first, small.to_raw_none());
+            assert_eq!(small.to_raw_none(), first);
+        } else if size == 80 {
+            let preview = source.preview.take().unwrap();
+            assert_eq!(preview.to_raw_none(), first);
+            source.preview.set(Some(preview));
+        } else {
+            // The two reductions together would exceed one sixteenth of 512 x 512.
+            assert!(source.preview.take().is_none());
+            continue;
         }
-        assert!(source.preview.take().is_none());
+        let target = cairo::ImageSurface::create(cairo::Format::ARgb32, 96, 96).unwrap();
+        let cr = cairo::Context::new(&target).unwrap();
+        assert!(prepared.thumbnail(&source, &cr, (96, 96), [0., 0., 96., 96.]));
+        assert_eq!(
+            paint(prepared, &source, 96),
+            paint(&reference, &original, 96)
+        );
     }
 }
 
@@ -530,6 +560,20 @@ fn seeded_checked_pngs_expand_opaque_pixels_in_window_order() {
             .write_image_data(&samples[i][..3 + i].repeat(512 * 512))
             .unwrap();
         writer.finish().unwrap();
+    }
+    for (view, visible) in [
+        (r#"image "assets/opaque.png" width=96 height=96"#, true),
+        ("if on:\n        image \"assets/opaque.png\"", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = false\n  view:\n    column:\n      {view}\n"
+        ))
+        .unwrap();
+        let app = api::describe(dir.path(), &plan, false).unwrap();
+        let bytes = api::encode(&app, &plan).unwrap();
+        let (app, _) = api::open_window::<false, false>(&bytes).unwrap();
+        let mut images = app.images;
+        assert_eq!(images.take_initial(paths[0]).is_some(), visible);
     }
     let plan = contract::compile(
         r#"component App:

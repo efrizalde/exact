@@ -45,11 +45,15 @@ fn module_use(sources: &Sources, name: &str) -> Option<Location> {
     Some((sources.path(at).into(), [at.line, at.col, at.end_col]))
 }
 
+pub(crate) fn module_uses<'p>(plan: &'p Plan, map: &SourceMap) -> BTreeMap<&'p str, Location> {
+    reached(plan)
+        .filter_map(|(_, name, _, _)| Some((name, module_use(map.parts().1, name)?)))
+        .collect()
+}
+
 /// Keep package-use locations beside the plan, tied to its bytes.
 pub fn module_plan_map(plan: &Plan, bytes: &[u8], map: &SourceMap, full: bool) -> Option<String> {
-    let uses: BTreeMap<_, _> = reached(plan)
-        .filter_map(|(_, name, _, _)| Some((name, module_use(map.parts().1, name)?)))
-        .collect();
+    let uses = module_uses(plan, map);
     if uses.is_empty() {
         return full.then(|| map.json(bytes));
     }

@@ -4,46 +4,6 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 
-/// `driver_flex_without_inline` for a plan no flex container of which is a column: it
-/// links nothing that lays a column out again from the layout it kept.
-pub fn driver_rows_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.flex = exact_layout_flex::measured_row_factory;
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// `driver_flex_buttons_without_inline` for a plan no flex container of which is a column.
-pub fn driver_rows_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    rows_with_buttons(false)
-}
-
-/// `driver_grid_flex_without_inline` for a plan no flex container of which is a column.
-pub fn driver_grid_rows_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.flex = exact_layout_flex::measured_row_factory;
-    table::register_grid_and_table(&mut reg);
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// `driver_all_without_inline` for a plan no flex container of which is a column.
-pub fn driver_grid_rows_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    rows_with_buttons(true)
-}
-
-#[inline(always)]
-fn rows_with_buttons(grid: bool) -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        Some(exact_layout_flex::measured_row_factory),
-        grid,
-        buttons.clone(),
-    );
-    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
-}
-
 /// The box a root is laid out in: its viewport, positioned so that it is the containing
 /// block of a box with no positioned box above it.
 pub(crate) fn viewport_style(space: Constraints) -> BoxStyle {

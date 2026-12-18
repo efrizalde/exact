@@ -87,10 +87,7 @@ fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>
     }))
 }
 
-fn reveal<const DATA: bool, const SELECT: u32>(
-    session: &mut exact_core_plan::Session<DATA, SELECT>,
-    args: &[Value],
-) -> Option<PendingHostCommand> {
+pub(super) fn alignment(block: &Value, inline: &Value) -> [u8; 2] {
     let align = |v: &Value, default| match v.as_str() {
         Some("start") => 0,
         Some("center") => 1,
@@ -98,10 +95,20 @@ fn reveal<const DATA: bool, const SELECT: u32>(
         Some("nearest") => 3,
         _ => default,
     };
-    let options = |block: &Value, inline: &Value, behavior: &Value| RevealPosition::Align {
-        block: align(block, 0),
-        inline: align(inline, 3),
-        smooth: behavior.as_str() == Some("smooth"),
+    [align(block, 0), align(inline, 3)]
+}
+
+fn reveal<const DATA: bool, const SELECT: u32>(
+    session: &mut exact_core_plan::Session<DATA, SELECT>,
+    args: &[Value],
+) -> Option<PendingHostCommand> {
+    let options = |block: &Value, inline: &Value, behavior: &Value| {
+        let [block, inline] = alignment(block, inline);
+        RevealPosition::Align {
+            block,
+            inline,
+            smooth: behavior.as_str() == Some("smooth"),
+        }
     };
     let (target, position) = match args {
         [name, block, inline, behavior] => (

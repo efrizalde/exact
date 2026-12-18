@@ -670,8 +670,7 @@ impl<'a> Lowerer<'a> {
             self.b.component_use_frame(use_id, &action_refs, slot_arm);
         }
         if let Some(sites) = self.sites.as_mut().filter(|sites| sites.capture_uses) {
-            let end = sites.extents.get(&span).copied().unwrap_or(span);
-            sites.component_uses.push((span, end));
+            sites.component_uses.push((span, use_id));
         }
         Ok(())
     }

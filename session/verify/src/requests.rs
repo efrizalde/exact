@@ -4,10 +4,9 @@ use crate::failure_replay::Candidate;
 use crate::world::{Released, World};
 use crate::{facts, walk, Seed};
 use exact_engine_api::{CallFailureKind, Cause, Engine, FailureKind, Ticket, Turn, Verdict, Work};
-use exact_session::test_driver::Failure;
-use exact_session::{Carries, Carrying, Provenance, Resolved};
+use exact_session::test_driver::{Failure, TestApp};
+use exact_session::{Carries, Provenance, Resolved};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
 
 pub use crate::failure_view::{failure_read, Target};
 
@@ -174,8 +173,7 @@ impl Checks {
         &self,
         walk: &walk::Walk,
         replay: facts::Replay<'_>,
-        app: &Path,
-        carrying: Carrying,
+        app: TestApp<'_>,
         ctx: &walk::Context<'_>,
         calls: bool,
     ) -> Claim {
@@ -226,7 +224,7 @@ impl Checks {
                 "{}; its settled scene had no active failure presentation; {coverage}",
                 failure.detail()
             );
-            match failure.reproduce(replay, app, carrying.clone(), ctx, written) {
+            match failure.reproduce(replay, app, ctx, written) {
                 Ok(test) => return Claim::refuted(Fact::Requests, evidence, test, detail, limits),
                 Err(why) => {
                     replay_gaps.insert(why);

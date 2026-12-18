@@ -972,48 +972,52 @@ pub(super) unsafe fn check(
     }
     // Jump back to a word, step into it, then select that letter
     // from its other side. Replay with painted rows after Undo.
-    for (word, step, back) in [
-        ("draft", VK_RIGHT, VK_LEFT),
-        ("שלום", VK_LEFT, VK_RIGHT),
-        ("كتب", VK_LEFT, VK_RIGHT),
+    for (prefix, first, rest, step, back) in [
+        ("", "d", "raft", VK_RIGHT, VK_LEFT),
+        ("", "ש", "לום", VK_LEFT, VK_RIGHT),
+        ("", "ك", "تب", VK_LEFT, VK_RIGHT),
+        ("\u{202e}ABC\r\n", "h", "ello", VK_RIGHT, VK_LEFT),
+        ("\u{2067}ABC\n", "ע", "ברית", VK_LEFT, VK_RIGHT),
+        ("\u{2067}123\u{2069} ", "d", "raft", VK_RIGHT, VK_LEFT),
+        ("\u{2066}", "י", "רושלים", VK_LEFT, VK_RIGHT),
+        ("\u{202b}", "d", "raft", VK_RIGHT, VK_LEFT),
+        ("", "e\u{301}", "cole", VK_RIGHT, VK_LEFT),
+        ("", "ס\u{5b5}", "פ\u{5b6}ר", VK_LEFT, VK_RIGHT),
+        ("\u{2066}", "ك\u{64f}", "تب", VK_LEFT, VK_RIGHT),
     ] {
-        let text = format!("{}{word}", "Latin עברית كتب ".repeat(256));
-        let expected = text.encode_utf16().count() - word.encode_utf16().count();
+        let before = format!("{prefix}{}", "Latin עברית كتب ".repeat(256));
+        let expected = before.encode_utf16().count();
+        let letter = expected..expected + first.encode_utf16().count();
+        let text = format!("{before}{first}{rest}");
         paste(form, &text)?;
         let replace = || -> Result<()> {
             press(VK_LEFT, true, 1)?;
             assert_eq!(note.store().selection(), expected..expected);
             press(step, false, 1)?;
             press_key(window, note, back, false, true, 1)?;
-            assert_eq!(note.store().selection(), expected..expected + 1);
+            assert_eq!(note.store().selection(), letter);
             note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
             Ok(())
         };
         replace()?;
         assert!(note.store().preparing());
-        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
+        assert_eq!(drain(form, None), [(letter.clone(), "X".into())]);
         let placed = settle(hwnd)?;
         assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
         // Undo restores the selected letter, so there is no caret.
         while note.store().preparing() {
             paint(hwnd)?;
         }
-        assert_eq!(
-            note.store().painted_selection().unwrap().0,
-            expected..expected + 1
-        );
+        assert_eq!(note.store().painted_selection().unwrap().0, letter);
         assert_eq!(
             drain(form, None),
-            [(
-                expected..expected + 1,
-                word.chars().next().unwrap().to_string()
-            )]
+            [(expected..expected + 1, first.to_owned())]
         );
         press(VK_END, true, 1)?;
         settle(hwnd)?;
         replace()?;
         assert_eq!(settle(hwnd)?, placed);
-        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
+        assert_eq!(drain(form, None), [(letter, "X".into())]);
     }
     // The break before a selected paragraph is outside the selection.
     // Its endpoints may be in visual order only after layout.

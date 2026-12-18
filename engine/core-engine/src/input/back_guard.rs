@@ -37,6 +37,9 @@ where
     }
 
     pub(crate) fn find_active_back_guard(&self) -> Option<BackGuard> {
+        if !ROUTES {
+            return None;
+        }
         let session = self.session.as_ref()?;
         let (routes, value) = session.route()?;
         let router = routes.router(value)?;

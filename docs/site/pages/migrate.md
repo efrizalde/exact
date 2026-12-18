@@ -72,3 +72,22 @@ Exact 3 has 13 `@exact/*` packages: `auth-session`, `background`, `clipboard`, `
 ## Move app logic and data
 
 Exact 3 gives each Contract source its own named export in `app.ts`, in place of the single `answer` dispatcher. Declare HTTP reads and writes as Contract `source` blocks, declare persisted settings explicitly with `state ... persist`, and keep durable local rows in a Contract `collection`. On mobile, `app.ts` compiles to `.ibc` for ibex3, not Hermes bytecode. See [Data on the web](../../@main/web/DATA.md) for the TypeScript exports, which hosts admit collections and the web storage alternatives. Before moving over-the-air updates, follow [Build an app and check a mobile update](../../@main/toolchain/guides/app.md) and ship a store binary built with Exact 3's update trust root.
+
+## Read the host kind in TypeScript
+
+Exact 3 has no `exactHost()` global in `app.ts`. In `app.contract`, declare `type Page = { platform: string }` above your component. Inside it, use `exactPage()` to pass the platform to a [TypeScript source](typescript.md#export-a-function).
+
+```contract
+  resource page = exactPage() as shape Page
+  resource host = readHost(page.platform) as shape string
+```
+
+`page.platform` is `"web"` in a browser. Native hosts report names such as `"ios"`, `"android"` and `"macos"`. To keep the two values that `exactHost()` returned, add this function to `app.ts`.
+
+```ts
+export function readHost(platform: string): string {
+  return platform === "web" ? "web" : "native";
+}
+```
+
+The host kind alone cannot tell you whether on-device speech recognition is available. Check that separately with your speech recognizer.

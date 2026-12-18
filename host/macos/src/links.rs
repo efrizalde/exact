@@ -698,6 +698,10 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         ("macosHasScrollIndicators", selected.scroll_indicators),
         ("macosHasSnap", selected.snap),
         ("macosHasScroll", selected.scroll),
+        (
+            "macosCanShiftDocument",
+            selected.scroll && !selected.transform && !selected.pinned_headers,
+        ),
         ("macosHasTestIdentifiers", selected.test_identifiers),
         ("macosHasRouter", selected.router),
         ("macosHasDialogs", selected.dialogs),

@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Contract elements and styles on the web
 
 The [website guide](AUTHORING.md) shows how to publish an app. Each row below gives the web projection for an authored element or style.

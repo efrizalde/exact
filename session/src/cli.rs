@@ -134,20 +134,11 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
     let mut failed = 0;
     let mut unknown = 0;
     let mut findings = Vec::new();
-    let read = |client: &mut Client, result| {
-        let Answer::Record(record) = client
-            .call(Op::Record(Range::Since(None)))
-            .map_err(|r| r.message)?
-        else {
-            return Err("the session did not return the test record".into());
-        };
-        let inputs: Vec<_> = record
-            .into_iter()
-            .map(|turn| turn.input.to_string())
-            .collect();
-        Ok((result, inputs, client.checkpoint()))
+    let cases = crate::test_driver::TestApp {
+        path: &app,
+        carrying: &crate::built_carrier(),
+        suite: Some(&suite),
     };
-    let carrier = crate::built_carrier();
     for test in tests {
         if let Some(reason) = crate::test_driver::host_requirement(&test) {
             unknown += 1;
@@ -161,16 +152,16 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
             }));
             continue;
         }
-        let result =
-            crate::test_driver::run_case(&app, carrier.clone(), &test, mode, Some(&suite), read);
-        let (mut result, inputs, checkpoint, said) = match result {
-            Ok(((result, inputs, checkpoint), said)) => (result, inputs, Some(checkpoint), said),
-            Err(why) => {
-                let mut refused = crate::test_driver::TestResult::default();
-                refused.failures.push(why);
-                (refused, vec![], None, vec![])
-            }
-        };
+        let (mut result, said) = cases.authored(&test).unwrap_or_else(|why| {
+            let mut refused = crate::test_driver::TestResult::default();
+            refused.failures.push(why);
+            (refused, vec![])
+        });
+        let inputs: Vec<_> = result
+            .turns
+            .into_iter()
+            .map(|turn| turn.input.to_string())
+            .collect();
         let hits: Vec<_> = result
             .hits
             .into_iter()
@@ -193,7 +184,7 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         }
         let mut row = json!({
             "name": test.name, "failures": result.failures, "injected": hits,
-            "carrier_asks": result.carrier_asks, "inputs": inputs, "checkpoint": checkpoint,
+            "carrier_asks": result.carrier_asks, "inputs": inputs, "checkpoint": result.checkpoint,
         });
         if !said.is_empty() {
             row["closed"] = json!(said);

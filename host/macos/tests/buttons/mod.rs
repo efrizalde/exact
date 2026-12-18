@@ -54,6 +54,135 @@ fn repainting_a_mounted_container_leaves_its_children_in_place() {
 }
 
 #[test]
+#[ignore = "checks a moving document in an AppKit window"]
+fn a_scroll_column_moves_its_rows_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.contract"),
+        r##"component Document:
+  state shifted = false
+  state count = 100
+  state extra = false
+  state hit = false
+  action point(over: bool):
+    hit = over
+  action shift:
+    shifted = !shifted
+  action expand:
+    count = 800
+  action toggle:
+    extra = !extra
+  view:
+    column width=390 height=620:
+      button testId="expand" press=expand:
+        text "More"
+      button testId="shift" press=shift:
+        text (shifted ? "Moved" : "Move")
+      button testId="toggle" press=toggle:
+        text (hit ? "Hit" : "Toggle")
+      scroll width=390 height=420 box-sizing="border-box" padding-top=(shifted ? 98 : 106):
+        column width=390:
+          button testId="first" width=120 height=44 hover=point press=toggle:
+            text "First"
+          for i in range(count) key=i:
+            box width=120 height=44 background-color="#555555"
+        if extra:
+          box height=20
+"##,
+    )
+    .unwrap();
+    let output = workspace_root().join("target/macos-scroll-column");
+    let app = build_app(root, &release_in(output)).unwrap();
+    for (steps, rows) in [
+        ("press:shift", 100),
+        ("press:expand;press:shift", 800),
+        ("press:toggle;press:toggle;press:shift", 100),
+    ] {
+        let report =
+            run_with_probe_and_script(&app.executable, &root.join("column.json"), Some(steps));
+        assert!(probe_texts(&report).contains(&"Moved"));
+        assert!(report["view_count"].as_u64().unwrap() >= rows);
+        assert_eq!(report["last_apply_placements"], 3, "{steps}");
+    }
+    let mut views = vec![];
+    for steps in [
+        "press:shift;hover:first",
+        "press:toggle;press:shift;hover:first",
+        "press:toggle;press:toggle;press:shift;hover:first",
+    ] {
+        let report =
+            run_with_probe_and_script(&app.executable, &root.join("hit.json"), Some(steps));
+        assert!(probe_texts(&report).contains(&"Hit"), "{steps}");
+        views.push(report["view_count"].as_u64().unwrap());
+    }
+    assert_eq!(views[0], views[1] + 1);
+    assert_eq!(views[0], views[2]);
+}
+
+#[test]
+#[ignore = "checks direct rows against the native clip in AppKit"]
+fn flat_rows_share_the_document_translation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.contract"),
+        r##"component Rows:
+  state shifted = false
+  state count = 100
+  state hit = false
+  action point(over: bool):
+    hit = over
+  action shift:
+    shifted = !shifted
+  action expand:
+    count = 800
+  view:
+    column width=390 height=620:
+      button testId="expand" press=expand:
+        text (hit ? "Hit" : "More")
+      button testId="shift" press=shift:
+        text (shifted ? "Moved" : "Move")
+      scroll testId="rows" width=390 height=420 box-sizing="border-box" padding-top=(shifted ? 98 : 106):
+        button testId="first" width=120 height=44 hover=point press=shift:
+          text "First"
+        text "Measured row"
+        for i in range(count) key=i:
+          box width=120 height=44 background-color="#555555"
+"##,
+    )
+    .unwrap();
+    let output = workspace_root().join("target/macos-flat-rows");
+    let app = build_app(root, &release_in(output)).unwrap();
+    let run =
+        |steps| run_with_probe_and_script(&app.executable, &root.join("rows.json"), Some(steps));
+    for (steps, rows) in [("press:shift", 100), ("press:expand;press:shift", 800)] {
+        let report = run(steps);
+        assert!(probe_texts(&report).contains(&"Moved"));
+        assert!(report["view_count"].as_u64().unwrap() >= rows);
+        assert_eq!(report["last_apply_placements"], 2, "{steps}");
+    }
+    // The first button's centre moves from 128 to 120, across the clip edge.
+    for (steps, hit) in [
+        ("scroll:rows:124;scroll-settle:rows;hover:first", true),
+        (
+            "scroll:rows:124;scroll-settle:rows;press:shift;hover:first",
+            false,
+        ),
+        (
+            "press:shift;press:expand;scroll:rows:116;scroll-settle:rows;hover:first",
+            true,
+        ),
+        (
+            "press:shift;press:expand;press:shift;scroll:rows:124;scroll-settle:rows;hover:first",
+            true,
+        ),
+    ] {
+        assert_eq!(probe_texts(&run(steps)).contains(&"Hit"), hit, "{steps}");
+    }
+}
+
+#[test]
 #[ignore = "builds a wrapping row and hit-tests its buttons in AppKit"]
 fn nested_buttons_survive_row_background_changes() {
     let dir = tempfile::tempdir().unwrap();

@@ -170,12 +170,23 @@ fn no_app_is_refused_by_name() {
     assert_eq!(envelope["findings"][0]["id"], "session.no-app");
 }
 
-/// Removing the action guard releases a PATCH even though the field still looks empty.
+const SAVE_GUARD: &str = "isOpen && (hasDraft || loaded)";
+
+fn set_save_guard(app: &Path, guard: &str) {
+    let path = app.join("app.contract");
+    let source = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(source.matches(SAVE_GUARD).count(), 1, "expected one Notes save guard");
+    std::fs::write(path, source.replace(SAVE_GUARD, guard)).unwrap();
+}
+
+/// An unconditional save releases a PATCH even though the field still looks empty.
 #[test]
 fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {
     let copy = Copy::of("../../apps/notes", "save");
     let shallow = run(&copy.0, &["verify", "--depth", "0"]);
-    assert_eq!(shallow["result"]["properties"][0]["verdict"], "unknown");
+    let authored = shallow["result"]["properties"].as_array().unwrap();
+    assert_eq!(authored.len(), 4);
+    assert!(authored.iter().all(|p| p["verdict"] == "held"), "{shallow}");
 
     let test = copy.0.join("app.test.contract");
     let source = std::fs::read_to_string(&test).unwrap();
@@ -184,15 +195,7 @@ fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {
     assert_eq!(missed["result"]["properties"][0]["verdict"], "unknown", "{missed}");
     std::fs::write(&test, source).unwrap();
 
-    let app = copy.0.join("app.contract");
-    let src = std::fs::read_to_string(&app).unwrap();
-    let (before, save) = src.split_once("  action save\n").unwrap();
-    let (_, view) = save.split_once("  view\n").unwrap();
-    std::fs::write(
-        app,
-        format!("{before}  action save\n    send saved = rename(openId, title)\n  view\n{view}"),
-    )
-    .unwrap();
+    set_save_guard(&copy.0, "true");
     let envelope = run(&copy.0, &["verify"]);
     let property = &envelope["result"]["properties"][0];
     assert_eq!(envelope["exit_code"], 1, "{envelope}");
@@ -215,7 +218,7 @@ fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
     let app = Copy::of("../../apps/notes", "lost-clear");
     let good = run(&app.0, &["verify"]);
     assert_eq!(
-        good["result"]["verdict"], "incomplete (hostless): 9 held, 0 false, 1 unknown",
+        good["result"]["verdict"], "incomplete (hostless): 10 held, 0 false, 1 unknown",
         "{good:#}"
     );
     assert_eq!(good["result"]["execution"], "zero-defects");
@@ -226,18 +229,19 @@ fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
     let bounded = run(&app.0, &["verify", "--depth", "2"]);
     let bounded = &bounded["result"]["properties"];
     assert_eq!(bounded[1]["verdict"], "held");
-    assert_eq!(bounded[2]["verdict"], "unknown");
-    assert!(bounded[2]["obligation"].as_str().unwrap().contains("depth 3 and 4 states"));
+    assert_eq!(bounded[2]["verdict"], "held");
+    assert_eq!(bounded[2]["evidence"]["walk"]["depth"], 3);
+    assert_eq!(
+        bounded[3]["fact"],
+        "Retrying a failed read preserves the draft and the other error"
+    );
+    assert_eq!(bounded[3]["verdict"], "held");
 
-    let source = app.0.join("app.contract");
-    let good = std::fs::read_to_string(&source).unwrap();
-    let guard = "if isOpen && (hasDraft || loaded)";
-    assert!(good.contains(guard));
-    std::fs::write(source, good.replace(guard, &format!("{guard} && title != \"\""))).unwrap();
+    set_save_guard(&app.0, &format!("{SAVE_GUARD} && title != \"\""));
     let envelope = run(&app.0, &["verify"]);
     let properties = envelope["result"]["properties"].as_array().unwrap();
     let verdicts: Vec<_> = properties.iter().map(|p| p["verdict"].as_str().unwrap()).collect();
-    assert_eq!(verdicts, ["held", "held", "false"], "{envelope:#}");
+    assert_eq!(verdicts, ["held", "held", "false", "held"], "{envelope:#}");
     assert_eq!(envelope["exit_code"], 1);
     assert_eq!(envelope["findings"][0]["id"], "verify.false");
     let failed = &properties[2];
@@ -937,4 +941,153 @@ test "decline"
     assert!(properties.iter().all(|p| p["verdict"] == "unknown"));
     assert_eq!(properties[0]["obligation"], "requires a host from ios, macos");
     assert_eq!(properties[1]["obligation"], "line 4 requires a host for a drop");
+}
+
+#[test]
+fn verify_runs_a_typescript_source_without_a_data_crate() {
+    let app = Copy::of("tests/apps/call-shown", "typescript");
+    std::fs::write(
+        app.0.join("app.ts"),
+        r#"export async function load() { return { title: "ok" }; }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "plain"
+  clock data
+  expect text "status" == "ok"
+  expect no requests
+  expect no failures
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    assert_eq!(receipt["exit_code"], 0, "{receipt}");
+    let plain = &receipt["result"]["properties"][0];
+    assert_eq!(plain["verdict"], "held", "{receipt}");
+    assert_eq!(
+        plain["evidence"]["walk"]["fixed"],
+        serde_json::json!(["open /", "deliver 1 called"])
+    );
+}
+
+#[test]
+fn verify_keeps_the_edit_and_its_record_when_reloading_a_stored_draft() {
+    let app = Copy::of("tests/apps/unnamed", "stored-draft");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component App:
+  state draft = "" persist
+  action edit(value: string):
+    draft = value
+  view:
+    input value=draft input=edit aria-label="Draft" testId="note"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "edit a stored draft"
+  stored draft "tea"
+  type "note" paste "pot"
+  expect no requests
+  reload
+  expect state draft == "teapot"
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify", "--depth", "0"]);
+    let draft = &receipt["result"]["properties"][0];
+    assert_eq!(draft["verdict"], "held", "{receipt}");
+    assert_eq!(
+        draft["evidence"]["walk"]["fixed"],
+        serde_json::json!(["open /", r#"type note paste "pot""#, "open /"])
+    );
+}
+
+#[test]
+fn verify_observes_an_answered_get_and_replays_a_failed_expectation() {
+    let app = Copy::of("tests/apps/unnamed", "answered-get");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"source loadItem() -> string:
+  url "https://fixture.invalid/item"
+
+component App:
+  resource item = loadItem() as shape string else empty()
+  view:
+    text item testId="title"
+"#,
+    )
+    .unwrap();
+    let test = app.0.join("app.test.contract");
+    let source = r#"test "fixture"
+  answer fetch "https://fixture.invalid/item" with 200 "\"ok\""
+  clock data
+  expect request GET "https://fixture.invalid/item"
+  expect no requests
+  expect text "title" == "ok"
+  expect no failures
+"#;
+    std::fs::write(&test, source).unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    let fixture = &receipt["result"]["properties"][0];
+    assert_eq!(fixture["verdict"], "held", "{receipt}");
+    assert_eq!(fact(&receipt, "requests")["verdict"], "unknown");
+    std::fs::write(test, source.replace("GET", "POST")).unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    let failed = &receipt["result"]["properties"][0];
+    assert_eq!(failed["verdict"], "false", "{receipt}");
+    assert!(failed["detail"]
+        .as_str()
+        .unwrap()
+        .contains("released GET https://fixture.invalid/item"));
+    assert_eq!(
+        failed["counterexample"]["inputs"],
+        serde_json::json!(["open /", "deliver 1 response 200"])
+    );
+}
+
+#[test]
+fn verify_checks_the_transformed_reply_after_the_request_assertion() {
+    let app = Copy::of("tests/apps/unnamed", "transform");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"type Item = {
+  title: string,
+}
+
+source loadItem() -> Item:
+  url "https://fixture.invalid/item"
+
+component App:
+  resource item = loadItem() as shape Item else empty(title="")
+  resource label = formatTitle(item.title) as shape string else empty()
+  view:
+    text label testId="title"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.ts"),
+        "export function formatTitle(title: string): string { return title.toUpperCase(); }",
+    )
+    .unwrap();
+    let test = app.0.join("app.test.contract");
+    let source = r#"test "fixture"
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
+  clock data
+  expect request GET "https://fixture.invalid/item"
+  expect no requests
+  expect text "title" == "OK"
+  expect no failures
+"#;
+    std::fs::write(&test, source).unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    assert_eq!(receipt["result"]["properties"][0]["verdict"], "held", "{receipt}");
+    std::fs::write(test, source.replace("OK", "wrong")).unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    let failed = &receipt["result"]["properties"][0];
+    assert_eq!(failed["verdict"], "false", "{receipt}");
+    assert!(failed["detail"].as_str().unwrap().contains(r#"got Some("OK")"#));
 }

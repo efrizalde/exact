@@ -14,7 +14,7 @@ use exact_core::keyed::schedule::{Group, Site};
 use exact_core::keyed::tree::Node;
 use exact_core::scene_delta::Field;
 use exact_core_eval::{run, ReadSite, Scope, Trap};
-use exact_plan::{NodesId, Plan, Value};
+use exact_plan::{NodesId, Opcode, Plan, Value};
 
 /// How a node stands at a gate.
 #[derive(Clone, Copy, PartialEq)]
@@ -71,6 +71,7 @@ struct Arm<'a> {
     branch: usize,
     path: &'a str,
     key: &'a str,
+    subject_pc: usize,
 }
 
 struct Walk<'a, G> {
@@ -144,16 +145,18 @@ pub fn occurrence<G: Gate>(
     };
     let mut rows = Vec::new();
     let mut budget = Budget(0);
-    let at = Arm {
-        region,
-        branch: 0,
-        path,
-        key: &keyed.identity,
-    };
     let result = (|| {
         if let Some(keep) = hook.as_deref_mut() {
             keep.charge_outer(p, keyed.bytes)?;
         }
+        let subject_pc = forest.region_exec(p, region)?.subject.return_pc();
+        let at = Arm {
+            region,
+            branch: 0,
+            path,
+            key: &keyed.identity,
+            subject_pc,
+        };
         walk.arm(
             at,
             &mut frame,
@@ -196,10 +199,7 @@ impl<G: Gate> Walk<'_, G> {
             return Ok(());
         };
         let prefix = address(at.path, at.key);
-        budget.charge(
-            prefix.len(),
-            &forest.programs.steps(forest.regions[i].subject, p)?,
-        )?;
+        budget.charge_pc(prefix.len(), at.subject_pc)?;
         if let Some(keep) = hook.as_deref_mut() {
             keep.charge_outer(p, prefix.len())?;
         }
@@ -256,47 +256,64 @@ impl<G: Gate> Walk<'_, G> {
         let (forest, p) = (self.forest, self.p);
         let reuse = self.gate.reuse_fields();
         let watch = match at {
-            Group::Arm(a) if reuse && forest.initializers(a).next().is_none() => {
+            Group::Arm(a) if reuse && forest.arm_slots(a).is_empty() => {
                 Some(p.arms[a as usize].region.0)
             }
             _ => None,
         };
         let mut last_expr: Option<(exact_plan::Code, Value)> = None;
-        forest
-            .nodes
-            .evaluate(declaration, path, |field, (id, body)| {
-                let steps = forest.programs.steps(*body, p)?;
-                let mut evaluate = || {
-                    if field.unsets_on_refusal() {
-                        return crate::text(&steps, p, scope, budget);
+        forest.evaluate_node(p, declaration, path, |entry, steps| {
+            let (field, bid) = (entry.field, entry.binding);
+            let mut evaluate = || {
+                let expr = p.binding(bid).expr;
+                let text = field.unsets_on_refusal();
+                if !text && reuse {
+                    if let Some((_, value)) = last_expr.as_ref().filter(|(e, _)| *e == expr) {
+                        return Ok(Some(value.clone()));
                     }
-                    let expr = reuse.then(|| p.binding(*id).expr);
-                    if let Some((_, cached)) = last_expr.as_ref().filter(|(e, _)| Some(*e) == expr)
-                    {
-                        return Ok(Some(cached.clone()));
-                    }
-                    let style = watch
-                        .filter(|_| matches!(field, Field::HostStyle(_) | Field::Style(..)))
-                        .and_then(|r| hook.as_deref_mut()?.row_style(r))
-                        .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
-                    let value = run(&steps, p, scope)?;
-                    budget.charge(value.text_len(), &steps)?;
-                    let value = exact_core_eval::one_nan(value);
-                    if let Some(slot) = style {
-                        RowStyle::capture(slot, scope, declaration, *id, &value);
-                    }
-                    last_expr = expr.map(|e| (e, value.clone()));
-                    Ok(Some(value))
-                };
-                evaluate()
-                    .and_then(|value| {
-                        if let (Some(keep), Some(v)) = (hook.as_deref_mut(), &value) {
-                            keep.charge_outer(p, v.text_len())?;
-                        }
-                        Ok(value)
+                }
+                let style = watch
+                    .filter(|_| {
+                        steps.is_some() && matches!(field, Field::HostStyle(_) | Field::Style(..))
                     })
-                    .map_err(|e| e.at(ReadSite::Binding(*id)))
-            })
+                    .and_then(|r| hook.as_deref_mut()?.row_style(r))
+                    .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
+                let (value, pc) = match steps {
+                    Some(steps) => (run(steps, p, scope), steps.last().map_or(0, |s| s.pc)),
+                    None => (super::eval_literal(p, expr), expr.len as usize - 1),
+                };
+                let value = match value {
+                    Err(e) if text && e.refused() => return Ok(None),
+                    result => result?,
+                };
+                if text && !value.is_str() {
+                    return Err(Trap::TypeMismatch {
+                        pc,
+                        op: Opcode::Return,
+                    });
+                }
+                budget.charge_pc(value.text_len(), pc)?;
+                if text {
+                    return Ok(Some(value));
+                }
+                let value = exact_core_eval::one_nan(value);
+                if let Some(slot) = style {
+                    RowStyle::capture(slot, scope, entry.body, &value);
+                }
+                if reuse {
+                    last_expr = Some((expr, value.clone()));
+                }
+                Ok(Some(value))
+            };
+            evaluate()
+                .and_then(|value| {
+                    if let (Some(keep), Some(v)) = (hook.as_deref_mut(), &value) {
+                        keep.charge_outer(p, v.text_len())?;
+                    }
+                    Ok(value)
+                })
+                .map_err(|e| e.at(ReadSite::Binding(bid)))
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -315,7 +332,7 @@ impl<G: Gate> Walk<'_, G> {
         let (previous, writes) = (self.previous, self.writes);
         let children = forest.tree.children(at);
         let split = !children.is_empty() && scope.siblings().is_some();
-        for (position, (_, site)) in children.iter().enumerate() {
+        for (position, &packed) in children.iter().enumerate() {
             // Only the final sibling can extend the arm address in place.
             let mut path = match &mut prefix {
                 Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
@@ -330,23 +347,23 @@ impl<G: Gate> Walk<'_, G> {
             if split && budget.reuse(scope, position, &path, rows.len(), hook) {
                 continue;
             }
-            match site {
+            match packed.unpack() {
                 Site::Node(id) => {
-                    if !p.node(NodesId(*id)).handlers.is_empty() {
-                        live.bind(path.clone(), *id, context);
+                    if !p.node(NodesId(id)).handlers.is_empty() {
+                        live.bind(path.clone(), id, context);
                     }
-                    budget.charge(path.len(), &[])?;
+                    budget.charge_pc(path.len(), 0)?;
                     if let Some(keep) = hook.as_deref_mut() {
                         keep.charge_outer(p, path.len())?;
                     }
-                    let mut node = self.node(at, *id, path, scope, budget, hook)?;
-                    let stand = self.gate.holds(*id, &node.row.key, previous, writes, live);
+                    let mut node = self.node(at, id, path, scope, budget, hook)?;
+                    let stand = self.gate.holds(id, &node.row.key, previous, writes, live);
                     let needs_parent =
                         slots.call.is_some() || stand != Stand::Free || self.inside_panel;
-                    let group = Group::Node(*id);
-                    let sole = hook
-                        .as_deref_mut()
-                        .and_then(|keep| forest.sole(group).map(|region| (region, keep)));
+                    let group = Group::Node(id);
+                    let sole = hook.as_deref_mut().and_then(|keep| {
+                        super::sole(&forest.tree, p, group).map(|region| (region, keep))
+                    });
                     match sole {
                         _ if stand == Stand::Held => {}
                         Some((region, keep)) if keep.keeps(p, region, needs_parent) => {
@@ -354,7 +371,7 @@ impl<G: Gate> Walk<'_, G> {
                             let (children, bytes) =
                                 keep.render(forest, site, p, scope, writes, live)?;
                             budget
-                                .charge(bytes, &[])
+                                .charge_pc(bytes, 0)
                                 .map_err(|e| e.at(ReadSite::Region(region)))?;
                             node.children = children;
                         }
@@ -377,28 +394,32 @@ impl<G: Gate> Walk<'_, G> {
                     rows.push(node);
                 }
                 Site::Branch(i) => forest
-                    .region(*i, p)?
-                    .visit(
-                        p,
-                        scope,
-                        *i,
-                        budget,
-                        hook,
-                        |branch, key, frame, budget, hook| {
-                            let at = Arm {
-                                region: *i,
-                                branch,
-                                path: &path,
-                                key: &key,
-                            };
-                            self.arm(at, frame, context, live, rows, budget, hook, slots)
-                        },
-                    )
-                    .map_err(|e| e.at(ReadSite::Region(*i)))?,
+                    .region_exec(p, i)
+                    .and_then(|region| {
+                        let subject_pc = region.subject.return_pc();
+                        region.visit(
+                            p,
+                            scope,
+                            i,
+                            budget,
+                            hook,
+                            |branch, key, frame, budget, hook| {
+                                let at = Arm {
+                                    region: i,
+                                    branch,
+                                    path: &path,
+                                    key: &key,
+                                    subject_pc,
+                                };
+                                self.arm(at, frame, context, live, rows, budget, hook, slots)
+                            },
+                        )
+                    })
+                    .map_err(|e| e.at(ReadSite::Region(i)))?,
                 Site::Use(id) => {
                     let mut call = forest.enter_component(
                         p,
-                        (*id, &path, slots),
+                        (id, &path, slots),
                         CallerScope {
                             context,
                             base: scope,
@@ -421,7 +442,7 @@ impl<G: Gate> Walk<'_, G> {
                     )?;
                 }
                 Site::Slot(slot_idx) => {
-                    let sl = &p.component_slots[*slot_idx as usize];
+                    let sl = &p.component_slots[slot_idx as usize];
                     if let Some((context, fill_arm, caller_path)) =
                         slots.fill(sl.def.0, hook.as_deref())
                     {

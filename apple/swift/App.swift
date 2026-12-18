@@ -517,6 +517,15 @@ class ScreenController: LaunchScreen {
   }
 #endif
 #if NAVIGATION || ALERTS
+  extension UIViewController {
+    var inPresentedSheet: Bool {
+      // UIKit can supply sheet configuration before anything is presented.
+      guard let nav = navigationController else { return false }
+      return nav.presentingViewController?.presentedViewController === nav
+        && nav.presentationController is UISheetPresentationController
+    }
+  }
+
   final class SceneContent: UIView {
     weak var host: SessionView? {
       didSet {

@@ -31,9 +31,12 @@ impl PixelGrid {
             None => [0., 0.],
         };
         let node = &s.item(id)?.node;
-        // Whole points do not affect either rounding on an integral display scale.
+        // Discard only translations exact on both the 1/64-point layout grid
+        // and the display grid. At 2x, even a half point carries the whole subtree.
         Some([x + f64::from(node.x), y + f64::from(node.y)].map(|p| {
-            if self.scale % 1. == 0. {
+            if self.scale == 2. {
+                p - nearest(2. * p) * 0.5
+            } else if self.scale % 1. == 0. {
                 p - nearest(p)
             } else {
                 p

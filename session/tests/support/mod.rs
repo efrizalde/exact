@@ -6,8 +6,8 @@ pub mod walk;
 
 use exact_core_engine::CoreEngine;
 use exact_engine_api::{
-    Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision, Ticket, Turn,
-    Verdict, Work,
+    Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision, TestClock, Ticket,
+    Turn, Verdict, Work,
 };
 use exact_session::api::{Answer, Op};
 use exact_session::client::Client;
@@ -749,6 +749,10 @@ pub fn revision() -> Revision {
 }
 
 impl exact_session::Carries for Stub {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        self.0.test_clock(step)
+    }
+
     fn dispatch_type(
         &mut self,
         _: &str,

@@ -17,7 +17,7 @@ component App:
   state query = ""
   resource items = search(query) as shape Item[]
   resource found = find(query) as shape Item?
-  mutation outcome as shape Item
+  mutation outcome as shape Item refreshes items
   action save:
     send outcome = save(query, true)
   view:
@@ -341,6 +341,14 @@ fn types_check_is_read_only_and_build_reports_only_changed_declarations() {
 }
 
 #[test]
+fn refreshes_does_not_declare_a_typescript_overlay_hook() {
+    let dts = contract::typescript(&contract::compile(CONTRACT).unwrap()).unwrap();
+    assert!(dts.contains("export type MutationSource = \"save\";"));
+    assert!(!dts.contains("export type Overlay ="));
+    assert!(!dts.contains("export type Write ="));
+}
+
+#[test]
 fn mutation_source_types_follow_compiled_sends_in_imported_and_inlined_actions() {
     let fixture = Fixture::new();
     fixture.write(
@@ -368,7 +376,13 @@ fn mutation_source_types_follow_compiled_sends_in_imported_and_inlined_actions()
 
 #[test]
 fn named_record_types_exported_without_builtin_or_container_collisions() {
-    let src = r#"type TextStats = {
+    let src = r#"type Write = {
+  id: number,
+}
+type Overlay = {
+  writes: Write[],
+}
+type TextStats = {
   words: number,
   chars: number,
 }
@@ -382,6 +396,7 @@ component App:
   resource stats = analyze("hi") as shape TextStats else empty(words=0, chars=0)
   resource res = check() as shape Result else empty(code="")
   resource st = loadStore() as shape Store else empty(name="")
+  resource layer = loadLayer() as shape Overlay
   view:
     column:
       text stats.words
@@ -390,10 +405,12 @@ component App:
 "#;
     let plan = contract::compile(src).unwrap();
     let dts = contract::typescript(&plan).unwrap();
-    assert!(
-        dts.contains("export type TextStats = T"),
-        "authored record TextStats must be exported:\n{dts}"
-    );
+    for name in ["TextStats", "Overlay", "Write"] {
+        assert!(
+            dts.contains(&format!("export type {name} = T")),
+            "authored record {name} must be exported"
+        );
+    }
     assert!(
         !dts.contains("export type Result = T"),
         "built-in collision Result must NOT be re-exported"

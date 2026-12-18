@@ -182,7 +182,8 @@ pub fn check_hardened(config: EngineConfig) -> Result<(), String> {
         let source = format!("{top_level}\n{PROBE}");
         let module =
             exact_js_ibex_compile::compile_module_graph("probe.mjs", &[("probe.mjs", &source)])
-                .map_err(|fault| fault.to_string())?;
+                .map_err(|fault| fault.to_string())?
+                .with_grants(exact_js_api::StatelessGrants::CLOCK);
         let mut engine = IbexEngine::new(config.clone())
             .map_err(|fault| fault.to_string())?
             .with_fixed_now_ms(0)

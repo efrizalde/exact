@@ -41,6 +41,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let uikit = native_tables::uikit_scene(host, links.style_column);
     let apple_commands = SELECT & HOST_COMMANDS != 0 && (uikit || host == AdmissionHost::AppKit);
     let mut a = Admission::default();
+    if links.property_mask & TEXT_ROOT != 0 && !plain_text_root(p) {
+        a.count_str("layout.text-root", 1, false);
+    }
     let sources = DATA.then(|| Sources::new(p));
     let viewport = links.data.and_then(|data| data.viewport);
     let terminal_surface = links.data.and_then(|data| data.terminal_surface);

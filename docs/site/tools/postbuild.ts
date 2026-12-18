@@ -6,6 +6,7 @@ import { ogSiteName, ogTitle, site } from '../constants/site.ts';
 import { archivedVersions, LATEST_VERSION, type ArchivedVersion } from '../constants/versions.ts';
 import { SERVER, SERVER_CARD_PATH } from '../worker/mcp.ts';
 import { bySection, checkSitemapSectionTypes, SITEMAP_SECTION_TYPES, siteOverview, versionOverview } from './page-lists.ts';
+import type { AnchorTarget } from './headings.ts';
 
 const SITE = resolve(import.meta.dir, '..');
 const DIST = resolve(SITE, process.argv[2] ?? 'dist');
@@ -14,7 +15,7 @@ const ORIGIN = site.origin;
 type Page = {
   version?: string;
   path: string;
-  movedSections?: { path: string; hashes: string[] };
+  movedHeadings?: [string, AnchorTarget][];
   route: string;
   title: string;
   headTitle: string;
@@ -281,17 +282,29 @@ function shareMetaFor(p: Page | undefined): string {
   return tags.join('');
 }
 
+// Fragments never reach the server. Only pages with moved headings need the lookup.
+function followBookmark(page: Page): string {
+  if (!page.movedHeadings?.length) return '';
+  return `<script>(()=>{
+    const moved = new Map(${json(page.movedHeadings)});
+    function follow() {
+      let id;
+      try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+      const target = moved.get(id);
+      if (target) location.replace(target.path + location.search + '#' + target.fragment);
+    }
+    addEventListener('hashchange', follow);
+    follow();
+  })();</script>`;
+}
+
 function headFor(p: Page | undefined): string {
   const share = shareMetaFor(p);
   const webmcpTag = `<script defer src="./${webmcpFile}"></script>`;
   if (!p) return `${INLINE_SITE_STYLE}${share}${SITE_TAGS}${webmcpTag}`;
   const { markdown, jsonLd, robots } = pageTags(p);
   const robotsTag = robots ? `<meta name="robots" content="${esc(robots)}">` : '';
-  const moved = p.movedSections;
-  const forward = moved
-    ? `<script>if(${json(moved.hashes)}.includes(location.hash))location.replace(${json(moved.path)}+location.search+location.hash)</script>`
-    : '';
-  return `${forward}${INLINE_SITE_STYLE}${p.path === '/' ? landingHead : ''}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
+  return `${followBookmark(p)}${INLINE_SITE_STYLE}${p.path === '/' ? landingHead : ''}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
 }
 
 for (const p of pages) {
@@ -348,10 +361,12 @@ checkSitemapSectionTypes(latestPages.map(p => p.section));
 const parentOf = (p: Page) => latestPages.filter(q => q.path !== '/' && q.path !== '/docs' && p.path.startsWith(`${q.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
 const start = latestPages.find(p => p.path === '/docs/start');
 const startSite = latestPages.find(p => p.path === '/docs/start-site');
-const WEB_GUIDE_PAGES = new Set(['/docs/learn/data-on-the-web', '/docs/learn/browser-interactions', '/docs/reference/elements', '/docs/reference/web']);
+const game = latestPages.find(p => p.path === '/docs/learn/games');
+const WEB_GUIDE_PAGES = new Set(['/docs/learn/data-on-the-web', '/docs/learn/browser-interactions', '/docs/reference/elements', '/docs/reference/web', '/docs/reference/game-input']);
 function prerequisites(p: Page): string {
   const parent = parentOf(p);
   if (parent) return `[${parent.title}](${mdUrl(parent)})`;
+  if (game && (p.path === '/docs/learn/games-3d' || p.path === '/docs/learn/aseprite')) return `[${game.title}](${mdUrl(game)})`;
   if (startSite && WEB_GUIDE_PAGES.has(p.path)) return `[${startSite.title}](${mdUrl(startSite)})`;
   if (!start || ['Home', 'Get started', 'For AI agents'].includes(p.section)) return 'None';
   return `[${start.title}](${mdUrl(start)})`;

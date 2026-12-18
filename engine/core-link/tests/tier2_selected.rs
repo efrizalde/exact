@@ -101,12 +101,22 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     assert!(bound_links.contains("Keyword(1)"), "{bound_links}");
     assert!(bound_links.contains("Keyword(0)"), "{bound_links}");
 
-    // Tier-1 emit stays untouched (`driver_block_without_inline`, zero `driver_*_tier2`).
     let plain = contract::compile("component App\n  view\n    text \"hello\"\n").unwrap();
     assert!(!exact_core_link::needs_tier2_text(&plain));
     let plain_links = exact_core_link::emit(&plain).unwrap();
-    assert!(plain_links.contains("driver_block_without_inline"));
+    assert!(plain_links.contains("driver_text_root"), "{plain_links}");
+    assert!(!plain_links.contains("driver_block"));
+    assert!(exact_core_link::emit_tier2(&plain)
+        .unwrap()
+        .contains("driver_block_tier2"));
     assert!(!plain_links.contains("_tier2"));
+
+    // Stateful mount installs the text after creating the box.
+    let state =
+        contract::compile("component App:\n  state n = 1\n  view:\n    text \"Hi\"\n").unwrap();
+    assert!(exact_core_link::emit(&state)
+        .unwrap()
+        .contains("driver_block_without_inline"));
 }
 
 #[test]

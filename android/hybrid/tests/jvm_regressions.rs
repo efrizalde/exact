@@ -513,3 +513,66 @@ object PlainStubParityTest {
         "unexpected WallClockTest output: {wall_clock_stdout}"
     );
 }
+
+/// Compiles `AppFiles` with five seeded copies, each in a package of its own, and runs
+/// `AppFilesTest`, which requires the real reader to pass and each copy to fail.
+#[test]
+#[ignore = "compiles the Android app file reader with kotlinc and runs AppFilesTest on the JVM"]
+fn app_files_resolve_like_apple_and_refuse_each_seed() {
+    let Some(kotlinc) = find_kotlinc() else {
+        eprintln!("Android JVM test unavailable (exit 77): kotlinc not found");
+        std::process::exit(77);
+    };
+    let root = repo_root().join("android/hybrid");
+    let reader = root.join("app/src/main/java/exact/android/images/AppFiles.kt");
+    let source = fs::read_to_string(&reader).unwrap();
+    let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let stage = TempDir(
+        std::env::temp_dir().join(format!("exact-app-files-{}-{nanos}", std::process::id())),
+    );
+    fs::create_dir_all(&stage.0).unwrap();
+    let mut compile = Command::new(kotlinc);
+    compile.args(["-jvm-target", "17"]).arg(&reader);
+    let seeds = [
+        ("dots", r#" || it == "..""#, ""),
+        ("backslash", r" || it == '\\'", ""),
+        (
+            "links",
+            "BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)",
+            "BasicFileAttributes::class.java)",
+        ),
+        ("percent", " || it == '%'", ""),
+        ("limit", " || size > limit", ""),
+        ("roots", r#"File(cacheDir, "tmp")"#, "cacheDir"),
+        ("unmount", "held.keys.retainAll { urlOf(it) in shown }", ""),
+        ("misses", "        missed.clear()\n", ""),
+    ];
+    for (name, from, to) in seeds {
+        assert_eq!(source.matches(from).count(), 1, "{name} seed");
+        let seeded = source.replacen(
+            "package exact.android.images\n",
+            &format!("package exact.android.images.{name}\n"),
+            1,
+        );
+        let staged = stage.0.join(format!("{name}.kt"));
+        fs::write(&staged, seeded.replacen(from, to, 1)).unwrap();
+        compile.arg(staged);
+    }
+    let jar = stage.0.join("app-files.jar");
+    run_checked(
+        compile
+            .arg(root.join("tests/jvm/AppFilesTest.kt"))
+            .args(["-include-runtime", "-d"])
+            .arg(&jar),
+        "kotlinc AppFiles",
+    );
+    let stdout = run_checked(
+        Command::new("java")
+            .arg("-cp")
+            .arg(&jar)
+            .arg("exact.android.images.AppFilesTest")
+            .args(seeds.map(|(name, ..)| name)),
+        "java AppFilesTest",
+    );
+    assert!(stdout.contains("AppFilesTest passed"), "{stdout}");
+}

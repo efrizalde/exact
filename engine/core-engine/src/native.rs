@@ -58,6 +58,7 @@ pub(super) struct Navigation {
     names: BTreeMap<String, BTreeSet<u32>>,
     pub(super) last_pushed: BTreeSet<u64>,
     pub(super) watched_names: BTreeSet<String>,
+    drawn_bars: bool,
 }
 
 struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
@@ -78,8 +79,9 @@ impl Tree for RouteTree<'_> {
 }
 
 impl Navigation {
-    pub fn new(plan: &exact_plan::Plan) -> Self {
+    pub fn new(plan: &exact_plan::Plan, drawn_bars: bool) -> Self {
         Self {
+            drawn_bars,
             column_routes: plan
                 .route_splits
                 .iter()
@@ -349,7 +351,9 @@ impl Navigation {
                 .filter(|collapsed| !collapsed.is_empty())
                 .map_or_else(String::new, |collapsed| collapsed.into_owned());
             if header != 0 && bar != Bar::Hidden as u32 {
-                side(sides, exact_scene::Covered::new(header, 1));
+                if !self.drawn_bars {
+                    side(sides, exact_scene::Covered::new(header, 1));
+                }
                 if let Some(shape) = &shape {
                     // A field keeps its own value, traits and input target. The bar row
                     // identifies the one header whose cover the native editor can cross.
