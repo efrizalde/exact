@@ -90,6 +90,6 @@ hello/assets/
 ## Cards
 
 <!-- cards -->
-- [Start here](../../start-here.md): build an app with Exact, from the first command.
-- [Contract for humans](../../contract-for-humans.md): the language, one idea at a time.
+- [Start here](../pages/start.md): build an app with Exact, from the first command.
+- [Contract for humans](../pages/contract.md): the language, one idea at a time.
 <!-- /cards -->

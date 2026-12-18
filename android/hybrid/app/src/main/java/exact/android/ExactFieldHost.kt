@@ -603,12 +603,12 @@ internal class ExactFieldHost(
                     applyInputType(binding, deferred)
                 }
                 if (!binding.changeOnlyMode) {
-                    val value = edit.text?.toString() ?: ""
+                    val value = edit.text ?: ""
                     val target = scene.nodes[id]
                     if (target != null && !target.inert && !target.isDisabled && !target.isReadonlyField &&
-                        value != binding.lastDispatchedText
+                        !android.text.TextUtils.equals(value, binding.lastDispatchedText)
                     ) {
-                        dispatchLiveTextEdit(id, binding, target, value)
+                        dispatchLiveTextEdit(id, binding, target, value.toString())
                     }
                 }
                 maybeReleaseHeldEngineText(binding)

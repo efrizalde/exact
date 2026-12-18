@@ -1065,7 +1065,7 @@ mod tests {
         #[cfg(exact_native)]
         {
             sides.covered.insert(6, (Covered::new(6, 1), String::new()));
-            sides.tab_bars.insert(6, (TabBar::new(6, 1, 0, 0, 0, 1), String::new()));
+            sides.tab_bars.insert(6, (TabBar::new(6, 1, 0, 0, 0, 1, 0), String::new()));
             sides.tab_bar_items.insert(7, (TabBarItem::new(7, 6, 0, 0), "Home\0house\0".into()));
         }
         let rev1 = encode(header(1, 1), &[1], &refs, &sides, vec![]).unwrap();

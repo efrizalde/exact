@@ -723,15 +723,18 @@ fn prepare_use<'a>(
             } else {
                 subst_stmts(&a.body, &mut shared, &names)
             };
-            // Derives and sibling bodies are already expanded. Only a real
-            // read can introduce a hidden name, even when a parameter hides
-            // a prop or a function has the same name.
+            // Derives and sibling calls are expanded. Marking prop calls
+            // exposes their curried arguments to the same scan.
             let body = call_marked(body, &called);
+            let mut reads = BTreeSet::new();
+            if !captures.is_empty() {
+                derives::stmt_reads(&body, &mut reads);
+            }
             let mut params = Vec::new();
             let mut args = Vec::new();
             let mut bindings = Vec::new();
             for (p, value, _) in &captures {
-                if body.iter().any(|s| subst::stmt_occurs(s, &p.name)) {
+                if reads.contains(p.name.as_str()) {
                     params.push(p.clone());
                     args.push(value.clone());
                     bindings.push(p);

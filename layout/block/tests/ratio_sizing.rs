@@ -237,3 +237,67 @@ fn equal_ratio_stretch_resolves_percentages_with_a_definite_single_line() {
         assert_eq!(child.size.height, px(expected), "{wrap:?} {height:?}");
     }
 }
+
+#[test]
+fn a_stretched_ratio_realigns_after_margin_and_content_edits() {
+    use LengthValue::{Auto, Keyword, Px};
+    let aligned = |margin| BoxStyle {
+        grid_item: GridItemStyle {
+            justify_self: GridAlignment::Standard(AlignSelf::Center),
+            ..Default::default()
+        },
+        size: [Auto, Keyword(SizeKeyword::Stretch)],
+        margin: [Px(margin), Px(10.), Px(margin), Px(10.)],
+        aspect_ratio: Some(AspectRatio::new(1., 1.)),
+        ..block()
+    };
+    let layout = |budget, warm| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let parent = tree.insert(Some(root), sized(180., 110.));
+        let item = tree.insert(Some(parent), aligned(10.));
+        let content = tree.insert(Some(item), sized(60., 20.));
+        let solvers = registry().with_configured_factory(|q| {
+            (q.solver == Solver::Block).then(|| {
+                let frame = exact_layout_block::BlockFrame::new(&q.kind).with_block_alignment();
+                Ok(Box::new(frame) as Box<dyn SolverFrame>)
+            })
+        });
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        let read = |job: &mut LayoutSession, width, x| {
+            let id = run(job, root, 180, budget).root;
+            let outer = job.arena().get(id);
+            let parent = job.arena().get(outer.children.get(0).unwrap().fragment);
+            let child = parent.children.get(0).unwrap();
+            let size = job.arena().get(child.fragment).size;
+            assert_eq!(
+                [size.width, size.height, child.offset.x],
+                [width, 110, x].map(px)
+            );
+            canonicalize_fragment_tree(job.arena(), id)
+        };
+        if warm {
+            read(&mut job, 110, 45);
+        }
+        for (node, style, width, x) in [
+            (content, sized(96., 20.), 110, 42),
+            (item, aligned(-10.), 110, 25),
+            (content, sized(150., 20.), 150, 15),
+            (item, aligned(10.), 150, 15),
+            (content, sized(96., 20.), 110, 42),
+        ] {
+            assert_eq!(
+                job.write(move |tree| tree.set_style(node, style)),
+                WriteDisposition::Applied
+            );
+            if warm {
+                read(&mut job, width, x);
+            }
+        }
+        read(&mut job, 110, 42)
+    };
+    let fresh = layout(1, false);
+    assert_eq!(layout(1, true), fresh);
+    assert_eq!(layout(u32::MAX, true), fresh);
+    assert_eq!(layout(u32::MAX, false), fresh);
+}

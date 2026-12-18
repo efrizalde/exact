@@ -1,24 +1,14 @@
 //! Observation recording and chunk-shared incremental patching for `simple_inline` flex.
 use super::solve_child_container;
 use super::support::{
-    all_zero_edges, prebuilt_info, resolve_border_axis, ContainerMetrics, SimpleItem,
+    all_zero_edges, needs_general_sizing, prebuilt_info, resolve_border_axis, ContainerMetrics,
+    SimpleItem,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_layout::*;
-
-#[inline]
-pub(super) fn solver_for_display(d: Display) -> Solver {
-    match d {
-        Display::Flex | Display::InlineFlex => Solver::Flex,
-        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => {
-            Solver::Grid
-        }
-        _ => Solver::Block,
-    }
-}
 
 /// Resolve a nested container flex item: try `prev` verbatim reuse, then `TX` cache lookup,
 /// then synchronous cold-inline solve. Updates `it.obs_serial` and `it.obs_reused_prev`.
@@ -37,26 +27,39 @@ pub(super) fn resolve_flex_child_container(
 ) -> Option<FragmentId> {
     let tree = ctx.tree;
     let ch = it.node;
-    let epoch = tree.epoch(ch);
-    let deps = tree.deps(ch);
-    let hints = tree.hints(ch);
-    if !cold.has_patched(ch) {
-        if let Some(reused) = prev.and_then(|pf| {
-            ctx.arena
-                .reuse_child_if_matches(pf, idx, ch, epoch, child_space, deps, hints)
-        }) {
-            it.set_obs_reused_prev(true);
-            it.obs_serial = 0;
-            return Some(reused);
-        }
-    }
     it.set_obs_reused_prev(false);
-    let csolver = solver_for_display(it.child_display);
-    if let Some(cached) =
-        cold.lookup_cached(ctx.arena, ch, csolver, child_space, deps, hints, epoch)
-    {
-        it.obs_serial = 0;
-        return Some(cached);
+    if prev.is_some() || cold.has_caches() {
+        let cinfo = tree.node_info(ch);
+        if !cold.has_patched(ch) {
+            if let Some(reused) = prev.and_then(|pf| {
+                ctx.arena.reuse_child_if_matches(
+                    pf,
+                    idx,
+                    ch,
+                    cinfo.epoch,
+                    child_space,
+                    cinfo.deps,
+                    cinfo.hints,
+                )
+            }) {
+                it.set_obs_reused_prev(true);
+                it.obs_serial = 0;
+                return Some(reused);
+            }
+        }
+        let csolver = it.child_display.child_solver();
+        if let Some(cached) = cold.lookup_cached(
+            ctx.arena,
+            ch,
+            csolver,
+            child_space,
+            cinfo.deps,
+            cinfo.hints,
+            cinfo.epoch,
+        ) {
+            it.obs_serial = 0;
+            return Some(cached);
+        }
     }
     let child_prev = prev
         .and_then(|pf| ctx.arena.prev_child_at(pf, idx, ch))
@@ -216,7 +219,7 @@ pub(super) fn record_flex_child_obs(
         parent_solver: Solver::Flex,
         parent_run: my_serial,
         child: it.node,
-        child_solver: solver_for_display(it.child_display),
+        child_solver: it.child_display.child_solver(),
         child_run: (it.obs_serial != 0).then_some(it.obs_serial),
         fragment: child_id,
         space: child_space_id,
@@ -279,6 +282,9 @@ fn simple_min_content_width(
     }
     let info = tree.node_info(node);
     let s = info.style;
+    if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
+        return None;
+    }
     let calc = tree.calc_table();
     let pad = if all_zero_edges(&s.padding) {
         [ZERO; 4]
@@ -404,7 +410,7 @@ fn try_patch_prev_flex_inner(
     let c_pad = if all_zero_edges(&s.padding) {
         [ZERO; 4]
     } else {
-        resolve_nonneg_edges(&s.padding, space.percent_basis[0], calc).ok()?
+        resolve_nonneg_edges(&s.padding, space.padding_basis(), calc).ok()?
     };
     let c_border = s.border;
     let c_edges = [
@@ -490,7 +496,7 @@ fn try_patch_prev_flex_inner(
         let ok = f.node == node
             && info.style_epoch <= f.key.1
             && f.children.len() == kids.len()
-            && f.padding == outer(m.c_pad)
+            && f.padding == physical_sides(m.c_pad)
             && f.border == m.c_border
             && f.size.width == target_w
             && f.proof == HeightProof::Measured
@@ -659,7 +665,7 @@ fn patch_column_flex(
             || cs.writing != Writing::default()
             || cs.columns.is_some()
             || cs.aspect_ratio.is_some()
-            || cs.size[0].is_stretch()
+            || cs.has_stretch_size()
             || cs.flex_basis != LengthValue::Auto
             || !(cs.min_size[1] == LengthValue::Auto || cs.min_size[1].is_zero_px())
             || cs.max_size[1] != LengthValue::Auto
@@ -723,7 +729,7 @@ fn patch_column_flex(
             child_space.fixed[1] = Some((fixed_h, Definite(true)));
             child_space.available[1] = Available::Definite(fixed_h);
         }
-        let csolver = solver_for_display(cs.display);
+        let csolver = cs.display.child_solver();
         let (new_id, child_run) = if let Some(cid) = cold.lookup_cached(
             ctx.arena,
             ch,
@@ -875,7 +881,7 @@ fn patch_column_flex(
         size,
         overflow,
         proof: HeightProof::Measured,
-        padding: outer(m.c_pad),
+        padding: physical_sides(m.c_pad),
         border: m.c_border,
         baselines: Baselines {
             first: new_first_bl,
@@ -967,9 +973,7 @@ fn patch_row_wrap_flex(
         if old_w < fb_w {
             return None;
         }
-        let auto_min = cs.min_size[0] == LengthValue::Auto
-            && matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip);
-        if auto_min {
+        if cs.automatic_content_minimum(0) {
             let min_w = simple_min_content_width(tree, ch, space.env, cold.leaf_memos, 4)?;
             if min_w > fb_w {
                 return None;
@@ -1010,7 +1014,7 @@ fn patch_row_wrap_flex(
     for j in line_start..line_end {
         let jp = list.get(j)?;
         let jst = tree.style(kids[j]);
-        if jst.size[1].is_stretch()
+        if needs_general_sizing(jst)
             || jst.margin.iter().any(|mg| *mg == LengthValue::Auto)
             || !matches!(
                 jst.align_self,
@@ -1048,7 +1052,7 @@ fn patch_row_wrap_flex(
     unstretched.fixed[0] = Some((old_w, old_sp.fixed[0].map_or(Definite(true), |(_, d)| d)));
     unstretched.available[0] = Available::Definite(old_w);
 
-    let csolver = solver_for_display(cs.display);
+    let csolver = cs.display.child_solver();
     let (new_id, child_run) = if let Some(cid) = cold.lookup_cached(
         ctx.arena,
         ch,
@@ -1122,7 +1126,7 @@ fn patch_row_wrap_flex(
             let mut j_un = jsp;
             j_un.fixed[1] = None;
             j_un.available[1] = Available::MaxContent;
-            let jsolver = solver_for_display(jst.display);
+            let jsolver = jst.display.child_solver();
             let (jid, jrun) = if let Some(cid) = cold.lookup_cached(
                 ctx.arena,
                 jk,
@@ -1313,7 +1317,7 @@ fn patch_row_wrap_flex(
                 }
                 continue;
             }
-            let jsolver = solver_for_display(jst.display);
+            let jsolver = jst.display.child_solver();
             let (jid, jrun) = if let Some(nid) =
                 nat_id.filter(|&nid| ctx.arena.with(nid, |f| f.size.height == j_target_h))
             {
@@ -1446,7 +1450,7 @@ fn patch_row_wrap_flex(
             ..Default::default()
         },
         proof: HeightProof::Measured,
-        padding: outer(m.c_pad),
+        padding: physical_sides(m.c_pad),
         border: m.c_border,
         baselines: Baselines {
             first: first_bl,

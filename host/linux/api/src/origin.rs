@@ -28,34 +28,86 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
     for node in p.nodes.iter() {
         use exact_plan::EventKind::*;
         let field = NodeType::from_wire(node.node_type) == Some(NodeType::TextInput);
-        let multiline = || {
-            node.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                b.kind == BindingKind::Prop
-                    && b.id == PropId::SemanticTag as u16
-                    && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
-                        .is_some_and(|s| p.str(exact_plan::StrId(s)) == "textarea")
-            })
+        let prop = |id: PropId| {
+            node.bindings
+                .iter()
+                .map(|id| p.binding(id))
+                .find(|b| b.kind == BindingKind::Prop && b.id == id as u16)
         };
+        let tag = |name: &str| {
+            prop(PropId::SemanticTag)
+                .and_then(|b| exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str))
+                .is_some_and(|s| p.str(exact_plan::StrId(s)) == name)
+        };
+        if !cfg!(feature = "commands") && prop(PropId::Command).is_some() {
+            return Err("Use a collection command presenter for dialog commands.".into());
+        }
+        if let Some(href) = prop(PropId::Href) {
+            if !cfg!(feature = "commands") {
+                return Err("Use a collection command presenter for links.".into());
+            }
+            if NodeType::from_wire(node.node_type) != Some(NodeType::Pressable)
+                || prop(PropId::Command).is_some()
+            {
+                return Err("Use a link without a dialog command in a Linux collection.".into());
+            }
+            if let Some(id) = exact_core_plan::direct(p.code(href.expr), exact_plan::Opcode::Str) {
+                let value = p.str(exact_plan::StrId(id));
+                if !local_path(value) && !web_address(value) {
+                    return Err(
+                        "Use a local path or an HTTPS address without credentials for a collection link.".into(),
+                    );
+                }
+            }
+        }
         for event in node.handlers.iter().map(|i| p.handler(i).event) {
             match event {
                 Press | Input | Change | Scroll => {}
+                Cancel | Close if cfg!(feature = "commands") && tag("dialog") => {}
                 Focus | Blur if field => {}
-                Submit if field && !multiline() => {}
+                Submit if field && !tag("textarea") => {}
                 _ => return Err(format!("unsupported Linux collection event {event:?}")),
             }
         }
     }
-    for binding in p.bindings.iter() {
-        if binding.kind == BindingKind::Prop
-            && matches!(
-                PropId::from_wire(binding.id),
-                Some(PropId::Command | PropId::Href)
-            )
-        {
-            return Err("Use press actions for Linux collections. Remove command and href.".into());
-        }
-    }
     Ok(())
+}
+
+pub fn local_path(path: &str) -> bool {
+    path.len() <= 8192
+        && path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(['#', '\\'])
+        && !path.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn web_address(value: &str) -> bool {
+    value.len() <= 8192 && value.is_ascii() && !value.contains([' ', '\\']) && web_link(value)
+}
+
+/// A computed value can select a packaged address but cannot add private data to it.
+#[cfg(feature = "commands")]
+pub fn web_links(plan: &Plan) -> impl Iterator<Item = &str> {
+    plan.bindings
+        .iter()
+        .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::Href as u16)
+        .filter_map(|b| exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str))
+        .map(|id| plan.str(exact_plan::StrId(id)))
+        .filter(|url| web_address(url))
+}
+
+pub(super) fn commands(plan: &Plan) -> bool {
+    use exact_plan::EventKind::{Cancel, Close};
+    super::interactions(plan, false).collection_commands
+        || plan.nodes.iter().any(|n| {
+            n.handlers
+                .iter()
+                .any(|h| matches!(plan.handler(h).event, Cancel | Close))
+        })
+        || plan.bindings.iter().any(|b| {
+            b.kind == BindingKind::Prop
+                && (b.id == PropId::Command as u16 || b.id == PropId::Href as u16)
+        })
 }
 
 /// Earlier collection presenters ignored the second handler on a two-handler field.

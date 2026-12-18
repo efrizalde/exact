@@ -1,5 +1,6 @@
 //! A linked handler receives only the frame and its validated operand.
 pub mod action;
+pub mod bodies;
 mod dispatch;
 mod layout;
 mod loader;

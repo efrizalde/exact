@@ -89,20 +89,7 @@ fn main() {
     for &(name, source, fragment, replacement) in selection_cases::CASES {
         let without = source.replace(fragment, replacement);
         for (variant, source) in [("with", source), ("without", without.as_str())] {
-            let mut plan = if name == "theme" && variant == "with" {
-                let folder = output.join("selection-theme");
-                fs::create_dir_all(&folder).unwrap();
-                fs::write(folder.join("app.contract"), source).unwrap();
-                fs::write(
-                    folder.join("app.forma"),
-                    "forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n",
-                )
-                .unwrap();
-                contract::compile_path(&folder.join("app.contract"))
-            } else {
-                contract::compile(source)
-            }
-            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let mut plan = selection_cases::compile(&output, name, variant, source);
             if name == "display-length" {
                 let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
                 builder.theme_entry("flex", "", "#123456");

@@ -659,6 +659,10 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
         let (html, script) = doc_script(dir.path(), "index.html");
         assert!(html.contains("open-46"));
+        // A route list without an outlet cannot cover a pane.
+        for step in ["[data-route-pane", "if(row.inert!==undefined)"] {
+            assert!(!script.contains(step), "unused pane code: {step}");
+        }
         assert!(script.contains("kept('n3'"), "the outer list owns its rows");
         let fixed = !development && count >= 48;
         assert_eq!(script.contains("kept('n4'"), !fixed);
@@ -672,6 +676,7 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
             "if(row.key.includes('['))node.setAttribute('data-k',row.key);",
             "node._k=row.key;node.setAttribute('data-k',row.key);",
             "node._door=pressDoor.bind(node);",
+            "if(fresh)node.textContent=value;else{node._text??=node.firstChild;",
             "function pressDoor(e){return r.contains(this)&&this._press?this._press(e):'Dropped'}",
             "key:'n5'+k,attrs:j",
         ] {
@@ -683,7 +688,11 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
         }
         for step in [
             "rows.length===1&&!(cursor=parent.firstElementChild).nextElementSibling&&cursor._k===rows[0].key",
-            "node=old?old.get(row.key):cursor;fresh=!node;old?.delete(row.key);",
+            "const press=rows[0].press;if(!press)return;",
+            "if(!node||node._k!==row.key||row.press!==press)return;",
+            "nodes.push(node);node=node.nextElementSibling;}if(!node)return nodes;",
+            "rows.length>1&&(ordered=buttonOrder(cursor=parent.firstElementChild,rows))",
+            "node=old?old.get(row.key):ordered?ordered[coldIdx++]:cursor;fresh=!node;old?.delete(row.key);",
             "if(!old)node._k=row.key;",
         ] {
             assert_eq!(

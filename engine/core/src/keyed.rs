@@ -10,13 +10,13 @@ use crate::{
     codec::{KeyedIndex, TypeDesc, WireKind},
     directory::Directory,
     layout_seam::{Constraints, LayoutKind},
-    order_tree::{CountedOrderTree, OrderCursor},
+    order_tree::{CountedOrderTree, OrderCursor, OrderPool},
     scene_delta::SpliceBatch,
     splices::{SceneBase, SpliceEdit},
     style_ir::StyleSite,
     CoreFault, CoreSession, SlotId, Turn,
 };
-use alloc::{borrow::Cow, rc::Rc, string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scalar {
@@ -112,25 +112,353 @@ impl RowBinding {
         }
     }
 }
+const ROW_HAS_TEST_ID: u8 = 1;
+const ROW_HAS_TEXT: u8 = 2;
+
+struct DeclaredRow {
+    key: Scalar,
+    text: Option<crate::scene_delta::Text>,
+    test_id: Option<Box<str>>,
+    declaration: u32,
+    kind: u32,
+    flags: u8,
+    expanded: core::cell::OnceCell<Box<[Scalar; 7]>>,
+}
+
+impl DeclaredRow {
+    // Only callers requesting the entire receipt need its scalar representation.
+    fn fields(&self) -> &[Scalar] {
+        self.expanded
+            .get_or_init(|| {
+                let value = self
+                    .text
+                    .as_ref()
+                    .map_or_else(String::new, |t| t.with_str(|s| s.into()));
+                Box::new([
+                    self.key.clone(),
+                    Scalar::Utf8(value),
+                    Scalar::Bool(self.has_test_id()),
+                    Scalar::Utf8(self.test_id_str().into()),
+                    Scalar::Bool(self.has_text()),
+                    Scalar::U32(self.declaration),
+                    Scalar::U32(self.kind),
+                ])
+            })
+            .as_slice()
+    }
+
+    #[inline]
+    fn has_test_id(&self) -> bool {
+        self.flags & ROW_HAS_TEST_ID != 0
+    }
+
+    #[inline]
+    fn has_text(&self) -> bool {
+        self.flags & ROW_HAS_TEXT != 0
+    }
+
+    #[inline]
+    fn test_id_str(&self) -> &str {
+        self.test_id.as_deref().unwrap_or("")
+    }
+
+    #[inline]
+    fn text_eq(&self, value: &str) -> bool {
+        match &self.text {
+            Some(t) => t.with_str(|s| s == value),
+            None => value.is_empty(),
+        }
+    }
+
+    fn equals_fields(&self, fields: &[Scalar]) -> bool {
+        let [key, Scalar::Utf8(value), Scalar::Bool(has_id), Scalar::Utf8(id), Scalar::Bool(has_text), Scalar::U32(decl), Scalar::U32(kind)] =
+            fields
+        else {
+            return false;
+        };
+        *key == self.key
+            && *decl == self.declaration
+            && *kind == self.kind
+            && *has_id == self.has_test_id()
+            && *has_text == self.has_text()
+            && id.as_str() == self.test_id_str()
+            && self.text_eq(value)
+    }
+
+    fn renamed(&self, fields: &[Scalar]) -> bool {
+        let [_, _, Scalar::Bool(has_id), Scalar::Utf8(id), Scalar::Bool(has_text), Scalar::U32(decl), Scalar::U32(kind)] =
+            fields
+        else {
+            return true;
+        };
+        *decl != self.declaration
+            || *kind != self.kind
+            || *has_id != self.has_test_id()
+            || *has_text != self.has_text()
+            || id.as_str() != self.test_id_str()
+    }
+}
+
+#[derive(Clone)]
+enum RowFields {
+    Declared(Rc<DeclaredRow>),
+    Generic(Rc<[Scalar]>),
+}
+
+impl RowFields {
+    fn new(mut fields: Vec<Scalar>, declared: bool, session: &CoreSession, id: SlotId) -> Self {
+        if !declared {
+            return Self::Generic(fields.into());
+        }
+        let [key, Scalar::Utf8(value), Scalar::Bool(has_id), Scalar::Utf8(name), Scalar::Bool(has_text), Scalar::U32(declaration), Scalar::U32(kind)] =
+            fields.as_mut_slice()
+        else {
+            return Self::Generic(fields.into());
+        };
+        // An independent text write can leave a different label on the node.
+        // The receipt must keep the source value for the next reconciliation.
+        let text = if value.is_empty() {
+            None
+        } else if let Some(t) = session
+            .current_text(id)
+            .filter(|t| t.with_str(|s| s == value.as_str()))
+        {
+            Some(t.clone())
+        } else {
+            return Self::Generic(fields.into());
+        };
+        let flags = (u8::from(*has_id) * ROW_HAS_TEST_ID) | (u8::from(*has_text) * ROW_HAS_TEXT);
+        Self::Declared(Rc::new(DeclaredRow {
+            key: core::mem::replace(key, Scalar::Null),
+            text,
+            test_id: (!name.is_empty()).then(|| core::mem::take(name).into_boxed_str()),
+            declaration: *declaration,
+            kind: *kind,
+            flags,
+            expanded: Default::default(),
+        }))
+    }
+}
+
 #[derive(Clone)]
 pub struct KeyedRow {
-    fields: Rc<[Scalar]>,
+    fields: RowFields,
     pub local_count: i64,
     position: u32,
 }
 impl KeyedRow {
+    #[cfg(test)]
+    pub(super) fn from_test_generic(fields: &[Scalar]) -> Self {
+        Self {
+            fields: RowFields::Generic(Rc::from(fields)),
+            local_count: 0,
+            position: 0,
+        }
+    }
     pub fn fields(&self) -> &[Scalar] {
-        &self.fields
+        match &self.fields {
+            RowFields::Declared(d) => d.fields(),
+            RowFields::Generic(s) => s,
+        }
+    }
+    /// Read the schema key without expanding a declared row into scalars.
+    pub fn key(&self, key_field: usize) -> Option<&Scalar> {
+        match &self.fields {
+            RowFields::Declared(d) if key_field == 0 => Some(&d.key),
+            RowFields::Declared(_) => None,
+            RowFields::Generic(s) => s.get(key_field),
+        }
+    }
+    pub(super) fn declaration(&self) -> Option<u32> {
+        match &self.fields {
+            RowFields::Declared(d) => Some(d.declaration),
+            RowFields::Generic(s) => match s.get(5)? {
+                Scalar::U32(site) => Some(*site),
+                _ => None,
+            },
+        }
+    }
+    pub(super) fn equals_fields(&self, fields: &[Scalar]) -> bool {
+        match &self.fields {
+            RowFields::Declared(d) => d.equals_fields(fields),
+            RowFields::Generic(s) => s.as_ref() == fields,
+        }
+    }
+    pub(super) fn matches_declared(
+        &self,
+        key: &str,
+        value: &str,
+        has_id: bool,
+        id: &str,
+        has_text: bool,
+        declaration: u32,
+        kind: u32,
+    ) -> Option<bool> {
+        match &self.fields {
+            RowFields::Declared(d) => {
+                let Scalar::Utf8(held_key) = &d.key else {
+                    return None;
+                };
+                if held_key != key {
+                    return None;
+                }
+                Some(
+                    d.declaration == declaration
+                        && d.kind == kind
+                        && d.has_test_id() == has_id
+                        && d.has_text() == has_text
+                        && d.test_id_str() == id
+                        && d.text_eq(value),
+                )
+            }
+            RowFields::Generic(s) => {
+                let [Scalar::Utf8(held_key), Scalar::Utf8(held_val), Scalar::Bool(held_has_id), Scalar::Utf8(held_id), Scalar::Bool(held_has_text), Scalar::U32(held_decl), Scalar::U32(held_kind)] =
+                    s.as_ref()
+                else {
+                    return None;
+                };
+                if held_key != key {
+                    return None;
+                }
+                Some(
+                    *held_decl == declaration
+                        && *held_kind == kind
+                        && *held_has_id == has_id
+                        && *held_has_text == has_text
+                        && held_val == value
+                        && held_id == id,
+                )
+            }
+        }
+    }
+    pub(super) fn text_field_eq(&self, index: usize, value: &Scalar) -> bool {
+        match &self.fields {
+            RowFields::Declared(d) if index == 1 => match value {
+                Scalar::Utf8(s) => d.text_eq(s),
+                _ => false,
+            },
+            RowFields::Declared(_) => false,
+            RowFields::Generic(s) => s.get(index) == Some(value),
+        }
+    }
+    pub(super) fn renamed_after_text(&self, fields: &[Scalar]) -> bool {
+        match &self.fields {
+            RowFields::Declared(d) => d.renamed(fields),
+            RowFields::Generic(s) => s[2..] != fields[2..],
+        }
+    }
+    pub(super) fn with_text_field<R>(
+        &self,
+        index: usize,
+        f: impl FnOnce(&str) -> R,
+    ) -> Result<R, CoreFault> {
+        match &self.fields {
+            RowFields::Declared(d) if index == 1 => Ok(match &d.text {
+                Some(t) => t.with_str(f),
+                None => f(""),
+            }),
+            RowFields::Generic(s) => match s.get(index) {
+                Some(Scalar::Utf8(title)) => Ok(f(title)),
+                _ => Err(CoreFault::TypeMismatch),
+            },
+            RowFields::Declared(_) => Err(CoreFault::TypeMismatch),
+        }
     }
 }
+
+const SMALL_ROWS_LIMIT: usize = 6;
+
+#[derive(Clone, Default)]
+enum KeyedRows {
+    #[default]
+    Empty,
+    Small(Rc<[(u64, KeyedRow)]>),
+    Large(Directory<KeyedRow>),
+}
+
+impl KeyedRows {
+    fn get(&self, key: u64) -> Option<&KeyedRow> {
+        match self {
+            Self::Empty => None,
+            Self::Small(rows) => rows
+                .binary_search_by_key(&key, |(k, _)| *k)
+                .ok()
+                .map(|i| &rows[i].1),
+            Self::Large(dir) => dir.get(key),
+        }
+    }
+    fn get_mut(&mut self, key: u64) -> Option<&mut KeyedRow> {
+        match self {
+            Self::Empty => None,
+            Self::Small(rows) => {
+                let i = rows.binary_search_by_key(&key, |(k, _)| *k).ok()?;
+                Some(&mut Rc::make_mut(rows)[i].1)
+            }
+            Self::Large(dir) => dir.get_mut(key),
+        }
+    }
+    fn put(&mut self, key: u64, value: KeyedRow) {
+        match self {
+            Self::Empty => {
+                *self = Self::Small(Rc::from([(key, value)]));
+            }
+            Self::Small(rows) => match rows.binary_search_by_key(&key, |(k, _)| *k) {
+                Ok(i) => Rc::make_mut(rows)[i].1 = value,
+                Err(i) if rows.len() < SMALL_ROWS_LIMIT => {
+                    let mut next = Vec::with_capacity(rows.len() + 1);
+                    next.extend_from_slice(&rows[..i]);
+                    next.push((key, value));
+                    next.extend_from_slice(&rows[i..]);
+                    *rows = Rc::from(next);
+                }
+                Err(_) => {
+                    let mut dir = Directory::default();
+                    for (k, v) in rows.iter() {
+                        dir.put(*k, v.clone());
+                    }
+                    dir.put(key, value);
+                    *self = Self::Large(dir);
+                }
+            },
+            Self::Large(dir) => dir.put(key, value),
+        }
+    }
+    fn remove(&mut self, key: u64) {
+        match self {
+            Self::Empty => {}
+            Self::Small(rows) => {
+                let Ok(i) = rows.binary_search_by_key(&key, |(k, _)| *k) else {
+                    return;
+                };
+                if rows.len() == 1 {
+                    *self = Self::Empty;
+                } else {
+                    let mut next = Vec::with_capacity(rows.len() - 1);
+                    next.extend_from_slice(&rows[..i]);
+                    next.extend_from_slice(&rows[i + 1..]);
+                    *rows = Rc::from(next);
+                }
+            }
+            Self::Large(dir) => dir.remove(key),
+        }
+    }
+    fn any_row(&self, mut f: impl FnMut(&KeyedRow) -> bool) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Small(rows) => rows.iter().any(|(_, r)| f(r)),
+            Self::Large(dir) => dir.iter().any(|(_, r)| f(r)),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct KeyedCollection {
     base: ReceiptBase,
     schema: RowSchema,
     binding: RowBinding,
     order: CountedOrderTree,
-    keys: KeyedIndex,
-    rows: Directory<KeyedRow>,
+    keys: Option<Box<KeyedIndex>>,
+    rows: KeyedRows,
     #[cfg(debug_assertions)]
     visits: u64,
     #[cfg(debug_assertions)]
@@ -143,6 +471,15 @@ impl KeyedCollection {
         parent: SlotId,
         schema: RowSchema,
         binding: RowBinding,
+    ) -> Result<Self, CoreFault> {
+        Self::new(session, parent, schema, binding, OrderPool::default())
+    }
+    fn new(
+        session: u64,
+        parent: SlotId,
+        schema: RowSchema,
+        binding: RowBinding,
+        pool: OrderPool,
     ) -> Result<Self, CoreFault> {
         if schema.desc.fields.windows(2).any(|w| w[0].id >= w[1].id)
             || schema.key_field >= schema.desc.fields.len()
@@ -161,13 +498,17 @@ impl KeyedCollection {
             tag: schema.desc.tag,
             schema_version: schema.desc.version,
         };
+        let keys = binding
+            .declared_kind
+            .is_none()
+            .then(|| Box::new(KeyedIndex::new(base.session ^ parent.bits())));
         Ok(Self {
             base,
             schema,
             binding,
-            order: Default::default(),
-            keys: KeyedIndex::new(base.session ^ parent.bits()),
-            rows: Directory::default(),
+            order: CountedOrderTree::new(pool),
+            keys,
+            rows: KeyedRows::default(),
             #[cfg(debug_assertions)]
             visits: 0,
             #[cfg(debug_assertions)]
@@ -202,20 +543,20 @@ impl KeyedCollection {
         }
     }
     pub fn key_operations(&self) -> u64 {
-        self.keys.operations()
+        self.keys.as_deref().map_or(0, KeyedIndex::operations)
     }
     pub fn has_key(&self, key: &Scalar) -> bool {
         if self.unindexed() {
             let at = self.schema.key_field;
-            return self.rows.iter().any(|(_, row)| row.fields[at] == *key);
+            return self.rows.any_row(|row| row.key(at) == Some(key));
         }
-        key.with_bytes(|b| self.keys.lookup(b).is_some())
+        key.with_bytes(|b| self.keys.as_deref().is_some_and(|k| k.lookup(b).is_some()))
     }
     /// A declared tree's parent keeps no index of its keys: its rows are reconciled whole,
     /// each wanted key against the keys held, and only a receipt's matcher asks whether a
     /// key is held, of a source's rows. A question of this parent reads its rows.
     fn unindexed(&self) -> bool {
-        self.binding.declared_kind.is_some()
+        self.keys.is_none()
     }
     pub fn visits(&self) -> u64 {
         #[cfg(debug_assertions)]
@@ -273,7 +614,8 @@ impl KeyedCollection {
                 }
                 KeyedEdit::Update { id, fields } => {
                     self.check(fields)?;
-                    if live(id)?.fields[self.schema.key_field] != fields[self.schema.key_field] {
+                    if live(id)?.key(self.schema.key_field) != Some(&fields[self.schema.key_field])
+                    {
                         return Err(CoreFault::StaleBase);
                     }
                 }
@@ -319,21 +661,24 @@ impl KeyedCollection {
     }
     // A label read from a held row must survive the following collection edit.
     fn held_label(&self, row: &KeyedRow, position: u32, count: i64) -> Result<String, CoreFault> {
-        match self.label(row.fields(), position, count)? {
-            Cow::Owned(text) => Ok(text),
-            Cow::Borrowed(text) => crate::scene_delta::owned_text(text),
-        }
+        row.with_text_field(self.binding.text_field as usize, |title| {
+            match self.binding.render_with_position {
+                Some(render) => render(title, count, position),
+                None => crate::scene_delta::owned_text(title),
+            }
+        })?
     }
     fn add_key(&mut self, key: &Scalar) -> Result<(), CoreFault> {
         if self.unindexed() {
             return Ok(());
         }
+        let keys = self.keys.as_deref_mut().expect("indexed collection");
         key.with_bytes(|b| {
-            if let Some(n) = self.keys.value_mut(b) {
+            if let Some(n) = keys.value_mut(b) {
                 *n += 1;
                 Ok(())
             } else {
-                self.keys.insert(b, 1)
+                keys.insert(b, 1)
             }
         })
     }
@@ -341,11 +686,12 @@ impl KeyedCollection {
         if self.unindexed() {
             return;
         }
+        let keys = self.keys.as_deref_mut().expect("live key index");
         key.with_bytes(|b| {
-            let n = self.keys.value_mut(b).expect("live source key");
+            let n = keys.value_mut(b).expect("live source key");
             *n -= 1;
             if *n == 0 {
-                self.keys.erase(b);
+                keys.erase(b);
             }
         });
     }
@@ -355,6 +701,7 @@ pub(crate) struct Collections {
     session: u64,
     pub(crate) window_owners: Directory<SlotId>,
     pub(crate) windows: Directory<crate::window::Window>,
+    orders: OrderPool,
     parents: Directory<CountedOrderTree>,
     items: Directory<KeyedCollection>,
     /// The style program every row of a declared tree starts from, compiled once.
@@ -374,6 +721,7 @@ impl Collections {
             session,
             window_owners: Default::default(),
             windows: Default::default(),
+            orders: OrderPool::default(),
             parents: Default::default(),
             items: Directory::default(),
             row_site: None,
@@ -436,7 +784,13 @@ impl Turn<'_> {
             if !is_text_run_parent {
                 s.require_region_parent(parent)?;
             }
-            let collection = KeyedCollection::empty(s.keyed.session, parent, schema, binding)?;
+            let collection = KeyedCollection::new(
+                s.keyed.session,
+                parent,
+                schema,
+                binding,
+                s.keyed.orders.clone(),
+            )?;
             s.scratch.journal.before_keyed(&s.keyed)?;
             let order = s.keyed.children(parent);
             order.insert_in_turn(order.len(), parent, 0)?;
@@ -515,7 +869,7 @@ impl Turn<'_> {
             if children.binding.declared_kind.is_some() {
                 // Detaching the parent drops the declared collection. Share its order
                 // while retiring descendants without rebuilding or editing that order.
-                let order = children.order.clone();
+                let order = children.order.try_clone()?;
                 for child in order.iter() {
                     self.retire_row(child, Some(id))?;
                 }
@@ -536,6 +890,7 @@ impl Turn<'_> {
                 KeyedEdit::Insert { at, fields } => {
                     let text = c.label(&fields, at, 0)?;
                     let named = c.binding.named_text;
+                    let is_declared = c.binding.declared_kind.is_some();
                     let anchor = c.order.select_logical(at).ok();
                     let (kind, site) = if let Some(index) = c.binding.declared_kind {
                         let Some(Scalar::U32(tag)) = fields.get(usize::from(index)) else {
@@ -567,13 +922,16 @@ impl Turn<'_> {
                     if named {
                         self.stage_row_name(id, &fields)?;
                     }
+                    let row_fields = RowFields::new(fields, is_declared, self.session, id);
                     let c = self.session.keyed.edit(p);
-                    c.add_key(&fields[c.schema.key_field])?;
+                    if let RowFields::Generic(ref slice) = row_fields {
+                        c.add_key(&slice[c.schema.key_field])?;
+                    }
                     c.order.insert_in_turn(at, id, 1)?;
                     c.rows.put(
                         id.bits(),
                         KeyedRow {
-                            fields: fields.into(),
+                            fields: row_fields,
                             local_count: 0,
                             position: at,
                         },
@@ -586,13 +944,15 @@ impl Turn<'_> {
                 }
                 KeyedEdit::Update { id, fields } => {
                     let row = c.row(id).ok_or(CoreFault::StaleBase)?;
-                    if row.fields.as_ref() == fields {
+                    if row.equals_fields(&fields) {
                         continue;
                     }
-                    let renamed = c.binding.named_text && row.fields[2..] != fields[2..];
-                    if row.fields[c.binding.text_field as usize]
-                        != fields[c.binding.text_field as usize]
-                    {
+                    let is_declared = c.binding.declared_kind.is_some();
+                    let renamed = c.binding.named_text && row.renamed_after_text(&fields);
+                    if !row.text_field_eq(
+                        c.binding.text_field as usize,
+                        &fields[c.binding.text_field as usize],
+                    ) {
                         let pos = row.position;
                         let text = c.label(&fields, pos, row.local_count)?;
                         self.set_text(id, &text)?;
@@ -600,21 +960,33 @@ impl Turn<'_> {
                     if renamed {
                         self.stage_row_name(id, &fields)?;
                     }
+                    let row_fields = RowFields::new(fields, is_declared, self.session, id);
                     let c = self.session.keyed.edit(p);
-                    c.rows.get_mut(id.bits()).unwrap().fields = fields.into();
+                    c.rows.get_mut(id.bits()).unwrap().fields = row_fields;
                     #[cfg(debug_assertions)]
                     {
                         c.visits += 1;
                     }
                 }
                 KeyedEdit::Delete(id) => {
-                    let key =
-                        c.row(id).ok_or(CoreFault::StaleBase)?.fields[c.schema.key_field].clone();
+                    let key = if c.unindexed() {
+                        None
+                    } else {
+                        Some(
+                            c.row(id)
+                                .ok_or(CoreFault::StaleBase)?
+                                .key(c.schema.key_field)
+                                .ok_or(CoreFault::StaleBase)?
+                                .clone(),
+                        )
+                    };
                     let c = self.session.keyed.edit(p);
                     // Each collection entry contributes one row. Only the parent's
                     // mixed child order can include zero-width markers.
                     let (at, _) = c.order.remove_in_turn(id)?;
-                    c.drop_key(&key);
+                    if let Some(key) = &key {
+                        c.drop_key(key);
+                    }
                     c.rows.remove(id.bits());
                     #[cfg(debug_assertions)]
                     {

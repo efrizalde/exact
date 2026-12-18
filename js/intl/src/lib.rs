@@ -10,13 +10,25 @@
 
 pub mod blob;
 pub mod catalogue;
+mod datetime;
+mod number_parts;
 
 pub use blob::{BlobBuilder, PostcardBlobProvider};
 pub use catalogue::{
     CurrencyDisplay, DateTimeOptions, IntlCatalogue, ListKind, ListWidth, NumberNotation,
     NumberOptions, NumberStyle, PluralKind, RelativeNumeric, RelativeUnit, RelativeWidth,
-    RoundingMode, StyleLength, MAX_FORMATTER_CACHE_ENTRIES,
+    RoundingMode, StyleLength, TrailingZeroDisplay, MAX_FORMATTER_CACHE_ENTRIES,
 };
+pub use datetime::DateComponents;
+
+/// A localized field or literal in ECMA-402 output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatPart {
+    pub part_type: &'static str,
+    pub value: String,
+}
+
+pub use FormatPart as NumberFormatPart;
 
 #[cfg(test)]
 mod tests {

@@ -27,7 +27,10 @@ type FirstFrame = BTreeMap<String, std::sync::OnceLock<Checked>>;
 #[derive(Clone, Debug)]
 struct Checked {
     digest: [u8; 32],
-    image: Raster,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    native: bool,
 }
 
 /// Only a single desktop window consumes pixels at admission. A command
@@ -135,11 +138,22 @@ fn charge(remaining: &mut usize, name: &str, len: usize) -> Result<(), String> {
 }
 
 impl Images {
-    /// Hand checked pixels to the first frame once. Embedders can edit the catalogue.
-    pub fn take_initial(&mut self, path: &str) -> Option<Raster> {
+    fn checked(&mut self, path: &str, fit: Option<(u32, u32)>) -> Option<Checked> {
+        if let Some((w, h)) = fit {
+            let image = self.first.as_ref()?.get(path)?.get()?;
+            if w == 0
+                || h == 0
+                || w > image.width / 4
+                || h > image.height / 4
+                || w * image.height != h * image.width
+            {
+                return None;
+            }
+        }
+        // Embedders can edit the catalogue after admission.
         let checked = self.first.as_mut()?.remove(path)?.into_inner()?;
         let digest: [u8; 32] = Sha256::digest(self.files.get(path)?).into();
-        (checked.digest == digest).then_some(checked.image)
+        (checked.digest == digest).then_some(checked)
     }
 
     pub fn has_initial(&self) -> bool {
@@ -148,17 +162,28 @@ impl Images {
             .is_some_and(|slots| slots.values().any(|slot| slot.get().is_some()))
     }
 
+    pub fn take_initial(&mut self, path: &str) -> Option<Raster> {
+        Some(self.checked(path, None)?.raster())
+    }
+
     pub fn take_initial_fit(&mut self, path: &str, w: u32, h: u32) -> Option<Raster> {
-        let image = &self.first.as_ref()?.get(path)?.get()?.image;
-        if w == 0
-            || h == 0
-            || w > image.width / 4
-            || h > image.height / 4
-            || w * image.height != h * image.width
-        {
-            return None;
-        }
-        self.take_initial(path)
+        Some(self.checked(path, Some((w, h)))?.raster())
+    }
+
+    /// Hand off native opaque pixels. Only alpha-bearing PNGs need premultiplication.
+    pub fn take_initial_pixels(
+        &mut self,
+        path: &str,
+        fit: Option<(u32, u32)>,
+        alpha: impl FnOnce(Vec<u8>) -> Vec<u8>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let image = self.checked(path, fit)?;
+        let pixels = if image.native {
+            image.pixels
+        } else {
+            alpha(image.pixels)
+        };
+        Some((image.width, image.height, pixels))
     }
 
     pub fn finish_initial(&mut self) {
@@ -398,10 +423,18 @@ impl Images {
         let check = |files: &[(&str, &[u8])]| {
             files.iter().try_for_each(|(name, data)| {
                 if let Some(slot) = self.first.as_ref().and_then(|m| m.get(*name)) {
-                    let image = png(data).map_err(|e| format!("{name}: {e}"))?;
+                    let mut native = true;
+                    let (width, height, pixels) = png_pixels(data, Raster::opaque_pixel, |rgba| {
+                        native = false;
+                        rgba
+                    })
+                    .map_err(|e| format!("{name}: {e}"))?;
                     slot.set(Checked {
                         digest: Sha256::digest(data).into(),
-                        image,
+                        width,
+                        height,
+                        pixels,
+                        native,
                     })
                     .map_err(|_| format!("{name}: repeated initial image"))?;
                     return Ok(());
@@ -430,6 +463,28 @@ pub struct Raster {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+impl Raster {
+    pub fn opaque_pixel([r, g, b]: [u8; 3]) -> [u8; 4] {
+        u32::from_be_bytes([255, r, g, b]).to_ne_bytes()
+    }
+}
+
+impl Checked {
+    fn raster(mut self) -> Raster {
+        if self.native {
+            for pixel in self.pixels.as_chunks_mut::<4>().0 {
+                let [a, r, g, b] = u32::from_ne_bytes(*pixel).to_be_bytes();
+                *pixel = [r, g, b, a];
+            }
+        }
+        Raster {
+            width: self.width,
+            height: self.height,
+            rgba: self.pixels,
+        }
+    }
 }
 
 fn photo_format(source: &str) -> Option<ImageFormat> {

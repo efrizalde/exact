@@ -638,6 +638,37 @@ extension FoldHostProbeMain {
     list.contentOffset.y = 73
     resize(374, 565, 713)
     check(list.contentOffset.y == 73, "an append kept the old inspector clamp")
+
+    // The inspector can get taller without reflowing a single row.
+    resize(280, 489, 597)
+    func changeHeight(_ height: CGFloat, _ expected: CGFloat) {
+      var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+      host.recordInspectorFrame(11, list, &positions)
+      list.frame.size.height = height
+      host.applyReportedInsets(positions)
+      check(
+        abs(list.contentOffset.y - expected) < 0.5,
+        "inspector height \(height) expected \(expected), got \(list.contentOffset.y)")
+    }
+    list.contentOffset.y = 69
+    changeHeight(564, 33)
+    changeHeight(611, 0)
+    changeHeight(564, 33)
+    changeHeight(489, 69)
+    changeHeight(564, 33)
+    list.contentOffset.y = 14
+    changeHeight(489, 14)
+    list.contentOffset.y = 69
+    changeHeight(564, 33)
+    // Growing the document can precede setting the frame in the same revision.
+    var positions = [UInt32(11): ViewportScrollInsets.Position(list)]
+    list.contentSize.height += 40
+    host.recordInspectorFrame(11, list, &positions)
+    list.frame.size.height = 620
+    host.applyReportedInsets(positions)
+    check(list.contentOffset.y == 17, "UIKit did not clamp the new document")
+    resize(280, 489, 637)
+    check(list.contentOffset.y == 17, "an append during resize restored the previous reader")
   }
 
   static func rotatingOwner() {

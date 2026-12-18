@@ -432,7 +432,13 @@ pub(crate) fn is_unconditional_static_keep(
     development: bool,
     region_template: bool,
 ) -> bool {
-    if !plan.facts.tx_split || development || region_template || !plan.resources.is_empty() {
+    // Windowed lists hydrate through the ordinary patcher, which needs full rows.
+    if !plan.facts.tx_split
+        || development
+        || region_template
+        || !plan.resources.is_empty()
+        || crate::list_window::enabled(plan)
+    {
         return false;
     }
     let node = plan.node(exact_plan::NodesId(id as u32));
@@ -716,6 +722,8 @@ pub(crate) fn defer_nav_eligible(
         && plan.route_guards.is_empty()
         && plan.redirects.is_empty()
         && plan.query_params.is_empty()
+        // A measured band retries restoration before the first navigation.
+        && !matches!(crate::list_window::kept_ports(plan, true), Some((true, _)))
         && !needs_boot_url_parse(plan)
         && !crate::routes::codec::CodecSpec::from_plan(plan).has_typed_params()
         && !plan.routes.iter().any(|r| {

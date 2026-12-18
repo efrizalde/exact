@@ -30,14 +30,67 @@ fn compact_intrinsic_key_round_trips_all_solvers_and_extremes() {
                         epoch: Epoch(42),
                         env: EnvRevision(7),
                         percent_basis: [b0, b1],
+                        stretch_fit: [None; 2],
                         definite_block: db,
                         ignore_preferred_inline_size: b0.is_some(),
                         ignore_inline_bounds: db.is_some(),
                     };
-                    let packed = CompactIntrinsicKey::pack(solver, input);
-                    assert_eq!(packed.unpack_input(), input);
+                    for stretch_fit in [[None; 2], [b1, db]] {
+                        let input = IntrinsicInput {
+                            stretch_fit,
+                            ..input
+                        };
+                        let packed = CompactIntrinsicKey::pack(solver, input);
+                        assert_eq!(packed.unpack_input(), input);
+                        assert!(packed.matches(solver, input));
+                    }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn intrinsic_cache_distinguishes_stretch_room_at_the_same_percentage_basis() {
+    use crate::Solver::{Flex, Grid};
+    let arena = FragmentArena::default();
+    let mut cache = NodeCache::new(&arena, NodeKey::default());
+    let length = |v| Some(LayoutUnit::from_raw(v));
+    let rooms = [
+        [None; 2],
+        [length(140), None],
+        [length(180), None],
+        [None, length(140)],
+    ];
+    let question = |stretch_fit, definite_block| IntrinsicInput {
+        epoch: Epoch(7),
+        percent_basis: [length(200); 2],
+        stretch_fit,
+        definite_block,
+        ..Default::default()
+    };
+    let blocks = [None, length(30)];
+    for block in blocks {
+        let answer = |i| MinMaxSizes {
+            max_content: LayoutUnit::from_raw(120 + 40 * i as i32),
+            ..Default::default()
+        };
+        for (i, room) in rooms.into_iter().enumerate() {
+            assert_eq!(cache.intrinsic(Grid, question(room, block)), None);
+            cache.store_intrinsic(Grid, question(room, block), answer(i));
+        }
+        for (i, room) in rooms.into_iter().enumerate() {
+            assert_eq!(
+                cache.intrinsic(Grid, question(room, block)),
+                Some(answer(i))
+            );
+            assert_eq!(cache.intrinsic(Flex, question(room, block)), None);
+        }
+    }
+    cache.evict_older_epochs(Epoch(8));
+    for block in blocks {
+        for room in rooms {
+            assert_eq!(cache.intrinsic(Grid, question(room, block)), None);
         }
     }
 }

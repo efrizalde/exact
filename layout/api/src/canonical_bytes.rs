@@ -127,6 +127,9 @@ record!(ExclusionSpace { rects });
 record!(PlacedChild { offset, fragment });
 record!(ConstraintSpace {
     available,
+    stretch_fit,
+    orthogonal_flow,
+    auto_inline,
     fixed,
     percent_basis,
     ignore_own_size,
@@ -183,6 +186,7 @@ tags!(WritingMode{HorizontalTb=0,VerticalRl=1,VerticalLr=2,SidewaysRl=3,Sideways
 tags!(Direction{Ltr=0,Rtl=1});
 tags!(StaticAlignment{Near=0,Far=1,Center=2,SafeCenterNear=3,SafeCenterFar=4,SafeFar=5,SafeNear=6,SpaceCenter=7,SpaceEnd=8,SafeSpaceCenter=9,SafeSpaceEnd=10,SafeSpaceStart=11});
 tags!(FloatSide{None=0,Left=1,Right=2,InlineStart=3,InlineEnd=4});
+tags!(AutoInline{Normal=0,FitContent=1,Stretch=2});
 tags!(HeightProof{Definite=0,Measured=1,Unproved=2});
 impl Encode for Available {
     fn encode(&self, out: &mut Vec<u8>) {

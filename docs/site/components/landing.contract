@@ -1,0 +1,50 @@
+use Page from "./shapes.contract"
+
+component Spiral:
+  view:
+    svg viewBox="0 0 522 322" fill="none" stroke="currentColor" aria-hidden=true:
+      path d="M1 1h520v320H1z" pathLength=1
+      path d="M322 1v320M322 199h199M399 199v122M322 246h77M369 199v47M369 229h30M384 229v17" pathLength=1
+      path d="M1 321A320 320 0 0 1 321 1 200 200 0 0 1 521 201 122 122 0 0 1 399 321 77 77 0 0 1 322 244 47 47 0 0 1 369 199 30 30 0 0 1 399 229 16 16 0 0 1 383 245 14 14 0 0 1 369 231" pathLength=1
+
+component Landing:
+  props:
+    page: Page
+  view:
+    main id="landing" testId="root-placeholder":
+      text position="absolute" top=0 left=0 width="0.0625rem" height="0.0625rem" overflow="hidden" white-space="nowrap" data-markdown-ignore="true" testId="agent-note":
+        text "This documentation is available as Markdown for AI agents and LLMs. See the full Markdown index at "
+        text "/llms.txt" href="https://exact.expo.dev/llms.txt" target="_blank" tabindex=-1
+        text ", or add .md to any page's URL."
+      row id="landing-header" align-items="center" justify-content="space-between":
+        view id="landing-wordmark":
+          h1 "Exact"
+          Spiral()
+        row align-items="center" gap=12:
+          link href="/docs" color="inherit" testId="placeholder-docs-link":
+            text "Exact Docs"
+            image "symbol:icon.book" aria-hidden=true width=15 height=15
+          button id="landing-theme" role="switch" aria-label="Dark mode" aria-checked=false:
+            view id="landing-thumb":
+              image "symbol:icon.sun" aria-hidden=true width=11 height=11
+              image "symbol:icon.moon" aria-hidden=true width=11 height=11
+      view id="landing-intro":
+        text id="landing-copy":
+          strong "Exact." id="landing-title" font-weight=600
+          text " Ultra high speed native apps with complete control over every detail. Agent native. Build exactly what you want."
+        row id="landing-actions" align-items="center" gap=20 flex-wrap="wrap":
+          link href="/docs/agents" color="light-dark(#ffffff, #17181a)" testId="placeholder-agents-link":
+            text "For AI agents"
+            image "symbol:icon.terminal" aria-hidden=true width=17 height=17
+          link href="/docs" color="inherit" testId="placeholder-start-link":
+            text "Start here"
+            image "symbol:icon.chevronright" aria-hidden=true width=12 height=12
+        text "Web. iOS. macOS. Android. Windows. Linux. And more." id="landing-platforms"
+      for prompt in page.blocks key=prompt.id:
+        column testId="agent-prompt":
+          row align-items="center" justify-content="space-between" gap=8:
+            h2 prompt.title font-size=14 font-weight=600
+            button testId="agent-prompt-copy" data-markdown-ignore="true":
+              image "symbol:icon.copy" aria-hidden=true width=13 height=13
+              text "Copy prompt"
+          text prompt.text testId="agent-prompt-text"

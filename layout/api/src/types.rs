@@ -198,15 +198,54 @@ pub struct PositioningContainer {
     pub padding_box: LayoutRect,
     pub writing: Writing,
 }
+/// Inline and block extents do not depend on which edge is the start.
+#[inline]
+pub fn logical_size(writing: Writing, size: LayoutSize) -> [LayoutUnit; 2] {
+    if writing.mode.is_vertical() {
+        [size.height, size.width]
+    } else {
+        [size.width, size.height]
+    }
+}
+
+#[inline]
+pub fn physical_size(writing: Writing, [inline, block]: [LayoutUnit; 2]) -> LayoutSize {
+    let [width, height] = if writing.mode.is_vertical() {
+        [block, inline]
+    } else {
+        [inline, block]
+    };
+    LayoutSize { width, height }
+}
+
+#[inline]
+pub fn physical_sides([top, right, bottom, left]: [LayoutUnit; 4]) -> LayoutSides {
+    LayoutSides {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
 impl Writing {
-    /// The physical sides, as indices into top, right, bottom, left, that bound a logical
-    /// axis: 0 is the inline axis and 1 the block axis.
+    /// Physical low and high sides of the inline (0) or block (1) axis,
+    /// indexed into top, right, bottom, left.
     pub fn axis_sides(self, axis: usize) -> [usize; 2] {
         if axis == usize::from(self.mode.is_vertical()) {
             [3, 1]
         } else {
             [0, 2]
         }
+    }
+
+    /// The same indices ordered from logical start to logical end.
+    pub fn logical_sides(self, axis: usize) -> [usize; 2] {
+        let mut sides = self.axis_sides(axis);
+        if self.reversed_physical_axes()[axis ^ usize::from(self.mode.is_vertical())] {
+            sides.reverse();
+        }
+        sides
     }
 
     /// Whether each physical start side is the right or bottom side.

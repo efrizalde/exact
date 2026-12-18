@@ -186,3 +186,63 @@ fn seeded_sticky_glass_replaces_sharp_ink_inside_the_corner_clip() {
     assert_eq!(capture(white, glass), sharp);
     window.close();
 }
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn seeded_dialog_height_uses_the_message_at_its_displayed_width() {
+    gtk4::init().unwrap();
+    let popup = Fixed::new();
+    let content = dialog_content(&popup);
+    let message = Label::new(Some("Save this note on this device?"));
+    message.set_wrap(true);
+    message.set_wrap_mode(pango::WrapMode::WordChar);
+    message.set_max_width_chars(1);
+    let width = 300;
+    let height = message.measure(gtk4::Orientation::Vertical, width).1;
+    message.set_size_request(width, height);
+    content.set_size_request(width, height);
+    let natural = || content.measure(gtk4::Orientation::Vertical, width).1;
+    let expected = natural();
+    popup.put(&message, 0., 0.);
+    assert_eq!(natural(), expected);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_dialog_widgets_wait_for_a_modal_frame() {
+    let root = gtk4::Overlay::new();
+    let page = ScrolledWindow::new();
+    root.set_child(Some(&page));
+    let dialog = DialogSlot::new(&root);
+    let marker = Label::new(Some("Overlay"));
+    root.add_overlay(&marker);
+    let hidden = gtk4::AccessibleState::Hidden;
+    page.reset_state(hidden);
+    assert!(dialog.display(&page, false).is_none());
+    assert!(!dialog.is_open());
+    assert_eq!(page.next_sibling(), Some(marker.clone().upcast()));
+    assert!(page.is_sensitive());
+
+    assert!(!gtk4::test_accessible_has_state(&page, hidden));
+    let first = dialog.display(&page, true).unwrap();
+    assert!(gtk4::test_accessible_has_state(&page, hidden));
+    assert!(dialog.is_open());
+    assert!(!page.is_sensitive());
+    assert_eq!(first.card.accessible_role(), Ar::Dialog);
+    assert_eq!(page.next_sibling(), Some(first.card.clone().upcast()));
+    assert_eq!(first.card.next_sibling(), Some(marker.upcast()));
+    assert_eq!(dialog.popup(), &first.popup);
+    assert_eq!(dialog.display(&page, true).unwrap().card, first.card);
+
+    assert!(dialog.display(&page, false).is_none());
+    assert!(page.is_sensitive());
+    assert!(!dialog.is_open());
+    assert_eq!(dialog.display(&page, true).unwrap().popup, first.popup);
+    assert!(!page.is_sensitive());
+
+    root.set_visible(false);
+    assert!(dialog.display(&page, false).is_none());
+    root.set_visible(true);
+    assert!(!dialog.is_open());
+    assert!(page.is_sensitive());
+}

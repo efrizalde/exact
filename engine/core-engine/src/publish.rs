@@ -443,12 +443,10 @@ where
         if ROUTES || cfg!(exact_native) {
             self.view.covered.forget();
         }
-        #[cfg(not(exact_native))]
-        {
-            // Release the record pools while the take still pays for the size of this revision.
-            if EDITS && next.is_some() {
-                session.release_records();
-            }
+        // Release bulk pending record pools and idle scratch pages while the take still pays for
+        // the size of this revision.
+        if EDITS && next.is_some() {
+            session.release_records();
         }
         #[cfg(not(exact_core_no_std))]
         if let Some(revision) = next {

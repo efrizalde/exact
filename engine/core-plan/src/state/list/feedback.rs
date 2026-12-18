@@ -527,7 +527,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             // if every live wrapper still matches its indexed extent. The next
             // report must measure normally and record the current readers.
             let reader = self.core.reader();
-            for m in &list.mounted {
+            for m in list.mounted.iter() {
                 if let Child::Row(i) = m.child {
                     let height = reader.get(m.slot?)?.frame()[3];
                     if f64::from(height) != index.height(i)? {
@@ -727,7 +727,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let size = f64::from(reader.get(slot).expect("live wrapper").frame()[3]);
                     let token = index.measurement_token_at(i).expect("mounted position");
                     index.set_measured_height_at(i, token, size)?;
-                    next.measured_reads.record(i, &m.reads);
+                    next.measured_reads.record(i, &m.facts.reads);
                     let key = &old.row(i).identity;
                     let mut zeroes = zeroes.borrow_mut();
                     if size == 0. && !zeroes.contains(key) {
@@ -805,17 +805,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut image = Image::<DATA>::new(state, &changes);
         let baked = self.styles.as_ref().and_then(|s| s.values());
         let windows = region.windows();
-        // Measuring the new wrappers often confirms the entire window. No
-        // keys, panel facts or subscriptions change when the same rows and
-        // spacers stand. The core turn still owns refusal and rollback.
-        let confirmed = cfg!(any(exact_host_appkit, target_os = "windows"))
-            && step == 0.
-            && old.port == next.port
-            && !next.measured_reads.reset
-            && next.measured_reads.toggled.is_empty()
-            && next
-                .children()
-                .is_ok_and(|children| children.into_iter().eq(old.mounted.iter().map(|m| m.child)));
         let handles_start = report && handles_start;
         let handles_end = report && handles_end;
         let mut diagnostic = None;
@@ -826,21 +815,29 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let mut outer = None;
                     let writes = LocalWrites::new();
                     let changed = BTreeSet::new();
-                    let (change, feedback) = if confirmed {
-                        let feedback = next.feedback(height, before, handles_start, handles_end)?;
-                        let patch = Patch {
+                    // A scroll cannot reorder keys. Even after a move, the same
+                    // rows and spacers can stay if subscriptions still match.
+                    let (window, overscan) = next.window_children()?;
+                    let confirmed = old.port == next.port
+                        && !next.measured_reads.reset
+                        && next.measured_reads.toggled.is_empty()
+                        && window
+                            .iter()
+                            .copied()
+                            .eq(old.mounted.iter().map(|m| m.child));
+                    let mut change = if confirmed {
+                        FeedbackChange::Window(Patch {
                             index_turn: Some(armed),
                             #[cfg(test)]
                             rendered: 0,
                             list: next,
                             live: live.clone(),
-                        };
-                        (FeedbackChange::Window(patch), feedback)
+                        })
                     } else if let Some(windows) = windows {
                         let kept = region.rows.as_ref().map(|(_, kept)| kept.as_ref());
                         let mut sites = windows.sites(program, &changed, &writes, kept);
-                        sites.scroll(id, next, armed, &self.plan, &mut image)?;
-                        let (mut change, _) = region.finish_windows::<DATA, SELECT>(
+                        sites.scroll(id, next, window, armed, &self.plan, &mut image)?;
+                        let (change, _) = region.finish_windows::<DATA, SELECT>(
                             &self.plan,
                             program,
                             &mut image,
@@ -850,28 +847,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             &mut outer,
                             false,
                         )?;
-                        let feedback = change.edited_list(id).feedback(
-                            height,
-                            before,
-                            handles_start,
-                            handles_end,
-                        )?;
-                        (FeedbackChange::Windows(change, outer), feedback)
+                        FeedbackChange::Windows(change, outer)
                     } else {
                         let realized = within(&next.site.frames, &mut image, |scope| {
                             next.realize(
-                                old, &program, &self.plan, scope, &changed, live, &writes, false,
-                                MAX_STRING,
+                                window, old, &program, &self.plan, scope, &changed, live, &writes,
+                                false, MAX_STRING,
                             )
                         })?;
                         let mut patch = next.place(old, &program, turn, id, live, realized)?;
                         patch.index_turn = Some(armed);
-                        let feedback =
-                            patch
-                                .list
-                                .feedback(height, before, handles_start, handles_end)?;
-                        (FeedbackChange::Window(patch), feedback)
+                        FeedbackChange::Window(patch)
                     };
+                    let list = match &mut change {
+                        FeedbackChange::Window(patch) => &mut patch.list,
+                        FeedbackChange::Windows(changes, _) => changes.edited_list(id),
+                    };
+                    let feedback =
+                        list.feedback(height, before, overscan, handles_start, handles_end)?;
                     let mut journal = core::mem::take(&mut image.journal);
                     if let Some(columns) = state.columns::<SELECT>() {
                         (columns.store.lines)(turn, &mut journal);
@@ -1257,27 +1250,31 @@ impl List {
         &mut self,
         height: f64,
         before: (f64, f64),
+        overscan: Range<usize>,
         handles_start: bool,
         handles_end: bool,
     ) -> Result<WindowFeedback, CoreFault> {
         let index = self.index.borrow();
-        let window = self
-            .row_window(&index, height)
-            .map_err(|_| CoreFault::InvalidPlan)?;
-        let measured = window.overscan.is_empty() || index.range_measured(window.overscan);
-        let range = index
-            .window_led(
-                self.offset,
-                height,
-                self.options.margin.resolve(height),
-                [None, None],
-            )
-            .map_err(|_| CoreFault::InvalidPlan)?;
-        let within_start = index.len() > 0 && range.segments.iter().any(|r| r.contains(&0));
-        let within_end = index
-            .len()
-            .checked_sub(1)
-            .is_some_and(|i| range.segments.iter().any(|r| r.contains(&i)));
+        let measured = overscan.is_empty() || index.range_measured(overscan);
+        // Preparation can rearm a consumed edge even when it cannot fire one.
+        let (within_start, within_end) =
+            if handles_start || handles_end || !self.start_armed || !self.edge_armed {
+                let range = index
+                    .window_led(
+                        self.offset,
+                        height,
+                        self.options.margin.resolve(height),
+                        [None, None],
+                    )
+                    .map_err(|_| CoreFault::InvalidPlan)?;
+                let includes = |i| range.segments.iter().any(|r| r.contains(&i));
+                (
+                    includes(0),
+                    index.len().checked_sub(1).is_some_and(includes),
+                )
+            } else {
+                (false, false)
+            };
         if measured && !within_start {
             self.start_armed = true;
         }

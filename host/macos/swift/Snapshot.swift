@@ -4,12 +4,6 @@ import Foundation
 extension Snapshot {
   var hasHiddenRoots: Bool { !hiddenRoots.isEmpty }
 
-  func firstChild(_ id: UInt32) -> UInt32? {
-    var count = 0
-    guard let ptr = exact_snapshot_children(raw, id, &count), count > 0 else { return nil }
-    return ptr.pointee
-  }
-
   func isAccessibilityHidden(_ id: UInt32) -> Bool {
     inert(id) || hiddenByAuthor(id)
   }

@@ -349,3 +349,107 @@ fn measurement_header_packs_the_line_limit_without_aliasing_text_or_flags() {
         }
     }
 }
+
+#[cfg(all(exact_material_type, exact_typography))]
+#[test]
+fn material_titles_and_captions_reach_measurement_before_wrapping() {
+    use crate::Session;
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+    use std::rc::Rc;
+
+    #[derive(Clone, Default)]
+    struct Samples(Rc<RefCell<HashMap<String, (f32, f32)>>>);
+    impl AndroidMeasure for Samples {
+        fn measure(
+            &self,
+            text: &str,
+            size: f32,
+            weight: u16,
+            line: f32,
+            tabular: bool,
+            width: f32,
+        ) -> Metrics {
+            self.0.borrow_mut().insert(text.into(), (size, line));
+            FixedMeasure.measure(text, size, weight, line, tabular, width)
+        }
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      text "Title" font-size="-exact-title1" width=120 testId="title"
+      text "Small" font-size="-exact-caption2"
+      text "Cap" font-size="min(-exact-title1, 32px)" testId="cap"
+      text "Override" font="-exact-title1" line-height=2
+      text "Fixed" font-size=16
+      text "Root" font-size="1rem"
+"#,
+    )
+    .unwrap()
+    .encode();
+    use exact_core::style_ir::{named::MATERIAL_SP, BodyFont};
+    assert_eq!(MATERIAL_SP, [11, 12, 14, 16, 20, 22, 24, 28, 32, 36, 44]);
+    let large = [
+        22., 24., 26., 28., 34., 35., 36., 37.333332, 39.771427, 43.314285, 50.4,
+    ];
+    let samples = Samples::default();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 28.,
+    };
+    let mut session = Session::boot_with_inputs(
+        &plan,
+        1,
+        viewport,
+        SafeAreaInsets::default(),
+        samples.clone(),
+        crate::BootInputs {
+            material: Some(BodyFont::material(large).unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    session.take_and_acknowledge_delta().unwrap();
+    {
+        let at = samples.0.borrow();
+        assert_eq!(at["Title"].0, 37.333332);
+        assert!((at["Title"].1 - 43.314285).abs() < 0.00001);
+        assert_eq!(at["Small"], (22., 28.));
+        assert_eq!(at["Cap"].0, 32.);
+        assert_eq!(at["Override"].1, 2. * 37.333332);
+        assert_eq!(at["Fixed"].0, 16.);
+        assert_eq!(at["Root"].0, 28.);
+    }
+    let id = |name| {
+        session
+            .test_ids
+            .iter()
+            .find_map(|(&id, label)| (label == name).then_some(id))
+            .unwrap()
+    };
+    let (title, cap) = (id("title"), id("cap"));
+    let mut same_body = large;
+    same_body[7] = 38.;
+    let normal = MATERIAL_SP.map(f32::from);
+    let medium = [16.5, 18., 22., 23., 26., 27., 28., 29.333334, 32., 36., 44.];
+    for dp in [same_body, medium, normal, large] {
+        let body = BodyFont::material(dp).unwrap();
+        session.engine_mut().stage_window_font(Some(body));
+        let resized = Viewport {
+            font: body.points(),
+            ..viewport
+        };
+        session
+            .resize_window(resized, SafeAreaInsets::default(), 0., false, 0)
+            .unwrap();
+        session.take_and_acknowledge_delta().unwrap();
+        // Returning to an earlier scale may reuse cached measurements.
+        let scene = session.snapshot();
+        let size = |id| scene.row::<exact_scene::Font>(id).unwrap().0.size;
+        let style = scene.row::<exact_scene::TextStyle>(title).unwrap().0;
+        assert_eq!(size(title), dp[7]);
+        assert!((style.line_height - dp[9]).abs() < 0.00001);
+        assert_eq!(size(cap), dp[7].min(32.));
+    }
+}

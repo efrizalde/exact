@@ -205,7 +205,7 @@ fn uikit_release_links_open_brand_colours_and_refuses_fields_without_a_reader() 
         let plan = contract::compile(&plain.replace("accent-color", property)).unwrap();
         let generated = emit(&plan).unwrap();
         assert!(generated.contains("dynamic_bound_with"));
-        assert!(generated.contains("parse_scalar_open"));
+        assert!(generated.contains("parse_scalar_open_with::<false>"));
         let binding = plan
             .bindings
             .iter()
@@ -248,6 +248,11 @@ fn pressed_background_accepts_transparent_and_opaque_colors() {
     )
     .unwrap();
     exact_core_link::admit_ios(&plan, false).unwrap();
+    assert!(
+        exact_core_link::emit_uikit(&plan, false, false, true, false)
+            .unwrap()
+            .contains("parse_scalar_open_with::<true>")
+    );
     let binding = plan
         .bindings
         .iter()
@@ -267,4 +272,212 @@ fn pressed_background_accepts_transparent_and_opaque_colors() {
         );
     }
     assert_eq!(parse("not-a-color"), None);
+}
+
+#[test]
+fn only_open_colours_link_the_srgb_parser() {
+    for (declaration, srgb) in [
+        ("background-color=\"red\"", false),
+        ("background-color=(w > 20 ? \"red\" : \"blue\")", false),
+        ("background-color=ink", true),
+        ("border-top-color=ink", true),
+        ("color=ink", true),
+    ] {
+        let plan = contract::compile(&format!(
+            r##"component App:
+  state w = 30
+  state ink = "#146428"
+  action change(width: number, next: string):
+    w = width
+    ink = next
+  view:
+    view width=w {declaration}
+"##
+        ))
+        .unwrap();
+        let links = exact_core_link::emit(&plan).unwrap();
+        assert!(
+            links.contains(&format!("parse_scalar_open_with::<{srgb}>")),
+            "{declaration}"
+        );
+    }
+}
+
+const LIVE_COLOUR: &str = r##"theme:
+  brand = "light-dark(#123456, #abcdef)"
+
+component App:
+  state ink = "#123456"
+  action change(next: string):
+    ink = next
+  view:
+    column border-width=1 border-style="solid" border-color=ink background-color=ink color="#112233":
+      text ink color=ink
+"##;
+
+#[test]
+fn live_colours_commit_with_the_label_in_both_native_columns() {
+    use exact_core_plan::{Links, StyleColumn, StyleUnit};
+    use exact_plan::{ActionsId, SlotsId, Value};
+
+    // The development loader has the full CSS parser. Exercise the generated
+    // product's open parser for every binding that reads the slot.
+    const LINKS: Links = Links {
+        styles: Some(&StyleUnit {
+            parse: |p, b, v| {
+                if exact_core_plan::literal_value(p, b).is_some() {
+                    exact_core_link::parse_style(p, b, v)
+                } else {
+                    exact_core_plan::parse_scalar_open(p, b, v)
+                }
+            },
+            bind: Some(exact_core_plan::bind_scalar_style),
+            ..*exact_core_link::DYNAMIC.styles.unwrap()
+        }),
+        ..exact_core_link::DYNAMIC
+    };
+    let plan = contract::compile(LIVE_COLOUR).unwrap();
+    for generated in [
+        exact_core_link::emit_uikit(&plan, false, false, true, true).unwrap(),
+        exact_core_link::emit_native(&plan, false, false, true, true).unwrap(),
+    ] {
+        assert!(
+            generated.contains("parse_scalar_open_with::<true>")
+                && generated.contains("dynamic_bound_with")
+        );
+    }
+    for column in [StyleColumn::Ios, StyleColumn::Material] {
+        let mut session = exact_core_plan::boot_selected(
+            &plan,
+            1,
+            exact_core::layout_seam::Constraints::new(320 * 64, 640 * 64),
+            "/",
+            0.,
+            LINKS.in_column(column),
+        )
+        .unwrap();
+        for (word, pair) in [
+            ("#0000FF", [0x0000ffff; 2]),
+            ("transparent", [0; 2]),
+            ("rgba(0,0,0,0)", [0; 2]),
+            ("#00000000", [0; 2]),
+            ("rgb(12, 34, 56)", [0x0c2238ff; 2]),
+            (" \tTrAnSpArEnT ", [0; 2]),
+            ("RGBA(100%, 0%, 0%, 0.5)", [0xff000080; 2]),
+            ("light-dark(rgb(1,2,3), transparent)", [0x010203ff, 0]),
+            ("brand", [0x123456ff, 0xabcdefff]),
+        ] {
+            session.action(ActionsId(0), &[Value::str(word)]).unwrap();
+            assert_eq!(session.slot(SlotsId(0)), Some(&Value::str(word)));
+            let reader = session.reader();
+            let label = reader.node_at(1).unwrap();
+            assert_eq!(label.text, word);
+            let layout = label.layout.unwrap();
+            assert!(layout.text.colour());
+            assert_eq!(layout.text.ink(layout.color, layout.dark), pair, "{word}");
+            let row = reader.node_at(0).unwrap();
+            let paint = session.style_reader().paint(0, &row, [320., 60.]).unwrap();
+            assert_eq!(paint.borders, [Some(pair); 4], "{word}");
+            assert_eq!(paint.background, pair, "{word}");
+        }
+        let before = session.reader();
+        let ink = session.slot(SlotsId(0)).cloned();
+        assert!(session
+            .action(ActionsId(0), &[Value::str("rgb(1,2)")])
+            .is_err());
+        assert_eq!(session.slot(SlotsId(0)), ink.as_ref());
+        assert_eq!(session.reader().epoch(), before.epoch());
+        session.action(ActionsId(0), &[Value::str("#abc")]).unwrap();
+        assert_eq!(session.reader().node_at(1).unwrap().text, "#abc");
+    }
+}
+
+#[test]
+fn open_srgb_matches_literal_css_and_refuses_malformed_values() {
+    use exact_core_plan::{parse_scalar_open, Declaration, StyleValue};
+    use exact_kernel_style::StyleId;
+    use exact_plan::{BindingKind, Value};
+
+    let plan = contract::compile(LIVE_COLOUR).unwrap();
+    let mut binding = plan
+        .bindings
+        .iter()
+        .find(|b| b.kind == BindingKind::Style && b.id == StyleId::BackgroundColor as u16)
+        .unwrap();
+    for id in [
+        StyleId::BorderColorTop,
+        StyleId::BackgroundColor,
+        StyleId::PressBackgroundColor,
+        StyleId::TextColor,
+    ] {
+        binding.id = id as u16;
+        assert_eq!(
+            exact_core_plan::parse_scalar_open_with::<false>(&plan, &binding, &Value::str("red")),
+            None,
+            "{id:?}"
+        );
+        for word in [
+            "Transparent",
+            " transparent ",
+            "rgba(0,0,0,0)",
+            "#aBc",
+            "#1a2B",
+            "#fF00aA",
+            "#11223344",
+            "ReBeccAPurple",
+            "rgba(12, 34, 56, .125)",
+            " rGb(255 50% 0 / 25%) ",
+            "rgb(-1, 260, 2.5)",
+            "hsl(120, 100%, 50%)",
+            "hsla(-120deg, 100%, 50%, .5)",
+            "hwb(60 0% 0% / 80%)",
+            "light-dark(#abc, rgba(1,2,3,0))",
+            "light-dark(rgb(1,2,3), hsla(0,50%,50%,.5))",
+        ] {
+            let value = Value::str(word);
+            let expected = exact_core_link::parse_style(&plan, &binding, &value);
+            assert!(
+                matches!(
+                    expected,
+                    Some(
+                        Declaration::Paint(_)
+                            | Declaration::Set(StyleValue::Color(_) | StyleValue::ColorPair(_))
+                    )
+                ),
+                "{id:?} {word}"
+            );
+            assert_eq!(
+                parse_scalar_open(&plan, &binding, &value),
+                expected,
+                "{id:?} {word}"
+            );
+        }
+        for word in [
+            "bogus",
+            "light-dark(transparent, light-dark(red, blue))",
+            "transparent!",
+            "#12",
+            "#12é",
+            "#+abc",
+            "#abcdefghi",
+            "rgb (1,2,3)",
+            "rgb(10%,2,3)",
+            "rgb(1,2,3 / .5)",
+            "rgba(0,0,0,NaN)",
+            "rgb(1 2 3 / 1e500)",
+            "hsl(0,0,0)",
+            "light-dark(red)",
+            "light-dark(#fff,)",
+            "light-dark(red, blue, green)",
+            "light-dark(rgb(1,2,3, #fff)",
+            "🥝",
+        ] {
+            assert_eq!(
+                parse_scalar_open(&plan, &binding, &Value::str(word)),
+                None,
+                "{id:?} {word}"
+            );
+        }
+        assert_eq!(parse_scalar_open(&plan, &binding, &Value::Number(0.)), None);
+    }
 }

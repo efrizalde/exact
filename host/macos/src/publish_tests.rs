@@ -45,3 +45,76 @@ fn exchange_replaces_nonempty_previous_app() {
     assert_eq!(fs::read(old.join("version")).unwrap(), b"new");
     assert!(!new.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn native_layers_share_compilers_but_never_previous_imports() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = root.path();
+    fs::create_dir_all(ws.join("loop/tables")).unwrap();
+    fs::write(ws.join("loop/tables/units.toml"), "").unwrap();
+    let output = ws.join("first/.exact/dev-macos");
+    assert!(native_workspace(ws, &ws.join("custom"), "links").is_none());
+    let (core, swift, lock) = native_workspace(ws, &output, "links").unwrap();
+    fs::write(core.join("core-links.rs"), "links").unwrap();
+    fs::write(swift.join("swift-cache/job"), "object").unwrap();
+    let data = ws.join("first/rust-mac-data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("library.rlib"), "first").unwrap();
+    std::os::unix::fs::symlink(&data, swift.join("data")).unwrap();
+    fs::write(swift.join("Removed.swiftmodule"), "stale").unwrap();
+    let (other, imports, _other_guard) =
+        native_workspace(ws, &ws.join("parallel/.exact/dev-macos"), "different").unwrap();
+    assert_ne!(core, other);
+    assert_ne!(swift, imports);
+    assert!(swift.join("Removed.swiftmodule").exists());
+    drop(lock);
+    let (other, next, _guard) =
+        native_workspace(ws, &ws.join("second/.exact/dev-macos"), "links").unwrap();
+    assert_eq!((core, swift), (other.clone(), next.clone()));
+    assert_eq!(fs::read(other.join("core-links.rs")).unwrap(), b"links");
+    assert_eq!(fs::read(next.join("swift-cache/job")).unwrap(), b"object");
+    assert!(!next.join("Removed.swiftmodule").exists());
+    assert!(!next.join("data").is_symlink());
+    assert_eq!(fs::read(data.join("library.rlib")).unwrap(), b"first");
+}
+
+#[cfg(unix)]
+#[test]
+fn native_cache_evicts_the_least_recently_used_recipe() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let open = |key: &str| super::super::reuse::core_slot(root, key, 2).unwrap().0;
+    let first = open("first");
+    let second = open("second");
+    fs::write(first.join("archive"), "kept").unwrap();
+    fs::File::open(&second)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(open("first"), first);
+    let third = open("third");
+    assert!(third.is_dir());
+    assert!(!second.exists());
+    let guard = fs::File::open(&first).unwrap();
+    guard.lock().unwrap();
+    super::super::reuse::core_slot(root, "third", 1).unwrap();
+    assert_eq!(fs::read(first.join("archive")).unwrap(), b"kept");
+    drop(guard);
+    super::super::reuse::core_slot(root, "third", 1).unwrap();
+    assert!(!first.exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn different_registries_present_one_swift_cache_path() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = root.path();
+    let output = ws.join("target/dev-macos/apps/shop/host");
+    let (_, left, _a) = native_workspace(ws, &output, "left").unwrap();
+    let (_, right, _b) = native_workspace(ws, &output, "right").unwrap();
+    assert_eq!(
+        exact_apple_tool::swift_module_cache(&left),
+        exact_apple_tool::swift_module_cache(&right)
+    );
+}

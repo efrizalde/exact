@@ -116,7 +116,7 @@ fn a_region_makes_nothing_of_a_row_with_no_unit() {
             (regions.shape)(p, DYNAMIC.styles, DYNAMIC.columns).unwrap();
         });
         let lower = state::work_tests::allocations(|| {
-            (regions.lower)(p, DYNAMIC.body, DYNAMIC.styles, DYNAMIC.columns, None).unwrap();
+            (regions.lower)(p, DYNAMIC.body.lower, DYNAMIC.styles, DYNAMIC.columns, None).unwrap();
         });
         (shape, lower)
     };

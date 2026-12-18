@@ -4,9 +4,18 @@ use std::{fmt::Write, fs, path::Path};
 /// Write release links whose bodies exceed the slice pattern cutoff, and a copy whose added
 /// literal bodies also exceed the 4,096-body cap on compiled steps, with their plans.
 pub fn write(output: &Path) {
-    let mut source = String::from("component App:\n  state n = 0\n  action pick(v: number):\n    n = v\n  view:\n    column:\n");
+    let mut source = String::from("component App:\n  state n = 0\n  action pick(v: number):\n    n = v\n  view:\n    column:\n      text (n == 0 ? \"Zero\" : n.toString())\n");
     for i in (0..320).rev().chain([42, 42]) {
         writeln!(source, "      button \"Pick\" press=pick({i})").unwrap();
+    }
+    // Separate two varying operands by enough shared code to exercise template lookup.
+    let middle = " + n".repeat(20);
+    for i in 0..8 {
+        writeln!(
+            source,
+            "      button \"Pair\" press=pick({i}{middle} + {i})"
+        )
+        .unwrap();
     }
     let indexed = contract::compile(&source).unwrap();
     let mut builder = PlanBuilder::from_plan(indexed.clone());

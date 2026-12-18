@@ -528,6 +528,7 @@ extension SessionView {
           let port = mounting as? UIScrollView
           #if VIEWPORT && SCROLL
             let oldHeight = framing ? port?.bounds.height : nil
+            if framing, let port { recordInspectorFrame(id, port, &positions) }
           #endif
           if let port, !(port is UITextView) { scrolls.insert(id) }
           if let scroll = previousParent as? UIScrollView, !(scroll is UITextView) {

@@ -115,6 +115,9 @@ final class Snapshot {
     guard let id = UInt32(exactly: id) else { return -1 }
     return exact_snapshot_parent(raw, id)
   }
+  func firstChild(_ id: UInt32) -> UInt32? {
+    slice { exact_snapshot_children(raw, id, $0) }.first
+  }
   func children(_ id: UInt32) -> [UInt32] {
     Array(slice { exact_snapshot_children(raw, id, $0) })
   }

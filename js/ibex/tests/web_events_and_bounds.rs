@@ -550,7 +550,7 @@ fn abort_state_ignores_own_property_tampering() {
         assert_eq!(
             value.as_str().unwrap(),
             [
-                "TypeError:Cannot set property which has only a getter",
+                "TypeError:Cannot set property aborted of #<AbortSignal> which has only a getter",
                 "true:x:1",
                 "x",
                 "y",

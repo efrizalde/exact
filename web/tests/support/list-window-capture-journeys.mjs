@@ -38,7 +38,7 @@ export function journeySource(source, selection, port) {
     '  state count = ' + (selection === '-quiet-index-large' ? 1280 : 160),
     '  state added = 0', '  state short = false',
     '  state reverse = false', '  state shown = true', '  state edited = false',
-    '  state swapped = false', '  state other = false', '  state narrow = false',
+    '  state swapped = false', '  state other = false',
     '  action change(id: number):',
     '    if id == 0:', '      reverse = !reverse',
     '    elif id == 1:', '      shown = !shown',
@@ -47,7 +47,6 @@ export function journeySource(source, selection, port) {
     '    elif id == 4:', '      edited = true',
     '    elif id == 5:', '      swapped = true',
     '    elif id == 6:', '      other = true',
-    '    elif id == 7:', '      narrow = true',
     '    elif id == 8:', '      count = 51', '      added = 20',
     '    elif id == 9:', '      added = 10',
     '    elif id == 10:', '      added = 1',
@@ -69,7 +68,7 @@ export function journeySource(source, selection, port) {
   const rows = 'range((other ? count + (reverse ? 1 : 0) : count) + added).map(i => reverse ? count - i - 1 : (swapped && i >= count + added - 2 ? 2 * (count + added) - 3 - i : i) - added)';
   const list = [
     'if shown:',
-    `  list virtualized=true estimated-item-height=${selection === '-shrunk-inset' ? 100 : 40} listStyle="none" display="block" ${style} testId="list"${width ? ' width=(narrow ? 340 : 420)' : ''}:`,
+    `  list virtualized=true estimated-item-height=${selection === '-shrunk-inset' ? 100 : 40} listStyle="none" display="block" ${style} testId="list"${width ? ' width=(metrics.width < 400 ? 340 : 420)' : ''}:`,
     `    for id in ${rows} key=id:`,
     `      row height=${rowHeight} overflow="hidden" testId=\`row-\${id}\`:`,
     '        text (edited && id == 100 ? "Edited" : `${id}`)',
@@ -269,8 +268,12 @@ async function quietIndex(page, id, size) {
     node.focus({ preventScroll: true });
   });
   await page.keyboard.press('End');
+  await page.waitForFunction(() => {
+    const port = document.querySelector('[data-testid=list]');
+    const state = window.captureJourney.state(port);
+    return state.measured(state.next.at(-1).key) && port.scrollTop === port.scrollHeight - port.clientHeight;
+  });
   const bottom = await list(page).evaluate(node => node.scrollHeight - node.clientHeight);
-  await frames(page, 25);
   const end = await read(page);
   await list(page).evaluate(node => node.setAttribute('data-change', 'unrelated'));
   await frames(page, 6);
@@ -342,7 +345,6 @@ async function closeWithNewWidth(page) {
   await place(page, 104);
   await list(page).evaluate(() => { window.closeAtWidth = true; });
   await page.setViewportSize({ width: 340, height: 480 });
-  await change(page, 7);
   await page.waitForURL('**/detail');
   await back(page);
   await frames(page, 6);
@@ -384,17 +386,18 @@ async function sharedVisits(page) {
   const shared = await list(page).evaluate(node => node === window.firstWindow);
   expect(shared).toBe(true);
   for (let y = 4; y < 1004; y += 150) await place(page, y);
-  const second = await place(page, 1004);
+  const second = await place(page, 1004), again = await entry(page);
   expect(before).toMatchObject({ row: 'row-10', inset: 4 });
   expect(second).toMatchObject({ row: 'row-10', inset: 4 });
   await go(page, '/detail');
-  await back(page, key);
-  await frames(page, 6);
-  const after = await read(page);
-  const waiting = await wait(page);
-  trace('S8', { before, second, after, shared, waiting });
-  check(after, before, 'the first visit settles on the original row and inset');
-  check(waiting, false, 'the first visit finishes its restore');
+  for (const [target, expected] of [[key, before], [again, second], [key, before], [again, second]]) {
+    await back(page, target);
+    await frames(page, 6);
+    const after = await read(page), waiting = await wait(page);
+    trace('S8', { expected, after, shared, waiting });
+    check(after, expected, 'Back and Forward restore the saved row, inset and offset');
+    check(waiting, false, 'the visit finishes its restore');
+  }
 }
 
 async function insetLimit(page, prepend) {
@@ -503,12 +506,8 @@ export function registerCaptureJourneys({ withPage, changeDocument, engine }) {
         run('-document-fraction', mode, page => fractionalDocument(page, index, dpr), dpr));
     }
     test(`S5 negative rail at the document origin ${mode}`, () => run('-document-origin', mode, documentOrigin));
-    // A width report just before close can retain stale heights (+229 median / +288 maximum Brotli bytes to record on clear).
-    test(`S6 close before the first band at the new width ${mode} (awaited)`, async () => {
-      const result = run('-closing-width', mode, closeWithNewWidth, 1, closeAfterWidthDelivery);
-      if (readOnly) await result;
-      else expect(await rejectionMessage(result)).toMatch('closing before a clearing band keeps the old measurement width');
-    });
+    test(`S6 close before the first band at the new width ${mode}`, () =>
+      run('-closing-width', mode, closeWithNewWidth, 1, closeAfterWidthDelivery));
     for (const prepend of [false, true]) {
       test(`S7 header limit ${mode} prepend ${prepend}`, () => run('-large-header', mode, page => headerLimit(page, prepend)));
       test(`S9 inset limit ${mode} prepend ${prepend}`, () => run('-shrunk-inset', mode, page => insetLimit(page, prepend)));
