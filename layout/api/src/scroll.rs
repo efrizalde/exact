@@ -81,21 +81,11 @@ impl BoxStyle {
     /// border and gutter.
     pub fn transfer_sized(&self, ratio: AspectRatio, length: U, from: usize, edges: [U; 2]) -> U {
         let to = 1 - from;
-        let content_edges = |a: usize| edges[a] - self.gutter_extent(a);
         let border = self.specified_border_size(length, from, edges[from]);
-        let related = match self.ratio_box_sizing() {
-            BoxSizing::BorderBox => border,
-            BoxSizing::ContentBox => (border - edges[from]).max(Z),
-        };
-        let horizontal = self.writing.mode == WritingMode::HorizontalTb;
-        let transferred = ratio.transfer(related, (to == 0) == horizontal);
-        let border = match self.ratio_box_sizing() {
-            BoxSizing::BorderBox => transferred,
-            BoxSizing::ContentBox => transferred + edges[to],
-        };
+        let border = self.transfer_border_size(ratio, edges, to, border);
         match self.box_sizing {
             BoxSizing::BorderBox => border,
-            BoxSizing::ContentBox => (border - content_edges(to)).max(Z),
+            BoxSizing::ContentBox => (border - (edges[to] - self.gutter_extent(to))).max(Z),
         }
     }
 
@@ -320,6 +310,19 @@ impl ScrollContent {
             self.visits += 1;
         }
         self.bounds[3] = self.bounds[3].max(bottom.raw());
+    }
+
+    // Independent rows keep their overflow inside their margin boxes.
+    // Each bottom edge includes both paddings. A saturated coordinate
+    // cannot tell us where the row would land after a shift.
+    pub(crate) fn adjust_vertical_padding(&mut self, top: U, bottom: U) -> Option<()> {
+        let end = self.bounds[3];
+        let next = end + raw(top) + raw(bottom);
+        if !(0..raw(U::MAX)).contains(&end) || !(0..raw(U::MAX)).contains(&next) {
+            return None;
+        }
+        self.bounds[3] = next;
+        Some(())
     }
 
     pub fn shift_block(&mut self, shift: U) {

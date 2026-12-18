@@ -6,6 +6,7 @@ pub struct CapturedInputs {
     pub shown: bool,
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct LinkSelection {
     pub native: bool,
     pub reports: bool,
@@ -45,6 +46,7 @@ impl CapturedInputs {
                             | EventKind::Input
                             | EventKind::Change
                             | EventKind::Key
+                            | EventKind::Keycapture
                             | EventKind::Hover
                             | EventKind::Load
                             | EventKind::Error
@@ -466,16 +468,10 @@ fn image_take_selects_paired_only_when_reports_selected() {
             &mut header,
             &mut swift,
             LinkSelection {
-                native: false,
                 reports,
-                development: false,
-                inspect: false,
                 companion: true,
                 accessible,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         assert!(
@@ -546,141 +542,10 @@ fn back_guard_products_use_the_ordinary_acknowledgement() {
     }
 }
 
-#[test]
-fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
-    for (action, attribute) in [
-        ("focus(\"search\")", ""),
-        ("blur()", ""),
-        ("setScheme(\"dark\")", ""),
-        ("saved = \"done\"", ""),
-        ("saved = \"done\"", "autofocus=true"),
-        ("blur()", "autofocus=true"),
-    ] {
-        let plan = contract::compile(&format!(
-            "component App\n  state saved = \"\"\n  action edit\n    {action}\n  view\n    column\n      input id=\"search\" value=saved aria-label=\"Editor\" {attribute}\n      button press=edit\n        text \"Go\"\n"
-        )).unwrap();
-        let (mut header, mut swift, mut sources) = (String::new(), String::new(), Vec::new());
-        emit_field_entries(
-            &mut sources,
-            &mut header,
-            &mut swift,
-            FieldEntries {
-                origin: None,
-                canvas: false,
-                selected: CapturedInputs::for_plan(&plan, false, false, false, false),
-                companion: true,
-                submit: false,
-                completion: false,
-                commands: exact_core_link::plan_uses_field_commands(&plan),
-                autofocus: crate::selection::autofocus(&plan),
-                image_queue_probe: false,
-                secure: false,
-                shown: true,
-            },
-        );
-        let expected = action.starts_with("focus") || action == "blur()";
-        assert_eq!(
-            sources.iter().any(|p| p.ends_with("FieldAutofocus.swift")),
-            !attribute.is_empty()
-        );
-        assert_eq!(
-            sources.iter().any(|p| p.ends_with("FieldFocus.swift")),
-            expected || !attribute.is_empty()
-        );
-        for entry in ["take_host_commands", "acknowledge_host_commands"] {
-            let symbol = format!("exact_clock_shown_{entry}");
-            assert_eq!(header.contains(&symbol), expected, "{action}: {header}");
-            assert_eq!(swift.contains(&symbol), expected, "{action}: {swift}");
-        }
-        assert_eq!(
-            sources.iter().any(|p| p.ends_with("FieldCommands.swift")),
-            expected
-        );
-    }
-}
+#[cfg(test)]
+mod editor_tests;
 
-#[test]
-fn secure_field_text_links_follow_the_compiled_type() {
-    for (kind, secure) in [
-        ("\"text\"", false),
-        ("\"password\"", true),
-        ("(revealed ? \"text\" : \"password\")", true),
-    ] {
-        for (content, symbol) in [
-            ("", "exact_clock_shown_text_with_capture"),
-            (
-                "      image \"symbol:star\"\n",
-                "exact_images_clock_shown_text_with_capture",
-            ),
-        ] {
-            let plan = contract::compile(&format!(
-                "component App\n  state revealed = false\n  state saved = \"\"\n  action save(value: string)\n    saved = value\n  view\n    column\n      input type={kind} value=saved change=save aria-label=\"Editor\"\n{content}"
-            ))
-            .unwrap();
-            let (mut header, mut swift) = (String::new(), String::new());
-            emit_field_entries(
-                &mut Vec::new(),
-                &mut header,
-                &mut swift,
-                FieldEntries {
-                    origin: None,
-                    canvas: false,
-                    selected: CapturedInputs::for_plan(&plan, false, false, false, false),
-                    companion: crate::selection::native(&plan, "Image"),
-                    submit: false,
-                    completion: false,
-                    commands: false,
-                    autofocus: false,
-                    image_queue_probe: false,
-                    secure: crate::selection::secure_field_text(&plan),
-                    shown: true,
-                },
-            );
-            assert_eq!(header.contains(symbol), secure, "{kind}: {header}");
-            assert_eq!(swift.contains(symbol), secure, "{kind}: {swift}");
-        }
-    }
-    let plan = contract::compile(
-        "component App\n  view\n    text \"exact_clock_shown_text_with_capture\"\n",
-    )
-    .unwrap();
-    assert!(!crate::selection::secure_field_text(&plan));
-}
-
-#[test]
-fn canvas_capture_requires_the_secure_field_and_shown_text() {
-    for (secure, shown) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (mut header, mut swift) = (String::new(), String::new());
-        emit_field_entries(
-            &mut Vec::new(),
-            &mut header,
-            &mut swift,
-            FieldEntries {
-                origin: None,
-                canvas: true,
-                selected: None,
-                companion: false,
-                submit: false,
-                completion: false,
-                commands: false,
-                autofocus: false,
-                image_queue_probe: false,
-                secure,
-                shown,
-            },
-        );
-        let symbol = "exact_canvas_post_text_with_capture";
-        assert_eq!(header.contains(symbol), secure && shown);
-        assert_eq!(swift.contains(symbol), secure && shown);
-        assert_eq!(swift.contains("func postFieldText"), shown);
-        assert_eq!(swift.contains("var isSecure = false"), secure && shown);
-        assert_eq!(
-            swift.contains("var capture = FieldCapture()"),
-            secure && shown
-        );
-    }
-}
-
+#[cfg_attr(test, derive(Default))]
 pub(super) struct FieldEntries {
     /// The view entries' prefix of an origin product, whose session is its origin's view.
     pub origin: Option<&'static str>,
@@ -1140,16 +1005,16 @@ mod field_observation_selection {
     #[test]
     fn uikit_field_listeners_use_the_shared_native_input_entry() {
         use exact_plan::EventKind::{Blur, Focus};
-        let canvas_call = NATIVE_SWIFT
-            .lines()
-            .find(|line| line.contains(NATIVE))
-            .unwrap();
+        let canvas = include_str!("../../../canvas/swift/ResidentCanvas.swift");
         assert!(CANVAS_HEADER.contains(&format!(
             "bool {NATIVE}(void *, const ExactSceneTarget *, const ExactShownIdentity *"
         )));
-        assert!(canvas_call.contains(&format!("{NATIVE}(")));
+        assert!(canvas.contains(&format!("let exact_session_native = {NATIVE}")));
+        assert!(NATIVE_SWIFT.contains("exact_session_native("));
         assert!(FIELD_SWIFT.contains("textInputFocus(input, focused: true)"));
-        assert!(FIELD_SWIFT.contains("textInputFocus(field, focused: false)"));
+        assert!(FIELD_SWIFT.contains("endTextInputFocus(UInt32(clamping: field.tag), field)"));
+        assert!(FIELD_SWIFT.contains("endTextInputFocus(id, input)"));
+        assert!(FIELD_SWIFT.contains("textInputFocus(input, focused: false)"));
         let plan_source = r#"component App
   state text = ""
   action edit(value: string)
@@ -1214,15 +1079,9 @@ mod field_observation_selection {
                         LinkSelection {
                             native: crate::selection::native_hints(&plan)
                                 || crate::selection::field_policy(&plan),
-                            reports: false,
                             development,
-                            inspect: false,
                             companion,
-                            accessible: false,
-                            navigation: false,
-                            core_in_app: false,
-                            styled: false,
-                            worker: false,
+                            ..Default::default()
                         },
                     );
                     if companion {
@@ -1236,17 +1095,12 @@ mod field_observation_selection {
                         &mut header,
                         &mut swift,
                         FieldEntries {
-                            origin: None,
-                            canvas: false,
                             selected: Some(selected),
                             companion,
-                            submit: false,
                             completion: crate::selection::field_completion(&plan),
-                            commands: false,
-                            autofocus: false,
-                            image_queue_probe: false,
                             secure: crate::selection::secure_field_text(&plan),
                             shown: selected.shown,
+                            ..Default::default()
                         },
                     );
                     let prefix = if companion {
@@ -1305,192 +1159,13 @@ mod field_observation_selection {
         }
         let refused = Err("an ordinary field selects the Canvas focus entry");
         assert_eq!(check_ordinary(CANVAS_HEADER, ""), refused);
-        assert_eq!(check_ordinary("", canvas_call), refused);
+        assert_eq!(check_ordinary("", canvas), refused);
     }
 }
 
 #[cfg(test)]
-mod turn_record_selection {
-    use super::*;
+#[path = "captured_turn_tests.rs"]
+mod turn_record_selection;
 
-    fn emit(clock: bool, companion: bool, inspect: bool, development: bool) -> (String, String) {
-        let mut header = String::new();
-        let mut swift = String::new();
-        CapturedInputs { clock, shown: true }.emit(
-            &mut header,
-            &mut swift,
-            LinkSelection {
-                native: true,
-                reports: companion,
-                development,
-                inspect,
-                companion,
-                accessible: companion,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
-            },
-        );
-        (header, swift)
-    }
-
-    fn drive_links((header, swift): &(String, String)) -> (bool, bool) {
-        (
-            header.lines().any(|line| line.contains("_drive(")),
-            swift
-                .lines()
-                .any(|line| line.starts_with("let exact_session_drive = ")),
-        )
-    }
-
-    #[test]
-    fn captured_products_select_turn_record_inspection_only_outside_device_release() {
-        for clock in [false, true] {
-            for companion in [false, true] {
-                for (simulator, development) in [(false, false), (true, false), (false, true)] {
-                    let selected = emit(clock, companion, simulator, development);
-                    let (header, swift) = &selected;
-                    assert!(
-                        header.contains("_open(") && swift.contains("let exact_session_open = ")
-                    );
-                    assert_eq!(header.contains("_deadline("), clock);
-                    assert_eq!(swift.contains("let exact_images_sizes = "), companion);
-                    let wanted = simulator || development;
-                    assert_eq!(swift.contains("let exact_session_keep_turns = "), wanted);
-                    assert_eq!(
-                        drive_links(&selected),
-                        (wanted, wanted),
-                        "drive declaration and Swift binding: clock={clock}, companion={companion}, simulator={simulator}, development={development}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn canvas_clock_links_do_not_emit_a_turn_record_reader() {
-        use super::super::canvas::{self, CanvasProduct};
-
-        for clock in [false, true] {
-            let canvas = CanvasProduct {
-                archive: Default::default(),
-                rust_flags: String::new(),
-                rust_features: String::new(),
-                drawers: Vec::new(),
-                fixture: false,
-                images: false,
-                clock,
-                field_events: false,
-                secure_field: false,
-                field_change: false,
-                field_submit: false,
-                field_keys: false,
-                hover: false,
-                accessibility_hidden: false,
-                status_announcements: false,
-                authored_inert: false,
-                prompt_fields: false,
-            };
-            let mut header = canvas::header();
-            let mut swift = String::new();
-            canvas.emit_clock(&mut header, &mut swift);
-            assert!(header.contains("#define ExactCanvas"));
-            assert_eq!(header.contains("exact_canvas_deadline("), clock);
-            assert_eq!(swift.contains("let exact_session_deadline = "), clock);
-            assert_eq!(drive_links(&(header, swift)), (false, false));
-        }
-    }
-
-    #[test]
-    fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() {
-        let inputs = CapturedInputs {
-            clock: true,
-            shown: true,
-        };
-        let (mut plain_h, mut plain_s) = (String::new(), String::new());
-        inputs.emit(
-            &mut plain_h,
-            &mut plain_s,
-            LinkSelection {
-                native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
-            },
-        );
-        assert!(!plain_h.contains("take_window_intent"));
-        assert!(!plain_h.contains("update_owner"));
-        assert!(!plain_s.contains("exact_session_create_in_app"));
-
-        let (mut nav_h, mut nav_s) = (String::new(), String::new());
-        inputs.emit(
-            &mut nav_h,
-            &mut nav_s,
-            LinkSelection {
-                native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
-                navigation: true,
-                core_in_app: true,
-                styled: false,
-                worker: false,
-            },
-        );
-        for sym in [
-            "exact_session_target_id",
-            "exact_session_set_modal_bounds",
-            "exact_session_update_owner",
-            "exact_session_update_owner_with_keyboard",
-            "exact_session_update_controller",
-            "exact_session_update_controller_regions",
-            "exact_session_update_controller_chain",
-            "exact_session_next_view_geometry",
-            "exact_session_update_view_geometry",
-            "exact_session_next_scroll_geometry",
-            "exact_session_update_scroll_geometry",
-            "exact_session_scroll_terms",
-            "exact_session_scroll_padding",
-            "exact_session_scroll_clearance",
-            "exact_session_navigation_clearance",
-            "exact_session_take_window_intent",
-            "exact_session_sync_auth_fence",
-            "exact_session_export_nav",
-            "exact_session_restore_nav",
-            "exact_session_create_in_app",
-        ] {
-            assert!(nav_s.contains(sym), "missing Swift alias {sym}");
-        }
-        assert!(nav_h.contains("exact_clock_shown_create_in_app("));
-        assert!(nav_h.contains("exact_clock_shown_take_window_intent("));
-
-        let (mut styled_h, mut styled_s) = (String::new(), String::new());
-        inputs.emit(
-            &mut styled_h,
-            &mut styled_s,
-            LinkSelection {
-                native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
-                navigation: true,
-                core_in_app: true,
-                styled: true,
-                worker: false,
-            },
-        );
-        assert!(styled_s.contains("exact_session_create_styled_in_app"));
-        assert!(styled_h.contains("exact_clock_shown_create_styled_in_app("));
-    }
-}
+#[cfg(test)]
+mod focus_tests;

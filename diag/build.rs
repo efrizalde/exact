@@ -12,7 +12,15 @@ use serde::Deserialize;
 #[serde(deny_unknown_fields)]
 struct Table {
     budget: Budget,
+    section: Vec<Section>,
     diagnostic: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Section {
+    title: String,
+    prefixes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -92,10 +100,14 @@ fn main() {
         "/// Every id, in table order.\npub const ALL: &[Id] = &[{}];",
         all.join(", ")
     );
+    let section = |s: &Section| format!("({:?}, &{:?})", s.title, s.prefixes);
+    let sections: Vec<_> = table.section.iter().map(section).collect();
     let catalog = format!(
         "/// The number of ids the table allows (P17).\npub const ID_BUDGET: usize = {};\n\
+         pub static SECTIONS: &[(&str, &[&str])] = &[{}];\n\
          /// Every row of the table, in table order.\npub static ENTRIES: &[Entry] = &[\n{entries}];\n",
-        table.budget.ids
+        table.budget.ids,
+        sections.join(", "),
     );
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out.join("ids.rs"), ids).unwrap();

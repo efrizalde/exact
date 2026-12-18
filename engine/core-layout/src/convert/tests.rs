@@ -211,3 +211,88 @@ fn repeated_rows_share_computed_and_solver_styles() {
         assert!(core::ptr::eq(solved(i), solved(i + 12)));
     }
 }
+
+#[test]
+fn compact_driver_records_preserve_deltas_and_rollback_equivalence() {
+    use exact_core::{
+        layout_seam::{Constraints, LayoutDelta, LayoutDriver, TextSource},
+        SlotId,
+    };
+
+    let mut driver = crate::inspectable_driver();
+    let text = TextSource::default();
+    driver.set_text_source(&text);
+    let slot = SlotId::initial;
+    let vp = Constraints {
+        width: 400 * 64,
+        height: 300 * 64,
+    };
+    let mut row_style = ComputedStyle::default();
+    row_style.display = exact_core::style_ir::Display::Flex;
+    let text_style = ComputedStyle::default();
+
+    driver.begin();
+    assert!(driver
+        .mount(
+            slot(0),
+            None,
+            LayoutKind::Container,
+            &row_style,
+            "",
+            Some(vp)
+        )
+        .unwrap());
+    for i in 0..8u32 {
+        let box_slot = slot(1 + i * 2);
+        let txt_slot = slot(2 + i * 2);
+        assert!(driver
+            .mount(
+                box_slot,
+                Some(slot(0)),
+                LayoutKind::Container,
+                &row_style,
+                "",
+                None
+            )
+            .unwrap());
+        assert!(driver
+            .mount(
+                txt_slot,
+                Some(box_slot),
+                LayoutKind::Text,
+                &text_style,
+                &format!("Item {i}"),
+                None,
+            )
+            .unwrap());
+    }
+    let mut initial: Vec<LayoutDelta> = Vec::new();
+    driver
+        .flush_sync(&text, &mut |d| {
+            initial.push(d);
+            Ok(())
+        })
+        .unwrap();
+    while !driver.commit() {}
+    assert_eq!(initial.len(), 17);
+    let settled = driver.state_text();
+
+    // Rolled-back text edit leaves compact NodeMeta, ObservedNode, and NodeCache bit-identical.
+    driver.begin();
+    assert!(driver.set_text(slot(2), "Updated Item 0").unwrap());
+    driver.flush_sync(&text, &mut |_| Ok(())).unwrap();
+    while driver.rollback().is_none() {}
+    assert_eq!(driver.state_text(), settled);
+
+    // No-op flush emits zero deltas after PublishedDelta deduplication.
+    driver.begin();
+    let mut reemitted = 0usize;
+    driver
+        .flush_sync(&text, &mut |_| {
+            reemitted += 1;
+            Ok(())
+        })
+        .unwrap();
+    while !driver.commit() {}
+    assert_eq!(reemitted, 0);
+}

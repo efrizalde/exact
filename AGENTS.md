@@ -2,6 +2,7 @@
 
 Building for the web? Start with the [website guide](web/AUTHORING.md).
 Testing Windows remotely? [Reuse one SSH connection](llp/1197.001-reusing-ssh-for-windows-tests.research.md) for the batch.
+Cutting a major Exact version? Follow the [docs cutover playbook](docs/site/CUTOVER.md).
 
 ## Read
 

@@ -283,10 +283,10 @@ fn nested(
         let (mut split_key, mut split_width) = (None, None);
         let mut always_shown = false;
         let (mut presentation, mut modal_key) = (None, String::from("''"));
+        let level = shape.map(|(_, site)| site.level);
+        let site_expr = || level.map_or_else(|| id.to_string(), |level| format!("s[{level}]"));
         if let Some(name) = census.pointer.marker(id as u32) {
-            let marker =
-                shape.map_or_else(|| id.to_string(), |(_, site)| format!("s[{}]", site.level));
-            attrs.push(format!("'{name}':{marker}"));
+            attrs.push(format!("'{name}':{}", site_expr()));
         }
         let mut pin = String::new();
         if boundary && !mode::attached(plan, node_id) {
@@ -620,9 +620,7 @@ fn nested(
                 site["tuple"] = crate::mode::words(plan, tuple).join(" ").into();
             }
             site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
-            let id_expr =
-                shape.map_or_else(|| id.to_string(), |(_, site)| format!("s[{}]", site.level));
-            attrs.push(format!("'data-site':{id_expr}"));
+            attrs.push(format!("'data-site':{}", site_expr()));
             let mut css = String::new();
             let mut parts = Vec::new();
             let mut paint_parts = paint_parts.into_iter().peekable();
@@ -991,7 +989,7 @@ fn nested(
             })
             .map(crate::active::events::event_field)
             .unwrap_or_default();
-        let fields = range_rows::fields(scope, id, shape.map(|(_, site)| site.level), &attrs);
+        let fields = range_rows::fields(census, scope, id, level, &attrs);
         let split_row = split_key.as_ref().map_or("", |_| ",split:splitActive");
         let window = window
             .map(|window| window.row_fields(plan, scope))

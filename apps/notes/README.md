@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Notes
 
 Start in [release](release/app.contract) for the signed-in Notes app. A user

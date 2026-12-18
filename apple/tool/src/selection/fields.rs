@@ -1,4 +1,27 @@
-use super::literal_string;
+use super::{literal_string, native};
+
+/// Whether this Apple product needs date or time input.
+pub fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+    DatePickers::select(plan, canvas, all_controls).any()
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DatePickers {
+    pub day: bool,
+    pub time: bool,
+}
+
+impl DatePickers {
+    pub fn select(plan: &exact_plan::Plan, canvas: bool, all: bool) -> Self {
+        Self {
+            day: !canvas && (all || native(plan, "Date")),
+            time: !canvas && (all || native(plan, "Time")),
+        }
+    }
+    pub fn any(self) -> bool {
+        self.day || self.time
+    }
+}
 
 pub(crate) fn field_insets(plan: &exact_plan::Plan) -> bool {
     content_insets(plan, exact_schema::NodeType::TextInput)
@@ -63,10 +86,15 @@ pub fn growing_textarea(plan: &exact_plan::Plan) -> bool {
 pub(crate) fn field_policy(plan: &exact_plan::Plan) -> bool {
     use exact_plan::{BindingKind, EventKind};
     use exact_schema::{NodeType, PropId};
+    let observes_focus =
+        focus_listener(plan, EventKind::Focus) || focus_listener(plan, EventKind::Blur);
     plan.nodes
         .iter()
         .filter(|node| node.node_type == NodeType::TextInput as u8)
         .any(|node| {
+            if observes_focus {
+                return true;
+            }
             let mut has_value = false;
             for id in node.bindings.iter() {
                 let binding = plan.binding(id);
@@ -108,14 +136,26 @@ pub(crate) fn secure_field_text(plan: &exact_plan::Plan) -> bool {
         })
 }
 
-/// Apple installs readers only for the compiled handlers they can receive.
+fn focus_listener(plan: &exact_plan::Plan, event: exact_plan::EventKind) -> bool {
+    use exact_plan::EventKind::{Blur, Focus, Focusin, Focusout};
+    let observer = match event {
+        Focus => Focusin,
+        Blur => Focusout,
+        _ => return false,
+    };
+    plan.handlers.iter().any(|h| h.event == observer)
+}
+
+/// The scene selects individual fields once the containing groups are mounted.
 pub(crate) fn field_handles(plan: &exact_plan::Plan, event: exact_plan::EventKind) -> bool {
+    let observed = focus_listener(plan, event);
     plan.nodes.iter().any(|node| {
         node.node_type == exact_schema::NodeType::TextInput as u8
-            && node
-                .handlers
-                .iter()
-                .any(|handler| plan.handler(handler).event == event)
+            && (observed
+                || node
+                    .handlers
+                    .iter()
+                    .any(|id| plan.handler(id).event == event))
     })
 }
 

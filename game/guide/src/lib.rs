@@ -853,10 +853,10 @@ mod tests {
     fn every_guide_example_is_compiled_and_current() {
         check_examples(GUIDE, &format!("{SOURCE}{PHYSICS}")).unwrap();
         // 1,050 lines, 186 for the physics chapter, two for bloom, four for a new game's commands,
-        // and six for the lit-3D summary and 3D starter pointer.
+        // six for the lit-3D summary and 3D starter pointer, and two for the public docs notice.
         assert!(
-            GUIDE.lines().count() <= 1_248,
-            "GUIDE.md exceeds 1,248 lines"
+            GUIDE.lines().count() <= 1_250,
+            "GUIDE.md exceeds 1,250 lines"
         );
     }
 

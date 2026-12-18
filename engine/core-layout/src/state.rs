@@ -81,7 +81,10 @@ impl CoreLayoutDriver {
         for (slot, n) in nodes {
             // The leaf's own cell holds its last measurement, kept or not: the box's
             // record holds the one a flush read.
-            let first_line = n.first_line.as_ref().map(alloc::rc::Rc::as_ptr);
+            let first_line = n
+                .key
+                .and_then(|key| job.tree().measured_leaf(key))
+                .map(|leaf| alloc::rc::Rc::as_ptr(leaf).cast::<()>());
             let first_line = (first_line, n.first_baseline);
             let _ = writeln!(
                 out,
@@ -100,7 +103,7 @@ impl CoreLayoutDriver {
                 n.baseline,
                 n.interior,
                 n.participates,
-                n.last_delta,
+                n.last_delta.as_ref().map(|d| d.to_delta(slot)),
                 n.style,
             );
         }
@@ -167,6 +170,53 @@ pub(crate) struct Receipts(
 impl Drop for Receipts {
     fn drop(&mut self) {
         self.1.retire_values(core::mem::take(&mut self.0));
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PublishedDelta {
+    rect: exact_core::layout_seam::Rect,
+    baseline: i32,
+    first_line: i32,
+    interior: Option<alloc::rc::Rc<exact_core::layout_seam::LayoutInterior>>,
+    participates: bool,
+}
+
+const _: () = assert!(core::mem::size_of::<Option<PublishedDelta>>() <= 40);
+
+impl PublishedDelta {
+    #[inline]
+    pub(crate) fn matches(&self, delta: &exact_core::layout_seam::LayoutDelta) -> bool {
+        self.participates == delta.participates
+            && self.rect == delta.rect
+            && self.baseline == delta.baseline
+            && self.first_line == delta.first_line
+            && self.interior.as_deref().copied() == delta.interior
+    }
+
+    #[inline]
+    pub(crate) fn from_delta(
+        delta: &exact_core::layout_seam::LayoutDelta,
+        interior: Option<alloc::rc::Rc<exact_core::layout_seam::LayoutInterior>>,
+    ) -> Self {
+        Self {
+            rect: delta.rect,
+            baseline: delta.baseline,
+            first_line: delta.first_line,
+            interior: delta.interior.and_then(|_| interior),
+            participates: delta.participates,
+        }
+    }
+
+    pub(crate) fn to_delta(&self, id: exact_core::SlotId) -> exact_core::layout_seam::LayoutDelta {
+        exact_core::layout_seam::LayoutDelta {
+            id,
+            rect: self.rect,
+            baseline: self.baseline,
+            first_line: self.first_line,
+            participates: self.participates,
+            interior: self.interior.as_deref().copied(),
+        }
     }
 }
 

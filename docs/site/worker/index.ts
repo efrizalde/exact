@@ -82,7 +82,15 @@ async function answer(request: Request, env: Env, url: URL, paths: ReadonlySet<s
   const missing = async (headers: Record<string, string>) =>
     withHeaders(await env.ASSETS.fetch(new Request(new URL('/404.md', url), { method: request.method })), 404, { 'Content-Type': MARKDOWN, ...headers });
 
-  // Only a GET or a HEAD has an answer to choose; any other request may carry a body, which is sent once.
+  const markdownResponse = (response: Response, path: string, vary?: string): Response => {
+    const page = path === '/index.md' ? '/' : path.slice(0, -'.md'.length);
+    const link = response.ok && site.origin && paths.has(page);
+    if (!link && !vary) return response;
+    const copy = new Response(response.body, response);
+    if (link) copy.headers.append('Link', `<${site.origin}${page}>; rel="canonical"`);
+    if (vary) copy.headers.append('Vary', vary);
+    return copy;
+  };
   if (request.method !== 'GET' && request.method !== 'HEAD') return env.ASSETS.fetch(request);
   if (url.pathname.endsWith('.md')) {
     const file = await env.ASSETS.fetch(request);
@@ -90,11 +98,7 @@ async function answer(request: Request, env: Env, url: URL, paths: ReadonlySet<s
       await file.body?.cancel().catch(() => {});
       return missing({});
     }
-    const page = url.pathname === '/index.md' ? '/' : url.pathname.slice(0, -'.md'.length);
-    if (!file.ok || !site.origin || !paths.has(page)) return file;
-    const copy = new Response(file.body, file);
-    copy.headers.append('Link', `<${site.origin}${page}>; rel="canonical"`);
-    return copy;
+    return markdownResponse(file, url.pathname);
   }
   // A page's path has no extension. A file's answer does not depend on Accept, but a missing file is answered
   // as a missing page is, and a missing .json path with JSON when Accept names no type.
@@ -107,9 +111,8 @@ async function answer(request: Request, env: Env, url: URL, paths: ReadonlySet<s
   const markdownPath = `${url.pathname.replace(/\/+$/, '') || '/index'}.md`;
   if (!file && (asked || offered)) {
     const markdown = await asset(markdownPath);
-    // 304 answers a conditional request for the Markdown, and 3xx redirects a moved page to its new Markdown URL.
     if (markdown.ok || markdown.status === 304 || (markdown.status >= 300 && markdown.status < 400 && markdown.headers.has('Location'))) {
-      return withHeaders(markdown, markdown.status, vary);
+      return markdownResponse(markdown, markdownPath, vary.Vary);
     }
     await markdown.body?.cancel().catch(() => {});
   }
@@ -138,7 +141,7 @@ async function answer(request: Request, env: Env, url: URL, paths: ReadonlySet<s
 export default function createWorker(pagePaths: readonly string[], archivedIds: readonly string[] = []) {
   const paths = new Set(pagePaths);
   const isArchived = (pathname: string) =>
-    archivedIds.some(id => pathname === `/docs/${id}` || pathname.startsWith(`/docs/${id}/`));
+    archivedIds.some(id => pathname === `/docs/${id}` || pathname === `/docs/${id}.md` || pathname.startsWith(`/docs/${id}/`));
   return {
     async fetch(request: Request, env: Env, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
       const url = new URL(request.url);

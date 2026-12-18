@@ -3,7 +3,8 @@ use crate::expr::Helper;
 fn calls_and_declarations(script: &str, fixture: &str) -> Vec<String> {
     let mut missing = Vec::new();
     for name in Helper::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(name)
         .chain(["urlEncode", "$dataObject"])
     {
@@ -28,6 +29,7 @@ fn name(helper: Helper) -> Option<&'static str> {
         Helper::Fixed => "$fixed",
         Helper::Range => "$range",
         Helper::Date => "$date",
+        Helper::Day => "$day",
         Helper::Time => "$time",
         Helper::Sort => "$sort",
         Helper::EscapeHtml => "$escapeHtml",
@@ -46,7 +48,8 @@ fn name(helper: Helper) -> Option<&'static str> {
 #[test]
 fn generated_dataset_expressions_carry_their_helpers() {
     let cases = Helper::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(|helper| {
             Some(match helper {
                 Helper::Equal => r#"( [count] == [1] ? "one" : "many" )"#,
@@ -56,6 +59,7 @@ fn generated_dataset_expressions_carry_their_helpers() {
                 Helper::Fixed => "count.toFixed(2)",
                 Helper::Range => "range(count).length",
                 Helper::Date => r#"formatDate(count, 0, "iso")"#,
+                Helper::Day => r#"formatDay(count, 0, 0, "section")"#,
                 Helper::Time => r#"formatTime(count, 60, "short")"#,
                 Helper::EscapeHtml => "escapeHtml(slug)",
                 Helper::Sort => "sortBy([count, 1], x => x).length",

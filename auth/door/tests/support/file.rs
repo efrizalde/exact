@@ -76,17 +76,12 @@ impl FileStore {
     }
 
     /// The lease, waiting `wait` for another holder's.
-    fn lease_within(&self, wait: Duration) -> Result<FileLease<'_>, SecretError> {
+    pub fn lease_within(&self, wait: Duration) -> Result<FileLease<'_>, SecretError> {
         let lock = self.lock_file()?;
         let deadline = Instant::now() + wait;
         loop {
             match lock.try_lock() {
-                Ok(()) => {
-                    return Ok(FileLease {
-                        store: self,
-                        _lock: lock,
-                    })
-                }
+                Ok(()) => return Ok(FileLease { store: self, lock }),
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(2));
                 }
@@ -139,10 +134,17 @@ impl LeasedBackend for FileStore {
     }
 }
 
-/// A lease of a [`FileStore`]: closing its lock file lets the lease go.
-struct FileLease<'a> {
+/// A credential lease on one store directory.
+pub struct FileLease<'a> {
     store: &'a FileStore,
-    _lock: File,
+    pub lock: File,
+}
+
+impl Drop for FileLease<'_> {
+    fn drop(&mut self) {
+        // A compiler starting on another thread can inherit the file until exec.
+        self.lock.unlock().unwrap();
+    }
 }
 
 impl CredentialLease for FileLease<'_> {

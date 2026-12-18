@@ -8,7 +8,7 @@ mod audit;
 use audit::check_compiler_inputs;
 
 #[path = "catalogue_inputs.rs"]
-mod inputs;
+pub(super) mod inputs;
 
 #[path = "catalogue_recipe_runner.rs"]
 mod recipe_runner;

@@ -35,6 +35,16 @@ impl WorkerCore {
         {
             wake |= std::mem::take(&mut self.deadline_changed);
         }
+        #[cfg(exact_wakelock)]
+        {
+            // The held bit can change on a turn that publishes no scene.
+            let record = exact_apple_session::WakeRecord::read(&self.loaded.engine);
+            let mut meta = self.meta.0.lock().unwrap();
+            if !meta.closed && meta.wakelock != Some(record) {
+                meta.wakelock = Some(record);
+                wake = true;
+            }
+        }
         #[cfg(exact_mac_modules)]
         {
             wake |= self.publish_modules();
@@ -80,4 +90,22 @@ pub unsafe extern "C" fn exact_worker_take_clipboard(
             emit(context, text.as_ptr(), text.len());
         }
     }
+}
+
+/// # Safety
+/// The worker session is live and `out` is writable. Reading does not consume the result.
+#[cfg(exact_wakelock)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_wakelock(
+    raw: *const c_void,
+    out: *mut exact_apple_session::WakeRecord,
+) -> bool {
+    let (Some(s), Some(out)) = (raw.cast::<super::WorkerSession>().as_ref(), out.as_mut()) else {
+        return false;
+    };
+    let Some(record) = s.meta.0.lock().unwrap().wakelock else {
+        return false;
+    };
+    *out = record;
+    true
 }

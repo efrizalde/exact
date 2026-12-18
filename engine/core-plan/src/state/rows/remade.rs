@@ -191,7 +191,7 @@ impl Rows {
             });
             let same = |(&slot, node): (&SlotId, &Node<Value>)| {
                 matches!(
-                    turn.collection(parent).and_then(|c| c.row(slot)).and_then(|r| r.fields().first()),
+                    turn.collection(parent).and_then(|c| c.row(slot)).and_then(|r| r.key(0)),
                     Some(exact_core::keyed::Scalar::Utf8(key)) if *key == node.row.key
                 )
             };
@@ -411,8 +411,7 @@ fn placed_under(turn: &Turn<'_>, parent: SlotId, slots: &[SlotId], nested: &mut 
         n.parent = None;
         while let Some((at, id)) = queue.pop() {
             let row = turn.collection(at).and_then(|c| c.row(id));
-            let Some(exact_core::keyed::Scalar::Utf8(key)) = row.and_then(|r| r.fields().first())
-            else {
+            let Some(exact_core::keyed::Scalar::Utf8(key)) = row.and_then(|r| r.key(0)) else {
                 continue;
             };
             if *key == n.node {

@@ -10,7 +10,10 @@ enum SceneTable: UInt32 {
   case cliprect = 6
 }
 enum SceneKind: UInt32 { case button, field, box, image, text }
-enum SceneRole: UInt32 { case none = 0 }
+enum SceneRole: UInt32 {
+  case none = 0
+  case group = 37
+}
 enum SceneNativeEvent: UInt32 {
   case activate = 1
   case controlchange, hoverenter, hoverleave, focus, blur, key, submit, load, message,
@@ -143,11 +146,23 @@ func exactAppModule(_ tag: String) -> (ExactModule.Type, String)? {
   return (ListTestModule.self, String(tag[tag.index(after: dot)...]))
 }
 
+// A controller can change the adjusted inset synchronously at nomination.
+private final class BarScroll: UIScrollView {
+  var band: CGFloat = 13
+  var fingerDown = false
+  override var isTracking: Bool { fingerDown }
+  override var adjustedContentInset: UIEdgeInsets {
+    UIEdgeInsets(top: band, left: 0, bottom: 0, right: 0)
+  }
+}
+
 private final class SpyScrollVC: UIViewController {
+  var onSelection: ((BarScroll) -> Void)?
   var topSetCalls: [UIScrollView?] = []
   override func setContentScrollView(_ scrollView: UIScrollView?, for edge: NSDirectionalRectEdge) {
     if edge.contains(.top) { topSetCalls.append(scrollView) }
     super.setContentScrollView(scrollView, for: edge)
+    if let scroll = scrollView as? BarScroll { onSelection?(scroll) }
   }
 }
 
@@ -211,13 +226,37 @@ struct NativeRootScrollProbeMain {
       "modal chrome missed lone native root scroll")
 
     // 3. Explicit chrome.scroll wins over nativeRootScrollView.
-    let explicit = UIScrollView()
+    let explicit = BarScroll()
+    explicit.contentSize = CGSize(width: 800, height: 1200)
+    explicit.contentOffset = CGPoint(x: 24, y: -explicit.adjustedContentInset.top)
+    routeVC.onSelection = { $0.band = 91 }
     host.views[50] = explicit
     snap.chromes[10]?.scroll = 50
     host.applyNavigationChrome(changed: true, coverage: [])
     check(
       routeVC.contentScrollView(for: .top) === explicit,
       "explicit navigationScroll must override nativeRootScrollView")
+
+    check(
+      explicit.contentOffset == CGPoint(x: 24, y: -91),
+      "nomination lost the top edge when the adjusted inset grew")
+    explicit.contentOffset.y = 76
+    routeVC.onSelection = { $0.band = 55 }
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(explicit.contentOffset.y == 76, "nomination moved an interior reader")
+    explicit.contentOffset.y = -55
+    routeVC.onSelection = {
+      $0.band = 88
+      $0.contentOffset.y = 12
+    }
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(explicit.contentOffset.y == 12, "nomination overwrote a controller scroll")
+    explicit.contentOffset.y = -88
+    explicit.fingerDown = true
+    routeVC.onSelection = { $0.band = 42 }
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(explicit.contentOffset.y == -88, "nomination interrupted tracking")
+    routeVC.onSelection = nil
 
     // 4. Two native scroll containers -> ambiguous, returns nil.
     snap.chromes[10]?.scroll = 0

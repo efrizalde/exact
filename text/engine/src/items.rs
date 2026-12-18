@@ -316,6 +316,9 @@ enum CellTag {
     BidiControl = 6,
     AtomicInline = 7,
     AtomicPlace = 8,
+    ClosingEdge = 9,
+    // Only preserved spaces and paint positions precede this place.
+    LeadingPlace = 10,
 }
 
 impl CellTag {
@@ -330,7 +333,9 @@ impl CellTag {
             5 => Self::EmptyInlineDecorated,
             6 => Self::BidiControl,
             7 => Self::AtomicInline,
-            _ => Self::AtomicPlace,
+            8 => Self::AtomicPlace,
+            9 => Self::ClosingEdge,
+            _ => Self::LeadingPlace,
         }
     }
 }
@@ -353,10 +358,15 @@ pub struct AtomicCell {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     byte: u32,
-    /// Low 21 bits hold `ch as u32`; bits 24..28 hold `CellTag`.
+    /// Bits 0..21 hold the scalar, bit 21 the collapsed wrap, bits 22..24
+    /// a place's following separator and bits 24..28 the tag.
     ch_and_tag: u32,
 }
 
+// A removed space may allow wrapping while the retained space owns the glyph.
+const COLLAPSED_WRAP: u32 = 1 << 21;
+const BEFORE_SPACE: u32 = 1 << 22;
+const BEFORE_BREAK: u32 = 1 << 23;
 const TAG_SHIFT: u32 = 24;
 const CHAR_MASK: u32 = 0x001F_FFFF;
 
@@ -384,6 +394,14 @@ impl Cell {
         char::from_u32(self.ch_and_tag & CHAR_MASK).expect("valid cell scalar")
     }
 
+    pub(crate) fn allow_collapsed_wrap(&mut self) {
+        self.ch_and_tag |= COLLAPSED_WRAP;
+    }
+
+    pub(crate) fn collapsed_wrap(self) -> bool {
+        self.ch_and_tag & COLLAPSED_WRAP != 0
+    }
+
     #[inline(always)]
     pub fn is_text(self) -> bool {
         self.tag() == CellTag::Text
@@ -408,8 +426,13 @@ impl Cell {
     pub fn is_empty_inline(self) -> bool {
         matches!(
             self.tag(),
-            CellTag::EmptyInlinePlain | CellTag::EmptyInlineDecorated
+            CellTag::EmptyInlinePlain | CellTag::EmptyInlineDecorated | CellTag::ClosingEdge
         )
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_closing_edge(self) -> bool {
+        self.tag() == CellTag::ClosingEdge
     }
 
     #[inline(always)]
@@ -424,12 +447,36 @@ impl Cell {
 
     #[inline(always)]
     pub fn is_atomic(self) -> bool {
-        matches!(self.tag(), CellTag::AtomicInline | CellTag::AtomicPlace)
+        matches!(
+            self.tag(),
+            CellTag::AtomicInline | CellTag::AtomicPlace | CellTag::LeadingPlace
+        )
     }
 
     #[inline(always)]
     pub fn is_place(self) -> bool {
-        self.tag() == CellTag::AtomicPlace
+        matches!(self.tag(), CellTag::AtomicPlace | CellTag::LeadingPlace)
+    }
+
+    pub(crate) fn mark_separator(&mut self, next: Option<Self>) {
+        debug_assert!(self.is_place());
+        self.ch_and_tag |= match next {
+            Some(c) if matches!(c.ch(), ' ' | '\t') => BEFORE_SPACE,
+            Some(c) if c.is_forced_break() => BEFORE_BREAK,
+            _ => 0,
+        };
+    }
+
+    pub(crate) fn precedes_space(self) -> bool {
+        self.ch_and_tag & BEFORE_SPACE != 0
+    }
+
+    pub(crate) fn precedes_break(self) -> bool {
+        self.ch_and_tag & BEFORE_BREAK != 0
+    }
+
+    pub(crate) fn is_leading_place(self) -> bool {
+        self.tag() == CellTag::LeadingPlace
     }
 
     #[inline(always)]
@@ -505,6 +552,7 @@ impl Flow {
         source: Range<usize>,
         style: usize,
         kind: ItemKind,
+        leading: bool,
     ) {
         let byte = self.text.len();
         let ch_len = ch.len_utf8();
@@ -537,12 +585,15 @@ impl Flow {
                         out_of_flow,
                     },
                 ));
-                if out_of_flow {
-                    CellTag::AtomicPlace
-                } else {
+                if !out_of_flow {
                     CellTag::AtomicInline
+                } else if leading {
+                    CellTag::LeadingPlace
+                } else {
+                    CellTag::AtomicPlace
                 }
             }
+            ItemKind::InlineBoxEnd { .. } if ch == '\u{2060}' => CellTag::ClosingEdge,
             ItemKind::InlineBoxStart { .. } | ItemKind::InlineBoxEnd { .. } => {
                 unreachable!("inline box edges live in Flow::edges")
             }
@@ -588,7 +639,9 @@ impl Flow {
             source.source(i),
             source.style(i),
             source.cell_kind(i),
+            cell.is_leading_place(),
         );
+        self.cells.last_mut().unwrap().ch_and_tag = cell.ch_and_tag;
     }
 
     /// Builds the O(1) byte-to-cell lookup table only when the flow is both
@@ -634,14 +687,7 @@ impl Flow {
 
     #[inline(always)]
     pub fn source(&self, i: usize) -> Range<usize> {
-        if self.sources.is_empty() {
-            let c = self.cells[i];
-            let b = c.byte();
-            b..b + c.ch().len_utf8()
-        } else {
-            let (s, e) = self.sources[i];
-            s as usize..e as usize
-        }
+        self.source_start(i)..self.source_end(i)
     }
 
     #[inline(always)]
@@ -673,9 +719,11 @@ impl Flow {
             CellTag::Tab => ItemKind::Tab,
             CellTag::SoftHyphen => ItemKind::SoftHyphen,
             CellTag::EmptyInlinePlain => ItemKind::EmptyInline { decorated: false },
-            CellTag::EmptyInlineDecorated => ItemKind::EmptyInline { decorated: true },
+            CellTag::EmptyInlineDecorated | CellTag::ClosingEdge => {
+                ItemKind::EmptyInline { decorated: true }
+            }
             CellTag::BidiControl => ItemKind::BidiControl(cell.ch()),
-            CellTag::AtomicInline | CellTag::AtomicPlace => {
+            CellTag::AtomicInline | CellTag::AtomicPlace | CellTag::LeadingPlace => {
                 let a = self.atomic(i).expect("atomic cell payload");
                 ItemKind::AtomicInline {
                     node: a.node,
@@ -702,11 +750,25 @@ impl Flow {
             _ => None,
         })
     }
-    pub(crate) fn opens_inline_at(&self, byte: usize) -> bool {
-        self.opening_decorations_at(byte).next().is_some()
+    fn last_edge(&self, start: usize, end: usize) -> Option<&Item> {
+        let past = self.edges.partition_point(|edge| edge.bytes.start <= end);
+        let edge = self.edges[..past].last()?;
+        (edge.bytes.start >= start).then_some(edge)
     }
-    pub(crate) fn resumes_outer_text_at(&self, byte: usize) -> bool {
-        self.edges_at(byte).next().is_some() && !self.opens_inline_at(byte)
+    pub(crate) fn opens_inline_at(&self, byte: usize) -> bool {
+        matches!(
+            self.last_edge(byte, byte).map(|edge| &edge.kind),
+            Some(ItemKind::InlineBoxStart { .. })
+        )
+    }
+    /// A group of places resumes the surrounding text when the last
+    /// edge through the separator closes an inline.
+    pub(crate) fn resumes_outer_text(&self, start: usize, end: usize) -> bool {
+        self.closing_style(start, end).is_some()
+    }
+    pub(crate) fn closing_style(&self, start: usize, end: usize) -> Option<usize> {
+        let edge = self.last_edge(start, end)?;
+        matches!(edge.kind, ItemKind::InlineBoxEnd { .. }).then_some(edge.style)
     }
     /// Whether a source text item continues between these two characters.
     /// Even equal computed styles can belong to distinct text fragments.

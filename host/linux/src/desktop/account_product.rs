@@ -45,7 +45,8 @@ pub(super) fn verify_install(id: &str, login: &package_api::AuthConfig) -> Resul
     Ok(())
 }
 
-pub fn run() -> Result<(), String> {
+pub fn run(commands: bool) -> Result<(), String> {
+    let provider = api::Provider::account(commands && cfg!(feature = "commands"));
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (entry, args) = super::LaunchUrl::split(&args)?;
     let arg = match args {
@@ -54,11 +55,14 @@ pub fn run() -> Result<(), String> {
         _ => return Err("Unexpected Linux account arguments".into()),
     };
     if arg == Some("--protocol") {
-        println!("{}", api::Provider::Account.protocol());
+        println!("{}", provider.protocol());
         return Ok(());
     }
     let path = std::env::current_exe().map_err(|e| e.to_string())?;
     let (app, plan) = package(&path)?;
+    if app.provider(&plan) != provider {
+        return Err("wrong Linux account presenter".into());
+    }
     entry.check(&plan)?;
     if arg == Some("--verify") {
         return Ok(());
@@ -67,6 +71,7 @@ pub fn run() -> Result<(), String> {
     if dev && !app.dev {
         return Err("Use a development build for --dev".into());
     }
+    let options = Options::collection(commands, &plan, dev);
     let callback = arg.filter(|_| !dev);
     let system = installed(&app.id) == path;
     if !system && callback.is_some() {
@@ -83,21 +88,24 @@ pub fn run() -> Result<(), String> {
     let package_api::Account { auth, envelope, .. } = *record;
     browser::launch(&app.id, auth.clone(), callback, move |browser| {
         let root = data_root()?.join("accounts");
-        let journal = Arc::new(Mutex::new(Vec::new()));
-        let store =
-            LinuxStore::open(&root, &namespace, journal.clone()).map_err(|e| e.to_string())?;
-        if !journal.lock().unwrap().is_empty() {
-            eprintln!("Using private 0600 credential files for this account application.");
-        }
         let config = DoorConfig {
             grants: vec![auth.access_secret.clone()],
             auth,
             envelope,
             read: exact_plan::collection::CollectionPlan::decode_extended,
-            base: root.join(namespace),
+            base: root.join(&namespace),
             url: entry.url().into(),
             silent: Duration::from_secs(10),
         };
-        present(config, SharedStore::new(store), browser, app.name, dev)
+        let open = move || {
+            let journal = Arc::new(Mutex::new(Vec::new()));
+            let store =
+                LinuxStore::open(&root, &namespace, journal.clone()).map_err(|e| e.to_string())?;
+            if !journal.lock().unwrap().is_empty() {
+                eprintln!("Using private 0600 credential files for this account application.");
+            }
+            Ok(SharedStore::new(store))
+        };
+        present(config, open, browser, app.name, options)
     })
 }

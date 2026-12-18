@@ -17,23 +17,6 @@ import UIKit
   }
 #endif
 
-final class WalkKeyboard {
-  private var observers = [NSObjectProtocol]()
-  private(set) var shows = 0, hides = 0
-  init() {
-    let center = NotificationCenter.default
-    observers = [
-      center.addObserver(
-        forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main
-      ) { [weak self] _ in self?.shows += 1 },
-      center.addObserver(
-        forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main
-      ) { [weak self] _ in self?.hides += 1 },
-    ]
-  }
-  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
-}
-
 #if APPEARANCE && DEVELOPMENT
   extension SessionView {
     func observePaintCommit() {
@@ -318,6 +301,18 @@ extension FrameObserver {
       }),
         let parent = nav.view.superview, let top = nav.topViewController?.view
       {
+        if let port = nav.topViewController?.contentScrollView(for: .top) {
+          let adjusted = port.adjustedContentInset
+          let track = port.verticalScrollIndicatorInsets
+          reading["contentScroll"] = [
+            "frame": rect(port.convert(port.bounds, to: window)),
+            "mode": port.contentInsetAdjustmentBehavior.rawValue,
+            "adjusted": [adjusted.top, adjusted.bottom],
+            "offset": port.contentOffset.y,
+            "automatic": port.automaticallyAdjustsScrollIndicatorInsets,
+            "vertical": [track.top, track.bottom],
+          ]
+        }
         let presented = controller.presentedViewController?.view
         reading["stack"] = [
           "parent": String(describing: type(of: parent)),

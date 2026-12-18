@@ -116,12 +116,7 @@ fn sanitize_embed_body(raw_js: &str, shape_data: &str, history: HistoryMode) -> 
     js = js.replace("document.currentScript.previousSibling", "r.firstChild");
     js = js.replace("document.currentScript", "null");
 
-    // 2. Route `document.head` / `document.body` / `document.documentElement` mutations into `r`.
-    js = js.replace(
-        "document.head.insertAdjacentHTML('beforeend','<style>",
-        "__injectStyle('",
-    );
-    js = js.replace("</style>');", "');");
+    // 2. Route `document.body` and `document.documentElement` mutations into `r`.
     js = js.replace("document.body.dataset.exactMode=", "r.dataset.exactMode=");
     js = js.replace("const r=document.body", "const _rb=r");
     js = js.replace(
@@ -257,6 +252,12 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
         "return '/';"
     };
 
+    // The first layer wins for important declarations, including those in the host page.
+    let install = if page.covered || !page.split_style.is_empty() || crate::routes::joined(plan) {
+        "prepend"
+    } else {
+        "appendChild"
+    };
     let mut out = format!(
         "// Exact3 embedded Web module (LLP 1212.002 D4)\n\
 let __exactInstSeq=0;\n\
@@ -289,7 +290,7 @@ export function mount(host,opts={{}}){{\n\
       const st=document.createElement('style');\n\
       st.setAttribute('data-exact-scope',__APP_HASH);\n\
       st.textContent=__LIGHT_CSS;\n\
-      styleHost.appendChild(st);\n\
+      styleHost.{install}(st);\n\
     }}\n\
     container=document.createElement('div');\n\
     container.dataset.exactApp=__APP_HASH;\n\
@@ -318,7 +319,6 @@ export function mount(host,opts={{}}){{\n\
   const __activeEl=()=>{{const a=doc.activeElement;return a&&r.contains(a)?a:null;}};\n\
   const __byId=id=>{{const pid=instPrefix(id);return (typeof doc.getElementById==='function'?doc.getElementById(pid):null)||r.querySelector('[id=\"'+String(pid).replace(/\\\\/g,'\\\\\\\\').replace(/\"/g,'\\\\\"')+'\"]');}};\n\
   const __noop=()=>{{}};\n\
-  const __injectStyle=css=>{{const st=document.createElement('style');st.textContent=css;r.prepend(st);}};\n\
   {adapter}\n\
   if(signal){{\n\
     if(signal.aborted)routeEmbedAc.abort(signal.reason);\n\

@@ -1407,7 +1407,7 @@ fn loader_paths(
     paths
 }
 
-fn build_environment(name: &OsStr) -> bool {
+pub fn build_environment(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };

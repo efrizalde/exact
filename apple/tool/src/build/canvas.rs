@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg_attr(test, derive(Default))]
 pub(super) struct CanvasProduct {
     pub archive: PathBuf,
     pub rust_flags: String,
@@ -80,11 +81,11 @@ struct Configuration {
 
 impl Configuration {
     fn for_plan(plan: &exact_plan::Plan) -> Self {
-        use exact_plan::EventKind::{Blur, Change, Focus, Hover, Key};
+        use exact_plan::EventKind::{Blur, Change, Focus, Hover};
         let field_handles = |event| crate::selection::field_handles(plan, event);
         let field_change = field_handles(Change);
         let field_submit = crate::selection::field_submit(plan);
-        let field_keys = field_handles(Key);
+        let field_keys = crate::selection::window_keys(plan);
         let hover = plan.handlers.iter().any(|handler| handler.event == Hover);
         let image_load = super::images::plan_uses_image_load(plan);
         let field_events = field_change
@@ -117,6 +118,7 @@ impl Configuration {
         for (selected, flag) in [
             (self.images, "exact_canvas_images"),
             (self.field_events, "exact_canvas_field_events"),
+            (self.field_keys, "exact_key_routes"),
             (self.seek_clock, "exact_canvas_seek"),
         ] {
             if selected {

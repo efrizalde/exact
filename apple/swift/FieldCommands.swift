@@ -2,7 +2,9 @@ import UIKit
 
 extension SessionView {
   // Concrete overloads are linked only for the commands the plan uses.
+  @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
   @inline(__always) private func applyWindowScheme<T>(_ argument: T) {}
+  @inline(__always) private func replaceTextCommand<T>(_ batch: T) -> Bool { false }
   @inline(__always) private func openURLCommand<T>(_ batch: T) {}
   @inline(__always) private func revealElement<T>(_ batch: T) {}
 
@@ -26,18 +28,19 @@ extension SessionView {
     var sharing = shareCommands(self)
     var explicit = false
     var start = commands.startIndex
-    for (index, command) in commands.enumerated() {
+    for (index, (kind, argument)) in commands.enumerated() {
       guard session == owner else { return true }
-      let (kind, argument) = command
       switch kind {
       case 1:
         applyWindowScheme(argument)
-      case 2, 3:
+      case 2, 3, 60:
         explicit = true
         applyEditorCommand(kind, argument)
       case 16...47, 56, Float.leastNormalMagnitude.bitPattern...:
         revealElement(commands[start...index])
-      case 48...52, 54, 55, 57, 58:
+      case 65:
+        if replaceTextCommand(commands[start...index]) { explicit = true }
+      case 48...52, 54, 55, 57, 58, 61...64:
         continue
       case 59:
         openURLCommand(commands[start...index])
@@ -56,8 +59,4 @@ private struct NoShareCommands {
 
 @inline(__always) private func shareCommands<T: UIView>(_: T) -> NoShareCommands {
   NoShareCommands()
-}
-
-extension SessionView {
-  @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
 }

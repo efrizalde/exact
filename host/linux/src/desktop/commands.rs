@@ -36,7 +36,7 @@ impl Chord {
         text.to_owned()
     }
 
-    fn authored(text: &str) -> Option<Self> {
+    pub(super) fn authored(text: &str) -> Option<Self> {
         let (key, held) = crate::keys::parse_chord(text)?;
         Some(Self {
             control: held.control || held.meta,
@@ -203,7 +203,12 @@ impl Bindings {
 
     pub fn owns(&self, target: Target, key: Option<&Chord>) -> bool {
         self.items.iter().any(|i| {
-            self.target(i) == target && i.enabled && key.is_none_or(|k| i.keys.contains(k))
+            self.target(i) == target
+                && i.enabled
+                && match key {
+                    Some(k) => i.keys.contains(k),
+                    None => placement(&i.placement).is_some(),
+                }
         })
     }
 }
@@ -401,10 +406,15 @@ impl Menus {
         for slot in self.slots.values() {
             self.bar.remove_child(&slot.button);
         }
+        self.slots.clear();
         let model = gio::Menu::new();
+        if next.visit == 0 {
+            self.bar.set_visible(false);
+            self.bar.set_menu_model(Some(&model));
+            return;
+        }
         let mut sections = HashMap::<String, (gio::Menu, gio::Menu)>::new();
         let mut order = Vec::new();
-        self.slots.clear();
         let mut section = |title: String, separate: bool| {
             let (menu, part) = sections.entry(title.clone()).or_insert_with(|| {
                 let menu = gio::Menu::new();
@@ -485,6 +495,7 @@ impl Menus {
 
     pub fn update(&mut self, next: Bindings, widgets: &HashMap<Target, Native>, modal: bool) {
         self.bar.set_sensitive(!modal);
+        let next = if modal { Bindings::default() } else { next };
         for item in &next.items {
             if let Some(n) = widgets.get(&next.target(item)) {
                 let hints = item
@@ -510,10 +521,6 @@ impl Menus {
             return;
         }
         let previous = self.shown.replace(next.clone());
-        if modal {
-            self.bar.set_visible(false);
-            return;
-        }
         if previous.visit != next.visit
             || previous.items.len() != next.items.len()
             || previous

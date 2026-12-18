@@ -1,4 +1,4 @@
-//! Device settings for the first standalone exactTime answer (LLP 1027.000.000).
+//! Device settings for standalone exactTime answers (LLP 1027.000.000).
 #[cfg(target_vendor = "apple")]
 use alloc::string::String;
 use exact_core_plan::host_facts::HostFacts;

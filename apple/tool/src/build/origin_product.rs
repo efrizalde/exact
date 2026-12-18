@@ -102,6 +102,9 @@ pub fn build_target_origin_archive_with_options(
     }
     if appkit_host {
         flags.extend(["--cfg", "exact_host_appkit"]);
+        if flags.contains(&"exact_native") {
+            flags.extend(["--cfg", "exact_mac_markdown"]);
+        }
     }
     let dir_suffix = if flags.is_empty() && !debug_info {
         String::new()

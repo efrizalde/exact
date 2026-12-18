@@ -1,9 +1,6 @@
-// The expression table against Chrome (web/src/expr.rs). The page is the
-// expression fixture built by the real build (web/src/expr_tests.rs); it is
-// served with its rows, and the text of every test id is read once the rows
-// are shown and compared with the hostless engine's. One run reports every id
-// that differs. EXACT_EXPR_RECORD=1 writes Chrome's texts and the page's hash
-// to web/tests/expr-chrome.json, which the blocking slice holds the engine to.
+// Compare the expression and day-label pages with the hostless engine on the
+// same rows. EXACT_EXPR_RECORD=1 records only the original expression page's
+// hash and texts in web/tests/expr-chrome.json.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,13 +19,14 @@ const evaluate = async expression => {
 
 const texts = `Object.fromEntries([...document.querySelectorAll('[data-testid]')].map(e=>[e.dataset.testid,e.textContent]))`;
 
-async function show(html) {
+async function show(html, ids = data.ids) {
   server?.stop(true);
   server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => new URL(request.url).pathname === '/rows'
     ? new Response(data.rows, { headers: { 'content-type': 'application/json' } })
     : new Response(html.replaceAll('https://expr.example', `http://127.0.0.1:${server.port}`), { headers: { 'content-type': 'text/html' } }) });
-  await send('Page.navigate', { url: `http://127.0.0.1:${server.port}/` });
-  await fixtureReady({evaluate}, 'expressions', `Object.keys(${texts}).length>=${data.ids.length}`);
+  const url = `http://127.0.0.1:${server.port}/`;
+  await send('Page.navigate', { url });
+  await fixtureReady({evaluate}, 'expressions', `location.href === ${JSON.stringify(url)} && Object.keys(${texts}).length>=${ids.length}`);
   return evaluate(texts);
 }
 
@@ -65,6 +63,11 @@ test('every lowered expression row presents in Chrome what the runner presents',
     writeFileSync(resolve(root, 'web/tests/expr-chrome.json'), JSON.stringify(record, null, 1) + '\n');
   }
   expect(failures, failures.join('\n')).toEqual([]);
+}, 60000);
+
+test('the four day label styles match the runner on their own page', async () => {
+  const {days} = data;
+  expect(await show(days.html, days.ids)).toEqual(days.engine);
 }, 60000);
 
 test('seeded wrong lowerings differ in Chrome', async () => {

@@ -2,7 +2,15 @@
 use super::live;
 #[cfg(feature = "wall-clock")]
 use super::services;
-use super::{interactions, App, Payload, Plan, Provider};
+use super::{interactions, App, Interactions, Payload, Plan, Provider};
+
+/// An older presenter must reject a bundle even when the listener mounts later.
+pub fn field_groups(plan: &Plan) -> bool {
+    use exact_plan::EventKind::{Focusin, Focusout};
+    plan.handlers
+        .iter()
+        .any(|h| matches!(h.event, Focusin | Focusout))
+}
 
 /// Window services that can also own a gesture runtime (LLP 1231.000 D9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,10 +118,39 @@ impl Provider {
 
     pub fn base(self) -> Self {
         match self {
+            Self::OriginCommands => Self::Origin,
+            #[cfg(feature = "account")]
+            Self::AccountCommands => Self::Account,
             Self::Transfer => Self::Commands,
             Self::DataTransfer(window) => window.identity().0.presenter(false),
             Self::MotionWindow(window) => window.identity().0,
             provider => provider,
+        }
+    }
+
+    pub fn origin(commands: bool) -> Self {
+        if commands {
+            Self::OriginCommands
+        } else {
+            Self::Origin
+        }
+    }
+
+    #[cfg(feature = "account")]
+    pub fn account(commands: bool) -> Self {
+        if commands {
+            Self::AccountCommands
+        } else {
+            Self::Account
+        }
+    }
+
+    pub fn collection(self) -> bool {
+        match self.base() {
+            Self::Origin => true,
+            #[cfg(feature = "account")]
+            Self::Account => true,
+            _ => false,
         }
     }
 
@@ -175,8 +212,11 @@ impl Provider {
             Self::Regions => "private-regions-v1",
             Self::World(world) => &world.protocol(),
             Self::Origin => "origin-v1",
+            Self::OriginCommands => "origin-commands-v6",
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
+            #[cfg(feature = "account")]
+            Self::AccountCommands => "account-commands-v6",
             #[cfg(feature = "script")]
             Self::Script => "script-v7",
             #[cfg(feature = "script")]
@@ -225,8 +265,11 @@ impl Provider {
             Self::Regions => "exact-linux-regions",
             Self::World(world) => world.runner(),
             Self::Origin => "exact-linux-origin",
+            Self::OriginCommands => "exact-linux-origin-commands",
             #[cfg(feature = "account")]
             Self::Account => "exact-linux-account",
+            #[cfg(feature = "account")]
+            Self::AccountCommands => "exact-linux-account-commands",
             #[cfg(feature = "script")]
             Self::Script => "exact-linux-script",
             #[cfg(feature = "script")]
@@ -276,19 +319,23 @@ impl App {
             Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
             Some(Payload::Script(_)) => {
-                return MotionWindow::Script.presenter(interactions(plan).0)
+                return MotionWindow::Script.presenter(interactions(plan, false).motion)
             }
             #[cfg(feature = "script")]
             Some(Payload::Documents(..)) => {
-                return MotionWindow::Documents.presenter(interactions(plan).0)
+                return MotionWindow::Documents.presenter(interactions(plan, false).motion)
             }
-            Some(Payload::Device(_)) => return Provider::Origin,
+            Some(Payload::Device(_)) => return Provider::origin(super::origin::commands(plan)),
             #[cfg(feature = "account")]
-            Some(Payload::Account(_)) => return Provider::Account,
+            Some(Payload::Account(_)) => return Provider::account(super::origin::commands(plan)),
             None => {}
         }
-        let (motion, commands) = interactions(plan);
-        let window = commands || self.workspace.is_some();
+        let Interactions {
+            motion,
+            collection_commands,
+            other_commands,
+        } = interactions(plan, false);
+        let window = collection_commands || other_commands || self.workspace.is_some();
         let mut self_contained =
             self.binding.is_none() && !self.images.remote() && plan.fetches.is_empty();
         let mut viewport = false;

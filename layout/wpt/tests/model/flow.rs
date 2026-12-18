@@ -49,7 +49,7 @@ pub(super) fn independent_leading_text(
     };
     let text = &doc.elements[first].children;
     ([0, body, first].into_iter().all(plain_block)
-        && !styles[first].font.monospace
+        && !styles[first].font.monospace()
         && !text.is_empty()
         && text.iter().all(|c| matches!(c, Child::Text(_)))
         && crate::compare::only_later_sizes(doc, first))

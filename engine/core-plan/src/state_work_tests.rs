@@ -471,7 +471,7 @@ pub(crate) fn allocations(f: impl FnOnce()) -> usize {
     allocation_work(f).0
 }
 
-pub(super) fn allocation_work(f: impl FnOnce()) -> (usize, usize) {
+pub(crate) fn allocation_work(f: impl FnOnce()) -> (usize, usize) {
     ALLOCATIONS.with(|c| c.set(Some((0, 0))));
     f();
     ALLOCATIONS.with(|c| c.replace(None)).unwrap()

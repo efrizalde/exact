@@ -84,6 +84,51 @@ fn wait_for_editor_frame(window: &Window) {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
+fn seeded_stationary_pointer_can_pick_the_replacement_at_unmap() {
+    use gtk4::StateFlags as Flags;
+    let fixed = Fixed::new();
+    let window = Window::builder().child(&fixed).build();
+    let overlay = gtk4::Overlay::new();
+    let editors = native::Editors::default();
+    for flags in [
+        Flags::NORMAL,
+        Flags::PRELIGHT | Flags::ACTIVE,
+        Flags::PRELIGHT,
+    ] {
+        let old = Button::with_label("Open");
+        old.set_size_request(180, 60);
+        fixed.put(&old, 12., 16.);
+        window.present();
+        wait_for_editor_frame(&window);
+        old.unset_state_flags(Flags::PRELIGHT | Flags::ACTIVE);
+        old.set_state_flags(flags, false);
+
+        let field = gtk4::TextView::new();
+        field.set_size_request(180, 60);
+        fixed.put(&field, 12., 16.);
+        let picked = Rc::new(Cell::new(None));
+        let at_unmap = picked.clone();
+        let parent = fixed.clone();
+        let editor = field.clone();
+        old.connect_unmap(move |_| {
+            let target = parent.pick(30., 40., gtk4::PickFlags::DEFAULT);
+            at_unmap.set(Some(target.as_ref() == Some(editor.upcast_ref())));
+        });
+        native::restack(
+            HashMap::from([(fixed.clone(), vec![field.clone().upcast()])]),
+            [old.upcast_ref()],
+            &overlay,
+            &editors,
+        );
+        assert!(old.parent().is_none());
+        assert_eq!(picked.get(), Some(flags == Flags::PRELIGHT), "{flags:?}");
+        fixed.remove(&field);
+    }
+    window.close();
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
 fn seeded_composition_protects_the_native_editor_across_app_writes() {
     let host = note();
     let mut frames = replies(host, [Action::End]);
@@ -211,6 +256,11 @@ fn seeded_composition_protects_the_native_editor_across_app_writes() {
         drop(native);
         settle_composition();
         assert!(rx.try_recv().is_err());
+        if !c.multiline {
+            let entry = window.child().and_downcast::<gtk4::Entry>().unwrap();
+            entry.emit_by_name::<()>("activate", &[]);
+            assert!(rx.try_recv().is_err());
+        }
         window.close();
     }
     assert_eq!(fields, 2);
@@ -642,4 +692,55 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
         key.set_im_context(Some(&original));
         window.close();
     }
+}
+
+#[cfg(feature = "commands")]
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_collection_markdown_projects_only_acknowledged_source() {
+    let mut frames = replies(note(), [Action::End]);
+    let c = frames[0].controls.iter_mut().find(|c| c.multiline).unwrap();
+    let source = "# 🌻 Cafe\u{301}\n**שלום**";
+    c.title = source.into();
+    let (tx, rx) = mpsc::channel();
+    let (mut native, editor) = mounted_field(c, tx);
+    let view = editor.downcast::<gtk4::TextView>().unwrap();
+    let buffer = view.buffer();
+    let value = || buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+    let mut sources = Default::default();
+    view.emit_by_name::<()>("preedit-changed", &[&"月"]);
+    c.meta.markup_markdown = true;
+    native.apply(c, 0, &mut sources);
+    view.emit_by_name::<()>("preedit-changed", &[&""]);
+    buffer.insert(&mut buffer.end_iter(), "月");
+    settle_composition();
+    let edited = format!("{source}月");
+    assert!(matches!(rx.try_recv(), Ok(Action::Edit(t, 1, s)) if t == c.target && s == edited));
+    assert!(rx.try_recv().is_err());
+    native.apply(c, 0, &mut sources);
+    assert_eq!(value(), edited);
+    c.title = edited.clone();
+    native.apply(c, 1, &mut sources);
+    settle_composition();
+    assert_eq!(value(), edited);
+    assert!(buffer.can_undo());
+    buffer.undo();
+    assert!(matches!(rx.try_recv(), Ok(Action::Edit(t, 2, s)) if t == c.target && s == source));
+    c.title = source.into();
+    c.meta
+        .preferences
+        .get_or_insert_with(Default::default)
+        .read_only = true;
+    native.apply(c, 2, &mut sources);
+    assert!(!view.is_editable());
+    let preview = exact_markdown::spoken(&exact_markdown::pieces(source));
+    assert_ne!(preview, source);
+    assert_eq!(value(), preview);
+    assert_eq!(buffer.char_count() as usize, value().chars().count());
+    assert!(!buffer.can_undo());
+    c.meta.preferences.as_mut().unwrap().read_only = false;
+    native.apply(c, 2, &mut sources);
+    assert_eq!(value(), source);
+    assert!(!buffer.can_undo());
+    assert!(rx.try_recv().is_err());
 }

@@ -24,12 +24,83 @@ impl<const SELECT: u32> Sites<SELECT> {
         numbers: &NodeNumbers,
         tables: &mut Tables,
     ) {
-        // Portable hosts draw the authored tabs. A native bar replaces them.
-        #[cfg(exact_canvas_images)]
-        let emit_covered = !self.portable_symbols;
-        #[cfg(not(exact_canvas_images))]
-        let emit_covered = true;
-        publish(&self.plan, reader, numbers, tables, emit_covered);
+        publish(&self.plan, reader, numbers, tables, !self.drawn_bars);
+    }
+}
+
+impl crate::native::Navigation {
+    /// True when a structural delta cannot alter `chrome`, `chrome_items`, `covered`,
+    /// `tab_bars`, or navigation coverage, allowing direct delta publication without cloning
+    /// the whole projection.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn unchanged(
+        &self,
+        removed: &[(usize, u32, u64)],
+        rebuilt: &[u32],
+        nav_updates: &[(u32, crate::native::NavUpdate)],
+        pushed: &BTreeSet<u64>,
+        has_tab_routes: bool,
+        sides: &exact_scene::Sides,
+        scene: &exact_scene::Snapshot,
+    ) -> bool {
+        let watched = |name: Option<&str>| name.is_some_and(|n| self.watched_names.contains(n));
+        if self.last_pushed != *pushed
+            || removed.iter().any(|&(_, node, _)| {
+                self.routes.contains_key(&node)
+                    || watched(self.nodes.get(&node).and_then(|n| n.props.name.as_deref()))
+            })
+            || nav_updates.iter().any(|(node, update)| {
+                update.route.is_some()
+                    || self.routes.contains_key(node)
+                    || self.nodes.get(node).map_or_else(
+                        || watched(update.props.name.as_deref()),
+                        |old| old.props != update.props,
+                    )
+            })
+        {
+            return false;
+        }
+        rebuilt
+            .iter()
+            .all(|&node| !self.touches_chrome(node, has_tab_routes, sides, scene))
+    }
+
+    pub(super) fn touches_chrome(
+        &self,
+        node: u32,
+        has_tab_routes: bool,
+        sides: &exact_scene::Sides,
+        scene: &exact_scene::Snapshot,
+    ) -> bool {
+        let ancestor_of =
+            |tip: u32| core::iter::successors(Some(tip), |&n| scene.parent(n)).any(|n| n == node);
+        if self.routes.keys().any(|&r| ancestor_of(r))
+            || sides
+                .chrome
+                .values()
+                .any(|(c, _)| c.back != 0 && ancestor_of(c.back))
+        {
+            return true;
+        }
+        let (mut cur, mut in_entry) = (node, false);
+        loop {
+            if self
+                .nodes
+                .get(&cur)
+                .is_some_and(|n| n.props.facts & exact_schema::bars::fact::HEADER != 0)
+                || sides.covered.contains_key(&u64::from(cur))
+                || sides.chrome_items.contains_key(&u64::from(cur))
+            {
+                return true;
+            }
+            if has_tab_routes && cur != node {
+                in_entry |= sides.entries.values().any(|(e, _)| e.node == cur);
+            }
+            let Some(p) = scene.parent(cur) else {
+                return has_tab_routes && !in_entry;
+            };
+            cur = p;
+        }
     }
 }
 
@@ -78,7 +149,6 @@ fn publish(
         return;
     }
 
-    // Quick lookup from scene node id -> item index.
     let item_index: BTreeMap<u32, usize> = tables
         .items
         .iter()
@@ -94,9 +164,10 @@ fn publish(
         .rev()
         .map(|&r| (r, None, false))
         .collect();
-    let mut found: Option<(u32, Option<u32>, bool, bool, Vec<TabSpec>)> = None;
-
-    while let Some((node_id, parent_id, ancestor_hidden)) = stack.pop() {
+    let (tablist_node, tablist_parent, tablist_ancestor_hidden, hidden, tabs, minimize) = loop {
+        let Some((node_id, parent_id, ancestor_hidden)) = stack.pop() else {
+            return;
+        };
         if route_nodes.contains(&node_id) {
             continue;
         }
@@ -121,7 +192,8 @@ fn publish(
                 .any(|t| t.eq_ignore_ascii_case("tablist"))
         }) {
             let authored_none = row.layout.is_some_and(|l| l.appearance & 0x0b == 10);
-            let vertical = row.properties.carried().is_some_and(|c| {
+            let carried = row.properties.carried();
+            let vertical = carried.as_ref().is_some_and(|c| {
                 matches!(
                     c.get(PropId::AccessibilityOrientation as u16),
                     Some(Value::Str(s)) if s.with_str(|w| w.eq_ignore_ascii_case("vertical"))
@@ -140,8 +212,19 @@ fn publish(
                             .iter()
                             .all(|t| !t.symbol.is_empty() && !t.title.is_empty())
                     {
-                        found = Some((node_id, parent_id, ancestor_hidden, hidden, tabs));
-                        break;
+                        let minimize = match carried
+                            .as_ref()
+                            .and_then(|c| c.get(PropId::TabBarMinimize as u16))
+                        {
+                            Some(Value::Str(s)) => s.with_str(|word| match word {
+                                "never" => 1,
+                                "on-scroll-down" => 2,
+                                "on-scroll-up" => 3,
+                                _ => 0,
+                            }),
+                            _ => 0,
+                        };
+                        break (node_id, parent_id, ancestor_hidden, hidden, tabs, minimize);
                     }
                 }
             }
@@ -150,10 +233,6 @@ fn publish(
         for &child in tables.items[idx].children.iter().rev() {
             stack.push((child, Some(node_id), hidden));
         }
-    }
-
-    let Some((tablist_node, tablist_parent, tablist_ancestor_hidden, hidden, tabs)) = found else {
-        return;
     };
 
     let accessory = find_accessory(
@@ -186,6 +265,7 @@ fn publish(
             u32::from(hidden),
             selected_index,
             tabs.len() as u32,
+            minimize,
         ),
     );
     for (ordinal, tab) in tabs.into_iter().enumerate() {
@@ -205,13 +285,10 @@ fn publish(
 /// `encode_chrome_spec` so arbitrary authored text (including `U+0000`) round-trips intact.
 fn encode_tab_spec(title: &str, symbol: &str, badge: &str) -> String {
     format!(
-        "{}:{}{}:{}{}:{}",
+        "{}:{title}{}:{symbol}{}:{badge}",
         title.len(),
-        title,
         symbol.len(),
-        symbol,
-        badge.len(),
-        badge
+        badge.len()
     )
 }
 
@@ -236,12 +313,7 @@ fn collect_tabs(
 ) -> Option<Vec<TabSpec>> {
     let mut out = Vec::new();
     for &cid in children {
-        let Some(slot) = numbers.resolve(reader, cid) else {
-            return None;
-        };
-        let Some(row) = reader.get(slot) else {
-            return None;
-        };
+        let row = reader.get(numbers.resolve(reader, cid)?)?;
         if row.layout.is_some_and(|l| l.display == Display::None) {
             continue;
         }
@@ -257,22 +329,14 @@ fn collect_tabs(
             return None;
         }
         let carried = row.properties.carried();
-        let selected = carried
-            .as_ref()
-            .and_then(|c| c.get(PropId::AccessibilitySelected as u16))
-            .is_some_and(|v| matches!(v, Value::Bool(true)));
-        let disabled = carried
-            .as_ref()
-            .and_then(|c| c.get(PropId::Disabled as u16))
-            .is_some_and(|v| matches!(v, Value::Bool(true)));
-        let is_search = carried
-            .as_ref()
-            .and_then(|c| c.get(PropId::Rel as u16))
-            .is_some_and(|v| {
-                matches!(v, Value::Str(s) if s.with_str(|w| {
-                    w.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("search"))
-                }))
-            });
+        let prop = |id: PropId| carried.as_ref().and_then(|c| c.get(id as u16));
+        let selected = matches!(prop(PropId::AccessibilitySelected), Some(Value::Bool(true)));
+        let disabled = matches!(prop(PropId::Disabled), Some(Value::Bool(true)));
+        let is_search = prop(PropId::Rel).is_some_and(|v| {
+            matches!(v, Value::Str(s) if s.with_str(|w| {
+                w.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("search"))
+            }))
+        });
 
         let (title, symbol, badge) = extract_tab_parts(cid, reader, numbers, item_index, tables);
         out.push(TabSpec {
@@ -372,9 +436,7 @@ fn first_descendant_text(
             }
         }
         if let Some(&idx) = item_index.get(&id) {
-            for &cid in tables.items[idx].children.iter().rev() {
-                stack.push(cid);
-            }
+            stack.extend(tables.items[idx].children.iter().rev().copied());
         }
     }
     None

@@ -58,6 +58,7 @@ pub enum ElementRef {
 pub struct ParsedScript {
     pub actions: Vec<ScriptAction>,
     pub has_done_call: bool,
+    pub guard: Option<String>,
 }
 
 const LINE_END: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
@@ -119,6 +120,29 @@ fn is_ident(s: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn binding_name(name: &str) -> bool {
+    const RESERVED: &str = "arguments await break case catch class const continue debugger \
+        default delete do else enum eval export extends false finally for function if import \
+        implements in instanceof interface let new null package private protected public \
+        return static super switch this throw true try typeof var void while with yield \
+        document window checkLayout done setup __proto__";
+    is_ident(name) && !RESERVED.split_ascii_whitespace().any(|word| word == name)
+}
+
+// Classic scripts can replace globals used by the checker and observer.
+// The harness also calls named window callbacks. Loop bindings stay local.
+fn global_function_name(name: &str) -> bool {
+    const GLOBALS: &str = "event location top undefined Infinity NaN self parent \
+        Array Math Number Set assert_equals assert_true getComputedStyle isNaN test \
+        AbortController Date DOMException Error Event Function JSON Map MessageChannel \
+        Node Object Promise RegExp String addEventListener clearTimeout console \
+        dispatchEvent fetch isFinite navigator opener setTimeout \
+        Reflect Element Boolean innerWidth innerHeight wptResult \
+        add_start_callback add_test_state_callback add_result_callback add_completion_callback \
+        start_callback test_state_callback result_callback completion_callback";
+    binding_name(name) && !GLOBALS.split_ascii_whitespace().any(|word| word == name)
 }
 
 // Read a single immutable width difference before the expectation assignment.
@@ -322,7 +346,7 @@ pub fn parse_script(
                 {
                     return Err(error);
                 }
-                box_sizing_recheck(body, name, doc).ok_or(error)
+                box_sizing_recheck(body, doc).ok_or(error)
             });
         }
     } else if !grid::starts_with_helper(source) {
@@ -434,25 +458,17 @@ fn extract_named_function<'a>(source: &'a str, fn_name: &str) -> Result<Option<&
 fn class_loop<'a>(
     source: &'a str,
     doc: &Document<'_>,
-    function: Option<&str>,
+    box_sizing: bool,
 ) -> Option<(&'a str, &'a str, &'a str)> {
     static HEADER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?-u:for\s*\(\s*(let|const)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s+of\s+document\.querySelectorAll\s*\()").unwrap()
     });
     let header = HEADER.captures(source)?;
-    if function.is_none() && &header[1] != "const" {
+    if !box_sizing && &header[1] != "const" {
         return None;
     }
     let binding = header.get(2)?.as_str();
-    const RESERVED: &str =
-        "document arguments eval await break case catch class const continue debugger \
-        default delete do else enum export extends false finally for function if implements import \
-        in instanceof interface let new null package private protected public return static super \
-        switch this throw true try typeof var void while with yield";
-    if RESERVED
-        .split_ascii_whitespace()
-        .any(|word| word == binding || Some(word) == function)
-    {
+    if !binding_name(binding) {
         return None;
     }
     let (selector, tail) = parse_string_lit(&source[header[0].len()..])?;
@@ -460,6 +476,7 @@ fn class_loop<'a>(
     if !class
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        || (box_sizing && class.starts_with(crate::reading::BEFORE_CLASS))
         || doc.rules.iter().any(Rule::reads_style)
     {
         return None;
@@ -467,9 +484,45 @@ fn class_loop<'a>(
     Some((binding, selector, tail))
 }
 
+/// An inert marker on a div, read only by a literal attribute-presence test.
+pub fn guard_name(name: &str) -> bool {
+    name.contains('-')
+        && !name.starts_with("aria-")
+        && !name.starts_with("on")
+        && !name.starts_with("data-")
+        && name
+            .split('-')
+            .all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_lowercase()))
+}
+
+fn guarded_assignment<'a>(body: &'a str, binding: &str) -> Option<(Option<&'a str>, &'a str)> {
+    let body = skip_comments(body).ok()?;
+    let Some(rest) = body
+        .strip_prefix("if")
+        .and_then(|s| s.trim_start_matches(js_space).strip_prefix('('))
+    else {
+        return Some((None, body));
+    };
+    let args = rest
+        .trim_start_matches(js_space)
+        .strip_prefix('!')?
+        .trim_start_matches(js_space)
+        .strip_prefix(binding)?
+        .strip_prefix(".hasAttribute(")?;
+    let (name, rest) = parse_string_lit(args)?;
+    let assignment = rest
+        .trim_start_matches(js_space)
+        .strip_prefix(')')?
+        .trim_start_matches(js_space)
+        .strip_prefix(')')?
+        .trim_start_matches(js_space)
+        .strip_prefix('{')?;
+    guard_name(name).then_some((Some(name), skip_comments(assignment).ok()?))
+}
+
 // The pinned harness finishes loading on a later task. Both synchronous
 // checks in a load handler register their tests before that task runs.
-fn box_sizing_recheck(source: &str, function: &str, doc: &Document<'_>) -> Option<ParsedScript> {
+fn box_sizing_recheck(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
     fn check(source: &str) -> Option<(&str, &str)> {
         let args = skip_comments(source).ok()?.strip_prefix("checkLayout(")?;
         let (selector, rest) = parse_string_lit(args)?;
@@ -478,32 +531,54 @@ fn box_sizing_recheck(source: &str, function: &str, doc: &Document<'_>) -> Optio
             rest.trim_start_matches(js_space).strip_prefix(");")?,
         ))
     }
+    if !doc.stable_when_logging() {
+        return None;
+    }
     let (selector, rest) = check(source)?;
-    let (binding, query, rest) = class_loop(skip_comments(rest).ok()?, doc, Some(function))?;
+    let (binding, query, rest) = class_loop(skip_comments(rest).ok()?, doc, true)?;
     let body = rest
         .trim_start_matches(js_space)
         .strip_prefix("))")?
         .trim_start_matches(js_space)
         .strip_prefix('{')?;
-    let assignment = skip_comments(body)
-        .ok()?
+    let (guard, body) = guarded_assignment(body, binding)?;
+    let assignment = body
         .strip_prefix(binding)?
         .strip_prefix(".style.boxSizing")?
         .trim_start_matches(js_space)
         .strip_prefix('=')?;
     let (value, rest) = parse_string_lit(assignment)?;
     let end = rest.trim_start_matches(js_space).strip_prefix(';')?;
+    let end = if guard.is_some() {
+        skip_comments(end).ok()?.strip_prefix('}')?
+    } else {
+        end
+    };
     let (again, tail) = check(skip_comments(end).ok()?.strip_prefix('}')?)?;
-    if selector != query
-        || selector != again
-        || !skip_comments(tail).ok()?.is_empty()
-        || !matches!(value, "border-box" | "content-box")
+    if !skip_comments(tail).ok()?.is_empty() || !matches!(value, "border-box" | "content-box") {
+        return None;
+    }
+    let selectors = Selectors::recheck(selector, query, None)?;
+    let repeat = Selectors::recheck(again, query, guard)?;
+    let mut targets = doc.select_indices(&Selectors::parse(query).ok()?);
+    if targets.is_empty()
+        || targets.len() + 2 > MAX_ACTIONS
+        || targets != doc.select_indices(&selectors)
     {
         return None;
     }
-    let selectors = Selectors::parse(selector).ok()?;
-    let targets = doc.select_indices(&selectors);
-    if targets.is_empty() || targets.len() + 2 > MAX_ACTIONS {
+    if let Some(name) = guard {
+        if doc
+            .elements
+            .iter()
+            .enumerate()
+            .any(|(i, node)| node.attrs.contains_key(name) && targets.binary_search(&i).is_err())
+        {
+            return None;
+        }
+        targets.retain(|&i| !doc.elements[i].attrs.contains_key(name));
+    }
+    if targets.is_empty() || targets != doc.select_indices(&repeat) {
         return None;
     }
     let mut actions = vec![ScriptAction::Check {
@@ -516,12 +591,13 @@ fn box_sizing_recheck(source: &str, function: &str, doc: &Document<'_>) -> Optio
         value: value.into(),
     }));
     actions.push(ScriptAction::Check {
-        selectors: Selectors::parse(again).ok()?,
+        selectors: repeat,
         done: true,
     });
     Some(ParsedScript {
         actions,
         has_done_call: false,
+        guard: guard.map(str::to_owned),
     })
 }
 
@@ -604,7 +680,7 @@ fn size_loop<'a>(
     doc: &Document<'_>,
     actions: &mut Vec<ScriptAction>,
 ) -> Option<(&'a str, &'a str)> {
-    let (binding, selector, tail) = class_loop(source, doc, None)?;
+    let (binding, selector, tail) = class_loop(source, doc, false)?;
     let indices = doc.select_indices(&Selectors::parse(selector).ok()?);
     if indices.is_empty() {
         return None;
@@ -664,6 +740,7 @@ fn parse_mutation_body(
                 },
             ],
             has_done_call: false,
+            guard: None,
         });
     }
     let mut vars: BTreeMap<String, ElementRef> = BTreeMap::new();
@@ -943,6 +1020,7 @@ fn parse_mutation_body(
     Ok(ParsedScript {
         actions,
         has_done_call,
+        guard: None,
     })
 }
 
@@ -978,7 +1056,7 @@ pub fn parse_onload_fn_call(attr: &str) -> Option<(String, bool)> {
     let call = inner.strip_suffix(')')?;
     let (name, args) = call.rsplit_once('(')?;
     let name = name.trim_matches(js_space);
-    if !args.trim_matches(js_space).is_empty() || !is_ident(name) || name == "checkLayout" {
+    if !args.trim_matches(js_space).is_empty() || !global_function_name(name) {
         return None;
     }
     Some((name.to_owned(), waits_fonts))

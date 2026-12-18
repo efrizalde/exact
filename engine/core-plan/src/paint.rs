@@ -196,6 +196,15 @@ pub struct PaintInputs<'a> {
 }
 
 impl PaintInputs<'_> {
+    fn set_anims(&mut self, exit: bool, owned: Option<AnimList>) {
+        if exit {
+            self.exit_anims = &[];
+            self.owned_exit_anims = owned;
+        } else {
+            self.enter_anims = &[];
+            self.owned_enter_anims = owned;
+        }
+    }
     pub fn symbol(&self, kind: u32) -> (u32, &[[u32; 3]]) {
         use exact_schema::SymbolRendering;
         if kind != 2 {
@@ -233,12 +242,6 @@ impl PartialEq for PaintOp {
 }
 impl Eq for PaintOp {}
 
-fn background(out: &mut PaintInputs, pair: [u32; 2], _: [u32; 2], _: Basis) {
-    out.background = pair;
-}
-fn border(out: &mut PaintInputs, pair: [u32; 2], [side, _]: [u32; 2], _: Basis) {
-    out.borders[side as usize] = Some(pair);
-}
 fn border_current(out: &mut PaintInputs, _: [u32; 2], [side, _]: [u32; 2], _: Basis) {
     out.borders[side as usize] = None;
     out.roles[side as usize + 1] = 0;
@@ -260,15 +263,6 @@ fn accent_border(out: &mut PaintInputs, pair: [u32; 2], [side, _]: [u32; 2], _: 
     {
         out.accent |= 2 << side;
     }
-}
-fn colour_role(out: &mut PaintInputs, data: [u32; 2], [slot, _]: [u32; 2], _: Basis) {
-    out.roles[slot as usize] = data[0] as u8;
-}
-fn object_fit(out: &mut PaintInputs, data: [u32; 2], _: [u32; 2], _: Basis) {
-    out.object_fit = data[0];
-}
-fn tint_pair(out: &mut PaintInputs, pair: [u32; 2], _: [u32; 2], _: Basis) {
-    out.tint = Some(Tint::Pair(pair));
 }
 fn corner_points(out: &mut PaintInputs, bits: [u32; 2], [i, _]: [u32; 2], _: Basis) {
     out.corners[i as usize] = [f32::from_bits(bits[0]); 2];
@@ -297,6 +291,40 @@ macro_rules! scalar {
                     out.$name = ($decode)(bits);
                 },
             )
+        }
+    };
+}
+
+macro_rules! pair {
+    ($name:ident, $field:ident, $decode:expr) => {
+        pub fn $name(pair: [u32; 2]) -> Self {
+            Self::new(
+                PaintField::$field,
+                PaintValue::Pair(pair),
+                |out, pair, _, _| out.$name = ($decode)(pair),
+            )
+        }
+    };
+}
+
+macro_rules! vector_color {
+    ($name:ident, $field:ident) => {
+        pub fn $name(color: VectorColor) -> Self {
+            let (value, apply): (PaintValue, Apply) = match color {
+                VectorColor::None => (PaintValue::None, |p, _, _, _| {
+                    p.$name = Some(VectorColor::None)
+                }),
+                VectorColor::Current => (PaintValue::Current, |p, _, _, _| {
+                    p.$name = Some(VectorColor::Current)
+                }),
+                VectorColor::Pair(pair) => (PaintValue::Pair(pair), |p, pair, _, _| {
+                    p.$name = Some(VectorColor::Pair(pair))
+                }),
+                VectorColor::Role(role) => (PaintValue::Role(role), |p, v, _, _| {
+                    p.$name = Some(VectorColor::Role(v[0] as u8))
+                }),
+            };
+            Self::new(PaintField::$field, value, apply)
         }
     };
 }
@@ -334,11 +362,11 @@ impl PaintOp {
     scalar!(color_scheme, ColorScheme, Fit, |n| Some(n as u8));
 
     pub fn z_index(value: Option<i32>) -> Self {
-        Self {
-            field: PaintField::ZIndex,
-            value: PaintValue::Index(value),
-            apply: |out, [bits, present], _, _| out.z_index = (present != 0).then_some(bits as i32),
-        }
+        Self::new(
+            PaintField::ZIndex,
+            PaintValue::Index(value),
+            |out, [bits, present], _, _| out.z_index = (present != 0).then_some(bits as i32),
+        )
     }
 
     #[cfg(any(not(exact_core_product), exact_vectors))]
@@ -352,11 +380,24 @@ impl PaintOp {
         }
     }
 
-    pub fn background(pair: [u32; 2]) -> Self {
-        Self::new(PaintField::Background, PaintValue::Pair(pair), background)
-    }
+    pair!(background, Background, core::convert::identity);
+    pair!(glass_tint, GlassTint, Some);
+    pair!(press_background_color, PressBackgroundColor, Some);
+    pair!(translate, Translate, |p: [u32; 2]| Some(
+        p.map(f32::from_bits)
+    ));
+    pair!(translate_percent, TranslatePercent, |p: [u32; 2]| Some(
+        p.map(f32::from_bits)
+    ));
+    vector_color!(fill, Fill);
+    vector_color!(stroke, Stroke);
+
     pub fn border(side: u8, pair: [u32; 2]) -> Self {
-        Self::new(PaintField::Border(side), PaintValue::Pair(pair), border)
+        Self::new(
+            PaintField::Border(side),
+            PaintValue::Pair(pair),
+            |out, pair, [s, _], _| out.borders[s as usize] = Some(pair),
+        )
     }
     /// A literal link keeps the pair of a role the platform draws in the accent,
     /// so a host can still follow the tint of the view it paints.
@@ -381,49 +422,19 @@ impl PaintOp {
             border_current,
         )
     }
-    pub fn fill(color: VectorColor) -> Self {
-        let (value, apply): (PaintValue, Apply) = match color {
-            VectorColor::None => (PaintValue::None, |p, _, _, _| {
-                p.fill = Some(VectorColor::None)
-            }),
-            VectorColor::Current => (PaintValue::Current, |p, _, _, _| {
-                p.fill = Some(VectorColor::Current)
-            }),
-            VectorColor::Pair(pair) => (PaintValue::Pair(pair), |p, pair, _, _| {
-                p.fill = Some(VectorColor::Pair(pair))
-            }),
-            VectorColor::Role(role) => (PaintValue::Role(role), |p, v, _, _| {
-                p.fill = Some(VectorColor::Role(v[0] as u8))
-            }),
-        };
-        Self::new(PaintField::Fill, value, apply)
-    }
-    pub fn stroke(color: VectorColor) -> Self {
-        let (value, apply): (PaintValue, Apply) = match color {
-            VectorColor::None => (PaintValue::None, |p, _, _, _| {
-                p.stroke = Some(VectorColor::None)
-            }),
-            VectorColor::Current => (PaintValue::Current, |p, _, _, _| {
-                p.stroke = Some(VectorColor::Current)
-            }),
-            VectorColor::Pair(pair) => (PaintValue::Pair(pair), |p, pair, _, _| {
-                p.stroke = Some(VectorColor::Pair(pair))
-            }),
-            VectorColor::Role(role) => (PaintValue::Role(role), |p, v, _, _| {
-                p.stroke = Some(VectorColor::Role(v[0] as u8))
-            }),
-        };
-        Self::new(PaintField::Stroke, value, apply)
-    }
     pub fn role(field: PaintField, role: u8) -> Self {
-        Self::new(field, PaintValue::Role(role), colour_role)
+        Self::new(field, PaintValue::Role(role), |out, d, [s, _], _| {
+            out.roles[s as usize] = d[0] as u8
+        })
     }
     pub fn tint(tint: Tint) -> Self {
         let (value, apply): (PaintValue, Apply) = match tint {
             Tint::Current => (PaintValue::Current, |p, _, _, _| {
                 p.tint = Some(Tint::Current)
             }),
-            Tint::Pair(pair) => (PaintValue::Pair(pair), tint_pair),
+            Tint::Pair(pair) => (PaintValue::Pair(pair), |p, pair, _, _| {
+                p.tint = Some(Tint::Pair(pair))
+            }),
             Tint::Role(role) => (PaintValue::Role(role), |p, v, _, _| {
                 p.tint = Some(Tint::Role(v[0] as u8))
             }),
@@ -431,7 +442,11 @@ impl PaintOp {
         Self::new(PaintField::Tint, value, apply)
     }
     pub fn fit(value: u32) -> Self {
-        Self::new(PaintField::ObjectFit, PaintValue::Fit(value), object_fit)
+        Self::new(
+            PaintField::ObjectFit,
+            PaintValue::Fit(value),
+            |out, d, _, _| out.object_fit = d[0],
+        )
     }
     fn corner(i: u8, value: PaintValue, apply: Apply) -> Self {
         Self::new(PaintField::Corner(i), value, apply)
@@ -449,30 +464,10 @@ impl PaintOp {
     pub fn percent(i: u8, n: u32) -> Self {
         Self::corner(i, PaintValue::Percent(n), corner_percent)
     }
-    pub fn translate(pair: [u32; 2]) -> Self {
-        Self {
-            field: PaintField::Translate,
-            value: PaintValue::Pair(pair),
-            apply: |out, pair, _, _| {
-                out.translate = Some([f32::from_bits(pair[0]), f32::from_bits(pair[1])]);
-            },
-        }
-    }
-    pub fn translate_percent(pair: [u32; 2]) -> Self {
-        Self {
-            field: PaintField::TranslatePercent,
-            value: PaintValue::Pair(pair),
-            apply: |out, pair, _, _| {
-                out.translate_percent = Some([f32::from_bits(pair[0]), f32::from_bits(pair[1])]);
-            },
-        }
-    }
     pub fn clear_rotation() -> Self {
-        Self {
-            field: PaintField::Rotate,
-            value: PaintValue::None,
-            apply: |out, _, _, _| out.rotation = Some(Rotation::Clear),
-        }
+        Self::new(PaintField::Rotate, PaintValue::None, |out, _, _, _| {
+            out.rotation = Some(Rotation::Clear)
+        })
     }
     pub fn rotation(axis: [u32; 3], degrees: u32) -> Self {
         Self {
@@ -505,18 +500,18 @@ impl PaintOp {
         }
     }
     pub fn skip_transition(layout: bool) -> Self {
-        Self {
-            field: PaintField::Transition,
-            value: PaintValue::Fit(layout.into()),
-            apply: |out, [layout, _], _, _| out.skip_transition[usize::from(layout != 0)] = true,
-        }
+        Self::new(
+            PaintField::Transition,
+            PaintValue::Fit(layout.into()),
+            |out, [layout, _], _, _| out.skip_transition[usize::from(layout != 0)] = true,
+        )
     }
     pub fn layout_duration(bits: u32) -> Self {
-        Self {
-            field: PaintField::Transition,
-            value: PaintValue::Points(bits),
-            apply: |out, [bits, _], _, _| out.layout_duration = Some(f32::from_bits(bits)),
-        }
+        Self::new(
+            PaintField::Transition,
+            PaintValue::Points(bits),
+            |out, [bits, _], _, _| out.layout_duration = Some(f32::from_bits(bits)),
+        )
     }
     pub fn accent_color(accent: ScopeColor) -> Self {
         let (value, apply): (PaintValue, Apply) = match accent {
@@ -543,20 +538,6 @@ impl PaintOp {
             },
         }
     }
-    pub fn glass_tint(pair: [u32; 2]) -> Self {
-        Self {
-            field: PaintField::GlassTint,
-            value: PaintValue::Pair(pair),
-            apply: |out, pair, _, _| out.glass_tint = Some(pair),
-        }
-    }
-    pub fn press_background_color(pair: [u32; 2]) -> Self {
-        Self {
-            field: PaintField::PressBackgroundColor,
-            value: PaintValue::Pair(pair),
-            apply: |out, pair, _, _| out.press_background_color = Some(pair),
-        }
-    }
 }
 
 enum Op {
@@ -577,15 +558,10 @@ struct Scalar {
 }
 
 enum Source {
-    Fixed(Op),
-    Choice(u16, core::ops::Range<usize>),
-    Dynamic {
-        ordinal: u16,
-    },
-    InlineTranslate {
-        ordinal: u16,
-        kind: InlineTranslateKind,
-    },
+    Fixed(u32),
+    Choice(u16, core::ops::Range<u32>, u32),
+    Dynamic(u16),
+    InlineTranslate(u16, InlineTranslateKind),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -610,37 +586,18 @@ impl Op {
         match declaration {
             Declaration::Paint(op) => {
                 let mut detail = match op.field {
-                    PaintField::Background
-                    | PaintField::ObjectFit
-                    | PaintField::SymbolRendering
-                    | PaintField::Tint
-                    | PaintField::ZIndex
-                    | PaintField::Opacity
-                    | PaintField::Fill
-                    | PaintField::Stroke
-                    | PaintField::Translate
-                    | PaintField::TranslatePercent
-                    | PaintField::TranslateZ
-                    | PaintField::ForegroundBlur
-                    | PaintField::PressHaptic
-                    | PaintField::Scale
-                    | PaintField::Rotate
-                    | PaintField::Transition
-                    | PaintField::TransformOrigin
-                    | PaintField::ColorScheme
-                    | PaintField::AccentColor
-                    | PaintField::CaretColor
-                    | PaintField::GlassTint
-                    | PaintField::ScrollEdgeEffect
-                    | PaintField::PressOpacity
-                    | PaintField::PressOpacityTo
-                    | PaintField::PressScale
-                    | PaintField::PressBackgroundColor
-                    | PaintField::ScrollEdgeHidden => [0; 2],
                     #[cfg(any(not(exact_core_product), exact_vectors))]
                     PaintField::VectorMetric(i) if i < 3 => [u32::from(i), 0],
                     PaintField::Border(i) | PaintField::Corner(i) if i < 4 => [u32::from(i), 0],
-                    _ => return None,
+                    PaintField::VectorMetric(_)
+                    | PaintField::Border(_)
+                    | PaintField::Corner(_)
+                    | PaintField::SymbolPalette
+                    | PaintField::Shadows
+                    | PaintField::Gradient
+                    | PaintField::Animation
+                    | PaintField::ExitAnimation => return None,
+                    _ => [0; 2],
                 };
                 let value = match op.value {
                     PaintValue::None | PaintValue::Current => [0; 2],
@@ -767,7 +724,7 @@ pub struct PaintRows {
     starts: Box<[usize]>,
     sources: Box<[Source]>,
     ops: Box<[Op]>,
-    regional: BTreeMap<(u32, u16), Choices>,
+    regional: Option<Box<Regional>>,
     dynamic: Option<Box<DynamicPaint>>,
     read: for<'a> fn(
         &'a PaintRows,
@@ -905,12 +862,8 @@ impl PaintRows {
         field: u16,
         value: &exact_plan::Value,
     ) -> Option<u32> {
-        if let Some(map) = self.regional.get(&(declaration, field)) {
-            return match value {
-                exact_plan::Value::Option(None) => map.none,
-                exact_plan::Value::Number(n) => map.numbers.get(&n.to_bits()).copied(),
-                s => s.as_str().and_then(|s| map.strings.get(s).copied()),
-            };
+        if let Some((keys, range)) = self.regional_choices(declaration, field) {
+            return keys.index(range, value);
         }
         self.dynamic
             .as_ref()?
@@ -988,18 +941,16 @@ fn read<'a, const BOUND: bool>(
     for source in entries {
         work.count(|c| c.entries_compared += 1);
         let op = match source {
-            Source::Fixed(op) => op,
-            Source::Choice(key, choices) if BOUND => {
-                let Some(op) = row
-                    .properties
-                    .style_choice(*key)
-                    .and_then(|i| rows.ops[choices.clone()].get(i as usize))
-                else {
+            Source::Fixed(i) => &rows.ops[*i as usize],
+            Source::Choice(ordinal, range, _) if BOUND => {
+                let Some(op) = row.properties.style_choice(*ordinal).and_then(|i| {
+                    rows.ops[range.start as usize..range.end as usize].get(i as usize)
+                }) else {
                     continue;
                 };
                 op
             }
-            Source::Dynamic { ordinal } if BOUND => {
+            Source::Dynamic(ordinal) if BOUND => {
                 let Some(i) = row.properties.style_choice(*ordinal) else {
                     continue;
                 };
@@ -1015,60 +966,29 @@ fn read<'a, const BOUND: bool>(
                     }
                     Some(Op::Palette(p)) => out.symbol_palette = Some(p.clone()),
                     Some(Op::Gradient(g)) => out.gradient = g.clone(),
-                    Some(Op::Shadows(s)) => {
-                        let s = s.clone();
-                        drop(ops);
-                        out.owned_shadows = Some(s);
-                    }
-                    Some(Op::Anims(a)) => {
-                        let a = a.clone();
-                        drop(ops);
-                        if a.is_exit() {
-                            out.exit_anims = &[];
-                            out.owned_exit_anims = Some(a);
-                        } else {
-                            out.enter_anims = &[];
-                            out.owned_enter_anims = Some(a);
-                        }
-                    }
-                    Some(Op::ClearAnims(exit)) => {
-                        let exit = *exit;
-                        drop(ops);
-                        if exit {
-                            out.exit_anims = &[];
-                            out.owned_exit_anims = None;
-                        } else {
-                            out.enter_anims = &[];
-                            out.owned_enter_anims = None;
-                        }
-                    }
+                    Some(Op::Shadows(s)) => out.owned_shadows = Some(s.clone()),
+                    Some(Op::Anims(a)) => out.set_anims(a.is_exit(), Some(a.clone())),
+                    Some(Op::ClearAnims(exit)) => out.set_anims(*exit, None),
                     _ => {}
                 }
                 continue;
             }
-            Source::InlineTranslate { ordinal, kind } if BOUND => {
-                match kind {
-                    InlineTranslateKind::Translate => {
-                        if let Some(pair) = row.properties.style_choice_pair(*ordinal) {
-                            out.translate =
-                                Some([f32::from_bits(pair[0]), f32::from_bits(pair[1])]);
-                        }
+            Source::InlineTranslate(ordinal, kind) if BOUND => {
+                if *kind == InlineTranslateKind::TranslateZ {
+                    if let Some(bits) = row.properties.style_choice(*ordinal) {
+                        out.translate_z = Some(f32::from_bits(bits));
                     }
-                    InlineTranslateKind::TranslatePercent => {
-                        if let Some(pair) = row.properties.style_choice_pair(*ordinal) {
-                            out.translate_percent =
-                                Some([f32::from_bits(pair[0]), f32::from_bits(pair[1])]);
-                        }
-                    }
-                    InlineTranslateKind::TranslateZ => {
-                        if let Some(bits) = row.properties.style_choice(*ordinal) {
-                            out.translate_z = Some(f32::from_bits(bits));
-                        }
+                } else if let Some(pair) = row.properties.style_choice_pair(*ordinal) {
+                    let value = Some(pair.map(f32::from_bits));
+                    if *kind == InlineTranslateKind::Translate {
+                        out.translate = value;
+                    } else {
+                        out.translate_percent = value;
                     }
                 }
                 continue;
             }
-            Source::Choice(..) | Source::Dynamic { .. } | Source::InlineTranslate { .. } => {
+            Source::Choice(..) | Source::Dynamic(..) | Source::InlineTranslate(..) => {
                 unreachable!("fixed paint contains only literals")
             }
         };
@@ -1078,15 +998,7 @@ fn read<'a, const BOUND: bool>(
             Op::Gradient(g) => out.gradient = g.clone(),
             Op::Shadows(s) => (s.read)(s, &mut out),
             Op::Anims(a) => (a.read)(a, &mut out),
-            Op::ClearAnims(exit) => {
-                if *exit {
-                    out.exit_anims = &[];
-                    out.owned_exit_anims = None;
-                } else {
-                    out.enter_anims = &[];
-                    out.owned_enter_anims = None;
-                }
-            }
+            Op::ClearAnims(exit) => out.set_anims(*exit, None),
             Op::Empty => {}
         }
     }
@@ -1095,7 +1007,22 @@ fn read<'a, const BOUND: bool>(
 
 type Literal<'a> = exact_core::style_ir::literal::Literal<'a>;
 
+#[derive(Default)]
+struct Regional {
+    choices: Vec<Choices>,
+    keys: Keys,
+}
 impl PaintRows {
+    fn regional_choices(&self, declaration: u32, field: u16) -> Option<(&Keys, &Choices)> {
+        let regional = self.regional.as_ref()?;
+        self.sources(declaration)?.iter().find_map(|s| match *s {
+            Source::Choice(ordinal, _, at) if ordinal == field => {
+                Some((&regional.keys, regional.choices.get(at as usize)?))
+            }
+            _ => None,
+        })
+    }
+
     fn sources(&self, id: u32) -> Option<&[Source]> {
         let &[start, end] = self.starts.get(id as usize..)?.first_chunk::<2>()?;
         (start != end).then(|| &self.sources[start..end])
@@ -1105,11 +1032,13 @@ impl PaintRows {
         let reads = |op: &Op| matches!(op, Op::RootScalar(_));
         self.sources(id).is_some_and(|sources| {
             sources.iter().any(|source| match source {
-                Source::Fixed(op) => reads(op),
-                Source::Choice(_, ops) => self.ops[ops.clone()].iter().any(reads),
-                Source::Dynamic { ordinal } => crate::vocab::StyleId::from_bit(u32::from(*ordinal))
+                Source::Fixed(i) => reads(&self.ops[*i as usize]),
+                Source::Choice(_, range, _) => self.ops[range.start as usize..range.end as usize]
+                    .iter()
+                    .any(reads),
+                Source::Dynamic(ordinal) => crate::vocab::StyleId::from_bit(u32::from(*ordinal))
                     .is_some_and(|id| matches!(field(id.name()), Some(PaintField::Corner(_)))),
-                Source::InlineTranslate { .. } => false,
+                Source::InlineTranslate(..) => false,
             })
         })
     }
@@ -1134,7 +1063,7 @@ impl PaintRows {
         });
     }
     pub(crate) fn has_regional(&self) -> bool {
-        !self.regional.is_empty() || self.dynamic.is_some()
+        self.regional.is_some() || self.dynamic.is_some()
     }
 
     pub(crate) fn regional_choice(
@@ -1144,13 +1073,12 @@ impl PaintRows {
         ordinal: u16,
         value: Literal<'_>,
     ) -> Option<u32> {
-        if let Some(choices) = self.regional.get(&(declaration, ordinal)) {
+        if let Some((keys, range)) = self.regional_choices(declaration, ordinal) {
             return match value {
-                Literal::Number(n) => choices.numbers.get(&n.to_bits()),
-                Literal::Str(s) => choices.strings.get(s),
+                Literal::Number(n) => keys.number(range, n),
+                Literal::Str(s) => keys.string(range, s),
                 Literal::Bool(_) => None,
-            }
-            .copied();
+            };
         }
         let val = match value {
             Literal::Number(n) => exact_plan::Value::Number(n),
@@ -1162,13 +1090,11 @@ impl PaintRows {
             .intern(plan, declaration, ordinal, &val)
     }
 }
-#[derive(Default)]
-struct Choices {
-    none: Option<u32>,
-    numbers: BTreeMap<u64, u32>,
-    strings: BTreeMap<String, u32>,
-}
-impl crate::BoundStyle for Choices {
+#[path = "paint_choices.rs"]
+mod choice;
+use choice::{Choices, Keys};
+
+impl crate::BoundStyle for (Keys, Choices) {
     fn publish(
         &self,
         _: &Plan,
@@ -1183,13 +1109,11 @@ impl crate::BoundStyle for Choices {
         let exact_core::scene_delta::Field::HostStyle(field) = field else {
             return Err(exact_core::CoreFault::InvalidPlan);
         };
-        let index = match value {
-            exact_plan::Value::Option(None) => self.none.as_ref(),
-            exact_plan::Value::Number(n) => self.numbers.get(&n.to_bits()),
-            s => s.as_str().and_then(|s| self.strings.get(s)),
-        }
-        .ok_or(exact_core::CoreFault::InvalidPlan)?;
-        turn.set_style_choice(site, field, *index)
+        let index = self
+            .0
+            .index(&self.1, value)
+            .ok_or(exact_core::CoreFault::InvalidPlan)?;
+        turn.set_style_choice(site, field, index)
     }
 }
 
@@ -1230,59 +1154,14 @@ impl crate::BoundStyle for DynamicChoice {
         turn.set_style_choice(site, ordinal, idx)
     }
 }
-fn choices<const ROWS: u32>(
-    p: &Plan,
-    b: &exact_plan::BindingsRow,
-    parse: StyleLink,
-    ops: &mut Vec<Op>,
-    index_literals: bool,
-) -> Option<Choices> {
-    let mut keys = Choices::default();
-    let mut declarations = Vec::new();
-    for (v, d) in crate::guarded_forms::<ROWS>(p, b, parse)? {
-        // Equivalent input spellings select the same published row.
-        let i = declarations
-            .iter()
-            .position(|op| op == &d)
-            .unwrap_or_else(|| {
-                declarations.push(d);
-                declarations.len() - 1
-            });
-        if !index_literals {
-            continue;
-        }
-        let i = u32::try_from(i).ok()?;
-        match v {
-            exact_plan::Value::Option(None) => keys.none = Some(i),
-            exact_plan::Value::Number(n) => {
-                keys.numbers.insert(n.to_bits(), i);
-            }
-            s => {
-                let raw = s.as_str()?;
-                keys.strings.insert(raw.to_owned(), i);
-                if let Some(resolved) = crate::theme::fixed_literal(p, raw) {
-                    keys.strings.entry(resolved.to_owned()).or_insert(i);
-                }
-            }
-        }
-    }
-    let start = ops.len();
-    for declaration in declarations {
-        let Some(op) = Op::from(declaration) else {
-            ops.truncate(start);
-            return None;
-        };
-        ops.push(op);
-    }
-    Some(keys)
-}
 fn bind<const ROWS: u32>(
     p: &Plan,
     b: &exact_plan::BindingsRow,
     parse: StyleLink,
 ) -> Option<Box<dyn crate::BoundStyle>> {
-    let keys = choices::<ROWS>(p, b, parse, &mut Vec::new(), true)?;
-    Some(Box::new(keys))
+    let mut keys = Keys::default();
+    let (range, _) = keys.add::<ROWS>(p, b, parse, true)?;
+    Some(Box::new((keys, range)))
 }
 
 fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
@@ -1317,54 +1196,70 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     let mut starts = Vec::new();
     let mut sources = Vec::new();
     let mut ops = Vec::new();
-    let mut regional = BTreeMap::new();
+    let mut regional = Regional::default();
     let mut winners = Vec::<(u16, Source)>::new();
-    let mut previous = None::<(exact_plan::BindingsRow, core::ops::Range<usize>)>;
+    let mut fixed = BTreeMap::new();
+    let mut bound = BTreeMap::new();
     let mut declarations = 0;
     let mut dynamic = None::<Box<DynamicPaint>>;
     let mut scoped = false;
+    let mounted = !p.regions.is_empty();
     for (i, node) in p.nodes.iter().enumerate() {
         for id in node.bindings.iter() {
             let b = p.binding(id);
             // The table says which rows are read: one with no unit has no literal made
             // of it, and no parser is asked about it.
-            if b.kind != BindingKind::Style || crate::support::unread_style::<ROWS>(b.id) {
+            if b.kind != BindingKind::Style
+                || crate::support::unread_style::<ROWS>(b.id)
+                || matches!(
+                    crate::support::binding(b.kind, b.id),
+                    Some(crate::support::Lower::Style(_))
+                )
+            {
                 continue;
             }
             scoped |= b.id == crate::vocab::StyleId::ColorScheme as u16
                 || b.id == crate::vocab::StyleId::AccentColor as u16;
+            let key = (b.id, b.written, b.expr.offset, b.expr.len);
             let source = if let Some(v) = crate::literal_value(p, &b) {
-                let resolved = v
-                    .as_str()
-                    .and_then(|name| crate::theme::any_token(p, name))
-                    .map(exact_plan::Value::str);
-                let effective = resolved.as_ref().unwrap_or(&v);
-                metric
-                    .zip(column)
-                    .and_then(|(m, col)| m(p, &b, effective, col))
-                    .or_else(|| parse(p, &b, effective))
-                    .and_then(Op::from)
+                fixed
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let resolved = v
+                            .as_str()
+                            .and_then(|name| crate::theme::any_token(p, name))
+                            .map(exact_plan::Value::str);
+                        let effective = resolved.as_ref().unwrap_or(&v);
+                        let op = metric
+                            .zip(column)
+                            .and_then(|(m, col)| m(p, &b, effective, col))
+                            .or_else(|| parse(p, &b, effective))
+                            .and_then(Op::from)?;
+                        let index = u32::try_from(ops.len()).ok()?;
+                        ops.push(op);
+                        Some(index)
+                    })
                     .map(Source::Fixed)
             } else if BOUND {
-                let mounted = node.arm.is_some() || !p.regions.is_empty();
-                // The plan interns expression bodies. Repeated bindings can share
-                // their operations, but each regional row needs its own lookup.
-                previous
-                    .as_ref()
-                    .filter(|(last, _)| !mounted && *last == b)
-                    .map(|(_, range)| range.clone())
-                    .or_else(|| {
-                        let start = ops.len();
-                        let keys = choices::<ROWS>(p, &b, parse, &mut ops, mounted)?;
-                        let range = start..ops.len();
-                        if mounted {
-                            regional.insert((i as u32, b.id), keys);
+                bound
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let (choices, choice_ops) =
+                            regional.keys.add::<ROWS>(p, &b, parse, mounted)?;
+                        let start = u32::try_from(ops.len()).ok()?;
+                        ops.extend(choice_ops);
+                        let end = u32::try_from(ops.len()).ok()?;
+                        let at = if mounted {
+                            let at = u32::try_from(regional.choices.len()).ok()?;
+                            regional.choices.push(choices);
+                            at
                         } else {
-                            previous = Some((b, range.clone()));
-                        }
-                        Some(range)
+                            u32::MAX
+                        };
+                        Some((start..end, at))
                     })
-                    .map(|range| Source::Choice(b.id, range))
+                    .clone()
+                    .map(|(range, at)| Source::Choice(b.id, range, at))
                     .or_else(|| {
                         if !DYNAMIC || !dynamic_paint::<ROWS>(p, &b) {
                             return None;
@@ -1378,14 +1273,10 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
                             })
                         });
                         dyn_paint.bindings.insert((i as u32, b.id), b);
-                        if let Some(kind) = inline_translate_kind(b.id) {
-                            Some(Source::InlineTranslate {
-                                ordinal: b.id,
-                                kind,
-                            })
-                        } else {
-                            Some(Source::Dynamic { ordinal: b.id })
-                        }
+                        Some(match inline_translate_kind(b.id) {
+                            Some(kind) => Source::InlineTranslate(b.id, kind),
+                            None => Source::Dynamic(b.id),
+                        })
                     })
             } else {
                 None
@@ -1397,7 +1288,9 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
                 }
             }
         }
-        winners.retain(|(_, s)| !matches!(s, Source::Fixed(Op::Empty | Op::ClearAnims(_))));
+        winners.retain(|(_, s)| {
+            !matches!(s, Source::Fixed(i) if matches!(ops[*i as usize], Op::Empty | Op::ClearAnims(_)))
+        });
         if !winners.is_empty() {
             if starts.is_empty() {
                 // Bound the initial reservation on plans with sparse paint.
@@ -1414,6 +1307,11 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         return None;
     }
     starts.push(sources.len());
+    let regional = (!regional.choices.is_empty()).then(|| {
+        regional.choices.shrink_to_fit();
+        regional.keys.compact();
+        Box::new(regional)
+    });
     Some(PaintRows {
         link_body: if ROWS & crate::ROOT_FONT != 0 {
             Some(PaintRows::link_body_paint)

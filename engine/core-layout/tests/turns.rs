@@ -18,20 +18,20 @@ mod heap {
         static ALLOCATED: Cell<usize> = const { Cell::new(0) };
     }
     thread_local! {
-        static WATCH: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        static WATCH: Cell<([usize; 2], usize)> = const { Cell::new(([0; 2], 0)) };
     }
 
     fn record_size(bytes: usize) {
-        let (size, count) = WATCH.get();
-        if bytes == size {
-            WATCH.set((size, count + 1));
+        let (sizes, count) = WATCH.get();
+        if sizes.contains(&bytes) {
+            WATCH.set((sizes, count + 1));
         }
     }
 
-    pub fn allocations_of_size<T>(size: usize, f: impl FnOnce() -> T) -> (T, usize) {
-        assert_eq!(WATCH.replace((size, 0)), (0, 0));
+    pub fn allocations_of_sizes<T>(sizes: [usize; 2], f: impl FnOnce() -> T) -> (T, usize) {
+        assert_eq!(WATCH.replace((sizes, 0)), ([0; 2], 0));
         let result = f();
-        (result, WATCH.replace((0, 0)).1)
+        (result, WATCH.replace(([0; 2], 0)).1)
     }
 
     struct Counted;
@@ -589,7 +589,8 @@ fn a_long_ascii_run_keeps_one_grapheme_table() {
         job.start(world.roots[0], space(390), world.solver).unwrap();
         let bytes = (scalars + 1) * std::mem::size_of::<usize>();
         let start = std::time::Instant::now();
-        let (tree, tables) = heap::allocations_of_size(bytes, || page::polled(&mut job, u32::MAX));
+        let (tree, tables) =
+            heap::allocations_of_sizes([bytes; 2], || page::polled(&mut job, u32::MAX));
         assert_eq!(
             tree.lines
                 .iter()
@@ -671,11 +672,12 @@ fn set_text_runs_rolls_back_and_commits_whole() {
 fn isolated_rows_reuse_question_storage_after_rollback() {
     let mut page = Page::new();
     let rows = page.leaves.len();
-    // Each row has one (solver, answer) pair, sized in incremental/observe.rs.
-    let bytes = if cfg!(target_pointer_width = "64") {
-        24
+    // Each row's child walk and a single ObservedEntry have the same size.
+    // The second size also catches CacheOverflow on 64-bit hosts.
+    let sizes = if usize::BITS == 64 {
+        [16, 24]
     } else {
-        16
+        [12, 16]
     };
     let mut previous = None;
     for units in [1, u32::MAX] {
@@ -684,10 +686,9 @@ fn isolated_rows_reuse_question_storage_after_rollback() {
             page.job.txn_set_leaf(node, Some(leaf(13)));
         }
         let (result, allocations) =
-            heap::allocations_of_size(bytes, || page.flush(units, usize::MAX).unwrap().unwrap());
+            heap::allocations_of_sizes(sizes, || page.flush(units, usize::MAX).unwrap().unwrap());
         assert_eq!((result.full_roots, result.short_circuits), (0, rows as u32));
-        // Only rollback needs one list per row. The flush reuses two more.
-        println!("{allocations} question-sized allocations for {rows} rows");
+        println!("{allocations} allocations of {sizes:?} bytes for {rows} rows");
         assert!(
             allocations <= rows + 2,
             "{allocations} allocations for {rows} rows"
@@ -734,4 +735,24 @@ fn equal_measured_leaves_finish_before_the_receipt_walk() {
             rolled_back(&mut page.job, units);
         }
     }
+}
+
+#[test]
+fn replacing_a_leaf_keeps_its_first_line_with_the_source() {
+    use exact_core::layout_seam::LayoutDriver;
+    let mut stage = Stage::new();
+    let before = stage.driver.state_text();
+    let slot = stage.texts[0];
+    let bytes = 3 * std::mem::size_of::<usize>();
+    stage.driver.begin();
+    stage.driver.set_text(slot, "warm the text edit").unwrap();
+    let (_, cells) = heap::allocations_of_sizes([bytes; 2], || {
+        for text in ["first replacement", "second replacement"] {
+            assert!(stage.driver.set_text(slot, text).unwrap());
+        }
+    });
+    assert_eq!(cells, 0, "separate first-line cells");
+    stage.flush(1);
+    while stage.driver.rollback_step(&mut Budget::new(1)).is_none() {}
+    assert_eq!(stage.driver.state_text(), before);
 }

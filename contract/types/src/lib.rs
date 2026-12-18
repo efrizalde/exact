@@ -48,6 +48,7 @@ mod literals;
 mod match_arms;
 mod media;
 mod mutations;
+pub mod native_view;
 mod owned;
 mod pages;
 pub use pages::page_status;
@@ -218,6 +219,7 @@ pub struct Shapes {
     /// The native modules' sends that answer nothing, by program-unique
     /// name: a statement naming one sends it (LLP 1133.004 D5).
     pub effects: std::collections::BTreeSet<String>,
+    view_events: BTreeMap<String, contract_syntax::ViewEvents>,
     /// Where `x.length` reads a record's field (`lists::LengthReads`).
     pub(crate) lengths: Arc<std::sync::Mutex<lists::LengthReads>>,
     /// Nominal shape resolved for each `base with { ... }` span (`records::RecordUpdateShapes`).
@@ -1130,6 +1132,7 @@ pub fn check_declarations(
 ) -> Result<Shapes, TypeError> {
     let mut shapes = Shapes {
         strings,
+        view_events: file.view_events.clone(),
         track_list_maxima: list_maximum::declared_in(file),
         ..Shapes::default()
     };

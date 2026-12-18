@@ -127,26 +127,62 @@ impl Baselines {
         }
     }
 
-    /// Horizontal self-alignment baseline measured from the physical top.
-    /// CSS Align 3 §9.1 synthesizes a missing or perpendicular baseline
-    /// from the border box using the container's dominant baseline.
-    pub fn horizontal(
+    /// A flex or grid container without a shared baseline exports the
+    /// baselines of its edge items. Only matching block progressions
+    /// can supply a line directly in the container's coordinates.
+    pub fn for_export(
         self,
-        container: WritingMode,
+        parent: WritingMode,
         item: WritingMode,
-        height: LayoutUnit,
-        last: bool,
-    ) -> LayoutUnit {
-        if !item.is_vertical() {
-            if let Some(offset) = self.for_alignment(last) {
-                return offset;
-            }
-        }
-        if container.is_vertical() {
-            LayoutUnit::from_raw(height.raw() / 2)
+        block: LayoutUnit,
+    ) -> [LayoutUnit; 2] {
+        let fallback = if parent.is_vertical() {
+            LayoutUnit::from_raw(block.raw() / 2)
         } else {
-            height
-        }
+            block
+        };
+        [false, true].map(|last| {
+            self.for_alignment(last)
+                .filter(|_| parent == item)
+                .unwrap_or(fallback)
+        })
+    }
+
+    /// Offset from the container's logical start and whether the group
+    /// aligns to its end. CSS Align 3 §9 pairs opposite preferences when
+    /// the items' lines progress in opposite directions.
+    pub fn in_axis(
+        self,
+        parent: Writing,
+        axis: usize,
+        item: WritingMode,
+        size: LayoutUnit,
+        last: bool,
+    ) -> (LayoutUnit, bool) {
+        let physical = axis ^ usize::from(parent.mode.is_vertical());
+        let reversed = parent.reversed_physical_axes()[physical];
+        let vertical = physical == 0;
+        let from_right = match item {
+            WritingMode::HorizontalTb => vertical && reversed,
+            WritingMode::VerticalRl | WritingMode::SidewaysRl => vertical,
+            WritingMode::VerticalLr | WritingMode::SidewaysLr => false,
+        };
+        let line = self
+            .for_alignment(last)
+            .filter(|_| vertical == item.is_vertical());
+        let offset = match line {
+            Some(b) if from_right => size - b,
+            Some(b) => b,
+            // Synthesize from the border box using the parent's dominant
+            // baseline. The alphabetic edges are the bottom and the left.
+            None if parent.mode.is_vertical() => LayoutUnit::from_raw(size.raw() / 2),
+            None if vertical => LayoutUnit::ZERO,
+            None => size,
+        };
+        (
+            if reversed { size - offset } else { offset },
+            last ^ reversed ^ from_right,
+        )
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -198,15 +234,54 @@ pub struct PositioningContainer {
     pub padding_box: LayoutRect,
     pub writing: Writing,
 }
+/// Inline and block extents do not depend on which edge is the start.
+#[inline]
+pub fn logical_size(writing: Writing, size: LayoutSize) -> [LayoutUnit; 2] {
+    if writing.mode.is_vertical() {
+        [size.height, size.width]
+    } else {
+        [size.width, size.height]
+    }
+}
+
+#[inline]
+pub fn physical_size(writing: Writing, [inline, block]: [LayoutUnit; 2]) -> LayoutSize {
+    let [width, height] = if writing.mode.is_vertical() {
+        [block, inline]
+    } else {
+        [inline, block]
+    };
+    LayoutSize { width, height }
+}
+
+#[inline]
+pub fn physical_sides([top, right, bottom, left]: [LayoutUnit; 4]) -> LayoutSides {
+    LayoutSides {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
 impl Writing {
-    /// The physical sides, as indices into top, right, bottom, left, that bound a logical
-    /// axis: 0 is the inline axis and 1 the block axis.
+    /// Physical low and high sides of the inline (0) or block (1) axis,
+    /// indexed into top, right, bottom, left.
     pub fn axis_sides(self, axis: usize) -> [usize; 2] {
         if axis == usize::from(self.mode.is_vertical()) {
             [3, 1]
         } else {
             [0, 2]
         }
+    }
+
+    /// The same indices ordered from logical start to logical end.
+    pub fn logical_sides(self, axis: usize) -> [usize; 2] {
+        let mut sides = self.axis_sides(axis);
+        if self.reversed_physical_axes()[axis ^ usize::from(self.mode.is_vertical())] {
+            sides.reverse();
+        }
+        sides
     }
 
     /// Whether each physical start side is the right or bottom side.
@@ -379,14 +454,21 @@ impl OutOfFlow {
 /// Counts rather than sticky flags: replacing one contribution preserves its siblings'.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SubtreeDeps {
-    pub percentage: [u64; 2],
-    pub calc: [u64; 2],
-    pub available_block: u64,
-    pub viewport: u64,
-    pub clearance: u64,
-    pub nan_lengths: u64,
+    pub percentage: [u32; 2],
+    pub calc: [u32; 2],
+    pub available_block: u32,
+    pub viewport: u32,
+    pub clearance: u32,
+    pub nan_lengths: u32,
 }
 impl SubtreeDeps {
+    /// Edges count as inline dependencies even when an orthogonal item
+    /// receives the containing block's inline size on its block axis.
+    pub fn reads_basis(&self, axis: usize, orthogonal_flow: bool) -> bool {
+        let reads = |a: usize| self.percentage[a] != 0 || self.calc[a] != 0;
+        reads(axis) || (axis == 1 && orthogonal_flow && reads(0))
+    }
+
     pub(crate) fn replace(&mut self, old: Self, new: Self) {
         for axis in 0..2 {
             self.percentage[axis] =
@@ -405,12 +487,14 @@ impl SubtreeDeps {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SubtreeHints {
     /// Default-deny count of nodes in this subtree not positively proven natural-height invariant.
-    pub unproven_natural_height: u64,
+    pub unproven_natural_height: u32,
     /// Count of nodes in this subtree whose inline intrinsic size can depend on block constraints.
-    pub intrinsic_depends_on_block: u64,
+    pub intrinsic_depends_on_block: u32,
     /// Purely node-local firewall flags (never summed across children in `replace`).
     pub node_flags: u8,
 }
+const _: () = assert!(core::mem::size_of::<SubtreeDeps>() <= 32);
+const _: () = assert!(core::mem::size_of::<SubtreeHints>() <= 12);
 impl SubtreeHints {
     pub const NODE_NO_OWN_INLINE_BASIS: u8 = 1 << 0;
     pub const NODE_FIXED_PX_INLINE: u8 = 1 << 1;

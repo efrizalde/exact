@@ -23,6 +23,61 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::*;
 
+fn check_quiet_turn(world: &World, host: &mut Host<'_>) {
+    use std::sync::atomic::Ordering;
+
+    let wakes = host.wakes();
+    let leases = &world.store.backend().leases;
+    let before = leases.load(Ordering::Relaxed);
+    let outbound = host.door.take_outbound();
+    assert!(outbound.sign_in.is_empty());
+    assert!(outbound.refresh.is_empty());
+    assert!(outbound.requests.is_empty());
+    assert!(outbound.calls.is_empty());
+    assert_eq!(leases.load(Ordering::Relaxed) - before, 1);
+    assert_eq!(host.wakes(), wakes);
+}
+
+#[test]
+fn seeded_an_edit_follows_the_store_once_for_all_outbound_queues() {
+    let world = World::new();
+    let mut host = world.launch();
+    host.settle();
+    host.press("sign-in");
+    host.post("draft", Some("Birch"));
+
+    check_quiet_turn(&world, &mut host);
+}
+
+#[test]
+fn seeded_a_writer_answer_releases_a_request_without_another_input() {
+    let world = World::with(|source| {
+        source
+            .replace("write notes.add", "write added = notes.add")
+            .replace(
+                "whoAmI() when ",
+                "whoAmI() when stamp > 1 && !pending(added) && ",
+            )
+    });
+    let mut host = world.launch();
+    host.settle();
+    host.press("sign-in");
+    assert!(host.sent.is_empty());
+    host.post("draft", Some("Birch"));
+    host.post("add", None);
+    let seen = host.wakes();
+    assert!(host.door.take_outbound().requests.is_empty());
+    host.wait_wake(seen);
+    let [request]: [_; 1] = host.door.take_outbound().requests.try_into().unwrap();
+    assert!(host.door.take_work().is_empty());
+    assert!(other(&world).sign_out().unwrap().ok);
+    assert_eq!(
+        host.door
+            .dispatch(&request, |_| panic!("sent after sign-out")),
+        Err(Verdict::StaleGeneration)
+    );
+}
+
 /// Alice signs in once.
 fn alice_signed_in(world: &World) {
     let mut host = world.launch();
@@ -264,7 +319,7 @@ fn seeded_a_pump_that_waits_for_a_held_credential_lease_stalls_the_host() {
     host.post("draft", Some("after the lease"));
     host.post("add", None);
     let began = Instant::now();
-    host.door.pump();
+    check_quiet_turn(&world, &mut host);
     returned_at_once(began.elapsed()).unwrap();
     assert!(!host.door.settled() && host.door.deadline().is_some());
     assert_eq!(
@@ -292,9 +347,9 @@ fn seeded_a_pump_that_waits_for_a_held_credential_lease_stalls_the_host() {
     let mut called = false;
     let delayed = host.door.dispatch(&who, |_| called = true);
     assert_eq!(delayed.err(), Some(Verdict::Delayed));
-    assert!(!called && host.door.take_work().is_empty());
+    assert!(!called && host.door.take_outbound().requests.is_empty());
     drop(held);
-    let [again]: [_; 1] = host.door.take_work().try_into().unwrap();
+    let [again]: [_; 1] = host.door.take_outbound().requests.try_into().unwrap();
     assert!(host.dispatch(&again).is_ok());
     let carried = host.last_bearer();
     assert_eq!(carried.as_deref(), Some(literal));
@@ -378,6 +433,21 @@ fn a_login_write_that_failed_leaves_the_engines_requests_live() {
         assert_eq!(delivered, Ok(Verdict::Accepted), "{press} {fail:?}");
     }
     assert_eq!(host.sent.len(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_childs_copy_of_the_lock_file_does_not_extend_a_credential_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path());
+    let lease = store.lease_within(Duration::ZERO).unwrap();
+    let _inherited = lease.lock.try_clone().unwrap();
+    assert!(matches!(
+        store.try_lease(),
+        Err(exact_secrets::SecretError::Busy)
+    ));
+    drop(lease);
+    store.try_lease().unwrap();
 }
 
 /// The lease, once a hook took it as another process would; dropping it lets it go.

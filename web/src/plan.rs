@@ -140,7 +140,8 @@ pub(crate) struct Facts {
     pub(crate) filtered_rows: Cell<bool>,
     pub(crate) range_selection: Cell<bool>,
     pub(crate) fixed_text_range: Cell<bool>,
-    pub(crate) fixed_buttons: Cell<bool>,
+    // Whether a fixed button range reads state, absent without such ranges.
+    pub(crate) fixed_buttons: Cell<Option<bool>>,
     pub(crate) range_prior: Cell<bool>,
     pub(crate) filtered_text: Cell<bool>,
     pub(crate) covered_regions: Cell<bool>,
@@ -216,6 +217,7 @@ pub(crate) struct Facts {
     pub(crate) keyed_resources: OnceCell<bool>,
     pub(crate) bound_split: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
+    pub(crate) has_tabpanel: OnceCell<bool>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: Rc<OnceCell<bool>>,
     pub(crate) url_input: Rc<[OnceCell<Option<crate::url_inputs::Input>>; 2]>,

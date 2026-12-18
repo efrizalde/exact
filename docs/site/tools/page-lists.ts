@@ -28,6 +28,33 @@ export function siteOverview(
   return `# ${info.name}\n\n> ${info.description}\n\n${whenToUse}\n\n${source}\n\n[sitemap.md](${origin}/sitemap.md) lists the same pages with each one's type, last change and prerequisites.\n\n${bySection(pages, mdUrl, p => `: ${p.description}`)}\n${footnote}`;
 }
 
+export const SITEMAP_SECTION_TYPES: Record<string, string> = {
+  Home: 'Overview',
+  'Get started': 'Tutorial',
+  Learn: 'Guide',
+  Platforms: 'Guide',
+  Core: 'Guide',
+  Modules: 'Guide',
+  Games: 'Guide',
+  Examples: 'Example',
+  Delivery: 'How-to',
+  Reference: 'Reference',
+  'CLI & config': 'Reference',
+  'Language & UI': 'Reference',
+  'Web & games': 'Reference',
+  'For AI agents': 'Reference',
+};
+
+export function checkSitemapSectionTypes(
+  sections: readonly string[],
+  types: Readonly<Record<string, string>> = SITEMAP_SECTION_TYPES,
+): void {
+  const untyped = [...new Set(sections)].filter(section => !Object.hasOwn(types, section));
+  if (untyped.length) {
+    throw new Error(`sitemap.md gives each page its section's type, and SITEMAP_SECTION_TYPES in tools/page-lists.ts has none for ${untyped.join(', ')}`);
+  }
+}
+
 export function versionOverview(
   pages: OverviewPage[],
   origin: string,

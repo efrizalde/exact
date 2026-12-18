@@ -3,7 +3,12 @@
 use super::*;
 
 impl swift_hooks::SwiftHooks {
-    pub(super) fn emit_scroll_positions(&self, out: &mut String) {
+    pub(super) fn emit_scroll_links(&self, out: &mut String) {
+        out.push_str(if self.typography {
+            "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self || type == PlainTypographyLabel.self }\n"
+        } else {
+            "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self }\n"
+        });
         if self.scroll && self.native_hints {
             out.push_str(include_str!("../../../swift/ScrollPosition.swift"));
             out.push_str(
@@ -114,11 +119,6 @@ pub(super) fn text_sources(
     controls
 }
 
-pub(super) const SLIDER_HOOKS: &str = "\
-@MainActor @inline(__always) func sliderViewType(_ view: SessionView, _ kind: UInt32) -> UIView.Type? { kind == SceneKind.range.rawValue ? SceneSlider.self : nil }
-@MainActor @inline(__always) func sliderFaceHook(_ view: SessionView, _ id: UInt32) { view.syncSliderFace(id) }
-";
-
 pub(super) const REFRESH_HOOKS: &str = "\
 @MainActor @inline(__always) func refreshFaceHook(_ view: SessionView, _ id: UInt32) { view.syncRefresh(id) }
 @MainActor @inline(__always) func flushPendingBeginRefreshingHook(_ view: SessionView) { view.flushPendingBeginRefreshing() }
@@ -139,10 +139,7 @@ pub(super) fn switch_hooks(colour_scopes: bool) -> String {
         "nil"
     };
     format!(
-        "@MainActor @inline(__always) func switchViewType(_ view: SessionView) -> UIView.Type? {{ SceneSwitch.self }}
-@MainActor @inline(__always) func makeSwitchViewHook(_ view: SessionView, _ type: UIView.Type) -> UIView? {{ guard type == SceneSwitch.self else {{ return nil }}; let s = SceneSwitch(); s.host = view; return s }}
-@MainActor @inline(__always) func switchFaceHook(_ view: SessionView, _ id: UInt32) {{ view.syncSwitchFace(id) }}
-extension SessionView {{ func switchAccent(_ snapshot: Snapshot, _ id: UInt32) -> UIColor? {{ {accent} }} }}
+        "extension SessionView {{ func switchAccent(_ snapshot: Snapshot, _ id: UInt32) -> UIColor? {{ {accent} }} }}
 "
     )
 }
@@ -155,7 +152,7 @@ pub(super) struct OptInHosts {
     pub slider: bool,
     pub switch_control: bool,
     pub file_picker: bool,
-    pub date_picker: bool,
+    pub date_picker: crate::selection::DatePickers,
     pub material: bool,
     pub box_shadow: bool,
     pub uses_transform: bool,
@@ -210,15 +207,21 @@ pub(super) fn select_opt_in_hosts(
     let slider = crate::selection::slider(plan, canvas, resident || dynamic_core);
     let switch_control = crate::selection::switch_control(plan, canvas, resident || dynamic_core);
     let file_picker = crate::selection::file_picker(plan, canvas, resident || dynamic_core);
-    let date_picker = crate::selection::date_picker(plan, canvas, resident || dynamic_core);
+    let date_picker = crate::selection::DatePickers::select(plan, canvas, resident || dynamic_core);
     for (selected, source) in [
         (native_views, "apple/native-views/NativeViewHost.swift"),
         (select_control, "apple/swift/Select.swift"),
         (slider, "apple/swift/Slider.swift"),
         (switch_control, "apple/swift/Switch.swift"),
+        (
+            file_picker || date_picker.day,
+            "apple/swift/PickerButton.swift",
+        ),
+        (file_picker, "apple/scene/PickedFiles.swift"),
         (file_picker, "apple/swift/FilePicker.swift"),
-        (date_picker, "apple/scene/PickerValue.swift"),
-        (date_picker, "apple/swift/DatePicker.swift"),
+        (date_picker.any(), "apple/scene/PickerValue.swift"),
+        (date_picker.day, "apple/swift/DatePicker.swift"),
+        (date_picker.time, "apple/swift/TimePicker.swift"),
     ] {
         if selected {
             sources.push(root().join(source));
@@ -358,7 +361,7 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub slider: bool,
     pub switch_control: bool,
     pub file_picker: bool,
-    pub date_picker: bool,
+    pub date_picker: crate::selection::DatePickers,
     pub material: bool,
     pub box_shadow: bool,
     pub transform: bool,
@@ -998,8 +1001,11 @@ fn link_and_finalize(
     if !ctx.file_picker && index.has_root("SceneFilePicker") {
         return Err("an app without file inputs reaches SceneFilePicker".into());
     }
-    if !ctx.date_picker && index.has_root("SceneDatePicker") {
-        return Err("an app without date or time inputs reaches SceneDatePicker".into());
+    if !ctx.date_picker.day && index.has_root("SceneDatePicker") {
+        return Err("an app without date inputs reaches SceneDatePicker".into());
+    }
+    if !ctx.date_picker.time && index.has_root("SceneTimePicker") {
+        return Err("an app without time inputs reaches SceneTimePicker".into());
     }
     if !ctx.video && !video_roots.is_empty() {
         return Err(format!("an app without video reaches {video_roots:?}; select VideoView.swift and AVFoundation only by use").into());

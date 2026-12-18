@@ -140,6 +140,54 @@ fn seeded_workspace_native_rules() {
     assert!(Command::new(&bin).status().unwrap().success());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "executes native AppKit layer, placement, key-listener and scroll-extent parity"]
+fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
+    use std::{fs, process::Command};
+    let text = include_str!("../swift/Text.swift");
+    let ap_start = text.find("/// Resolves the drawing appearance").unwrap();
+    let appearance = &text[ap_start..];
+    let links = include_str!("../src/links_optional.rs");
+    let key_start = links
+        .find("typealias MacKeyListeners = MacProjectionIndex<UInt32>")
+        .unwrap();
+    let key_end = links[key_start..].find("\n\"#,").unwrap();
+    let key_sync = &links[key_start..key_start + key_end];
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.swift");
+    fs::write(
+        &source,
+        [
+            include_str!("../swift/IdentifiedView.swift"),
+            include_str!("../swift/Borders.swift"),
+            include_str!("../swift/Controls.swift"),
+            include_str!("../swift/WorkspaceRules.swift"),
+            include_str!("../swift/Scroll.swift"),
+            include_str!("../swift/NoInspectorReader.swift"),
+            include_str!("../swift/SectionHeaders.swift"),
+            include_str!("../swift/GroupedLines.swift"),
+            include_str!("../swift/DocumentMotion.swift"),
+            include_str!("../swift/Applier.swift"),
+            appearance,
+            key_sync,
+            include_str!("HotPathParity.swift"),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let output = Command::new("xcrun")
+        .arg("swift")
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn seeded_workspace_requires_mounted_control_kinds() {
     let plan = contract::compile(r#"

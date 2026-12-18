@@ -74,7 +74,7 @@ pub use exact_session_api as api;
 
 use api::{send, Code, Op, Refused, Reply, Request};
 use exact_core_engine::{Compiled, CoreEngine};
-use exact_engine_api::{Arrival, Call, Calls, Engine, Event, Verdict};
+use exact_engine_api::{Arrival, Call, Calls, Engine, Event, TestClock, Verdict};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
 use std::collections::BTreeMap;
@@ -110,26 +110,30 @@ pub fn copy_app(from: &Path, to: &Path) -> io::Result<()> {
 pub trait Resolved {
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String>;
     fn state_schema(&self) -> Result<String, String>;
-    fn test_value(&self, _path: &str) -> Result<api::TestValue, String> {
-        Err("the engine cannot read authored test values".into())
+    /// Ordinary and collection-backed sessions read the same committed engine state.
+    fn read_engine(&self) -> Result<&CoreEngine, String> {
+        Err("this session cannot read the core engine".into())
     }
-    fn test_matches(&self, _path: &str, _comparison: &api::TestComparison) -> Result<(), String> {
-        Err("the engine cannot compare authored test values".into())
+    fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
+        test_value::read(self.read_engine()?, path)
     }
-    fn test_failure(&self, _work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
-        Err("the engine cannot read authored test failures".into())
+    fn test_matches(&self, path: &str, comparison: &api::TestComparison) -> Result<(), String> {
+        test_value::compare(self.read_engine()?, path, comparison)
+    }
+    fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
+        Ok(test_value::failure(self.read_engine()?, work))
     }
     fn screen(&self) -> Result<Vec<String>, String>;
     fn test_focus(&self) -> Result<Option<u32>, String> {
-        Err("this session cannot read field focus".into())
+        Ok(self.read_engine()?.authored_focus())
     }
     /// Read a mounted drag source without initiating a gesture.
-    fn drag_offer(&self, _node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
-        Err("this session cannot read mounted drag sources".into())
+    fn drag_offer(&self, node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
+        self.read_engine()?.offered(node)
     }
     /// The controls with this accessible name that a person could press now.
-    fn named(&self, _name: &str) -> Result<Vec<u32>, String> {
-        Err("the engine cannot find controls by name".into())
+    fn named(&self, name: &str) -> Result<Vec<u32>, String> {
+        self.read_engine()?.named_controls(name)
     }
     /// The scene as a whole snapshot would carry it; none before the app has a root.
     fn resolved(&self) -> Result<Option<Tables>, String>;
@@ -151,6 +155,7 @@ pub trait Carries: Engine {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
     /// Dispatch a development carrier's typing and report the accepting field's policy.
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict>;
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String>;
     /// Execute an ordinary journaled event and restore its original recording.
     fn replay_event(
         &mut self,
@@ -213,6 +218,10 @@ pub trait Carries: Engine {
 }
 
 impl Carries for CoreEngine {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        CoreEngine::test_clock(self, step)
+    }
+
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
         self.type_from_host(test_id, text)
     }
@@ -292,26 +301,11 @@ impl Resolved for CoreEngine {
     fn state_schema(&self) -> Result<String, String> {
         CoreEngine::state_schema(self)
     }
-    fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
-        test_value::read(self, path)
-    }
-    fn test_matches(&self, path: &str, comparison: &api::TestComparison) -> Result<(), String> {
-        test_value::compare(self, path, comparison)
-    }
-    fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
-        Ok(test_value::failure(self, work))
+    fn read_engine(&self) -> Result<&CoreEngine, String> {
+        Ok(self)
     }
     fn screen(&self) -> Result<Vec<String>, String> {
         CoreEngine::screen(self)
-    }
-    fn test_focus(&self) -> Result<Option<u32>, String> {
-        Ok(self.authored_focus())
-    }
-    fn drag_offer(&self, node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
-        self.offered(node)
-    }
-    fn named(&self, name: &str) -> Result<Vec<u32>, String> {
-        self.named_controls(name)
     }
 
     fn resolved(&self) -> Result<Option<Tables>, String> {

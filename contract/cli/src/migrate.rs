@@ -22,16 +22,23 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match contract::CompileSession::new().migrate_path_source(input.as_ref(), &before) {
+    let mut session = contract::CompileSession::new();
+    match session.migrate_path_source(input.as_ref(), &before) {
         Ok(after) => {
             if before != after {
-                if let Err(e) = std::fs::write(input, after) {
+                if let Err(e) = std::fs::write(input, &after) {
                     eprintln!("{input}: {e}");
                     return ExitCode::from(1);
                 }
                 println!("{input}: migrated retired spellings");
             } else {
                 println!("{input}: no automatic migration edits");
+            }
+            if before.contains("task") {
+                let edit = (input.into(), before, after);
+                for warning in session.migration_task_warnings(input.as_ref(), [edit]) {
+                    eprintln!("{warning}");
+                }
             }
             ExitCode::SUCCESS
         }

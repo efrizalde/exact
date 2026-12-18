@@ -38,11 +38,8 @@ function runResourceCarry({ source = resourceJs, fetchImpl, limitOverride } = {}
 
 function transport(response, limitOverride) {
   const options = "const options={method:request.method,headers:request.headers,body:request.body||undefined,signal:controller.signal,redirect:'error',credentials:'omit'};if(request.method==='GET')options.cache=forced?'reload':'default';";
-  let body = requestTransportJs.trim()
-    .replaceAll(/\/\*reply\{\*\/[\s\S]*?\/\*\}else\{\*\/([\s\S]*?)\/\*\}reply\*\//g, '$1')
-    .replace('/*request.options*/', options)
-    .replace('/*request.dispatch*/', 'return ')
-    .replace('/*request.finish*/', '');
+  let body = options + 'return fetch(request.url,options)' + requestTransportJs.trim()
+    .replaceAll(/\/\*reply\{\*\/[\s\S]*?\/\*\}else\{\*\/([\s\S]*?)\/\*\}reply\*\//g, '$1');
   if (limitOverride != null) body = body.replaceAll('67108864', String(limitOverride));
   const send = new Function('fetch', 'request', 'controller', 'forced', body);
   return send(async () => response, { method: 'GET', url: 'https://api.example/rows', headers: [] }, new AbortController(), false);

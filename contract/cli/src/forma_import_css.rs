@@ -11,14 +11,9 @@
 //! `@media (prefers-color-scheme: dark)` makes the two a `light-dark()`, which
 //! is what that query means, and a colour without one is marked
 //! `scheme=fixed`, one colour in both schemes as CSS has it; `--a: var(--b)`
-//! is a reference to the token `b`. Each scheme's value is the declaration that wins it, as CSS's cascade
-//! picks one. Everything else is refused by name, and nothing is written for
-//! it: a scope the page switches (`.dark`, `[data-theme="dark"]`), which is
-//! an app axis the author declares; a value composed around a `var()`; a
-//! value the evaluator, or the compiler after it, refuses. The import exits 1
-//! when it refused anything, having written the rest. When the design it
-//! would write is refused outside the markers (a token of the author's
-//! naming one the stylesheet no longer declares), it writes nothing.
+//! is a reference to the token `b`. The CSS cascade decides which declaration
+//! wins in each scheme. If any declaration or the resulting design is refused,
+//! the command reports each refusal by name, writes nothing and exits 1.
 
 use exact_forma::import::css_read;
 use std::path::{Path, PathBuf};
@@ -128,13 +123,12 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         !outside
     });
-    // Each token the evaluator or the compiler refuses is dropped, and the
-    // rest checked again: a reference to a dropped one is refused in turn.
     let built = dir.join("app.contract");
     let app = match built.is_file() {
         true => contract::forma_params::params_of(&built),
         false => contract::forma_params::AppParams::default(),
     };
+    // Recheck without refused tokens to diagnose references to them too.
     let (text, folded, outside) = loop {
         let (text, first) = render(&base, at, &start, &tokens);
         let block = first..first + tokens.len();
@@ -177,20 +171,18 @@ pub fn run(args: &[String]) -> ExitCode {
             !dropped[k - 1]
         });
     };
-    let say_refused = || {
-        for (name, why) in &refused {
-            println!("  refused {name}: {why}");
-        }
-    };
-    if !outside.is_empty() {
+    if !refused.is_empty() || !outside.is_empty() {
         eprintln!(
-            "contract forma import css: with this import, {} is refused outside the import's markers, so it is left as it was:",
+            "contract forma import css: refused {} (nothing written to {})",
+            source.display(),
             path.display()
         );
-        for shown in &outside {
-            eprintln!("  {shown}");
+        for (name, why) in refused {
+            eprintln!("  refused {name}: {why}");
         }
-        say_refused();
+        for shown in outside {
+            eprintln!("  outside the import's markers: {shown}");
+        }
         return ExitCode::from(1);
     }
     if let Err(e) = std::fs::write(&path, &text) {
@@ -198,15 +190,11 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     println!(
-        "{} → {}: {} token{} between `{start}` and `{END}`{}",
+        "{} → {}: {} token{} between `{start}` and `{END}`",
         source.display(),
         path.display(),
         tokens.len(),
         if tokens.len() == 1 { "" } else { "s" },
-        match refused.len() {
-            0 => String::new(),
-            n => format!(", {n} refused"),
-        }
     );
     for t in &tokens {
         let checked = folded
@@ -230,12 +218,7 @@ pub fn run(args: &[String]) -> ExitCode {
             if fixed == 1 { "it" } else { "them" },
         );
     }
-    say_refused();
-    if refused.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    ExitCode::SUCCESS
 }
 
 /// One refusal of a candidate design: the design's line it is on (`None`
@@ -463,13 +446,20 @@ fn scope(context: &[String]) -> Result<(bool, u8), String> {
         .filter(|_| roots.len() + darks == context.len())
         .map(|s| (darks > 0, s))
         .ok_or_else(|| {
-        let shown = context.join(" { ") + &" }".repeat(context.len().saturating_sub(1));
-        let switched = context.iter().any(|c| c.contains('.') || c.contains('['));
-        match switched {
-            true => format!("`{shown}` is a scope the page switches: in Forma that is an app axis, which the design declares (`axes`, docs/recipes/forma.md)"),
-            false => format!("`{shown}` is neither block the import reads: `:root` (or `html`), and `:root` inside `@media (prefers-color-scheme: dark)`"),
-        }
-    })
+            let shown = context.join(" { ") + &" }".repeat(context.len().saturating_sub(1));
+            if context.iter().any(|c| c.contains('.') || c.contains('[')) {
+                format!(
+                    "`{shown}` is a scope the page switches. Declare an app axis in the design \
+                     (`axes`, docs/recipes/forma.md). For the reader's dark scheme, put `:root` \
+                     inside `@media (prefers-color-scheme: dark)`."
+                )
+            } else {
+                format!(
+                    "unsupported scope `{shown}`. Use `:root` or `html`, optionally inside \
+                     `@media (prefers-color-scheme: dark)`."
+                )
+            }
+        })
 }
 
 /// A custom property's value as a token's: on one line, and one whole

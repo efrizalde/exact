@@ -1,7 +1,8 @@
 //! Session-owned host capabilities wired into each `ibex3` call realm via static
-//! `RealmTemplate` prelude `CapSlot`s (`console` and session-owned `crypto`; LLP 1208 D3).
+//! `RealmTemplate` prelude `CapSlot`s (console, crypto and clock, LLP 1208 D3).
 
 use exact_data_crypto::{self as crypto, AgentStream, Sha};
+use exact_js_api::StatelessGrants;
 use ibex_heap::{ArrayBufferCell, CellHeader, CellKind, TypedArrayCell, FLAG_TA_AUTO_LEN};
 use ibex_value::Value as JsValue;
 use ibex_vm::cap_table::{CapCallback, CapSlot};
@@ -15,7 +16,7 @@ use ibex_vm::typed_array::{
     alloc_array_buffer_from_box, is_typed_array_detached, typed_array_effective_byte_len,
 };
 use ibex_vm::{Vm, VmError};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -187,11 +188,11 @@ mod tests {
     }
 }
 
-/// Per-turn mutable host state attached to the 7 static prelude `HostCap` slots
-/// and `HostEnv.rng` (`Math.random()`).
+/// State shared by a turn's prelude, clock and entropy callbacks.
 pub(crate) struct CallHostState {
     crypto: Arc<Mutex<SessionCrypto>>,
     entropy_draws: Arc<AtomicU64>,
+    pub(crate) clock_reads: Rc<Cell<u64>>,
     pub(crate) console_lines: Vec<String>,
     console_left: Option<usize>,
 }
@@ -201,6 +202,7 @@ impl CallHostState {
         Self {
             crypto,
             entropy_draws: Arc::new(AtomicU64::new(0)),
+            clock_reads: Rc::default(),
             console_lines: Vec::new(),
             console_left: Some(CONSOLE_BYTES_PER_CALL - CONSOLE_TRUNCATED.len()),
         }
@@ -212,7 +214,10 @@ impl CallHostState {
 
     /// Build a `HostRng` wired directly into this turn's `SessionCrypto` and `entropy_draws`
     /// counter so `Math.random()` draws from session entropy and records every draw.
-    pub(crate) fn host_rng(&self) -> HostRng {
+    pub(crate) fn host_rng(&self, allowed: bool) -> HostRng {
+        if !allowed {
+            return denied_rng();
+        }
         let crypto = self.crypto.clone();
         let draws = self.entropy_draws.clone();
         let crypto_bytes = self.crypto.clone();
@@ -262,10 +267,36 @@ impl CallHostState {
     }
 }
 
-/// Seven fixed static prelude `HostCap` slots captured in every `RealmTemplate` and rebound
-/// on every Pair C turn reset:
-/// `[log, info, warn, error, getRandomValues, randomUUID, subtle.digest]`.
-pub(crate) const PRELUDE_CAP_COUNT: usize = 7;
+const RANDOM_DENIED: &str = "This call requires the crypto.random grant";
+
+pub(crate) fn probe_rng(allowed: bool, probe_draws: Arc<AtomicU64>) -> HostRng {
+    if !allowed {
+        return denied_rng();
+    }
+    HostRng::from_next_u64(move || {
+        let n = probe_draws.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        // Varying non-zero SplitMix output so `while (u === 0) u = Math.random()` finishes
+        // immediately while flagging the module for fresh per-call evaluation.
+        let z = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ((z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)) | (1u64 << 61)
+    })
+}
+
+fn denied_rng() -> HostRng {
+    HostRng::from_callbacks(|| Err(RANDOM_DENIED.into()), |_| Err(RANDOM_DENIED.into()))
+}
+
+const PRELUDE_NAMES: [&str; 8] = [
+    "log",
+    "info",
+    "warn",
+    "error",
+    "getRandomValues",
+    "randomUUID",
+    "digest",
+    "now",
+];
+pub(crate) const PRELUDE_CAP_COUNT: usize = PRELUDE_NAMES.len();
 
 fn is_error_object(vm: &Vm, val: JsValue) -> bool {
     let error_proto = vm.roots.intrinsics.error_proto;
@@ -482,31 +513,32 @@ fn make_subtle_digest_cb() -> CapCallback {
     })
 }
 
-/// Build the 7 per-turn `(CapSlot, CapCallback)` pairs bound onto a template-reset `Vm`.
-pub(crate) fn build_prelude_callbacks(
+pub(crate) fn prelude_callbacks(
     state: Rc<RefCell<CallHostState>>,
-    slots: &[CapSlot],
-) -> Vec<(CapSlot, CapCallback)> {
-    debug_assert_eq!(slots.len(), PRELUDE_CAP_COUNT);
-    vec![
-        (slots[0], make_console_cb(state.clone(), "log")),
-        (slots[1], make_console_cb(state.clone(), "info")),
-        (slots[2], make_console_cb(state.clone(), "warn")),
-        (slots[3], make_console_cb(state.clone(), "error")),
-        (slots[4], make_get_random_values_cb(state.clone())),
-        (slots[5], make_random_uuid_cb(state)),
-        (slots[6], make_subtle_digest_cb()),
+    grants: StatelessGrants,
+    fixed: Option<i64>,
+) -> [CapCallback; PRELUDE_CAP_COUNT] {
+    let deny = || -> CapCallback { Box::new(|vm, _, _| Err(vm.make_type_error(RANDOM_DENIED))) };
+    let now = crate::clock::now(grants.clock, fixed, state.borrow().clock_reads.clone());
+    let [values, uuid, digest] = if grants.crypto_random {
+        [
+            make_get_random_values_cb(state.clone()),
+            make_random_uuid_cb(state.clone()),
+            make_subtle_digest_cb(),
+        ]
+    } else {
+        [deny(), deny(), deny()]
+    };
+    [
+        make_console_cb(state.clone(), "log"),
+        make_console_cb(state.clone(), "info"),
+        make_console_cb(state.clone(), "warn"),
+        make_console_cb(state, "error"),
+        values,
+        uuid,
+        digest,
+        now,
     ]
-}
-
-/// Mode for installing the 7 static prelude `HostCap` globals (`console.*`, `crypto.*`).
-pub(crate) enum PreludeMode {
-    /// Placeholder callbacks for `RealmTemplate` init probing: every invocation increments the
-    /// counter and throws `TypeError`, forcing fallback to fresh per-call evaluation regardless
-    /// of whether guest code catches and rethrows a different error.
-    Probe(Arc<AtomicU64>),
-    /// Live per-turn callbacks bound to `CallHostState` for fresh `.ibc` evaluation.
-    Live(Rc<RefCell<CallHostState>>),
 }
 
 /// A placeholder capability for `RealmTemplate` init probing: each call counts and throws
@@ -519,48 +551,27 @@ pub(crate) fn probe_cap(calls: Arc<AtomicU64>) -> CapCallback {
     })
 }
 
-/// Install `globalThis.console` and `globalThis.crypto` on `vm`.
 pub(crate) fn install_prelude_globals(
     vm: &mut Vm,
-    mode: PreludeMode,
+    callbacks: [CapCallback; PRELUDE_CAP_COUNT],
+    grants: StatelessGrants,
 ) -> Result<Vec<CapSlot>, VmError> {
-    let names = [
-        "log",
-        "info",
-        "warn",
-        "error",
-        "getRandomValues",
-        "randomUUID",
-        "digest",
-    ];
     let mut scope = vm.root_scope();
     let mut slots = Vec::with_capacity(PRELUDE_CAP_COUNT);
     let mut fn_handles = Vec::with_capacity(PRELUDE_CAP_COUNT);
+    for (name, cb) in PRELUDE_NAMES.into_iter().zip(callbacks) {
+        let (val, slot) = scope.vm().mint_host_cap(name, cb)?;
+        fn_handles.push(scope.root(val));
+        slots.push(slot);
+    }
 
-    match mode {
-        PreludeMode::Live(st) => {
-            let cbs: [CapCallback; PRELUDE_CAP_COUNT] = [
-                make_console_cb(st.clone(), "log"),
-                make_console_cb(st.clone(), "info"),
-                make_console_cb(st.clone(), "warn"),
-                make_console_cb(st.clone(), "error"),
-                make_get_random_values_cb(st.clone()),
-                make_random_uuid_cb(st),
-                make_subtle_digest_cb(),
-            ];
-            for (name, cb) in names.iter().zip(cbs) {
-                let (val, slot) = scope.vm().mint_host_cap(name, cb)?;
-                fn_handles.push(scope.root(val));
-                slots.push(slot);
-            }
-        }
-        PreludeMode::Probe(counter) => {
-            for name in names {
-                let (val, slot) = scope.vm().mint_host_cap(name, probe_cap(counter.clone()))?;
-                fn_handles.push(scope.root(val));
-                slots.push(slot);
-            }
-        }
+    let now = scope.get(fn_handles[7]);
+    scope.vm().set_global("__ibex_now_ms", now)?;
+    if !grants.clock {
+        let atom = scope.vm().roots.atoms.intern("now");
+        let date = scope.vm_ref().roots.intrinsics.date_obj;
+        let now = scope.get(fn_handles[7]);
+        put_own_prop_unchecked(scope.vm(), date, atom, now).map_err(|_| VmError::OutOfMemory)?;
     }
 
     let obj_proto = scope.vm_ref().roots.intrinsics.object_proto;

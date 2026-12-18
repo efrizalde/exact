@@ -220,6 +220,8 @@ pub struct Session {
 /// Optional inputs owned or borrowed by one attempt to open a session.
 #[derive(Default)]
 pub struct BootInputs<'a> {
+    #[cfg(exact_material_type)]
+    pub material: Option<exact_core::style_ir::BodyFont>,
     pub kept: Option<&'a [u8]>,
     pub ibc: Option<Vec<u8>>,
     #[cfg(any(exact_wall_clock, not(exact_core_product)))]
@@ -329,6 +331,8 @@ impl Session {
         let BootInputs { kept, ibc, .. } = inputs;
         #[cfg(any(exact_wall_clock, not(exact_core_product)))]
         let wall_clock = wall_clock::launch_facts(&mut engine, inputs.wall_clock);
+        #[cfg(exact_material_type)]
+        engine.stage_window_font(inputs.material);
         #[cfg(feature = "ibex-carrier")]
         let carrier = core_engine::open_ibc_carrier(&engine, ibc)?;
         #[cfg(not(feature = "ibex-carrier"))]

@@ -2,19 +2,51 @@ use super::*;
 
 #[test]
 fn contained_header_moves_a_long_document_without_visiting_the_rows() {
-    let plan = compile(&r#"
+    check_header(false, "flex=1", false);
+    check_header(false, FULL_PORT, false);
+}
+
+#[test]
+fn safe_area_padding_translates_fixed_rows_without_measuring_text() {
+    check_header(true, "flex=1", false);
+    check_header(true, FULL_PORT, false);
+    check_header(true, FULL_PORT, true);
+}
+
+const FULL_PORT: &str = r#"width="100%" height="100%" box-sizing="border-box""#;
+
+fn check_header(padded: bool, size: &str, grouped: bool) {
+    let padding = if padded {
+        r#"padding-top="max(96px, var(--exact-safe-area-inset-top, 0px))" padding-bottom="var(--exact-safe-area-inset-bottom, 0px)""#
+    } else {
+        ""
+    };
+    let mut rows = vec![
+        r#"text "A row whose text must wrap when its available width becomes narrower." testId="row""#,
+    ];
+    rows.extend(std::iter::repeat_n("column height=44", 512));
+    rows.push(r#"column height=24 testId="last""#);
+    let body = if grouped {
+        format!(
+            "column testId=\"body\"\n              {}",
+            rows.join("\n              ")
+        )
+    } else {
+        rows.join("\n            ")
+    };
+    let plan = compile(&format!(
+        r#"
 routes nav
   home "/"
 component App
   view
     main width="100%" height="100%"
       for e in stack(nav) key=e.id
-        column navigationKey=`${e.id}` width="100%" height=180 testId="owner"
-          scroll flex=1 testId="list"
-            text "A row whose text must wrap when its available width becomes narrower." testId="row"
-ROWS
-            column height=24 testId="last"
-"#.replace("ROWS", &"            column height=44\n".repeat(128)));
+        column navigationKey=`${{e.id}}` width="100%" height=180 testId="owner"
+          scroll {size} testId="list" {padding}
+            {body}
+"#
+    ));
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -23,7 +55,7 @@ ROWS
     let mut report = OwnerSample {
         width: 466.,
         height: 678.,
-        cover: 0,
+        cover: u32::from(padded),
         safe_area: SafeAreaInsets {
             top: 106.,
             right: 84.,
@@ -40,19 +72,50 @@ ROWS
     let mut worst = 0;
     for top in [98., 90., 82., 47., 106.] {
         report.safe_area.top = top;
+        let result = engine.update_controller(id, report, None, [16., 16.]);
+        let unchanged = padded && matches!(top, 82. | 47.);
         assert_eq!(
-            engine.update_controller(id, report, None, [16., 16.]),
-            Verdict::Accepted
+            result,
+            if unchanged {
+                Verdict::Idle
+            } else {
+                Verdict::Accepted
+            }
         );
         let work = engine.work().unwrap().1;
+        assert_eq!(work.host_measurements, 0);
+        if unchanged {
+            assert_eq!(work.solver_work, 0);
+        }
         worst = worst.max(work.child_visits);
-        sync_snapshot(&mut engine, &mut scene);
-        assert_eq!(
-            node_frame(&mut engine, &scene, "owner"),
+        if grouped && !unchanged {
+            let body = node_id(&mut engine, "body");
+            let revision = engine.take_revision().unwrap().unwrap();
+            assert_eq!(revision.nodes.len(), 1);
+            assert_eq!(revision.nodes[0].node, body);
+            let h = &revision.header;
+            scene.apply(&revision).unwrap();
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+                Verdict::Accepted
+            );
+        } else {
+            sync_snapshot(&mut engine, &mut scene);
+        }
+        let owner = if padded {
+            (0., 0., 466., 678.)
+        } else {
             (0., top, 382., 644. - top)
-        );
-        assert_eq!(node_frame(&mut engine, &scene, "list").3, 644. - top);
-        assert_eq!(node_frame(&mut engine, &scene, "last"), last);
+        };
+        assert_eq!(node_frame(&mut engine, &scene, "owner"), owner);
+        assert_eq!(node_frame(&mut engine, &scene, "list").3, owner.3);
+        let mut expected = last;
+        if grouped {
+            assert_eq!(node_frame(&mut engine, &scene, "body").1, top.max(96.));
+        } else if padded {
+            expected.1 += top.max(96.) - 106.;
+        }
+        assert_eq!(node_frame(&mut engine, &scene, "last"), expected);
     }
     report.width = 215.;
     assert_eq!(
@@ -157,6 +220,13 @@ component App
               button press=topEdge testId="top"
                 text "Top"
               column height=1200
+            column position="absolute" inset=0 pointer-events="none" padding-top="var(--exact-safe-area-inset-top, 0px)"
+              column testId="safe" flex=1 position="relative"
+                column testId="rail" position="absolute" right=15 bottom=16 width=76 max-height="calc(100% - 32px)" gap=20
+                  scroll testId="badges" width="100%" min-height=0 flex-shrink=1 pointer-events="auto"
+                    column height=436
+                  button testId="toggle" width=48 height=46 flex-shrink=0 pointer-events="auto" press=bar
+                    text "Badges"
         else
           column navigationKey=`${e.id}` position="absolute" inset=0
 "#;
@@ -215,6 +285,7 @@ fn check_controller_edges(plan: Plan) {
         let list = mounted(&mut engine, &scene, "list");
         assert_eq!(engine.local_safe_area(list).unwrap().top, 70. - top);
         assert_eq!(node_frame(&mut engine, &scene, "bar").1, 70. - top);
+        check_badge_port(&mut engine, &scene, report, top, bottom);
         if action == "bar" && top > 0. {
             assert_eq!(
                 engine.update_controller(sheet, report, None, [16., 16.]),
@@ -235,6 +306,29 @@ fn check_controller_edges(plan: Plan) {
         node_frame(&mut engine, &scene, "sheet"),
         (17., 0., 372., 280.)
     );
+    check_badge_port(&mut engine, &scene, report, 0., 190.);
+}
+
+#[cfg(exact_native)]
+fn check_badge_port(
+    engine: &mut CoreEngine,
+    scene: &Snapshot,
+    report: OwnerSample,
+    top: f32,
+    bottom: f32,
+) {
+    let (_, y, _, height) = node_frame(engine, scene, "safe");
+    // The photo list can start under the bar. The sibling overlay clears it once.
+    let clearance = report.safe_area.top;
+    assert_eq!(top + y, clearance);
+    assert_eq!(height, report.height - bottom - clearance);
+    let (_, start, _, extent) = node_frame(engine, scene, "rail");
+    assert_eq!((start, extent), (16., height - 32.));
+    let badges = mounted(engine, scene, "badges");
+    assert_eq!(engine.local_safe_area(badges).unwrap().top, 0.);
+    let (_, offset, width, visible) = node_frame(engine, scene, "badges");
+    assert_eq!((offset, width, visible), (0., 76., extent - 20. - 46.));
+    assert_eq!(node_frame(engine, scene, "toggle").1, visible + 20.);
 }
 
 #[cfg(exact_native)]

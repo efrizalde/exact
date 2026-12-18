@@ -30,7 +30,7 @@ pub fn prebuild(simulator: bool) -> Result<()> {
 }
 
 pub(crate) use catalogue::prepare as prepare_catalogue;
-pub use catalogue::prepare_host as prebuild_host;
+pub use catalogue::{prepare_host as prebuild_host, HostInputs};
 pub use session_archive::prebuild_ibex_carrier;
 #[cfg(test)]
 mod tier2_plan_check;
@@ -39,7 +39,8 @@ pub(crate) use tier2_plan_check::core_product_tier2_plan_check;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use catalogue::device_cargo;
-pub use catalogue::HostInputs;
+#[cfg(target_os = "macos")]
+pub use catalogue::inputs::build_environment;
 pub fn prebuild_resident() -> Result<()> {
     prebuilt::prepare(|_| Ok(())).map(|_| ())
 }
@@ -96,7 +97,6 @@ mod paths;
 use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
-pub use publication::build_app_with_launch_audit;
 mod scene_headers;
 mod session_archive;
 use session_archive::SessionArchive;
@@ -104,7 +104,7 @@ pub(crate) mod sharing;
 mod swift_hooks;
 mod swift_link;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};
-pub use publication::outcome;
+pub use publication::{build_app_with_launch_audit, outcome};
 use publication::{directory_bytes, launch_link, worlds};
 #[cfg(test)]
 use publication::{plist, plist_for_world};
@@ -117,7 +117,7 @@ pub use swift_hooks::{
 pub mod resident;
 pub mod seed_patches;
 mod vectors;
-mod wakelock;
+pub mod wakelock;
 const SWIFT_OPTIMIZATION: &str = "-Osize";
 const SWIFT_FRAMEWORKS: &[&str] = &[
     "-framework",
@@ -527,7 +527,7 @@ fn build_at(
             .iter()
             .enumerate()
             .any(|(i, _)| exact_vector::lower::has_bound_path(&plan, i as u32));
-        own.date_picker = date_picker;
+        own.date_picker = date_picker.any();
         image_control_hit =
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         let reloadable = resident.is_some() || dynamic_core;
@@ -639,8 +639,7 @@ fn build_at(
             prompt_fields = alerts && field && crate::selection::prompt_fields(&plan);
             field_change = resident.is_some()
                 || crate::selection::field_handles(&plan, exact_plan::EventKind::Change);
-            field_keys = resident.is_some()
-                || crate::selection::field_handles(&plan, exact_plan::EventKind::Key);
+            field_keys = resident.is_some() || crate::selection::window_keys(&plan);
             hover = resident.is_some()
                 || plan
                     .handlers
@@ -659,7 +658,7 @@ fn build_at(
             sources.push(root().join("apple/swift/Separator.swift"));
         }
         let keys = field_keys || separator_keys;
-        let input_controls = slider || switch_control || file_picker || date_picker;
+        let input_controls = slider || switch_control || file_picker || date_picker.any();
         let native_interactions =
             alerts || hrefs || keys || hover || gesture_commits || search || refresh;
         captured_inputs::add_event_sources(
@@ -849,6 +848,7 @@ fn build_at(
                 &mut registry,
             );
         }
+        own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
         own.emit_image_sizes(
             images,
             selected_inputs,
@@ -991,6 +991,8 @@ fn build_at(
             selected_inputs,
             sharing::Commands {
                 field_drain: field && field_commands,
+                select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
+                replace_text: (reloadable && captured) || sharing::uses_replace_text(&plan),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
@@ -1025,12 +1027,6 @@ fn build_at(
                 },
             );
         }
-        if field_keys {
-            sources.push(root().join("apple/swift/FieldKeys.swift"));
-        }
-        if hover {
-            sources.push(root().join("apple/swift/Hover.swift"));
-        }
         captured_inputs::emit_installers(
             &mut header,
             &mut registry,
@@ -1038,17 +1034,18 @@ fn build_at(
             resident_submit,
             [field_policy, field_submit, keys, hover, gesture_commits],
         );
-        if development && app == "apple-fields" {
-            sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
-        }
-        if scroll_touch {
-            sources.push(root().join("apple/swift/ScrollTouch.swift"));
-        }
-        if appearance {
-            sources.push(root().join("apple/swift/Style.swift"));
-        }
-        if heading {
-            sources.push(root().join("apple/swift/Heading.swift"));
+        let check_fields = development && app == "apple-fields";
+        for (selected, path) in [
+            (field_keys, "apple/swift/FieldKeys.swift"),
+            (hover, "apple/swift/Hover.swift"),
+            (check_fields, "apple/tool/tests/fields/Checks.swift"),
+            (scroll_touch, "apple/swift/ScrollTouch.swift"),
+            (appearance, "apple/swift/Style.swift"),
+            (heading, "apple/swift/Heading.swift"),
+        ] {
+            if selected {
+                sources.push(root().join(path));
+            }
         }
         if accessibility {
             fs::write(
@@ -1175,7 +1172,7 @@ fn build_at(
             navigation_acceptance,
             appearance_acceptance,
             alerts_acceptance: (development || simulator) && app == "apple-alerts",
-            fields_acceptance: development && app == "apple-fields",
+            fields_acceptance: check_fields,
             image_acceptance: images && development && app == "apple-images",
             list_acceptance: list_checks,
             image_accessibility_acceptance,
@@ -1331,6 +1328,7 @@ fn build_at(
             root().join("apple/swift/ApplierTake.swift"),
             root().join("apple/swift/ApplierApply.swift"),
             root().join("apple/swift/Snapshot.swift"),
+            root().join("apple/scene/SceneReads.swift"),
         ]);
         if transport {
             let carrier_prefix = if worker_engine {

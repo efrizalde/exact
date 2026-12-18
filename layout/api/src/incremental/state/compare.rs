@@ -1,7 +1,7 @@
 //! Compare the answers a later boundary revalidation reads, across arenas.
 //! A standing sizing question can outlive the run that asked it. Replay that
 //! actual question on the fresh tree, including its original constraint space.
-use crate::incremental::{finished, parent_summary_eq, ObservedAnswer};
+use crate::incremental::{finished, parent_summary_eq, ObservedEntry};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -13,7 +13,7 @@ impl LayoutJob {
     /// Public for tests.
     pub fn accepted_child_layout(&self, node: NodeKey) -> Option<(FragmentId, u64, bool)> {
         let obs = self.state.caches.observation(&node)?;
-        let fragment = obs.accepted?;
+        let fragment = obs.accepted()?;
         let saved = self
             .state
             .bookmarks
@@ -34,23 +34,24 @@ impl LayoutJob {
         let Some(obs) = self.state.caches.observation(&node) else {
             return Ok(0);
         };
-        if obs.parent.is_none()
+        if obs.parent().is_none()
             || obs.ineligible
             || !self.asked_by_accepted_layout(node, obs, false)
         {
             return Ok(0);
         }
-        for &(solver, ref answer) in &obs.questions {
+        for answer in obs.questions.iter() {
+            let solver = answer.solver();
             let question = match answer {
-                ObservedAnswer::Measure { space, .. } => {
+                ObservedEntry::Box(CacheKind::Measure, _, space, _) => {
                     QuestionKind::Measure(self.arena().space(*space))
                 }
-                ObservedAnswer::Layout { space, .. } => {
+                ObservedEntry::Box(CacheKind::Layout, _, space, _) => {
                     QuestionKind::Layout(self.arena().space(*space))
                 }
-                ObservedAnswer::Intrinsic(a) => QuestionKind::Intrinsic(IntrinsicInput {
+                ObservedEntry::Intrinsic(_, a) => QuestionKind::Intrinsic(IntrinsicInput {
                     epoch: fresh.tree().epoch(other),
-                    ..a.input
+                    ..a.input()
                 }),
             };
             let actual = {
@@ -72,11 +73,7 @@ impl LayoutJob {
                 }
             };
             let equal = match (actual, answer) {
-                (
-                    FrameAnswer::Layout(id),
-                    ObservedAnswer::Measure { fragment, .. }
-                    | ObservedAnswer::Layout { fragment, .. },
-                ) => {
+                (FrameAnswer::Layout(id), ObservedEntry::Box(_, _, _, fragment)) => {
                     let equal = parent_summary_eq(
                         self.tree().style(node),
                         &self.arena().get(*fragment),
@@ -85,7 +82,7 @@ impl LayoutJob {
                     fresh.arena().release(id);
                     equal
                 }
-                (FrameAnswer::Intrinsic(sizes), ObservedAnswer::Intrinsic(a)) => sizes == a.sizes,
+                (FrameAnswer::Intrinsic(sizes), ObservedEntry::Intrinsic(_, a)) => sizes == a.sizes,
                 _ => false,
             };
             if !equal {

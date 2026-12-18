@@ -17,6 +17,7 @@ mod tree;
 pub mod units;
 mod work;
 
+use exact_piece_table::under;
 pub use gate::{
     gate, gate_report, AppendLine, Finding, GateOptions, GateReport, Pass, Verdict, BUILD_FILES,
 };
@@ -59,13 +60,6 @@ fn table_error(file: &str, error: toml::de::Error) -> String {
     } else {
         diagnostic
     }
-}
-
-/// Whether `path` is `directory` or inside it.
-fn under(path: &str, directory: &str) -> bool {
-    directory.is_empty()
-        || path == directory
-        || path.strip_prefix(directory).is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn validate_path(path: &str) -> Result<(), String> {

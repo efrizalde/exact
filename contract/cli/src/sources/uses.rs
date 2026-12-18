@@ -695,6 +695,10 @@ impl Loader<'_, '_> {
                     }
                 }
                 names.insert((Kind::Component, declared), view.tag.clone());
+                self.units[index]
+                    .file
+                    .view_events
+                    .insert(view.tag.clone(), view.declared.events.clone());
                 self.sources.views.insert(view.tag.clone(), view);
             }
         }

@@ -172,6 +172,7 @@ function routeSplitInert(pane,next){
     if(active&&pane.contains(active))active.blur?.();
   }
   pane.inert=next;
+  routeSettleInput(pane);
   /*split-control{*/if(next)controlInside(pane,controlEnd);/*}else{*//*}split-control*/
 }
 function routeSplitCommit(){

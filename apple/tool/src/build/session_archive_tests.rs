@@ -19,16 +19,18 @@ fn a_select_alone_needs_intrinsic_sizing_without_a_javascript_carrier() {
 fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
     for simulator in [false, true] {
         for args in crate::build::archive_recipes(simulator) {
+            assert!(!args.iter().any(|arg| arg.contains("exact_key_routes")));
             assert!(!args.iter().any(|arg| arg.contains("exact_select_control")));
             assert!(!args.iter().any(|arg| arg.contains("exact_wall_clock")));
         }
     }
     let mut directories = std::collections::BTreeSet::new();
-    for mask in 1..16 {
+    for mask in 1..32 {
         let selected = SessionArchive {
             gestures: mask & 1 != 0,
             ibex_carrier: mask & 2 != 0,
             select_control: mask & 4 != 0,
+            key_routes: mask & 16 != 0,
             wall_clock: mask & 8 != 0,
         };
         let (_, _, args) = selected.recipe(
@@ -58,6 +60,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         ] {
             assert!(flags.contains(flag), "{flags}");
         }
+        assert_eq!(flags.contains("exact_key_routes"), selected.key_routes);
         assert_eq!(flags.contains("exact_wall_clock"), selected.wall_clock);
         assert_eq!(
             flags.contains("exact_select_control"),

@@ -171,10 +171,10 @@ where
         let (change, structural, stacking) =
             self.view
                 .pending_projection::<EDITS>(core, &self.view.numbers, based);
-        let direct = based
-            && self.view.scene.based()
+        let direct_structural =
+            based && self.view.scene.based() && !self.receiver.needs_text_comparison();
+        let direct = direct_structural
             && !self.view.sites.navigation
-            && !self.receiver.needs_text_comparison()
             && self.view.last.as_ref().is_some_and(|l| l.nav.is_none());
         if direct && !structural {
             if let (Some(change), Some(last)) = (change.as_ref(), &self.view.last) {
@@ -206,30 +206,36 @@ where
                 }
             }
         }
-        // Number a staged copy: a refused publication leaves the host numbers.
-        let mut numbers = self.view.numbers.clone();
+        // Number a staged copy on fallback walks: a refused publication leaves host numbers intact.
+        let mut numbers;
         let projection = match (change, &self.view.last, stacking) {
             (Some(change), Some(last), mut fresh_stacking) if structural => {
                 let removed_slots = change.removed.clone();
                 match self.view.sites.structure(
                     core,
-                    &numbers,
+                    &self.view.numbers,
                     last,
                     change,
                     &self.view.entries.rows,
                 )? {
                     Some(mut built) => {
+                        let scene = self.view.scene.snapshot();
                         if let Some(fresh) = fresh_stacking.take_if(|_| {
-                            direct
-                                && (!self.view.sites.dialogs
-                                    || built.stage_menus(last, self.view.scene.snapshot()))
+                            direct_structural
+                                && (!self.view.sites.navigation
+                                    || built.stage_nav(
+                                        last,
+                                        &self.view.entries.pushed,
+                                        &self.view.sites.plan,
+                                        scene,
+                                    ))
+                                && (!self.view.sites.dialogs || built.stage_menus(last, scene))
                         }) {
-                            #[cfg(not(target_os = "android"))]
-                            let held_numbers = &self.view.numbers;
                             #[cfg(not(target_os = "android"))]
                             let pairs = if const { SELECT & exact_core_plan::WINDOWS != 0 } {
                                 self.view.row_pairs.map(|config| {
-                                    let lists = self.virtualized_list_node_ids_with(held_numbers);
+                                    let lists =
+                                        self.virtualized_list_node_ids_with(&self.view.numbers);
                                     (config.collect, lists)
                                 })
                             } else {
@@ -237,7 +243,11 @@ where
                             };
                             let sites = &self.view.sites;
                             let pushed = &self.view.entries.pushed;
-                            let next = self.view.scene.publish_projected_delta(
+                            // Move `numbers` without cloning so `Arc::make_mut` updates in place
+                            // inside the post-validation commit closure, restoring on refusal.
+                            let numbers_cell =
+                                core::cell::RefCell::new(core::mem::take(&mut self.view.numbers));
+                            let published = self.view.scene.publish_projected_delta(
                                 self.view.last.as_mut().expect("the last projection"),
                                 built,
                                 |change| change.native_change(),
@@ -248,10 +258,11 @@ where
                                             && !rev.removals.is_empty()
                                             && !lists.is_empty()
                                         {
+                                            let held_numbers = numbers_cell.borrow();
                                             rev.replaces = collect(
                                                 &held.tables,
                                                 Some(&held.rows),
-                                                held_numbers,
+                                                &held_numbers,
                                                 &lists,
                                                 rev,
                                             );
@@ -262,14 +273,20 @@ where
                                 },
                                 |last_mut, mut built, rows, _| {
                                     built.retain_native_rows(rows);
-                                    built.install(core, &mut numbers, last_mut, pushed)?;
+                                    built.install(
+                                        core,
+                                        &mut numbers_cell.borrow_mut(),
+                                        last_mut,
+                                        pushed,
+                                    )?;
                                     sites.update_stacking_inputs(last_mut, &removed_slots, fresh);
                                     Ok(())
                                 },
-                            )?;
-                            self.view.numbers = numbers;
-                            return self.finish_native_delta(next);
+                            );
+                            self.view.numbers = numbers_cell.into_inner();
+                            return self.finish_native_delta(published?);
                         }
+                        numbers = self.view.numbers.clone();
                         let mut next = last.clone();
                         core.table_work()
                             .count(|c| c.bytes_copied += publication::extent(&last.tables).1);
@@ -293,6 +310,7 @@ where
                         next
                     }
                     None => {
+                        numbers = self.view.numbers.clone();
                         self.view
                             .sites
                             .project::<EDITS>(core, &self.view.entries, &mut numbers)?
@@ -300,6 +318,7 @@ where
                 }
             }
             (Some(change), Some(last), _) if !structural => {
+                numbers = self.view.numbers.clone();
                 let keep = self.view.sites.keeps_stacking(core, last, &change.updated);
                 let mut next = self.view.sites.update(
                     core,
@@ -313,10 +332,12 @@ where
                 }
                 next
             }
-            _ => self
-                .view
-                .sites
-                .project::<EDITS>(core, &self.view.entries, &mut numbers)?,
+            _ => {
+                numbers = self.view.numbers.clone();
+                self.view
+                    .sites
+                    .project::<EDITS>(core, &self.view.entries, &mut numbers)?
+            }
         };
         let session = self.session.as_mut().expect("a booted session");
         if SELECT & exact_core_plan::NATIVE_BAR != 0 && self.view.sites.navigation {
@@ -422,12 +443,10 @@ where
         if ROUTES || cfg!(exact_native) {
             self.view.covered.forget();
         }
-        #[cfg(not(exact_native))]
-        {
-            // Release the record pools while the take still pays for the size of this revision.
-            if EDITS && next.is_some() {
-                session.release_records();
-            }
+        // Release bulk pending record pools and idle scratch pages while the take still pays for
+        // the size of this revision.
+        if EDITS && next.is_some() {
+            session.release_records();
         }
         #[cfg(not(exact_core_no_std))]
         if let Some(revision) = next {
@@ -526,7 +545,6 @@ where
                     items: staged.items.iter().map(|(_, item)| item).collect(),
                     rows: rows.clone(),
                     removals,
-                    replaces: Vec::new(),
                 };
                 let next = self.view.scene.change(&last.tables.roots, change)?;
                 #[cfg(test)]

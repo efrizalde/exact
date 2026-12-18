@@ -10,24 +10,20 @@ class SceneBoxView: SceneIdentifiedView {
   var paint: ExactScenePaint?
   var hasAuthoredPaint: Bool { paint != nil }
 
-  var reusablePaint: ExactScenePaint? {
-    guard type(of: self) == SceneBoxView.self, !headerFace.pinned, layer?.masksToBounds == false,
-      !backgroundTransition.active, NativeGradient.current(self) == nil
-    else { return nil }
-    return paint
+  private var hasLayerExtras: Bool {
+    NativeGradient.current(self) != nil || backgroundTransition.active || groupedLines.shape != nil
   }
+  var canReusePaint: Bool { painted != nil && !headerFace.pinned && !hasLayerExtras }
+  func invalidateLayer() { painted = nil }
 
   var headerFace = MacHeaderFace()
   var groupedLines = MacGroupedLines()
-  var pointerEventsNone: Bool = false
-  var isDisabled: Bool = false
-  var isPressable: Bool = false
-  var isFocusableNode: Bool = false
+  var pointerEventsNone = false, isDisabled = false, isPressable = false, isFocusableNode = false
   private(set) var axRole: NSAccessibility.Role? = .group
   private var assignedSubrole: NSAccessibility.Subrole?
-  var axLabel: String = ""
+  var axLabel = ""
   private var axEnabled = true
-  var axHidden: Bool = false
+  var axHidden = false
   private var borderLayers: [CALayer] = []
   private var fillLayer: CALayer? {
     willSet {
@@ -37,14 +33,16 @@ class SceneBoxView: SceneIdentifiedView {
       }
     }
   }
+  private typealias BoxPaint = (
+    dark: Bool, scale: CGFloat, clips: Bool, radius: CGFloat, paint: ExactScenePaint?,
+    header: MacHeaderFace
+  )
+  private var painted: BoxPaint?
   private var clipMaskLayer: CAShapeLayer?
   private var paintedBounds = CGRect.null
-  var isHoveringNode: Bool = false
-  var listensHover: Bool = false
+  var isHoveringNode = false, listensHover = false, listensKey = false, listensContextMenu = false
   var pointerTarget = MacPointerTarget()
-  var listensKey: Bool = false
-  var listensContextMenu = false
-  var hitSlop: NSEdgeInsets = NSEdgeInsets()
+  var hitSlop = NSEdgeInsets()
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
@@ -119,46 +117,68 @@ class SceneBoxView: SceneIdentifiedView {
   func resetForRecycle(newId: UInt32) {
     NativeGradient.clear(self)
     backgroundTransition.reset()
-    nodeId = newId
+    (nodeId, paint, headerFace) = (newId, nil, MacHeaderFace())
     incarnation &+= 1
-    paint = nil
-    headerFace = MacHeaderFace()
     groupedLines.clear()
-    pointerEventsNone = false
-    isDisabled = false
-    isPressable = false
-    isFocusableNode = false
-    isHoveringNode = false
-    listensHover = false
-    pointerTarget = MacPointerTarget()
-    listensKey = false
-    listensContextMenu = false
-    hitSlop = NSEdgeInsets()
+    (pointerEventsNone, isDisabled, isPressable, isFocusableNode) = (false, false, false, false)
+    (isHoveringNode, listensHover, listensKey, listensContextMenu) = (false, false, false, false)
+    (pointerTarget, hitSlop) = (MacPointerTarget(), NSEdgeInsets())
     syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
     if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
     applyClip(nil)
-    clearBorderLayers()
-    fillLayer = nil
-    paintedBounds = .null
-    layer?.mask = nil
-    layer?.masksToBounds = false
-    layer?.zPosition = 0
-    layer?.shadowOpacity = 0
-    layer?.shadowPath = nil
+    MacBoxBorder.clear(&borderLayers)
+    (fillLayer, painted, paintedBounds) = (nil, nil, .null)
+    if let layer {
+      (layer.mask, layer.masksToBounds, layer.zPosition, layer.shadowOpacity, layer.shadowPath) = (
+        nil, false, 0, 0, nil
+      )
+    }
     needsDisplay = true
   }
 
-  private func clearBorderLayers() {
-    for sub in borderLayers { sub.removeFromSuperlayer() }
-    borderLayers.removeAll(keepingCapacity: true)
+  private func attachFill<T: CALayer>(_ fill: T, in layer: CALayer, scale: CGFloat) -> T {
+    if fill.frame != bounds { fill.frame = bounds }
+    if fill.contentsScale != scale { fill.contentsScale = scale }
+    if fill.superlayer !== layer { layer.insertSublayer(fill, at: 0) }
+    fillLayer = fill
+    return fill
+  }
+
+  private func plainFill(in layer: CALayer, scale: CGFloat) -> CALayer {
+    attachFill(
+      (fillLayer != nil && !(fillLayer is CAShapeLayer))
+        ? fillLayer! : MacBoxBorder.suppress(CALayer()), in: layer, scale: scale)
+  }
+
+  private func resizeUniformLayer(_ radius: CGFloat) -> Bool {
+    guard radius >= 0, borderLayers.isEmpty,
+      min(radius, min(bounds.width, bounds.height) * 0.5)
+        == min(radius, min(paintedBounds.width, paintedBounds.height) * 0.5)
+    else { return false }
+    if let fill = fillLayer {
+      guard !(fill is CAShapeLayer) else { return false }
+      if fill.frame != bounds { fill.frame = bounds }
+    }
+    paintedBounds = bounds
+    return true
   }
 
   override func updateLayer() {
     guard let layer else { return }
+    let dark = macViewIsDark(self)
+    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    let clips = layer.masksToBounds || clipMaskLayer != nil
+    if !hasLayerExtras, let prev = painted, prev.dark == dark, prev.clips == clips,
+      prev.header == headerFace, macPaintMatches(prev.paint, paint),
+      (paintedBounds == bounds
+        && (prev.scale == scale || (fillLayer == nil && borderLayers.isEmpty)))
+        || ((prev.scale == scale || fillLayer == nil) && resizeUniformLayer(prev.radius))
+    {
+      return
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    let dark = macViewIsDark(self)
     paintedBounds = bounds
     defer {
       NativeGradient.current(self)?.paint(fillLayer ?? layer, dark: dark)
@@ -167,102 +187,57 @@ class SceneBoxView: SceneIdentifiedView {
       CATransaction.commit()
     }
     guard let p = paint else {
-      layer.backgroundColor = headerFace.ground(dark)
-      layer.borderWidth = 0
-      layer.borderColor = nil
-      layer.cornerRadius = 0
+      MacBoxBorder.paintUniform(layer, bg: headerFace.ground(dark))
       fillLayer = nil
-      clearBorderLayers()
-      if clipMaskLayer == nil {
-        layer.mask = nil
-      }
+      MacBoxBorder.clear(&borderLayers)
+      if clipMaskLayer == nil && layer.mask != nil { layer.mask = nil }
+      painted = (dark, scale, clips, 0, nil, headerFace)
       return
     }
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-    let w = bounds.width
-    let h = bounds.height
     let bg = dark ? p.background_dark : p.background_light
-    let bgColor: CGColor? = (bg & 255) == 0 ? nil : packedNSColor(bg).cgColor
-
+    let bgColor: CGColor? = (bg & 255) == 0 ? nil : packedCGColor(bg)
     let border = MacBoxBorder(p, dark: dark)
     let t = border.widths[0]
-    let sideRgba = border.sideRgba
-    let clips = layer.masksToBounds || clipMaskLayer != nil
-
-    // Fast path 1: uniform circular corner radius & uniform border (zero extra shape layers).
     if border.uniform {
-      clearBorderLayers()
-      let clampedR = min(border.maxRadius, min(w, h) * 0.5)
+      MacBoxBorder.clear(&borderLayers)
+      let clampedR = min(border.maxRadius, min(bounds.width, bounds.height) * 0.5)
+      let bColor = t > 0 ? packedCGColor(border.sideRgba[0]) : nil
       if clampedR > 0 && !clips {
-        // Unclipped rounded box: paint fill+border on an underlying `fillLayer` so AppKit's
-        // backing layer does not force `masksToBounds = true` on overflowing children (`Trap 20`).
-        layer.backgroundColor = nil
-        layer.borderWidth = 0
-        layer.borderColor = nil
-        layer.cornerRadius = 0
-        let fill = (fillLayer != nil && !(fillLayer is CAShapeLayer)) ? fillLayer! : CALayer()
-        MacBoxBorder.suppress(fill)
-        fill.frame = bounds
-        fill.backgroundColor = bgColor
-        fill.cornerRadius = clampedR
-        fill.cornerCurve = .continuous
-        fill.borderWidth = t
-        fill.borderColor = t > 0 ? packedNSColor(sideRgba[0]).cgColor : nil
-        fill.contentsScale = scale
-        if fill.superlayer !== layer { layer.insertSublayer(fill, at: 0) }
-        fillLayer = fill
+        MacBoxBorder.paintUniform(layer)
+        MacBoxBorder.paintUniform(
+          plainFill(in: layer, scale: scale), bg: bgColor, radius: clampedR, width: t,
+          border: bColor)
       } else {
         fillLayer = nil
-        layer.backgroundColor = bgColor
-        layer.cornerRadius = clampedR
-        layer.cornerCurve = .continuous
-        layer.borderWidth = t
-        layer.borderColor = t > 0 ? packedNSColor(sideRgba[0]).cgColor : nil
+        MacBoxBorder.paintUniform(layer, bg: bgColor, radius: clampedR, width: t, border: bColor)
       }
+      painted = (dark, scale, clips, border.maxRadius, p, headerFace)
       return
     }
-
-    // General path: per-corner radii and/or per-side border widths/colours (exact CSS border geometry).
-    layer.backgroundColor = nil
-    layer.borderWidth = 0
-    layer.borderColor = nil
-    layer.cornerRadius = 0
-    clearBorderLayers()
-
-    // Background fill (with exact per-corner rounded path when any radius is nonzero).
-    if bgColor != nil || backgroundTransition.active || NativeGradient.current(self) != nil, w > 0,
-      h > 0
+    MacBoxBorder.paintUniform(layer)
+    if bgColor != nil || backgroundTransition.active || NativeGradient.current(self) != nil,
+      bounds.width > 0, bounds.height > 0
     {
       if border.anyRadius {
-        let shape = (fillLayer as? CAShapeLayer) ?? CAShapeLayer()
-        MacBoxBorder.suppress(shape)
-        shape.frame = bounds
-        shape.contentsScale = scale
+        let shape = attachFill(
+          (fillLayer as? CAShapeLayer) ?? MacBoxBorder.suppress(CAShapeLayer()), in: layer,
+          scale: scale)
         shape.path = border.outerPath(bounds.size)
         shape.fillColor = bgColor
         shape.strokeColor = nil
-        if shape.superlayer !== layer { layer.insertSublayer(shape, at: 0) }
-        fillLayer = shape
       } else {
-        let fill = (fillLayer != nil && !(fillLayer is CAShapeLayer)) ? fillLayer! : CALayer()
-        MacBoxBorder.suppress(fill)
-        fill.frame = bounds
-        fill.backgroundColor = bgColor
-        fill.cornerRadius = 0
-        fill.borderWidth = 0
-        fill.contentsScale = scale
-        if fill.superlayer !== layer { layer.insertSublayer(fill, at: 0) }
-        fillLayer = fill
+        MacBoxBorder.paintUniform(plainFill(in: layer, scale: scale), bg: bgColor)
       }
     } else {
       fillLayer = nil
     }
-
     border.draw(on: layer, bounds: bounds, scale: scale, layers: &borderLayers)
+    painted = (dark, scale, clips, -1, p, headerFace)
   }
 
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
+    painted = nil
     needsDisplay = true
   }
 
@@ -277,83 +252,69 @@ class SceneBoxView: SceneIdentifiedView {
   }
 
   static func clipPath(_ c: ExactSceneClipRect, paint: ExactScenePaint?) -> CGPath {
-    if let p = paint,
+    let rect = CGRect(
+      x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.width), height: CGFloat(c.height))
+    guard let p = paint,
       p.top_left_x > 0 || p.top_right_x > 0 || p.bottom_right_x > 0 || p.bottom_left_x > 0
-    {
-      let radii: [(CGFloat, CGFloat)] = [
-        (CGFloat(max(0, p.top_left_x - p.left)), CGFloat(max(0, p.top_left_y - p.top))),
-        (CGFloat(max(0, p.top_right_x - p.right)), CGFloat(max(0, p.top_right_y - p.top))),
-        (
-          CGFloat(max(0, p.bottom_right_x - p.right)),
-          CGFloat(max(0, p.bottom_right_y - p.bottom))
-        ),
-        (CGFloat(max(0, p.bottom_left_x - p.left)), CGFloat(max(0, p.bottom_left_y - p.bottom))),
-      ]
-      return MacBoxBorder.roundedBoxPath(
-        CGFloat(c.x), CGFloat(c.y), CGFloat(c.width), CGFloat(c.height), radii)
-    } else {
-      return CGPath(
-        rect: CGRect(
-          x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.width), height: CGFloat(c.height)),
-        transform: nil)
-    }
+    else { return CGPath(rect: rect, transform: nil) }
+    func r(_ a: Float, _ b: Float) -> CGFloat { CGFloat(max(0, a - b)) }
+    return MacBoxBorder.roundedBoxPath(
+      rect.minX, rect.minY, rect.width, rect.height,
+      [
+        (r(p.top_left_x, p.left), r(p.top_left_y, p.top)),
+        (r(p.top_right_x, p.right), r(p.top_right_y, p.top)),
+        (r(p.bottom_right_x, p.right), r(p.bottom_right_y, p.bottom)),
+        (r(p.bottom_left_x, p.left), r(p.bottom_left_y, p.bottom)),
+      ])
   }
 
   func applyClip(_ clip: ExactSceneClipRect?) {
     guard let layer else { return }
     if let c = clip {
-      layer.masksToBounds = true
-      let mask = clipMaskLayer ?? CAShapeLayer()
-      MacBoxBorder.suppress(mask)
-      mask.frame = bounds
+      if !layer.masksToBounds { layer.masksToBounds = true }
+      let mask = clipMaskLayer ?? MacBoxBorder.suppress(CAShapeLayer())
+      if clipMaskLayer == nil { painted = nil }
+      if mask.frame != bounds { mask.frame = bounds }
       mask.path = Self.clipPath(c, paint: paint)
-      if let scale = window?.backingScaleFactor { mask.contentsScale = scale }
-      layer.mask = mask
+      if let scale = window?.backingScaleFactor, mask.contentsScale != scale {
+        mask.contentsScale = scale
+      }
+      if layer.mask !== mask { layer.mask = mask }
       clipMaskLayer = mask
     } else if clipMaskLayer != nil {
       layer.mask = nil
       layer.masksToBounds = false
       clipMaskLayer = nil
+      painted = nil
     }
   }
 
-  // Serve the initial group and enabled state without allocating AppKit attribute storage.
+  // Serve role, subrole, label and enabled state directly without AppKit attribute storage.
   override func accessibilityRole() -> NSAccessibility.Role? { axRole }
+  override func accessibilitySubrole() -> NSAccessibility.Subrole? { assignedSubrole }
+  override func accessibilityLabel() -> String? { axLabel.isEmpty ? nil : axLabel }
   override func isAccessibilityEnabled() -> Bool { axEnabled }
-
-  override func setAccessibilityRole(_ value: NSAccessibility.Role?) {
-    axRole = value
-    super.setAccessibilityRole(value)
-    assignedSubrole = accessibilitySubrole()
-  }
-
-  override func setAccessibilityEnabled(_ value: Bool) {
-    axEnabled = value
-    super.setAccessibilityEnabled(value)
-  }
-
+  override func setAccessibilityRole(_ value: NSAccessibility.Role?) { axRole = value }
   override func setAccessibilitySubrole(_ value: NSAccessibility.Subrole?) {
     assignedSubrole = value
-    super.setAccessibilitySubrole(value)
   }
+  override func setAccessibilityLabel(_ value: String?) { axLabel = value ?? "" }
+  override func setAccessibilityEnabled(_ value: Bool) { axEnabled = value }
 
   func syncAccessibility(
     role: NSAccessibility.Role, subrole: NSAccessibility.Subrole? = nil, label: String,
     identifier: String, enabled: Bool, hidden: Bool = false
   ) {
-    if axRole != role { setAccessibilityRole(role) }
-    if assignedSubrole != subrole { setAccessibilitySubrole(subrole) }
-    if !axLabel.utf8.elementsEqual(label.utf8) {
-      axLabel = label
-      setAccessibilityLabel(label.isEmpty ? nil : label)
-    }
+    axRole = role
+    assignedSubrole = subrole
+    axLabel = label
     syncMacIdentifier(identifier)
     syncAccessibilityState(enabled: enabled, hidden: hidden)
   }
 
   func syncAccessibilityState(enabled: Bool, hidden: Bool) {
     axHidden = hidden
-    if axEnabled != enabled { setAccessibilityEnabled(enabled) }
+    axEnabled = enabled
   }
 
   override func isAccessibilityElement() -> Bool {
@@ -369,33 +330,24 @@ class SceneBoxView: SceneIdentifiedView {
   }
 
   func enclosingSessionView() -> SessionView? {
-    var cur: NSView? = superview
-    while let v = cur {
+    for v in sequence(first: self as NSView, next: \.superview).dropFirst() {
       if let s = v as? SessionView { return s }
-      cur = v.superview
     }
-    var ancestor = window?.sheetParent ?? window?.parent
-    while let parentWin = ancestor {
-      if let s = parentWin.contentView as? SessionView { return s }
-      ancestor = parentWin.sheetParent
-    }
-    if let app = NSApp {
-      for win in app.windows {
-        if let s = win.contentView as? SessionView, s.views[nodeId] === self {
-          return s
-        }
+    if let first = window?.sheetParent ?? window?.parent {
+      for w in sequence(first: first, next: \.sheetParent) {
+        if let s = w.contentView as? SessionView { return s }
       }
     }
-    return nil
+    return NSApp?.windows.lazy.compactMap { $0.contentView as? SessionView }
+      .first { $0.views[nodeId] === self }
   }
 
   override func layout() {
     super.layout()
-    // A scene clip can arrive before placement sets the new frame.
     if let mask = clipMaskLayer, mask.frame != bounds { mask.frame = bounds }
-    if paintedBounds != bounds && (hasAuthoredPaint || NativeGradient.current(self) != nil) {
-      needsDisplay = true
-    }
+    guard paintedBounds != bounds else { return }
+    if !hasLayerExtras, let prev = painted, resizeUniformLayer(prev.radius) { return }
+    if hasAuthoredPaint || NativeGradient.current(self) != nil { needsDisplay = true }
   }
 
   var expandedHitBounds: CGRect {
@@ -409,28 +361,21 @@ class SceneBoxView: SceneIdentifiedView {
     // CSS `opacity: 0` stays hittable; only `isHidden` stops traversal.
     guard !isHidden else { return nil }
     let local = convert(point, from: superview)
-    let maskClipped: Bool = {
-      guard let mask = clipMaskLayer, let path = mask.path else { return false }
-      let ptInMask = layer?.convert(local, to: mask) ?? local
-      return !path.contains(ptInMask)
-    }()
+    let maskClipped =
+      clipMaskLayer?.path.map { !$0.contains(layer?.convert(local, to: clipMaskLayer) ?? local) }
+      ?? false
     // CSS `pointer-events: none` skips this view itself while still allowing descendants
     // with `pointer-events: auto` to receive hits (`apps/apple-appearance`).
     if !maskClipped && (!(layer?.masksToBounds ?? false) || bounds.contains(local)) {
       let kids = (macGlassContent(self) ?? self).subviews
       if kids.count > 1 && kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
-        let ordered = kids.enumerated().sorted { a, b in
-          let za = a.element.layer?.zPosition ?? 0
-          let zb = b.element.layer?.zPosition ?? 0
-          return za == zb ? a.offset > b.offset : za > zb
+        let ordered = kids.enumerated().sorted {
+          let (za, zb) = ($0.element.layer?.zPosition ?? 0, $1.element.layer?.zPosition ?? 0)
+          return za == zb ? $0.offset > $1.offset : za > zb
         }
-        for entry in ordered {
-          if let hit = entry.element.hitTest(local) { return hit }
-        }
+        for entry in ordered { if let hit = entry.element.hitTest(local) { return hit } }
       } else {
-        for child in kids.reversed() {
-          if let hit = child.hitTest(local) { return hit }
-        }
+        for child in kids.reversed() { if let hit = child.hitTest(local) { return hit } }
       }
     }
     guard !maskClipped, !pointerEventsNone, expandedHitBounds.contains(local),
@@ -589,6 +534,8 @@ class SceneControlView: MacChoiceBox {
     face = nil
   }
 
+  override var canReusePaint: Bool { super.canReusePaint && face == nil && !choiceSelected }
+
   override func updateLayer() {
     super.updateLayer()
     guard let face else { return }
@@ -597,6 +544,7 @@ class SceneControlView: MacChoiceBox {
       face.needsDisplay = true
     }
     if face.selectedBezel, !hasAuthoredPaint, let layer {
+      invalidateLayer()
       layer.cornerRadius = min(6, min(bounds.width, bounds.height) * 0.5)
       paintMacChoice(self, layer, pressed)
     }
@@ -668,6 +616,8 @@ final class SceneProgressView: SceneBoxView {
     preconditionFailure("create SceneProgressView programmatically")
   }
 
+  override var canReusePaint: Bool { false }
+
   override func isAccessibilityElement() -> Bool { !axHidden }
   override func accessibilityMinValue() -> Any? { progressFraction == nil ? nil : 0.0 }
   override func accessibilityMaxValue() -> Any? { progressFraction == nil ? nil : 1.0 }
@@ -679,11 +629,7 @@ final class SceneProgressView: SceneBoxView {
       setAccessibilityValue(next)
     }
     indicator.isHidden = next != nil
-    if next == nil {
-      indicator.startAnimation(nil)
-    } else {
-      indicator.stopAnimation(nil)
-    }
+    if next == nil { indicator.startAnimation(nil) } else { indicator.stopAnimation(nil) }
     layoutIndicator()
     needsDisplay = true
   }
@@ -691,22 +637,21 @@ final class SceneProgressView: SceneBoxView {
   private func layoutIndicator() {
     if let progressFraction {
       let h = max(4, min(bounds.height, 8))
-      let y = floor((bounds.height - h) * 0.5)
       let r = h * 0.5
-      let trackFrame = NSRect(x: 0, y: max(0, y), width: bounds.width, height: h)
-      let fillW = max(0, bounds.width * CGFloat(progressFraction))
       CATransaction.begin()
       CATransaction.setDisableActions(true)
-      trackLayer.frame = trackFrame
+      trackLayer.frame = NSRect(
+        x: 0, y: max(0, floor((bounds.height - h) * 0.5)), width: bounds.width, height: h)
       trackLayer.cornerRadius = r
-      fillLayerBar.frame = NSRect(x: 0, y: 0, width: fillW, height: h)
+      fillLayerBar.frame = NSRect(
+        x: 0, y: 0, width: max(0, bounds.width * CGFloat(progressFraction)), height: h)
       fillLayerBar.cornerRadius = r
       CATransaction.commit()
     } else {
       let side = max(16, min(bounds.width, bounds.height))
-      let x = floor((bounds.width - side) * 0.5)
-      let y = floor((bounds.height - side) * 0.5)
-      let target = NSRect(x: max(0, x), y: max(0, y), width: side, height: side)
+      let target = NSRect(
+        x: max(0, floor((bounds.width - side) * 0.5)),
+        y: max(0, floor((bounds.height - side) * 0.5)), width: side, height: side)
       if indicator.frame != target { indicator.frame = target }
     }
   }
@@ -717,26 +662,20 @@ final class SceneProgressView: SceneBoxView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    if progressFraction != nil {
-      let dark = macViewIsDark(self)
-      if trackLayer.superlayer !== layer {
-        layer.addSublayer(trackLayer)
-      }
-      if fillLayerBar.superlayer !== trackLayer {
-        trackLayer.addSublayer(fillLayerBar)
-      }
-      trackLayer.masksToBounds = true
-      trackLayer.backgroundColor =
-        hasAuthoredPaint
-        ? NSColor.clear.cgColor
-        : (dark
-          ? NSColor(white: 1, alpha: 0.16).cgColor
-          : NSColor(white: 0, alpha: 0.10).cgColor)
-      fillLayerBar.backgroundColor = NSColor.controlAccentColor.cgColor
-      layoutIndicator()
-    } else {
+    guard progressFraction != nil else {
       trackLayer.removeFromSuperlayer()
+      return
     }
+    if trackLayer.superlayer !== layer { layer.addSublayer(trackLayer) }
+    if fillLayerBar.superlayer !== trackLayer { trackLayer.addSublayer(fillLayerBar) }
+    trackLayer.masksToBounds = true
+    trackLayer.backgroundColor =
+      hasAuthoredPaint
+      ? NSColor.clear.cgColor
+      : NSColor(white: macViewIsDark(self) ? 1 : 0, alpha: macViewIsDark(self) ? 0.16 : 0.10)
+        .cgColor
+    fillLayerBar.backgroundColor = NSColor.controlAccentColor.cgColor
+    layoutIndicator()
   }
 
   override func layout() {

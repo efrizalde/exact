@@ -25,9 +25,6 @@ use support::*;
 
 const BOUND: Duration = Duration::from_secs(120);
 
-/// The spins of a call that runs for some seconds, within the runaway backstop.
-const CRAWL: u64 = 20_000_000;
-
 const CONTRACT: &str = r#"type Note = {
   id: string,
   title: string,
@@ -85,8 +82,6 @@ component Notebook:
     write notes.add(Note(title=title))
   action addSlow:
     send slowed = slowNote(draft, 400000)
-  action crawl:
-    send slowed = slowNote(draft, CRAWL)
   action saveSlow:
     write notes.add(Note(title=slowTitle))
   action peek:
@@ -101,7 +96,6 @@ component Notebook:
       input value=draft input=typeTitle aria-label="Title" testId="draft"
       button "Add" press=add testId="add"
       button "Add slowly" press=addSlow testId="add-slow"
-      button "Crawl" press=crawl testId="crawl"
       button "Peek" press=peek testId="peek"
       button "Sign in" press=signIn testId="sign-in"
       button "Sign out" press=signOut testId="sign-out"
@@ -156,9 +150,7 @@ fn world() -> (World, App) {
     let manifest = std::fs::read_to_string(fixture).unwrap();
     let manifest = manifest.replace("127.0.0.1:8787", &format!("127.0.0.1:{port}"));
     std::fs::write(path.join("app.json"), manifest).unwrap();
-    let contract = CONTRACT
-        .replace("PORT", &port.to_string())
-        .replace("CRAWL", &CRAWL.to_string());
+    let contract = CONTRACT.replace("PORT", &port.to_string());
     std::fs::write(path.join("app.contract"), contract).unwrap();
     std::fs::write(path.join("app.ts"), MODULE).unwrap();
     let envelope = contract::compile_path_collection_mapped(&path.join("app.contract"))
@@ -1185,57 +1177,78 @@ fn seeded_ask_without_reading_the_login_again_is_refused() {
     println!("{why}");
 }
 
-/// A long call runs when another session signs Alice out; one pump follows. The pump does
-/// not wait for the call, and its answer, when it comes, neither wakes the host nor
-/// reaches the door.
 #[cfg(debug_assertions)]
-fn retired_mid_call(make: Make) -> Result<(), String> {
+#[derive(Debug)]
+enum Block {
+    Call,
+    Wake,
+}
+
+/// Hold the worker inside a call or its wake until the pump that retires it returns.
+#[cfg(debug_assertions)]
+fn retire_blocked(make: Make, block: Block) -> Result<(), String> {
     let (world, app) = world();
-    let counts = Counts::default();
+    let (entered, running) = mpsc::channel();
+    let pause = move || {
+        let (resume, paused) = mpsc::channel();
+        entered.send(resume).unwrap();
+        // A pump that joins this thread cannot send until the timeout frees it.
+        let _ = paused.recv_timeout(Duration::from_secs(5));
+    };
     let wakes = Arc::new(AtomicUsize::new(0));
     let woke = wakes.clone();
-    let wake = Arc::new(move || {
+    let wake = move || {
         woke.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    });
+    };
+    let (counts, wake): (Counts, Arc<dyn Fn() + Send + Sync>) = match block {
+        Block::Call => (Counts::on_invoke(pause), Arc::new(wake)),
+        Block::Wake => (
+            Counts::default(),
+            Arc::new(move || {
+                wake();
+                pause();
+            }),
+        ),
+    };
     let mut host = world.launch();
     let mut js = make(&app, &counts, wake);
     settle(&mut host, &mut *js);
     sign_in(&mut host, &mut *js, "alice");
-    peek(&mut host, &mut *js);
-    let before = counts.read();
-    let woken = wakes.load(std::sync::atomic::Ordering::SeqCst);
-    host.post("draft", Some("crawling"));
-    let call = released(&mut host, "crawl");
+    host.post("draft", Some("in flight"));
+    let call = released(&mut host, "add");
     js.ask(&mut host.door, call);
-    // The call runs for seconds; the sign-out lands while it does.
-    std::thread::sleep(Duration::from_millis(200));
+    let resume = running
+        .recv_timeout(BOUND)
+        .expect("the worker never paused");
+    let answered = usize::from(matches!(block, Block::Wake));
+    assert_eq!(counts.read().answered, answered);
     assert!(other(&world).sign_out().unwrap().ok);
     let began = Instant::now();
     js.serve(&mut host.door);
     let waited = began.elapsed();
-    let answered_then = counts.read().answered - before.answered;
     let mut wrong = Vec::new();
-    if answered_then != 0 {
-        wrong.push(format!(
-            "the pump waited {waited:?} for the retired runtime's call to end"
-        ));
+    let answered_then = counts.read().answered;
+    if resume.send(()).is_err() || answered_then != answered {
+        wrong.push(format!("the pump waited {waited:?} on {block:?}"));
     }
     if js.live() {
         wrong.push("the signed-out login's runtime still runs".to_owned());
     }
     js.join();
-    assert_eq!(counts.read().answered, before.answered + 1, "the call ran");
-    let late = wakes.load(std::sync::atomic::Ordering::SeqCst) - woken;
-    if late != 0 {
-        wrong.push(format!("the retired runtime woke the host {late} times"));
+    let work = counts.read();
+    assert_eq!((work.asked, work.invoked, work.answered), (1, 1, 1));
+    let wakes = wakes.load(std::sync::atomic::Ordering::SeqCst);
+    if wakes != answered {
+        wrong.push(format!("expected {answered} host wakes, got {wakes}"));
     }
     settle(&mut host, &mut *js);
-    if let Some(shown) = prepared(&mut host, "slowed") {
+    if let Some(shown) = prepared(&mut host, "prepared") {
         wrong.push(format!("the late answer reached the engine: {shown:?}"));
     }
-    let work = counts.read();
-    if work.joined != before.joined + 1 {
-        wrong.push(format!("the retired runtime was not joined: {work:?}"));
+    if (work.dropped, work.joined) != (1, 1) {
+        wrong.push(format!(
+            "expected one dropped answer and one join: {work:?}"
+        ));
     }
     println!("pumped in {waited:?}: {work:?}");
     match wrong.is_empty() {
@@ -1247,90 +1260,29 @@ fn retired_mid_call(make: Make) -> Result<(), String> {
 #[cfg(debug_assertions)]
 #[test]
 fn a_pump_never_waits_on_a_retired_runtime() {
-    retired_mid_call(account_carrier).unwrap();
+    retire_blocked(account_carrier, Block::Call).unwrap();
 }
 
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_retirement_that_joins_and_wakes_is_refused() {
-    let why = retired_mid_call(naive).unwrap_err();
+    let why = retire_blocked(naive, Block::Call).unwrap_err();
     assert!(why.contains("the pump waited"), "{why}");
-    assert!(why.contains("woke the host 1 times"), "{why}");
+    assert!(why.contains("expected 0 host wakes, got 1"), "{why}");
     println!("{why}");
-}
-
-/// Alice's runtime's thread blocks inside its wake, on a channel of no capacity nothing
-/// drains, when another session signs her out: the pump that retires it returns without
-/// waiting, and once the channel is drained the thread ends and is joined.
-#[cfg(debug_assertions)]
-fn blocked_wake(make: Make) -> Result<(), String> {
-    use std::sync::atomic::Ordering::SeqCst;
-    let (world, app) = world();
-    let counts = Counts::default();
-    let (ring, rung) = mpsc::sync_channel::<()>(0);
-    let entered = Arc::new(AtomicUsize::new(0));
-    let inside = entered.clone();
-    let wake = Arc::new(move || {
-        inside.fetch_add(1, SeqCst);
-        let _ = ring.send(());
-    });
-    let mut host = world.launch();
-    let mut js = make(&app, &counts, wake);
-    settle(&mut host, &mut *js);
-    sign_in(&mut host, &mut *js, "alice");
-    let call = released(&mut host, "peek");
-    js.ask(&mut host.door, call);
-    let deadline = Instant::now() + BOUND;
-    while entered.load(SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "app.ts never woke the host");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(other(&world).sign_out().unwrap().ok);
-    // Drains the channel only if the pump still waits after five seconds.
-    let (done, watched) = mpsc::channel::<()>();
-    let watchdog = std::thread::spawn(move || {
-        let rescued = watched.recv_timeout(Duration::from_secs(5)).is_err();
-        if rescued {
-            let _ = rung.recv();
-        }
-        (rung, rescued)
-    });
-    let began = Instant::now();
-    js.serve(&mut host.door);
-    let waited = began.elapsed();
-    let _ = done.send(());
-    let (rung, rescued) = watchdog.join().unwrap();
-    let mut wrong = Vec::new();
-    if rescued {
-        wrong.push(format!("the pump waited {waited:?} on a blocked wake"));
-    } else {
-        rung.recv_timeout(BOUND).expect("the blocked wake");
-    }
-    if js.live() {
-        wrong.push("the signed-out login's runtime still runs".to_owned());
-    }
-    js.join();
-    let work = counts.read();
-    if (work.joined, work.dropped, entered.load(SeqCst)) != (1, 1, 1) {
-        wrong.push(format!("one wake, drop and join: {work:?}"));
-    }
-    match wrong.is_empty() {
-        true => Ok(()),
-        false => Err(wrong.join("; ")),
-    }
 }
 
 #[cfg(debug_assertions)]
 #[test]
 fn a_pump_never_waits_on_a_runtime_blocked_in_its_wake() {
-    blocked_wake(account_carrier).unwrap();
+    retire_blocked(account_carrier, Block::Wake).unwrap();
 }
 
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_retirement_that_joins_a_blocked_wake_is_refused() {
-    let why = blocked_wake(naive).unwrap_err();
-    assert!(why.contains("on a blocked wake"), "{why}");
+    let why = retire_blocked(naive, Block::Wake).unwrap_err();
+    assert!(why.contains("the pump waited"), "{why}");
     println!("{why}");
 }
 

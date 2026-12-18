@@ -52,11 +52,12 @@ extension SessionView: UIDropInteractionDelegate {
       window.hitTest(point, with: nil)
     }
     guard hit?.isDescendant(of: root) == true else { return path }
+    path.hitRoot = true
     // Split columns share the session viewport. A presented sheet has its own.
     let viewport = root.isDescendant(of: self) ? self : root
     let client = viewport.convert(point, from: window)
     while let view = hit {
-      if view is UITextField || view is UITextView { return DropPath() }
+      if view is UITextField || view is UITextView { return DropPath(hitRoot: true) }
       let id = UInt32(clamping: view.tag)
       if views[id] === view, scene.row(id, .droptarget) as ExactSceneDropTarget? != nil {
         let local = view.convert(point, from: window)

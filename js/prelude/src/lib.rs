@@ -40,3 +40,31 @@ pub fn check_forbidden_globals(source: &str) -> Result<(), RuntimeFault> {
     }
     Ok(())
 }
+
+pub fn stateless_grants(grants: GrantedCapabilities) -> exact_js_api::StatelessGrants {
+    exact_js_api::StatelessGrants {
+        clock: grants.clock,
+        crypto_random: grants.crypto_random,
+    }
+}
+
+/// Standalone test entries skip bundling. Check the app itself before handing
+/// its bytecode to the session, with the same grant declaration as a bundle.
+pub fn admit_standalone(source: &str) -> Result<exact_js_api::StatelessGrants, RuntimeFault> {
+    let (source, grants) = exact_js_admit::entry_source(
+        std::path::Path::new("app.ts"),
+        source,
+        GrantedCapabilities::default(),
+    )
+    .map_err(RuntimeFault::runtime_error)?;
+    let report = admit_source(&source, ModuleOrigin::AppAuthored, grants);
+    if let Some(finding) = report.findings.first().or(report.admitted_traps.first()) {
+        return Err(RuntimeFault::ForbiddenGlobal {
+            name: format!(
+                "{} at app.ts:{} ({})",
+                finding.symbol, finding.line, finding.reason
+            ),
+        });
+    }
+    Ok(stateless_grants(grants))
+}

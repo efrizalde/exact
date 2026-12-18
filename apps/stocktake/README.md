@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Stocktake
 
 Stocktake counts products on one device. Scan a label or enter a product code.

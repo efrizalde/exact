@@ -90,15 +90,31 @@ async function questionIn(request: Request, url: URL): Promise<Question | Respon
   return { text, streaming: typeof preferred === 'boolean' ? preferred : acceptsEvents };
 }
 
-export const hitTitle = (hit: Hit) => LEVELS.map(level => hit.hierarchy[level]).filter(Boolean).join(' > ');
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+const validCodePoint = (code: number) =>
+  Number.isInteger(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+
+const decodeEntities = (text: string) =>
+  text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, name: string) => {
+    if (name.startsWith('#')) {
+      const code = name[1].toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+      return validCodePoint(code) ? String.fromCodePoint(code) : entity;
+    }
+    const key = name.toLowerCase();
+    return Object.hasOwn(ENTITIES, key) ? ENTITIES[key] : entity;
+  });
+
+export const hitTitle = (hit: Hit) =>
+  LEVELS.map(level => hit.hierarchy[level]).filter((value): value is string => Boolean(value)).map(decodeEntities).join(' > ');
 
 function itemFrom(hit: Hit): Item {
   return {
     '@type': 'TechArticle',
     name: hitTitle(hit),
     url: hit.url,
-    ...(hit.description && { description: hit.description }),
-    ...(hit.content && { text: hit.content }),
+    ...(hit.description && { description: decodeEntities(hit.description) }),
+    ...(hit.content && { text: decodeEntities(hit.content) }),
   };
 }
 

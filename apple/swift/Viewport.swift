@@ -1,5 +1,10 @@
 import UIKit
 
+// Folding can turn the interface while switching to a different display.
+func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTransform) -> Bool {
+  !transform.isIdentity && old.width == size.height && old.height == size.width
+}
+
 #if SCROLL && VIEWPORT
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
@@ -13,12 +18,38 @@ import UIKit
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
     private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
-      guard !position.left else {
-        stripReader = nil
-        return
-      }
-      let x = position.offset.x + position.leading.x
+      let x = max(0, position.offset.x + position.leading.x)
       stripReader = (contentSize, x, position.right, x)
+    }
+
+    // At an exact fit UIKit can follow either edge when the frame narrows.
+    // Record its choice during the write so a later swipe still wins.
+    override var frame: CGRect {
+      get { super.frame }
+      set {
+        let leavingFit =
+          stripReader?.expected == 0 && stripInsets == .zero
+          && bounds.width == contentSize.width && newValue.width < bounds.width
+        #if NAV_CHROME
+          let previousTop = super.frame.minY
+        #endif
+        super.frame = newValue
+        #if NAV_CHROME
+          // UIKit can host a large title inside its list while it extends under the bar.
+          // Let the bar place the title again when the list moves below it.
+          if previousTop != newValue.minY, let host = insetOwner, let id = UInt32(exactly: tag),
+            let route = host.scrollInsets.routes[id] ?? nil, let entry = host.entryByNode[route],
+            let controller = host.controllers[entry.visit],
+            let bar = controller.navigationController?.navigationBar,
+            bar.prefersLargeTitles, controller.contentScrollView(for: .top) === self
+          {
+            bar.setNeedsLayout()
+          }
+        #endif
+        if leavingFit && canRestoreStrip {
+          stripReader?.expected = contentOffset.x + adjustedContentInset.left
+        }
+      }
     }
 
     private var canRestoreStrip: Bool {
@@ -43,8 +74,8 @@ import UIKit
           stripReader = nil
           return
         }
-        if sides == .zero {
-          // The compact window can narrow in stages without another side inset.
+        // The sidebar can return in stages before the old card is reachable.
+        if sides == .zero || limit < saved.x {
           let reachable = saved.end ? limit : min(saved.x, limit)
           let moved = reachable != saved.expected
           saved.expected = reachable
@@ -64,9 +95,9 @@ import UIKit
     func stripFrame(_ rect: CGRect) -> CGRect {
       guard stripInsets != .zero || stripReader != nil else { return rect }
       let next = extendedFrame(rect)
-      guard next.width > bounds.width else { return next }
-      // Widening can clamp two different positions to the same offset.
-      // Read UIKit before the frame changes, while a swipe is still visible.
+      guard next.width != bounds.width else { return next }
+      // Widening can hide a swipe behind a clamp. Narrowing can make the
+      // last card look like an interior position. Read UIKit before either.
       if !canRestoreStrip {
         stripReader = nil
         return next
@@ -147,6 +178,7 @@ import UIKit
       var offset: CGPoint
       let leading: CGPoint
       let size: CGSize
+      let height: CGFloat
       let atBottom: Bool
       var top, bottom: Bool
       var left, right: Bool
@@ -155,8 +187,9 @@ import UIKit
         let inset = scroll.adjustedContentInset
         leading = CGPoint(x: inset.left, y: inset.top)
         size = scroll.contentSize
+        height = scroll.bounds.height
         top = offset.y <= -inset.top + 0.5
-        atBottom = offset.y >= size.height + inset.bottom - scroll.bounds.height - 0.5
+        atBottom = offset.y >= size.height + inset.bottom - height - 0.5
         bottom = !top && atBottom
         left = offset.x <= -inset.left + 0.5
         right =
@@ -220,7 +253,14 @@ import UIKit
     }
     var applied: [UInt32: Contribution] = [:]
     var beforeWindowChange: [UInt32: Position] = [:]
-    var inspectorReader: (id: UInt32, visit: UInt64, y: CGFloat)?
+    struct InspectorReader {
+      let id: UInt32
+      let visit: UInt64
+      let y: CGFloat
+      var expected: CGFloat
+      let followsEnd: Bool
+    }
+    var inspectorReader: InspectorReader?
     var floatingSearch: [UInt32: SearchListOrigin] = [:]
     // A nil route names scrolls directly in the window's viewport.
     var routes: [UInt32: UInt32?] = [:]
@@ -304,6 +344,24 @@ import UIKit
       if let port = scroll as? ViewportScroll, port.insetOwner !== self { port.insetOwner = self }
       scrollInsets.locate(id, route: route)
     }
+    // Setting the frame can shift a list as it leaves a bar or clamp an
+    // inspector with unchanged rows. Keep any sample from before growth.
+    func recordScrollFrame(
+      _ id: UInt32, _ scroll: UIScrollView,
+      _ positions: inout [UInt32: ViewportScrollInsets.Position]
+    ) {
+      guard positions[id] == nil else { return }
+      if (scrollInsets.applied[id]?.content ?? .zero) == .zero {
+        #if NAV_CHROME
+          guard let route = scrollInsets.routes[id] ?? nil, entryByNode[route]?.column == 3,
+            chrome(route)?.scroll == id
+          else { return }
+        #else
+          return
+        #endif
+      }
+      positions[id] = .init(scroll)
+    }
     #if NAV_CHROME
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? {
         var ancestor = parent
@@ -338,40 +396,52 @@ import UIKit
         _ prior: ViewportScrollInsets.Position, _ old: UIEdgeInsets, _ padding: UIEdgeInsets
       ) -> ViewportScrollInsets.Position? {
         let held = scrollInsets.inspectorReader
-        let resized = prior.size.width != scroll.contentSize.width
+        let reflow = prior.size.width != scroll.contentSize.width
+        let resized = reflow || prior.height != scroll.bounds.height
         guard resized || held?.id == id else { return nil }
         if held?.id == id { scrollInsets.inspectorReader = nil }
         guard let route,
           let entry = entryByNode[route], chrome(route)?.scroll == id,
           !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating
         else { return nil }
-        let saved =
-          held?.id == id && held?.visit == entry.visit && prior.atBottom ? held : nil
-        if !resized {
-          // A change in document padding alone can make a fitting list scroll again.
+        // UIKit may already have changed the adjusted inset. A reader at
+        // the previous end can now look like an interior reader.
+        let distance = prior.offset.y + prior.leading.y
+        let saved: ViewportScrollInsets.InspectorReader? = held.flatMap { reader in
+          guard reader.id == id, reader.visit == entry.visit else { return nil }
+          let atExpected = !resized && abs(distance - reader.expected) < 0.5
+          let clamped = prior.atBottom && distance <= reader.expected + 0.5
+          return clamped || atExpected ? reader : nil
+        }
+        if !reflow {
           let growth = padding.top - old.top + padding.bottom - old.bottom
-          guard entry.column == 3, scroll.contentSize.height == prior.size.height + growth
-          else { return nil }
+          guard scroll.contentSize.height == prior.size.height + growth else { return nil }
+        }
+        if !resized {
+          guard entry.column == 3 else { return nil }
           scrollInsets.inspectorReader = saved
         } else if entry.column == 3 {
-          let y = saved?.y ?? (prior.offset.y + prior.leading.y)
+          let y = saved?.y ?? distance
           let inset = scroll.adjustedContentInset
           let end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
-          if y > max(0, end + inset.top) + 0.5,
+          let limit = max(0, end + inset.top)
+          if y > limit + 0.5,
             saved != nil || scroll.contentOffset.y >= end - 0.5
           {
-            scrollInsets.inspectorReader = (id, entry.visit, y)
+            scrollInsets.inspectorReader = .init(
+              id: id, visit: entry.visit, y: y, expected: limit,
+              followsEnd: limit > 0.5 || (saved?.followsEnd ?? prior.bottom))
           }
         } else if entry.modal_group == 0 {
           return nil
         }
-        // Padding keeps a clamped reader at the end. A list that fit touched
-        // both edges, so the saved reader breaks the tie in favor of the end.
-        guard let held = saved, resized || prior.top else { return nil }
+        // A list that fit touched both edges. Regaining travel does not
+        // turn its interior reader into an attachment to the last row.
+        guard let held = saved, resized || !prior.bottom || !held.followsEnd else { return nil }
         var target = prior
         target.top = false
         target.offset.y = held.y - prior.leading.y
-        target.bottom = !resized
+        target.bottom = !resized && held.followsEnd
         return target
       }
     #else
@@ -453,19 +523,38 @@ import UIKit
               top: CGFloat($0.padding.top), left: CGFloat($0.padding.left),
               bottom: CGFloat($0.padding.bottom), right: CGFloat($0.padding.right))
           } ?? .zero
+        let marginChanged = (policy?.content ?? .zero) != (old.policy?.content ?? .zero)
+        let leadingChanged = padding.left != old.padding.left || padding.top != old.padding.top
+        let beforeExchange = marginChanged && leadingChanged ? scroll.adjustedContentInset : nil
         // A reported band can transfer to UIKit in the same pass. Resolve
         // the origin only once, after the final contribution is known.
         var returning =
           updatePolicy || modeChanged
           ? setScrollPolicy(scroll, id, route, positions[id], policy?.mode, modeChanged) : nil
         #if NAV_CHROME
-          if let prior = positions[id],
+          // A sheet can report its insets before it has received its width.
+          // Only the attached column can recover travel from clearance alone.
+          let attached =
+            scrollInsets.inspectorReader?.id == id
+            && route.flatMap({ entryByNode[$0] })?.column == 3
+          if let prior = positions[id] ?? (attached ? .init(scroll) : nil),
             let target = inspectorPosition(id, scroll, route, prior, old.padding, padding)
           {
             returning = target
           }
+          defer {
+            if let reader = scrollInsets.inspectorReader, reader.id == id,
+              attached || positions[id] != nil
+            {
+              let inset = scroll.adjustedContentInset
+              let limit = max(
+                0, scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height)
+              scrollInsets.inspectorReader?.expected =
+                reader.followsEnd ? limit : min(limit, reader.y)
+            }
+          }
         #endif
-        if (policy?.content ?? .zero) != (old.policy?.content ?? .zero), returning == nil {
+        if marginChanged, returning == nil {
           returning = positions[id] ?? .init(scroll)
         }
         if owner != nil && updatePolicy { scrollInsets.mounted[id] = nil }
@@ -612,17 +701,16 @@ import UIKit
           if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
             shift.x = position.leading.x - before.left
           }
-          // When a list extends under a bar, UIKit can move its origin
-          // in the same pass that the document gains top padding.
-          let followTop =
-            shift.y == 0
-            ? followsNative(old.content.top, content.top, padding.top)
-            : scroll.contentInsetAdjustmentBehavior == .automatic
+          // UIKit can move the origin before a bar change switches adjustment
+          // off. Account for that move as padding enters or leaves the document.
+          let followTop = shift.y != 0 || followsNative(old.content.top, content.top, padding.top)
           if followTop {
             shift.y += position.leading.y - before.top
           }
         }
-        restoreScrollOrigin(scroll, position, rebase: rebase, shift: shift, searchY: searchY)
+        restoreScrollOrigin(
+          scroll, position, rebase: rebase, shift: shift, searchY: searchY,
+          beforeExchange: beforeExchange)
       }
       if owner == nil { scrollInsets.mounted.removeAll(keepingCapacity: true) }
     }
@@ -704,15 +792,19 @@ import UIKit
     }
     private func restoreScrollOrigin(
       _ scroll: UIScrollView, _ position: ViewportScrollInsets.Position,
-      rebase: Bool, shift: CGPoint = .zero, searchY: CGFloat? = nil
+      rebase: Bool, shift: CGPoint = .zero, searchY: CGFloat? = nil,
+      beforeExchange: UIEdgeInsets? = nil
     ) {
       // Leave a live pull or momentum with UIKit, including elastic offsets.
       guard !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
       let after = scroll.adjustedContentInset
       var offset = position.offset
       if rebase {
-        offset.x += position.leading.x - after.left
-        offset.y += position.leading.y - after.top
+        // Where padding moves the document, keep only UIKit’s movement
+        // before the exchange. Elsewhere keep the distance from rest.
+        let before = beforeExchange ?? after
+        offset.x += position.leading.x - (shift.x == 0 ? after.left : before.left)
+        offset.y += position.leading.y - (shift.y == 0 ? after.top : before.top)
       }
       // Moving clearance into the document shifts every row. Keep the
       // reading position independent of that shift on both axes.

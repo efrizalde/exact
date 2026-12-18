@@ -813,6 +813,21 @@ component LinkTool:
     await reader.locator('td').last().evaluate(node=>getSelection().selectAllChildren(node));
     const start=table.indexOf('10');
     await show('selected',start+'/'+(start+2));
+
+    const mixed=readFileSync(join(fixture,'table-and-image.md'),'utf8').trimEnd();
+    await field.fill(mixed);
+    expect(await reader.locator('table').count()).toBe(1);
+    expect(await reader.locator('th,td').allTextContents()).toEqual(['Area','Cost','East','10']);
+    expect(await reader.locator('img').count()).toBe(0);
+    expect(await reader.locator('a').allTextContents()).toEqual(['link']);
+    expect(await reader.innerText()).toEndWith('A code block\n\nx');
+    await reader.getByText('x',{exact:true}).evaluate(node=>getSelection().selectAllChildren(node));
+    const alt=mixed.indexOf('![x]')+2;
+    await show('selected',alt+'/'+(alt+1));
+    await show('caption','Title');
+    await field.fill(table+'\n\n![x](image.png)');
+    expect(await reader.locator('td').allTextContents()).toEqual(['😀','10']);
+    await show('caption','Area · Cost');
     expect(errors).toEqual([]);
   }finally{
     await browser?.close();

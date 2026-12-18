@@ -1,13 +1,23 @@
 //! Run under an empty session bus and a disposable desktop keyring.
 #![cfg(all(target_os = "linux", feature = "linux-service"))]
 
-use exact_secrets::{CredentialLease, LeasedBackend, LinuxStore, SecretError, TypedBackend};
+use exact_secrets::{
+    CredentialLease, LeasedBackend, LinuxStore, LoggedFileBackend, OAuthFileStore, SecretError,
+    TypedBackend,
+};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 const APP: &str = "com.exact.notebookauth";
+
+// Earlier releases take a full file lease on the keyring coordination directory.
+fn previous_locks(root: &Path) -> OAuthFileStore {
+    LoggedFileBackend::new(root.join(APP).join("locks"), Arc::default())
+        .oauth_store()
+        .unwrap()
+}
 
 #[test]
 fn seeded_linux_service() {
@@ -19,6 +29,10 @@ fn seeded_linux_service() {
             "competing" => {
                 let store = LinuxStore::open(root, APP, Arc::default()).unwrap();
                 assert!(matches!(store.try_lease(), Err(SecretError::Busy)));
+                assert!(matches!(
+                    previous_locks(root).try_lease(),
+                    Err(SecretError::Busy)
+                ));
                 assert!(matches!(store.try_flight("login"), Err(SecretError::Busy)));
             }
             "activatable" => {
@@ -145,6 +159,13 @@ fn exercise(root: &Path) {
         let _flight = store.try_flight("login").unwrap();
         assert!(child("competing").status().unwrap().success());
     }
+    {
+        let earlier = previous_locks(root);
+        let _lease = earlier.lease().unwrap();
+        let _flight = earlier.try_flight("login").unwrap();
+        assert!(matches!(store.try_lease(), Err(SecretError::Busy)));
+        assert!(child("competing").status().unwrap().success());
+    }
     assert_eq!(
         open(APP).read_typed("item").unwrap().as_deref(),
         Some("ordinary")
@@ -183,8 +204,13 @@ fn exercise(root: &Path) {
         open(APP).read_typed("item"),
         Err(SecretError::UnavailableBeforeFirstUnlock(_))
     ));
+    assert!(matches!(
+        store.try_lease(),
+        Err(SecretError::UnavailableBeforeFirstUnlock(_))
+    ));
     keyring.kill().unwrap();
     keyring.wait().unwrap();
+    assert!(store.try_lease().is_err());
     assert!(open(APP).read_typed("item").is_err());
     assert!(journal.lock().unwrap().is_empty());
 }

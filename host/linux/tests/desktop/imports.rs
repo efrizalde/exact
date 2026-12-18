@@ -69,10 +69,10 @@ fn seeded_file_import_refuses_partial_special_cancelled_and_oversized_batches() 
     let mut full = reserve(&group);
     full.window.files = MAX_FILES;
     assert_eq!(copy(vec![path.clone()], full, &cancel).err(), Some(FULL));
-    let readers = [(); 4].map(|_| Reader::start(&group).unwrap());
-    assert!(Reader::start(&group).is_none());
+    let readers = [(); 4].map(|_| Reader::start(&group, &cancel).unwrap());
+    assert!(Reader::start(&group, &cancel).is_none());
     drop(readers);
-    assert!(Reader::start(&group).is_some());
+    assert!(Reader::start(&group, &cancel).is_some());
     let mut windows = [reserve(&group), reserve(&group)];
     for w in &mut windows {
         w.charge(MAX_FILES, MAX_BYTES).unwrap();
@@ -131,7 +131,11 @@ fn seeded_file_import_requires_the_original_live_session_even_after_copying() {
             panic!("missing selection")
         };
         match attempt {
-            "reset" => store = Store::default(),
+            "reset" => {
+                store.revoke();
+                assert!(cancel.is_cancelled());
+                assert!(store.reading.upgrade().is_some());
+            }
             "cancel" => cancel.cancel(),
             _ => {}
         }
@@ -150,4 +154,52 @@ fn seeded_file_import_requires_the_original_live_session_even_after_copying() {
         assert!(!store.previews.contains_key(&format!("{key}/..")));
         assert!(preview.clone().decode().is_some());
     }
+    let decoding = store.previews.values().next().unwrap().clone();
+    store.revoke();
+    assert!(store.previews.is_empty());
+    let budget = store.private.as_ref().unwrap();
+    assert_eq!(budget.storage.lock().unwrap().files, 1);
+    drop(decoding);
+    assert_eq!(budget.storage.lock().unwrap().files, 0);
+}
+
+#[cfg(feature = "origin")]
+pub(in crate::desktop) fn pick(
+    input: &Sender<Action>,
+    control: &Control,
+    paths: Vec<PathBuf>,
+    mut pages: Option<&mut origin::tests::Pages>,
+) -> Result<String> {
+    let (reply, answer) = futures_channel::oneshot::channel();
+    let job = Request {
+        target: control.target,
+        field: control.picker.clone().unwrap(),
+        cancel: gio::Cancellable::new(),
+        step: Step::Read(paths),
+        reply,
+    };
+    input.send(Action::Files(Box::new(job))).unwrap();
+    glib::MainContext::new().block_on(async {
+        let limit = glib::timeout_future(std::time::Duration::from_secs(8));
+        let mut result = select(answer, limit);
+        loop {
+            let next = if let Some(frames) = pages.as_mut() {
+                match select(result, frames.next()).await {
+                    Either::Left((ready, _)) => ready,
+                    Either::Right((frame, pending)) => {
+                        let frame = frame.unwrap().unwrap();
+                        input.send(Action::Presented(frame.receipt.id)).unwrap();
+                        result = pending;
+                        continue;
+                    }
+                }
+            } else {
+                result.await
+            };
+            break match next {
+                Either::Left((answer, _)) => answer.unwrap_or(Err("retired")),
+                _ => panic!("collection worker did not answer the file request"),
+            };
+        }
+    })
 }

@@ -15,6 +15,7 @@ enum Action {
     Begin,
     Commit(ITfComposition),
     Replace,
+    Reassert,
     Select(i32, i32),
     Narrow(ITfComposition),
     End(ITfComposition),
@@ -49,6 +50,10 @@ impl ITfEditSession_Impl for Session_Impl {
                 Action::Replace => {
                     range.SetText(cookie, 0, &text)?;
                     (2, 2)
+                }
+                Action::Reassert => {
+                    span.SetExtent(3, 1)?;
+                    return range.SetText(cookie, 0, &text[1..]);
                 }
                 Action::Select(start, length) => (*start, *length),
                 Action::Narrow(composition) => {
@@ -230,6 +235,40 @@ fn seeded_neighbors_stay_outside_a_narrowed_composition() -> Result<()> {
     assert!(changed > 0);
     assert!(matches!(store.take_composition_events().as_slice(), [Finalized(s)] if s == "京"));
     assert!(store.value()?.starts_with("🎨西京abd!"));
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, text);
+    assert!(!store.undo()?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone on a signed-in Windows desktop"]
+fn seeded_unchanged_service_text_moves_the_caret() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text = "🦊京\n🦊京\n".to_owned() + &"Latin עברית كتب ".repeat(2048);
+    let (store, binding, line) = shown(hwnd, &text)?;
+    binding.character(u16::from(b'W'))?;
+    write(&binding, Action::Reassert)?;
+    assert_eq!(store.selection(), 4..4);
+    assert_eq!(store.take_edits().len(), 1);
+    binding.character(u16::from(b'X'))?;
+    assert!(store.value()?.starts_with("🦊W京X"));
+    assert!(store.undo()?);
+    assert!(store.value()?.starts_with("🦊W京\n"));
+    draw(hwnd, &line, &store)?;
+    assert_eq!(store.painted_selection(), Some((4..4, 4)));
+
+    // The next Down must use the new caret, even after a vertical move.
+    store.navigate(Motion::LineStart, false)?;
+    store.navigate(Motion::Down, false)?;
+    assert_eq!(store.selection(), 5..5);
+    write(&binding, Action::Reassert)?;
+    assert_eq!(store.history_steps(), (true, true));
+    store.navigate(Motion::Down, false)?;
+    assert_eq!(store.selection(), 8..8);
     assert!(store.undo()?);
     assert_eq!(store.value()?, text);
     assert!(!store.undo()?);

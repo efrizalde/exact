@@ -110,6 +110,69 @@ fn a_fill_bound_to_state_is_a_row() {
     );
 }
 
+#[test]
+fn compiled_svg_tint_component_bakes_geometry_with_dynamic_color_row() {
+    let source = r##"component App:
+  view:
+    column:
+      ShellIcon(size=16, color="#ef4444")
+      ShellIcon(size=16, color="light-dark(#111111, #eeeeee)")
+      ShellIcon(size=16, color="currentColor")
+
+component ShellIcon(size: number, color: string):
+  view:
+    svg width=size height=size viewBox="0 0 24 24" color=color:
+      path d="M2 2h20v20H2z" color="currentColor" fill="currentColor"
+"##;
+    let plan = contract::compile(source).unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 3);
+    let (records, refusals) = lower_plan(&plan, None);
+    assert_eq!(refusals, vec![]);
+    assert_eq!(records.len(), 1);
+    let r = &records[0].record;
+    assert_eq!(r.rows.iter().map(|row| row.what).collect::<Vec<_>>(), vec![Dynamic::Color]);
+    assert_eq!(r.nodes[0].shape.as_ref().unwrap().fill, Paint::Row(0));
+
+    let inline = contract::compile_at_tier(source, contract::ComponentTier::Inline).unwrap();
+    let (records, refusals) = lower_plan(&inline, None);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let fills: Vec<_> = records.iter().map(|r| r.record.nodes[0].shape.as_ref().unwrap().fill).collect();
+    assert_eq!(
+        fills,
+        [
+            Paint::Color { light: 0xef4444ff, dark: 0xef4444ff },
+            Paint::Color { light: 0x111111ff, dark: 0xeeeeeeff },
+            Paint::Current,
+        ]
+    );
+}
+
+#[test]
+fn tinted_rect_keeps_each_callers_literal_geometry() {
+    let source = r##"component App:
+  view:
+    column:
+      Tile(x=2, tint="#123456")
+      Tile(x=8, tint="#abcdef")
+
+component Tile(x: number, tint: string):
+  view:
+    svg width=24 height=24 viewBox="0 0 24 24" color=tint:
+      rect x=x y=2 width=8 height=10 fill="currentColor"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let (records, refusals) = lower_plan(&plan, None);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(records.len(), 2);
+    for (record, expected) in records.iter().zip([2., 8.]) {
+        let Geometry::Rect { x, .. } = record.record.nodes[0].shape.as_ref().unwrap().geometry else {
+            panic!("expected a rectangle");
+        };
+        assert_eq!(x, expected);
+    }
+}
+
 /// Each arc becomes cubics of at most 90°, whose radial error is at most
 /// 2.8e-4 of the radius (the bound of a 90° cubic is 2.73e-4).
 #[test]

@@ -1,0 +1,18 @@
+check = "cargo test -p exact-apple-tool --test button_metrics --test product_paths -- --ignored --exact stripped_hello_adds_zero_button_bytes stripped_hello_adds_zero_wall_clock_bytes --test-threads=1"
+
+builds = "Link stripped device Hello against the device catalogue."
+exclusive = ["target/skelios/device-hello-release"]
+prebuilt = ["cache:apple-device"]
+
+gate = false
+daily = true
+platform = "macos"
+package = "exact-apple-tool"
+paths = ["apple", "engine", "scene", "apps/hello"]
+requires = [
+    "xcrun --sdk iphoneos --show-sdk-path",
+    'test -n "$EXACT_BUTTON_HELLO_BASELINE" && test -n "$EXACT_BUTTON_HELLO_SWIFT"',
+    'test -n "$EXACT_WALL_CLOCK_HELLO_BASELINE"',
+]
+
+reason = "Compare executable and Swift bytes against the supplied parent build and refuse live button and wall clock symbols."

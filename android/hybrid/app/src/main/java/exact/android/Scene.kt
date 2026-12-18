@@ -300,6 +300,7 @@ class SceneState : ExactPickerHost() {
     val nodes = HashMap<Int, SceneNode>(512)
     val imageNodesByUrl = HashMap<String, MutableSet<Int>>(128)
     val editableIds = HashSet<Int>(8)
+    internal var autofocusRequests: ArrayList<Int>? = null
     private var _liveRegionIds: HashSet<Int>? = null
     private var _axTouchedIds: HashSet<Int>? = null
     private var _axStateChanged: HashMap<Int, Int>? = null
@@ -402,6 +403,7 @@ class SceneState : ExactPickerHost() {
     }
 
     private fun clearNodes(hardReset: Boolean) {
+        autofocusRequests = null
         for (old in nodes.values) recycleNode(old)
         nodes.clear()
         if (DATE_PICKERS) {
@@ -485,6 +487,7 @@ class SceneState : ExactPickerHost() {
         axTopologyChanged = !trackAx || whole || removedCount != 0 || !oldRoots.contentEquals(roots)
 
         var savedScrolls: HashMap<Int, SavedScroll>? = null
+        val priorFields = beginFieldMounts(whole)
         if (whole) {
             if (scrollableIds.isNotEmpty()) {
                 val renewedSet = if (renewedIds.isNotEmpty()) renewedIds.toHashSet() else null
@@ -646,6 +649,12 @@ class SceneState : ExactPickerHost() {
                 val geometry = buf.get().toInt()
                 node.inert = geometry and 1 != 0
                 node.reportsScrollX = geometry and 2 != 0
+                if (geometry and 16 != 0 && node.kind == KIND_FIELD) {
+                    val previous = if (isNew) priorFields?.get(id) else oldGen.takeIf { oldKind == KIND_FIELD }
+                    if (previous != nextGeneration) {
+                        (autofocusRequests ?: ArrayList<Int>(1).also { autofocusRequests = it }).add(id)
+                    }
+                }
                 request = readScrollRequest(node, geometry, buf)
                 if ((node.flags and FLAG_AX_VALUED) != 0) {
                     (expectedValuedIds ?: HashSet<Int>(4).also { expectedValuedIds = it }).add(id)

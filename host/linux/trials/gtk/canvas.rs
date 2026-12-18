@@ -1431,7 +1431,7 @@ impl FieldEvents {
             {
                 engine.terminal_hover(t.node, over)?;
             }
-            Action::Submit(t) if current(t) => engine.terminal_submit(t.node)?,
+            Action::Submit(t, _) if current(t) => engine.terminal_submit(t.node)?,
             _ => {}
         }
         Ok(())

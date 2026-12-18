@@ -438,3 +438,75 @@ fn draining_named_commands_preserves_both_subsequences() {
     );
     assert_eq!(s.drain_commands(), [command("one", 1.), command("two", 3.)]);
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn publishing_a_scalar_width_does_not_read_the_keyed_row() {
+    use exact_core::{scene_delta::Operand, style_ir::StylePropId};
+
+    let source = r#"component App:
+  view:
+    column:
+      for k in [1] key=k:
+        Meter()
+component Meter:
+  view:
+    row width=10 testId="bar"
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let mut s = boot_components(&plan);
+    let parent = s.reader().node_at(0).unwrap().id;
+    let bar = s.target("bar").unwrap();
+    let width = Field::Style(StylePropId::WIDTH, true);
+    let value = Some(Operand::Number(12.));
+    s.core
+        .turn(|turn| {
+            let before = turn.collection(parent).unwrap().row_reads();
+            width.publish(turn, &mut s.mounted.names, bar, value, &[])?;
+            assert_eq!(turn.collection(parent).unwrap().row_reads(), before);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_curried_event_argument_uses_the_selected_body() {
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state chosen = 0
+  action pick(id: number):
+    chosen = id
+  view:
+    column:
+      Choice(id="one", choose=pick(41))
+      Choice(id="two", choose=pick(44))
+      text chosen.toString()
+component Choice(id: string, choose: action()):
+  view:
+    button "Pick" press=choose testId=id
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(
+        plan.component_use_action(exact_plan::ComponentUseActionsId(0))
+            .curried
+            .len,
+        1
+    );
+    let mut links = crate::DYNAMIC;
+    links.property_mask |= crate::COMPONENTS;
+    links.body.lower = |wire| {
+        let mut steps = exact_core_eval::lower(wire)?;
+        if let [load, _] = steps.as_mut_slice() {
+            if load.operand == 41f64.to_bits() {
+                load.operand = 73f64.to_bits();
+            }
+        }
+        Ok(steps)
+    };
+    let mut live = crate::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    live.dispatch(live.target("one").unwrap(), EventKind::Press, None)
+        .unwrap();
+    assert_eq!(live.slot_by_name("chosen"), Some(&Value::Number(73.)));
+}

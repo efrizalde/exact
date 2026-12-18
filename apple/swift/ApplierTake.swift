@@ -128,9 +128,7 @@ extension SessionView {
           guard exact_canvas_apply_drawing(session, snapshot.raw, revision.raw) else {
             throw NSError(domain: stringBytes { exact_snapshot_error(snapshot.raw, $0) }, code: 1)
           }
-          #if CANVAS_FIELD_EVENTS
-            snapshot.publishNativeInputs(session)
-          #endif
+          publishShownInputs(snapshot, session)
         } else {
           try apply(revision)
         }
@@ -422,10 +420,7 @@ extension SessionView {
       let ready = self.acknowledgement == nil
       // A recorded input turn requests a take even when it only changed focus.
       var publish = true
-      #if CANVAS_FIELD_EVENTS
-        let accepted =
-          shown ? exact_canvas_run_native(session, &publish) : exact_session_run(session)
-      #elseif CAPTURED_SHOWN
+      #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
         let accepted =
           shown ? exact_session_run_shown(session, &publish) : exact_session_run(session)
       #else

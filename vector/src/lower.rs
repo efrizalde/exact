@@ -639,7 +639,7 @@ impl Lowering<'_> {
                 return None;
             }
         };
-        let paint = if what == Dynamic::Color { parse_color_value(s).map(KPaint::Color) } else { KPaint::parse(s) };
+        let paint = KPaint::parse(s).filter(|p| what != Dynamic::Color || *p != KPaint::None);
         let paint = paint.or_else(|| self.token(s).map(KPaint::Color));
         match paint {
             Some(KPaint::None) => Some(Paint::None),

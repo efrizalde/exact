@@ -28,7 +28,10 @@ if (process.argv.includes('--window') || contract) {
     console.log('PASS Plant Life package bake contract');
     process.exit(0);
   }
-  const args = process.argv.slice(2).filter(a => !['--release', '--gallery'].includes(a));
+  const buildFlags = ['--release', '--gallery'];
+  // Only a held run needs the host to opt in to a window.
+  if (!process.argv.includes('--held')) buildFlags.push('--window');
+  const args = process.argv.slice(2).filter(a => !buildFlags.includes(a));
   const bake = Bun.spawnSync(['cargo', 'run', ...nativeProfile, '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'bake_shaders'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
   if (bake.exitCode) process.exit(bake.exitCode);
   const run = Bun.spawnSync(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', ...nativeProfile, ...(process.argv.includes('--gallery') ? ['--example', 'gallery'] : []), '--', ...args], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });

@@ -1,7 +1,7 @@
 use super::*;
 
 pub fn run_facts(provider: api::Provider) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(|data| api::delivery::decode_for(data, provider))?;

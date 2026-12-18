@@ -437,6 +437,40 @@ fn alphanumeric_ahem_lines_share_their_first_baseline_with_an_orthogonal_item() 
 }
 
 #[test]
+fn vertical_atomic_inlines_use_the_line_or_the_middle_of_the_margin_box() {
+    for (parent, child, text, width, x) in [
+        ("vertical-lr", "vertical-lr", "", 20, 4),
+        ("vertical-rl", "horizontal-tb", "X", 20, 4),
+        ("vertical-lr", "vertical-rl", "X", 20, 4),
+        ("vertical-lr", "vertical-lr", "X", 20, 5),
+        ("vertical-rl", "vertical-rl", "X", 21, 7),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;writing-mode:{parent};font:20px/1 Ahem;height:150px"
+            data-expected-width="{width}">X<span style="display:inline-block;writing-mode:{child};font:10px/1 Ahem;
+            width:8px;height:32px;margin-left:2px;margin-right:6px" data-offset-x="{x}">{text}</span>Y</div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn vertical_text_rounds_face_metrics_before_splitting_the_leading() {
+    for (font, width, x) in [
+        ("13px/1", 26, 12),
+        ("12.5px/normal", 24, 12),
+        ("13.2px/normal", 28, 11),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="display:grid;justify-items:baseline;position:relative;width:200px;height:160px">
+            <div style="writing-mode:vertical-lr;font:{font} Ahem" data-expected-width="{width}" data-offset-x="{x}">AA<br>BB</div>
+            <div style="writing-mode:vertical-lr;font:36px/1 Ahem" data-offset-x="0">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn reversing_a_vertical_row_preserves_its_last_baseline_participant() {
     admit(
         r#"<div id="t" style="display:flex;position:relative;writing-mode:vertical-rl;align-items:last baseline">
@@ -447,6 +481,569 @@ fn reversing_a_vertical_row_preserves_its_last_baseline_participant() {
             <div style="width:20px;height:20px" data-offset-x="0"></div></div>"#,
         CHECK,
     );
+}
+
+#[test]
+fn vertical_text_shares_the_center_of_its_first_or_last_line() {
+    for (mode, align, x, other) in [
+        ("vertical-lr", "baseline", 10, 35),
+        ("vertical-rl", "baseline", 145, 180),
+        ("vertical-lr", "last baseline", 145, 180),
+        ("vertical-rl", "last baseline", 10, 35),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="display:grid;position:relative;justify-items:{align};width:200px;height:160px">
+            <div style="writing-mode:{mode};font:10px/1 Ahem;padding-left:30px;margin-left:10px"
+                data-offset-x="{x}" data-expected-width="50">AA<br>BB</div>
+            <div style="writing-mode:{mode};font:20px/1 Ahem" data-offset-x="{other}">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn a_cyclic_vertical_baseline_falls_back_to_its_sharing_edge() {
+    for (align, first, second) in [("baseline", 160, 130), ("last baseline", 10, 0)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:{align};width:200px;height:160px">
+            <div style="writing-mode:vertical-rl;font:10px/1 Ahem;width:40px;margin-left:10px" data-offset-x="{first}">X</div>
+            <div style="writing-mode:vertical-rl;width:25%;margin-right:20px" data-offset-x="{second}"></div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn vertical_offsets_use_fixed_lines_without_measuring_glyphs() {
+    for (layout, second) in [
+        (
+            "display:flex;flex-direction:column;align-items:baseline",
+            35,
+        ),
+        ("display:grid;justify-items:baseline", 35),
+        ("display:grid;justify-items:last baseline", 180),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;{layout};width:200px">
+            <div style="writing-mode:vertical-lr;font:10px/10px monospace;margin-left:10px;padding-left:30px">One<br>Two</div>
+            <div style="writing-mode:vertical-lr;font:20px/20px serif" data-offset-x="{second}">Next</div></div>"#
+        );
+        admit(&page, CHECK);
+        let wrong = page.replace(
+            &format!("data-offset-x=\"{second}\""),
+            "data-offset-x=\"0\"",
+        );
+        let result = fixture(&wrong, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(result.outcome, Outcome::Differs(_)));
+    }
+}
+
+#[test]
+fn right_to_left_lines_take_one_block_extent_per_word() {
+    for (display, first, second) in [("block", 150, 190), ("flex", 135, 180), ("grid", 135, 180)] {
+        let (edges, words) = if display == "block" {
+            ("", "One<br>Two")
+        } else {
+            ("border:5px solid;padding:5px;", "<div>One<br>Two</div>")
+        };
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:flex;flex-direction:column;
+            align-items:baseline;width:200px;font:10px/10px monospace">
+            <div style="writing-mode:vertical-rl;display:{display};{edges}padding-left:30px;margin-left:10px"
+                 data-offset-x="{first}">{words}</div>
+            <div style="writing-mode:vertical-rl" data-offset-x="{second}">Next</div></div>"#
+        );
+        admit(&page, CHECK);
+        if display != "block" {
+            refuse(
+                &page.replace("<div>One", "<div style=\"padding:1px\">One"),
+                CHECK,
+                "font",
+            );
+            refuse(
+                &page.replace("Two</div>", "Two</div><div>A</div>"),
+                CHECK,
+                "font",
+            );
+        }
+    }
+}
+
+#[test]
+fn unmeasured_vertical_text_requires_independent_offsets() {
+    let page = r#"<div id="t" style="display:flex;flex-direction:column;align-items:baseline;width:200px">
+        <div style="writing-mode:vertical-lr;font:10px/10px monospace" data-offset-x="8">One<br>Two</div></div>"#;
+    admit(page, CHECK);
+    for unsafe_page in [
+        page.replace("One", "One more"),
+        page.replace("One<br>Two", "One&#x2028;Two"),
+        page.replace("10px/10px", "10px/11px"),
+        page.replace("10px/10px", "10px/normal"),
+        page.replace("monospace", "Ahem"),
+        page.replace("monospace", "serif, monospace"),
+        page.replace("monospace", "sans-serif"),
+        page.replace("monospace", "monospace;font-weight:bold"),
+        page.replace("monospace", "monospace;flex-basis:0"),
+        page.replace("monospace", "monospace;overflow-wrap:anywhere"),
+        page.replace("monospace", "monospace;aspect-ratio:1"),
+        page.replace("monospace", "monospace;margin-left:10%"),
+        page.replace("monospace", "monospace;position:absolute"),
+        page.replace("width:200px", "height:20px;flex-wrap:wrap"),
+        page.replace("data-offset-x", "data-offset-y"),
+        page.replace("data-offset-x", "data-expected-height"),
+        page.replace("data-offset-x", "data-expected-width"),
+        page.replace("data-offset-x", "data-expected-scroll-height"),
+        page.replace("data-offset-x", "data-total-x"),
+        page.replace("id=\"t\"", "id=\"t\" data-offset-x=\"8\""),
+        format!("<style>#t::before {{content:'';display:block}}</style>{page}"),
+    ] {
+        refuse(&unsafe_page, CHECK, "font");
+    }
+}
+
+#[test]
+fn wrapping_columns_size_with_border_boxes_and_place_with_text_baselines() {
+    for (parent, item, main, cross, start, end, axis) in [
+        (
+            "horizontal-tb",
+            "vertical-lr",
+            "height",
+            "width",
+            "left",
+            "right",
+            "x",
+        ),
+        (
+            "vertical-lr",
+            "horizontal-tb",
+            "width",
+            "height",
+            "top",
+            "bottom",
+            "y",
+        ),
+    ] {
+        // The three intrinsic contributions are 20, 50 and 25 px. The
+        // padded words need 30 px to share a baseline during placement.
+        let page = format!(
+            r#"{AHEM}<style>
+            #t {{position:relative;display:flex;writing-mode:{parent};flex-flow:column wrap;
+                align-items:baseline;{cross}:max-content;{main}:60px;font:10px/1 Ahem;gap:3px}}
+            #t > div {{flex:0 0 25px;writing-mode:{item}}}
+            </style><div id="t" data-expected-{cross}="101">
+            <div style="padding-{start}:10px" data-offset-{axis}="0">X</div>
+            <div style="padding-{end}:10px" data-offset-{axis}="10">X</div>
+            <div style="margin-{start}:20px" data-offset-{axis}="53">X</div>
+            <div style="margin-{end}:20px" data-offset-{axis}="53">X</div>
+            <div style="margin-{start}:15px" data-offset-{axis}="101">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn a_single_column_can_overflow_its_intrinsic_cross_size_for_baseline_alignment() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for (align, empty, word) in [("baseline", 3, 0), ("last baseline", 0, -3)] {
+            let page = format!(
+                r#"{AHEM}<div id="t" style="position:relative;display:flex;flex-direction:column;
+                    align-items:{align};writing-mode:{mode};font:10px/1 Ahem"
+                    data-expected-width="20" data-expected-height="10">
+                <div style="display:grid;writing-mode:horizontal-tb;padding:5px" data-offset-y="{empty}"></div>
+                <div style="writing-mode:horizontal-tb" data-offset-y="{word}">X</div></div>"#
+            );
+            admit(&page, READY);
+        }
+        for (wrap, height) in [("nowrap", 30), ("wrap", 50), ("wrap-reverse", 50)] {
+            let page = format!(
+                r#"<div id="t" style="position:relative;display:flex;flex-flow:column {wrap};
+                    align-items:baseline;writing-mode:{mode}" data-expected-height="{height}">
+                <div style="flex:0 0 40px;height:10px;margin-top:20px" data-offset-y="20"></div>
+                <div style="flex:0 0 40px;height:10px;margin-bottom:20px" data-offset-y="20"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
+fn grid_row_baselines_resolve_orthogonal_padding_against_the_column() {
+    for (alignment, x) in [("baseline", 180), ("last baseline", 0)] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:grid;grid-template-columns:50px 50px;grid-template-rows:200px;
+                 writing-mode:vertical-rl;align-items:{alignment};width:200px;height:100px">
+                <div style="writing-mode:horizontal-tb;height:25px;padding:10%"
+                     data-expected-width="20" data-expected-height="35" data-offset-x="{x}">
+                    <div style="width:10px;height:10px" data-offset-x="{}" data-offset-y="5"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-x="{x}" data-offset-y="50"></div></div>"#,
+            x + 5,
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn grid_column_baselines_retain_the_padding_from_the_orthogonal_measurement() {
+    for (justify, align, width, outer, x, inner) in [
+        ("baseline", "normal", "65px", 65, 135, 190),
+        ("last baseline", "normal", "65px", 65, 0, 55),
+        ("baseline", "normal", "50%", 140, 60, 170),
+        ("baseline", "start", "65px", 105, 95, 170),
+        ("start", "normal", "65px", 105, 0, 75),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:grid;grid-template-columns:200px;grid-template-rows:50px 50px;
+                 justify-items:{justify};align-items:{align};width:200px;height:100px">
+                <div style="writing-mode:vertical-rl;width:{width};height:25px;padding:10%"
+                     data-expected-width="{outer}" data-offset-x="{x}">
+                    <div style="width:10px;height:10px" data-offset-x="{inner}"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-y="50"></div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn a_grid_column_fit_defers_percentage_edges_but_places_with_the_final_margins() {
+    for (column, justify, margin, width, height, x, y) in [
+        ("200px", "baseline", "5%", 65, 50, 125, 10),
+        ("200px", "baseline", "3px 5%", 65, 44, 125, 3),
+        ("200px", "baseline", "auto 0", 105, 50, 95, 0),
+        ("auto", "start", "0", 65, 50, 0, 0),
+        ("200px", "start", "0", 105, 50, 0, 0),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:grid;grid-template-columns:{column};grid-template-rows:50px 50px;
+                 justify-items:{justify};width:200px;height:100px">
+                <div style="writing-mode:vertical-rl;width:65px;padding:10%;margin:{margin}"
+                     data-expected-width="{width}" data-expected-height="{height}" data-offset-x="{x}" data-offset-y="{y}">
+                    <div style="width:10px;height:10px"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-y="50"></div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn a_column_baseline_keeps_the_fixed_terms_of_cyclic_margins() {
+    admit(
+        r#"<div id="t" style="position:relative;display:grid;grid-template-columns:max-content;
+             grid-template-rows:120px 50px;justify-items:baseline;width:200px;height:170px">
+            <div style="writing-mode:vertical-rl;width:65px;margin:calc(5% - 4px);padding:5%"
+                 data-expected-width="65" data-expected-height="128" data-offset-x="-7" data-offset-y="-1">
+                <div style="width:20px;height:20px" data-offset-x="38"></div>
+            </div>
+            <div style="width:20px;height:20px" data-offset-x="0" data-offset-y="120"></div></div>"#,
+        CHECK,
+    );
+}
+
+#[test]
+fn a_grid_baseline_keeps_only_the_column_fits_that_determine_placement() {
+    for (row, column, limit, width, height) in [
+        ("auto", "200px", "min-height:70px", 30, 100),
+        ("120px", "200px", "min-height:70px", 10, 120),
+        ("auto", "auto", "min-height:70px", 10, 120),
+        ("auto", "auto", "height:25px", 30, 45),
+        ("120px", "200px", "min-height:min-content", 30, 100),
+        ("120px", "200px", "max-height:max-content", 30, 40),
+        ("auto", "200px", "max-height:30px", 30, 50),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="display:grid;grid-template-columns:{column};grid-template-rows:{row};
+                 justify-items:baseline;width:200px;height:120px">
+                <div style="writing-mode:vertical-rl;width:10px;padding:5%;margin:5%;{limit}"
+                     data-expected-width="{width}" data-expected-height="{height}">
+                    <div style="width:20px;height:20px"></div>
+                </div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn orthogonal_baseline_items_resolve_percentage_edges_against_the_flex_container() {
+    for display in ["block", "flex", "grid"] {
+        for (bound, width, x) in [("min", 10, 150), ("max", 190, -30)] {
+            let page = format!(
+                r#"<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:baseline;width:200px;height:100px">
+                <div style="display:{display};writing-mode:vertical-rl;height:40px;margin:10%;padding:0 10%;{bound}-width:stretch"
+                     data-offset-x="20" data-expected-width="160">
+                    <div style="width:{width}px;height:10px;flex:none" data-offset-x="{x}"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-x="0" data-offset-y="80"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
+fn a_vertical_row_counts_stretched_lines_and_tracks_in_an_orthogonal_item() {
+    for (display, child, height, y) in [
+        ("flex", "", 100, 120),
+        ("flex;flex-wrap:wrap", "", 73, 93),
+        ("flex", "display:none", 73, 93),
+        ("grid", "", 100, 120),
+        ("grid;grid-template-rows:10px", "", 73, 93),
+        ("grid;align-content:start", "", 73, 93),
+        ("block", "", 73, 93),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:flex;writing-mode:vertical-rl;width:200px;height:100px;align-items:baseline">
+                <div style="display:{display};writing-mode:horizontal-tb;height:40px;margin:10%;min-width:stretch;padding:30%"
+                     data-expected-width="180" data-expected-height="{height}" data-offset-x="10" data-offset-y="10">
+                    <div style="width:10px;height:10px;{child}"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-x="90" data-offset-y="{y}"></div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn an_orthogonal_line_takes_its_minimum_from_content_or_the_preferred_ratio() {
+    for (display, constraints, height) in [
+        ("flex", "min-height:min-content", 75),
+        ("flex", "aspect-ratio:1", 80),
+        ("grid", "aspect-ratio:1", 100),
+        ("grid", "aspect-ratio:1;min-height:min-content", 80),
+        ("grid", "aspect-ratio:1;max-height:max-content", 80),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:flex;writing-mode:vertical-rl;width:200px;height:100px;align-items:baseline">
+                <div style="display:{display};writing-mode:horizontal-tb;width:80px;height:100px;margin:5%;{constraints}"
+                     data-expected-height="{height}">
+                    <div style="width:10px;height:10px;flex:none"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-y="{}"></div></div>"#,
+            height + 10,
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn a_vertical_row_keeps_the_percentage_basis_inside_an_orthogonal_item() {
+    for display in ["block", "flex;flex-wrap:wrap", "flex;flex-direction:column"] {
+        for (height, item, child, y) in [("50%", 80, 10, 100), ("100%", 100, 40, 120)] {
+            let page = format!(
+                r#"<div id="t" style="position:relative;display:flex;writing-mode:vertical-rl;width:200px;height:100px;align-items:baseline">
+                    <div style="display:{display};writing-mode:horizontal-tb;width:160px;height:40px;margin:10%;padding:30%"
+                         data-expected-height="{item}">
+                        <div style="width:10px;height:{height};flex:none" data-expected-height="{child}"></div>
+                    </div>
+                    <div style="width:20px;height:20px" data-offset-y="{y}"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
+fn a_vertical_row_stretches_the_orthogonal_item_to_the_line_width() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for display in ["block", "flex", "grid"] {
+            for width in [39, 40, 41] {
+                let page = format!(
+                    r#"{AHEM}<div id="t" style="position:relative;display:flex;align-items:baseline;
+                         writing-mode:{mode};font:10px/1 Ahem;height:160px" data-expected-width="{width}">
+                       <div style="writing-mode:horizontal-tb;display:{display};align-self:stretch"
+                            data-expected-width="{width}" data-expected-height="40" data-offset-x="0">
+                         <div style="width:10px;height:40px" data-expected-width="10"></div>
+                       </div>
+                       <div style="width:{width}px;height:20px" data-offset-y="40">X</div></div>"#
+                );
+                admit(&page, READY);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shared_ascent_cancels_in_vertical_flex_columns() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for (display, second) in [("block", 11), ("flex", 21), ("grid", 21)] {
+            let (edges, words) = if display == "block" {
+                ("", "One<br>Two")
+            } else {
+                ("border:5px solid;padding:5px;", "<div>One<br>Two</div>")
+            };
+            let page = format!(
+                r#"<div id="t" style="display:flex;flex-direction:column;align-items:baseline;
+                     writing-mode:{mode};font:10px/10px monospace;border:3px solid">
+                   <div style="writing-mode:horizontal-tb;display:{display};{edges}padding-left:30px;margin-left:10px"
+                        data-offset-y="11">{words}</div>
+                   <div style="writing-mode:horizontal-tb" data-offset-y="{second}">Next</div></div>"#
+            );
+            admit(&page, CHECK);
+            admit(&page.replace("10px/10px", "20px/20px"), CHECK);
+            let wrong = page.replace("data-offset-y=\"11\"", "data-offset-y=\"0\"");
+            let result = fixture(&wrong, CHECK, crate::seeds::HARNESS);
+            assert!(matches!(result.outcome, Outcome::Differs(_)));
+        }
+    }
+}
+
+#[test]
+fn a_common_ascent_requires_one_group_and_one_face() {
+    let page = r#"<div id="t" style="position:relative;display:flex;flex-direction:column;
+        align-items:baseline;writing-mode:vertical-lr;width:200px;font:10px/10px monospace">
+        <div style="writing-mode:horizontal-tb;padding-top:10px;margin-top:5px" data-offset-y="5">One<br>Two</div>
+        <div style="writing-mode:horizontal-tb;border:2px solid" data-offset-y="13">Next</div></div>"#;
+    admit(page, CHECK);
+    for alteration in [
+        "font-size:12px",
+        "font-weight:bold",
+        "font-family:serif",
+        "line-height:12px",
+        "align-self:last baseline",
+        "align-self:center",
+        "margin-top:auto",
+        "height:20px",
+        "writing-mode:vertical-rl",
+        "font-family:Ahem",
+    ] {
+        refuse(&page.replace("border:2px solid", alteration), CHECK, "font");
+    }
+    for unsafe_page in [
+        page.replace("Next", ""),
+        page.replace("Next", "Two words"),
+        page.replace("width:200px", "width:200px;flex-wrap:wrap"),
+        page.replace("data-offset-y", "data-offset-x"),
+        page.replace("data-offset-y", "data-expected-height"),
+    ] {
+        refuse(&unsafe_page, CHECK, "font");
+    }
+}
+
+#[test]
+fn vertical_rows_export_the_shared_baseline_before_the_edge_item() {
+    for (layout, x) in [
+        ("display:flex", 36),
+        ("display:flex;flex-wrap:wrap-reverse", 16),
+        ("display:grid;grid-auto-flow:column", 36),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:baseline;width:200px;height:160px">
+            <div style="writing-mode:vertical-lr;{layout};align-items:last baseline;padding:5px;border:3px solid;width:80px">
+              <div style="font:10px/1 Ahem;width:38px;height:40px;margin-left:3px">A<br>B</div>
+              <div style="font:20px/1 Ahem;width:45px;height:40px;margin-right:7px">X</div>
+            </div>
+            <div style="writing-mode:vertical-lr;font:20px/1 Ahem" data-offset-x="{x}">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn opposite_block_progressions_do_not_forward_a_child_line() {
+    for (display, first, second) in [("block", 10, 0), ("flex", 0, 26), ("grid", 0, 26)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:baseline;width:200px;height:160px">
+            <div style="writing-mode:vertical-lr;font:10px/1 Ahem;display:{display};padding:5px;border:3px solid" data-offset-x="{first}">
+              <div style="writing-mode:vertical-rl;width:50px;height:40px;margin-left:3px">AA<br>BB</div>
+            </div>
+            <div style="writing-mode:vertical-lr;font:20px/1 Ahem" data-offset-x="{second}">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn vertical_baseline_distances_size_intrinsic_columns_and_rows() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:baseline;width:max-content;height:160px" data-expected-width="65">
+        <div style="writing-mode:vertical-rl;font:10px/1 Ahem;padding-left:30px;margin-left:10px" data-offset-x="10">A<br>B</div>
+        <div style="writing-mode:vertical-rl;font:20px/1 Ahem" data-offset-x="45">XX</div></div>"#
+    );
+    admit(&page, READY);
+    admit(
+        r#"<div id="t" style="position:relative;display:grid;grid-auto-flow:column;writing-mode:vertical-lr;align-items:baseline;width:max-content;height:160px" data-expected-width="65">
+        <div style="writing-mode:horizontal-tb;width:40px;margin-left:20px" data-offset-x="20"></div>
+        <div style="writing-mode:horizontal-tb;width:50px" data-offset-x="15"></div></div>"#,
+        CHECK,
+    );
+}
+
+#[test]
+fn a_vertical_scroller_clamps_line_baselines_to_its_width() {
+    for (mode, align, width, height, first, second) in [
+        ("vertical-rl", "baseline", 40, 5, 160, 185),
+        ("vertical-lr", "last baseline", 10, 60, 185, 190),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:{align};width:200px;height:160px">
+            <div style="writing-mode:{mode};font:20px/1 Ahem;overflow:hidden;width:{width}px;height:{height}px;flex:none" data-offset-x="{first}">A<br>B</div>
+            <div style="writing-mode:{mode};font:10px/1 Ahem" data-offset-x="{second}">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn vertical_flex_baselines_share_an_edge_across_opposite_line_directions() {
+    for flow in [
+        "flex-direction:column",
+        "writing-mode:vertical-rl",
+        "writing-mode:vertical-lr",
+    ] {
+        for (wrap, align, x, other) in [
+            ("nowrap", "last baseline", 10, 35),
+            ("nowrap", "baseline", 10, 180),
+            ("wrap-reverse", "last baseline", 150, 175),
+            ("wrap-reverse", "baseline", 150, 0),
+        ] {
+            let page = format!(
+                r#"{AHEM}<div id="t" style="display:flex;position:relative;{flow};flex-wrap:{wrap};align-items:baseline;width:200px;height:160px">
+                <div style="writing-mode:vertical-lr;font:10px/1 Ahem;padding-left:30px;margin-left:10px"
+                    data-offset-x="{x}">AA<br>BB</div>
+                <div style="writing-mode:vertical-rl;align-self:{align};font:20px/1 Ahem"
+                    data-offset-x="{other}">X</div></div>"#
+            );
+            admit(&page, READY);
+        }
+    }
+}
+
+#[test]
+fn vertical_baselines_use_the_containers_dominant_baseline_for_empty_items() {
+    for (flow, mode, x, other) in [
+        (
+            "display:grid;grid-auto-flow:column;writing-mode:vertical-lr;align-items:baseline",
+            "horizontal-tb",
+            10,
+            25,
+        ),
+        (
+            "display:flex;writing-mode:vertical-rl;align-items:baseline",
+            "vertical-rl",
+            150,
+            165,
+        ),
+        (
+            "display:grid;justify-items:baseline",
+            "vertical-rl",
+            150,
+            150,
+        ),
+        (
+            "display:flex;flex-direction:column;align-items:baseline",
+            "vertical-rl",
+            150,
+            150,
+        ),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;{flow};width:200px;height:160px">
+            <div style="writing-mode:{mode};width:50px;height:40px;margin-left:10px" data-offset-x="{x}"></div>
+            <div style="writing-mode:{mode};width:20px;height:30px" data-offset-x="{other}"></div></div>"#
+        );
+        admit(&page, CHECK);
+    }
 }
 
 #[test]

@@ -67,7 +67,11 @@ mod desktop {
         }
     }
 
-    impl CoreEngine {
+    impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+        CoreEngine<DATA, EDITS, ROUTES, SELECT>
+    where
+        Self: DataPath,
+    {
         pub fn picker(&self, node: u32) -> Option<Picker> {
             use crate::input::controls::time_units;
             use exact_core::scene_delta::{columns::Value, StringProperty};
@@ -113,20 +117,13 @@ mod desktop {
                 row: session
                     .core()
                     .repeated_row(slot)
-                    .and_then(|row| row.fields().first())
+                    .and_then(|row| row.key(0))
                     .cloned(),
             })
         }
     }
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct Choice {
-        node: u32,
-        generation: u32,
-        pub title: String,
-        pub value: String,
-        pub enabled: bool,
-    }
+    pub use exact_engine_api::FieldChoice as Choice;
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Choices {
         pub options: Vec<Choice>,
@@ -167,6 +164,52 @@ mod desktop {
             Some(Self { options, selected })
         }
     }
+    impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+        CoreEngine<DATA, EDITS, ROUTES, SELECT>
+    where
+        Self: DataPath,
+    {
+        pub(crate) fn choice_target(
+            &self,
+            node: u32,
+            choice: &Choice,
+        ) -> Result<Option<Target>, String> {
+            let scene = self.view.scene.snapshot();
+            if !choice.enabled
+                || scene.parent(choice.node) != Some(node)
+                || scene.item(node).and_then(|i| Kind::of(i.node.kind)) != Some(Kind::Select)
+            {
+                return Ok(None);
+            }
+            let option = Target::new(scene.header.revision, choice.node, choice.generation);
+            let Some(slot) = self.live_native_slot(option, true) else {
+                return Ok(None);
+            };
+            // The engine retains topology. The displayed text lives in
+            // the presenter's scene, so compare it to the live option.
+            use exact_core::scene_delta::StringProperty;
+            let reader = self.session.as_ref().unwrap().reader();
+            let Some(row) = reader.get(slot) else {
+                return Ok(None);
+            };
+            let prop = |key| {
+                row.properties
+                    .owned(key)
+                    .map_err(|e| format!("option value: {e:?}"))
+            };
+            let value = prop(StringProperty::Label)?.or(prop(StringProperty::Value)?);
+            if row.text != choice.title.as_str()
+                || value.as_deref().unwrap_or(&choice.title) != choice.value
+            {
+                return Ok(None);
+            }
+            Ok(Some(Target::new(
+                scene.header.revision,
+                node,
+                scene.item(node).unwrap().node.generation,
+            )))
+        }
+    }
     impl CoreEngine {
         /// Import metadata travels through the same Picked decoder as native control events.
         pub fn pick_files(&mut self, node: u32, value: &str) -> Result<bool, String> {
@@ -189,41 +232,8 @@ mod desktop {
         }
 
         pub fn choose(&mut self, node: u32, choice: &Choice) -> Result<bool, String> {
-            let target = {
-                let scene = self.view.scene.snapshot();
-                if !choice.enabled
-                    || scene.parent(choice.node) != Some(node)
-                    || scene.item(node).and_then(|i| Kind::of(i.node.kind)) != Some(Kind::Select)
-                {
-                    return Ok(false);
-                }
-                let option = Target::new(scene.header.revision, choice.node, choice.generation);
-                let Some(slot) = self.live_native_slot(option, true) else {
-                    return Ok(false);
-                };
-                // The engine retains topology. The displayed text lives in
-                // the presenter's scene, so compare it to the live option.
-                use exact_core::scene_delta::StringProperty;
-                let reader = self.session.as_ref().unwrap().reader();
-                let Some(row) = reader.get(slot) else {
-                    return Ok(false);
-                };
-                let prop = |key| {
-                    row.properties
-                        .owned(key)
-                        .map_err(|e| format!("option value: {e:?}"))
-                };
-                let value = prop(StringProperty::Label)?.or(prop(StringProperty::Value)?);
-                if row.text != choice.title.as_str()
-                    || value.as_deref().unwrap_or(&choice.title) != choice.value
-                {
-                    return Ok(false);
-                }
-                Target::new(
-                    scene.header.revision,
-                    node,
-                    scene.item(node).unwrap().node.generation,
-                )
+            let Some(target) = self.choice_target(node, choice)? else {
+                return Ok(false);
             };
             self.change_control(target, &choice.value, true)
         }
@@ -284,15 +294,15 @@ pub enum FormState {
 }
 
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-#[derive(Clone, Copy)]
-pub enum ControlEdit {
-    Toggle,
-    Adjust { value: f64, commit: bool },
-}
+pub use exact_engine_api::ControlEdit;
 
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-impl CoreEngine {
-    fn form_target(&self, node: u32) -> Option<Target> {
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+where
+    Self: DataPath,
+{
+    pub(super) fn form_target(&self, node: u32) -> Option<Target> {
         let scene = self.view.scene.snapshot();
         Some(Target::new(
             scene.header.revision,
@@ -309,21 +319,31 @@ impl CoreEngine {
         let reader = session.reader();
         FormState::read(kind, &reader.get(slot)?.properties)
     }
+    pub(super) fn control_edit(&self, node: u32, edit: ControlEdit) -> Option<(String, bool)> {
+        match (self.form_state(node)?, edit) {
+            (FormState::Toggle { checked, .. }, ControlEdit::Toggle) => {
+                Some(((!checked).to_string(), true))
+            }
+            (FormState::Range { .. }, ControlEdit::Adjust { value, commit })
+                if value.is_finite() =>
+            {
+                Some((value.to_string(), commit))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+impl CoreEngine {
     pub fn edit_control(&mut self, node: u32, edit: ControlEdit) -> Result<bool, String> {
         let Some(target) = self.form_target(node) else {
             return Ok(false);
         };
-        match (self.form_state(node), edit) {
-            (Some(FormState::Toggle { checked, .. }), ControlEdit::Toggle) => {
-                self.change_control(target, if checked { "false" } else { "true" }, true)
-            }
-            (Some(FormState::Range { .. }), ControlEdit::Adjust { value, commit })
-                if value.is_finite() =>
-            {
-                self.change_control(target, &value.to_string(), commit)
-            }
-            _ => Ok(false),
-        }
+        let Some((value, commit)) = self.control_edit(node, edit) else {
+            return Ok(false);
+        };
+        self.change_control(target, &value, commit)
     }
 }
 

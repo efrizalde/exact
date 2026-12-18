@@ -140,8 +140,7 @@ fn payload_region<'p, const COMPONENTS: bool>(
 }
 
 /// A scalar comparison needs one subject whose item or payload has a known type.
-#[cfg(not(exact_core_no_std))]
-pub(super) fn guard_source(
+pub(super) fn guard_source<const COMPONENTS: bool>(
     p: &Plan,
     arm: Option<ArmsId>,
     depth: u64,
@@ -152,13 +151,16 @@ pub(super) fn guard_source(
     for level in 0..=depth.min(exact_plan::MAX_SITE_DEPTH as u64) {
         let id = current?;
         let region = p.region(p.arm(id).region);
-        if region.arm.is_none() && region.parent.is_none() {
+        if COMPONENTS && region.arm.is_none() && region.parent.is_none() {
             break;
         }
         if level == depth {
             return payload_region::<false>(p, id, op, None);
         }
         current = region.arm;
+    }
+    if !COMPONENTS {
+        return None;
     }
     let mut fills = FillCallers::default();
     for (caller, fill) in exact_core_regions::template::component_fills(p) {

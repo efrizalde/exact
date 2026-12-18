@@ -17,8 +17,8 @@ mod style;
 use crate::abandoned::{Abandoned, AbandonedStore};
 use between::{Between, SourceEdit};
 use exact_engine_api::{
-    Answered, Arrival, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket,
-    Turn, Verdict, Viewport, Work,
+    Answered, Arrival, CallFailure, CapabilityInfo, Cause, Deadlines, Engine, Event, Question,
+    Reply, Ticket, Turn, Verdict, Viewport, Work,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -477,6 +477,14 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::TestValue(path) => return Ok(Answer::TestValue(self.read_test_value(&path))),
+            Op::TestDeadline => {
+                let engine = self.require_test().and_then(|()| self.engine.read_engine());
+                return Ok(Answer::TestDeadline(engine.map(Deadlines::deadline)));
+            }
+            Op::TestClock(step) => Answer::TestClock(
+                self.require_test()
+                    .and_then(|()| self.engine.test_clock(step)),
+            ),
             Op::TestMatches { path, comparison } => {
                 return Ok(Answer::TestMatches(
                     self.require_test()

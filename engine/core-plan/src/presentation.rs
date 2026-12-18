@@ -283,15 +283,17 @@ impl Presentation {
             self.slop[edge] = length.max(0.);
             return Some(());
         }
-        if matches!(id, StyleId::Transition | StyleId::LayoutTransition)
-            && crate::direct(plan.code(b.expr), Opcode::Str).is_none()
-        {
+        let literal = crate::direct(plan.code(b.expr), Opcode::Str).map(|id| plan.str(StrId(id)));
+        if matches!(id, StyleId::Transition | StyleId::LayoutTransition) {
+            let layout = id == StyleId::LayoutTransition;
+            if let Some(text) = literal {
+                return self.transition(text, layout);
+            }
             // Compile one timing list per declaration. Each mounted instance
             // chooses between the list and none without parsing on a drag.
             // Layout choices may differ in duration alone, which the mount carries.
-            let layout = id == StyleId::LayoutTransition;
             let mut list: Option<(String, Presentation)> = None;
-            crate::code::guarded_values::<{ u32::MAX }>(plan, b, |value| {
+            crate::code::closed_values(plan, b, |value| {
                 let text = transition_text(&value)?;
                 if text == "none" || list.as_ref().is_some_and(|(old, _)| old == text) {
                     return Some(());
@@ -311,7 +313,7 @@ impl Presentation {
             })?;
             return self.transition(list.as_ref().map_or("none", |(text, _)| text), layout);
         }
-        let text = plan.str(StrId(crate::direct(plan.code(b.expr), Opcode::Str)?));
+        let text = literal?;
         match id {
             StyleId::TouchAction => {
                 self.touch = match text {
@@ -328,9 +330,6 @@ impl Presentation {
                     "round" => false,
                     _ => return None,
                 }
-            }
-            StyleId::Transition | StyleId::LayoutTransition => {
-                return self.transition(text, id == StyleId::LayoutTransition)
             }
             _ => return None,
         }

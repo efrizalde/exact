@@ -705,3 +705,324 @@ fn an_open_a_solver_refuses_names_the_refusal() {
     let turn = host.engine.next_turn_index() - 1;
     assert_eq!(host.engine.refusal(turn), Some("layout.grid-track-limit"));
 }
+
+#[test]
+fn compact_core_and_scene_match_cold_projection_across_open_edit_scroll_and_teardown() {
+    let source = r##"
+component ListApp
+  state items = [1, 2, 3, 4, 5, 6, 7, 8]
+  state selected = 0
+  state shown = true
+  action bump
+    selected = selected + 1
+  action reorder
+    items = [8, 2, 9, 4, 5, 6, 7, 1, 10]
+  action shrink
+    items = [9, 4]
+  action clear
+    shown = false
+  view
+    column width="100%" height="100%" background-color="#ffffff"
+      row padding=8 gap=6
+        text `Selected: ${selected}` font-size=15 color="#111827" testId="header"
+        button "Bump" press=bump testId="bump"
+        button "Reorder" press=reorder testId="reorder"
+        button "Shrink" press=shrink testId="shrink"
+        button "Clear" press=clear testId="clear"
+      if shown
+        list height=200 overflow-y="auto" testId="list" width="100%"
+          for i in items key=`k-${i}`
+            row padding=6 gap=4 background-color="#f9fafb"
+              text `Row ${i}` font-size=14 color="#111827"
+              text `Sub ${i}` font-size=12 color="#6b7280"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut host = booted(&plan);
+    assert_eq!(shown_agrees(&host), None, "initial open");
+
+    #[cfg(debug_assertions)]
+    crate::work_tests::in_place_equals_rebuild(&mut host.engine);
+    for op in [
+        Op::Press("bump"),
+        Op::Press("bump"),
+        Op::Press("reorder"),
+        Op::Scroll("list"),
+        Op::Press("shrink"),
+        Op::Press("clear"),
+    ] {
+        assert!(host.apply(&op).contains("Accepted"), "{op:?}");
+        settle(&mut host).unwrap();
+        #[cfg(debug_assertions)]
+        crate::work_tests::in_place_equals_rebuild(&mut host.engine);
+        assert_eq!(shown_agrees(&host), None, "{op:?}");
+    }
+}
+
+#[test]
+fn seeded_rebuilt_rows_move_the_label_and_clear_only_the_scratch_node() {
+    use exact_scene::{Label, PaintOrder, Sides};
+    let label = String::from("renamed");
+    let buffer = label.as_ptr();
+    let mut now = Sides::default();
+    now.labels.insert(7, (Label::default(), label));
+    now.labels
+        .insert(9, (Label::default(), String::from("other")));
+    now.stacking
+        .insert(7, (PaintOrder::new(7, 4, 0, 0), String::new()));
+    let mut rows = Sides::default();
+    let mut removed = Vec::new();
+    let compared = crate::carried::diff_node_sides(
+        7,
+        true,
+        &Sides::default(),
+        &mut now,
+        true,
+        &mut rows,
+        &mut removed,
+    );
+    assert_eq!(compared, 1);
+    assert_eq!(rows.labels[&7].1, "renamed");
+    assert_eq!(rows.labels[&7].1.as_ptr(), buffer);
+    assert!(!now.labels.contains_key(&7));
+    assert_eq!(now.labels[&9].1, "other");
+    assert!(now.stacking.is_empty());
+    assert!(rows.stacking.is_empty() && removed.is_empty());
+}
+
+#[test]
+fn a_label_update_keeps_the_verified_rank() {
+    use exact_scene::{Label, PaintOrder, Sides, Table};
+    let mut held = Sides::default();
+    held.stacking
+        .insert(7, (PaintOrder::new(7, 4, 0, 0), String::new()));
+    let mut fresh = Sides::default();
+    fresh.labels.insert(7, (Label::default(), String::new()));
+    for keep in [true, false] {
+        let mut rows = Sides::default();
+        let mut removed = Vec::new();
+        let count = crate::carried::diff_node_sides(
+            7,
+            keep,
+            &held,
+            &mut fresh,
+            false,
+            &mut rows,
+            &mut removed,
+        );
+        assert_eq!(rows.labels, fresh.labels);
+        assert!(rows.stacking.is_empty());
+        assert_eq!(removed.len(), usize::from(!keep));
+        if !keep {
+            assert_eq!(removed[0].table, Table::PaintOrder as u32);
+        }
+        assert_eq!(count, 1 + u64::from(!keep));
+    }
+}
+
+#[cfg(all(exact_native, debug_assertions))]
+#[test]
+fn hidden_bar_list_splices_compare_only_changed_rows() {
+    let source = r#"routes nav
+  home "/"
+component App
+  view
+    main navigationKey=`${top(nav).id}`
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}` navigationBar="none"
+          header
+            h2 "Inbox"
+          list listStyle="none" testId="rows" virtualized=true estimated-item-height=36 width=320 height=180
+            for i in range(200) key=i
+              text `Message ${i}` height=36 testId=`item-${i}`
+          column
+            STATIC
+"#;
+    let mut counts = Vec::new();
+    for size in [2, 140] {
+        let s = source.replace(
+            "STATIC",
+            &vec!["text \"Still\""; size].join("\n            "),
+        );
+        let plan = contract::compile(&s).unwrap();
+        let mut live = booted(&plan);
+        let before = live.engine.table_work().unwrap();
+        assert_eq!(live.apply(&Op::Scroll("rows")), "(Queued, Accepted)");
+        settle(&mut live).unwrap();
+        let after = live.engine.table_work().unwrap();
+        counts.push((
+            after.entries_compared - before.entries_compared,
+            after.bytes_copied - before.bytes_copied,
+            after.sites_projected - before.sites_projected,
+        ));
+        assert_eq!(shown_agrees(&live), None);
+        crate::work_tests::in_place_equals_rebuild(&mut live.engine);
+    }
+    assert!(counts[0].0 > 0 && counts[0].2 > 0);
+    assert_eq!(counts[0], counts[1]);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn hidden_bar_list_recovery_and_later_disclosure_agree_with_a_walk() {
+    let source = r#"routes nav
+  home "/"
+    detail "/detail"
+component App
+  state visible = false
+  state offset = 0
+  action reveal
+    visible = true
+  action open
+    nav = push(nav, "/detail")
+  action shift
+    offset = offset + 1000
+  view
+    main navigationKey=`${top(nav).id}`
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}` navigationBar=(visible ? "auto" : "none")
+          header
+            text entry.name role="heading" aria-level=1
+          if entry.name == "home"
+            button "Open" press=open testId="open"
+            list listStyle="none" testId="rows" virtualized=true estimated-item-height=36 width=320 height=180
+              for i in range(200) key=(offset+i)
+                column height=36
+                  text `Mail ${offset + i}`
+          else
+            button "Replace" press=shift testId="replace"
+            button "Reveal" press=reveal testId="reveal"
+"#;
+    for refuse in [false, true] {
+        let plan = contract::compile(source).unwrap();
+        let mut live = booted(&plan);
+        let mut full = booted(&plan);
+        full.engine.tests.seed = Seed::FullProjection;
+        for step in 0..7 {
+            for h in [&mut live, &mut full] {
+                let op = match step {
+                    0 | 1 => {
+                        let node = h.node("rows");
+                        assert_eq!(
+                            h.engine.post(Event::Scroll {
+                                node,
+                                motion: ScrollMotion::By(1080.),
+                                position: None,
+                            }),
+                            Verdict::Queued
+                        );
+                        assert_eq!(h.engine.run(), Verdict::Accepted);
+                        None
+                    }
+                    2 => Some(Op::Press("open")),
+                    3 | 4 => Some(Op::Press("replace")),
+                    5 => Some(Op::Press("reveal")),
+                    _ => Some(Op::Back),
+                };
+                if let Some(op) = op {
+                    assert_eq!(h.apply(&op), "(Queued, Accepted)", "step {step}");
+                }
+                if refuse && (step == 1 || step == 4) {
+                    let header = h.engine.take_revision().unwrap().unwrap().header;
+                    let ack =
+                        Acknowledgement::new(header.session, header.revision, header.generation);
+                    assert_eq!(h.engine.refuse(ack), Verdict::Accepted);
+                }
+                settle(h).unwrap();
+                assert_eq!(shown_agrees(h), None);
+                #[cfg(debug_assertions)]
+                crate::work_tests::in_place_equals_rebuild(&mut h.engine);
+            }
+            assert_eq!(
+                first_difference(&seen(&mut live), &seen(&mut full)),
+                None,
+                "step {step}"
+            );
+            let sides = live.scene.tables().sides;
+            assert_eq!(
+                sides.entries.len(),
+                if (2..6).contains(&step) { 2 } else { 1 }
+            );
+            assert_eq!(sides.covered.is_empty(), step < 5, "step {step}");
+        }
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn hidden_bar_list_keeps_new_controls_selectors_and_menus() {
+    // Replacing a direct child of the visit would rebuild the navigation row on every swap.
+    let source = r#"routes nav
+  home "/"
+component App
+  state name = "a"
+  action swap
+    name = (name == "a" ? "b" : "a")
+  view
+    main navigationKey=`${top(nav).id}` BACK
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}` navigationBar="none" testId="visit" SCROLLER
+          button "Swap" press=swap testId="swap"
+          column
+            for k in [name] key=k
+              column
+                link href="/" contextmenu=swap contextPopover="menu" testId="trigger"
+                  text k
+                NESTED testId="replacement"
+                  text k
+          column id="menu" popover="auto" role="menu" testId="menu"
+            button popovertarget="actions"
+              text "Actions"
+            column id="actions" popover="auto" role="menu"
+              button press=swap popovertarget="actions" popovertargetaction="hide"
+                text "Replace"
+"#;
+    for (back, scroll, nested) in [
+        ("", "", "column"),
+        ("", "", "column navigationBack=\"exit\""),
+        (
+            "navigationBack=\"quit\"",
+            "",
+            "button id=\"quit\" press=swap",
+        ),
+        (
+            "",
+            "navigationScroll=\"list\"",
+            "scroll id=\"list\" height=48",
+        ),
+    ] {
+        let s = source
+            .replace("BACK", back)
+            .replace("SCROLLER", scroll)
+            .replace("NESTED", nested);
+        let plan = contract::compile(&s).unwrap();
+        let mut live = booted(&plan);
+        let mut full = booted(&plan);
+        full.engine.tests.seed = Seed::FullProjection;
+        for _ in 0..3 {
+            for h in [&mut live, &mut full] {
+                assert_eq!(h.apply(&Op::Press("swap")), "(Queued, Accepted)");
+                settle(h).unwrap();
+                assert_eq!(shown_agrees(h), None);
+                #[cfg(debug_assertions)]
+                crate::work_tests::in_place_equals_rebuild(&mut h.engine);
+            }
+            assert_eq!(
+                first_difference(&seen(&mut live), &seen(&mut full)),
+                None,
+                "{nested}"
+            );
+            let sides = live.scene.tables().sides;
+            assert_eq!(sides.context_menus.len(), 1);
+            let menu = &sides.context_menus[&u64::from(live.node("trigger"))].0;
+            assert_eq!(menu.target, live.node("menu"));
+            assert_eq!(sides.chrome.len(), 2);
+            let visit = &sides.chrome[&u64::from(live.node("visit"))].0;
+            let replacement = live.node("replacement");
+            assert_eq!(visit.back, if back.is_empty() { 0 } else { replacement });
+            assert_eq!(
+                visit.scroll,
+                if scroll.is_empty() { 0 } else { replacement }
+            );
+        }
+    }
+}

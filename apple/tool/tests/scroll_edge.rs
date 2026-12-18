@@ -898,6 +898,7 @@ fn compile_real_session_probe(dir: &Path, name: &str, host_swift: &Path) -> Path
         root().join("apple/swift/ApplierTake.swift"),
         root().join("apple/swift/ApplierApply.swift"),
         root().join("apple/swift/Snapshot.swift"),
+        root().join("apple/scene/SceneReads.swift"),
         root().join("apple/swift/Reports.swift"),
         root().join("apple/swift/FieldCommands.swift"),
         root().join("apple/swift/Reveal.swift"),

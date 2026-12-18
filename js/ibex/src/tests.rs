@@ -607,7 +607,11 @@ fn seeded_a_spent_turn_is_not_caught_or_reported_as_a_guest_error() {
         export function nameGetter() { throw { get name() { for (;;) {} }, message: "m" }; }
         export function messageGetter() { throw { name: "E", get message() { for (;;) {} } }; }
         export function getterOom() {
-            try { void ({ get x() { new Uint8Array(64 << 20); } }).x; } catch { return 42; }
+            // An impossible length throws RangeError. Exhaust the heap with valid allocations.
+            const kept = [];
+            try {
+                void ({ get x() { for (;;) kept.push(new Uint8Array(1 << 20)); } }).x;
+            } catch { return 42; }
         }
         export function rejectedOom() {
             const kept = [];
@@ -1187,7 +1191,7 @@ fn seeded_length_tracking_views_span_the_current_buffer() {
         }
         "#,
     )
-    .unwrap();
+    .unwrap().with_grants(StatelessGrants::CRYPTO_RANDOM);
     let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
     let out = engine.call_stateless(&module, "lengths", &[], None);
     let out = Value::from_bytes(&out.unwrap().value_bytes).unwrap();
@@ -1207,7 +1211,8 @@ fn init_deadline_faults_fail_without_a_fresh_rerun() {
         export function ok(): number { return t; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CLOCK);
     let microtask_loop = compile_module(
         "micro_loop.ts",
         r#"

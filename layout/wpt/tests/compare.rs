@@ -77,6 +77,17 @@ pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> 
     })
 }
 
+pub fn only_item_offsets(doc: &Document<'_>, container: usize, axis: usize) -> bool {
+    doc.actions.is_empty()
+        && doc.checked.iter().flatten().all(|&i| {
+            let node = &doc.elements[i];
+            ATTRIBUTES.iter().all(|&(name, metric)| {
+                !node.attrs.contains_key(name)
+                    || (node.parent == Some(container) && metric == Metric::Offset(axis))
+            })
+        })
+}
+
 pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize) -> bool) -> bool {
     only_local_geometry(
         doc,

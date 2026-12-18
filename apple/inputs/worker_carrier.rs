@@ -273,6 +273,21 @@ pub unsafe extern "C" fn exact_worker_live_clock(
     }
 }
 
+/// # Safety
+/// The caller exclusively owns this worker handle during the post.
+#[cfg(exact_wall_clock)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_refresh_wall_clock(raw: *mut c_void) -> bool {
+    let session = &mut *raw.cast::<WorkerSession>();
+    match session.queue_signal(WorkerSignal::WallClock) {
+        Ok(_) => true,
+        Err(error) => {
+            session.error = format!("wall clock refresh refused ({error:?})");
+            false
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_deadline(
     raw: *mut c_void,

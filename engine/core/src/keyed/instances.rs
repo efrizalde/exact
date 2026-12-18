@@ -2,6 +2,7 @@
 //! frames alongside the scene. Discarding it also discards its local writes.
 use crate::{scene_delta::Field, Directory, Ordered, SlotId};
 use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
+use core::cell::{Cell, Ref, RefCell};
 
 pub type LocalWrites<V> = BTreeMap<String, BTreeMap<u32, V>>;
 
@@ -11,13 +12,30 @@ impl<V> Clone for Context<V> {
         Self(self.0.clone())
     }
 }
+/// Retained handlers and window sites can outlive an enclosing render. Share
+/// unchanged slots with them. A render that writes a slot gets a fresh cell,
+/// so dropping the candidate leaves the committed value intact.
+struct Local<V> {
+    value: RefCell<V>,
+    rendered: Cell<bool>,
+}
+
+impl<V> Local<V> {
+    fn new(value: V) -> Rc<Self> {
+        Rc::new(Self {
+            value: RefCell::new(value),
+            rendered: Cell::new(false),
+        })
+    }
+}
+
 struct Frame<V> {
     region: Option<u32>,
     outer: Context<V>,
     address: String,
     value: Option<V>,
     index: Option<usize>,
-    locals: BTreeMap<u32, V>,
+    locals: BTreeMap<u32, Rc<Local<V>>>,
     /// Optional mounted `component_uses` id and captured value-prop arguments for framed
     /// component action/handler dispatch (`LLP 1243.002` D1/D2).
     component_use: Option<(u32, u32, Rc<[V]>)>,
@@ -41,7 +59,7 @@ impl<V> Context<V> {
         }
         region.is_none().then_some(depth)
     }
-    pub fn owner_slot(&self, id: u32) -> Option<(&str, &V)> {
+    fn find_slot(&self, id: u32) -> Option<(&str, &Local<V>)> {
         let mut frame = self.0.as_deref();
         while let Some(f) = frame {
             if let Some(v) = f.locals.get(&id) {
@@ -51,6 +69,19 @@ impl<V> Context<V> {
         }
         None
     }
+    pub fn owner_slot(&self, id: u32) -> Option<(&str, Ref<'_, V>)> {
+        self.find_slot(id)
+            .map(|(address, local)| (address, local.value.borrow()))
+    }
+
+    /// Render reads include conditional arms, component arguments and list
+    /// rows. A speculative read can conservatively require another render.
+    pub fn render_slot(&self, id: u32) -> Option<Ref<'_, V>> {
+        let (_, local) = self.find_slot(id)?;
+        local.rendered.set(true);
+        Some(local.value.borrow())
+    }
+
     pub fn stage(
         &self,
         changes: &mut LocalWrites<V>,
@@ -59,7 +90,7 @@ impl<V> Context<V> {
         equal: impl FnOnce(&V, &V) -> bool,
     ) -> Result<(), crate::CoreFault> {
         let (address, old) = self.owner_slot(slot).ok_or(crate::CoreFault::StaleScope)?;
-        if !equal(old, &value) {
+        if !equal(&old, &value) {
             changes
                 .entry(address.into())
                 .or_default()
@@ -174,6 +205,46 @@ impl<V> Instances<V> {
     }
 }
 impl<V: Clone> Instances<V> {
+    fn locals<E>(
+        &self,
+        address: &str,
+        writes: &LocalWrites<V>,
+        init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
+    ) -> Result<BTreeMap<u32, Rc<Local<V>>>, E> {
+        let mut locals = match self.frames.get(address) {
+            Some(frame) => frame.locals.clone(),
+            None => init()?
+                .into_iter()
+                .map(|(k, v)| (k, Local::new(v)))
+                .collect(),
+        };
+        if let Some(changes) = writes.get(address) {
+            locals.extend(changes.iter().map(|(&k, v)| (k, Local::new(v.clone()))));
+        }
+        Ok(locals)
+    }
+
+    /// A missing owner (including a window's own frame) needs normal settlement.
+    pub fn unread(&self, writes: &LocalWrites<V>) -> bool {
+        writes.iter().all(|(address, slots)| {
+            self.frames.get(address.as_str()).is_some_and(|frame| {
+                slots
+                    .keys()
+                    .all(|id| frame.locals.get(id).is_some_and(|v| !v.rendered.get()))
+            })
+        })
+    }
+
+    /// Apply a checked set of unread writes only after the turn has committed.
+    pub fn install_unread(&mut self, writes: LocalWrites<V>) {
+        for (address, slots) in writes {
+            let frame = self.frames.get(address.as_str()).expect("checked owner");
+            for (id, value) in slots {
+                frame.locals[&id].value.replace(value);
+            }
+        }
+    }
+
     pub fn enter<E>(
         &mut self,
         previous: &Self,
@@ -198,13 +269,7 @@ impl<V: Clone> Instances<V> {
         region: Option<u32>,
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
     ) -> Result<Context<V>, E> {
-        let mut locals = match previous.frames.get(address.as_str()) {
-            Some(frame) => frame.locals.clone(),
-            None => init()?,
-        };
-        if let Some(changes) = writes.get(&address) {
-            locals.extend(changes.clone());
-        }
+        let locals = previous.locals(&address, writes, init)?;
         let has_locals = !locals.is_empty();
         let frame = Rc::new(Frame {
             region,
@@ -237,13 +302,7 @@ impl<V: Clone> Instances<V> {
         prop_values: Rc<[V]>,
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
     ) -> Result<Context<V>, E> {
-        let mut locals = match previous.frames.get(address.as_str()) {
-            Some(frame) => frame.locals.clone(),
-            None => init()?,
-        };
-        if let Some(changes) = writes.get(&address) {
-            locals.extend(changes.clone());
-        }
+        let locals = previous.locals(&address, writes, init)?;
         let has_locals = !locals.is_empty();
         let frame = Rc::new(Frame {
             region: Some(region),

@@ -986,3 +986,47 @@ fn a_single_line_editor_is_distinct_from_equal_label_and_text_area_samples() {
         assert_eq!(answer.height, height * 64);
     }
 }
+
+#[test]
+fn compact_inline_sharing_and_compact_slot_preserve_semantics() {
+    use crate::slot::{CompactSlot, SLOT_LIMIT};
+
+    assert_eq!(CompactSlot::NONE.get(), None);
+    for id in [
+        SlotId::initial(0),
+        SlotId::initial(42),
+        SlotId {
+            slot: SLOT_LIMIT - 1,
+            generation: 7,
+        },
+    ] {
+        let packed = CompactSlot::some(id);
+        assert!(packed.is_some());
+        assert_eq!(packed.get(), Some(id));
+        assert_eq!(CompactSlot::from_option(Some(id)), packed);
+    }
+    assert_eq!(CompactSlot::from_option(None), CompactSlot::NONE);
+
+    let mut a = InlineStyle::default();
+    let mut b = InlineStyle::default();
+    let w = StyleOperand::binding(StyleValue::Length(120 * 64), true);
+    let h = StyleOperand::binding(StyleValue::Length(44 * 64), true);
+    assert!(a.set(StylePropId::WIDTH, Some(w)).unwrap());
+    assert!(a.set(StylePropId::HEIGHT, Some(h)).unwrap());
+    assert!(b.set(StylePropId::WIDTH, Some(w)).unwrap());
+    assert!(b.set(StylePropId::HEIGHT, Some(h)).unwrap());
+    a.share_with(&mut b);
+    assert_eq!(a, b);
+    assert!(matches!(
+        (&a, &b),
+        (InlineStyle::Shared(x), InlineStyle::Shared(y)) if alloc::rc::Rc::ptr_eq(x, y)
+    ));
+    let w2 = StyleOperand::binding(StyleValue::Length(200 * 64), true);
+    assert!(a.set(StylePropId::WIDTH, Some(w2)).unwrap());
+    assert_eq!(a.get(StylePropId::WIDTH), Some(w2));
+    assert_eq!(b.get(StylePropId::WIDTH), Some(w));
+    assert_eq!(b.get(StylePropId::HEIGHT), Some(h));
+    assert!(a.set(StylePropId::WIDTH, None).unwrap());
+    assert!(a.set(StylePropId::HEIGHT, None).unwrap());
+    assert!(a.is_empty());
+}

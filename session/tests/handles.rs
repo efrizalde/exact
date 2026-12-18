@@ -248,6 +248,30 @@ fn acceptance(seed: Option<Seed>) -> Vec<&'static str> {
 fn handles_survive_clients_and_missed_waits() {
     assert_eq!(acceptance(None), Vec::<&str>::new());
 }
+
+#[test]
+fn verify_returns_the_requested_handle_even_if_the_walk_already_finished() {
+    let scratch = support::Scratch::new("verify-handle");
+    let app = scratch.0.join("app");
+    let front = scratch.0.join("front");
+    support::copy_app(&app);
+    support::copy_app(&front);
+    let opened = support::exact(&app, &["open", "/"]).unwrap();
+    assert_eq!(opened["exit_code"], 0, "{opened}");
+    let dir = exact_session::default_dir(&app).unwrap();
+    support::proxy(
+        &exact_session::default_dir(&front).unwrap(),
+        &dir,
+        support::Seed::FinishVerifyBeforeReply,
+    );
+
+    let started = support::exact(&front, &["verify", "--handle"]).unwrap();
+    let listed = support::exact(&app, &["handles"]).unwrap();
+    let finished = &listed["result"]["handles"][0];
+    assert!(finished["verdict"].is_object(), "{listed}");
+    assert_eq!(started["result"]["handle"]["handle"], finished["handle"]);
+}
+
 #[test]
 fn seeded_handle_failures_are_refused() {
     for (seed, wanted) in [

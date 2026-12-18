@@ -14,12 +14,26 @@ impl Collecting {
         &self.engine
     }
 
+    #[cfg(all(feature = "development", not(exact_core_product)))]
+    pub fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        let before = self.engine.next_turn_index();
+        let result = self.engine.test_clock(step);
+        self.after_turns(before);
+        self.publish_owed();
+        result
+    }
+
     /// Take the displayed revision with its matching desktop metadata (LLP 1231.000 D10).
     pub fn take_revision_with_terminal(
         &mut self,
         previous: Option<&exact_core_engine::TerminalCompanion>,
     ) -> Result<Option<(Revision, exact_core_engine::TerminalCompanion)>, String> {
         self.engine.take_revision_with_terminal(previous)
+    }
+
+    /// Has a committed action replaced the displayed modal scope?
+    pub fn take_terminal_dialog_change(&mut self) -> bool {
+        self.engine.take_terminal_dialog_change()
     }
 
     /// Close a presented dialog on a host that admits no Cancel or Close handlers.

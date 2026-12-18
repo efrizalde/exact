@@ -3,7 +3,7 @@ pub(super) fn write(w: &mut String) {
         r#"
 mod rows {
     use super::BindingsRow;
-    use alloc::{boxed::Box, vec, vec::Vec};
+    use alloc::{borrow::Cow, boxed::Box, vec, vec::Vec};
 
     pub trait Row: Copy {
         const WIDTH: usize;
@@ -13,7 +13,7 @@ mod rows {
     #[derive(Clone)]
     enum Storage<R> {
         Owned(Vec<R>),
-        Lent(&'static [u8]),
+        Encoded(Cow<'static, [u8]>),
         Indexed(Box<Dictionary<R>>),
     }
 
@@ -24,7 +24,7 @@ mod rows {
         ids: Box<[u16]>,
     }
 
-    /// Fixed-width rows, owned or read from validated static plan bytes.
+    /// Fixed-width rows, materialized or read from validated plan bytes.
     #[derive(Clone)]
     pub struct Rows<R> {
         storage: Storage<R>,
@@ -152,7 +152,11 @@ mod rows {
     impl<R: Row> Rows<R> {
         // Only the validating decoder may lend bytes to a table.
         pub(super) fn lent(bytes: &'static [u8]) -> Self {
-            Self { storage: Storage::Lent(bytes) }
+            Self { storage: Storage::Encoded(Cow::Borrowed(bytes)) }
+        }
+
+        pub(super) fn copied(bytes: &[u8]) -> Self {
+            Self { storage: Storage::Encoded(Cow::Owned(bytes.to_vec())) }
         }
 
         /// Number of rows.
@@ -160,7 +164,7 @@ mod rows {
         pub fn len(&self) -> usize {
             match &self.storage {
                 Storage::Owned(rows) => rows.len(),
-                Storage::Lent(bytes) => bytes.len() / R::WIDTH,
+                Storage::Encoded(bytes) => bytes.len() / R::WIDTH,
                 Storage::Indexed(table) => table.ids.len(),
             }
         }
@@ -177,7 +181,7 @@ mod rows {
             match &self.storage {
                 Storage::Owned(rows) => rows.get(i).copied(),
                 Storage::Indexed(table) => Some(table.values[*table.ids.get(i)? as usize]),
-                Storage::Lent(bytes) => {
+                Storage::Encoded(bytes) => {
                     let start = i.checked_mul(R::WIDTH)?;
                     bytes.get(start..start.checked_add(R::WIDTH)?).map(R::read)
                 }
@@ -189,7 +193,7 @@ mod rows {
         pub fn iter(&self) -> RowsIter<'_, R> {
             match &self.storage {
                 Storage::Owned(rows) => RowsIter::Owned(rows.iter()),
-                Storage::Lent(bytes) => RowsIter::Lent(bytes.chunks_exact(R::WIDTH)),
+                Storage::Encoded(bytes) => RowsIter::Lent(bytes.chunks_exact(R::WIDTH)),
                 Storage::Indexed(table) => RowsIter::Indexed(&table.values, table.ids.iter()),
             }
         }
@@ -197,7 +201,9 @@ mod rows {
         /// Materialize one row per id on first mutation.
         pub fn to_mut(&mut self) -> &mut Vec<R> {
             if !matches!(self.storage, Storage::Owned(_)) {
-                self.storage = Storage::Owned(self.iter().collect());
+                let mut rows = Vec::with_capacity(self.len());
+                rows.extend(self.iter());
+                self.storage = Storage::Owned(rows);
             }
             match &mut self.storage {
                 Storage::Owned(rows) => rows,
@@ -207,11 +213,11 @@ mod rows {
 
         #[doc(hidden)]
         pub fn is_lent(&self) -> bool {
-            matches!(self.storage, Storage::Lent(_))
+            matches!(self.storage, Storage::Encoded(Cow::Borrowed(_)))
         }
     }
 
-    /// [`Rows::iter`]: rows by value, a lent table's read from its bytes in turn.
+    /// [`Rows::iter`]: rows by value, encoded rows are read from their bytes in turn.
     pub enum RowsIter<'a, R> {
         Owned(core::slice::Iter<'a, R>),
         Lent(core::slice::ChunksExact<'a, u8>),

@@ -10,7 +10,7 @@ mod children;
 pub(crate) use children::Bookmarks;
 pub use children::{ChildAnswers, ChildResume, CompletedChildren, SavedChildren};
 mod observe;
-pub(crate) use observe::{parent_summary_eq, IntrinsicAnswer, ObservedAnswer, ObservedNode};
+pub(crate) use observe::{parent_summary_eq, IntrinsicAnswer, ObservedEntry, ObservedNode};
 mod revalidate;
 mod rollback;
 mod state;
@@ -58,6 +58,10 @@ pub(crate) enum TxnUndo {
         key: NodeKey,
         snapshot: Box<crate::style::NodeFieldsSnapshot>,
         parent_epoch: Option<(NodeKey, Epoch)>,
+    },
+    Leaf {
+        key: NodeKey,
+        epoch: Epoch,
     },
     Epoch {
         key: NodeKey,
@@ -237,7 +241,8 @@ pub(crate) struct TxnState {
     pub(crate) isolated: crate::pages::Pages<(FragmentId, u64)>,
     scratch_heap: BinaryHeap<(usize, NodeKey)>,
     scratch_queued: NodeMarks,
-    scratch_solved: NodeMarks,
+    /// Transient partial multi-question prefix matches during one revalidation pass.
+    pub(crate) pending_obs: crate::no_std_collections::HashMap<NodeKey, (Epoch, u64, u8)>,
 }
 
 pub(crate) enum Retiring {
@@ -298,7 +303,6 @@ impl TxnState {
     pub(crate) fn reclaim_marks(&mut self, arena: &FragmentArena) {
         for marks in [
             &mut self.scratch_queued,
-            &mut self.scratch_solved,
             &mut self.dirty_set,
             &mut self.recycled,
             &mut self.observed_saved,
@@ -322,6 +326,10 @@ impl TxnState {
         }
         if self.scratch_heap.capacity() > KEPT {
             self.scratch_heap = BinaryHeap::new();
+        }
+        self.pending_obs.clear();
+        if self.pending_obs.capacity() > KEPT {
+            self.pending_obs = Default::default();
         }
         self.legacy_saved = false;
         self.removed_on_commit.clear();
@@ -436,7 +444,7 @@ impl LayoutJob {
             *self.state.patched_above.get_or_insert_with(p, || 0) += 1;
             let entry = self.state.patched_live.get_mut(&node);
             entry.expect("the entry made above").1.push(p);
-            parent = self.state.caches.observation(&p).and_then(|o| o.parent);
+            parent = self.state.caches.observation(&p).and_then(|o| o.parent());
             walked += 1;
             if walked % LEVELS == 0 {
                 slices.charge().await;
@@ -657,13 +665,15 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_style");
-        self.state.bookmarks.remove(&self.state.arena, &key);
         let observed = self.state.caches.observation(&key);
-        let placed_by = observed.and_then(|o| o.parent);
+        let placed_by = observed.and_then(|o| o.parent());
         let prev_size = observed
-            .and_then(|o| o.accepted)
+            .and_then(|o| o.accepted())
             .map(|fid| self.state.arena.with(fid, |f| f.size));
         self.ensure_txn_turn();
+        self.state
+            .bookmarks
+            .restyle(&self.state.arena, &self.tree, key, &style);
         self.save_fields(key, true);
         let mut crossed = Vec::new();
         let change = self
@@ -704,20 +714,28 @@ impl LayoutJob {
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
         self.ensure_txn_turn();
-        self.save_fields(key, true);
         // Replacing a source can withdraw the guarantee under which flex reused
         // its natural answer as final. Its parent must establish a new contract.
         let contract_changed = self
             .tree
             .measured_leaf(key)
             .zip(source.as_ref())
-            .is_some_and(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
+            .map(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
+        // A posted replacement under the same contract changes only the source and epoch.
+        if contract_changed == Some(false) && self.state.txn.active && !self.state.txn.inserted(key)
+        {
+            let epoch = self.tree.epoch(key);
+            assert!(self.tree.leaves.as_mut().unwrap().save(key));
+            self.state.txn.undo.push(TxnUndo::Leaf { key, epoch });
+        } else {
+            self.save_fields(key, true);
+        }
         let added = source.is_some();
         let local_only = self.tree.replace_measured_leaf_local(key, source);
         self.state.txn.mark_dirty(key);
         if !local_only {
             self.changed_leaf_membership(key, added);
-        } else if contract_changed {
+        } else if contract_changed == Some(true) {
             if let Some(p) = self.tree.parent(key) {
                 self.state.bookmarks.remove(&self.state.arena, &p);
                 self.touch_local_with_undo(p);
@@ -1196,7 +1214,7 @@ impl LayoutJob {
             let Some(obs) = self.state.caches.observation(&id) else {
                 break;
             };
-            node = obs.parent;
+            node = obs.parent();
             if !obs.has_patched_descendant {
                 self.save_observed_for_txn(id);
                 self.state.any_patched_descendant = true;
@@ -1219,6 +1237,6 @@ impl LayoutJob {
         self.state
             .caches
             .observation(&node)
-            .and_then(|o| o.accepted)
+            .and_then(|o| o.accepted())
     }
 }

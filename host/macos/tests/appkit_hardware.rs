@@ -246,19 +246,21 @@ fn windows_line_endings_collapse_to_one_space() {
     let source = include_str!("../swift/Text.swift");
     let start = source.find("func collapseWhitespace(").unwrap();
     let end = source.find("func clampBaseline(").unwrap();
-    let program = format!(
-        r#"import Foundation
-{}
-precondition(collapseWhitespace("  Natural\r\n  spacing  ") == "Natural spacing")
-precondition(collapseWhitespace("\r\n🍰\t\tcafé\r\n") == "🍰 café")
-"#,
-        &source[start..end]
-    );
-    assert!(Command::new("swift")
+    run_swift(&[
+        "import Foundation",
+        &source[start..end],
+        r#"precondition(collapseWhitespace("  Natural\r\n  spacing  ") == "Natural spacing")
+precondition(collapseWhitespace("\r\n🍰\t\tcafé\r\n") == "🍰 café")"#,
+    ]);
+}
+
+fn run_swift(parts: &[&str]) {
+    let program = parts.join("\n");
+    let status = Command::new("swift")
         .args(["-e", &program])
         .status()
-        .unwrap()
-        .success());
+        .unwrap();
+    assert!(status.success(), "Swift probe exited with {status}");
 }
 
 #[test]
@@ -267,48 +269,14 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
     let start = source.find("class SceneTextAreaView:").unwrap();
     let end = source.find("final class SceneTextAreaScroll:").unwrap();
-    let program = format!(
-        r#"import AppKit
-func macViewIsDark(_ view: NSView) -> Bool {{ false }}
-final class SessionView {{
-  var changes: [String] = []
-  let isDarkAppearance = false
-  func deliverFieldText(nodeId: UInt32, value: String) {{ changes.append(value) }}
-  func flushPendingFocusOut() {{}}
-  func deliverFieldFocus(nodeId: UInt32, focused: Bool) {{}}
-  func noteFieldBlur(_ node: UInt32) {{}}
-}}
-{}
-_ = NSApplication.shared
-let host = SessionView()
-let view = SceneTextAreaView(nodeId: 1, frame: .zero)
-view.host = host
-view.applyControlledValue("one")
-view.insertText("!", replacementRange: NSRange(location: 3, length: 0))
-view.applyControlledValue("one!")
-precondition(view.editorUndo.canUndo)
-view.isEditable = false
-view.undo(nil)
-precondition(view.string == "one!", "read-only undo")
-view.isEditable = true
-view.undo(nil)
-precondition(view.string == "one" && host.changes == ["one!", "one"], "undo once")
-view.isEditable = false
-view.redo(nil)
-precondition(view.string == "one", "read-only redo")
-view.isEditable = true
-view.redo(nil)
-precondition(host.changes == ["one!", "one", "one!"], "redo once")
-view.applyControlledValue("second")
-precondition(!view.editorUndo.canUndo && !view.editorUndo.canRedo, "stale history")
-"#,
-        &source[start..end]
-    );
-    assert!(Command::new("swift")
-        .args(["-e", &program])
-        .status()
-        .unwrap()
-        .success());
+    run_swift(&[
+        &source[start..end],
+        include_str!("../../../apple/selection/TextReplacement.swift"),
+        include_str!("../swift/ReplaceText.swift"),
+        include_str!("Replacement.swift"),
+        include_str!("../swift/MarkdownImages.swift"),
+        include_str!("ImageReplacement.swift"),
+    ]);
 }
 
 #[test]
@@ -338,25 +306,20 @@ fn slice1a_builds_launches_and_measures_hello_appearance_and_text_against_appkit
     let hello_zip_bytes = zip_bytes(&hello.bundle, &out_root.join("Hello.zip"));
 
     // Verify P9 symbol isolation on `apps/hello` via both `nm` and `strings`.
-    let nm = Command::new("/usr/bin/nm")
-        .arg(&hello.executable)
-        .output()
-        .unwrap();
-    let strs = Command::new("/usr/bin/strings")
-        .arg(&hello.executable)
-        .output()
-        .unwrap();
-    let syms = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&nm.stdout),
-        String::from_utf8_lossy(&strs.stdout)
-    );
+    let syms = ["/usr/bin/nm", "/usr/bin/strings"]
+        .map(|tool| {
+            let output = Command::new(tool).arg(&hello.executable).output().unwrap();
+            assert!(output.status.success(), "{tool} failed");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
+        .join("\n");
     for forbidden in [
         "URLCarrier",
         "GlyphTextView",
         "SceneScrollView",
         "MacMenuHost",
         "MacDialogHost",
+        "MacSheetHeight",
         "MacToolbarHost",
         "MacMaterialView",
         "MacDragDropHost",

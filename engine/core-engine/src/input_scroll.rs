@@ -193,7 +193,7 @@ where
             && listener().is_some_and(|s| s.horizontal_scroll())
     }
 
-    pub(super) fn scroll_event(
+    pub(crate) fn scroll_event(
         &mut self,
         node: u32,
         motion: ScrollMotion,
@@ -593,7 +593,9 @@ where
                 })?;
             // A window can move within the mounted rows without a scene edit.
             self.view.forget_frames();
-            self.view.status.changed(false);
+            self.view
+                .status
+                .scrolled(self.session.as_ref().unwrap().core());
             let reached_kind = if frame.reached_start {
                 Some(exact_plan::EventKind::Reachstart)
             } else if frame.reached {
@@ -840,3 +842,7 @@ pub(crate) fn placement_row<const SELECT: u32>(
         ),
     );
 }
+
+#[cfg(all(test, exact_native))]
+#[path = "scroll_input_tests.rs"]
+mod tests;

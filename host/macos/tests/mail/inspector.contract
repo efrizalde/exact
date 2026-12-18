@@ -15,6 +15,9 @@ component App:
   resource chain = exactNativeChain("inspector-probe") as shape Chain
   state rows = range(80)
   state selection = "Map"
+  state spacing = 0
+  action trade:
+    spacing = spacing == 2 ? 0 : spacing + 1
   state lines = 12
   state title = "North"
   state draft = "abcd"
@@ -53,7 +56,8 @@ component App:
             button "Close" press=pop testId="close-panel"
             column id="inspector-probe" width=4 height=8
             text `${round(firstTop(chain))},${round(relationTop(chain, "window"))}` testId="reported"
-            list id="info-list" listStyle="none" flex=1 min-height=0 testId="reader":
+            button "Trade" press=trade testId="trade" position="absolute" top=0 right=0
+            list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0) -exact-scroll-content-inset=(spacing == 1 ? "0px 0px 84px" : "unset") listStyle="none" flex=1 min-height=0 testId="reader":
               for i in range(lines) key=`row${i}`:
                 row height=40:
                   if i == 0:

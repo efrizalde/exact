@@ -501,35 +501,115 @@ impl NodeNumbers {
 
 pub mod navigation;
 
+const PUBLISHED_PAGE: usize = 64;
+const PUBLISHED_EMPTY: u32 = u32::MAX;
+
 /// Where each published row is among the published items. A host frame is in its parent's
 /// space, so a row is published again only when its own record changes.
 #[derive(Default, Clone)]
-pub struct PublishedRows(Directory<usize>);
+pub struct PublishedRows {
+    /// Dense paged item indices for `generation == 0` slots (`PUBLISHED_EMPTY` = absent).
+    initial: Vec<Option<Rc<[u32; PUBLISHED_PAGE]>>>,
+    /// Sparse fallback for reused slots (`generation > 0`).
+    reused: Directory<u32>,
+}
 impl PublishedRows {
+    #[inline]
+    fn address(slot: u32) -> (usize, usize) {
+        (
+            slot as usize / PUBLISHED_PAGE,
+            slot as usize % PUBLISHED_PAGE,
+        )
+    }
     pub fn insert(&mut self, id: SlotId, index: usize) {
-        self.0.put(id.bits(), index);
+        let index = u32::try_from(index).expect("published row index fits in u32");
+        debug_assert_ne!(index, PUBLISHED_EMPTY);
+        if id.generation == 0 {
+            let (p, i) = Self::address(id.slot);
+            if p >= self.initial.len() {
+                self.initial.resize(p + 1, None);
+            }
+            let page = Rc::make_mut(
+                self.initial[p].get_or_insert_with(|| Rc::new([PUBLISHED_EMPTY; PUBLISHED_PAGE])),
+            );
+            page[i] = index;
+        } else {
+            self.reused.put(id.bits(), index);
+        }
     }
     /// Where the row is among the published items.
+    #[inline]
     pub fn index(&self, id: SlotId) -> Option<usize> {
-        self.0.get(id.bits()).copied()
+        if id.generation == 0 {
+            let (p, i) = Self::address(id.slot);
+            let value = self.initial.get(p)?.as_ref()?[i];
+            (value != PUBLISHED_EMPTY).then_some(value as usize)
+        } else {
+            self.reused.get(id.bits()).map(|&i| i as usize)
+        }
     }
     /// Move a published row to `index`; returns whether it was elsewhere.
+    #[inline]
     pub fn place(&mut self, id: SlotId, index: usize) -> bool {
-        self.0
-            .get_mut(id.bits())
-            .is_some_and(|at| core::mem::replace(at, index) != index)
+        let index = u32::try_from(index).expect("published row index fits in u32");
+        debug_assert_ne!(index, PUBLISHED_EMPTY);
+        if id.generation == 0 {
+            let (p, i) = Self::address(id.slot);
+            let Some(slot_page) = self.initial.get_mut(p).and_then(Option::as_mut) else {
+                return false;
+            };
+            let current = slot_page[i];
+            if current == PUBLISHED_EMPTY {
+                return false;
+            }
+            if current == index {
+                return false;
+            }
+            Rc::make_mut(slot_page)[i] = index;
+            true
+        } else {
+            self.reused
+                .get_mut(id.bits())
+                .is_some_and(|at| core::mem::replace(at, index) != index)
+        }
     }
     /// Every published row, by slot, with its place. For a check that compares the whole
     /// index, surplus rows included.
     #[doc(hidden)]
     pub fn image(&self) -> Vec<(u64, usize)> {
-        let mut rows: Vec<_> = self.0.iter().map(|(k, &i)| (k, i)).collect();
+        let mut rows = Vec::new();
+        for (p, page) in self.initial.iter().enumerate() {
+            let Some(page) = page else { continue };
+            let base = (p * PUBLISHED_PAGE) as u64;
+            for (i, &at) in page.iter().enumerate() {
+                if at != PUBLISHED_EMPTY {
+                    rows.push((base + i as u64, at as usize));
+                }
+            }
+        }
+        rows.extend(self.reused.iter().map(|(k, &i)| (k, i as usize)));
         rows.sort_unstable();
         rows
     }
     /// Forget a row no longer published.
+    #[inline]
     pub fn remove(&mut self, id: SlotId) {
-        self.0.remove(id.bits());
+        if id.generation == 0 {
+            let (p, i) = Self::address(id.slot);
+            let Some(slot_page) = self.initial.get_mut(p).and_then(Option::as_mut) else {
+                return;
+            };
+            if slot_page[i] == PUBLISHED_EMPTY {
+                return;
+            }
+            let page = Rc::make_mut(slot_page);
+            page[i] = PUBLISHED_EMPTY;
+            if page.iter().all(|&v| v == PUBLISHED_EMPTY) {
+                self.initial[p] = None;
+            }
+        } else {
+            self.reused.remove(id.bits());
+        }
     }
     /// Each updated row with its place.
     pub fn changes(

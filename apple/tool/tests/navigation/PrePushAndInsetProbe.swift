@@ -9,7 +9,10 @@ enum SceneTable: UInt32 {
 }
 enum SceneKind: UInt32 { case button, field, box, image, text }
 enum SceneFlag { static let disabled: UInt32 = 1 << 1 }
-enum SceneRole: UInt32 { case none = 0 }
+enum SceneRole: UInt32 {
+  case none = 0
+  case group = 37
+}
 enum ScenePresentation: UInt32 {
   case stack = 0
   case sheet = 1
@@ -180,7 +183,10 @@ final class SessionView: UIView {
   func sessionError() -> String { "err" }
   func refuse(_ msg: String) {}
   func worked(_ name: String, _ id: UInt32) {}
-  func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
+  var rotatingFrom: CGSize?
+  var viewportCover = true
+  var placed: (UIView, CGRect)?
+  func placement(_ id: UInt32) -> (UIView, CGRect)? { id == 100 ? placed : nil }
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
   func accessibleContent(_ root: UInt32?) -> [Any] { [] }
   func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController
@@ -325,6 +331,31 @@ struct PrePushAndInsetProbeMain {
     check(
       altNav.view.frame == host.bounds,
       "full layoutEntries must still resize outlet nav to bounds")
+
+    // UIKit has the new bounds before the scene receives the window sample.
+    let portrait = CGRect(x: 0, y: 0, width: 390, height: 844)
+    let landscape = CGRect(x: 0, y: 0, width: 844, height: 390)
+    for (old, next) in [(portrait, landscape), (landscape, portrait)] {
+      host.rotatingFrom = old.size
+      host.placed = (host, old)
+      host.frame = next
+      host.layoutEntries()
+      // A status bar update can lay out the old placement again.
+      host.layoutEntries()
+      check(altNav.view.frame == next, "rotation combined two different window sizes")
+      check(tab1Root.view.bounds.size == next.size, "rotation delivered an intermediate page")
+
+      // Only the root that filled both old axes follows the window.
+      let partial = CGRect(x: 0, y: 0, width: old.width, height: 160)
+      host.placed = (host, partial)
+      host.layoutEntries()
+      check(altNav.view.frame == partial.intersection(next), "rotation expanded a partial outlet")
+
+      host.rotatingFrom = nil
+      host.placed = (host, old)
+      host.layoutEntries()
+      check(altNav.view.frame == old.intersection(next), "new placement lost to the window")
+    }
 
     if failures.isEmpty {
       print("PRE_PUSH_AND_INSET_PASSED")

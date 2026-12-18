@@ -24,7 +24,8 @@ impl Turn<'_> {
 impl Collections {
     pub(crate) fn children(&mut self, p: SlotId) -> &mut CountedOrderTree {
         if self.parents.get(p.bits()).is_none() {
-            self.parents.put(p.bits(), Default::default())
+            self.parents
+                .put(p.bits(), CountedOrderTree::new(self.orders.clone()))
         }
         self.parents.get_mut(p.bits()).unwrap()
     }

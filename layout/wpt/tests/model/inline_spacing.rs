@@ -125,7 +125,7 @@ impl Build<'_, '_, '_> {
         let floated = |i: usize| !self.styles[i].hidden && self.styles[i].float != FloatSide::None;
         let sizes_only = crate::compare::only_float_sizes(self.doc, body, floated);
         (sizes_only || elements[index].name == "p")
-            && !self.styles[index].font.monospace
+            && !self.styles[index].font.monospace()
             && elements[body].name == "body"
             && [0, body, index]
                 .into_iter()
@@ -238,7 +238,7 @@ impl Build<'_, '_, '_> {
 
     pub(super) fn plain_text_block(&self, id: usize) -> bool {
         plain_block(&self.styles[id])
-            && !self.styles[id].font.monospace
+            && !self.styles[id].font.monospace()
             && self.doc.elements[id]
                 .children
                 .iter()

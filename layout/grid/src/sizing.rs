@@ -153,6 +153,7 @@ fn merge_single(dst: &mut Contribution, src: Contribution) {
 pub(crate) enum Progress {
     Refused(LayoutRefusal),
     Continue,
+    Initialized,
     Collect(usize),
     Done,
 }
@@ -225,6 +226,7 @@ pub(crate) struct AxisSizing {
     min_content: bool,
     align: ContentAlign,
     pub ratio_minimum: bool,
+    pub intrinsic_bounds: [bool; 2],
     pub fit_range: Option<Range<i64>>,
     covered: i64,
     active_count: usize,
@@ -232,6 +234,7 @@ pub(crate) struct AxisSizing {
     gap_count: usize,
     pub inner: LayoutUnit,
     pub cyclic_percentages: bool,
+    pub used_by_columns: bool,
 }
 
 impl AxisSizing {
@@ -290,12 +293,14 @@ impl AxisSizing {
             align,
             inner: LayoutUnit::ZERO,
             ratio_minimum: false,
+            intrinsic_bounds: [false; 2],
             fit_range: None,
             covered: 0,
             active_count: 0,
             active_index: 0,
             gap_count: 0,
             cyclic_percentages: false,
+            used_by_columns: false,
         }
     }
 
@@ -305,6 +310,21 @@ impl AxisSizing {
         let start = self.counts[span.start];
         let end = self.counts[span.end];
         start.intrinsic != end.intrinsic || start.flexible != end.flexible
+    }
+
+    pub fn prepared_for(&self, basis: Option<LayoutUnit>) -> bool {
+        self.basis == basis && matches!(self.phase, Phase::Collect | Phase::Summarize)
+    }
+
+    pub fn fixed_maximum(&self, span: &Range<usize>) -> Option<LayoutUnit> {
+        let start = self.counts[span.start];
+        let end = self.counts[span.end];
+        let gaps = span.len().saturating_sub(1) as i64 * i64::from(self.gap.raw());
+        (start.unfixed_max == end.unfixed_max).then(|| unit(end.fixed_max - start.fixed_max + gaps))
+    }
+
+    pub fn depends_on_resolved_size(&self) -> bool {
+        self.basis.is_none() && (self.cyclic_percentages || self.counts[self.count].flexible > 0)
     }
 
     pub fn contribution_need(&self, span: &Range<usize>) -> ContributionNeed {
@@ -333,11 +353,12 @@ impl AxisSizing {
         let start = self.counts[span.start];
         let end = self.counts[span.end];
         let flexible = start.flexible != end.flexible;
-        if contribution.cap_automatic_minimum && start.unfixed_max == end.unfixed_max {
+        if let Some(max) = self
+            .fixed_maximum(&span)
+            .filter(|_| contribution.cap_automatic_minimum)
+        {
             // CSS Grid §6.6 limits automatic minima by the maximum of the
             // spanned tracks and intervening gaps. Authored minima still win.
-            let gaps = span.len().saturating_sub(1) as i64 * i64::from(self.gap.raw());
-            let max = unit(end.fixed_max - start.fixed_max + gaps);
             contribution.fixed_max = Some(max);
             contribution.minimum = contribution
                 .minimum
@@ -365,12 +386,14 @@ impl AxisSizing {
             }
         }
         if single && !flexible {
-            if self.basis.is_none() {
-                contribution.minimum = contribution
-                    .min_content
-                    .min(contribution.fixed_max.unwrap_or(LayoutUnit::MAX))
-                    .max(contribution.minimum);
-                contribution.fixed_max = Some(LayoutUnit::ZERO);
+            if self.basis.is_none() && !self.min_content {
+                // Under a min-content constraint an auto track takes just
+                // the minimum. Otherwise cap each item before merging them.
+                let cap = match self.tracks[span.start].max {
+                    Breadth::Fit(size) | Breadth::Fixed(size) => size,
+                    _ => LayoutUnit::MAX,
+                };
+                contribution.minimum = contribution.min_content.min(cap).max(contribution.minimum);
             }
             if self.single_nonflex_slot.is_empty() {
                 self.single_nonflex_slot.resize(self.count, u32::MAX);
@@ -416,8 +439,14 @@ impl AxisSizing {
         }
     }
 
+    pub fn reviewed_basis(&self) -> Option<LayoutUnit> {
+        (self.depends_on_resolved_size() || self.basis.is_none() && self.used_by_columns)
+            .then_some(self.inner)
+    }
+
     pub fn needs_definite_pass(&self) -> bool {
-        self.basis.is_none() && (self.cyclic_percentages || unit(self.total()) != self.inner)
+        self.reviewed_basis().is_some()
+            && (self.cyclic_percentages || unit(self.total()) != self.inner)
     }
 
     pub fn area(&self, range: Range<usize>) -> (i64, LayoutUnit) {
@@ -479,7 +508,7 @@ impl AxisSizing {
                     } else {
                         Phase::Collect
                     };
-                    return Progress::Continue;
+                    return Progress::Initialized;
                 }
                 let style = ctx.tree.style(ctx.node);
                 let shared = [&style.grid.columns, &style.grid.rows][axis];
@@ -854,13 +883,22 @@ impl AxisSizing {
         }
         let used = unit(self.total());
         let preferred = self.basis.unwrap_or(used);
+        // An automatic track absorbs the remaining space during alignment.
+        // Its stretched extent already includes the preferred block size.
+        let stretch = self.align == ContentAlign::Stretch && self.auto_count > 0;
+        if self.intrinsic_bounds[1] && !stretch {
+            self.max = self.max.min(used);
+        }
+        if self.intrinsic_bounds[0] {
+            self.min = self.min.max(used);
+        }
         self.inner = if self.ratio_minimum {
             preferred.max(used)
         } else {
             preferred
         }
-        .max(self.min)
-        .min(self.max);
+        .min(self.max)
+        .max(self.min);
         self.free = i64::from(self.inner.raw()) - self.total();
         self.index = 0;
         self.offset = 0;

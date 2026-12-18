@@ -314,3 +314,163 @@ component App
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn take_wire_decoders_and_retire_pool_parity() {
+    let shadow_layers = vec![
+        exact_scene::shadow::ShadowLayer {
+            inset: false,
+            offset_x: 2.5,
+            offset_y: -4.0,
+            blur: 12.0,
+            spread: 1.5,
+            light_rgba: 0x1122_3380,
+            dark_rgba: 0xAABB_CCFF,
+        },
+        exact_scene::shadow::ShadowLayer {
+            inset: true,
+            offset_x: 0.0,
+            offset_y: 1.0,
+            blur: 3.0,
+            spread: 0.0,
+            light_rgba: 0x0000_0040,
+            dark_rgba: 0xFFFF_FF20,
+        },
+    ];
+    let shadow_wire = exact_scene::shadow::encode_base64_wire(&shadow_layers).unwrap();
+    let shadow_raw = exact_scene::shadow::encode_bytes(&shadow_layers).unwrap();
+    let shadow_trunc = exact_scene::exgl::encode_base64(&shadow_raw[..shadow_raw.len() - 3]);
+    let mut bad_magic = shadow_raw.clone();
+    bad_magic[0] = b'X';
+    let shadow_bad_magic = exact_scene::exgl::encode_base64(&bad_magic);
+
+    let exgl_doc = exact_scene::exgl::ExglDocument {
+        version: 3,
+        rtl: false,
+        source_text: "hello \u{d55c}\u{ae00} \u{1f680}".into(),
+        lines: vec![exact_scene::exgl::ExglLine {
+            origin_x: 1.5,
+            origin_y: 2.0,
+            baseline: 14.0,
+            used: 48.0,
+            height: 20.0,
+            runs: vec![exact_scene::exgl::ExglRun {
+                face_index: 2,
+                size_bits: 14.0f32.to_bits(),
+                color_rgba: 0x2233_44FF,
+                decorations: exact_scene::exgl::DECO_UNDERLINE,
+                glyphs: vec![exact_scene::exgl::ExglGlyph {
+                    gid: 42,
+                    x: 3.0,
+                    y: 4.0,
+                    advance: 9.5,
+                    source_start: 0,
+                    source_end: 5,
+                }],
+            }],
+        }],
+    };
+    let exgl_raw = exact_scene::exgl::encode_v3(&exgl_doc);
+    let exgl_wire = exact_scene::exgl::encode_base64(&exgl_raw);
+    let exgl_trunc = exact_scene::exgl::encode_base64(&exgl_raw[..exgl_raw.len() - 4]);
+
+    let applier = include_str!("../swift/Applier.swift");
+    let pool_start = applier.find("private struct MacRetirePool").unwrap();
+    let pool_end = applier[pool_start..]
+        .find("\nprotocol MacAccessibilityLeaf")
+        .unwrap();
+    let pool_src = &applier[pool_start..pool_start + pool_end];
+
+    let harness = format!(
+        r#"
+import AppKit
+import Foundation
+
+class SceneBoxView: NSView {{}}
+class AppSceneControl: NSView {{}}
+class SceneTextView: NSView {{}}
+
+{shadow_swift}
+{exgl_swift}
+{pool_src}
+
+// 1. ShadowWire direct UnsafeRawBufferPointer decode parity + fail-closed checks.
+let shadows = ShadowWire.decode("{shadow_wire}")!
+precondition(shadows.count == 2)
+precondition(!shadows[0].inset && shadows[0].offsetX == 2.5 && shadows[0].offsetY == -4.0)
+precondition(shadows[0].blur == 12.0 && shadows[0].spread == 1.5)
+precondition(shadows[0].lightRgba == 0x1122_3380 && shadows[0].darkRgba == 0xAABB_CCFF)
+precondition(shadows[1].inset && shadows[1].blur == 3.0 && shadows[1].darkRgba == 0xFFFF_FF20)
+precondition(ShadowWire.decode("{shadow_trunc}") == nil, "truncated shadow wire must fail closed")
+precondition(ShadowWire.decode("{shadow_bad_magic}") == nil, "bad magic shadow wire must fail closed")
+precondition(ShadowWire.decode("") == nil, "empty shadow wire must fail closed")
+
+// 2. ExglWire direct loadUnaligned decode parity (including multibyte UTF-8) + fail-closed checks.
+let doc = ExglWire.decodeWire("{exgl_wire}")!
+precondition(doc.version == 3 && !doc.isRTL && doc.sourceText == "hello 한글 🚀")
+precondition(doc.lines.count == 1 && doc.lines[0].runs.count == 1)
+precondition(doc.lines[0].runs[0].faceIndex == 2 && doc.lines[0].runs[0].colorRgba == 0x2233_44FF)
+precondition(doc.lines[0].runs[0].glyphs.count == 1 && doc.lines[0].runs[0].glyphs[0] == 42)
+precondition(ExglWire.decodeWire("{exgl_trunc}") == nil, "truncated exgl wire must fail closed")
+
+// Claim the last sibling through the fallback, then exhaust the same parent’s stack.
+let siblings = (0..<32).map {{ _ in SceneTextView() }}
+let parent = NSView()
+private var siblingPool = MacRetirePool()
+for sibling in siblings {{
+  parent.addSubview(sibling)
+  precondition(siblingPool.add(sibling))
+}}
+precondition(siblingPool.take(2, preferredParent: NSView()) === siblings.last)
+for sibling in siblings.dropLast().reversed() {{
+  precondition(siblingPool.take(2, preferredParent: parent) === sibling)
+}}
+precondition(siblingPool.take(2, preferredParent: parent) == nil)
+siblingPool.detachUnclaimed {{ _, _ in preconditionFailure("detached a claimed sibling") }}
+
+// 3. MacRetirePool same-parent reuse, leaf-only cross-parent cycle guard, and subtree-root detach.
+let parentA = NSView()
+let parentB = NSView()
+let boxA1 = SceneBoxView()
+let boxA2 = SceneBoxView()
+let childInBoxA2 = SceneTextView()
+let textA1 = SceneTextView()
+let ctrlA1 = AppSceneControl()
+boxA2.addSubview(childInBoxA2)
+parentA.addSubview(boxA1)
+parentA.addSubview(boxA2)
+parentA.addSubview(textA1)
+parentA.addSubview(ctrlA1)
+
+private var pool = MacRetirePool()
+// Add in reverse order so same-parent pop returns forward document order.
+for v in [ctrlA1 as NSView, textA1, childInBoxA2, boxA2, boxA1] {{
+  precondition(pool.add(v))
+}}
+precondition(!pool.add(NSView()), "non-exact NSView must not enter retire pool")
+// Same-parent hit returns boxA1 first (document order).
+precondition(pool.take(0, preferredParent: parentA) === boxA1)
+// Cross-parent fallback for slot 0 must NOT return non-empty container boxA2 (cycle guard).
+precondition(pool.take(0, preferredParent: parentB) == nil, "non-empty container must not reuse cross-parent")
+// Cross-parent fallback for slot 2 DOES return leaf textA1.
+let crossText = pool.take(2, preferredParent: parentB)
+precondition(crossText === textA1 || crossText === childInBoxA2)
+// Unclaimed detach: boxA2 (parent=parentA, not unclaimed) MUST unlink; childInBoxA2 (if unclaimed
+// and parent=boxA2 which IS unclaimed) must NOT individually unlink.
+var unlinked: [ObjectIdentifier] = []
+var keptUnlinked: [ObjectIdentifier] = []
+pool.detachUnclaimed {{ view, unlink in
+  if unlink {{ unlinked.append(ObjectIdentifier(view)) }} else {{ keptUnlinked.append(ObjectIdentifier(view)) }}
+}}
+precondition(unlinked.contains(ObjectIdentifier(boxA2)), "unclaimed root boxA2 must unlink from surviving parentA")
+precondition(unlinked.contains(ObjectIdentifier(ctrlA1)), "unclaimed ctrlA1 must unlink from surviving parentA")
+if crossText === textA1 {{
+  precondition(keptUnlinked.contains(ObjectIdentifier(childInBoxA2)), "unclaimed child of unclaimed parent skips redundant unlink")
+}}
+"#,
+        shadow_swift = exact_scene::SHADOW_SWIFT,
+        exgl_swift = exact_scene::EXGL_SWIFT,
+    );
+    run_appkit(&[&harness]);
+}
