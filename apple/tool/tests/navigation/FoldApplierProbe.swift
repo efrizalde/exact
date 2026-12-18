@@ -384,7 +384,11 @@ struct FoldApplierProbeMain {
     ]
     _ = try! hostView.apply(r1)
     window.layoutIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    CATransaction.flush()
+    // Step the parent clock so a busy simulator cannot skip the live spring frames.
+    let clock = hostView.layer
+    clock.timeOffset = clock.convertTime(CACurrentMediaTime(), from: nil)
+    clock.speed = 0
 
     guard let btn10 = hostView.views[10] as? UIButton, let btn12 = hostView.views[12] as? UIButton,
       let paint10 = hostView.layers[10]
@@ -431,34 +435,37 @@ struct FoldApplierProbeMain {
       (btn12.layer.animationKeys() ?? []).allSatisfy { $0 == "position-preview" },
       "reparented button animated from foreign container coordinates")
 
-    // Verify displayed forward motion (intermediate presentation width in (182, 232)) and
-    // require live title/image presentation layers aligned with the button center.
+    func step() -> CALayer? {
+      CATransaction.flush()
+      clock.timeOffset += 1.0 / 60
+      CATransaction.flush()
+      return btn10.layer.presentation()
+    }
+    func checkParts(_ button: CALayer) {
+      guard let title = btn10.titleLabel?.layer.presentation(),
+        let image = btn10.imageView?.layer.presentation()
+      else { fail("missing title/image presentation layers") }
+      let center = button.bounds.midX
+      check(
+        abs(title.position.x - center) < 2 && abs(image.position.x - center) < 2,
+        "moving button title/image drifted from center")
+    }
+
     var turnWidth: CGFloat?
-    var sawForwardParts = false
     for _ in 0..<25 {
-      RunLoop.main.run(until: Date().addingTimeInterval(0.015))
-      if let p = btn10.layer.presentation() {
-        let w = p.bounds.width
-        if w > 182 && w < 232 {
-          turnWidth = w
-          if let t = btn10.titleLabel?.layer.presentation(),
-            let im = btn10.imageView?.layer.presentation(),
-            let pp = paint10.presentation()
-          {
-            sawForwardParts = true
-            check(
-              abs(t.position.x - p.bounds.midX) < 2 && abs(im.position.x - p.bounds.midX) < 2
-                && abs(pp.bounds.width - w) < 2,
-              "mid-flight button title/image/paint drifted from button bounds")
-          }
-          break
-        }
+      guard let button = step() else { continue }
+      let width = button.bounds.width
+      if width > 182 && width < 232 {
+        checkParts(button)
+        guard let paint = paint10.presentation() else { fail("missing mid-fold paint layer") }
+        check(abs(paint.bounds.width - width) < 2, "mid-fold paint drifted from button")
+        turnWidth = width
+        break
       }
     }
     guard let turn = turnWidth else {
       fail("button never displayed intermediate presentation width during fold")
     }
-    check(sawForwardParts, "missing title/image presentation layers during forward fold")
 
     // Frame 3 (flat reversal mid-flight): expand btn10 back to 240.
     let r3 = SceneRevision()
@@ -472,38 +479,25 @@ struct FoldApplierProbeMain {
     sendFold(active: false)
     _ = try! hostView.apply(r3)
     var sawReverseIncrease = false
-    var sawReverseParts = false
     var sawReversePaintAligned = false
     var settledWidth: CGFloat = 0
     var settledPaintWidth: CGFloat = 0
     for _ in 0..<90 {
-      RunLoop.main.run(until: Date().addingTimeInterval(0.016))
-      if let p = btn10.layer.presentation() {
-        let w = p.bounds.width
-        settledWidth = w
-        let pw = paint10.presentation()?.bounds.width ?? 0
-        settledPaintWidth = pw
-        if w > turn + 1 && w < 239 {
-          sawReverseIncrease = true
-          if pw > turn + 1 && pw < 239 && abs(pw - w) < 18 { sawReversePaintAligned = true }
-          if let t = btn10.titleLabel?.layer.presentation(),
-            let im = btn10.imageView?.layer.presentation()
-          {
-            sawReverseParts = true
-            check(
-              abs(t.position.x - p.bounds.midX) < 2 && abs(im.position.x - p.bounds.midX) < 2,
-              "reversed button title/image presentation drifted from button center")
-          }
-        }
-        if sawReverseIncrease && sawReversePaintAligned && abs(w - 240) < 1 && abs(pw - 240) < 1 {
-          break
-        }
+      guard let button = step() else { continue }
+      let w = button.bounds.width
+      let pw = paint10.presentation()?.bounds.width ?? 0
+      settledWidth = w
+      settledPaintWidth = pw
+      if w > turn + 1 && w < 239 {
+        sawReverseIncrease = true
+        checkParts(button)
+        if pw > turn + 1 && pw < 239 && abs(pw - w) < 18 { sawReversePaintAligned = true }
       }
+      if sawReversePaintAligned && abs(w - 240) < 1 && abs(pw - 240) < 1 { break }
     }
     check(
       sawReverseIncrease,
       "button never displayed increasing intermediate width during reversal")
-    check(sawReverseParts, "missing title/image presentation layers during reversal")
     check(
       sawReversePaintAligned,
       "paint layer never moved in alignment with button on same reversal tick")
@@ -516,6 +510,8 @@ struct FoldApplierProbeMain {
         && abs(btn10.imageView!.center.x - btn10.bounds.midX) < 1,
       "settled reversed button title/image drifted from center")
 
+    clock.speed = 1
+    clock.timeOffset = 0
     FoldHost.detach(from: hostView)
     // A controller resize inherits UIKit's animation only for layout.
     func layoutWidth(_ width: Float, revision: UInt64, resizing: Bool) {
@@ -576,7 +572,7 @@ struct FoldApplierProbeMain {
     }
     moveColumn(106, whole: true)
     let first = list.views[100]!
-    let target = CGPoint(x: 20, y: 102)
+    let target = list.views[2]!.convert(CGPoint(x: 20, y: 102), to: list)
     check(list.hitTest(target, with: nil) !== first, "first row started above the column")
     let lastID = rows.last!
     let last = list.views[lastID]!
