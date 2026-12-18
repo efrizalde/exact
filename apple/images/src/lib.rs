@@ -23,7 +23,7 @@ mod observation {
     include!(concat!(env!("OUT_DIR"), "/observation.rs"));
 }
 use captured::run_captured;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 #[repr(C)]
 struct ImageSession {
@@ -32,6 +32,8 @@ struct ImageSession {
     images: ImageScene,
     shown: Option<ShownIdentity>,
     pending: VecDeque<Pending>,
+    // Protect the live field until the host takes the revision containing its edit.
+    unpublished_edits: BTreeSet<(Node, u32)>,
 }
 
 enum Pending {
@@ -84,6 +86,7 @@ impl ImageSession {
             images: ImageScene::new(id)?,
             shown: None,
             pending: VecDeque::new(),
+            unpublished_edits: BTreeSet::new(),
         })
     }
 
@@ -215,11 +218,16 @@ impl ImageSession {
             later.extend(extra);
             self.base.engine()?.engine.restore_posted_events(later);
         }
-        if result
-            .as_ref()
-            .is_ok_and(|(v, _)| *v != Verdict::OutOfOrder)
-        {
-            self.pending.pop_front();
+        if let Ok((verdict, _)) = result {
+            if let (Verdict::Accepted, Pending::Shown(_, target, Event::Text { .. }, ..)) =
+                (verdict, pending)
+            {
+                self.unpublished_edits
+                    .insert((target.node, target.generation));
+            }
+            if verdict != Verdict::OutOfOrder {
+                self.pending.pop_front();
+            }
         }
         result
     }
@@ -272,7 +280,12 @@ impl ImageSession {
 
     fn finish_take(&mut self, result: Result<Option<scene::Revision>, String>) -> *mut c_void {
         match result {
-            Ok(r) => r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast()),
+            Ok(r) => {
+                if r.is_some() || !self.images.producer.taken {
+                    self.unpublished_edits.clear();
+                }
+                r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
+            }
             Err(error) => {
                 self.base.record(Err(error));
                 ptr::null_mut()
@@ -357,6 +370,46 @@ unsafe fn sizes(
         )),
     })
 }
+/// # Safety
+/// A live exclusive image session and readable shown target on its owning thread.
+/// Copy the borrowed UTF-8 during each callback without re-entering the session.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_ahead(
+    raw: *mut c_void,
+    list: u32,
+    picture: *const Target,
+    forward: bool,
+    context: *mut c_void,
+    emit: extern "C" fn(*mut c_void, *const u8, usize),
+) {
+    let s = &mut *raw.cast::<ImageSession>();
+    let target = *picture;
+    let shown = s.images.producer.snapshot();
+    let Some(port) = shown.item(list) else { return };
+    if shown.header.revision != target.revision
+        || shown.inert(target.node)
+        || !shown
+            .item(target.node)
+            .is_some_and(|p| p.node.generation == target.generation)
+        || port.node.flags & scene::flag::SCROLLS == 0
+    {
+        return;
+    }
+    let Ok(owner) = s.base.engine() else { return };
+    if !owner
+        .engine
+        .image_scroll_visible(list, port.node.generation)
+        || owner.engine.node_generation(target.node) != Some(target.generation)
+    {
+        return;
+    }
+    if let Some(urls) = owner.engine.next_image_sources(list, target.node, forward) {
+        for url in urls {
+            emit(context, url.as_ptr(), url.len());
+        }
+    }
+}
+
 /// # Safety
 /// Image consumer and count are live; bytes last until its next apply.
 #[no_mangle]
@@ -562,7 +615,10 @@ impl ImageSession {
                     )
             }
             _ => false,
-        }) || self.base.field_edit_queued(target)
+        }) || self
+            .unpublished_edits
+            .contains(&(target.node, target.generation))
+            || self.base.field_edit_queued(target)
     }
 }
 

@@ -20,8 +20,6 @@ protocol TextInputView: UIView, UITextInput {
     _ ret: UIReturnKeyType, _ content: UITextContentType?, _ corr: UITextAutocorrectionType,
     _ spell: UITextSpellCheckingType, _ secure: Bool
   ) -> Bool
-  func textInputApplyEnabled(_ enabled: Bool, editable: Bool, readonly: Bool)
-  func textInputRetireDelegate()
 }
 extension Snapshot {
   // A native editor can cross its own header cover. The scene still checks
@@ -73,11 +71,6 @@ extension UITextField: TextInputView {
     )
     return changed
   }
-  func textInputApplyEnabled(_ enabled: Bool, editable: Bool, readonly _: Bool) {
-    let fieldOn = enabled && editable
-    if isUserInteractionEnabled != fieldOn { isUserInteractionEnabled = fieldOn }
-  }
-  func textInputRetireDelegate() { delegate = nil }
 }
 
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
@@ -130,14 +123,7 @@ extension SessionView: UITextFieldDelegate {
   #endif
   #if CANVAS_FIELD_EVENTS || FIELD_KEYS || FIELD_INPUT || ACCEPTANCE || (FIELD_POLICY && CAPTURED_SHOWN)
     func textFieldDidEndEditing(_ field: UITextField) {
-      #if FIELD_KEYS
-        let id = UInt32(clamping: field.tag)
-        heldKeys = heldKeys.filter { $0.value != id }
-        if let window = field.window as? KeyWindow, window.editing === field {
-          window.editing = nil
-        }
-      #endif
-      textInputFocus(field, focused: false)
+      endTextInputFocus(UInt32(clamping: field.tag), field)
     }
   #endif
   // UIKit sends this event only when the delegate permits the default Return.
@@ -325,20 +311,14 @@ extension SessionView: UITextFieldDelegate {
   func textInputDidEnd(_ input: TextInputView) {
     let id = UInt32(clamping: input.tag)
     finishTextInputChange(id, input)
+    endTextInputFocus(id, input)
+  }
+  private func endTextInputFocus(_ id: UInt32, _ input: TextInputView) {
     clearTextInputHeldKeys(id)
     #if FIELD_KEYS
       if let window = input.window as? KeyWindow, window.editing === input { window.editing = nil }
     #endif
     textInputFocus(input, focused: false)
-  }
-  private func applyAreaStyle(_ id: UInt32, _ input: TextInputView, _ snapshot: Snapshot) {
-    if applyTextInputHints(id, input) { input.reloadInputViews() }
-    let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-    input.textInputApplyStyle(
-      font: platformFont(id), adjustsFont: snapshot.font(id) == nil,
-      color: ink.map { packedControlColour($0.light, $0.dark) } ?? .label,
-      alignment: textInputAlignmentFor(id))
-    applyTextInputDirection(id, input)
   }
   func fieldEditsQueued(_ session: UnsafeMutableRawPointer) -> Set<UInt32> {
     var queued = Set<UInt32>()
@@ -406,59 +386,30 @@ extension SessionView: UITextFieldDelegate {
   @inline(__always) private func updateFieldAccessory<T>(_ field: T, refreshing: Bool) -> Bool {
     false
   }
-  private func applyFieldStyle(_ id: UInt32, _ field: UITextField, _ snapshot: Snapshot) {
-    applyFieldInsets(field, id)
-    var traitsChanged = false
-    #if NATIVE_HINTS
-      if let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) {
-        let value = stringBytes { count in
-          exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count)
-        }
-        field.attributedPlaceholder = nil
-        field.placeholder = value
-        if r.coloured != 0 {
-          field.attributedPlaceholder = NSAttributedString(
-            string: value, attributes: [.foregroundColor: packedControlColour(r.light, r.dark)])
-        }
-        var keyboard = field_keyboard(r.keyboard)
-        var correction: UITextAutocorrectionType = r.correction_off != 0 ? .no : .default
-        searchKeyboardDefaults(field, &keyboard, &correction)
-        traitsChanged = field.textInputApplyTraits(
-          field_capitalization(r.capitalization),
-          r.keyboard == 1 ? UIView(frame: .zero) : nil, keyboard,
-          field_returnkey(r.returnkey), fieldContent(r.content),
-          correction, r.spelling_off != 0 ? .no : .default,
-          r.secure != 0)
-      }
-    #endif
-    if updateFieldAccessory(field, refreshing: true) || traitsChanged { field.reloadInputViews() }
-    if !preserveSearchFont(field, snapshot, id) {
-      field.adjustsFontForContentSizeCategory = snapshot.font(id) == nil
-      field.font = platformFont(id)
+  private func applyEditorStyle(_ id: UInt32, _ input: TextInputView, _ snapshot: Snapshot) {
+    let field = input as? UITextField
+    if let field { applyFieldInsets(field, id) }
+    let traitsChanged = applyTextInputHints(id, input)
+    if field.map({ updateFieldAccessory($0, refreshing: true) }) == true || traitsChanged {
+      input.reloadInputViews()
     }
-    #if TEXT_STYLES
-      field.textAlignment =
-        textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) }
-        ?? .natural
-    #endif
-    #if TYPOGRAPHY
-      switch writingDirection(id) {
-      case .rightToLeft: field.semanticContentAttribute = .forceRightToLeft
-      case .leftToRight: field.semanticContentAttribute = .forceLeftToRight
-      default: field.semanticContentAttribute = .unspecified
-      }
-    #endif
     let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label
+    let color = ink.map { packedControlColour($0.light, $0.dark) } ?? .label
+    let alignment = textInputAlignmentFor(id)
+    if let field, preserveSearchFont(field, snapshot, id) {
+      field.textColor = color
+      if let alignment { field.textAlignment = alignment }
+    } else {
+      input.textInputApplyStyle(
+        font: platformFont(id), adjustsFont: snapshot.font(id) == nil, color: color,
+        alignment: alignment)
+    }
+    applyTextInputDirection(id, input)
   }
   func fieldFace(_ id: UInt32) {
     guard let snapshot, let node = snapshot.node(id), let input = views[id] as? TextInputView
     else { return }
-    if let field = input as? UITextField {
-      applyFieldStyle(id, field, snapshot)
-    } else {
-      applyAreaStyle(id, input, snapshot)
-    }
+    applyEditorStyle(id, input, snapshot)
     guard textInputReadsValue(node.flags) else { return }
     let value = snapshot.text(id)
     guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }

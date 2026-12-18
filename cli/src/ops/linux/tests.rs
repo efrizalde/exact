@@ -1,13 +1,22 @@
 #[test]
 fn seeded_release_pngs_keep_samples_and_never_grow() {
+    use png::ColorType::{Grayscale, GrayscaleAlpha, Rgb, Rgba};
     let mut images = exact_linux_api::Images::default();
-    for color in [png::ColorType::Rgb, png::ColorType::Rgba] {
+    for (w, h, color) in [
+        (63, 31, Rgb),
+        (63, 31, Rgba),
+        (127, 47, Grayscale),
+        (257, 257, Grayscale),
+        (257, 257, GrayscaleAlpha),
+        (257, 257, Rgb),
+        (257, 257, Rgba),
+    ] {
         let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, 63, 31);
+        let mut encoder = png::Encoder::new(&mut bytes, w, h);
         encoder.set_color(color);
         encoder.set_compression(png::Compression::NoCompression);
         let mut writer = encoder.write_header().unwrap();
-        let pixels = (0..63 * 31 * color.samples())
+        let pixels = (0..(w * h) as usize * color.samples())
             .map(|i| i as u8)
             .collect::<Vec<_>>();
         writer.write_image_data(&pixels).unwrap();
@@ -15,7 +24,7 @@ fn seeded_release_pngs_keep_samples_and_never_grow() {
         for suffix in ["a", "b"] {
             images
                 .files
-                .insert(format!("assets/{color:?}-{suffix}.png"), bytes.clone());
+                .insert(format!("assets/{w}-{color:?}-{suffix}.png"), bytes.clone());
         }
     }
     let source = images.files.clone();
@@ -26,7 +35,7 @@ fn seeded_release_pngs_keep_samples_and_never_grow() {
         assert!(packed.len() < original.len(), "{path}");
         let before = exact_linux_api::png(&original).unwrap();
         let after = exact_linux_api::png(packed).unwrap();
-        assert_eq!((after.width, after.height), (63, 31));
+        assert_eq!((after.width, after.height), (before.width, before.height));
         assert_eq!(after.rgba, before.rgba);
     }
     images.files.insert("assets/sample.jpg".into(), photo);
@@ -68,6 +77,43 @@ fn seeded_release_pngs_keep_samples_and_never_grow() {
     let damaged = images.files.clone();
     super::compact_pngs(&mut images);
     assert_eq!(images.files, damaged);
+}
+
+#[test]
+fn seeded_release_pngs_shrink_a_balanced_gradient() {
+    for side in [256, 1024] {
+        let mut input = Vec::new();
+        let mut encoder = png::Encoder::new(&mut input, side, side);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_compression(png::Compression::Balanced);
+        encoder.set_filter(png::Filter::Sub);
+        let mut writer = encoder.write_header().unwrap();
+        let scale = side - 1;
+        let pixels: Vec<_> = (0..side)
+            .flat_map(|y| {
+                (0..side).flat_map(move |x| {
+                    [
+                        (x * 255 / scale) as u8,
+                        (y * 255 / scale) as u8,
+                        (x * y * 255 / (scale * scale)) as u8,
+                    ]
+                })
+            })
+            .collect();
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        let packed = super::refilter_png(&input).expect("the gradient should shrink");
+        assert!(packed.len() < input.len());
+        assert!(
+            packed.len() <= 28 * 1024,
+            "{} bytes for {side} square",
+            packed.len()
+        );
+        assert_eq!(
+            exact_linux_api::png(&packed).unwrap().rgba,
+            exact_linux_api::png(&input).unwrap().rgba
+        );
+    }
 }
 
 #[test]
@@ -118,10 +164,16 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
             handoff.contains(&provider),
             "{provider:?}"
         );
+        let verify = handoff.contains(&provider) || verify_only.contains(&provider);
         assert_eq!(
-            super::needs_verification(provider),
-            handoff.contains(&provider) || verify_only.contains(&provider),
+            super::needs_verification(provider, false),
+            verify,
             "{provider:?}"
+        );
+        assert_eq!(
+            super::needs_verification(provider, true),
+            verify || provider == Origin,
+            "{provider:?} with routes"
         );
     }
 }

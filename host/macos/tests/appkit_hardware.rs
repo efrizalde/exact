@@ -306,25 +306,20 @@ fn slice1a_builds_launches_and_measures_hello_appearance_and_text_against_appkit
     let hello_zip_bytes = zip_bytes(&hello.bundle, &out_root.join("Hello.zip"));
 
     // Verify P9 symbol isolation on `apps/hello` via both `nm` and `strings`.
-    let nm = Command::new("/usr/bin/nm")
-        .arg(&hello.executable)
-        .output()
-        .unwrap();
-    let strs = Command::new("/usr/bin/strings")
-        .arg(&hello.executable)
-        .output()
-        .unwrap();
-    let syms = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&nm.stdout),
-        String::from_utf8_lossy(&strs.stdout)
-    );
+    let syms = ["/usr/bin/nm", "/usr/bin/strings"]
+        .map(|tool| {
+            let output = Command::new(tool).arg(&hello.executable).output().unwrap();
+            assert!(output.status.success(), "{tool} failed");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
+        .join("\n");
     for forbidden in [
         "URLCarrier",
         "GlyphTextView",
         "SceneScrollView",
         "MacMenuHost",
         "MacDialogHost",
+        "MacSheetHeight",
         "MacToolbarHost",
         "MacMaterialView",
         "MacDragDropHost",

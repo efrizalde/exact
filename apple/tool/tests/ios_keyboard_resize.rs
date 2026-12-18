@@ -230,6 +230,7 @@ func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout Exa
 
 final class SessionView: UIView {
   #if VIEWPORT
+    var rotatingFrom: CGSize?
     let session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
     struct Insets {
@@ -1065,7 +1066,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         .unwrap();
     let end = search.find("@MainActor\nfunc applySearchGate(").unwrap();
     let owners = &search[start..end];
-    let kb_src = format!("{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
+    let (rotation, _) = include_str!("../../swift/Viewport.swift")
+        .split_once("#if SCROLL && VIEWPORT")
+        .unwrap();
+    let kb_src = format!("{rotation}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
     let fold_src = fs::read_to_string(swift_dir.join("FoldHost.swift")).unwrap();
 
     let compile_full = |dir: &Path, kb: &str, name: &str| -> PathBuf {
@@ -1288,8 +1292,8 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     assert_ne!(mismatched, kb_src);
     let tag_bin = compile_full(tmp.path(), &mismatched, "keyboard_tag");
     let inactive = kb_src.replacen(
-        "if let window, window.isKeyWindow, !window.isHidden,",
-        "if let window,",
+        "if kind == 3, let window, window.isKeyWindow, !window.isHidden,",
+        "if kind == 3, let window,",
         1,
     );
     assert_ne!(inactive, kb_src);

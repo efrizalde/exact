@@ -76,6 +76,7 @@ pub(super) fn to_core_env(sample: &ViewportSample) -> exact_core::layout_seam::L
         keyboard_gap: 0.,
         window_content: None,
         screen: None,
+        titlebar_area: None,
     }
 }
 
@@ -424,6 +425,15 @@ where
             Some(at) => Some(at.ms()),
             None => self.read_live_now(),
         };
+        let width_changed = ROUTES
+            && (routing::width_class(next) != routing::width_class(self.window.viewport)
+                || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
+        // An inspector uses the column rectangle even within one width class.
+        #[cfg(exact_host_appkit)]
+        let width_changed = width_changed
+            || (ROUTES
+                && next.width != self.window.viewport.width
+                && self.inspector_column().is_some());
         if let Some(session) = &mut self.session {
             #[cfg(not(exact_core_no_std))]
             if let Some(now) = live_now {
@@ -471,9 +481,6 @@ where
             }
             published = epoch != session.reader().epoch()
                 || (insets.is_some() && session.reads_safe_geometry());
-            let width_changed = ROUTES
-                && (routing::width_class(next) != routing::width_class(self.window.viewport)
-                    || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
             if width_changed {
                 routing::reproject::<DATA, ROUTES, SELECT>(
                     &self.plan,
@@ -817,9 +824,7 @@ where
         &self,
     ) -> Vec<(u32, exact_engine_api::NavigationClearance)> {
         let snapshot = self.view.scene.snapshot();
-        if snapshot.rows::<exact_scene::ViewportFit>().is_empty() {
-            return Vec::new();
-        }
+        // A named scroll also needs its local clearance with the default window fit.
         snapshot
             .rows::<exact_scene::Chrome>()
             .values()

@@ -89,7 +89,18 @@ pub const fn unpack_traits(packed: u32, placeholder_color: u32) -> DecodedFieldH
     }
 }
 
+pub(crate) fn field_surface(kind: u32) -> bool {
+    kind == exact_scene::Kind::Field as u32
+        || cfg!(all(exact_native, exact_date_input)) && kind == exact_scene::Kind::Date as u32
+}
+
+#[cfg(all(exact_native, exact_date_input))]
+pub(crate) fn is_date(snapshot: &Snapshot, id: u32) -> bool {
+    snapshot.item(id).map(|i| i.node.kind) == Some(exact_scene::Kind::Date as u32)
+}
+
 /// Encode the optional self-framing `FieldHints` tail inside `MASK_META_STR`:
+/// - tag 2 carries the minimum and maximum in epoch days. An absent bound uses i32::MIN.
 /// - `0u8` when no `FieldHints` row exists (or under `not(exact_native)` / seeded drop).
 /// - `1u8` + `packed_traits: u32` + `placeholder_color_argb: u32` when present.
 /// When `h.coloured == 0`, `placeholder_color_argb` carries `dynamic_placeholder_argb` (when
@@ -105,6 +116,21 @@ pub fn encode_field_hints(
 ) {
     #[cfg(exact_native)]
     {
+        #[cfg(exact_date_input)]
+        if is_date(snapshot, node) {
+            buf.push(2);
+            let (flags, min, max) = snapshot
+                .row::<exact_scene::FormControl>(node)
+                .map_or((0, 0., 0.), |(row, _)| (row.flags, row.min, row.max));
+            for (bit, bound) in [(8, min), (16, max)] {
+                let day = match flags & bit {
+                    0 => i32::MIN,
+                    _ => bound as i32,
+                };
+                buf.extend_from_slice(&day.to_le_bytes());
+            }
+            return;
+        }
         if !seed_drop {
             if let Some((h, _)) = snapshot.row::<exact_scene::FieldHints>(node) {
                 let coloured = h.coloured != 0;
@@ -129,13 +155,10 @@ pub fn encode_field_hints(
                 return;
             }
         }
-        buf.push(0);
     }
     #[cfg(not(exact_native))]
-    {
-        let _ = (snapshot, node, dark, seed_drop, dynamic_placeholder_argb);
-        buf.push(0);
-    }
+    let _ = (snapshot, node, dark, seed_drop, dynamic_placeholder_argb);
+    buf.push(0);
 }
 
 /// A UTF-8 byte count bounds the UTF-16 unit count, including surrogate pairs.

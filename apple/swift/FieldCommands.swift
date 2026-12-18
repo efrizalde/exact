@@ -29,9 +29,8 @@ extension SessionView {
     var sharing = shareCommands(self)
     var explicit = false
     var start = commands.startIndex
-    for (index, command) in commands.enumerated() {
+    for (index, (kind, argument)) in commands.enumerated() {
       guard session == owner else { return true }
-      let (kind, argument) = command
       switch kind {
       case 1:
         applyWindowScheme(argument)

@@ -1,3 +1,6 @@
+precondition(PickedFiles.types(" image/*, .PNG, text/plain ") == [.image, .png, .plainText])
+precondition(PickedFiles.types("") == [.data])
+
 let manager = FileManager.default
 let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try manager.createDirectory(at: root, withIntermediateDirectories: true)

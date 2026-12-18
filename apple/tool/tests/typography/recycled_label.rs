@@ -97,7 +97,12 @@ enum SceneKernelTextOverflow: UInt32 { case clip = 0, ellipsis = 1 }
 enum SceneKernelFontStyle: UInt32 { case normal = 0, italic = 1 }
 enum SceneKernelFontVariantNumeric: UInt32 { case normal = 0, tabularnums = 1 }
 enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4, select = 5 }
-enum SceneTable: UInt32 { case textcolour = 1, slop = 2, href = 3, textstyle = 4, fieldinsets = 5 }
+enum SceneTable: UInt32 { case textcolour = 1, slop = 2, href = 3, textstyle = 4, fieldinsets = 5, material = 6 }
+struct ExactSceneMaterial { var button_style: UInt32 }
+@MainActor
+func usesButtonMaterialStyle(_ session: SessionView, _ id: UInt32) -> Bool {
+  (session.snapshot?.row(id, .material) as ExactSceneMaterial?)?.button_style ?? 0 != 0
+}
 struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
 enum SceneNativeEvent: UInt32 { case navigate = 1 }
 
@@ -147,6 +152,8 @@ final class Snapshot {
   deinit { raw.deallocate() }
   var colours: [UInt32: ExactSceneTextColour] = [:]
   var texts: [UInt32: String] = [:]
+  var materials: [UInt32: ExactSceneMaterial] = [:]
+  var slops: [UInt32: ExactSceneSlop] = [:]
   var styles: [UInt32: ExactSceneTextStyle] = [:]
   var insets: [UInt32: ExactSceneFieldInsets] = [:]
   var subtrees: [UInt32: [UInt32]] = [:]
@@ -165,6 +172,8 @@ final class Snapshot {
   func nativeTarget(_ id: UInt32) -> NativeTarget? { nil }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     if table == .textcolour { return colours[id] as? T }
+    if table == .material { return materials[id] as? T }
+    if table == .slop { return slops[id] as? T }
     if table == .fieldinsets { return insets[id] as? T }
     if table == .textstyle { return styles[id] as? T }
     return nil
@@ -215,6 +224,8 @@ final class SessionView: UIView {
   }
   func canPoolLayer(_ layer: CALayer) -> Bool { true }
   func viewShapeFlags() -> UInt32 { 0 }
+  var barOwnedReadout: UIView?
+  func rowRecycleShapeFlags() -> UInt32 { 0 }
   func resetRecycledAccess(_ id: UInt32, _ view: UIView) {}
   func resetRecycledHover(_ view: UIView) {}
   func resetRecycledColourScope(_ id: UInt32, _ view: UIView) {}
@@ -232,6 +243,11 @@ final class SessionView: UIView {
 @MainActor @inline(__always)
 func clearAttributedForTypography(_ view: SessionView, _ label: UILabel) {
   view.clearAttributedWithoutKernScan(label)
+}
+
+@MainActor @inline(__always)
+func chromeOwnsReadoutView(_ view: SessionView, _ id: UInt32, _ child: UIView) -> Bool {
+  view.barOwnedReadout === child
 }
 
 @MainActor @inline(__always)
@@ -555,6 +571,22 @@ struct RecycledLabelMain {
         host.buttonFace(50)
         check(btn.titleLabel?.text == "Plain Button", "a plain button kept the configured title")
       }
+      do {
+        btn.setTitle(nil, for: .normal)
+        snap.materials[50] = ExactSceneMaterial(button_style: 1)
+        snap.slops[50] = ExactSceneSlop(top: 4, left: 6, bottom: 4, right: 6)
+        host.buttonFace(50)
+        check(
+          btn.title(for: .normal) == nil,
+          "legacy title writes must leave material buttons alone before configuration install"
+        )
+        check(
+          btn.slop == UIEdgeInsets(top: -4, left: -6, bottom: -4, right: -6),
+          "configured buttons must still update hit slop"
+        )
+        snap.materials.removeValue(forKey: 50)
+        snap.slops.removeValue(forKey: 50)
+      }
 
       let link = LinkTextControl(frame: CGRect(x: 0, y: 0, width: 160, height: 24))
       host.views[60] = link
@@ -607,6 +639,42 @@ struct RecycledLabelMain {
         host.applyLabel(label, id)
         check(ink(label) == plain, "a cached label must drop its previous insets")
       }
+    }
+
+    if shouldRun("readout_recycle") {
+      // Two equal-shape old/new pairs where one old label is bar-owned.
+      // Only the non-bar pair may enter the recycle plan; releasing bar ownership admits both.
+      let barLabel = UILabel()
+      let plainLabel = UILabel()
+      host.views[90] = barLabel
+      host.views[91] = plainLabel
+      host.barOwnedReadout = barLabel
+      snap.nodesMap[90] = ExactSceneNode(node: 90, generation: 1, kind: 2, tier: 2)
+      snap.nodesMap[91] = ExactSceneNode(node: 91, generation: 1, kind: 2, tier: 2)
+      let rev = Revision()
+      rev.header = ExactSceneHeader(whole: 0)
+      rev.nodes = [
+        ExactSceneNode(node: 92, generation: 2, kind: 2, tier: 2),
+        ExactSceneNode(node: 93, generation: 2, kind: 2, tier: 2),
+      ]
+      rev.replaces = [
+        ExactSceneReplace(from: 90, node: 92),
+        ExactSceneReplace(from: 91, node: 93),
+      ]
+      let plan = host.prepareRowRecycle(snap, rev, [90, 91])
+      check(
+        plan.count == 1 && plan[0].old == 91 && plan[0].new == 93,
+        "bar-owned readout must be excluded from paired row recycle plan (got \(plan))")
+      let detached = host.detachRecycledViews(plan)
+      check(
+        detached.count == 1 && host.views[90] === barLabel,
+        "detaching recycled rows must leave bar-owned readout view untouched")
+      host.views[91] = plainLabel
+      host.barOwnedReadout = nil
+      let openPlan = host.prepareRowRecycle(snap, rev, [90, 91])
+      check(
+        openPlan.count == 2,
+        "releasing bar ownership must allow both equal-shape pairs to recycle")
     }
 
     print("RECYCLED_LABEL_PASSED")
@@ -794,22 +862,58 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
         &read_bin,
     );
 
-    let plain = button_src.replace("guard button.configuration == nil else { return }", "");
+    let plain = button_src.replace(
+        "guard button.configuration == nil && !usesButtonMaterialStyle(self, id) else { return }",
+        "guard !usesButtonMaterialStyle(self, id) else { return }",
+    );
     assert_ne!(plain, button_src);
-    fs::write(&button_path, plain).unwrap();
+    let plain_path = tmp.path().join("ButtonPlainSeed.swift");
+    fs::write(&plain_path, plain).unwrap();
     let plain_bin = tmp.path().join("recycled_label_plain_title");
     compile_swift(
         &[
             &recycle_path,
             &typo_path,
             &text_style_path,
-            &button_path,
+            &plain_path,
             &href_path,
             &harness_path,
         ],
         &defines,
         &plain_bin,
     );
+
+    // W1 seed 6: omitting the material-style guard in Button.swift MUST fail button_and_link.
+    let button_seed_src = button_src.replacen(
+        "guard button.configuration == nil && !usesButtonMaterialStyle(self, id) else { return }",
+        "guard button.configuration == nil else { return }",
+        1,
+    );
+    assert_ne!(button_seed_src, button_src);
+    let button_seed_path = tmp.path().join("ButtonSeed.swift");
+    let button_seed_bin = tmp.path().join("recycled_label_button_seed");
+    fs::write(&button_seed_path, &button_seed_src).unwrap();
+    compile_swift(
+        &[
+            &recycle_path,
+            &typo_path,
+            &text_style_path,
+            &button_seed_path,
+            &href_path,
+            &harness_path,
+        ],
+        &defines,
+        &button_seed_bin,
+    );
+
+    // W1 seed 7: removing the RowRecycle.swift bar-owned readout guard MUST fail readout_recycle.
+    let readout_guard_old = "!(views[old].map { chromeOwnsReadoutView(self, old, $0) } ?? false),";
+    assert_eq!(recycle_src.matches(readout_guard_old).count(), 1);
+    let readout_seed_src = recycle_src.replacen(readout_guard_old, "true,", 1);
+    let readout_seed_path = tmp.path().join("RowRecycleReadoutSeed.swift");
+    let readout_seed_bin = tmp.path().join("recycled_label_readout_seed");
+    fs::write(&readout_seed_path, &readout_seed_src).unwrap();
+    compile_recycle(&readout_seed_path, &readout_seed_bin);
 
     let sim = Simulator::fresh_named("recycled-label").expect("owned simulator");
     let run = |path: &Path, extra_args: &[&str]| -> exact_apple_tool::Result<String> {
@@ -886,5 +990,20 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     assert!(
         mode_err.contains("stale NSParagraphStyle lineHeight retained"),
         "unexpected mode seed error: {mode_err}"
+    );
+
+    let button_err = run(&button_seed_bin, &["--only=button_and_link"])
+        .expect_err("W1 Button.swift material-style seed MUST fail")
+        .to_string();
+    assert!(
+        button_err.contains("legacy title writes must leave material buttons alone"),
+        "unexpected button seed error: {button_err}"
+    );
+    let readout_err = run(&readout_seed_bin, &["--only=readout_recycle"])
+        .expect_err("W1 readout-recycle guard seed MUST fail")
+        .to_string();
+    assert!(
+        readout_err.contains("bar-owned readout must be excluded from paired row recycle plan"),
+        "unexpected readout recycle seed error: {readout_err}"
     );
 }

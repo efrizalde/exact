@@ -292,23 +292,25 @@ impl WorkerCore {
         }
     }
 
-    fn record_scroll_nodes_from(live: &mut BTreeSet<u32>, rev: &Revision) {
-        if rev.header.whole != 0 {
+    fn record_scroll_nodes_from(live: &mut BTreeSet<u32>, rev: &Revision) -> bool {
+        let mut changed = rev.header.whole != 0;
+        if changed {
             live.clear();
         }
         // A replacement can reuse the removed node number in this revision.
         for rem in &rev.removals {
             if rem.table == exact_scene::Table::Node as u32 {
-                live.remove(&(rem.key as u32));
+                changed |= live.remove(&(rem.key as u32));
             }
         }
         for n in &rev.nodes {
             if n.flags & exact_scene::flag::SCROLLS != 0 {
-                live.insert(n.node);
+                changed |= live.insert(n.node);
             } else {
-                live.remove(&n.node);
+                changed |= live.remove(&n.node);
             }
         }
+        changed
     }
 }
 
@@ -446,9 +448,9 @@ impl Engine for WorkerCore {
             .map_err(|v| format!("initial list measurement: {v:?}"))?;
         let rev = self.loaded.take_revision()?;
         if let Some(ref r) = rev {
-            Self::record_scroll_nodes_from(&mut self.live_scroll_nodes, r);
+            let _scrolls_changed = Self::record_scroll_nodes_from(&mut self.live_scroll_nodes, r);
             #[cfg(any(exact_host_appkit, test))]
-            self.prepare_frame(r);
+            self.prepare_frame(r, _scrolls_changed);
         }
         #[cfg(all(exact_host_appkit, exact_native))]
         self.finish_window_projection(rev.is_some());
@@ -853,7 +855,7 @@ use worker_text::ContextStyledMeasure;
 pub use worker_text::{WorkerCtxCreate, WorkerCtxDrop, WorkerPlainMeasure, WorkerStyledMeasure};
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `create_ctx`/`measure`/`drop_ctx`
+/// Transient bytes are copied before spawning the worker thread. `create_ctx`/`measure`/`drop_ctx`
 /// execute exclusively on the worker thread (zero global state, `P12`).
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
@@ -902,7 +904,11 @@ unsafe fn start_styled(
         )))
         .cast();
     }
-    let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
+    let bytes = slice::from_raw_parts(bytes, len);
+    let plan_bytes = match exact_apple_session::bundled_plan(bytes) {
+        Some(bundle) => std::borrow::Cow::Borrowed(bundle),
+        None => std::borrow::Cow::Owned(bytes.to_vec()),
+    };
     let session = WorkerSession::start(
         move |_| core_styled_engine(&plan_bytes, id, platform(), viewport),
         links.is_null(),
@@ -1112,7 +1118,7 @@ pub unsafe extern "C" fn exact_worker_scroll_quiet(
         .appkit
         .visible
         .as_ref()
-        .and_then(|frame| frame.quiet.get(&node));
+        .and_then(|frame| frame.quiet().get(&node));
     #[cfg(not(exact_host_appkit))]
     let interval = m.quiet.get(&node);
     let Some(&(lo, hi)) = interval else {

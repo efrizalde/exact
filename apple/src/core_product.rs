@@ -50,7 +50,13 @@ pub(super) type Interim = exact_core_engine::CoreEngine<
 pub(super) type Interim = exact_core_engine::CoreEngine;
 
 /// Keep per-app and stamped products on the same style metrics.
-pub(super) const COLUMN: Column = if cfg!(all(exact_button_metrics, not(exact_core_product))) {
+pub(super) const COLUMN: Column = if cfg!(all(
+    not(exact_core_product),
+    any(
+        exact_button_metrics,
+        all(exact_key_routes, not(target_os = "ios"))
+    )
+)) {
     // The portable worker harness requests the same UIKit admission as a device.
     Column::Ios
 } else {
@@ -124,7 +130,17 @@ fn maybe_enable_row_pairs(engine: &mut Interim, plan: &exact_plan::Plan) {
     }
 }
 
-/// The core for the plan bytes the session was lent: it owns the plan it decodes.
+pub(super) fn decode<const TABLES: u128>(
+    bytes: &[u8],
+) -> Result<exact_core_plan::PlanInput, String> {
+    use exact_core_plan::PlanInput;
+    match crate::bundled_plan(bytes) {
+        Some(bundle) => PlanInput::decode_mapped::<TABLES>(bundle),
+        None => PlanInput::decode::<TABLES>(bytes),
+    }
+    .map_err(|e| e.to_string())
+}
+
 pub(super) fn engine(
     bytes: &[u8],
     id: u64,
@@ -136,7 +152,7 @@ pub(super) fn engine(
     const TABLES: u128 = LINKS.admitted_tables_mask();
     #[cfg(exact_core_dynamic)]
     const TABLES: u128 = LINKS.inspection_tables::<{ LINKS.selection() }>();
-    let input = exact_core_plan::PlanInput::decode::<TABLES>(bytes).map_err(|e| e.to_string())?;
+    let input = decode::<TABLES>(bytes)?;
     let host = HostInputs {
         viewport,
         platform: Box::new(Plain(measure)),
@@ -191,10 +207,7 @@ pub(super) fn engine_styled(
     viewport: Viewport,
     column: Column,
 ) -> Result<Interim, String> {
-    let input = exact_core_plan::PlanInput::decode::<
-        { LINKS.inspection_tables::<{ LINKS.selection() }>() },
-    >(bytes)
-    .map_err(|e| e.to_string())?;
+    let input = decode::<{ LINKS.inspection_tables::<{ LINKS.selection() }>() }>(bytes)?;
     let host = HostInputs {
         viewport,
         #[cfg(exact_host_appkit)]

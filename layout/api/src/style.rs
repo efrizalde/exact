@@ -614,15 +614,15 @@ impl BoxStyle {
                 && (!self.grid.rows.is_empty() || self.grid_container.auto_repeat[1].is_some());
             read(usize::from(!row_lanes), l);
         }
-        deps.available_block += u64::from(deps.percentage[1] + deps.calc[1] > 0);
-        deps.clearance += u64::from(self.clear != ClearSide::None);
+        deps.available_block += u32::from(deps.percentage[1] + deps.calc[1] > 0);
+        deps.clearance += u32::from(self.clear != ClearSide::None);
         deps
     }
 }
 // A style checks the same length forms in every field and grid track.
 #[inline(never)]
 fn read_length_deps(deps: &mut SubtreeDeps, calc: &CalcTable, axis: usize, length: LengthValue) {
-    deps.nan_lengths += u64::from(length.has_nan(calc));
+    deps.nan_lengths += u32::from(length.has_nan(calc));
     match length {
         value if value.is_percentage() || value.is_stretch() => deps.percentage[axis] += 1,
         LengthValue::Calc(id) if calc.get(id).reads_basis() => deps.calc[axis] += 1,
@@ -670,7 +670,7 @@ pub struct TextStyle {
 impl TextStyle {
     fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
         let mut deps = SubtreeDeps {
-            nan_lengths: u64::from(
+            nan_lengths: u32::from(
                 matches!(self.vertical_align, VerticalAlign::Length(l) if l.has_nan(calc)),
             ),
             ..Default::default()
@@ -679,15 +679,15 @@ impl TextStyle {
             match options.indent.amount {
                 LengthValue::Calc(id) => {
                     if let Some(expr) = calc.expressions.get(id.0 as usize) {
-                        deps.nan_lengths += u64::from(expr.has_nan());
-                        deps.calc[0] = u64::from(expr.reads_basis());
+                        deps.nan_lengths += u32::from(expr.has_nan());
+                        deps.calc[0] = u32::from(expr.reads_basis());
                     } else {
                         deps.nan_lengths += 1;
                     }
                 }
                 value => {
-                    deps.nan_lengths += u64::from(value.has_nan(calc));
-                    deps.percentage[0] = u64::from(value.is_percentage());
+                    deps.nan_lengths += u32::from(value.has_nan(calc));
+                    deps.percentage[0] = u32::from(value.is_percentage());
                 }
             }
         }
@@ -1299,7 +1299,7 @@ impl SimpleTree {
         self.replace_text(k, text);
         if was_nonempty != now_nonempty {
             let th = |on: bool| SubtreeHints {
-                unproven_natural_height: u64::from(on),
+                unproven_natural_height: u32::from(on),
                 ..Default::default()
             };
             self.adjust(

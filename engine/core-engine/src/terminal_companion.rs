@@ -687,6 +687,19 @@ where
         self.companion_event(node, kind, None)
     }
 
+    pub fn terminal_handles_field(
+        &self,
+        node: u32,
+        action: &exact_engine_api::FieldAction,
+    ) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            self.view
+                .numbers
+                .resolve(&s.reader(), node)
+                .is_some_and(|id| s.handler(id, crate::input::field_kind(action)).is_some())
+        })
+    }
+
     pub fn terminal_submit(&mut self, node: u32) -> Result<(), String> {
         self.companion_event(node, exact_plan::EventKind::Submit, None)
     }

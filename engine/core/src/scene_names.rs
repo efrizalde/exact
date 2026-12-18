@@ -501,35 +501,112 @@ impl NodeNumbers {
 
 pub mod navigation;
 
+const PUBLISHED_CHUNK: usize = 256;
+
 /// Where each published row is among the published items. A host frame is in its parent's
 /// space, so a row is published again only when its own record changes.
 #[derive(Default, Clone)]
-pub struct PublishedRows(Directory<usize>);
+pub struct PublishedRows {
+    chunks: Vec<Vec<Option<(u32, usize)>>>,
+    overflow: BTreeMap<u64, usize>,
+}
 impl PublishedRows {
     pub fn insert(&mut self, id: SlotId, index: usize) {
-        self.0.put(id.bits(), index);
+        let c = (id.slot as usize) / PUBLISHED_CHUNK;
+        let at = (id.slot as usize) % PUBLISHED_CHUNK;
+        if c >= self.chunks.len() {
+            self.chunks.resize_with(c + 1, Vec::new);
+        }
+        let chunk = &mut self.chunks[c];
+        if at >= chunk.len() {
+            chunk.resize(at + 1, None);
+        }
+        match chunk[at] {
+            None => {
+                if !self.overflow.is_empty() {
+                    self.overflow.remove(&id.bits());
+                }
+                chunk[at] = Some((id.generation, index));
+            }
+            Some((g, _)) if g == id.generation => {
+                chunk[at] = Some((id.generation, index));
+            }
+            Some(_) => {
+                self.overflow.insert(id.bits(), index);
+            }
+        }
     }
     /// Where the row is among the published items.
+    #[inline]
     pub fn index(&self, id: SlotId) -> Option<usize> {
-        self.0.get(id.bits()).copied()
+        let c = (id.slot as usize) / PUBLISHED_CHUNK;
+        let at = (id.slot as usize) % PUBLISHED_CHUNK;
+        if let Some(Some((g, ix))) = self.chunks.get(c).and_then(|v| v.get(at)).copied() {
+            if g == id.generation {
+                return Some(ix);
+            }
+        }
+        if self.overflow.is_empty() {
+            return None;
+        }
+        self.overflow.get(&id.bits()).copied()
     }
     /// Move a published row to `index`; returns whether it was elsewhere.
+    #[inline]
     pub fn place(&mut self, id: SlotId, index: usize) -> bool {
-        self.0
-            .get_mut(id.bits())
-            .is_some_and(|at| core::mem::replace(at, index) != index)
+        let c = (id.slot as usize) / PUBLISHED_CHUNK;
+        let at = (id.slot as usize) % PUBLISHED_CHUNK;
+        if let Some(Some((g, ix))) = self.chunks.get_mut(c).and_then(|v| v.get_mut(at)) {
+            if *g == id.generation {
+                return core::mem::replace(ix, index) != index;
+            }
+        }
+        if !self.overflow.is_empty() {
+            return self
+                .overflow
+                .get_mut(&id.bits())
+                .is_some_and(|at| core::mem::replace(at, index) != index);
+        }
+        false
     }
     /// Every published row, by slot, with its place. For a check that compares the whole
     /// index, surplus rows included.
     #[doc(hidden)]
     pub fn image(&self) -> Vec<(u64, usize)> {
-        let mut rows: Vec<_> = self.0.iter().map(|(k, &i)| (k, i)).collect();
+        let mut rows = Vec::new();
+        for (c, chunk) in self.chunks.iter().enumerate() {
+            let base = (c * PUBLISHED_CHUNK) as u32;
+            for (at, entry) in chunk.iter().enumerate() {
+                if let Some((generation, ix)) = *entry {
+                    rows.push((
+                        SlotId {
+                            slot: base + at as u32,
+                            generation,
+                        }
+                        .bits(),
+                        ix,
+                    ));
+                }
+            }
+        }
+        rows.extend(self.overflow.iter().map(|(&k, &ix)| (k, ix)));
         rows.sort_unstable();
         rows
     }
     /// Forget a row no longer published.
+    #[inline]
     pub fn remove(&mut self, id: SlotId) {
-        self.0.remove(id.bits());
+        let c = (id.slot as usize) / PUBLISHED_CHUNK;
+        let at = (id.slot as usize) % PUBLISHED_CHUNK;
+        if let Some(slot) = self.chunks.get_mut(c).and_then(|v| v.get_mut(at)) {
+            if slot.is_some_and(|(g, _)| g == id.generation) {
+                *slot = None;
+                return;
+            }
+        }
+        if !self.overflow.is_empty() {
+            self.overflow.remove(&id.bits());
+        }
     }
     /// Each updated row with its place.
     pub fn changes(

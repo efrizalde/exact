@@ -593,6 +593,14 @@ fn render(
         if gate.sites.is_empty() && !keep {
             return Ok((rows, live));
         }
+        // Panel selection reads across sites. A newly waiting panel
+        // needs a complete pass, including any previously skipped rows.
+        if scope
+            .siblings()
+            .is_some_and(|(parts, _)| parts.require_complete())
+        {
+            continue;
+        }
         seen.extend(gate.sites.iter().cloned());
         let facts = facts_of(&rows, tabbed, gate.sites, &[]);
         // Each pass makes a panel no earlier pass made, so the passes are at most the

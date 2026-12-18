@@ -12,7 +12,9 @@ pub struct Notebook {
     pub data: tempfile::TempDir,
 }
 
-pub fn notebook() -> Result<Notebook, String> {
+pub const NOTES: &str = include_str!("../../../../apps/notes/release/app.contract");
+
+pub fn notebook(source: &str) -> Result<Notebook, String> {
     let project = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = project.path();
     let provider = TestIdp::spawn(IdpConfig {
@@ -27,10 +29,7 @@ pub fn notebook() -> Result<Notebook, String> {
             "app.json",
             include_str!("../../../../apps/notes/release/app.json"),
         ),
-        (
-            "app.contract",
-            include_str!("../../../../apps/notes/release/app.contract"),
-        ),
+        ("app.contract", source),
     ] {
         std::fs::write(
             root.join(name),

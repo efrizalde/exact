@@ -709,6 +709,76 @@ fn intl_number_format_percent_scaling_and_compact_style_parity() {
 
 #[cfg(feature = "intl")]
 #[test]
+fn intl_number_format_honours_rounding_mode() {
+    use exact_js_intl_pack::{pack_base, PackFilter};
+
+    let blob = pack_base(&PackFilter {
+        locales: Some(&["en-US"]),
+        calendars: Some(&["gregory"]),
+    })
+    .expect("pack en-US icu.postcard");
+
+    let module = compile_module(
+        "intl_rounding_mode.ts",
+        r#"
+        function format(options, value) {
+            return new Intl.NumberFormat("en-US", options).format(value);
+        }
+
+        export function roundTable(): string {
+            const modes = [
+                "ceil", "floor", "expand", "trunc", "halfCeil",
+                "halfFloor", "halfExpand", "halfTrunc", "halfEven",
+            ];
+            const values = [1.9, 1.1, -1.1, 1.5, -1.5, 2.5];
+            const integer = { maximumFractionDigits: 0 };
+            const rows = modes.map(roundingMode => {
+                const nf = new Intl.NumberFormat("en-US", { ...integer, roundingMode });
+                return roundingMode + "=" + values.map(value => nf.format(value)).join(",");
+            });
+            const pct = { style: "percent", maximumFractionDigits: 1 };
+            rows.push(format({ ...pct, roundingMode: "ceil" }, 0.0141));
+            rows.push(format({ ...pct, roundingMode: "floor" }, -0.0141));
+            rows.push(format({ style: "currency", currency: "USD", roundingMode: "floor" }, 1.239));
+            rows.push(format({ notation: "compact", roundingMode: "ceil" }, 1234));
+            rows.push(format({ ...integer, roundingMode: undefined }, 2.5));
+            rows.push(format({ ...integer, roundingMode: { toString() { return "floor"; } } }, 2.5));
+            for (const mode of ["bogus", null]) {
+                try {
+                    new Intl.NumberFormat("en-US", { roundingMode: mode });
+                    rows.push("accepted");
+                } catch (e) {
+                    rows.push((e as Error).name);
+                }
+            }
+            return rows.join("|");
+        }
+        "#,
+    )
+    .expect("compile intl_rounding_mode.ts");
+
+    let mut engine = IbexEngine::new(EngineConfig::default())
+        .expect("engine")
+        .with_intl_postcard(&blob)
+        .expect("attach icu.postcard");
+
+    let out = engine
+        .call_stateless(&module, "roundTable", &[], None)
+        .expect("roundTable");
+    let text = PlanValue::from_bytes(&out.value_bytes).expect("decode");
+    assert_eq!(
+        text.as_str(),
+        Some(concat!(
+            "ceil=2,2,-1,2,-1,3|floor=1,1,-2,1,-2,2|expand=2,2,-2,2,-2,3|",
+            "trunc=1,1,-1,1,-1,2|halfCeil=2,1,-1,2,-1,3|halfFloor=2,1,-1,1,-2,2|",
+            "halfExpand=2,1,-1,2,-2,3|halfTrunc=2,1,-1,1,-1,2|halfEven=2,1,-1,2,-2,2|",
+            "1.5%|-1.5%|$1.23|1.3K|3|2|RangeError|RangeError"
+        ))
+    );
+}
+
+#[cfg(feature = "intl")]
+#[test]
 fn seeded_intl_error_paths_preserve_gc_roots_bound_sparse_lists_and_enforce_ecma402() {
     use exact_js_intl_pack::{pack_base, PackFilter};
 

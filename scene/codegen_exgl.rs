@@ -625,18 +625,14 @@ enum ExglWire {{
 
     func readU16() -> UInt16? {{
       guard endLimit - at >= 2 else {{ return nil }}
-      let v = UInt16(buf[at]) | (UInt16(buf[at + 1]) << 8)
+      let v = UInt16(littleEndian: buf.loadUnaligned(fromByteOffset: at, as: UInt16.self))
       at += 2
       return v
     }}
 
     func readU32() -> UInt32? {{
       guard endLimit - at >= 4 else {{ return nil }}
-      let v =
-        UInt32(buf[at])
-        | (UInt32(buf[at + 1]) << 8)
-        | (UInt32(buf[at + 2]) << 16)
-        | (UInt32(buf[at + 3]) << 24)
+      let v = UInt32(littleEndian: buf.loadUnaligned(fromByteOffset: at, as: UInt32.self))
       at += 4
       return v
     }}

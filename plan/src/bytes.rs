@@ -6,9 +6,9 @@
 use crate::PlanError;
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
 #[cfg(not(exact_mac_calls))]
-use core::str::from_utf8;
+pub(crate) use core::str::from_utf8;
 #[cfg(exact_mac_calls)]
-use simdutf8::compat::from_utf8;
+pub(crate) use simdutf8::compat::from_utf8;
 
 /// Most rows, strings, or pool bytes one count may announce; a hostile count
 /// is refused before anything is allocated from it. 64 Mi: a large app's code
@@ -171,6 +171,12 @@ impl<'a> Sticky<'a> {
     /// [`Reader::reserve`].
     pub fn reserve(&self, n: usize, each: usize) -> usize {
         self.r.reserve(n, each)
+    }
+
+    /// Take a whole table only when all its rows fit. Otherwise leave
+    /// the cursor in place for field-by-field error reporting.
+    pub(crate) fn table(&mut self, n: usize, width: usize) -> Option<&'a [u8]> {
+        self.r.bytes(n.checked_mul(width)?).ok()
     }
 
     /// Skip complete rows. Leave a partial row for the field decoder.

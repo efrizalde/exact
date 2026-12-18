@@ -122,10 +122,6 @@ impl Host {
         let turn = engine.engine.latest_turn().unwrap();
         assert_eq!(turn.cause, Cause::Event(record));
         let url = engine.url();
-        println!(
-            "revision {} | {:?} | {:?} | {url}",
-            self.shown.scene.header.revision, turn.cause, turn.verdict
-        );
         assert_eq!(
             (turn.verdict, url.as_str()),
             (Verdict::Accepted, expected_url)

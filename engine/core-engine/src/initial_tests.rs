@@ -132,6 +132,42 @@ fn a_list_populated_and_revealed_in_one_turn_publishes_the_requested_row() {
     );
 }
 
+#[cfg(any(exact_host_appkit, target_os = "ios"))]
+#[test]
+fn select_text_targets_the_newly_presented_field_and_then_the_unchanged_field() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+
+    let plan = contract::compile(
+        r#"component App:
+  state searching = false
+  action find:
+    searching = true
+    selectText("query")
+  view:
+    column:
+      button "Find" press=find testId="find"
+      if searching:
+        input id="query" testId="editor" value="Soup" aria-label="Search"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    host.apply(&Op::Press("find"));
+    host.apply(&Op::Take);
+    assert!(host.engine.take_host_commands().is_empty());
+    let ack = host.last.take().unwrap();
+    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
+    let selection = [HostCommand::SelectText(host.node("editor"))];
+    assert_eq!(host.engine.take_acknowledged_host_commands(ack), selection);
+
+    host.apply(&Op::Press("find"));
+    assert!(host.engine.take_revision().unwrap().is_none());
+    assert_eq!(host.engine.take_host_commands(), selection);
+}
+
 #[cfg(exact_host_appkit)]
 #[test]
 fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {

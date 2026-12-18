@@ -22,7 +22,7 @@
 //! pumps it after each wake and after each call into its engine, dispatches the HTTP work it
 //! hands out, runs its sign-in steps and answers the app calls it passes on.
 use crate::fence::{Engine, Fence, Fenced, FencedDirectory};
-use crate::refresh::{Refreshes, Resend};
+use crate::refresh::{RefreshWork, Refreshes, Resend};
 use crate::sign_in::{Attempt, Deferred, Kept, SignInWork, Slot};
 use crate::{account, Committed, DoorWork, SharedStore, Unheld};
 use exact_auth_oauth::AuthSessionController;
@@ -113,6 +113,17 @@ impl DoorCapability {
     pub fn engine(&self) -> &Capability {
         &self.inner
     }
+}
+
+/// Work ready for the host at one door generation. Send each request through
+/// [`AccountDoor::dispatch`], which checks the login again at handoff.
+#[derive(Default)]
+#[must_use]
+pub struct Outbound {
+    pub sign_in: Vec<SignInWork>,
+    pub refresh: Vec<RefreshWork>,
+    pub requests: Vec<DoorWork>,
+    pub calls: Vec<Call<DoorCapability>>,
 }
 
 /// Where the door is.
@@ -210,7 +221,7 @@ where
 impl<'a, B: LeasedBackend + 'static> AccountDoor<'a, B> {
     /// Load the committed login, with no network, and open its engine: inside the account's
     /// partition, in the native store directory, when signed in; outside any otherwise.
-    /// `wake` is called whenever a writer has an answer; the host then pumps.
+    /// `wake` asks the host to pump after a writer answers or a call releases more work.
     pub fn open(
         config: DoorConfig,
         backend: &'a SharedStore<B>,
@@ -453,9 +464,35 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         self.advance_refresh();
     }
 
+    /// Pump once and collect every outbound queue. A busy store withholds them
+    /// all until the host retries at [`Self::deadline`].
+    pub fn take_outbound(&mut self) -> Outbound {
+        self.pump();
+        if self.contended {
+            return Outbound::default();
+        }
+        // A writer answer or a newly opened partition can release work after
+        // the pump's last scan. Answer late calls before the host sleeps. If
+        // an answer releases another turn, yield to the host between turns.
+        self.collect_work();
+        if self.answer_calls() && !self.contended {
+            (self.wake)();
+        }
+        Outbound {
+            sign_in: self.drain_sign_in(),
+            refresh: self.drain_refresh(),
+            requests: self.drain_work(),
+            calls: self.drain_calls(),
+        }
+    }
+
     /// The app calls the door does not answer, for the host's carrier.
     pub fn take_calls(&mut self) -> Vec<Call<DoorCapability>> {
         self.pump();
+        self.drain_calls()
+    }
+
+    fn drain_calls(&mut self) -> Vec<Call<DoorCapability>> {
         if self.contended {
             return Vec::new();
         }

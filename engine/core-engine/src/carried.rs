@@ -993,12 +993,14 @@ pub(super) fn merge_sides(dst: &mut exact_scene::Sides, src: exact_scene::Sides)
 }
 
 /// Diff a single rebuilt node's side rows (`now`) against `held`, recording upserts in `rows`
-/// and removals in `removals`. Returns the number of side tables compared.
+/// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
+/// changes keep their rebuilt rows to install after validation. Count the tables compared.
 pub(super) fn diff_node_sides(
     key: u64,
     keep_order: bool,
     held: &exact_scene::Sides,
-    now: &exact_scene::Sides,
+    now: &mut exact_scene::Sides,
+    drain: bool,
     rows: &mut exact_scene::Sides,
     removals: &mut Vec<exact_scene::Removal>,
 ) -> u64 {
@@ -1006,25 +1008,37 @@ pub(super) fn diff_node_sides(
         key: u64,
         keep_order: bool,
         held: &'a exact_scene::Sides,
-        now: &'a exact_scene::Sides,
+        now: &'a mut exact_scene::Sides,
+        drain: bool,
         rows: &'a mut exact_scene::Sides,
         removals: &'a mut Vec<exact_scene::Removal>,
         compared: u64,
     }
     impl exact_scene::Visit for Changed<'_> {
         fn side<R: exact_scene::Side>(&mut self) {
-            if !R::BY_NODE || self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
+            if !R::BY_NODE {
                 return;
             }
-            let (held_map, now_map) = (R::of(self.held), R::of(self.now));
+            let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
             if held_map.is_empty() && now_map.is_empty() {
                 return;
             }
+            if self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
+                if self.drain {
+                    now_map.remove(&self.key);
+                }
+                return;
+            }
             self.compared += 1;
-            let (held, now) = (held_map.get(&self.key), now_map.get(&self.key));
+            let held = held_map.get(&self.key);
+            let now = if self.drain {
+                now_map.remove(&self.key).map(alloc::borrow::Cow::Owned)
+            } else {
+                now_map.get(&self.key).map(alloc::borrow::Cow::Borrowed)
+            };
             match (held, now) {
-                (_, Some(row)) if held != Some(row) => {
-                    R::of_mut(self.rows).insert(self.key, row.clone());
+                (_, Some(row)) if held != Some(row.as_ref()) => {
+                    R::of_mut(self.rows).insert(self.key, row.into_owned());
                 }
                 (Some(_), None) => self
                     .removals
@@ -1038,6 +1052,7 @@ pub(super) fn diff_node_sides(
         keep_order,
         held,
         now,
+        drain,
         rows,
         removals,
         compared: 0,
@@ -1128,6 +1143,9 @@ pub(super) fn pointer_target(
         );
     }
 }
+
+#[cfg(exact_mac_markdown)]
+pub(crate) mod markdown;
 
 #[cfg(not(exact_core_no_std))]
 pub(super) fn markdown_text(text: &str) -> String {

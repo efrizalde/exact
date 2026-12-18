@@ -79,19 +79,62 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
   }
 }
 
+final class NearbyImageInterests {
+  private final class Interest {
+    var ticket: UUID?
+  }
+  private let limit = 12
+  private var attempted = Set<URL>()
+  private var pending: [URL: Interest] = [:]
+  var isEmpty: Bool { pending.isEmpty }
+  var exhausted: Bool { attempted.count == limit && isEmpty }
+
+  func replace(
+    _ urls: [URL], start: ((URL, @escaping () -> Void) -> UUID)?, cancel: (URL, UUID) -> Void
+  ) {
+    for (url, old) in pending where !urls.contains(url) {
+      pending.removeValue(forKey: url)
+      if let ticket = old.ticket { cancel(url, ticket) }
+    }
+    guard let start else { return }
+    for url in urls where attempted.count < limit && attempted.insert(url).inserted {
+      let interest = Interest()
+      pending[url] = interest
+      interest.ticket = start(url) { [weak self] in
+        self?.pending.removeValue(forKey: url)
+      }
+    }
+  }
+}
+
+func nearbyImageURL(_ source: String, from origin: URL) -> URL? {
+  guard let url = URL(string: source), url.scheme == "https" || url.scheme == "http",
+    url.host != nil, url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
+    url.user == nil, url.password == nil, origin.user == nil, origin.password == nil
+  else { return nil }
+  return url
+}
+
 /// Viewport priority ranking for image fetches and decodes (`LLP 1240.003` D1).
 enum ImagePriority: Int, Comparable {
   case prefetch = 0
   case behind = 1
   case lookahead = 2
-  case visible = 3
+  case nearby = 3
+  case visible = 4
 
   static func < (lhs: ImagePriority, rhs: ImagePriority) -> Bool {
     lhs.rawValue < rhs.rawValue
   }
 
+  func canFetch(active: Int, limit: Int, lookahead: Int) -> Bool {
+    active < limit
+      && (self == .visible || active < lookahead)
+  }
+
   var taskPriority: Float {
     switch self {
+    case .nearby: return 0.60
     case .visible: return 0.85
     case .lookahead: return 0.55
     case .behind: return 0.25
@@ -448,7 +491,9 @@ extension ImageLoader {
         let (priority, bestIdx) = pendingNetworkFetches.indices.lazy.map({ i in
           (self.pendingNetworkFetches[i].1.currentTrackedPriority(), i)
         }).max(by: <),
-        priority == .visible || activeNetworkFetches < maxConcurrentLookaheadFetches
+        priority.canFetch(
+          active: activeNetworkFetches, limit: maxConcurrentNetworkFetches,
+          lookahead: maxConcurrentLookaheadFetches)
       else {
         fetchLock.unlock()
         return
@@ -470,10 +515,17 @@ extension ImageLoader {
       activeNetworkFetches += 1
       fetchLock.unlock()
       self.recordNetworkRequest(url)
+      let started = ProcessInfo.processInfo.systemUptime
       self.delegate.register(task) { [weak self, weak flight] data, response, error in
+        let finished = ProcessInfo.processInfo.systemUptime
         self?.releaseNetworkFetchSlot()
         DispatchQueue.main.async {
           guard let self, let flight, self.flights[url] === flight else { return }
+          if error == nil, (200..<300).contains(response?.statusCode ?? 0),
+            finished - started >= 0.1
+          {
+            self.slowSite = (url.host, finished + 30)
+          }
           self.finishFetch(url, flight, data: data, response: response, error: error)
         }
       }

@@ -56,6 +56,8 @@ component App:
           column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
             header background-color="#ffffff" color="#000000" border-width=0:
               h1 "Detail"
+              image "symbol:sf/checkmark.circle" role="status" aria-label="Ready" testId="detail-ready"
+              text `${moves} ${moves == 1 ? "move" : "moves"}` role="status" testId="detail-moves"
             text "Detail screen"
         if e.name == "sheet":
           column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar=(sheetClear ? "transparent" : "auto") navigationScroll="sheet-body":

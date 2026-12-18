@@ -4,6 +4,7 @@ use exact_core::{
     scene_names::NodeNumbers,
     SlotId,
 };
+use exact_core_plan::host_facts::NATIVE_SHARE;
 use exact_plan::Value;
 use HostCommand::*;
 
@@ -150,8 +151,9 @@ where
         };
         let drained = session.drain_command_overloads(|name, n| {
             matches!(name, "setScheme" | "focus" | "blur")
+                || (NATIVE_SHARE && name == "share")
                 || (cfg!(any(exact_host_appkit, target_os = "ios"))
-                    && (matches!(name, "share" | "selectText" | "setRangeText")
+                    && (matches!(name, "selectText" | "setRangeText")
                         || (name == "openURL" && n == 1)
                         || (name == "setSelectionRange" && n == 3)))
                 || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
@@ -161,7 +163,7 @@ where
         let session_id = self.view.scene.session();
         for (name, args) in drained {
             let command = match (name.as_str(), args.as_slice()) {
-                ("share", args) if cfg!(any(exact_host_appkit, target_os = "ios")) => {
+                ("share", args) if NATIVE_SHARE => {
                     let node = origin.and_then(|slot| {
                         self.view
                             .numbers

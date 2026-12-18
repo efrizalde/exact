@@ -221,7 +221,7 @@ const handlers = {
       ptr = wasm.session_new(generation, BigInt(generation));
     }
     if (!ptr) throw new Error('session_new returned null');
-    return { generation, surface: Boolean(device) };
+    return { generation, surface: Boolean(device), actions: schema.actions };
   },
 
   async start({ argsBytes, seed } = {}) {
@@ -365,6 +365,11 @@ const handlers = {
     putBytes(new Uint8Array(bytes));
     callWasm('content');
     return { ok: true };
+  },
+
+  async state() {
+    callWasm('state');
+    return JSON.parse(dec.decode(outBytes()));
   },
 
   async input({ kind, at }) {

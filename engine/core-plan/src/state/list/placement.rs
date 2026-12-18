@@ -54,6 +54,38 @@ impl Placement {
     }
 }
 
+impl List {
+    /// Subscribe separately from the keys. A policy-only change must not walk
+    /// the membership, and an append must capture its anchor under the new policy.
+    pub(super) fn read_follow(&mut self, p: &Plan, scope: &mut dyn Scope) -> Result<(), Trap> {
+        let Some(reader) = &self.options.follow_reader else {
+            return Ok(());
+        };
+        let earlier = scope.reads().map(core::mem::take);
+        let value = window_inputs(&self.site.context, scope, &|_| {}, |scope| {
+            exact_core_eval::run(&reader.body, p, scope)
+        })?;
+        let follow = value.as_bool().ok_or(Trap::Malformed { pc: 0 })?;
+        if let (Some(earlier), Some(cells)) = (earlier, scope.reads()) {
+            let reads = core::mem::replace(cells, earlier);
+            self.options.follow_reader = Some(Rc::new(crate::lists::FollowReader {
+                body: reader.body.clone(),
+                reads,
+            }));
+        }
+        if follow != self.options.follow_end {
+            self.options.follow_end = follow;
+            if const { PLACES } {
+                let gap = self
+                    .port
+                    .map(|(h, ..)| self.index.borrow().max_offset(h) - self.offset);
+                self.placement.planner.set_follow_end(follow, gap);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Whether every row a port of `viewport` shows at the end has a measured extent.
 fn end_measured(index: &SizeIndex, viewport: f64) -> bool {
     let first = index.row_at(index.max_offset(viewport).max(0.));

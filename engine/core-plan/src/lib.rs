@@ -31,7 +31,7 @@ pub use code::{
     resource_evaluation_order, ClipboardSite,
 };
 mod code;
-#[cfg(exact_host_appkit)]
+#[cfg(any(exact_host_appkit, exact_key_routes))]
 pub use code::bubbling_keys;
 pub use code::{
     active_press_cue, binding_closed_values, binding_literal_value, closed_string_words,
@@ -77,7 +77,7 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, Site,
+    needs_clips, needs_date_picker, Site,
 };
 pub use sites::{button_size, button_sizes, measured_button_style};
 pub mod visibility;
@@ -315,6 +315,7 @@ impl Links {
     ) -> impl Fn(&str) -> Option<Lower> {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
+        let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
         move |key| {
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
@@ -341,10 +342,11 @@ impl Links {
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| self.wake_lookup(host, key))
                 .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
+                .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && matches!(key,
                         "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"
-                        | "command.stopPropagation" | "timers.wait.2"))
+                        | "timers.wait.2"))
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| {

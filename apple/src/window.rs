@@ -483,10 +483,11 @@ pub unsafe extern "C" fn exact_app_create(bytes: *const u8, len: usize) -> *mut 
     let slice = slice::from_raw_parts(bytes, len);
     #[cfg(exact_core_product)]
     {
-        let Ok(plan) = exact_plan::Plan::decode(slice) else {
+        let Ok(input) = crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(slice)
+        else {
             return ptr::null_mut();
         };
-        let app = exact_core_engine::ExactApp::new(plan);
+        let app = exact_core_engine::ExactApp::new(exact_core_plan::IntoPlan::into_plan(input));
         Box::into_raw(Box::new(AppHandle {
             app,
             #[cfg(exact_host_appkit)]

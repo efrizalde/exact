@@ -27,6 +27,7 @@ pub(in crate::state) struct Sites<'a> {
 pub(in crate::state) struct Landing {
     found: BTreeMap<String, Pending>,
     placed: BTreeMap<SlotId, String>,
+    retained: BTreeSet<SlotId>,
     replaced: Vec<SlotId>,
     scheduled: BTreeMap<SlotId, Pending>,
     budget: Budget,
@@ -106,6 +107,40 @@ impl Sole for Sites<'_> {
         self.landing.budget.outer -= bytes;
     }
 
+    fn outer_bytes(&self) -> usize {
+        self.landing.budget.outer
+    }
+
+    fn retain(&mut self, path: &str, outer: usize) -> bool {
+        // A scroll can replace the mounted rows and their charge between
+        // whole renders. Consult the current registry, including ports in
+        // keyed arms. If any charge would fail, replay in declaration order.
+        let ports = || {
+            self.windows
+                .registry
+                .paths
+                .range_from(path)
+                .take_while(|(key, _)| key.starts_with(path))
+                .filter(|(key, _)| {
+                    matches!(key.as_bytes().get(path.len()), None | Some(b'/' | b':'))
+                })
+        };
+        let mut budget = self.landing.budget;
+        budget.outer += outer;
+        if budget.outer > budget.remaining_for_outer() {
+            return false;
+        }
+        for (_, &id) in ports() {
+            let list = &self.windows.get(id).expect("mounted window").list;
+            if self.wanted.contains(&id) || budget.charge(list.bytes, list.site.region).is_err() {
+                return false;
+            }
+        }
+        self.landing.budget = budget;
+        self.landing.retained.extend(ports().map(|(_, &id)| id));
+        true
+    }
+
     fn collects_panel_facts(&self) -> bool {
         self.windows.select.is_some()
     }
@@ -148,10 +183,7 @@ impl Sole for Sites<'_> {
                 continue;
             }
             self.landing.retiring.insert(id);
-            if let Some(pending) = self.landing.scheduled.remove(&id) {
-                self.landing.budget.uncharge(pending.bytes());
-            }
-            self.release(id, window.list.bytes);
+            self.released(&[id]);
         }
     }
 
@@ -375,6 +407,7 @@ impl<'a> Sites<'a> {
         #[cfg(not(test))]
         let previews = false;
         if !(previews || (panels && site.node.is_empty()))
+            && !(update_site && old.list.options.follow_reader.is_some())
             && !refresh_keys
             && !refresh_rows
             && !local
@@ -677,9 +710,11 @@ impl<'a> Sites<'a> {
         nodes: Vec<Node<Value>>,
         old: &Instances<Value>,
         live: &mut Instances<Value>,
+        siblings: Option<&tree::Siblings>,
     ) -> Result<(), CoreFault> {
         if !self.placed("", parent) {
             tree::reconcile_with(
+                siblings,
                 turn,
                 parent,
                 nodes,
@@ -720,7 +755,9 @@ impl<'a> Sites<'a> {
                 .mounted
                 .iter()
                 .map(|(key, _)| slot(key))
-                .filter(|id| !self.landing.placed.contains_key(id))
+                .filter(|id| {
+                    !self.landing.placed.contains_key(id) && !self.landing.retained.contains(id)
+                })
                 .collect()
         } else {
             self.landing
@@ -960,6 +997,7 @@ impl Registry {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Windows {
     regions: BTreeSet<u32>,
     registry: Registry,
@@ -1000,6 +1038,11 @@ impl Windows {
     }
 
     #[cfg(test)]
+    pub(in crate::state) fn charges(&self) -> (usize, usize) {
+        (self.budget.outer, self.budget.windows)
+    }
+
+    #[cfg(test)]
     pub(super) fn index_entries(&self, id: SlotId, cell: usize) -> [*const (); 3] {
         let window = self.registry.mounted.get(slot_key(id)).unwrap();
         let path = self.registry.paths.get_key_value(&*window.list.site.node);
@@ -1017,26 +1060,9 @@ impl Windows {
     ) -> Self {
         Self {
             regions,
-            registry: Registry::default(),
             readers: vec![Directory::default(); sources],
-            budget: Budget::default(),
-            panels: None,
             select,
-            selection_cells: BTreeSet::new(),
-            #[cfg(test)]
-            scan_ports: false,
-            #[cfg(test)]
-            copy_port_indexes: false,
-            #[cfg(test)]
-            rescan_schedule: false,
-            #[cfg(test)]
-            preview_panels: false,
-            #[cfg(test)]
-            previewed: Default::default(),
-            #[cfg(test)]
-            forget_cells: false,
-            #[cfg(test)]
-            scan_measured: false,
+            ..Self::default()
         }
     }
 
@@ -1067,6 +1093,15 @@ impl Windows {
         address
             .rmatch_indices("/0:")
             .find_map(|(at, _)| self.registry.find(&address[..at]))
+    }
+
+    // Even a previously unread local can be read for the first time while
+    // another write opens a panel or refreshes a window in this turn.
+    pub(in crate::state) fn reads_changed(&self, changed: &BTreeSet<usize>) -> bool {
+        !self.selection_cells.is_disjoint(changed)
+            || changed
+                .iter()
+                .any(|&cell| self.readers.get(cell).is_some_and(|r| !r.is_empty()))
     }
 
     fn affected(
@@ -1215,6 +1250,9 @@ impl Subscriptions {
         let mut cells = BTreeSet::new();
         for list in [old, new].into_iter().flatten() {
             cells.extend(&list.subject);
+            if let Some(reader) = &list.options.follow_reader {
+                cells.extend(&reader.reads);
+            }
             cells.extend(&list.body_reads);
         }
         #[cfg(test)]

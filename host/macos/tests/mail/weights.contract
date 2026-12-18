@@ -26,6 +26,12 @@ component App:
         for name in titles key=name:
           text name font-size=13 font-weight=(heavy ? 650 : 425) flex-shrink=0
       row height=24:
+        text "\u{1f4cc}   **Up**" markup=(heavy ? "none" : "markdown") white-space="nowrap" testId="format" font-size=13 flex-shrink=0
+        text "**Size**" markup="markdown" font-size=(heavy ? 0 : 13) testId="size" flex-shrink=0
+        text font-size=13 testId="nested" flex-shrink=0:
+          text "Prefix "
+          text (heavy ? "**Updated** and `Today`" : "`Updated` and **Today**") markup="markdown" color="#ff0000"
+        text (heavy ? "**Updated** and `Today`" : "`Updated` and **Today**") markup="markdown" font-size=13 testId="reply" flex-shrink=0
         text font-size=13 white-space="nowrap" testId="summary" flex-shrink=0:
           text "Subject" color="#ff0000" font-weight=700
           text (heavy ? "  Notes" : "  Draft") white-space="pre" color="#0000ff"

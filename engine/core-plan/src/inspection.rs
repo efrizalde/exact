@@ -36,48 +36,43 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
-    let (shape, styles, clips) = (
-        links.selected_regions::<SELECT>(p).map(|r| r.shape),
-        links.styles,
-        links.clips,
-    );
+    let shape = links.selected_regions::<SELECT>(p).map(|r| r.shape);
+    let (styles, clips) = (links.styles, links.clips);
+    let uikit = native_tables::uikit_scene(host, links.style_column);
     let mut a = Admission::default();
     let sources = DATA.then(|| Sources::new(p));
     let viewport = links.data.and_then(|data| data.viewport);
     let terminal_surface = links.data.and_then(|data| data.terminal_surface);
     let host_facts = links.data.and_then(|data| data.host_facts);
     // Support depends on the key and links, so check it once after the census.
-    let mut mapped = |key, n| a.count(key, n, true);
+    let mut record = |key: &str, n| a.count_str(key, n, true);
     if (!DATA || links.data.is_none()) && needs_data(p) {
-        mapped("resources.unlinked".into(), 1);
+        record("resources.unlinked", 1);
     }
     if DATA {
         if links.fetches.is_none() && !p.fetches.is_empty() {
-            mapped("fetches.unlinked".into(), 1);
+            record("fetches.unlinked", 1);
         }
-        for row in &p.fetches {
-            let params = p.sources.get(row.source.0 as usize).map(|s| s.params.len);
-            if params != Some(row.params.len) {
-                mapped("fetches.signature".into(), 1);
-            }
-        }
+        let bad_fetch = |r: &exact_plan::FetchesRow| {
+            p.sources.get(r.source.0 as usize).map(|s| s.params.len) != Some(r.params.len)
+        };
+        record(
+            "fetches.signature",
+            p.fetches.iter().filter(|r| bad_fetch(r)).count(),
+        );
         // A reply settles its destination's type: a resource declared unlike its
         // source, or a type too deep or too large for its stand-in, is refused here.
         for (index, r) in p.resources.iter().enumerate() {
+            let res_id = exact_plan::ResourcesId(index as u32);
             let mut missing_resource = |key: &str| {
-                site(
-                    AdmissionSite::Resource(exact_plan::ResourcesId(index as u32)),
-                    key,
-                );
-                mapped(key.into(), 1);
+                site(AdmissionSite::Resource(res_id), key);
+                record(key, 1);
             };
             let signature = p.sources.iter().find(|s| s.name == r.source);
             if r.each.len != 0 && !links.data.is_some_and(|link| link.members) {
                 missing_resource("resources.members-unlinked");
             }
-            let page = SELECT & PAGINATED != 0
-                && p.pagination(exact_plan::ResourcesId(index as u32))
-                    .is_some();
+            let page = SELECT & PAGINATED != 0 && p.pagination(res_id).is_some();
             if page
                 && p.fetch_named(p.str(r.source)).is_some()
                 && links.fetches.is_some_and(|f| f.page.is_none())
@@ -85,17 +80,16 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 missing_resource("fetches.page-unlinked");
             }
             // A page or a family member settles one element of the aggregate.
-            let answer = if r.each.len == 0 && !page {
-                Some(r.ty)
-            } else {
-                p.type_(r.ty).elem
-            };
-            let sampled_viewport = viewport.is_some() && p.str(r.source) == "exactViewport";
-            let sampled_surface = terminal_surface.is_some() && p.str(r.source) == "exactSurface";
+            let answer = (r.each.len == 0 && !page)
+                .then_some(r.ty)
+                .or(p.type_(r.ty).elem);
+            let src = p.str(r.source);
+            let sampled_viewport = viewport.is_some() && src == "exactViewport";
+            let sampled_surface = terminal_surface.is_some() && src == "exactSurface";
             let sampled_host = !sampled_surface
                 && host_facts.is_some()
-                && exact_core_data::host_facts::is_host_resource(p.str(r.source));
-            let geometry = matches!(p.str(r.source), "exactGeometry" | "exactNativeChain");
+                && exact_core_data::host_facts::is_host_resource(src);
+            let geometry = matches!(src, "exactGeometry" | "exactNativeChain");
             if geometry
                 && state::geometry::checked(p, r, links.data.and_then(|d| d.geometry)).is_none()
             {
@@ -105,24 +99,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if sampled_viewport
                 && (r.args.len != 0
                     || r.each.len != 0
-                    || viewport
-                        .and_then(|project| {
-                            project(p, r.ty, &exact_core_data::viewport::Sample::default())
-                        })
-                        .is_none())
+                    || viewport.is_none_or(|f| f(p, r.ty, &Default::default()).is_none()))
             {
                 missing_resource("resources.viewport-fields");
             }
             if sampled_surface && !terminal::surface_fields_ok(p, r, terminal_surface) {
                 missing_resource("resources.terminal-surface-fields");
             }
-            if sampled_host
-                && host_facts
-                    .and_then(|project| {
-                        project(p, r, &exact_core_data::host_facts::HostFacts::default())
-                    })
-                    .is_none()
-            {
+            if sampled_host && host_facts.is_none_or(|f| f(p, r, &Default::default()).is_none()) {
                 missing_resource("resources.host-fact-fields");
             }
             if signature.is_some_and(|s| {
@@ -131,19 +115,20 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }) {
                 missing_resource("resources.signature");
             }
-            if !exact_core_data::stand_in_fits(p, r.ty) {
-                mapped("resources.stand-in".into(), 1);
-            }
+            record(
+                "resources.stand-in",
+                usize::from(!exact_core_data::stand_in_fits(p, r.ty)),
+            );
         }
-        for m in &p.mutations {
-            if !exact_core_data::stand_in_fits(p, m.ty) {
-                mapped("resources.stand-in".into(), 1);
-            }
-        }
+        let bad_mut = p
+            .mutations
+            .iter()
+            .filter(|m| !exact_core_data::stand_in_fits(p, m.ty));
+        record("resources.stand-in", bad_mut.count());
     }
     for (key, n) in catalog::section_counts(p) {
-        if n != 0 && !theme::skips_table(links, key) {
-            mapped(key.into(), n);
+        if !theme::skips_table(links, key) {
+            record(key, n);
         }
     }
     // An entry that varies by app tuple or names a value the core reads as no literal
@@ -153,30 +138,25 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if let (false, Some(theme)) = (p.theme.is_empty(), links.theme) {
         if !theme.contextual {
             let contextual = |r: &exact_plan::ThemeRow| {
+                let name = p.str(r.name);
                 r.slices.len != 0
-                    || if !p.str(r.role).is_empty() {
-                        (theme.colour)(p, p.str(r.name)).is_none()
-                    } else {
-                        (theme.colour)(p, p.str(r.name)).is_none()
-                            && theme::family(p, p.str(r.name)).is_none()
-                            && theme::fixed_style(p, r).is_none()
-                    }
+                    || (theme.colour)(p, name).is_none()
+                        && (!p.str(r.role).is_empty()
+                            || theme::family(p, name).is_none()
+                                && theme::fixed_style(p, r).is_none())
             };
             if !p.axes.is_empty() || p.theme.iter().any(contextual) {
-                mapped("theme.contextual".into(), 1);
+                record("theme.contextual", 1);
             }
         }
     } else if !p.theme.is_empty() {
-        mapped("theme.unlinked".into(), 1);
+        record("theme.unlinked", 1);
     }
-    catalog::header(p, &mut |key| {
-        if !(theme::contextual(links) && key.starts_with("sequences.")) {
-            mapped(key.into(), 1);
-        }
-    });
-    catalog::features(p, &mut |prefix, value| {
-        if !(theme::contextual(links) && prefix.starts_with("sequences.")) {
-            mapped(catalog::qualified(prefix, value), 1);
+    let skip_seq = |k: &str| theme::contextual(links) && k.starts_with("sequences.");
+    catalog::header(p, &mut |k| record(k, usize::from(!skip_seq(k))));
+    catalog::features(p, &mut |pr, v| {
+        if !skip_seq(pr) {
+            record(&catalog::qualified(pr, v), 1);
         }
     });
     let writer = links.property_mask & CLIPBOARD_WRITER != 0;
@@ -200,25 +180,28 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 AdmissionSite::ModuleSource(p.sources[row.source.0 as usize].name),
                 &key,
             );
-            mapped(key, 1);
+            record(&key, 1);
         });
     }
-    let mutation_slots: alloc::collections::BTreeSet<_> = if DATA {
-        p.mutations.iter().map(|m| m.slot).collect()
-    } else {
-        Default::default()
-    };
+    let mutation_slots: alloc::collections::BTreeSet<_> = p
+        .mutations
+        .iter()
+        .filter(|_| DATA)
+        .map(|m| m.slot)
+        .collect();
     // Wire ordinals index the generated tables. Format one key per distinct
     // instruction and call while charging every reference to shared bodies.
     let mut opcodes = [0; Opcode::ALL.len()];
     let mut calls = [0; Stdlib::ALL.len()];
-    p.each_code(&mut |body| {
-        scan.walk(p.code(body), |i| {
-            opcodes[i.op as usize] += 1;
+    let mut code_counts = exact_core::vm::KeyTable::<usize>::new();
+    p.each_code(&mut |body| code_counts.bump_pair(body.offset, body.len));
+    for (offset, len, count) in code_counts.iter_pairs() {
+        scan.walk(p.code(exact_plan::Code { offset, len }), |i| {
+            opcodes[i.op as usize] += count;
             if let Some(f) = i.function {
-                calls[f as usize] += 1;
+                calls[f as usize] += count;
             }
-            if i.op == exact_plan::Opcode::Command {
+            if i.op == Opcode::Command {
                 let name = p.str(i.string.unwrap());
                 // Named actions without a native host entry point contribute no host commands.
                 let copy = i.second == 1 && admits_clipboard(ClipboardSite::Command(name));
@@ -240,12 +223,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     if SELECT & HOST_COMMANDS != 0
                         && name == "openURL"
                         && i.second == 2
-                        && (host == AdmissionHost::AppKit
-                            || native_tables::uikit_scene(host, links.style_column))
+                        && (host == AdmissionHost::AppKit || uikit)
                     {
-                        mapped("command.openURL.reply".into(), 1);
+                        record("command.openURL.reply", count);
                     } else {
-                        mapped(format!("command.{name}"), 1);
+                        record(&format!("command.{name}"), count);
                     }
                 }
             }
@@ -253,17 +235,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && i.op == Opcode::StoreSlot
                 && mutation_slots.contains(&SlotsId(i.operand as u32))
             {
-                mapped("mutations.assigned".into(), 1);
+                record("mutations.assigned", count);
             }
-            if i.op == exact_plan::Opcode::Send {
+            if i.op == Opcode::Send {
                 let (true, Some(sources)) = (DATA, sources.as_ref()) else {
-                    mapped("resources.unlinked".into(), 1);
+                    record("resources.unlinked", count);
                     return;
                 };
-                if i.operand >= 1 << 24 || i.string.unwrap().0 >= 1 << 24 {
-                    mapped("send.operand-range".into(), 1);
-                }
                 let name = i.string.unwrap();
+                if i.operand >= 1 << 24 || name.0 >= 1 << 24 {
+                    record("send.operand-range", count);
+                }
                 let kind = sources.kind(p.str(name));
                 let mutation = p.mutations.get(i.operand as usize);
                 if matches!(kind, "sources" | "fetches") {
@@ -271,115 +253,102 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     if signature.is_none_or(|s| {
                         u64::from(s.params.len) != i.third || mutation.is_none_or(|m| m.ty != s.ty)
                     }) {
-                        mapped("send.signature".into(), 1);
+                        record("send.signature", count);
                     }
                 }
                 let scheduled = mutation
                     .is_some_and(|m| m.then.is_some() || m.mode == exact_plan::MutationMode::Queue);
-                if scheduled {
-                    mapped("send.scheduled".into(), 1);
-                }
+                record("send.scheduled", if scheduled { count } else { 0 });
                 if links.data.is_none_or(|d| !d.sends) {
-                    mapped("send.unlinked".into(), 1);
+                    record("send.unlinked", count);
                 } else if kind == "sources" && links.data.is_some_and(|d| !d.calls) {
-                    mapped("send.call-unlinked".into(), 1);
+                    record("send.call-unlinked", count);
                 } else if scheduled
                     && (SELECT & SCHEDULED == 0 || links.data.is_some_and(|d| !d.schedule))
                 {
-                    mapped("send.schedule-unlinked".into(), 1);
+                    record("send.schedule-unlinked", count);
                 }
                 for prefix in ["send", "completion"] {
                     let key = format!("{prefix}.{kind}");
                     if matches!(kind, "modules" | "modules.live") {
-                        site(AdmissionSite::Send(name), &key);
+                        for _ in 0..count {
+                            site(AdmissionSite::Send(name), &key);
+                        }
                     }
-                    mapped(key, 1);
+                    record(&key, count);
                 }
             }
         });
-    });
-    for (op, n) in Opcode::ALL.into_iter().zip(opcodes) {
-        if n != 0 {
-            mapped(format!("opcode.{op:?}"), n);
-        }
     }
-    for (f, n) in Stdlib::ALL.into_iter().zip(calls) {
-        if n != 0 {
-            mapped(format!("stdlib.{}", f.name()), n);
-        }
+    for (op, n) in Opcode::ALL
+        .into_iter()
+        .zip(opcodes)
+        .filter(|&(_, n)| n != 0)
+    {
+        record(&format!("opcode.{op:?}"), n);
     }
-    if p.surface == "terminal" {
-        if links.style_column != Some(StyleColumn::Terminal) {
-            mapped("surface.non-gui".into(), 1);
-        }
-    } else if !matches!(p.surface.as_str(), "" | "gui") {
-        mapped("surface.non-gui".into(), 1);
+    for (f, n) in Stdlib::ALL.into_iter().zip(calls).filter(|&(_, n)| n != 0) {
+        record(&format!("stdlib.{}", f.name()), n);
+    }
+    if (p.surface == "terminal" && links.style_column != Some(StyleColumn::Terminal))
+        || !matches!(p.surface.as_str(), "" | "gui" | "terminal")
+    {
+        record("surface.non-gui", 1);
     }
     // Custom font stacks and members (`plan.stacks`, `plan.stack_members`, `plan.families`,
     // `plan.faces`) are carried directly to hosts by stack ordinal (`LLP 1019`).
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
         for (index, r) in p.resources.iter().enumerate() {
+            let res_id = exact_plan::ResourcesId(index as u32);
             let kind = sources.kind(p.str(r.source));
             for prefix in ["resource", "completion"] {
                 let key = format!("{prefix}.{kind}");
                 if matches!(kind, "modules" | "modules.live") {
-                    site(
-                        AdmissionSite::Resource(exact_plan::ResourcesId(index as u32)),
-                        &key,
-                    );
+                    site(AdmissionSite::Resource(res_id), &key);
                 }
-                mapped(key, 1);
+                record(&key, 1);
             }
             if p.str(p.type_(r.ty).name) == "Entry" && !controls() {
-                mapped("resources.entry".into(), 1);
+                record("resources.entry", 1);
             }
         }
     }
-    if !p.timers.is_empty() && (SELECT & TIMERS == 0 || links.property_mask & TIMERS == 0) {
-        mapped("timers.unlinked".into(), p.timers.len());
+    if SELECT & TIMERS == 0 || links.property_mask & TIMERS == 0 {
+        record("timers.unlinked", p.timers.len());
     }
     for timer in &p.timers {
-        let kind = if timer.frame {
-            "timers.frame"
-        } else if timer.change {
-            "timers.change"
-        } else {
-            "timers.interval_ms"
+        let key = match (timer.frame, timer.change) {
+            (true, _) => "completion.timers.frame",
+            (_, true) => "completion.timers.change",
+            _ => "completion.timers.interval_ms",
         };
-        mapped(format!("completion.{kind}"), 1);
+        record(key, 1);
     }
-    mapped("completion.module_events".into(), p.module_events.len());
+    record("completion.module_events", p.module_events.len());
     if !theme::contextual(links) {
         let ended = p.sequences.iter().filter(|r| r.ended.is_some()).count();
-        mapped("completion.sequences.ended".into(), ended);
+        record("completion.sequences.ended", ended);
     }
     if let Some(router) = p.router {
-        if links.routes.is_none() {
-            mapped("routes.unlinked".into(), 1);
-        }
+        record("routes.unlinked", usize::from(links.routes.is_none()));
         let writes = p.writes.iter().filter(|r| r.slot == router).count();
-        mapped("routes.navigation-effect".into(), writes);
+        record("routes.navigation-effect", writes);
     }
     for r in &p.routes {
-        if p.str(r.pattern) == "/" {
-            mapped("routes.pattern.root".into(), 1);
-        }
-        for segment in p.str(r.pattern).split('/').filter(|s| !s.is_empty()) {
-            mapped(
-                if segment.starts_with(':') {
-                    "routes.pattern.parameter"
-                } else {
-                    "routes.pattern.literal"
-                }
-                .into(),
-                1,
-            );
+        let pattern = p.str(r.pattern);
+        record("routes.pattern.root", usize::from(pattern == "/"));
+        for seg in pattern.split('/').filter(|s| !s.is_empty()) {
+            let key = match seg.starts_with(':') {
+                true => "routes.pattern.parameter",
+                false => "routes.pattern.literal",
+            };
+            record(key, 1);
         }
     }
     let nodes = p.nodes.len();
     let limit = exact_core::vm::VmBudget::default().mount_limit();
-    mapped("nodes.empty-revision".into(), usize::from(nodes == 0));
-    mapped("nodes.boot-budget".into(), nodes.saturating_sub(limit));
+    record("nodes.empty-revision", usize::from(nodes == 0));
+    record("nodes.boot-budget", nodes.saturating_sub(limit));
     for row in &p.derives {
         let alias = state::direct(p.code(row.body), Opcode::LoadSlot).map(SlotsId);
         if row.unsettled && row.owner.is_none() {
@@ -388,23 +357,19 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     i.op,
                     Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound
                 ) {
-                    mapped("derives.computed-or-scoped".into(), 1);
+                    record("derives.computed-or-scoped", 1);
                 }
             });
-        } else if let Some(slot) = alias.filter(|_| !row.unsettled) {
-            if p.slot(slot).ty != row.ty {
-                mapped("derives.alias-type".into(), 1);
-            }
+        } else if !row.unsettled && alias.is_some_and(|slot| p.slot(slot).ty != row.ty) {
+            record("derives.alias-type", 1);
         }
     }
     let (order, _) = code::derive_order::<DATA, SELECT>(p, false).unwrap_or_else(|reason| {
-        mapped(reason.into(), 1);
+        record(reason, 1);
         Default::default()
     });
-    if !p.component_defs.is_empty()
-        && (SELECT & COMPONENTS == 0 || links.property_mask & COMPONENTS == 0)
-    {
-        mapped("components.unlinked".into(), p.component_defs.len());
+    if SELECT & COMPONENTS == 0 || links.property_mask & COMPONENTS == 0 {
+        record("components.unlinked", p.component_defs.len());
     }
     let parent = p.layout_parents();
     if !p.regions.is_empty() || !p.component_uses.is_empty() {
@@ -414,59 +379,62 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 .zip(p.component_regions())
                 .any(|(r, skip)| !skip && r.kind == exact_plan::RegionKind::Each)
         {
-            mapped("regions.kept-unlinked".into(), 1);
+            record("regions.kept-unlinked", 1);
         }
         let columns = links.selected_columns::<SELECT>();
-        if let Err(reason) = shape.ok_or("regions.unlinked").and_then(|check| {
-            // Region admission can use only the declarations this entry will mount.
-            if SELECT & STYLED == 0 {
-                return check(p, None, columns);
-            }
-            if SELECT & MOUNTED_STYLE != 0 || styles.is_none_or(|s| s.baked.is_none()) {
-                return check(p, styles, columns);
-            }
-            let unmounted = styles.map(|s| StyleUnit { baked: None, ..*s });
-            check(p, unmounted.as_ref(), columns)
-        }) {
-            mapped(reason.into(), 1);
+        let unmounted = styles.map(|s| StyleUnit { baked: None, ..*s });
+        let region_styles = if SELECT & STYLED == 0 {
+            None
+        } else if SELECT & MOUNTED_STYLE != 0 || styles.is_none_or(|s| s.baked.is_none()) {
+            styles
+        } else {
+            unmounted.as_ref()
+        };
+        if let Err(r) = shape
+            .ok_or("regions.unlinked")
+            .and_then(|f| f(p, region_styles, columns))
+        {
+            record(r, 1);
         }
     }
     // Only the kind and ordinal select a lowering. Values and ownership
     // still need checking at each use, including implied declarations.
-    let mut rules = alloc::collections::BTreeMap::new();
-    for b in p.bindings.iter() {
-        let (_, _, count) = rules.entry((b.kind, b.id)).or_insert_with(|| {
-            let key = binding_name(&b);
-            let rule =
-                lookup(&key).or_else(|| columns::column(&b, links.selected_columns::<SELECT>()));
-            (key, rule, 0)
-        });
-        *count += 1;
-    }
-    for (key, _, n) in rules.values() {
-        mapped(key.clone(), *n);
-    }
-    enum AxisGap {
-        MissingStyles,
-        Open,
-        Closed,
-    }
-    struct CheckedBinding<'a> {
-        name: &'a String,
+    let rule_key = |kind: BindingKind, id: u16| (u128::from(kind as u8) << 16) | u128::from(id);
+    let mut rules = exact_core::vm::KeyTable::<(String, Option<Lower>, usize)>::new();
+    #[derive(Default)]
+    struct CheckedBinding {
+        rule_idx: u32,
         rule: Option<Lower>,
         literal: Option<translate::Binding>,
         computed: bool,
-        refused_axis: Option<AxisGap>,
         themed_display: bool,
         block_choice: Option<bool>,
         check_press_target: bool,
+        percent_block_offset: bool,
+        border: u8,
+        node_check: bool,
+        refused_layout: bool,
+        refused_axis: Option<&'static str>,
+        events: Vec<String>,
     }
-    let mut bindings = Vec::with_capacity(p.bindings.len());
-    let block_guard = if SELECT & BOUND_STYLE != 0 {
-        styles.and_then(|unit| unit.block)
-    } else {
-        None
-    };
+    let (count, slot) = p.bindings.fact_slots();
+    let mut slot_counts = vec![0usize; count];
+    for i in 0..p.bindings.len() {
+        slot_counts[slot(exact_plan::BindingsId(i as u32))] += 1;
+    }
+    let mut bindings = Vec::<CheckedBinding>::with_capacity(count);
+    let mut refused_axes = alloc::collections::BTreeMap::new();
+    let mut implied_count = 0usize;
+    let placed_grid = core::cell::LazyCell::new(|| {
+        p.bindings.iter().any(|b| {
+            b.kind == BindingKind::Style
+                && (b.id == vocab::StyleId::GridColumn as u16
+                    || b.id == vocab::StyleId::GridRow as u16)
+        })
+    });
+    let block_guard = styles
+        .filter(|_| SELECT & BOUND_STYLE != 0)
+        .and_then(|u| u.block);
     let mut has_block = false;
     let display_scope = styles.and_then(|unit| unit.display_scope);
     let mut scope = DisplayScope {
@@ -475,9 +443,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         inputs: None,
     };
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
-    #[cfg(not(exact_core_no_std))]
-    let uikit = native_tables::uikit_scene(host, links.style_column);
-    #[cfg(not(exact_core_no_std))]
+    #[cfg(any(exact_native, not(exact_core_no_std)))]
     let apple = uikit || host == AdmissionHost::AppKit;
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
@@ -496,33 +462,55 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
     };
     let mut duplicate_layout = false;
-    let mut need_typography = styles.and_then(|unit| unit.typography).is_none();
-    let mut need_stacking = SELECT & links.property_mask & PAINT_ORDER == 0;
     let (mut missing_typography, mut missing_stacking) = (false, false);
     #[cfg(exact_native)]
     let mut native_required = native_tables::handlers(p);
     for (index, b) in p.bindings.iter().enumerate() {
         let id = exact_plan::BindingsId(index as u32);
-        let mut mapped = |key: String, count| {
-            site(AdmissionSite::Binding(id), &key);
-            mapped(key, count);
+        if b.kind == BindingKind::Style && !b.written {
+            site(AdmissionSite::Binding(id), "style-binding.implied");
+            implied_count += 1;
+        }
+        let s = slot(id);
+        if let Some(c) = bindings.get(s) {
+            for key in &c.events {
+                site(AdmissionSite::Binding(id), key);
+                a.count_str(key, 1, true);
+            }
+            if c.refused_layout {
+                site(AdmissionSite::Binding(id), "style-binding.computed");
+                refused_layout += 1;
+            }
+            if let Some(gap) = c.refused_axis {
+                refused_axes.insert(id, gap);
+            }
+            continue;
+        }
+        let mut events = Vec::new();
+        let mut emit = |key: &str| {
+            site(AdmissionSite::Binding(id), key);
+            a.count_str(key, 1, true);
+            events.push(key.into());
         };
-        if need_typography && style_selection::typography_style(&b) {
-            missing_typography = true;
-            need_typography = false;
-        }
-        if need_stacking && style_selection::stacking_style(&b) {
-            missing_stacking = true;
-            need_stacking = false;
-        }
+        missing_typography |= !missing_typography
+            && styles.and_then(|u| u.typography).is_none()
+            && style_selection::typography_style(&b);
+        missing_stacking |= !missing_stacking
+            && SELECT & links.property_mask & PAINT_ORDER == 0
+            && style_selection::stacking_style(&b);
         #[cfg(exact_native)]
         {
             native_required |= native_tables::binding(&b);
         }
-        let (key, rule, _) = &rules[&(b.kind, b.id)];
-        if b.kind == BindingKind::Style && !b.written {
-            mapped("style-binding.implied".into(), 1);
-        }
+        let (rule_idx, _) = rules.get_or_insert_with(rule_key(b.kind, b.id), || {
+            let key = binding_name(&b);
+            let rule =
+                lookup(&key).or_else(|| columns::column(&b, links.selected_columns::<SELECT>()));
+            (key, rule, 0)
+        });
+        rules.by_index_mut(rule_idx).2 += slot_counts[s];
+        let (key, rule, _) = rules.by_index(rule_idx);
+        let rule = *rule;
         if b.kind == BindingKind::Style
             && b.id == exact_schema::StyleId::SafeArea as u16
             && code::binding_values::<SELECT>(p, &b, true, false, |value| {
@@ -530,28 +518,26 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             })
             .is_none()
         {
-            mapped("value.style.safe_area".into(), 1);
+            emit("value.style.safe_area");
         }
-        let rule = *rule;
         #[cfg(not(exact_core_no_std))]
         // Android checks the angle on the node because only a painted leaf can move.
         if (apple || host == AdmissionHost::AndroidCanvas)
             && presentation::rotates(&b)
             && rotations.is_none_or(|check| apple && !(check.binding)(p, &b, host))
         {
-            mapped(format!("value.{key}"), 1);
+            emit(&format!("value.{key}"));
         }
         #[cfg(not(exact_core_no_std))]
         if apple
             && matches!(key.as_str(), "style.transition" | "style.layout_transition")
             && !presentation::transition_supported(p, &b, host)
         {
-            mapped(format!("value.{key}"), 1);
+            emit(&format!("value.{key}"));
         }
         let style = rule.and_then(Lower::style);
         // A style row nothing lowers asks no style link of its product.
-        let unread = matches!(rule, Some(Lower::Metadata));
-        let lowered = b.kind == BindingKind::Style && !unread;
+        let lowered = b.kind == BindingKind::Style && !matches!(rule, Some(Lower::Metadata));
         use exact_core::style_ir::StylePropId as P;
         let controls_need_style = controls() && matches!(style, Some(P::GRID_COLUMNS | P::DISPLAY));
         let unlinked = if SELECT & STYLED == 0 && (lowered || style.is_some()) {
@@ -563,98 +549,83 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         } else {
             None
         };
-        // A wire binding may be unused. Report a missing link for a computed
-        // horizontal axis only when a node uses it.
-        let mut refused_axis = None;
+        let mut c = CheckedBinding {
+            rule_idx,
+            rule,
+            ..Default::default()
+        };
         if let Some(reason) = unlinked {
             if bound_overflow(p, &b) {
-                refused_axis = Some(AxisGap::MissingStyles);
+                c.refused_axis = Some("style.unlinked");
+                refused_axes.insert(id, "style.unlinked");
             } else {
-                mapped(reason.into(), 1);
+                emit(reason);
             }
             if controls_need_style && scan.literal(p.code(b.expr)).is_err() {
                 site(AdmissionSite::Binding(id), "style-binding.computed");
                 refused_layout += 1;
+                c.refused_layout = true;
             }
-            bindings.push(CheckedBinding {
-                name: key,
-                rule,
-                literal: None,
-                computed: false,
-                refused_axis,
-                themed_display: false,
-                block_choice: None,
-                check_press_target: false,
-            });
+            c.node_check =
+                c.refused_axis.is_some() || needs_node_check::<SELECT>(p, &b, rule, false);
+            c.events = events;
+            bindings.push(c);
             continue;
         }
-        let mut constant = None;
-        let mut computed_style = false;
-        let mut themed_display = false;
-        let mut block_choice = None;
-        let mut check_press_target = false;
         if host != AdmissionHost::UIKit && key == "style.press_haptic" {
-            check_press_target = crate::active_press_cue(p, &b);
+            c.check_press_target = crate::active_press_cue(p, &b);
         } else if let Some(rule) = rule {
             match scan.literal(p.code(b.expr)) {
                 Ok(value) => {
-                    constant = translate::binding::<SELECT>(p, &b, rule, value, links);
+                    c.literal = translate::binding::<SELECT>(p, &b, rule, value, links);
                     let word = match value {
                         code::Value::Str(id) => Some(p.str(id)),
                         _ => None,
                     };
                     use translate::Binding::Linked;
-                    if matches!(
-                        rule,
-                        Lower::Style(
-                            exact_core::style_ir::StylePropId::COLOR
-                                | exact_core::style_ir::StylePropId::FONT_FAMILY
-                        )
-                    ) && links.theme.is_none()
+                    if matches!(rule, Lower::Style(P::COLOR | P::FONT_FAMILY))
+                        && links.theme.is_none()
                         && word.is_some_and(|s| p.theme.iter().any(|t| p.str(t.name) == s))
                     {
                         // The token takes its colour or family from the missing theme.
-                    } else if matches!(constant, Some(Linked(_, StyleValue::LengthRamp(id)))
+                    } else if matches!(c.literal, Some(Linked(_, StyleValue::LengthRamp(id)))
                         if !styles.and_then(|s| s.named).is_some_and(|n| n.has_length(id)))
                     {
-                        mapped("style.named-unlinked".into(), 1);
+                        emit("style.named-unlinked");
                     } else if styles.and_then(|s| s.named).is_none()
-                        && (matches!(constant, Some(Linked(_, v)) if v.named_font().is_some())
-                            || constant.is_none()
-                                && matches!(
-                                    rule,
-                                    Lower::Style(exact_core::style_ir::StylePropId::FONT_SIZE)
-                                )
+                        && (matches!(c.literal, Some(Linked(_, v)) if v.named_font().is_some())
+                            || c.literal.is_none()
+                                && matches!(rule, Lower::Style(P::FONT_SIZE))
                                 && word.is_some_and(|s| s.trim_start().starts_with('-')))
                     {
                         // A literal that names a text style has no value without the
                         // names' link: every name and alias begins `-`, as no other
                         // font size a literal gives does.
-                        mapped("style.named-unlinked".into(), 1);
+                        emit("style.named-unlinked");
                     } else if SELECT & STYLED != 0
                         && links.product.is_some()
                         && !b.written
-                        && constant.is_none()
+                        && c.literal.is_none()
                         && matches!(rule, Lower::Style(_))
                         && word.is_some_and(|name| name.starts_with("-exact-"))
                     {
-                        mapped("style.metric-unlinked".into(), 1);
+                        emit("style.metric-unlinked");
                     } else if matches!(rule, Lower::Style(_))
-                        && !matches!(constant, Some(translate::Binding::Style(..)))
-                        && !matches!(constant, Some(translate::Binding::Clear(_))
+                        && !matches!(c.literal, Some(translate::Binding::Style(..)))
+                        && !matches!(c.literal, Some(translate::Binding::Clear(_))
                             if SELECT & STYLED != 0 && baked::scalar_clear(p, word))
                         && (SELECT & MOUNTED_STYLE == 0
-                            || (constant.is_some() || links.product.is_some())
+                            || (c.literal.is_some() || links.product.is_some())
                                 && styles.and_then(|s| s.baked).is_none())
                     {
-                        mapped("style-literal.unlinked".into(), 1);
+                        emit("style-literal.unlinked");
                     } else if (matches!(rule, Lower::Paint(_))
-                        && !matches!(constant, Some(translate::Binding::NoLayout))
+                        && !matches!(c.literal, Some(translate::Binding::NoLayout))
                         || matches!(rule, Lower::PlaceholderColour))
                         && (SELECT & MOUNTED_STYLE == 0 || styles.and_then(|s| s.paint).is_none())
                     {
-                        mapped("paint.unlinked".into(), 1);
-                    } else if constant.is_none() {
+                        emit("paint.unlinked");
+                    } else if c.literal.is_none() {
                         if theme::contextual(links)
                             && matches!(rule, Lower::Paint(_))
                             && word.is_some_and(|s| s.trim_start().starts_with("color("))
@@ -664,13 +635,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             && links.product.is_some()
                             && b.kind == BindingKind::Style
                         {
-                            mapped("style.value-unlinked".into(), 1);
+                            emit("style.value-unlinked");
                         } else {
-                            mapped(format!("value.{key}"), 1);
+                            emit(&format!("value.{key}"));
                         }
                     }
                 }
-                Err(code::ExpressionError::Shape) => mapped("expression.literal-shape".into(), 1),
+                Err(code::ExpressionError::Shape) => emit("expression.literal-shape"),
                 Err(code::ExpressionError::Opcode(op)) => {
                     if SELECT & PROPERTY_WORDS != 0
                         && matches!(
@@ -687,35 +658,31 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             .and_then(|id| scan.literal(p.code(p.slot(SlotsId(id)).init)).ok());
                         if let Some(code::Value::Str(word)) = initial {
                             if !translate::first_word(rule, p.str(word)) {
-                                mapped(format!("value.{key}"), 1);
+                                emit(&format!("value.{key}"));
                             }
                         }
                     }
                     let paint = matches!(rule, Lower::Paint(_) | Lower::PlaceholderColour);
                     let edge_missing = SELECT & BOUND_STYLE != 0
                         && links.product.is_some_and(|product| {
-                            rule.style().is_some_and(|p| {
+                            style.is_some_and(|p| {
                                 p.border_width_side().is_some() || p.border_style_side().is_some()
                             }) && !product.bound_edges.contains(&b.id)
                         });
                     // The entry's own selection reads the guard, whatever binder its links name.
-                    let unchecked_environment = rule.style().zip(styles).filter(|(prop, unit)| {
+                    let unchecked_environment = style.zip(styles).filter(|(prop, unit)| {
                         unit.insets.is_none() || (prop.font_math() && unit.font_math.is_none())
                     });
                     let mut environment_gap = None;
                     // Explicit lines and spans can leave holes in an automatic row.
-                    let placed = |id| rules.contains_key(&(BindingKind::Style, id as u16));
                     let grid_missing = SELECT & BOUND_STYLE != 0
-                        && style == Some(exact_core::style_ir::StylePropId::GRID_COLUMNS)
+                        && style == Some(P::GRID_COLUMNS)
                         && (grid_guard.is_none()
-                            || placed(crate::vocab::StyleId::GridColumn)
-                            || placed(crate::vocab::StyleId::GridRow)
+                            || *placed_grid
                             || styles
                                 .and_then(|unit| (unit.grid?.columns)(p, &b))
                                 .is_none());
-                    let mut block = false;
-                    let mut none = false;
-                    let mut other_display = false;
+                    let (mut block, mut none, mut other_display) = (false, false, false);
                     let closed = SELECT & BOUND_STYLE != 0
                         && code::guarded_values::<SELECT>(p, &b, |v| {
                             if style == Some(P::DISPLAY) {
@@ -730,7 +697,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                                     if token.kind == 1 {
                                         return None;
                                     }
-                                    themed_display = true;
+                                    c.themed_display = true;
                                 }
                             }
                             if let Some((prop, unit)) = unchecked_environment {
@@ -743,42 +710,39 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         })
                         .is_some();
                     if let Some(gap) = environment_gap.filter(|_| closed) {
-                        mapped(gap.into(), 1);
+                        emit(gap);
                     }
                     // A controls host cannot supply guard calls that it masks.
                     let masked = SELECT & GUARD_CALLS != 0
                         && links.property_mask & GUARD_CALLS == 0
                         && style == Some(P::DISPLAY)
                         && computed::needs_guard_calls(p, &b);
-                    computed_style = !masked
+                    c.computed = !masked
                         && !edge_missing
                         && (!block || (!other_display && block_guard.is_some()))
                         && !grid_missing
                         && SELECT & BOUND_STYLE != 0
-                        && (rule.style().is_some_and(|prop| {
+                        && (style.is_some_and(|prop| {
                             closed || crate::computed::open_style_supported(prop)
                         }) || paint)
                         && styles.and_then(|unit| unit.prepare(p, &b, paint)).is_some();
-                    if computed_style && block {
+                    if c.computed && block {
                         has_block = true;
-                        block_choice = Some(none);
+                        c.block_choice = Some(none);
                     }
                     let dynamic_field_type = matches!(rule, Lower::ControlType)
                         && SELECT & PROPERTY_WORDS != 0
                         && links.selected_columns::<SELECT>().is_some()
                         && theme::dynamic_text_input_type(p, &b);
-                    if !computed_style
-                        && style == Some(exact_core::style_ir::StylePropId::OVERFLOW_X)
-                    {
-                        refused_axis = Some(if closed {
-                            AxisGap::Closed
-                        } else {
-                            AxisGap::Open
-                        });
-                    } else if !computed_style && (masked || controls_need_style) {
+                    if !c.computed && style == Some(P::OVERFLOW_X) {
+                        let gap = binding_gap(false, closed);
+                        c.refused_axis = Some(gap);
+                        refused_axes.insert(id, gap);
+                    } else if !c.computed && (masked || controls_need_style) {
                         site(AdmissionSite::Binding(id), "style-binding.computed");
                         refused_layout += 1;
-                    } else if !computed_style
+                        c.refused_layout = true;
+                    } else if !c.computed
                         && !dynamic_field_type
                         && !matches!(rule, Lower::Property(_) | Lower::Column(..))
                         && !(matches!(rule, Lower::Metadata)
@@ -789,50 +753,74 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && !(matches!(rule, Lower::ControlType) && theme::contextual(links))
                         && exact_core_eval::supported_opcode(op)
                     {
-                        mapped(
-                            if matches!(rule, Lower::ControlType) {
-                                format!("value.{key}")
-                            } else if edge_missing {
-                                "style.border-binding-unlinked".into()
-                            } else if paint || rule.style().is_some() {
-                                binding_gap(paint, closed).into()
+                        if matches!(rule, Lower::ControlType) {
+                            emit(&format!("value.{key}"));
+                        } else {
+                            emit(if edge_missing {
+                                "style.border-binding-unlinked"
+                            } else if paint || style.is_some() {
+                                binding_gap(paint, closed)
                             } else {
-                                "style-binding.computed".into()
-                            },
-                            1,
-                        );
+                                "style-binding.computed"
+                            });
+                        }
                     }
                 }
             }
         }
-        bindings.push(CheckedBinding {
-            name: key,
-            rule,
-            literal: constant,
-            computed: computed_style,
-            refused_axis,
-            themed_display,
-            block_choice,
-            check_press_target,
-        });
+        if let Some(translate::Binding::Paint(paint::PaintField::Border(side), is_current)) =
+            c.literal
+        {
+            c.border = 1 << (side + if is_current { 4 } else { 0 });
+        } else if SELECT & BOUND_STYLE != 0 && c.computed && b.kind == BindingKind::Style {
+            if let Some((unit, paint::PaintField::Border(side))) = styles.zip(
+                vocab::StyleId::from_bit(u32::from(b.id)).and_then(|sid| paint::field(sid.name())),
+            ) {
+                let explicit = code::guarded_values::<SELECT>(p, &b, |v| {
+                    matches!(
+                        (unit.parse)(p, &b, &v),
+                        Some(Declaration::Paint(op))
+                            if !matches!(op.value, paint::PaintValue::Current)
+                    )
+                    .then_some(())
+                })
+                .is_some()
+                    || (code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_none()
+                        && unit.prepare(p, &b, true).is_some());
+                c.border = u8::from(explicit) << side;
+            }
+        }
+        c.percent_block_offset = SELECT & BOUND_STYLE != 0
+            && c.computed
+            && style_selection::percent_block_offset::<SELECT>(p, &b, styles);
+        c.node_check = c.check_press_target
+            || c.refused_axis.is_some()
+            || needs_node_check::<SELECT>(p, &b, rule, c.computed);
+        c.events = events;
+        bindings.push(c);
     }
-    if missing_typography {
-        mapped("layout.typography-unlinked".into(), 1);
+    a.count_str("style-binding.implied", implied_count, true);
+    for (key, _, n) in rules.values() {
+        a.count_str(key, *n, true);
     }
+    a.count_str(
+        "layout.typography-unlinked",
+        usize::from(missing_typography),
+        true,
+    );
     #[cfg(exact_native)]
-    if native_required & !native_tables != 0 {
-        mapped(
-            "prop.native-tables-unlinked".into(),
-            (native_required & !native_tables).count_ones() as usize,
-        );
-    }
+    a.count_str(
+        "prop.native-tables-unlinked",
+        (native_required & !native_tables).count_ones() as usize,
+        true,
+    );
     use exact_core::layout_seam::eligibility::{
         caption_gaps, tree_gaps, BindingUse, BoxKind, BoxStyle,
     };
+    use exact_core::layout_seam::LayoutRefusalKey::*;
     if links.layout.is_none() && needs_layout(p) {
-        mapped("layout.container-unlinked".into(), 1);
+        a.count_str("layout.container-unlinked", 1, true);
     }
-
     if SELECT & STYLED != 0 {
         if let Some(product) = links.product.filter(|g| !g.flex || !g.grid) {
             let (flex, grid) = if SELECT & links.property_mask & LISTS != 0 {
@@ -840,23 +828,29 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             } else {
                 computed::declared_solvers::<SELECT>(p)
             };
-            use exact_core::layout_seam::LayoutRefusalKey::*;
-            if flex && !product.flex {
-                mapped(UnlinkedFlex.key().into(), 1);
-            }
-            if grid && !product.grid {
-                mapped(UnlinkedGrid.key().into(), 1);
-            }
+            a.count_str(UnlinkedFlex.key(), usize::from(flex && !product.flex), true);
+            a.count_str(UnlinkedGrid.key(), usize::from(grid && !product.grid), true);
         }
     }
     let mut boxes = Vec::with_capacity(p.nodes.len());
     let mut children = vec![0usize; p.nodes.len()];
+    let has_prop = |id: vocab::PropId| rules.contains_key(rule_key(BindingKind::Prop, id as u16));
+    let has_style =
+        |id: vocab::StyleId| rules.contains_key(rule_key(BindingKind::Style, id as u16));
+    let has_list_props = has_prop(vocab::PropId::Virtualized)
+        || has_prop(vocab::PropId::InitialItemCount)
+        || has_prop(vocab::PropId::ReachMargin);
     for (index, n) in p.nodes.iter().enumerate() {
-        if SELECT & LISTS != 0 && links.property_mask & LISTS != 0 {
+        if SELECT & LISTS != 0
+            && links.property_mask & LISTS != 0
+            && (n.node_type == vocab::NodeType::List as u8
+                || !n.handlers.is_empty()
+                || has_list_props)
+        {
             let id = exact_plan::NodesId(index as u32);
             lists::inspect::<SELECT>(p, id, links, host, &mut |key, row| {
                 site(row, &key);
-                mapped(key, 1);
+                a.count_str(&key, 1, true);
             });
         }
         if let Some(parent) = n.parent {
@@ -876,11 +870,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         children[i] == count && !mount_parents.contains(&exact_plan::NodesId(i as u32))
     };
     let is_leaf = |i| fixed_children(i, 0);
-    let control_ancestors = if SELECT & BOUND_STYLE != 0 && bindings.iter().any(|b| b.computed) {
-        computed::control_ancestors(p)
-    } else {
-        Default::default()
-    };
+    let control_ancestors = (SELECT & BOUND_STYLE != 0 && bindings.iter().any(|b| b.computed))
+        .then(|| computed::control_ancestors(p))
+        .unwrap_or_default();
     let mut region_span = None;
     let mut in_region = |n| {
         let span = region_span.get_or_insert_with(|| links.regions.and_then(|r| (r.interval)(p)));
@@ -891,183 +883,192 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut offsets = styles
         .filter(|_| SELECT & BOUND_STYLE != 0)
         .and_then(|s| Some((s.offsets?, s.parse, Default::default())));
-    let filters = host == AdmissionHost::UIKit
-        && rules.contains_key(&(BindingKind::Style, exact_schema::StyleId::Filter as u16));
+    let filters = host == AdmissionHost::UIKit && has_style(vocab::StyleId::Filter);
+    let has_semantic_tag = has_prop(vocab::PropId::SemanticTag);
+    let has_refreshing = has_prop(vocab::PropId::Refreshing);
+    let has_submit = lookup("handlers.event.submit").is_some();
+    let has_error = lookup("handlers.event.error").is_some();
+    let has_refresh = lookup("handlers.event.refresh").is_some();
     #[cfg(not(exact_core_no_std))]
     let android_motion = host == AdmissionHost::AndroidCanvas
-        && [
-            exact_schema::StyleId::Rotate,
-            exact_schema::StyleId::RotateAxis,
-            exact_schema::StyleId::LayoutTransition,
-        ]
-        .iter()
-        .any(|style| rules.contains_key(&(BindingKind::Style, *style as u16)));
+        && (has_style(vocab::StyleId::Rotate)
+            || has_style(vocab::StyleId::RotateAxis)
+            || has_style(vocab::StyleId::LayoutTransition));
+    let mut node_counts = [0usize; 256];
+    let mut node_info: [Option<(Option<&'static str>, bool)>; 256] = [None; 256];
+    let (mut arm_nodes, mut surface_nodes) = (0usize, 0usize);
     for (i, n) in p.nodes.iter().enumerate() {
+        let node_id = exact_plan::NodesId(i as u32);
         if filters {
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
-                b.kind == BindingKind::Style && b.id == exact_schema::StyleId::Filter as u16
+                b.kind == BindingKind::Style && b.id == vocab::StyleId::Filter as u16
             }) {
                 if !is_leaf(i)
                     || (n.node_type != vocab::NodeType::Image as u8
-                        && !sites::foreground_text(p, exact_plan::NodesId(i as u32)))
+                        && !sites::foreground_text(p, node_id))
                 {
-                    let key = "value.style.filter";
-                    site(AdmissionSite::Binding(id), key);
-                    mapped(key.into(), 1);
+                    site(AdmissionSite::Binding(id), "value.style.filter");
+                    a.count_str("value.style.filter", 1, true);
                 }
             }
         }
         if SELECT & BOUND_STYLE != 0
-            && control_ancestors.contains(&(i as u32))
+            && control_ancestors.get(i) == Some(&true)
             && n.bindings.iter().any(|id| {
                 use exact_core::style_ir::StylePropId as P;
-                let b = &bindings[id.0 as usize];
+                use vocab::NodeType as N;
+                let b = &bindings[slot(id)];
                 b.computed
                     && match b.rule.and_then(Lower::style) {
                         Some(P::DIRECTION) => true,
                         Some(P::APPEARANCE) => matches!(
-                            catalog::name(catalog::NODES, n.node_type.into()),
-                            Some("Control" | "Pressable" | "TextInput")
+                            N::from_wire(n.node_type),
+                            Some(N::Control | N::Pressable | N::TextInput)
                         ),
                         _ => false,
                     }
             })
         {
-            mapped("style-binding.control-inheritance".into(), 1);
+            a.count_str("style-binding.control-inheritance", 1, true);
         }
         #[cfg(exact_native)]
-        if p.router.is_some()
+        if has_semantic_tag
+            && p.router.is_some()
             && n.parent.is_some_and(|id| {
                 p.node(id).bindings.iter().any(|id| {
                     let b = p.binding(id);
-                    b.kind == BindingKind::Prop
-                        && b.id == crate::vocab::PropId::NavigationKey as u16
+                    b.kind == BindingKind::Prop && b.id == vocab::PropId::NavigationKey as u16
                 })
             })
             && n.bindings.iter().any(|id| {
                 let b = p.binding(id);
                 b.kind == BindingKind::Prop
-                    && b.id == crate::vocab::PropId::SemanticTag as u16
+                    && b.id == vocab::PropId::SemanticTag as u16
                     && direct(p.code(b.expr), Opcode::Str).is_none()
                     && code::closed_values(p, &b, |v| (v.as_str()? != "header").then_some(()))
                         .is_none()
             })
         {
-            mapped("layout.covered-header".into(), 1);
+            a.count_str("layout.covered-header", 1, true);
         }
-        let regional_description = SELECT & PROPERTY_WORDS != 0
+        let regional_description = has_semantic_tag
+            && SELECT & PROPERTY_WORDS != 0
             && tags::inspect(
                 p,
                 &n,
                 links.regions.and_then(|r| r.descriptions),
                 &mut in_region,
-                &mut mapped,
+                &mut |key, count| a.count(key, count, true),
             );
-        let key = ordinal("node", catalog::NODES, n.node_type.into());
-        let text = matches!(lookup(&key), Some(Lower::Node(k)) if k.is_text());
-        let name = catalog::name(catalog::NODES, n.node_type.into());
+        let (name, text) = *node_info[n.node_type as usize].get_or_insert_with(|| {
+            let key = ordinal("node", catalog::NODES, n.node_type.into());
+            let is_text = matches!(lookup(&key), Some(Lower::Node(k)) if k.is_text());
+            (catalog::name(catalog::NODES, n.node_type.into()), is_text)
+        });
+        node_counts[n.node_type as usize] += 1;
+        arm_nodes += usize::from(n.arm.is_some());
+        surface_nodes += usize::from(n.surface.is_some());
         if name == Some("Video") {
-            for id in n.bindings.iter() {
-                let b = p.binding(id);
+            for b in n.bindings.iter().map(|id| p.binding(id)) {
                 if b.kind != BindingKind::Prop {
                     continue;
                 }
-                if b.id == crate::vocab::PropId::SemanticTag as u16
+                if b.id == vocab::PropId::SemanticTag as u16
                     && direct(p.code(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
                 {
-                    mapped("node.Audio".into(), 1);
+                    a.count_str("node.Audio", 1, true);
                 }
                 if host != AdmissionHost::UIKit
-                    && b.id == crate::vocab::PropId::Controls as u16
+                    && b.id == vocab::PropId::Controls as u16
                     && literal_value(p, &b) != Some(exact_plan::Value::Bool(false))
                 {
-                    mapped("value.prop.controls".into(), 1);
+                    a.count_str("value.prop.controls", 1, true);
                 }
             }
         }
         #[cfg(exact_native)]
         if SELECT & PROPERTY_WORDS != 0 && name == Some("TextInput") {
             for id in n.bindings.iter() {
-                if bindings[id.0 as usize].literal.is_some()
+                if bindings[slot(id)].literal.is_some()
                     && native_tables::unsupported_field_type(p, &p.binding(id)).is_some()
                 {
-                    mapped("value.prop.type".into(), 1);
+                    a.count_str("value.prop.type", 1, true);
                 }
             }
         }
-        mapped(key, 1);
-        mapped("nodes.arm".into(), usize::from(n.arm.is_some()));
-        if !theme::contextual(links) {
-            mapped("nodes.surface".into(), usize::from(n.surface.is_some()));
-        }
         if clips.is_none() && sites::needs_clips(p, &n) {
-            mapped("layout.clips-unlinked".into(), 1);
+            a.count_str("layout.clips-unlinked", 1, true);
         }
         // The scene clips a node on both axes or neither.
         if name == Some("ScrollView") || SELECT & LISTS != 0 && name == Some("List") {
             let [x, y] = sites::axes(clips, p, &n);
             if x != y {
-                mapped("layout.overflow-axis".into(), 1);
+                a.count_str("layout.overflow-axis", 1, true);
             }
         }
         // The core sizes native buttons, progress indicators, and form control marks from
         // schema metrics (`LLP 1069.001`).
-        let button = sites::button(p, &n);
-        let progress = sites::progress(p, &n).is_some();
-        let form_control = sites::form_control(p, &n).is_some();
-        sites::timed_progress(p, &n, &mut mapped);
-        let button_box = sites::button_box(p, &n);
-        if name == Some("Control") && !button && !progress && !form_control && !controls() {
-            mapped("layout.control-metrics".into(), 1);
-        }
+        let (button, button_box) = match name {
+            Some("Control") => {
+                let button = sites::button(p, &n);
+                sites::timed_progress(p, &n, &mut |key, count| a.count(key, count, true));
+                if !button
+                    && sites::progress(p, &n).is_none()
+                    && sites::form_control(p, &n).is_none()
+                    && !controls()
+                {
+                    a.count_str("layout.control-metrics", 1, true);
+                }
+                (button, false)
+            }
+            Some("Pressable") => (false, sites::button_box(p, &n)),
+            _ => (false, false),
+        };
         for h in n.handlers.iter().map(|id| p.handler(id)) {
-            if h.event == exact_plan::EventKind::Drop
-                && !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                    b.kind == BindingKind::Prop
-                        && catalog::name(catalog::PROPS, b.id) == Some("dropAccept")
-                })
-            {
-                mapped("handlers.drop-target".into(), 1);
-            }
-            if h.event == exact_plan::EventKind::Submit
-                && lookup("handlers.event.submit").is_some()
-                && name != Some("NativeView")
-                && (name != Some("TextInput")
-                    || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                        b.kind == BindingKind::Prop
-                            && catalog::name(catalog::PROPS, b.id) == Some("semanticTag")
-                            && direct(p.code(b.expr), Opcode::Str)
-                                .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
-                    }))
-            {
-                mapped("handlers.submit-target".into(), 1);
-            }
-            if h.event == exact_plan::EventKind::Error
-                && lookup("handlers.event.error").is_some()
-                && name != Some("Image")
-            {
-                mapped("handlers.error-target".into(), 1);
-            }
-            if h.event == exact_plan::EventKind::Refresh
-                && lookup("handlers.event.refresh").is_some()
-                && !is_refresh_owner(n.node_type)
-            {
-                mapped("handlers.refresh-target".into(), 1);
+            use exact_plan::EventKind as E;
+            match h.event {
+                E::Drop
+                    if !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
+                        b.kind == BindingKind::Prop && b.id == vocab::PropId::DropAccept as u16
+                    }) =>
+                {
+                    a.count_str("handlers.drop-target", 1, true);
+                }
+                E::Submit
+                    if has_submit
+                        && name != Some("NativeView")
+                        && (name != Some("TextInput")
+                            || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
+                                b.kind == BindingKind::Prop
+                                    && b.id == vocab::PropId::SemanticTag as u16
+                                    && direct(p.code(b.expr), Opcode::Str)
+                                        .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
+                            })) =>
+                {
+                    a.count_str("handlers.submit-target", 1, true);
+                }
+                E::Error if has_error && name != Some("Image") => {
+                    a.count_str("handlers.error-target", 1, true);
+                }
+                E::Refresh if has_refresh && !is_refresh_owner(n.node_type) => {
+                    a.count_str("handlers.refresh-target", 1, true);
+                }
+                _ => {}
             }
         }
-        if !is_refresh_owner(n.node_type) && node_binds_refreshing(p, &n) {
-            mapped("prop.refreshing-target".into(), 1);
+        if has_refreshing && !is_refresh_owner(n.node_type) && node_binds_refreshing(p, &n) {
+            a.count_str("prop.refreshing-target", 1, true);
         }
+        let is_text_literal = |id| {
+            matches!(
+                bindings[slot(id)].literal,
+                Some(translate::Binding::Text(_))
+            )
+        };
         let kind = BoxKind {
-            plain_text: name == Some("Text")
-                && n.bindings.iter().any(|id| {
-                    matches!(
-                        bindings[id.0 as usize].literal,
-                        Some(translate::Binding::Text(_))
-                    )
-                }),
+            plain_text: name == Some("Text") && n.bindings.iter().any(is_text_literal),
             text,
             button,
             button_box,
@@ -1077,28 +1078,23 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             metadata: name == Some("Head"),
         };
         if kind.button_box && links.product.is_some_and(|g| !g.buttons) {
-            mapped("layout.button-frame-unlinked".into(), 1);
+            a.count_str("layout.button-frame-unlinked", 1, true);
         }
         let mut offset_basis = None;
         let declarations = n.bindings.iter().map(|id| {
-            let checked = &bindings[id.0 as usize];
-            let binding = p.binding(id);
-            let value = match &checked.literal {
-                Some(translate::Binding::Style(_, v) | translate::Binding::Linked(_, v)) => {
-                    Some(*v)
-                }
+            let checked = &bindings[slot(id)];
+            let value = match checked.literal {
+                Some(translate::Binding::Style(_, v) | translate::Binding::Linked(_, v)) => Some(v),
                 _ => None,
             };
             BindingUse {
-                name: checked.name,
+                name: &rules.by_index(checked.rule_idx).0,
                 computed: matches!(
                     checked.rule,
                     Some(Lower::Style(_) | Lower::Paint(_) | Lower::PlaceholderColour)
                 )
                 .then_some(checked.literal.is_none()),
-                computed_block_offset: SELECT & BOUND_STYLE != 0
-                    && checked.computed
-                    && style_selection::percent_block_offset::<SELECT>(p, &binding, styles)
+                computed_block_offset: checked.percent_block_offset
                     && !offsets.as_mut().is_some_and(|(proof, parse, bases)| {
                         *offset_basis.get_or_insert_with(|| {
                             let terminal = links.style_column == Some(StyleColumn::Terminal);
@@ -1107,7 +1103,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     }),
                 style: checked.rule.and_then(|r| r.style()).map(|p| (p, value)),
                 text: matches!(checked.rule, Some(Lower::Property(support::Field::Text))),
-                written: binding.written,
+                written: p.binding(id).written,
             }
         });
         let layout_parent = parent(&n);
@@ -1116,7 +1112,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if regional_description && key == "style-binding.duplicate-computed" {
                 duplicate_layout = true;
             }
-            mapped(key, 1)
+            a.count(key, 1, true);
         });
         #[cfg(not(exact_core_no_std))]
         let mut rotation = None;
@@ -1125,69 +1121,67 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             && is_leaf(i)
             && matches!(name, Some("Text" | "Image" | "View" | "Pressable"));
         for id in n.bindings.iter() {
+            let checked = &bindings[slot(id)];
+            box_style.fixed_border_colours =
+                (box_style.fixed_border_colours & !(checked.border >> 4)) | (checked.border & 0x0f);
+            if !checked.node_check {
+                continue;
+            }
             use vocab::StyleId;
             let b = p.binding(id);
-            let is_style =
-                |property: StyleId| b.kind == BindingKind::Style && b.id == property as u16;
-            let location = AdmissionSite::NodeBinding(exact_plan::NodesId(i as u32), id);
-            let mut refuse = |at, key: String| {
-                site(at, &key);
-                mapped(key, 1);
+            let bname = &rules.by_index(checked.rule_idx).0;
+            let is_style = |prop: StyleId| b.kind == BindingKind::Style && b.id == prop as u16;
+            let location = AdmissionSite::NodeBinding(node_id, id);
+            let mut mark = |at, key: &str, count: bool| {
+                site(at, key);
+                a.count_str(key, usize::from(count), true);
             };
             #[cfg(any(not(exact_core_product), exact_button_metrics))]
-            if is_style(StyleId::ControlSize)
-                && native_tables::uikit_scene(host, links.style_column)
-                && !sites::button_sizing(p, &n, &b)
-            {
-                refuse(location, "value.style.control_size".into());
+            if is_style(StyleId::ControlSize) && uikit && !sites::button_sizing(p, &n, &b) {
+                mark(location, "value.style.control_size", true);
             }
             if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
-                refuse(location, "value.style.clip_rule".into());
+                mark(location, "value.style.clip_rule", true);
             }
             if (is_style(StyleId::FieldSizing) || is_style(StyleId::Resize))
-                && bindings[id.0 as usize].rule.is_some()
+                && checked.rule.is_some()
                 && !sites::editor_sizing(p, &n, &b)
             {
-                refuse(location, format!("value.{}", bindings[id.0 as usize].name));
+                mark(location, &format!("value.{bname}"), true);
             }
-            if bindings[id.0 as usize].check_press_target
+            if checked.check_press_target
                 && (name != Some("Text") || crate::has_press_action(p, &n))
             {
-                refuse(location, "value.style.press_haptic".into());
+                mark(location, "value.style.press_haptic", true);
             }
             if is_style(StyleId::FlexDirection)
                 && matches!(name, Some("ScrollView" | "List"))
                 && sites::reverses_scroll(p, &b)
             {
-                let key = exact_core::layout_seam::LayoutRefusalKey::ReverseScroll;
-                refuse(location, key.key().into());
+                mark(location, ReverseScroll.key(), true);
             }
             if name != Some("View") && is_style(StyleId::BackgroundImage) {
-                refuse(location, "value.style.background_image".into());
+                mark(location, "value.style.background_image", true);
             }
             #[cfg(not(exact_core_no_std))]
             if android_motion {
                 if let Some(key) = presentation::android_motion_refusal(p, &b, painted_leaf) {
-                    refuse(AdmissionSite::Binding(id), key.into());
+                    mark(AdmissionSite::Binding(id), key, true);
                 }
             }
             #[cfg(not(exact_core_no_std))]
             if let Some(check) = rotations.filter(|_| {
                 uikit
                     && b.kind == BindingKind::Prop
-                    && b.id == exact_schema::PropId::TransformDragFor as u16
+                    && b.id == vocab::PropId::TransformDragFor as u16
             }) {
                 let failure = match check.photo {
-                    Some(photo) => photo(p, exact_plan::NodesId(i as u32)).map(|(node, angle)| {
-                        (
-                            AdmissionSite::NodeBinding(node, angle),
-                            "value.style.rotate",
-                        )
-                    }),
+                    Some(photo) => photo(p, node_id)
+                        .map(|(n, b)| (AdmissionSite::NodeBinding(n, b), "value.style.rotate")),
                     None => Some((location, "style.value-unlinked")),
                 };
                 if let Some((at, key)) = failure {
-                    refuse(at, key.into());
+                    mark(at, key, true);
                 }
             }
             #[cfg(not(exact_core_no_std))]
@@ -1197,7 +1191,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     !*rotation.get_or_insert_with(|| (check.node)(p, &n, host))
                 })
             {
-                refuse(location, format!("value.{}", bindings[id.0 as usize].name));
+                mark(location, &format!("value.{bname}"), true);
             }
             #[cfg(not(exact_core_no_std))]
             if is_style(StyleId::TransformOrigin)
@@ -1206,33 +1200,24 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         .and_then(|unit| unit.paint?.scale_origin)
                         .is_some_and(|check| check(p, &n, &b)))
             {
-                refuse(location, "value.style.transform_origin".into());
+                mark(location, "value.style.transform_origin", true);
             }
             // A container declaration needs inherited invalidation on all its symbol descendants.
             if name != Some("Image")
                 && (is_style(StyleId::SymbolRendering) || is_style(StyleId::SymbolPalette))
             {
-                refuse(location, format!("value.{}", bindings[id.0 as usize].name));
+                mark(location, &format!("value.{bname}"), true);
             }
             // Several nodes can share a binding. Report its missing link once.
-            if let Some(gap) = bindings[id.0 as usize].refused_axis.take() {
+            if let Some(key) = refused_axes.remove(&id) {
                 if controls() {
-                    site(AdmissionSite::Binding(id), "style-binding.computed");
+                    mark(AdmissionSite::Binding(id), "style-binding.computed", false);
                     refused_layout += 1;
                 } else {
-                    let key = match gap {
-                        AxisGap::MissingStyles => "style.unlinked",
-                        AxisGap::Open => binding_gap(false, false),
-                        AxisGap::Closed => binding_gap(false, true),
-                    };
-                    site(AdmissionSite::Binding(id), key);
-                    mapped(key.into(), 1);
+                    mark(AdmissionSite::Binding(id), key, true);
                 }
             }
-            if SELECT & BOUND_STYLE != 0
-                && bindings[id.0 as usize].computed
-                && is_style(StyleId::OverflowX)
-            {
+            if SELECT & BOUND_STYLE != 0 && checked.computed && is_style(StyleId::OverflowX) {
                 // A scroll view can be a cell even when no list binds its own axis.
                 // Native frames omit the end padding the list adds at mount.
                 let list_parent = || {
@@ -1250,43 +1235,33 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             !horizontal_ports.get_or_insert_with(|| check(p, &children))[i]
                         })
                 {
-                    site(location, "style-binding.computed");
+                    mark(location, "style-binding.computed", false);
                     refused_layout += 1;
                 }
             }
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
-                && bindings[id.0 as usize].rule.is_some()
+                && checked.rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
-                && !(native_tables::uikit_scene(host, links.style_column)
-                    && selectable_group(p, exact_plan::NodesId(i as u32), &b))
+                && !(uikit && selectable_group(p, node_id, &b))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
-                && !((host == AdmissionHost::AppKit
-                    || native_tables::uikit_scene(host, links.style_column))
+                && !((host == AdmissionHost::AppKit || uikit)
                     && selection_binding(p, &b)
-                    && selectable_text::<SELECT>(p, exact_plan::NodesId(i as u32))
+                    && selectable_text::<SELECT>(p, node_id)
                     && is_leaf(i)
-                    && sites::native_paragraph(p, exact_plan::NodesId(i as u32), &mut glyph_sites))
+                    && sites::native_paragraph(p, node_id, &mut glyph_sites))
             {
-                let key = format!("value.{}", bindings[id.0 as usize].name);
-                site(location, &key);
-                mapped(key, 1);
+                mark(location, &format!("value.{bname}"), true);
             }
-            let CheckedBinding {
-                computed,
-                themed_display,
-                block_choice,
-                ..
-            } = bindings[id.0 as usize];
-            if SELECT & BOUND_STYLE != 0 && computed && b.kind == BindingKind::Style {
+            if SELECT & BOUND_STYLE != 0 && checked.computed && b.kind == BindingKind::Style {
                 let grid = b.id == StyleId::GridTemplateColumns as u16;
                 let display = b.id == StyleId::Display as u16;
                 // The block reader checks its own narrower set of root guards and theme names.
                 if display
-                    && block_choice.is_none()
-                    && ((themed_display && in_region(n))
+                    && checked.block_choice.is_none()
+                    && ((checked.themed_display && in_region(n))
                         || !display_scope.is_some_and(|check| check(&mut scope, &n, &b)))
                 {
-                    site(location, "style-binding.computed");
+                    mark(location, "style-binding.computed", false);
                     refused_layout += 1;
                 }
                 if (grid || display)
@@ -1295,7 +1270,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         other != id && row.kind == b.kind && row.id == b.id
                     })
                 {
-                    site(location, "style-binding.duplicate-computed");
+                    mark(location, "style-binding.duplicate-computed", false);
                     duplicate_layout = true;
                 }
                 if grid {
@@ -1306,94 +1281,73 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             if owner.is_some_and(|id| {
                                 !grid_guard.is_some_and(|check| check(p, n.arm, id))
                             }) {
-                                site(location, "style-binding.computed");
+                                mark(location, "style-binding.computed", false);
                                 refused_layout += 1;
                             }
                         }
                     });
                 }
             }
-            if let Some(translate::Binding::Paint(paint::PaintField::Border(side), is_current)) =
-                bindings[id.0 as usize].literal
+            if SELECT & links.property_mask & HIDDEN_TEXT != 0
+                && visibility::declaration(&b)
+                && (!visibility::hidden_label(p, &n) || !is_leaf(i))
             {
-                if is_current {
-                    box_style.fixed_border_colours &= !(1 << side);
-                } else {
-                    box_style.fixed_border_colours |= 1 << side;
-                }
-            } else if SELECT & BOUND_STYLE != 0 && computed && b.kind == BindingKind::Style {
-                if let Some((unit, paint::PaintField::Border(side))) = styles.zip(
-                    StyleId::from_bit(u32::from(b.id)).and_then(|sid| paint::field(sid.name())),
-                ) {
-                    let all_explicit = code::guarded_values::<SELECT>(p, &b, |v| {
-                        matches!(
-                            (unit.parse)(p, &b, &v),
-                            Some(Declaration::Paint(op))
-                                if !matches!(op.value, paint::PaintValue::Current)
-                        )
-                        .then_some(())
-                    })
-                    .is_some()
-                        || (code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_none()
-                            && unit.prepare(p, &b, true).is_some());
-                    if all_explicit {
-                        box_style.fixed_border_colours |= 1 << side;
-                    }
-                }
-            }
-            if SELECT & links.property_mask & HIDDEN_TEXT != 0 && visibility::declaration(&b) {
-                if !visibility::hidden_label(p, &n) || !is_leaf(i) {
-                    let key = format!("value.{}", support::VISIBILITY_KEY);
-                    site(location, &key);
-                    mapped(key, 1);
-                }
+                mark(
+                    location,
+                    &format!("value.{}", support::VISIBILITY_KEY),
+                    true,
+                );
             }
         }
-        boxes.push(box_style);
+        boxes.push(box_style.for_tree(SELECT & VIEWPORT_MINIMA != 0));
     }
-    let layout_parent = |i: usize| {
-        let n = p.node(exact_plan::NodesId(i as u32));
-        parent(&n).map(|id| id.0 as usize)
-    };
+    for (ty, count) in node_counts.into_iter().enumerate() {
+        if count != 0 {
+            a.count(ordinal("node", catalog::NODES, ty as u16), count, true);
+        }
+    }
+    a.count_str("nodes.arm", arm_nodes, true);
+    if !theme::contextual(links) {
+        a.count_str("nodes.surface", surface_nodes, true);
+    }
+    let node = |i: usize| p.node(exact_plan::NodesId(i as u32));
+    let layout_parent = |i| parent(&node(i)).map(|n| n.0 as usize);
     let zero_minima = style_selection::positioned_gaps::<SELECT>(
         p,
         links,
         &boxes,
         &children,
         layout_parent,
-        |key| mapped(key.into(), 1),
+        |key| a.count_str(key, 1, true),
     );
     if missing_stacking {
-        mapped(style_selection::paint_order_key::<SELECT>(links).into(), 1);
+        a.count_str(style_selection::paint_order_key::<SELECT>(links), 1, true);
     }
     // Keep the ordinary refusal separate so products without the caption check
     // share the existing row lookup and link none of the alignment proof.
     if SELECT & CENTERED_CAPTION == 0 {
         caption_gaps(&boxes, layout_parent, |_, _| {
-            mapped("layout.button-text-direction".into(), 1)
+            a.count_str("layout.button-text-direction", 1, true)
         });
     }
     style_selection::solver_gaps(p, styles, &boxes, layout_parent, |key| {
-        mapped(key.into(), 1)
+        a.count_str(key, 1, true)
     });
     tree_gaps(
         &boxes,
-        |i| {
-            p.node(exact_plan::NodesId(i as u32))
-                .parent
-                .map(|n| n.0 as usize)
-        },
+        |i| node(i).parent.map(|n| n.0 as usize),
         p.regions
             .iter()
             .filter_map(|r| r.parent.map(|n| n.0 as usize)),
         cfg!(not(any(target_os = "ios", exact_no_scene_colours)))
             && links.style_column != Some(StyleColumn::Ios)
             && links.property_mask & LITERAL_COLOURS == 0,
-        |key| mapped(key.into(), 1),
+        |key| a.count_str(key, 1, true),
     );
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
-            || (host == AdmissionHost::AppKit
+            || ((host == AdmissionHost::AppKit
+                || native_tables::uikit_scene(host, links.style_column))
                 && key == "command.stopPropagation"
                 && code::non_key_stop(p))
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
@@ -1402,38 +1356,32 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
     }
     if let Some(check) = block_guard.filter(|_| has_block) {
-        let choice = |id: exact_plan::BindingsId| bindings[id.0 as usize].block_choice;
+        let choice = |id: exact_plan::BindingsId| bindings[slot(id)].block_choice;
         check(p, &choice, links.style_column, &mut |id| {
             site(AdmissionSite::Binding(id), "style-binding.computed");
             refused_layout += 1;
         });
     }
     // Count unproved bindings and panels even when host controls supply the style rows.
-    if refused_layout != 0 {
-        a.count("style-binding.computed".into(), refused_layout, false);
-    }
+    a.count_str("style-binding.computed", refused_layout, false);
     // Mount selects windows from SELECT even when a controls host masks them.
     if const { SELECT & WINDOWS != 0 && SELECT & COMPONENTS != 0 } && !p.component_slots.is_empty()
     {
         let mut filled = alloc::collections::BTreeSet::new();
         let windows = lists::window_arms(p, theme::contextual(links), &mut filled);
-        for slot in p.component_slots.iter() {
-            let Some(list) = slot
+        for slot in &p.component_slots {
+            if let Some(list) = slot
                 .arm
                 .and_then(|a| windows.get(a.0 as usize).copied().flatten())
-            else {
-                continue;
-            };
-            if filled.contains(&slot.def) {
+                .filter(|_| filled.contains(&slot.def))
+            {
                 site(AdmissionSite::Node(list), "list.window-slot");
-                a.count("list.window-slot".into(), 1, false);
+                a.count_str("list.window-slot", 1, false);
             }
         }
     }
     // Only unproved children count as missing. The generator also needs the proved uses.
-    if zero_minima != 0 {
-        a.count(POSITIONED_VIEWPORT_GEOMETRY.into(), zero_minima, true);
-    }
+    a.count_str(POSITIONED_VIEWPORT_GEOMETRY, zero_minima, true);
     if SELECT & CENTERED_CAPTION != 0 {
         caption_gaps(&boxes, layout_parent, |button, text| {
             let centered = links.property_mask & CENTERED_CAPTION != 0
@@ -1441,9 +1389,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && fixed_children(button, 1)
                 && is_leaf(text)
                 && style_selection::centered_caption(p, button, text, |id| {
-                    bindings[id.0 as usize].literal.as_ref()
+                    bindings[slot(id)].literal.as_ref()
                 });
-            a.count("layout.button-text-direction".into(), 1, centered);
+            a.count_str("layout.button-text-direction", 1, centered);
         });
     }
     if let Some((proof, _, bases)) = offsets {
@@ -1454,23 +1402,16 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(
-            p,
-            native_tables::uikit_scene(host, links.style_column),
-            &mut a,
-        );
+        native.admit(p, apple, &mut a);
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
     if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
     {
         for node in p.nodes.iter() {
-            for b in node
-                .bindings
-                .iter()
-                .map(|id| p.binding(id))
-                .filter(|b| b.kind == BindingKind::Prop)
-            {
-                native_tables::check_sheet(p, &node, &b, host == AdmissionHost::UIKit, &mut a);
+            for b in node.bindings.iter().map(|id| p.binding(id)) {
+                if b.kind == BindingKind::Prop {
+                    native_tables::check_sheet(p, &node, &b, apple, &mut a);
+                }
             }
         }
     }
@@ -1479,20 +1420,58 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         && needs_failure_records(&a.used)
         && links.fetches.is_some_and(|fetch| fetch.failure.is_none())
     {
-        a.count("fetches.failure-unlinked".into(), 1, false);
+        a.count_str("fetches.failure-unlinked", 1, false);
     }
     if (SELECT & STATEFUL == 0 || links.product.is_some())
         && needs_session(p, &a.used, links.opcodes)
     {
         if SELECT & STATEFUL == 0 {
-            a.count("evaluator.unlinked".into(), 1, false);
+            a.count_str("evaluator.unlinked", 1, false);
         } else if links.product.is_some() && a.missing.is_empty() {
-            p.each_code(&mut |row| {
-                if row.len != 0 && (links.body)(p.code(row)).is_err() {
-                    a.count("evaluator.body-unlinked".into(), 1, false);
+            for (offset, len, count) in code_counts.iter_pairs() {
+                if len != 0 && (links.body)(p.code(exact_plan::Code { offset, len })).is_err() {
+                    a.count_str("evaluator.body-unlinked", count, false);
                 }
-            });
+            }
         }
     }
     Ok(state::delivered::admitted::<SELECT>(p, &links, a))
+}
+
+fn needs_node_check<const SELECT: u32>(
+    p: &Plan,
+    b: &exact_plan::BindingsRow,
+    rule: Option<Lower>,
+    computed: bool,
+) -> bool {
+    use vocab::StyleId as S;
+    if b.kind == BindingKind::Prop {
+        return b.id == vocab::PropId::TransformDragFor as u16;
+    }
+    const FIXED: &[S] = &[
+        S::ControlSize,
+        S::ClipRule,
+        S::FieldSizing,
+        S::Resize,
+        S::BackgroundImage,
+        S::TransformOrigin,
+        S::SymbolRendering,
+        S::SymbolPalette,
+        S::Rotate,
+        S::RotateAxis,
+        S::LayoutTransition,
+    ];
+    match S::from_bit(u32::from(b.id)) {
+        Some(s) if FIXED.contains(&s) => true,
+        Some(S::FlexDirection) => sites::reverses_scroll(p, b),
+        Some(S::OverflowX | S::GridTemplateColumns | S::Display) => {
+            SELECT & BOUND_STYLE != 0 && computed
+        }
+        _ => {
+            (const { SELECT & support::PLAIN_TEXT_NONE != 0 }
+                && rule.is_some()
+                && support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id))
+                || (SELECT & HIDDEN_TEXT != 0 && visibility::declaration(b))
+        }
+    }
 }

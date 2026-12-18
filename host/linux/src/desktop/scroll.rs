@@ -231,17 +231,27 @@ struct Pin {
 }
 
 impl Pin {
-    fn inset(&self, field: &Widget, layer: &Layer, x: f32, y: f32) -> Option<f32> {
+    fn inset(
+        &self,
+        field: &Widget,
+        layer: &Layer,
+        span: std::ops::Range<f32>,
+        y: f32,
+    ) -> Option<f32> {
         let header = self.widget.upgrade()?;
-        if !header.is_mapped() || header.opacity() == 0. || field.is_ancestor(&header) {
+        if !header.is_mapped()
+            || header.opacity() == 0.
+            || *field == header
+            || field.is_ancestor(&header)
+        {
             return None;
         }
         let bounds = header.compute_bounds(layer)?;
         let h = bounds.height();
-        // Reserve space only where the heading can pass over this line.
+        // The heading can cover any part of the control or insertion point.
         let start = self.sticky.top + h;
-        (x >= bounds.x()
-            && x < bounds.x() + bounds.width()
+        (span.end > bounds.x()
+            && span.start < bounds.x() + bounds.width()
             && y >= start
             && y < start + self.sticky.travel)
             .then_some(h)
@@ -444,7 +454,7 @@ fn insertion_line(view: &gtk4::TextView) -> (i32, i32, i32) {
 
 fn reveal_caret(field: &Widget, context: Option<&gtk4::IMContext>) {
     let mut marked = None;
-    let (at, height) = if let Some(text) = field.downcast_ref::<gtk4::Text>() {
+    let area = if let Some(text) = field.downcast_ref::<gtk4::Text>() {
         let start = text.position() as usize;
         let at = |pos| text.compute_cursor_extents(pos).0;
         let cursor = if let Some(context) = context {
@@ -463,31 +473,57 @@ fn reveal_caret(field: &Widget, context: Option<&gtk4::IMContext>) {
             .and_downcast::<Entry>()
             .and_then(|entry| entry.compute_bounds(field))
             .unwrap_or(cursor);
-        (graphene::Point::new(x, frame.y()), frame.height())
+        graphene::Rect::new(x, frame.y(), 1., frame.height())
     } else if let Some(view) = field.downcast_ref::<gtk4::TextView>() {
         // Keep the same clearance under the heading as at the start of the view.
         let (x, y, height) = insertion_line(view);
         let margin = view.top_margin().min(y).max(0);
-        (
-            graphene::Point::new(x as f32, (y - margin) as f32),
-            (height + margin) as f32,
-        )
+        graphene::Rect::new(x as f32, (y - margin) as f32, 1., (height + margin) as f32)
     } else {
         return;
     };
-    let (mut dx, mut dy) = (0., 0.);
-    for layer in layers(field) {
-        let rows = &layer.imp().rows;
-        let Some(point) = field.compute_point(&layer, &at) else {
+    reveal_area(field, area, marked);
+}
+
+pub(super) fn reveal_keyboard_focus(window: &Window) {
+    let Some(widget) = gtk4::prelude::GtkWindowExt::focus(window) else {
+        return;
+    };
+    // Let GTK handle ordinary viewports. Wait for focus to settle so a
+    // second move cannot pull a previous control back into view.
+    if !layers(&widget).any(|layer| !layer.imp().rows.pins.borrow().is_empty()) {
+        return;
+    }
+    let weak = widget.downgrade();
+    glib::idle_add_local_once(move || {
+        let Some(widget) = weak
+            .upgrade()
+            .filter(|w| w.has_visible_focus() && w.is_mapped())
+        else {
             return;
         };
-        let x = point.x() + dx;
-        let y = point.y() + dy;
+        if let Some(bounds) = widget.compute_bounds(&widget) {
+            reveal_area(&widget, bounds, None);
+        }
+    });
+}
+
+fn reveal_area(field: &Widget, area: graphene::Rect, marked: Option<(f32, f32)>) {
+    let at = area.top_left();
+    let height = area.height();
+    let mut child = field.clone();
+    let mut cursor = at;
+    for layer in layers(field) {
+        let rows = &layer.imp().rows;
+        let Some(point) = child.compute_point(&layer, &cursor) else {
+            return;
+        };
+        let (x, y) = (point.x(), point.y());
         let inset = rows
             .pins
             .borrow()
             .iter()
-            .filter_map(|pin| pin.inset(field, &layer, x, y))
+            .filter_map(|pin| pin.inset(field, &layer, x..x + area.width(), y))
             .fold(0., f32::max);
         let Some(port) = layer
             .ancestor(Viewport::static_type())
@@ -495,32 +531,33 @@ fn reveal_caret(field: &Widget, context: Option<&gtk4::IMContext>) {
         else {
             return;
         };
-        // Until GTK allocates again an enclosing port sees the old
-        // transform. Account for the distance the displayed rows moved,
-        // even while a pending list refill holds them at a spacer.
-        if let Some(axis) = port.vadjustment() {
-            let before = rows.visible(&axis);
-            fit(&port, &axis, y - inset, y + height);
-            dy += (before - rows.visible(&axis)) as f32;
+        let (Some(horizontal), Some(vertical)) = (port.hadjustment(), port.vadjustment()) else {
+            return;
+        };
+        fit(&port, &vertical, y - inset, y + height);
+        let left = x - at.x();
+        let width = field.width() as f32;
+        if f64::from(width) <= horizontal.page_size() {
+            fit(&port, &horizontal, left, left + width);
+        } else {
+            // Leave room on both sides of the caret at fractional scales.
+            let page = horizontal.page_size() as f32;
+            let (a, b) = marked
+                .map(|(a, b)| (left + a.min(at.x()), left + b.max(at.x())))
+                .filter(|(a, b)| b - a + 1. <= page)
+                .unwrap_or((x, x));
+            let pad = ((page - (b - a) - 1.) / 2.).clamp(0., 8.);
+            fit(&port, &horizontal, a - pad, b + 1. + pad);
         }
-        if let Some(axis) = port.hadjustment() {
-            let before = axis.value();
-            let left = x - at.x();
-            let width = field.width() as f32;
-            if f64::from(width) <= axis.page_size() {
-                fit(&port, &axis, left, left + width);
-            } else {
-                // Leave room on both sides of the caret at fractional scales.
-                let page = axis.page_size() as f32;
-                let (a, b) = marked
-                    .map(|(a, b)| (left + a.min(at.x()), left + b.max(at.x())))
-                    .filter(|(a, b)| b - a + 1. <= page)
-                    .unwrap_or((x, x));
-                let pad = ((page - (b - a) - 1.) / 2.).clamp(0., 8.);
-                fit(&port, &axis, a - pad, b + 1. + pad);
-            }
-            dx += (before - axis.value()) as f32;
-        }
+
+        // An adjustment can change before GTK allocates the new frame.
+        // Carry the displayed point through each enclosing viewport,
+        // including the shift that holds mounted rows during a refill.
+        cursor = graphene::Point::new(
+            x - horizontal.value().trunc() as f32,
+            y - rows.visible(&vertical).trunc() as f32,
+        );
+        child = port.upcast();
     }
 }
 
@@ -531,10 +568,10 @@ fn fit(port: &Viewport, axis: &Adjustment, start: f32, end: f32) {
         .max(f64::from(end).ceil() - axis.page_size());
     if next != scroll {
         stop_kinetic(port);
-        // Setting the value cancels the viewport's focus animation.
-        // Clamping the page lets its next tick hide the caret again.
-        axis.set_value(next);
     }
+    // GTK can be animating a wide field towards its far edge.
+    // Setting even the current value cancels that pending move.
+    axis.set_value(next);
 }
 
 fn stop_kinetic(port: &Viewport) {

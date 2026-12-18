@@ -50,15 +50,11 @@ extension SceneNativeViewContainer {
   (view as? SceneNativeViewContainer)?.teardown()
 }
 
-@MainActor func closeMacNativeViews(_ host: SessionView) {
-  host.disposeAllNativeViews()
-}
-
 extension SessionView {
   // A newer revision can replace the node before the first apply unwinds.
   func deferNativeView(_ container: SceneNativeViewContainer, _ id: UInt32) {
     let nonce = container.nonce
-    DispatchQueue.main.async { [weak self, weak container] in
+    queueNativeViewTurn(AppModuleHost.attached(to: self)) { [weak self, weak container] in
       guard let self, !retired, firstFrameTime != nil, let container,
         container.nonce == nonce, views[id] === container
       else { return }
@@ -77,7 +73,7 @@ extension SessionView {
       let generation = snapshot?.node(nodeId)?.generation
     else { return }
     let nonce = container.nonce
-    DispatchQueue.main.async { [weak self, weak container] in
+    queueNativeViewTurn(AppModuleHost.attached(to: self)) { [weak self, weak container] in
       guard let self, !retired, let container, container.nonce == nonce else { return }
       flushPendingFocusOut()
       guard container.nonce == nonce, views[nodeId] === container else { return }

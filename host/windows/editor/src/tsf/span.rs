@@ -154,10 +154,7 @@ impl Store {
                 .select(range.clone())
                 .map_err(position)?;
             self.stop_group();
-            self.style.set(caret());
-            self.trailing.set(false);
-            self.column.take();
-            self.reveal.set(Reveal::Caret);
+            self.place_caret(caret());
             self.notify(None, before != range)
         })
     }

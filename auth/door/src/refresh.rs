@@ -252,6 +252,10 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
     /// the store's lease.
     pub fn take_refresh(&mut self) -> Vec<RefreshWork> {
         self.pump();
+        self.drain_refresh()
+    }
+
+    pub(crate) fn drain_refresh(&mut self) -> Vec<RefreshWork> {
         if self.contended {
             return Vec::new();
         }

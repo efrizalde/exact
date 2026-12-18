@@ -906,6 +906,30 @@ mod canvas_commands;
 #[cfg(exact_apple_canvas)]
 use canvas as exact_engine_selected;
 
+/// Only the immutable bundle can lend bytes past the constructor call.
+/// A delivered plan or a temporary copy still needs its own storage.
+#[doc(hidden)]
+pub fn bundled_plan(bytes: &[u8]) -> Option<&'static [u8]> {
+    #[cfg(any(
+        all(test, not(exact_core_product)),
+        all(exact_host_appkit, exact_core_product, not(exact_core_no_std))
+    ))]
+    {
+        unsafe extern "C" {
+            fn exact_mac_bundled_plan(count: &mut usize) -> *const u8;
+        }
+        let mut count = 0;
+        // SAFETY: The host fills count and returns either null or its permanent
+        // immutable buffer. Borrow from that pointer only on a complete match.
+        let base = unsafe { exact_mac_bundled_plan(&mut count) };
+        if base == bytes.as_ptr() && count == bytes.len() {
+            return Some(unsafe { slice::from_raw_parts(base, count) });
+        }
+    }
+    let _ = bytes;
+    None
+}
+
 #[doc(hidden)]
 pub type CoreEngine = core_product::Interim;
 #[cfg(exact_host_appkit)]

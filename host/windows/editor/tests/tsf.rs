@@ -153,6 +153,38 @@ fn seeded_value_replacement_preserves_a_refused_selection() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn seeded_same_value_separates_backspaces() -> Result<()> {
+    let mut doc = field().projection("a🦊bc").unwrap();
+    doc.select(3..3).unwrap();
+    let store = Store::new(HWND::default(), doc);
+    store.enable_history();
+    let b = store.track(Some(3..4))?;
+    store.delete(false)?;
+    assert_eq!(store.value()?, "abc");
+    assert_eq!(store.selection(), 1..1);
+    store.set_value("abc")?;
+    assert_eq!(store.selection(), 3..3);
+    assert_eq!(store.take_edits().len(), 1);
+
+    store.delete(false)?;
+    assert_eq!(store.value()?, "ab");
+    assert!(store.undo()?);
+    assert_eq!(b.range(), 1..2);
+    assert_eq!(store.value()?, "abc");
+    assert_eq!(store.selection(), 3..3);
+    assert!(store.undo()?);
+    assert_eq!(b.range(), 3..4);
+    assert_eq!(store.value()?, "a🦊bc");
+    assert_eq!(store.selection(), 3..3);
+    assert!(store.redo()?);
+    assert_eq!(store.selection(), 1..1);
+    assert!(store.redo()?);
+    assert_eq!(store.value()?, "ab");
+    assert_eq!(store.selection(), 2..2);
+    Ok(())
+}
+
 fn check(cond: bool) -> Result<()> {
     if !cond {
         return Err(E_UNEXPECTED.into());

@@ -1,5 +1,27 @@
 use super::*;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Visits {
+    serial: u64,
+    pub(super) page: u64,
+    pub(super) active: u64,
+}
+
+impl Visits {
+    pub(super) fn change(&mut self, new_page: bool, modal: bool) {
+        if new_page {
+            self.serial += 1;
+            self.page = self.serial;
+        }
+        self.active = if modal {
+            self.serial += 1;
+            self.serial
+        } else {
+            self.page
+        };
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::desktop) struct Target {
     pub visit: u64,
@@ -56,19 +78,96 @@ pub(in crate::desktop) enum Action {
     Menu(Target, Box<layers::Command>),
     Dismiss(u64, u64, usize),
     #[cfg(feature = "commands")]
+    Files(Box<forms::files::Request>),
+    #[cfg(feature = "commands")]
+    Pick(Target, Arc<Picker>, String),
+    #[cfg(feature = "commands")]
     Choose(Target, u64, Box<exact_core_engine::forms::Choice>),
     #[cfg(feature = "commands")]
     Control(Target, exact_core_engine::forms::ControlEdit),
     #[cfg(feature = "commands")]
     Command(Target, Option<commands::Chord>),
-    Submit(Target),
+    Submit(Target, u64),
     Hover(Target, bool),
     Height(Target, Box<height::Event>),
     Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     FieldKey(Target, String),
+    #[cfg(feature = "origin")]
+    Change(Target, String),
     Editor(Target, u64, bool),
     Edit(Target, u64, String),
     RefreshField(Target),
     End,
+}
+
+// A drawing reload opens another session in the same process. Retire this
+// window's pipe watch with it so no reader waits on behalf of a closed window.
+pub(in crate::desktop) fn watch_parent(
+    fd: std::os::fd::RawFd,
+    quit: futures_channel::mpsc::UnboundedSender<Result<(), String>>,
+) -> glib::Source {
+    use glib::IOCondition;
+    glib::source::unix_fd_source_new(
+        fd,
+        IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
+        None,
+        glib::Priority::DEFAULT,
+        move |_, _| {
+            let _ = quit.unbounded_send(Ok(()));
+            glib::ControlFlow::Break
+        },
+    )
+}
+
+#[cfg(feature = "commands")]
+use {exact_core_engine::forms::Picker, std::sync::Arc};
+
+// A draft survives unrelated paints. Removing or replacing a field retires
+// its identity even if a later frame restores exactly the same value.
+#[cfg(feature = "commands")]
+#[derive(Default)]
+pub(super) struct Pickers(HashMap<Target, Arc<Picker>>);
+
+#[cfg(feature = "commands")]
+impl Pickers {
+    pub(super) fn stage(&mut self, mut controls: Vec<Control>, active: u64) -> Vec<Control> {
+        let previous = std::mem::take(&mut self.0);
+        for c in &mut controls {
+            let Some(picker) = &mut c.picker else {
+                continue;
+            };
+            if c.target.visit != active || !c.enabled || c.hidden || picker.read_only {
+                c.enabled = false;
+                continue;
+            }
+            if let Some(old) = previous.get(&c.target).filter(|old| *old == picker) {
+                *picker = old.clone();
+            }
+            self.0.insert(c.target, picker.clone());
+        }
+        controls
+    }
+
+    pub(super) fn current(&self, target: Target, picker: &Arc<Picker>) -> bool {
+        self.0
+            .get(&target)
+            .is_some_and(|current| Arc::ptr_eq(current, picker))
+    }
+
+    pub(super) fn take(
+        &mut self,
+        target: Target,
+        picker: &Arc<Picker>,
+        text: &str,
+        engine: &exact_core_engine::CoreEngine,
+    ) -> bool {
+        if !self.current(target, picker) {
+            return false;
+        }
+        self.0.remove(&target);
+        picker.value != text
+            && picker.accepts(text)
+            && engine.picker(target.node).as_ref() == Some(picker)
+    }
 }

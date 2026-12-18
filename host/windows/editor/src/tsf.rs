@@ -536,9 +536,7 @@ impl Store {
             doc.align_caret();
         }
         drop(doc);
-        self.style.set(caret());
-        self.trailing.set(false);
-        self.reveal.set(Reveal::Caret);
+        self.place_caret(caret());
         if let Some(edit) = edit {
             self.target.take();
             if let (Some(before), Some(history)) = (before, self.history.borrow_mut().as_mut()) {
@@ -550,9 +548,17 @@ impl Store {
                 );
             }
             self.record_edit(edit);
-            self.column.take();
+        } else {
+            self.stop_group();
         }
         Ok(Some(change))
+    }
+
+    fn place_caret(&self, style: TS_SELECTIONSTYLE) {
+        self.style.set(style);
+        self.trailing.set(false);
+        self.column.take();
+        self.reveal.set(Reveal::Caret);
     }
 
     pub fn navigate(&self, motion: Motion, extend: bool) -> Result<()> {
@@ -876,11 +882,8 @@ impl ITextStoreACP_Impl for Store_Impl {
             .borrow_mut()
             .select(range(selection.acpStart, selection.acpEnd)?)
             .map_err(position)?;
-        self.column.take();
-        self.trailing.set(false);
-        self.reveal.set(Reveal::Caret);
         self.stop_group();
-        self.style.set(selection.style);
+        self.place_caret(selection.style);
         Ok(())
     }
 

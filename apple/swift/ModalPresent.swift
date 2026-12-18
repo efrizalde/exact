@@ -1,5 +1,127 @@
 import UIKit
 
+#if BACK_GUARDS && !NAV_CHROME
+  extension UINavigationItem {
+    var routeBackAction: UIAction? {
+      get { backAction }
+      set { backAction = newValue }
+    }
+  }
+#endif
+
+#if BACK_GUARDS
+  class GuardedNavigationController: UINavigationController {
+    let outlet: UInt32
+
+    init(outlet: UInt32) {
+      self.outlet = outlet
+      super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    private lazy var edge = PopGuard()
+    private lazy var content = PopGuard()
+    private weak var completing: UIViewController?
+
+    func expectCompletion(_ destination: UIViewController?) { completing = destination }
+
+    func consumeCompletion(_ destination: UIViewController) -> Bool {
+      let expected = completing
+      completing = nil
+      return expected === destination
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      // A restored sheet can hide its bar after UIKit has installed the gesture delegates.
+      updatePopGuard()
+    }
+
+    // A replacement hides UIKit's Back button even while the bar is visible.
+    fileprivate var needsPopDelegate: Bool {
+      viewControllers.count > 1
+        && (isNavigationBarHidden || topViewController?.navigationItem.hidesBackButton == true)
+    }
+
+    func updatePopGuard() {
+      let guarded = topViewController?.navigationItem.routeBackAction != nil
+      edge.stack = needsPopDelegate ? self : nil
+      edge.update(interactivePopGestureRecognizer, guarded: guarded || edge.stack != nil)
+      if #available(iOS 26.0, *) {
+        content.stack = edge.stack
+        content.update(
+          interactiveContentPopGestureRecognizer, guarded: guarded || content.stack != nil)
+      }
+    }
+  }
+
+  private final class PopGuard: NSObject, UIGestureRecognizerDelegate {
+    private weak var platform: UIGestureRecognizerDelegate?
+
+    func update(_ recognizer: UIGestureRecognizer?, guarded: Bool) {
+      guard let recognizer else { return }
+      if guarded && recognizer.delegate !== self {
+        platform = recognizer.delegate
+        recognizer.delegate = self
+      } else if !guarded && recognizer.delegate === self {
+        recognizer.delegate = platform
+        platform = nil
+      }
+    }
+
+    weak var stack: GuardedNavigationController?
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      guard let nav = stack, nav.needsPopDelegate,
+        nav.transitionCoordinator == nil, nav.presentedViewController == nil,
+        let item = nav.topViewController?.navigationItem, item.routeBackAction == nil,
+        !item.hidesBackButton || item.leftBarButtonItem?.isEnabled == true
+      else { return false }
+      if gestureRecognizer === nav.interactivePopGestureRecognizer { return true }
+      guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else {
+        return false
+      }
+      let travel = pan.translation(in: view)
+      // UIKit can report rounding noise for translation when recognition starts.
+      let velocity = pan.velocity(in: view)
+      let direction = velocity == .zero ? travel : velocity
+      let forward =
+        view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -direction.x : direction.x
+      // After a cancellation UIKit can ask again before it reports any motion.
+      guard direction == .zero || forward > abs(direction.y) else { return false }
+      let point = pan.location(in: view)
+      var hit = view.hitTest(CGPoint(x: point.x - travel.x, y: point.y - travel.y), with: nil)
+      while let child = hit, child !== view {
+        if child is UISlider || child is UITextField || child is UITextView { return false }
+        if let scroll = child as? UIScrollView, gestureScrollAxes(scroll) & 1 != 0 { return false }
+        hit = child.superview
+      }
+      return true
+    }
+  }
+#endif
+
+/// Configure a newly presented UIKit sheet's detents in ascending order while keeping the
+/// route's first declared detent selected when no runtime override is active.
+@MainActor func configureSheetDetents(
+  _ sheet: UISheetPresentationController,
+  overrideDetents: [UISheetPresentationController.Detent]?,
+  declared: () -> [UISheetPresentationController.Detent]?,
+  declaredInitial: () -> UISheetPresentationController.Detent.Identifier?
+) {
+  var detents = overrideDetents ?? declared() ?? [.medium(), .large()]
+  var initial = overrideDetents == nil ? declaredInitial() : nil
+  // UIKit requires ascending heights; keep the route's first system detent selected.
+  if detents.map(\.identifier) == [.large, .medium] {
+    detents.reverse()
+    initial = initial ?? .large
+  }
+  sheet.detents = detents
+  if let initial { sheet.selectedDetentIdentifier = initial }
+  sheet.prefersGrabberVisible = detents.count > 1
+}
+
 /// Whether `host` can present a modal now: its view is in a window, it is in no presentation
 /// or dismissal, and it presents nothing. Otherwise UIKit declines the presentation and runs no
 /// completion.

@@ -144,10 +144,20 @@ fn decode_line_origins(
 }
 
 pub fn admit_bundle_with_origins(
+    raw: &str,
+    map: &str,
+    inputs: &[&str],
+    grants: GrantedCapabilities,
+) -> Result<(String, bool, AdmitCounts), BuildError> {
+    admit(raw, map, inputs, grants, &Default::default())
+}
+
+fn admit(
     bundle_mjs: &str,
     sourcemap_json: &str,
     immediate_inputs: &[&str],
     grants: GrantedCapabilities,
+    mounts: &crate::snapshot::SourceMounts,
 ) -> Result<(String, bool, AdmitCounts), BuildError> {
     let lines: Vec<&str> = bundle_mjs.split_inclusive('\n').collect();
     let (origins, locs) = decode_line_origins(sourcemap_json, &lines, immediate_inputs)?;
@@ -159,7 +169,12 @@ pub fn admit_bundle_with_origins(
     let (mut i, mut byte_off) = (0, 0);
     let raw_fail = |tag: &str, f: &exact_js_admit::Finding, base: usize| {
         let l = base + f.line.max(1);
-        let loc = locs.get(l.saturating_sub(1)).and_then(|x| x.clone());
+        let mut loc = locs.get(l.saturating_sub(1)).cloned().flatten();
+        if let Some(src) = &mut loc {
+            if let Some((path, _)) = mounts.resolve(&src.file) {
+                src.file = path;
+            }
+        }
         let where_str = match &loc {
             Some(src) => format!(
                 "{}:{}:{} (bundle line {l})",
@@ -388,8 +403,9 @@ pub(crate) fn admit_and_format(
     map: &str,
     inputs: &[&str],
     grants: GrantedCapabilities,
+    mounts: &crate::snapshot::SourceMounts,
 ) -> Result<(BundleSource, bool, AdmitCounts), BuildError> {
-    let (bundle, intl, counts) = admit_bundle_with_origins(raw, map, inputs, grants)?;
+    let (bundle, intl, counts) = admit(raw, map, inputs, grants, mounts)?;
     Ok((format_exports(bundle)?, intl, counts))
 }
 

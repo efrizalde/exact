@@ -6,7 +6,8 @@ license.workspace = true
 publish = false
 
 [features]
-transfers = []
+commands = []
+transfers = ["commands"]
 activities = ["query-clock", "dep:exact-plan-analysis"]
 activity-queries = ["activities"]
 drawing-activities = ["activity-queries"]
