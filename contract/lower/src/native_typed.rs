@@ -22,6 +22,7 @@
 use crate::cx::LowerCx;
 use crate::{err, LowerError, Lowerer};
 use contract_syntax::{Attr, Expr};
+use contract_types::native_view::{cases, check_handler, fits, Mismatch};
 use contract_types::Ty;
 use exact_plan::{ActionsId, Code, EventKind};
 use serde_json::{json, Value as Json};
@@ -42,9 +43,8 @@ pub struct DeclaredView {
     pub required: Vec<String>,
     /// Typed literal defaults for omitted props.
     pub defaults: serde_json::Map<String, Json>,
-    /// Each event beyond the nine every module view sends, with its
-    /// arguments' types.
-    pub events: BTreeMap<String, Vec<String>>,
+    /// Declared events and their argument types.
+    pub events: contract_syntax::ViewEvents,
 }
 
 pub(crate) fn declared(cx: &LowerCx, tag: &str) -> Option<DeclaredView> {
@@ -146,71 +146,6 @@ fn enum_prop(
     ))
 }
 
-/// Whether a value of type `ty` is what declaration `decl` names, as a
-/// prop's value given where the package declares the prop. A declaration
-/// the check does not read (`handle<track>`) admits anything.
-pub(crate) fn fits(decl: &str, ty: &Ty) -> bool {
-    agrees(decl, ty, Flow::Given)
-}
-
-/// Whether an action parameter of type `ty` can hold every value of
-/// declaration `decl`, as a declared event's argument it receives.
-pub(crate) fn receives(ty: &Ty, decl: &str) -> bool {
-    agrees(decl, ty, Flow::Received)
-}
-
-/// Which way a value crosses between Contract and a package's declaration.
-#[derive(Clone, Copy)]
-enum Flow {
-    /// A Contract value of the type, given where the declaration is.
-    Given,
-    /// A value of the declaration, received where the type is.
-    Received,
-}
-
-/// The cases `enum<a|b>` names.
-fn cases(decl: &str) -> Option<Vec<&str>> {
-    let cases = decl.strip_prefix("enum<")?.strip_suffix('>')?;
-    Some(cases.split('|').map(str::trim).collect())
-}
-
-fn agrees(decl: &str, ty: &Ty, flow: Flow) -> bool {
-    let decl = decl.trim();
-    if *ty == Ty::Unknown || decl.starts_with("handle<") {
-        return true;
-    }
-    if let Some(inner) = decl
-        .strip_prefix("option<")
-        .and_then(|d| d.strip_suffix('>'))
-    {
-        return match ty {
-            Ty::Option(t) => agrees(inner, t, flow),
-            t => agrees(inner, t, flow),
-        };
-    }
-    let list = (decl.strip_suffix("[]"))
-        .or_else(|| decl.strip_prefix("list<").and_then(|d| d.strip_suffix('>')));
-    if let Some(inner) = list {
-        return matches!(ty, Ty::List(t) | Ty::BoundedList(t, _) if agrees(inner, t, flow));
-    }
-    match (ty, flow) {
-        (Ty::String, _) => decl == "string",
-        // Every case the value can take is one the receiving side names.
-        (Ty::Enum(values), Flow::Given) => {
-            decl == "string"
-                || cases(decl)
-                    .is_some_and(|cases| values.iter().all(|v| cases.contains(&v.as_str())))
-        }
-        (Ty::Enum(values), Flow::Received) => {
-            cases(decl).is_some_and(|cases| cases.iter().all(|c| values.iter().any(|v| v == c)))
-        }
-        (Ty::Number, _) => decl == "number",
-        (Ty::Bool, _) => decl == "bool",
-        (Ty::Record(name), _) => decl == name,
-        _ => false,
-    }
-}
-
 impl Lowerer<'_> {
     /// `ty`'s schema (module doc); `None` for a type no JSON carries.
     pub(crate) fn prop_schema(&self, ty: &Ty, depth: u32) -> Option<Json> {
@@ -259,25 +194,26 @@ impl Lowerer<'_> {
             );
         };
         let params = &self.types.components[0].actions[ai];
-        if params.len() > args.len() {
-            return err(
-                "lower-handler-arity",
-                format!(
-                    "`{name}` takes {} parameters, and `{tag}`'s `{event}` carries {}: {}",
-                    params.len(),
-                    args.len(),
-                    args.join(", ")
-                ),
-                a.span,
-            );
-        }
-        for (p, d) in params.iter().zip(args) {
-            if *p == Ty::Unknown || !receives(p, d) {
+        match check_handler(params, args) {
+            Ok(()) => {}
+            Err(Mismatch::Arity) => {
+                return err(
+                    "lower-handler-arity",
+                    format!(
+                        "`{name}` takes {} parameters, and `{tag}`'s `{event}` carries {}: {}",
+                        params.len(),
+                        args.len(),
+                        args.join(", ")
+                    ),
+                    a.span,
+                )
+            }
+            Err(Mismatch::Argument(p, d)) => {
                 return err(
                     "lower-handler-type",
                     format!("`{name}` takes `{p}` where `{tag}`'s `{event}` carries `{d}`"),
                     a.span,
-                );
+                )
             }
         }
         let marker = (self.b).constant(&exact_plan::Value::str(&format!("{EVENT_MARKER}{event}")));
@@ -288,7 +224,8 @@ impl Lowerer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fits, names_case, receives};
+    use super::{fits, names_case};
+    use contract_types::native_view::receives;
     use contract_types::Ty;
 
     #[test]

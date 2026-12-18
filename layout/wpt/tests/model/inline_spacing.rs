@@ -2,8 +2,9 @@ use super::{
     atomic, css_whitespace, inline, parity, BoxStyle, Build, Child, ClearSide, Display, Document,
     FloatSide, LengthValue, Position, Resolved, WhiteSpace, Writing,
 };
+use crate::mutations::{ElementRef, ScriptAction};
 
-fn plain_block(s: &Resolved) -> bool {
+pub(super) fn plain_block(s: &Resolved) -> bool {
     s.unstyled && s.display == Display::Block && s.writing == Writing::default()
 }
 
@@ -29,6 +30,21 @@ fn fixed_inline(style: &BoxStyle) -> bool {
         style.display,
         Display::InlineGrid | Display::InlineFlex | Display::InlineBlock
     ) && matches!(style.size, [LengthValue::Px(_), LengthValue::Px(_)])
+}
+
+fn only_grid_track_edits(doc: &Document<'_>, grid: impl Fn(usize) -> bool) -> bool {
+    let on_grid = |target: &ElementRef| matches!(target, ElementRef::Index(i) if grid(*i));
+    doc.actions.iter().all(|action| match action {
+        ScriptAction::SetStyle { target, prop, .. } => {
+            on_grid(target)
+                && matches!(
+                    prop.as_str(),
+                    "grid-template-columns" | "grid-template-rows"
+                )
+        }
+        ScriptAction::CheckTargets { targets } => targets.iter().all(on_grid),
+        _ => false,
+    })
 }
 
 // Wrapping can change a block's height and move every later group. Only
@@ -106,48 +122,55 @@ impl Build<'_, '_, '_> {
             )
     }
 
-    // A leading paragraph can move the floats together. With a fixed inline
-    // size each grid still lays out its tracks in the same local space.
+    // A paragraph can move the floats together. A track edit can resize
+    // them, but the paragraph cannot change the space available to the group.
     pub(super) fn precedes_floats(&self, index: usize) -> bool {
         let elements = &self.doc.elements;
         let Some(body) = elements[index].parent else {
             return false;
         };
+        let scripted = !self.doc.actions.is_empty();
+        let container = &self.styles[body];
+        if elements[body].name != "body"
+            || !plain_block(&self.styles[0])
+            || !self.plain_text_block(index)
+            || container.display != Display::Block
+            || container.writing != Writing::default()
+            || !container.only_margins
+            || (!scripted && !container.unstyled)
+            || self.before_boxes.iter().any(Option::is_some)
+            || self.styles.iter().any(|s| s.positioned)
+            || self.checks_sticky_offset
+        {
+            return false;
+        }
         let grid = |id: usize| {
             let style = &self.computed[id].style;
+            let sized = if scripted {
+                matches!(style.size, [LengthValue::Auto, LengthValue::Px(_)])
+            } else {
+                style.writing == Writing::default() && matches!(style.size[0], LengthValue::Px(_))
+            };
             elements[id].parent == Some(body)
                 && self.styles[id].display == Display::Grid
                 && style.float != FloatSide::None
                 && style.position == Position::Relative
-                && style.writing == Writing::default()
-                && matches!(style.size[0], LengthValue::Px(_))
+                && sized
         };
         let floated = |i: usize| !self.styles[i].hidden && self.styles[i].float != FloatSide::None;
-        let sizes_only = crate::compare::only_float_sizes(self.doc, body, floated);
+        let sizes_only = !scripted && crate::compare::only_float_sizes(self.doc, body, floated);
         (sizes_only || elements[index].name == "p")
-            && !self.styles[index].font.monospace
-            && elements[body].name == "body"
-            && [0, body, index]
-                .into_iter()
-                .all(|i| plain_block(&self.styles[i]))
-            && elements[index]
-                .children
-                .iter()
-                .all(|c| matches!(c, Child::Text(_)))
-            && self.before_boxes.iter().all(Option::is_none)
-            && self.styles.iter().all(|s| !s.positioned)
-            && self.doc.actions.is_empty()
-            && !self.checks_sticky_offset
+            && only_grid_track_edits(self.doc, grid)
             && elements[body].children.iter().all(|child| match *child {
                 Child::Text(ref text) => css_whitespace(text),
                 Child::Element(i) if i == index || self.styles[i].hidden => true,
                 Child::Element(i) if i < index => {
                     plain_block(&self.styles[i]) && elements[i].children.is_empty()
                 }
-                Child::Element(i) if sizes_only => {
-                    floated(i)
-                        || (elements[i].name == "br" && self.styles[i].clear == ClearSide::Both)
+                Child::Element(i) if (sizes_only || scripted) && elements[i].name == "br" => {
+                    self.styles[i].clear == ClearSide::Both
                 }
+                Child::Element(i) if sizes_only => floated(i),
                 Child::Element(i) => grid(i),
             })
             && (sizes_only
@@ -238,7 +261,7 @@ impl Build<'_, '_, '_> {
 
     pub(super) fn plain_text_block(&self, id: usize) -> bool {
         plain_block(&self.styles[id])
-            && !self.styles[id].font.monospace
+            && !self.styles[id].font.monospace()
             && self.doc.elements[id]
                 .children
                 .iter()

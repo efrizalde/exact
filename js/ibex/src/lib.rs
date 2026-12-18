@@ -5,8 +5,8 @@
 //!
 //! Key guarantees:
 //! - **Pair C reusable-cage `RealmTemplate` bursts** (D3): compiles/captures one immutable
-//!   `RealmTemplate` per verified `.ibc` module with 7 static prelude `HostCap` slots
-//!   (`console.{log,info,warn,error}`, `crypto.{getRandomValues,randomUUID,subtle.digest}`),
+//!   `RealmTemplate` per verified `.ibc` module with static prelude `HostCap` slots
+//!   for console, crypto and clock calls,
 //!   verifying top-level init never invokes any prelude capability, and resets a pooled `Vm`
 //!   shell in place (~33 µs, zero `mmap`) on every stateless call. Modules that invoke host
 //!   capabilities during top-level init automatically fall back to fresh `.ibc` evaluation.
@@ -30,6 +30,7 @@ pub use capsec::{
     DenialSink, RevocationReport,
 };
 pub use carrier::{IbexAppCarrier, IbexCarrierWorker, LocalCall, LocalRequest};
+mod clock;
 mod host;
 mod runtime;
 mod turn_host;
@@ -41,8 +42,7 @@ mod web_events;
 mod wire;
 
 use crate::host::{
-    build_prelude_callbacks, install_prelude_globals, CallHostState, PreludeMode, SessionCrypto,
-    PRELUDE_CAP_COUNT,
+    install_prelude_globals, prelude_callbacks, CallHostState, SessionCrypto, PRELUDE_CAP_COUNT,
 };
 use crate::turn_host::PumpStop;
 use crate::wire::{
@@ -51,7 +51,7 @@ use crate::wire::{
 };
 use exact_js_api::{
     BytecodeFormat, CallOutcome, CallSignature, CompiledModule, EngineConfig, JsEngine,
-    RuntimeFault,
+    RuntimeFault, StatelessGrants,
 };
 use exact_plan::Value as PlanValue;
 use ibex_bc::verify_module_header;
@@ -59,7 +59,6 @@ use ibex_heap::{CellHeader, CellKind, PromiseCell};
 use ibex_seam::direct::{BufferOwnership, DetachedBufferScope};
 use ibex_value::Value as JsValue;
 use ibex_vm::cap_table::CapSlot;
-use ibex_vm::host::{HostClock, HostRng};
 use ibex_vm::modules_rt::RuntimeProfile;
 use ibex_vm::object::get_prop_result;
 use ibex_vm::promise::{PROMISE_FULFILLED, PROMISE_PENDING, PROMISE_REJECTED};
@@ -93,22 +92,33 @@ struct CachedEntry {
     module: CachedModule,
 }
 
-/// Validate `.ibc` header and bytecode format before instantiating a VM: the header, its
-/// version and every section's bounds (`verify_module_header`), and that the artifact ends
-/// where its last section does, so bytes appended to a module are refused rather than ignored.
+/// Check the IBC header and every section's bounds before creating a VM.
+/// Only the optional Exact grant section may follow the Ibex sections.
 pub fn verify_ibc_bytes(bytes: &[u8]) -> Result<(), RuntimeFault> {
+    verified_module(bytes).map(drop)
+}
+
+struct VerifiedModule<'a> {
+    ibc: &'a [u8],
+    grants: StatelessGrants,
+}
+
+fn verified_module(bytes: &[u8]) -> Result<VerifiedModule<'_>, RuntimeFault> {
     let invalid = |detail: String| RuntimeFault::InvalidBytecode {
         detail: format!("invalid ibex3 bytecode: {detail}"),
     };
     let view = verify_module_header(bytes).map_err(|e| invalid(e.to_string()))?;
     let end = ibc_end(&view).ok_or_else(|| invalid("unbounded last section".into()))?;
-    if end != bytes.len() {
+    let Some(grants) = bytes.get(end..).and_then(StatelessGrants::decode) else {
         return Err(invalid(format!(
             "{} bytes after the last section, which ends at {end}",
             bytes.len().saturating_sub(end)
         )));
-    }
-    Ok(())
+    };
+    Ok(VerifiedModule {
+        ibc: &bytes[..end],
+        grants,
+    })
 }
 
 /// IBC v2 layout sizes `ibex-bc` keeps private: a function's compact metadata entry, its
@@ -253,13 +263,13 @@ impl IbexEngine {
         }));
     }
 
-    /// Pin a deterministic Unix-epoch host clock (`Date.now()` / `new Date()`) across calls.
+    /// Pin the Unix epoch milliseconds and use UTC for local dates across calls.
     pub fn with_fixed_now_ms(mut self, epoch_ms: i64) -> Self {
-        self.fixed_now_ms = Some(epoch_ms);
+        self.set_fixed_now_ms(Some(epoch_ms));
         self
     }
 
-    /// Update or clear the deterministic Unix-epoch host clock (`None` restores system UTC).
+    /// Update the fixed clock. Passing `None` restores the system clock and zone.
     pub fn set_fixed_now_ms(&mut self, epoch_ms: Option<i64>) {
         if self.fixed_now_ms != epoch_ms {
             self.fixed_now_ms = epoch_ms;
@@ -306,22 +316,15 @@ impl IbexEngine {
     pub fn with_intl_postcard(mut self, postcard_bytes: &[u8]) -> Result<Self, RuntimeFault> {
         self.intl_provider = Some(crate::intl::IntlProvider::from_postcard(postcard_bytes)?);
         self.runtime_profile = self.runtime_profile.with(ibex_bc::PROFILE_INTL);
+        // A template captured before attachment has no Intl globals or prelude slots.
+        self.cached = None;
+        self.pooled_vm = None;
         Ok(self)
     }
 
     #[cfg(feature = "intl")]
     pub fn intl_provider(&self) -> Option<&crate::intl::IntlProvider> {
         self.intl_provider.as_ref()
-    }
-
-    fn apply_host_env(&self, vm: &mut Vm, rng: Option<HostRng>) {
-        vm.set_runtime_profile(self.runtime_profile);
-        let clock = match self.fixed_now_ms {
-            Some(ms) => HostClock::Fixed(ms),
-            None => HostClock::System,
-        };
-        vm.host_env_mut().clock = clock;
-        vm.host_env_mut().rng = rng;
     }
 
     /// Receive bridge warnings (e.g. undeclared extra record fields) in debug builds.
@@ -401,7 +404,10 @@ impl IbexEngine {
         }
     }
 
-    fn ensure_ready(&self, module: &CompiledModule) -> Result<(), RuntimeFault> {
+    fn ensure_ready<'a>(
+        &self,
+        module: &'a CompiledModule,
+    ) -> Result<VerifiedModule<'a>, RuntimeFault> {
         if let Some(prior) = &self.retired {
             return Err(RuntimeFault::EngineRetired {
                 prior_fault: prior.clone(),
@@ -412,7 +418,12 @@ impl IbexEngine {
                 detail: format!("expected Ibex bytecode, got {:?}", module.format),
             });
         }
-        verify_ibc_bytes(&module.bytes)
+        let mut verified = verified_module(&module.bytes)?;
+        if let Some(limit) = self.config.grant_limit {
+            verified.grants.clock &= limit.clock;
+            verified.grants.crypto_random &= limit.crypto_random;
+        }
+        Ok(verified)
     }
 
     fn map_vm_error(&self, err: VmError, vm: Option<&Vm>) -> RuntimeFault {
@@ -462,7 +473,11 @@ impl IbexEngine {
 
     /// Ensure the Pair C template cache is populated for `module`, capturing a reusable
     /// `RealmTemplate` whenever top-level module evaluation does not invoke a prelude cap.
-    fn ensure_module_cache(&mut self, module: &CompiledModule) -> Result<(), RuntimeFault> {
+    fn ensure_module_cache(
+        &mut self,
+        module: &CompiledModule,
+        verified: &VerifiedModule<'_>,
+    ) -> Result<(), RuntimeFault> {
         if self
             .cached
             .as_ref()
@@ -471,34 +486,27 @@ impl IbexEngine {
             return Ok(());
         }
         let mut init_vm = Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
-        let init_rng_draws = Arc::new(AtomicU64::new(0));
-        let probe_draws = init_rng_draws.clone();
-        let probe_rng = HostRng::from_next_u64(move || {
-            let n = probe_draws.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-            // Varying non-zero SplitMix output so `while (u === 0) u = Math.random()` finishes
-            // immediately while flagging the module for fresh per-call evaluation.
-            let z = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            ((z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)) | (1u64 << 61)
-        });
-        self.apply_host_env(&mut init_vm, Some(probe_rng));
-        let init_clock_reads = Arc::new(AtomicU64::new(0));
-        let probe_clock = init_clock_reads.clone();
-        let fixed_now = self.fixed_now_ms;
-        init_vm.host_env_mut().clock = HostClock::Callback(Arc::new(move || {
-            probe_clock.fetch_add(1, Ordering::Relaxed);
-            match fixed_now {
-                Some(ms) => ms,
-                None => std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0),
-            }
-        }));
         let init_cap_calls = Arc::new(AtomicU64::new(0));
+        let grants = verified.grants;
+        init_vm.set_runtime_profile(self.runtime_profile);
+        init_vm.host_env_mut().rng = Some(host::probe_rng(
+            grants.crypto_random,
+            init_cap_calls.clone(),
+        ));
+        clock::bind(
+            &mut init_vm,
+            grants.clock,
+            self.fixed_now_ms,
+            init_cap_calls.clone(),
+        );
+        let read_host = || init_cap_calls.load(Ordering::Relaxed) != 0;
         #[allow(unused_mut)]
-        let mut prelude_slots =
-            install_prelude_globals(&mut init_vm, PreludeMode::Probe(init_cap_calls.clone()))
-                .map_err(|e| self.map_vm_error(e, Some(&init_vm)))?;
+        let mut prelude_slots = install_prelude_globals(
+            &mut init_vm,
+            std::array::from_fn(|_| host::probe_cap(init_cap_calls.clone())),
+            grants,
+        )
+        .map_err(|e| self.map_vm_error(e, Some(&init_vm)))?;
         if self.web_events {
             crate::web_events::install_web_events(&mut init_vm)
                 .map_err(|e| self.map_vm_error(e, Some(&init_vm)))?;
@@ -524,7 +532,7 @@ impl IbexEngine {
             init_vm.lockdown_intrinsics();
         }
         init_vm.set_deadline(self.deadline());
-        let init_res = init_vm.run_module(module.bytes.clone());
+        let init_res = init_vm.run_module(verified.ibc.to_vec());
         let is_containment = |err: &VmError, vm: &Vm| {
             matches!(err, VmError::OutOfMemory | VmError::BudgetExceeded)
                 || vm.budget_exhausted()
@@ -539,10 +547,7 @@ impl IbexEngine {
                         return Err(self.finalize_fault(fault));
                     }
                 }
-                let used_nondet = init_rng_draws.load(Ordering::Relaxed) > 0
-                    || init_clock_reads.load(Ordering::Relaxed) > 0
-                    || init_cap_calls.load(Ordering::Relaxed) > 0;
-                if used_nondet || micro_res.is_err() {
+                if read_host() || micro_res.is_err() {
                     // Module drew entropy (`Math.random()`), read the host clock
                     // (`Date.now()` / `new Date()`), or threw in a microtask during top-level
                     // init -> fall back cleanly to fresh per-call evaluation.
@@ -554,10 +559,7 @@ impl IbexEngine {
                 }
                 init_vm.set_deadline(None);
                 init_vm.host_env_mut().rng = None;
-                init_vm.host_env_mut().clock = match self.fixed_now_ms {
-                    Some(ms) => HostClock::Fixed(ms),
-                    None => HostClock::System,
-                };
+                clock::bind(&mut init_vm, false, None, init_cap_calls);
                 // Only a turn-host engine copies its slots to add the turn host's.
                 let captured = match turn_slot {
                     Some(slot) => {
@@ -589,11 +591,7 @@ impl IbexEngine {
                 let fault = self.map_vm_error(err, Some(&init_vm));
                 Err(self.finalize_fault(fault))
             }
-            Err(VmError::Thrown(_))
-                if init_rng_draws.load(Ordering::Relaxed) > 0
-                    || init_clock_reads.load(Ordering::Relaxed) > 0
-                    || init_cap_calls.load(Ordering::Relaxed) > 0 =>
-            {
+            Err(VmError::Thrown(_)) if read_host() => {
                 // Top-level threw an ordinary JS exception after drawing entropy, reading the
                 // host clock, or invoking a placeholder prelude capability -> fall back cleanly
                 // to fresh per-call evaluation so side effects run with live turn callbacks.
@@ -610,21 +608,26 @@ impl IbexEngine {
         }
     }
 
-    /// Prepare a fresh (or Pair C template-reset) `Vm` with bound per-turn prelude callbacks
-    /// and return `(&mut Vm, exports_val)`.
+    /// Bind the turn's grants before running any module code or reusing its template.
     fn prepare_turn_vm(
         &mut self,
         module: &CompiledModule,
         host_state: Rc<RefCell<CallHostState>>,
     ) -> Result<(JsValue, bool), RuntimeFault> {
+        let verified = self.ensure_ready(module)?;
+        let grants = verified.grants;
         if self.install_policy.is_none() {
-            self.ensure_module_cache(module)?;
+            self.ensure_module_cache(module, &verified)?;
         }
-        let use_template = matches!(
-            self.cached.as_ref().map(|e| &e.module),
-            Some(CachedModule::Template { .. })
-        );
-        if use_template {
+        let turn_rng = host_state.borrow().host_rng(grants.crypto_random);
+        let clock_reads = host_state.borrow().clock_reads.clone();
+        let callbacks = prelude_callbacks(host_state, grants, self.fixed_now_ms);
+        if let Some(CachedModule::Template {
+            template,
+            prelude_slots,
+            turn_slot,
+        }) = self.cached.as_ref().map(|e| &e.module)
+        {
             if self.pooled_vm.is_none() {
                 let mut shell =
                     Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
@@ -637,21 +640,11 @@ impl IbexEngine {
             let turn_fuel = self.turn_fuel_budget();
             #[cfg(test)]
             let turn_fuel = self.turn_fuel_override.unwrap_or(turn_fuel);
-            let (template, prelude_slots, turn_slot) = match &self.cached {
-                Some(CachedEntry {
-                    module:
-                        CachedModule::Template {
-                            template,
-                            prelude_slots,
-                            turn_slot,
-                        },
-                    ..
-                }) => (template, prelude_slots, turn_slot),
-                _ => unreachable!(),
-            };
-            let turn_rng = host_state.borrow().host_rng();
-            #[allow(unused_mut)]
-            let mut caps = build_prelude_callbacks(host_state, &prelude_slots[..PRELUDE_CAP_COUNT]);
+            let mut caps: Vec<_> = prelude_slots[..PRELUDE_CAP_COUNT]
+                .iter()
+                .copied()
+                .zip(callbacks)
+                .collect();
             #[cfg(feature = "intl")]
             if let Some(ref provider) = self.intl_provider {
                 if prelude_slots.len() > PRELUDE_CAP_COUNT {
@@ -681,11 +674,7 @@ impl IbexEngine {
             vm_mut.set_fuel_budget(turn_fuel);
             vm_mut.set_deadline(deadline);
             vm_mut.print_sink = Some(Box::new(|_| {}));
-            let clock = match self.fixed_now_ms {
-                Some(ms) => HostClock::Fixed(ms),
-                None => HostClock::System,
-            };
-            vm_mut.host_env_mut().clock = clock;
+            clock::bind(vm_mut, grants.clock, self.fixed_now_ms, clock_reads);
             vm_mut.host_env_mut().rng = Some(turn_rng);
             vm_mut.set_runtime_profile(self.runtime_profile);
             self.template_resets += 1;
@@ -695,9 +684,10 @@ impl IbexEngine {
 
         // Fresh-evaluation fallback (also handles modules whose top-level invokes host caps).
         let mut vm = Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
-        let turn_rng = host_state.borrow().host_rng();
-        self.apply_host_env(&mut vm, Some(turn_rng));
-        let _slots = install_prelude_globals(&mut vm, PreludeMode::Live(host_state))
+        vm.set_runtime_profile(self.runtime_profile);
+        vm.host_env_mut().rng = Some(turn_rng);
+        clock::bind(&mut vm, grants.clock, self.fixed_now_ms, clock_reads);
+        let _slots = install_prelude_globals(&mut vm, callbacks, grants)
             .map_err(|e| self.map_vm_error(e, Some(&vm)))?;
         if self.web_events {
             crate::web_events::install_web_events(&mut vm)
@@ -718,7 +708,7 @@ impl IbexEngine {
             vm.lockdown_intrinsics();
         }
         vm.set_deadline(self.deadline());
-        let exports = match vm.run_module(module.bytes.clone()) {
+        let exports = match vm.run_module(verified.ibc.to_vec()) {
             Ok(v) => v,
             Err(e) => {
                 let fault = self.map_vm_error(e, Some(&vm));
@@ -746,7 +736,6 @@ impl IbexEngine {
         module: &CompiledModule,
         names: &[String],
     ) -> Result<(), RuntimeFault> {
-        self.ensure_ready(module)?;
         let host_state = Rc::new(RefCell::new(CallHostState::new(self.crypto.clone())));
         let (exports_initial, used_template) = self.prepare_turn_vm(module, host_state)?;
         let result = {
@@ -857,7 +846,6 @@ impl IbexEngine {
         refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
         turn: Option<&TurnCall>,
     ) -> Result<CallOutcome, RuntimeFault> {
-        self.ensure_ready(module)?;
         if let ArgsInput::Bytes(bytes) = args_source {
             wire::validate_plan_list_bytes(bytes)?;
         }
@@ -1048,6 +1036,7 @@ impl IbexEngine {
         Ok(CallOutcome {
             value_bytes,
             entropy_draws: st.entropy_draws(),
+            clock_reads: st.clock_reads.load(Ordering::Relaxed),
             console_lines: st.console_lines.clone(),
             engine_crossings: 1,
         })
@@ -1064,7 +1053,6 @@ impl IbexEngine {
         post_export: Option<&str>,
         payload: &[u8],
     ) -> Result<PlanValue, RuntimeFault> {
-        self.ensure_ready(module)?;
         let host_state = Rc::new(RefCell::new(CallHostState::new(self.crypto.clone())));
         let (exports, used_template) = self.prepare_turn_vm(module, host_state)?;
 

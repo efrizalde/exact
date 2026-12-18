@@ -1,10 +1,18 @@
-check = "cargo test -p exact-macos --test appkit_hardware -- --ignored --nocapture --test-threads=1"
+check = """
+set -e
+EXACT_MAIL_VISIBLE=0 EXACT_MAIL_OUT="$PWD/target/macos-mail" cargo test -p exact-macos --test appkit_hardware --test ibex -- --ignored --nocapture --test-threads=1
+EXACT_INBOX_APPKIT_REPORT="$PWD/target/macos-mail/offscreen.json" bun test web/tests/workloads/native/mail-report.test.mjs
+"""
+
+builds = "Build the AppKit fixtures and verify the mailbox report from this run."
+exclusive = ["build-directory"]
 
 gate = false
 platform = "macos"
 package = "exact-macos"
 paths = [
     "host/macos",
+    "web/tests/workloads/native/mail-report.test.mjs",
     "layout/corpus/data/flow-square.ttf",
     "apple",
     "modules/packages/clipboard",
@@ -14,4 +22,4 @@ paths = [
     "apps/apple-appearance",
     "apps/apple-text",
 ]
-reason = "Native macOS AppKit hardware qualification (LLP 1252, P16): builds, ad-hoc signs, launches, and measures apps/hello (no_std), apps/apple-appearance, and apps/apple-text against the AppKit floor app."
+reason = "Run the native windows and local modules serially. Check the mailbox worker, row reuse, key delivery and scroll samples against the web workload requirements."

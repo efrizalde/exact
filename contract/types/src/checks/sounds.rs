@@ -344,7 +344,7 @@ fn undeclared(path: &str, declared: &BTreeSet<String>) -> String {
         );
     }
     let mut near: Vec<&String> = declared.iter().collect();
-    near.sort_by_key(|d| crate::literals::edit_distance(path, d));
+    near.sort_by_key(|d| contract_syntax::edit_distance(path, d));
     let near = near
         .iter()
         .take(3)

@@ -16,8 +16,8 @@ impl LayoutJob {
     /// or a child list (an unowned or a missing one is written as such). Not written:
     /// the counters that only advance (a rolled-back turn's epochs and serials are
     /// never issued again), the solvers' registry, fixed when the job is made, and the
-    /// answer caches, whose entries of a rolled-back turn stay under an epoch no later
-    /// question carries; their references are counted among the owners.
+    /// answer caches. A later turn cannot ask for a discarded epoch. The reference
+    /// check still counts every fragment a cache holds.
     /// Public for tests.
     pub fn state_text(&self) -> String {
         let LayoutJob {
@@ -171,6 +171,7 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         turn_begun,
         flushed_since_turn: _,
         dirty,
+        other_dirty: _,
         dirty_set,
         undo,
         observed_saved,
@@ -187,12 +188,11 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         isolated: _, // Discarded before revalidation returns.
         scratch_heap,
         scratch_queued,
-        scratch_solved,
         pending_obs: _,
     } = txn;
     let _ = writeln!(
         out,
-        "turn active {active} begun {turn_begun} dirty {} {} undo {} suspended repair {} recycled {} saved {} {} {} {legacy_saved} removed {removed_on_commit:?} retired {retired:?} scratch {} {} {}",
+        "turn active {active} begun {turn_begun} dirty {} {} undo {} suspended repair {} recycled {} saved {} {} {} {legacy_saved} removed {removed_on_commit:?} retired {retired:?} scratch {} {}",
         dirty.len(),
         dirty_set.len(),
         undo.len(),
@@ -203,7 +203,6 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         patched_saved.len(),
         scratch_heap.len(),
         scratch_queued.len(),
-        scratch_solved.len(),
     );
 }
 

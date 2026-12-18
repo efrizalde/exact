@@ -1,0 +1,19 @@
+check = """cargo.exe test --locked --release -p exact-windows -p exact-windows-form -p exact-windows-editor \
+    --features exact-windows/directwrite,exact-windows-form/apps,exact-windows-form/markdown \
+    --bin exact-windows-form --test mixed --test clipboard --test window --test emoji --test field \
+    --test line --test multiline --test japanese --test secure --test shaping --test tsf --test words -- --ignored --test-threads=1 --nocapture"""
+
+builds = "Run Windows Cargo from the Linux subsystem on the dedicated Windows desktop."
+exclusive = ["build-directory", "windows-desktop"]
+
+gate = false
+daily = true
+platform = "linux"
+paths = ["host/windows", "host/linux/src", "text/engine"]
+requires = [
+    'test "$EXACT_WINDOWS_DESKTOP" = 1',
+    "command -v cargo.exe",
+    "rustc.exe -vV | grep -q 'host: .*windows-msvc'",
+]
+
+reason = "Use a signed-in, unlocked test desktop with Japanese input, English spelling and color emoji. Serialize focus, clipboard, text service and input checks."

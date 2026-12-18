@@ -267,3 +267,24 @@ fn reopen_without_space_writes_no_head_and_no_selector() {
     println!("operations refused for space during a reopen: {cuts}");
     assert!(cuts > 0 && failures.is_empty(), "{failures:#?}");
 }
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn native_barrier_uses_apple_fullfsync_boundary() {
+    let dev_null = File::open("/dev/null").expect("open /dev/null");
+    assert!(
+        rustix::fs::fsync(&dev_null).is_ok(),
+        "plain fsync(2) must succeed on /dev/null so F_FULLFSYNC stays distinguishable"
+    );
+    let mut names = Names::default();
+    names.medium.borrow_mut().counted = false;
+    let err = names
+        .barrier(&dev_null)
+        .expect_err("Names::barrier must invoke F_FULLFSYNC, which /dev/null refuses");
+    assert_eq!(
+        err.raw_os_error(),
+        Some(19),
+        "expected ENODEV (19) from F_FULLFSYNC on /dev/null, got {err:?}"
+    );
+    println!("apple fullfsync boundary verified: dev_null barrier refused with ENODEV");
+}

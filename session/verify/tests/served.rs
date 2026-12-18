@@ -2,7 +2,7 @@
 //! session's engine and moves nothing of it. The check takes the verifier, so its seed is a
 //! verifier that drives the session it was asked by, and the check refuses it.
 use exact_engine_api::{Answered, Engine, Event, Question};
-use exact_session::api::{Answer, Op};
+use exact_session::api::{Answer, Op, VerifyRequest};
 use exact_session::client::Client;
 use exact_session::{Started, Verifier};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ fn walk_leaves_the_session(verifier: Verifier, name: &str) -> Result<String, Str
     };
     client.call(Op::Input(Event::Press { node })).map_err(|r| r.message)?;
     let (before, turns) = (client.checkpoint(), client.turns(0).len());
-    let op = Op::StartVerify { depth: Some(1), states: None, merge: None };
+    let op = Op::StartVerify(VerifyRequest { depth: Some(1), ..Default::default() });
     let Ok(Answer::Handle(info)) = client.call(op) else { return Err("no handle".into()) };
     let wait = Op::WaitHandle { handle: info.handle, within_ms: 60_000 };
     let receipt = match client.call(wait) {
@@ -71,11 +71,11 @@ fn seeded_a_walk_that_drives_the_session_is_refused() {
     let session =
         std::env::temp_dir().join(format!("exact-verify-served-seeded-{}", std::process::id()));
     let moving = session.clone();
-    let verifier: Verifier = Arc::new(move |app, depth, states, merge| {
+    let verifier: Verifier = Arc::new(move |app, request| {
         if let Ok(mut client) = Client::connect(&moving) {
             let _ = client.open("/about");
         }
-        exact_session_verify::served(app, depth, states, merge)
+        exact_session_verify::served(app, request)
     });
     let refused = walk_leaves_the_session(verifier, "seeded");
     assert!(refused.is_err_and(|why| why.contains("the walk moved the session")));

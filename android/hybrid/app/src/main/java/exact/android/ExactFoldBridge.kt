@@ -6,14 +6,12 @@ import java.lang.reflect.Proxy
 import kotlin.math.roundToInt
 
 /**
- * Zero-AAR reflective bridge over Android 12L+ bootclasspath
- * `androidx.window.extensions.WindowExtensionsProvider` / `WindowLayoutComponent`
- * (`LLP 1212.003` D3).
+ * The builder declares the optional Window Extensions library for apps that
+ * use fold geometry (LLP 1212.003 D3). Reflection keeps the host independent
+ * of the device's library version.
  *
- * Evaluates separating folds (physical hinge, half-opened book/tabletop posture, or flat
- * separating fold) and emits [FoldGeometry] (vertical `(hingeXDp, hingeWDp)` and horizontal
- * `(hingeYDp, hingeHDp)`) relative to the Activity window; clean no-op on phones and devices
- * without Window Extensions (0 B external Jetpack AARs).
+ * Separating folds use Activity coordinates, including half-open book and
+ * tabletop postures and flat displays with a physical hinge.
  */
 class ExactFoldBridge(
     private val activity: Activity,
@@ -82,7 +80,7 @@ class ExactFoldBridge(
             listenerProxy = proxy
             removeMethod = remMethod
         } catch (_: Throwable) {
-            // Non-foldable or platform without bootclasspath WindowExtensions: clean no-op.
+            // Keep the continuous viewport if the provider is absent or incompatible.
         }
     }
 

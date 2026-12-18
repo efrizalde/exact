@@ -1,5 +1,5 @@
 //! Place scene boxes on physical pixels without changing layout or scroll offsets.
-use super::{IdMap, Snapshot};
+use super::{shrink_id_map, IdMap, Snapshot};
 use alloc::vec::Vec;
 
 /// A display's snapped placements. A parent keeps its fractional layout origin so
@@ -31,9 +31,12 @@ impl PixelGrid {
             None => [0., 0.],
         };
         let node = &s.item(id)?.node;
-        // Whole points do not affect either rounding on an integral display scale.
+        // Discard only translations exact on both the 1/64-point layout grid
+        // and the display grid. At 2x, even a half point carries the whole subtree.
         Some([x + f64::from(node.x), y + f64::from(node.y)].map(|p| {
-            if self.scale % 1. == 0. {
+            if self.scale == 2. {
+                p - nearest(2. * p) * 0.5
+            } else if self.scale % 1. == 0. {
                 p - nearest(p)
             } else {
                 p
@@ -56,6 +59,14 @@ impl PixelGrid {
         if whole || scale != self.scale {
             self.scale = scale;
             self.origins.clear();
+            #[cfg(not(exact_core_no_std))]
+            if self.origins.capacity() > 64
+                && s.items.len().saturating_mul(4) <= self.origins.capacity()
+            {
+                self.origins.shrink_to(s.items.len().saturating_mul(2));
+            } else {
+                self.origins.reserve(s.items.len());
+            }
             self.stack.extend(s.roots());
             while let Some(id) = self.stack.pop() {
                 let xy = self.origin(s, id).expect("validated scene preorder");
@@ -67,8 +78,9 @@ impl PixelGrid {
             }
             return &self.changed;
         }
+        let mut removed_any = false;
         for id in removed {
-            self.origins.remove(&id);
+            removed_any |= self.origins.remove(&id).is_some();
         }
         // Invalidate before resolving anything. A changed descendant can precede
         // its parent in a delta. Removing an origin also marks the node visited.
@@ -100,6 +112,13 @@ impl PixelGrid {
             while let Some(i) = self.stack.pop() {
                 let xy = self.origin(s, i).expect("validated scene ancestry");
                 self.origins.insert(i, xy);
+            }
+        }
+        if removed_any {
+            shrink_id_map(&mut self.origins);
+            let stack_limit = self.origins.len().saturating_mul(2).saturating_add(64);
+            if self.stack.capacity() > 256 && self.stack.capacity() > stack_limit {
+                self.stack.shrink_to(stack_limit);
             }
         }
         &self.changed

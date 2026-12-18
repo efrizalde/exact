@@ -7,6 +7,8 @@ use exact_image_api::ImageSize;
 pub(super) struct Surface<'a> {
     pub view: View<'a>,
     pub media: Option<&'a crate::host::Media>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub collection_modal: Option<u64>,
     pub nav: &'a Navigation,
     pub engine: &'a CoreEngine,
     pub presented: Option<&'a Painted>,
@@ -93,7 +95,7 @@ pub(super) trait Backend {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         Vec::new()
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         Vec::new()
     }
     fn deadline(&mut self) -> Option<f64> {
@@ -153,6 +155,8 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: self.view(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            collection_modal: None,
             media: self.media.as_deref(),
             nav: &self.navigation,
             engine: self.engine(),
@@ -298,7 +302,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         std::mem::take(&mut self.view_commands)
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         self.take_native_aim()
     }
     fn deadline(&mut self) -> Option<f64> {

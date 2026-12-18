@@ -28,6 +28,7 @@ pub use exact_plan_kernel_helpers::{
 };
 
 use exact_core_engine::{Capability as EngineCapability, CoreEngine, DevStyleSnapshot, HostInputs};
+use exact_core_plan::native_tables::NativeTables;
 use exact_engine_api::{
     CallFailure, CallFailureKind, Calls, Engine, Measurement, Metrics, Reply as EngineReply,
     StyledPlatform, Ticket, Verdict, Viewport as EngineViewport,
@@ -71,8 +72,18 @@ pub fn from_plan_viewport(
     session: u64,
     viewport: EngineViewport,
 ) -> Result<CoreEngine, String> {
+    build_engine(plan, session, viewport, None)
+}
+
+fn build_engine(
+    plan: Plan,
+    session: u64,
+    viewport: EngineViewport,
+    native: Option<&'static NativeTables>,
+) -> Result<CoreEngine, String> {
     let column = exact_kernel_style::style::metrics::column();
     let mut links = exact_core_link::dynamic(column);
+    links.native = native.or(links.native);
     links.property_mask = (links.property_mask & !exact_core_plan::TABS)
         | exact_core_plan::tabs(&plan)
         | exact_core_plan::IMAGES
@@ -149,26 +160,34 @@ impl ControlValue {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct KeyboardEvent {
     pub key: String,
     pub alt: bool,
     pub ctrl: bool,
     pub meta: bool,
     pub shift: bool,
+    pub code: String,
     pub repeat: bool,
+    pub is_composing: bool,
 }
 
 impl KeyboardEvent {
-    pub fn chord(key: &str) -> Self {
-        Self {
-            key: key.into(),
-            alt: false,
-            ctrl: false,
-            meta: false,
-            shift: false,
-            repeat: false,
+    pub fn chord(mut key: &str) -> Self {
+        let mut event = Self::default();
+        while let Some((modifier, rest)) = key.split_once('+').filter(|(_, rest)| !rest.is_empty())
+        {
+            match modifier {
+                "Alt" => event.alt = true,
+                "Control" => event.ctrl = true,
+                "Meta" => event.meta = true,
+                "Shift" => event.shift = true,
+                _ => break,
+            }
+            key = rest;
         }
+        event.key = key.into();
+        event
     }
 }
 
@@ -259,45 +278,7 @@ impl Event {
     }
 
     pub fn key(spec: &str) -> Self {
-        let mut alt = false;
-        let mut ctrl = false;
-        let mut meta = false;
-        let mut shift = false;
-        let mut key = spec;
-        if let Some((prefix, rest)) = spec.rsplit_once('+') {
-            if !rest.is_empty() {
-                for m in prefix.split('+') {
-                    match m {
-                        "Alt" => alt = true,
-                        "Control" => ctrl = true,
-                        "Meta" => meta = true,
-                        "Shift" => shift = true,
-                        _ => {}
-                    }
-                }
-                key = rest;
-            } else if prefix.ends_with('+') {
-                let p = &prefix[..prefix.len() - 1];
-                for m in p.split('+') {
-                    match m {
-                        "Alt" => alt = true,
-                        "Control" => ctrl = true,
-                        "Meta" => meta = true,
-                        "Shift" => shift = true,
-                        _ => {}
-                    }
-                }
-                key = "+";
-            }
-        }
-        Self::Key(KeyboardEvent {
-            key: key.into(),
-            alt,
-            ctrl,
-            meta,
-            shift,
-            repeat: false,
-        })
+        Self::Key(KeyboardEvent::chord(spec))
     }
 
     pub fn of_host_kind(kind: u32, payload: &str) -> Result<Self, &'static str> {
@@ -459,7 +440,17 @@ impl<D: DataSource> Runner<D> {
         viewport: AnalysisViewport,
         url: &str,
     ) -> Result<Self, String> {
-        Self::boot_internal(plan, data, viewport, url, None, Vec::new())
+        Self::boot_internal(plan, data, viewport, url, None, Vec::new(), None)
+    }
+
+    pub fn boot_native(
+        plan: Plan,
+        data: D,
+        viewport: AnalysisViewport,
+        url: &str,
+        native: &'static NativeTables,
+    ) -> Result<Self, String> {
+        Self::boot_internal(plan, data, viewport, url, None, Vec::new(), Some(native))
     }
 
     pub fn boot_stored(
@@ -470,7 +461,7 @@ impl<D: DataSource> Runner<D> {
         viewport: AnalysisViewport,
         url: &str,
     ) -> Result<Self, String> {
-        Self::boot_internal(plan, data, viewport, url, None, store_entries)
+        Self::boot_internal(plan, data, viewport, url, None, store_entries, None)
     }
 
     pub fn boot_carrying(
@@ -488,6 +479,7 @@ impl<D: DataSource> Runner<D> {
             url,
             carried.router.clone(),
             carried.store.clone(),
+            None,
         )
     }
 
@@ -498,6 +490,7 @@ impl<D: DataSource> Runner<D> {
         url: &str,
         carried_router: Option<Router>,
         store_entries: Vec<(String, Vec<u8>)>,
+        native: Option<&'static NativeTables>,
     ) -> Result<Self, String> {
         let vp = EngineViewport {
             width: viewport.width as f32,
@@ -508,7 +501,7 @@ impl<D: DataSource> Runner<D> {
         // accepts it, so a refused candidate leaves the live session intact.
         let roles = roles::Installed::new(roles::Roles::new(bridge::role_overrides(&plan)));
         let _scope = roles::bind(roles.roles());
-        let mut engine = from_plan_viewport(plan, 1, vp)?;
+        let mut engine = build_engine(plan, 1, vp, native)?;
         engine.open(url).map_err(|e| format!("{e:?}"))?;
         if let Some(router) = carried_router {
             let v = engine.set_committed_router(router);
@@ -902,6 +895,13 @@ impl<D: DataSource> Runner<D> {
         if self.viewport.preferences == prefs {
             return Ok(None);
         }
+        let mut sample = self.engine.viewport_sample();
+        sample.preferences = prefs.bits();
+        match self.engine.resize_with_sample(sample) {
+            Verdict::Accepted => self.refresh(),
+            Verdict::Idle => {}
+            verdict => return Err(format!("preferences refused: {verdict:?}")),
+        }
         self.viewport.preferences = prefs;
         self.kernel.set_bold_text(prefs.bold_text);
         Ok(Some(CommitReceipt {
@@ -1086,6 +1086,31 @@ impl<D: DataSource> Runner<D> {
         res
     }
 
+    fn dispatch_key(
+        &mut self,
+        view: ViewId,
+        kind: EventKind,
+        event: KeyboardEvent,
+    ) -> Result<(), String> {
+        let key = Value::str(&event.key);
+        if self.handler_extra_arity(view, kind) != 2 {
+            return self.dispatch_event(view, kind, Some(key));
+        }
+        // Field order follows KeyboardEvent in contract/types/src/selection.rs.
+        let record = Value::record(vec![
+            key.clone(),
+            Value::Bool(event.shift),
+            Value::Bool(event.ctrl),
+            Value::Bool(event.alt),
+            Value::Bool(event.meta),
+            Value::str(&event.code),
+            Value::Bool(event.repeat),
+            Value::Bool(event.is_composing),
+        ]);
+        self.engine
+            .dispatch_node_event_args(self.core_node(view), kind, &[key, record])
+    }
+
     pub fn dispatch(&mut self, view: ViewId, event: Event) -> Result<CommitReceipt, String> {
         let node = self.snapshot.map_back(view);
         let result = match event {
@@ -1137,13 +1162,9 @@ impl<D: DataSource> Runner<D> {
             Event::Hover(over) => {
                 self.dispatch_event(view, EventKind::Hover, Some(Value::Bool(over)))
             }
-            Event::Key(k) => self.dispatch_event(view, EventKind::Key, Some(Value::str(&k.key))),
-            Event::Keyup(k) => {
-                self.dispatch_event(view, EventKind::Keyup, Some(Value::str(&k.key)))
-            }
-            Event::Keycapture(k) => {
-                self.dispatch_event(view, EventKind::Keycapture, Some(Value::str(&k.key)))
-            }
+            Event::Key(k) => self.dispatch_key(view, EventKind::Key, k),
+            Event::Keyup(k) => self.dispatch_key(view, EventKind::Keyup, k),
+            Event::Keycapture(k) => self.dispatch_key(view, EventKind::Keycapture, k),
             Event::Focusin { .. } => self.dispatch_event(view, EventKind::Focusin, None),
             Event::Focusout { .. } => self.dispatch_event(view, EventKind::Focusout, None),
             Event::Scroll(s) => {

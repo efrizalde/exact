@@ -599,8 +599,8 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
 
     w.push_str(
-        r#"    /// Borrow the byte and validated string pools while keeping the same hot
-    /// lookups as an owned plan. The mapping must live for the whole process.
+        r#"    /// Borrow the pools and node bytes from a permanent mapping. Bindings
+    /// keep the same dictionary and validation order as in an owned plan.
     pub(crate) fn decode_admitted_mapped<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {
         Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::Pools(bytes)), None, false)
     }
@@ -791,9 +791,11 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     let _ = writeln!(w, "        }}");
     let _ = writeln!(w, "        if dir_opt_tables != ext_opt_tables_declared {{ return Err(PlanError::BadReference {{ table: \"header\", row: 0, field: \"ext_features\" }}); }}");
 
-    // Initialize every table container (empty lent tables stay lent on static decode).
+    // Empty tables use the same storage as populated ones.
     for t in &schema.tables {
-        let init = if LENT_TABLES.contains(&t.name.as_str()) {
+        let init = if t.name == "nodes" {
+            "if pools.is_some() { Rows::lent(&[]) } else { Rows::default() }"
+        } else if LENT_TABLES.contains(&t.name.as_str()) {
             "if lent.is_some() { Rows::lent(&[]) } else { Rows::default() }"
         } else {
             "Vec::new()"
@@ -835,7 +837,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             )));
             let _ = writeln!(w, "                    if s.skip_rows(n, {row}) {{");
             let _ = writeln!(w, "                        let range = at..s.position();");
-            let _ = writeln!(w, "                        {} = match lent {{ Some(data) => Rows::lent(&data[range]), None => Rows::copied(&bytes[range]) }};", t.name);
+            let _ = writeln!(w, "                        {} = match pools {{ Some(data) => Rows::lent(&data[range]), None => Rows::copied(&bytes[range]) }};", t.name);
             let _ = writeln!(w, "                        continue;");
             let _ = writeln!(w, "                    }}");
         } else {

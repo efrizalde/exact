@@ -141,6 +141,57 @@ pub(crate) fn blocks() -> Vec<Block> {
 }
 
 #[test]
+fn keyboard_recipes_keep_typing_or_dismiss_on_submit() {
+    use crate::exact_runner::from_plan_viewport;
+    use exact_core_engine::{CoreEngine, HostCommand};
+    use exact_engine_api::{Engine, DEFAULT_VIEWPORT};
+    use exact_plan::{EventKind, Value};
+
+    let examples = blocks();
+    let boot = |recipe: &str| {
+        let example = examples
+            .iter()
+            .find(|b| b.doc.ends_with(recipe) && b.info == "contract")
+            .unwrap_or_else(|| panic!("missing example in {recipe}"));
+        let plan = contract::compile(&example.body).unwrap();
+        let mut engine = from_plan_viewport(plan, 1, DEFAULT_VIEWPORT).unwrap();
+        engine.open("/").unwrap();
+        engine
+    };
+
+    let send = |app: &mut CoreEngine, field: &str, event, text: Option<&str>| {
+        app.dispatch_test_id_event(field, event, text.map(Value::str))
+            .unwrap_or_else(|e| panic!("{field} {event:?}: {e}"));
+    };
+
+    let mut split = boot("recipes/number-field.md");
+    send(&mut split, "bill", EventKind::Input, Some("84"));
+    assert!(split.take_host_commands().is_empty());
+    send(&mut split, "bill", EventKind::Submit, None);
+    assert_eq!(split.take_host_commands(), [HostCommand::Blur]);
+    for (typed, settled) in [("0", "2"), ("3", "3")] {
+        send(&mut split, "people", EventKind::Input, Some(typed));
+        send(&mut split, "people", EventKind::Change, Some(typed));
+        assert!(split.take_host_commands().is_empty());
+        send(&mut split, "people", EventKind::Submit, None);
+        assert_eq!(split.take_host_commands(), [HostCommand::Blur]);
+        let state = split.style_snapshot().unwrap();
+        assert_eq!(state.slot("peopleText"), Some(&Value::str(settled)));
+    }
+
+    let mut guests = boot("recipes/keyboard-and-focus.md");
+    send(&mut guests, "draft", EventKind::Focus, None);
+    send(&mut guests, "draft", EventKind::Input, Some("Guest"));
+    send(&mut guests, "draft", EventKind::Submit, None);
+    let state = guests.style_snapshot().unwrap();
+    assert!(matches!(state.slot("guests"), Some(Value::List(items)) if items.len() == 1));
+    assert_eq!(state.slot("draft"), Some(&Value::str("")));
+    assert!(guests.take_host_commands().is_empty());
+    send(&mut guests, "done", EventKind::Press, None);
+    assert_eq!(guests.take_host_commands(), [HostCommand::Blur]);
+}
+
+#[test]
 fn the_paging_columns_recipe_ignores_leave_and_loads_until_the_last_page() {
     use crate::exact_runner::{Event, Runner};
     use crate::exact_runner::{Kernel, Offer};

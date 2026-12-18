@@ -698,12 +698,31 @@ impl RedoScriptRatchet {
             .or_else(|| limits.release_ceilings.remove(name))
             .unwrap_or_else(|| base.iter().map(|bytes| bytes + 130).collect());
         let sizes = inline_script_sizes(document);
+        if matches!(
+            name,
+            "member-selector-12-release" | "member-selector-distinct-16-release"
+        ) {
+            let html = std::fs::read_to_string(document).unwrap();
+            assert!(
+                split_boot(&html),
+                "{name} needs one import map and one boot"
+            );
+        }
         script_failures(name, &sizes, &ceiling)
     }
 }
 
+fn split_boot(html: &str) -> bool {
+    let tags = html
+        .split("<script")
+        .skip(1)
+        .map(|tag| tag.split('>').next().unwrap());
+    tags.eq([r#" type="importmap""#, ""])
+}
+
 #[test]
 fn seeded_covered_member_script_ceiling_refuses_growth() {
+    assert!(!split_boot("<script>a()</script><script>b()</script>"));
     assert!(script_failures("member", &[25, 39], &[25, 40]).is_empty());
     assert!(script_failures("member", &[25], &[25, 40]).is_empty());
     assert_eq!(

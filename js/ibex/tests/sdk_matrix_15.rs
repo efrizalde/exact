@@ -244,7 +244,9 @@ fn the_hardened_profile_refuses_eval_and_mutable_intrinsics() {
     };
     let refused = burst::check_hardened(with_eval).expect_err("eval is refused");
     assert!(
-        refused.contains("eval: eval() requires linking") && refused.contains("Function: "),
+        refused.contains("eval: eval() requires linking")
+            && !refused.contains("Function")
+            && !refused.contains("constructor"),
         "{refused}"
     );
     let unfrozen = EngineConfig {
@@ -687,25 +689,20 @@ fn the_replay_realm_lacks_the_web_events_node_recorded_without() {
         r#"return ["AbortController", "AbortSignal", "EventTarget"].map(name => {
              const held = Object.getOwnPropertyDescriptor(globalThis, name);
              try { delete globalThis[name]; return `${name} deleted`; }
-             catch (error) { return `${name} ${held.configurable} ${held.writable} ${error.message}`; }
+             catch (error) { return `${name} ${held.configurable} ${held.writable} ${error.name}`; }
            });"#,
     );
     let module = replay::compile(STAND_IN, &held.operation, &units(), "").unwrap();
     let run = replay::run(&mut with_events, &module, &held, Vec::new());
     assert_eq!(
         run.answer,
-        Ok(r#"["AbortController false false Cannot delete property","AbortSignal false false Cannot delete property","EventTarget false false Cannot delete property"]"#.into())
+        Ok(r#"["AbortController false false TypeError","AbortSignal false false TypeError","EventTarget false false TypeError"]"#.into())
     );
 }
 
-/// On ibex3, a template reset's calls after the first spend slightly more fuel units
-/// than the first when a pump settles the call's promise (1,000 for the pump plus the
-/// stand-in's silence, with calls 2 and 3 matching each other), though every fuel field
-/// is reset; the burst check therefore holds call 1 to at most call 2's fuel. A revision
-/// that spends alike on every call fails this test; then hold call 1 to call 2's fuel
-/// exactly.
+/// A template reset charges the same fuel for the first pumped call as for later ones.
 #[test]
-fn pinned_ibex_spends_more_after_the_first_pumped_call() {
+fn pumped_calls_spend_equal_fuel_from_the_first_call() {
     let fixture = tally_fixture("return await sdk.quiet();");
     let module = replay::compile(STAND_IN, &fixture.operation, &units(), "").unwrap();
     let mut engine = replay::hardened_engine();
@@ -721,7 +718,7 @@ fn pinned_ibex_spends_more_after_the_first_pumped_call() {
         })
         .collect();
     assert!(
-        fuel[0] > 1_000 && fuel[0] < fuel[1] && fuel[1] == fuel[2],
-        "expected call 1 < call 2 == call 3 above PUMP_FUEL: {fuel:?}"
+        fuel[0] > exact_js_ibex::PUMP_FUEL && fuel[0] == fuel[1] && fuel[1] == fuel[2],
+        "expected call 1 == call 2 == call 3 above PUMP_FUEL: {fuel:?}"
     );
 }

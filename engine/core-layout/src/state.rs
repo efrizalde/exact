@@ -35,6 +35,7 @@ impl CoreLayoutDriver {
             releafed,
             undo,
             meta_saved,
+            text_saved,
             styled,
             styled_before,
             intrinsic,
@@ -81,7 +82,10 @@ impl CoreLayoutDriver {
         for (slot, n) in nodes {
             // The leaf's own cell holds its last measurement, kept or not: the box's
             // record holds the one a flush read.
-            let first_line = n.first_line.as_ref().map(alloc::rc::Rc::as_ptr);
+            let first_line = n
+                .key
+                .and_then(|key| job.tree().measured_leaf(key))
+                .map(|leaf| alloc::rc::Rc::as_ptr(leaf).cast::<()>());
             let first_line = (first_line, n.first_baseline);
             let _ = writeln!(
                 out,
@@ -124,9 +128,10 @@ impl CoreLayoutDriver {
         rules.sort_by_key(|(key, _)| *key);
         let _ = writeln!(
             out,
-            "roots {roots:?}\noutside parent {abs_nodes:?}\nbuttons {rules:?}\nslots {slots:?}\nturn {txn_active} releafed {releafed:?} undo {} saved {}",
+            "roots {roots:?}\noutside parent {abs_nodes:?}\nbuttons {rules:?}\nslots {slots:?}\nturn {txn_active} releafed {releafed:?} undo {} saved {} labels {}",
             undo.len(),
             meta_saved.len(),
+            text_saved.len(),
         );
         let _ = writeln!(
             out,

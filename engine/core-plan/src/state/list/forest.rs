@@ -67,6 +67,18 @@ impl Pending {
     }
 }
 
+// Converting even an empty option through a closure can keep the renderer's
+// vtable alive. Mount and replay both select the hook before the cast.
+pub(in crate::state) fn row_hook<'a, const SELECT: u32>(
+    sites: Option<&'a RefCell<Sites<'_>>>,
+) -> Option<&'a dyn rows::WindowHook> {
+    if const { SELECT & crate::WINDOWS != 0 } {
+        sites.map(|s| s as &dyn rows::WindowHook)
+    } else {
+        None
+    }
+}
+
 impl Sole for Sites<'_> {
     fn keeps(&self, _: &Plan, region: u32, _: bool) -> bool {
         self.keeps_window(region)
@@ -316,6 +328,7 @@ impl<'a> Sites<'a> {
         &mut self,
         id: SlotId,
         next: List,
+        window: Vec<Child>,
         armed: IndexTurn,
         p: &Plan,
         scope: &mut dyn Scope,
@@ -325,6 +338,7 @@ impl<'a> Sites<'a> {
         budget.remove(old.list.bytes)?;
         let realized = within(&next.site.frames, scope, |scope| {
             next.realize(
+                window,
                 &old.list,
                 &self.program,
                 p,
@@ -437,6 +451,7 @@ impl<'a> Sites<'a> {
                 .prepare(Some(site), &self.program, p, scope, self.changed, &inside)?;
         pending.enclosing_changed |= refresh_rows;
         let realized = pending.next.realize(
+            pending.next.children()?,
             &old.list,
             &self.program,
             p,
@@ -532,6 +547,7 @@ impl<'a> Sites<'a> {
                 old.list
                     .prepare(site.cloned(), &self.program, p, scope, self.changed, writes)?;
             let realized = prepared.next.realize(
+                prepared.next.children()?,
                 &old.list,
                 &self.program,
                 p,
@@ -633,6 +649,7 @@ impl<'a> Sites<'a> {
                         prior.count_superseded(turn.table_work());
                         let realized = within(&prepared.next.site.frames, scope, |scope| {
                             prepared.next.realize(
+                                prepared.next.children()?,
                                 &old.list,
                                 &self.program,
                                 p,
@@ -710,7 +727,7 @@ impl<'a> Sites<'a> {
         nodes: Vec<Node<Value>>,
         old: &Instances<Value>,
         live: &mut Instances<Value>,
-        siblings: Option<&tree::Siblings>,
+        siblings: Option<&tree::Siblings<Value>>,
     ) -> Result<(), CoreFault> {
         if !self.placed("", parent) {
             tree::reconcile_with(
@@ -1033,8 +1050,12 @@ impl Windows {
     pub(crate) fn waits(&self) -> bool {
         let waits = |facts: Option<&crate::tabs::Facts>| facts.is_some_and(|f| f.waits());
         waits(self.panels.as_ref())
-            || (self.registry.mounted.iter())
-                .any(|(_, w)| w.list.mounted.iter().any(|m| waits(m.panels.as_deref())))
+            || (self.registry.mounted.iter()).any(|(_, w)| {
+                w.list
+                    .mounted
+                    .iter()
+                    .any(|m| waits(m.facts.panels.as_deref()))
+            })
     }
 
     #[cfg(test)]

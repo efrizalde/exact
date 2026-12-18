@@ -1,9 +1,8 @@
 use crate::{bundle_error, BuildError, BuildRequest};
-use exact_js_admit::GrantedCapabilities;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, CallExpression, Declaration, ExportAllDeclaration, ExportFromDeclaration, Expression,
-    ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, Statement, StringLiteral,
+    Argument, CallExpression, ExportAllDeclaration, ExportFromDeclaration, Expression,
+    ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, StringLiteral,
     TSImportEqualsDeclaration, TSImportType, TSModuleReference, TSType,
 };
 use oxc_ast_visit::{walk, Visit};
@@ -51,7 +50,7 @@ impl Snapshot {
 }
 
 /// Stage only the entry module, its transitively reachable modules and assets,
-/// and the `package.json` metadata needed to resolve them (LLP 1184).
+/// and the `package.json` metadata needed to resolve them (LLP 1172.005 E17).
 pub fn copy(req: &BuildRequest<'_>) -> Result<Snapshot, BuildError> {
     stage(req.app_dir, req.entry_file, req.dep_root, None, None)
 }
@@ -1079,64 +1078,4 @@ pub fn input(stage: &Path, path: &str) -> Result<PathBuf, BuildError> {
     Err(bundle_error(format!(
         "input {path:?} is outside the staged sources"
     )))
-}
-
-/// Esbuild composes input source maps when emitting its own. Disable just the
-/// comment directive in the snapshot so the output map describes immediate inputs.
-/// The app's grant record is metadata. Keep its local value available to app
-/// code while removing it from the named source exports.
-pub fn entry_source(
-    path: &Path,
-    text: &str,
-    mut grants: GrantedCapabilities,
-) -> Result<(String, GrantedCapabilities), BuildError> {
-    let arena = Allocator::default();
-    let ty = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
-    let parsed = Parser::new(&arena, text, ty).parse();
-    for stmt in &parsed.program.body {
-        let Statement::ExportDeclaration(export) = stmt else {
-            continue;
-        };
-        let Declaration::VariableDeclaration(var) = &export.declaration else {
-            continue;
-        };
-        if !var
-            .declarations
-            .iter()
-            .any(|d| d.id.get_identifier_name().is_some_and(|id| id == "grants"))
-        {
-            continue;
-        }
-        let literal = match var.declarations.as_slice() {
-            [d] if var.kind.is_const() => match &d.init {
-                Some(Expression::StringLiteral(s)) => s.value.as_str(),
-                Some(Expression::TemplateLiteral(t)) if t.expressions.is_empty() => t
-                    .quasis
-                    .first()
-                    .and_then(|q| q.value.cooked.as_ref())
-                    .and_then(|s| s.as_str()),
-                _ => None,
-            },
-            _ => None,
-        }
-        .ok_or_else(|| {
-            BuildError::new(
-                "contract-ts-grants",
-                "declare grants as a standalone export const grants = '…'",
-            )
-        })?;
-        for line in literal.lines().map(str::trim) {
-            match line {
-                "clock" => grants.clock = true,
-                "timers" => grants.timers = true,
-                "crypto.random" => grants.crypto_random = true,
-                _ => {}
-            }
-        }
-        let start = export.span.start as usize;
-        let mut source = text.to_owned();
-        source.replace_range(start..start + "export".len(), "      ");
-        return Ok((source, grants));
-    }
-    Ok((text.to_owned(), grants))
 }

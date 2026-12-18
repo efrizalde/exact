@@ -183,6 +183,7 @@ pub(super) struct SwiftHooks {
     pub typography: bool,
     pub inline_controls: bool,
     pub button: bool,
+    pub radio_segments: bool,
     pub field: bool,
     pub header_search: bool,
     pub padded_fields: bool,
@@ -384,7 +385,7 @@ impl SwiftHooks {
     }
 
     pub(super) fn emit(&self, out: &mut String) {
-        self.emit_scroll_positions(out);
+        self.emit_scroll_links(out);
         let base = if self.scroll_touch {
             "SceneTapScroll"
         } else {

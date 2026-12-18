@@ -38,6 +38,38 @@ pub fn reached_module_slices(plan: &Plan) -> Vec<(String, String)> {
         .collect()
 }
 
+impl SourceMap {
+    /// Project only the settings required by the compiled slices and their web target.
+    pub fn web_module_config(&self, plan: &Plan, package: &str) -> Result<Option<Value>, String> {
+        let (manifest, _) = self
+            .admitted_manifest()
+            .ok_or("missing admitted manifest")?;
+        let mut settings = manifest.json["packages"][package].get("web").cloned();
+        let Some(config) = manifest.json["config"][package].as_object() else {
+            return Ok(settings);
+        };
+        let mut declarations = BTreeMap::<_, BTreeSet<_>>::new();
+        for (pkg, _, slice, digest) in reached(plan) {
+            if pkg == package {
+                declarations.entry(digest).or_default().insert(slice);
+            }
+        }
+        for (digest, slices) in declarations {
+            let text = declaration_text(self.parts().1, digest)
+                .ok_or_else(|| format!("Cannot read the compiled declaration for {package}"))?;
+            let schema: crate::preflight::ModuleRequirements =
+                serde_json::from_str(text).map_err(|e| e.to_string())?;
+            for key in schema.web_config_keys(&slices) {
+                let value = config
+                    .get(key)
+                    .ok_or_else(|| format!("Set {key} for {package}"))?;
+                settings.get_or_insert_with(|| json!({}))[key] = value.clone();
+            }
+        }
+        Ok(settings)
+    }
+}
+
 type Location = (PathBuf, [u32; 3]);
 
 fn module_use(sources: &Sources, name: &str) -> Option<Location> {
@@ -45,11 +77,15 @@ fn module_use(sources: &Sources, name: &str) -> Option<Location> {
     Some((sources.path(at).into(), [at.line, at.col, at.end_col]))
 }
 
+pub(crate) fn module_uses<'p>(plan: &'p Plan, map: &SourceMap) -> BTreeMap<&'p str, Location> {
+    reached(plan)
+        .filter_map(|(_, name, _, _)| Some((name, module_use(map.parts().1, name)?)))
+        .collect()
+}
+
 /// Keep package-use locations beside the plan, tied to its bytes.
 pub fn module_plan_map(plan: &Plan, bytes: &[u8], map: &SourceMap, full: bool) -> Option<String> {
-    let uses: BTreeMap<_, _> = reached(plan)
-        .filter_map(|(_, name, _, _)| Some((name, module_use(map.parts().1, name)?)))
-        .collect();
+    let uses = module_uses(plan, map);
     if uses.is_empty() {
         return full.then(|| map.json(bytes));
     }
@@ -70,10 +106,14 @@ fn encoded_use(plan: &Plan, input: &Path) -> Option<BTreeMap<String, Location>> 
     serde_json::from_value(doc["moduleUses"].clone()).ok()
 }
 
+fn declaration_text<'a>(sources: &'a Sources, digest: &str) -> Option<&'a str> {
+    let index = sources.digests.iter().position(|hash| hash == digest)?;
+    Some(&sources.texts[index])
+}
+
 fn declaration(pkg: &str, digest: &str, sources: Option<&Sources>, input: &Path) -> Option<Value> {
     if let Some(sources) = sources {
-        let index = sources.digests.iter().position(|hash| hash == digest)?;
-        return serde_json::from_str(&sources.texts[index]).ok();
+        return serde_json::from_str(declaration_text(sources, digest)?).ok();
     }
     // Saved source locations are for display. Resolve through the encoded
     // plan's directory and require the bytes the compiler selected.

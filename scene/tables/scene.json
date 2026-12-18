@@ -916,6 +916,11 @@
       "word": "vertical",
       "uikit": "",
       "source": "A vertical separator moves left and right. A horizontal separator moves up and down."
+    },
+    {
+      "name": "customRadioGroup",
+      "uikit": "",
+      "source": "A radio group with appearance: none keeps its individual buttons even when each button has a platform face."
     }
   ],
   "relations": [
@@ -1741,8 +1746,8 @@
         [
           "grouped_edges",
           "u32",
-          [0, 15],
-          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image."
+          [0, 31],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image. Bit 4 marks a generated swipe to delete."
         ]
       ],
       "key": [
@@ -3175,6 +3180,14 @@
         [
           "item_count",
           "u32"
+        ],
+        [
+          "minimize",
+          "u32",
+          [
+            0,
+            3
+          ]
         ]
       ],
       "raises": {
@@ -5365,8 +5378,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 233,
-  "admission_version": 234,
+  "native_version": 237,
+  "admission_version": 238,
   "field_traits": {
     "content": [
       [
@@ -5994,8 +6007,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 235,
-  "admission_vector_version": 236,
+  "native_vector_version": 239,
+  "admission_vector_version": 240,
   "vector_kinds": [
     {
       "name": "Svg",

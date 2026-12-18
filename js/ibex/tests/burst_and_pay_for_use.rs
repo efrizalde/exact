@@ -298,6 +298,7 @@ impl JsEngine for Retained {
         Ok(CallOutcome {
             value_bytes: value.to_bytes(),
             entropy_draws: 0,
+            clock_reads: 0,
             console_lines: Vec::new(),
             engine_crossings: 1,
         })
@@ -713,10 +714,11 @@ fn compiled_data_enablers(package: &str, crate_: &Package, target: &str) -> BTre
 }
 
 /// Each product and the targets it ships on.
-const PRODUCTS: [(&str, &[&str]); 3] = [
+const PRODUCTS: [(&str, &[&str]); 4] = [
     ("exact-core-engine", &[HOST, IOS, ANDROID]),
     ("exact-apple-session", &[IOS]),
     ("exact-android-session", &[ANDROID]),
+    ("exact-android", &[ANDROID]),
 ];
 const CARRIER: &str = "exact-js-ibex";
 const CARRIER_TARGETS: [&str; 3] = [HOST, IOS, ANDROID];
@@ -730,9 +732,12 @@ const NOT_IN_PRODUCTS: [&str; 5] = [
     "oxc_parser",
     "exact-js-intl-catalogue",
 ];
-/// What the runtime carrier never links: the compiler, and the `Intl`
-/// catalogue and its blob provider, which only its `intl` feature selects.
-const NOT_IN_CARRIER: [&str; 6] = [
+/// Only the opt-in `intl` feature selects the catalogue and its blob provider.
+const NOT_IN_CARRIER: [&str; 10] = [
+    "ibex-aot",
+    "ibex-ssa",
+    "ibex-standalone",
+    "libuv-sys2",
     "oxc_parser",
     "oxc_codegen",
     "exact-js-ibex-compile",
@@ -848,23 +853,41 @@ fn icu_data_beyond(
     }
 }
 
+/// Check resolved features too. Another dependency can enable the JIT
+/// hooks without pulling in the compiler crate.
+fn check_runtime(errors: &mut Vec<String>, what: &str, build: &Build) {
+    for name in NOT_IN_CARRIER {
+        if build.has(name) {
+            errors.push(format!("{what} links {name}"));
+        }
+    }
+    for ((name, _), features) in &build.links {
+        if matches!(name.as_str(), "ibex-vm" | "ibex-heap") {
+            for hook in ["jit", "ssa-abi"] {
+                if features.contains(hook) {
+                    errors.push(format!("{what} enables {name}/{hook}"));
+                }
+            }
+        }
+    }
+}
+
 /// Every breach of the pay-for-use rules, and of the controls that show
 /// the graphs were read.
 fn pay_for_use_violations(g: &Graphs) -> Vec<String> {
     let mut errors = Vec::new();
-    let forbid = |errors: &mut Vec<String>, what: &str, build: &Build, forbidden: &[&str]| {
-        for name in forbidden.iter().filter(|n| build.has(n)) {
-            errors.push(format!("{what} links {name}"));
-        }
-    };
     for (product, targets) in PRODUCTS {
         for target in targets {
             let default = g.of(product, &[], target);
             let what = format!("default {product} on {target}");
-            forbid(&mut errors, &what, default, &NOT_IN_PRODUCTS);
+            for name in NOT_IN_PRODUCTS {
+                if default.has(name) {
+                    errors.push(format!("{what} links {name}"));
+                }
+            }
             let with = g.of(product, &["ibex-carrier"], target);
             let what = format!("{product} with ibex-carrier on {target}");
-            forbid(&mut errors, &what, with, &NOT_IN_CARRIER);
+            check_runtime(&mut errors, &what, with);
             // ICU data the carrier brings into a product, by whatever edge.
             icu_data_beyond(
                 &mut errors,
@@ -881,7 +904,7 @@ fn pay_for_use_violations(g: &Graphs) -> Vec<String> {
     for target in CARRIER_TARGETS {
         let carrier = g.of(CARRIER, &[], target);
         let what = format!("default exact-js-ibex on {target}");
-        forbid(&mut errors, &what, carrier, &NOT_IN_CARRIER);
+        check_runtime(&mut errors, &what, carrier);
         let baseline = g.of(BASELINE, &[], target);
         icu_data_beyond(
             &mut errors,
@@ -1028,6 +1051,29 @@ fn seeded_carrier_edge_to_the_compiler_is_refused() {
             "default exact-js-ibex on host-tuple links ibex-compile",
             "default exact-js-ibex on host-tuple links oxc_parser",
             "exact-apple-session with ibex-carrier on aarch64-apple-ios links exact-js-intl-catalogue",
+        ],
+    );
+}
+
+#[test]
+fn seeded_mobile_jit_and_standalone_host_are_refused() {
+    let errors = seeded(|g| {
+        let apple = selection("exact-apple-session", &["ibex-carrier"], IOS);
+        link(g, apple, &[("ibex-vm v0.1.0", &["jit"])]);
+        let android = selection("exact-android-session", &["ibex-carrier"], ANDROID);
+        link(g, android, &[("ibex-heap v0.1.0", &["jit"])]);
+        let library = selection("exact-android", &["ibex-carrier"], ANDROID);
+        link(g, library, &[("ibex-vm v0.1.0", &["ssa-abi"])]);
+        let host = selection(CARRIER, &[], HOST);
+        link(g, host, &[("ibex-standalone v0.1.0", &["node-api"])]);
+    });
+    refused(
+        &errors,
+        &[
+            "exact-apple-session with ibex-carrier on aarch64-apple-ios enables ibex-vm/jit",
+            "exact-android-session with ibex-carrier on aarch64-linux-android enables ibex-heap/jit",
+            "exact-android with ibex-carrier on aarch64-linux-android enables ibex-vm/ssa-abi",
+            "default exact-js-ibex on host-tuple links ibex-standalone",
         ],
     );
 }

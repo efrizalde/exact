@@ -283,8 +283,8 @@ pub struct SavedChildren<'a> {
 }
 
 impl SavedChildren<'_> {
-    /// Only the height and vertical padding can change. A patch can have the same
-    /// size as the original and still need a different fragment.
+    /// Only the fixed height, its percentage basis and vertical padding can change.
+    /// The solver proved that no child depends on that basis when it saved the rows.
     pub fn resized_scroll(&self) -> Option<(ChildList, Baselines, ScrollContent)> {
         let mark = self.mark;
         let &ScrollRows {
@@ -316,6 +316,7 @@ impl SavedChildren<'_> {
             }
             let mut prior = arena.space(f.key.0);
             prior.fixed[1] = next.fixed[1];
+            prior.percent_basis[1] = next.percent_basis[1];
             if matches!(
                 (prior.available[1], next.available[1]),
                 (Available::Definite(_), Available::Definite(_))

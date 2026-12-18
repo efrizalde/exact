@@ -694,6 +694,35 @@ component Panel:
         }
 
         #[test]
+        fn uikit_rotation_turns_only_the_expanded_keyed_disclosure() {
+            let (mut engine, mut scene) = open_ios(
+                r#"component App:
+  state rows = ["a", "b"]
+  state selected = ""
+  action toggle(key: string):
+    selected = selected == key ? "" : key
+  view:
+    column:
+      for r in rows key=r:
+        button r testId=`toggle-${r}` press=toggle(r)
+        Disclosure(label=r, expanded=(r == selected))
+component Disclosure(label: string, expanded: bool):
+  view:
+    image "symbol:forward-chevron" width=10 height=10 testId=label rotate=(expanded ? "90deg" : "0deg")
+"#,
+            );
+            let [toggle, a, b] = ["toggle-b", "a", "b"].map(|id| find_by_test_id(&mut engine, id));
+            let poses = |scene: &Snapshot| [a, b].map(|node| rotation(scene, node));
+            assert_eq!(poses(&scene), [None, None]);
+            for expected in [Some(([0., 0., 1.], 90.)), None] {
+                assert_eq!(engine.post(Event::Press { node: toggle }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                assert_eq!(poses(&scene), [None, expected]);
+            }
+        }
+
+        #[test]
         fn uikit_rotation_choices_follow_each_mounted_label() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:

@@ -841,6 +841,80 @@ fn seeded_protocol_destination_must_open_before_staging() {
 }
 
 #[test]
+fn seeded_window_extensions_are_optional_and_only_staged_for_fold_consumers() {
+    let split = r#"routes nav:
+  inbox "/" split Inbox width=240 minWidth=600:
+    item "/item" Item
+component App:
+  view:
+    main:
+      outlet
+component Inbox:
+  view:
+    text "Inbox"
+component Item:
+  view:
+    text "Item"
+"#;
+    let style = r#"type V = { safeAreaLeft: number }
+component App:
+  resource v = exactViewport() as shape V
+  derive size = `calc(env(viewport-segment-width 0 0) - ${v.safeAreaLeft}px)`
+  view:
+    column width=size:
+      text "Item"
+"#;
+    let check = |source: &str, needs_fold: bool| {
+        let (dir, plan, _) = compile_app(
+            r#"{"name":"Fold","app":{"id":"dev.exact.fold","name":"Fold"}}"#,
+            source,
+        );
+        let out = dir.path().join("staged");
+        stage_android_native_views(&plan, &dir.path().join("app"), &out).unwrap();
+        if !needs_fold {
+            assert!(!out.exists());
+            return;
+        }
+        let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml"))
+            .expect("fold consumers need Window Extensions on the app class path");
+        let (_, app) = manifest.split_once("<application").unwrap();
+        let (children, _) = app.split_once("</application>").unwrap();
+        assert!(children.contains(
+            r#"<uses-library android:name="androidx.window.extensions" android:required="false" />"#
+        ));
+    };
+    check(split, true);
+    check(style, true);
+    check(
+        r#"component App:
+  state size = "env(viewport-segment-height 0 0)"
+  view:
+    column height=size:
+      text "Item"
+"#,
+        true,
+    );
+    for (field, needs_fold) in [
+        ("devicePosture: string", true),
+        ("horizontalViewportSegments: number", true),
+        ("verticalViewportSegments: number", true),
+        ("segments: Segment[]", true),
+        ("width: number", false),
+    ] {
+        let source = format!(
+            r#"type Segment = {{ x: number, y: number, width: number, height: number }}
+type V = {{ {field} }}
+component App:
+  resource v = exactViewport() as shape V
+  view:
+    text "viewport-segment-width"
+"#
+        );
+        check(&source, needs_fold);
+    }
+}
+
+#[test]
 fn orientation_is_staged_on_the_launch_activity_without_any_module() {
     use std::fs;
     let tmp = tempfile::tempdir().unwrap();

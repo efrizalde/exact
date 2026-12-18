@@ -1,6 +1,5 @@
 //! Block-axis margin trimming (CSS Box 4 §3.3.1, CSS 2 §8.3.1).
 use crate::geometry::{positioned, separate, Metrics, Z};
-use crate::logical::axis_side_indices;
 use alloc::{vec, vec::Vec};
 use exact_layout::*;
 
@@ -58,7 +57,7 @@ fn collect(
     margins: &mut Vec<(NodeKey, usize)>,
 ) -> Result<bool, &'static str> {
     let writing = tree.style(container).writing;
-    let sides = axis_side_indices(writing)[1];
+    let sides = writing.logical_sides(1);
     let near = sides[usize::from(end)];
     let far = sides[usize::from(!end)];
     let mut stack = vec![Level {

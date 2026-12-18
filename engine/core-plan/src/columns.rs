@@ -260,10 +260,7 @@ pub fn carried_kind(prop: u16) -> Option<Kind> {
 pub fn needs_columns(p: &Plan) -> bool {
     crate::lists::uses_window(p)
         || authored_columns(p)
-        || (cfg!(any(not(exact_core_product), exact_button_metrics))
-            && p.bindings.iter().any(|b| {
-                b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::ControlSize as u16
-            }))
+        || (crate::sites::BUTTON_METRICS && crate::needs_button_metrics(p))
         || p.nodes.iter().any(|n| {
             crate::sites::form_control(p, &n) == Some(exact_core::layout_seam::LayoutKind::Range)
         })
@@ -288,6 +285,9 @@ pub(crate) fn column(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> O
 /// A binding's lowering: its row in the admission table, else its column.
 #[inline(always)]
 pub(crate) fn rule_of(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> Option<Lower> {
+    if crate::implicit_control_size(b) {
+        return Some(Lower::Metadata);
+    }
     support::binding(b.kind, b.id).or_else(|| match b.kind {
         BindingKind::Style => crate::terminal_style(&crate::binding_name(b)),
         BindingKind::Prop => column(b, columns),

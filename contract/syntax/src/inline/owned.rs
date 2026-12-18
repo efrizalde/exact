@@ -46,9 +46,10 @@ fn placement(ctx: &Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
         })
 }
 
-/// Lift `c`'s owned requests for its use `n` at `span`. `subst` maps the
-/// child's names to their expressions at this use; `owned` is [`names`];
-/// `routed` says the use is a route's screen in an outlet.
+/// Lift `c`'s owned requests for use `n`. Return `None` when placement
+/// rules refuse the use, so its body cannot read an unbound request.
+/// `subst` maps the child's names to expressions at this use. `owned`
+/// comes from [`names`]. A `routed` use mounts once per route visit.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lift(
     c: &Component,
@@ -59,7 +60,7 @@ pub(super) fn lift(
     span: crate::Span,
     routed: bool,
     ctx: &mut Ctx<'_>,
-) -> Vec<Action> {
+) -> Option<Vec<Action>> {
     let name = &c.name;
     if let (Some(m), true) = (c.mutations.first(), routed) {
         ctx.refuse(
@@ -70,7 +71,7 @@ pub(super) fn lift(
             ),
             span,
         );
-        return Vec::new();
+        return None;
     }
     let Some(shown) = placement(ctx, span) else {
         ctx.refuse(
@@ -80,7 +81,7 @@ pub(super) fn lift(
             ),
             span,
         );
-        return Vec::new();
+        return None;
     };
     if let (Some(m), Some(_)) = (c.mutations.first(), &shown) {
         ctx.refuse(
@@ -91,7 +92,7 @@ pub(super) fn lift(
             ),
             span,
         );
-        return Vec::new();
+        return None;
     }
     // A state an arm instance owns, and a name a `match` arm binds, has no
     // value at the root, where a resource's arguments and gate are read.
@@ -197,7 +198,7 @@ pub(super) fn lift(
             ..m.clone()
         });
     }
-    thens
+    Some(thens)
 }
 
 impl ResourceDecl {

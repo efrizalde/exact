@@ -19,8 +19,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+#[path = "stamp_tests/fields.rs"]
+mod fields;
 #[path = "stamp_tests/fresh_entry.rs"]
 mod fresh_entry;
+#[path = "stamp_tests/popovers.rs"]
+mod popovers;
 #[path = "stamp_tests/rotation.rs"]
 mod rotation;
 

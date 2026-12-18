@@ -24,7 +24,7 @@ fn number(value: &str) -> Option<f32> {
         .filter(|n| n.is_finite() && n.abs() <= 1_000_000.)
 }
 
-fn dimension(value: &str) -> Option<(f32, &'static str)> {
+pub fn dimension(value: &str) -> Option<(f32, &'static str)> {
     for unit in [
         "rem", "vmin", "vmax", "px", "em", "ex", "ch", "vw", "vh", "%",
     ] {
@@ -686,7 +686,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
     let valid = match name {
         "display" => one_of(
             value,
-            "none block flow-root inline inline-block flex inline-flex grid inline-grid contents",
+            "none block flow-root inline inline-block flex inline-flex grid inline-grid table contents",
         ),
         "position" => one_of(value, "static relative absolute fixed sticky"),
         "writing-mode" => {
@@ -697,6 +697,10 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         }
         "margin-trim" => margin_trim(value).is_ok(),
         "box-sizing" => one_of(value, "border-box content-box"),
+        "border-spacing" => {
+            (1..=2).contains(&words.len())
+                && words.iter().all(|s| dimension(s).is_some_and(|(v, unit)| v >= 0. && unit != "%"))
+        }
         "direction" => one_of(value, "ltr rtl"),
         "float" => one_of(value, "none left right inline-start inline-end"),
         "clear" => one_of(value, "none left right both inline-start inline-end"),
@@ -777,6 +781,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         ),
         "overflow-wrap" => one_of(value, "normal anywhere break-word"),
         "text-align" => one_of(value, "start end left right center justify"),
+        "text-orientation" => one_of(value, "mixed sideways"),
         "vertical-align" => one_of(value, "baseline top bottom"),
         "background" | "background-color" | "color" => color(value),
         "content" => matches!(value, "''" | "\"\"" | "none" | "normal"),
@@ -915,6 +920,25 @@ pub struct Units {
 }
 
 impl Units {
+    pub fn border_spacing(self, value: &str) -> Result<[f32; 2], String> {
+        let words = words(value);
+        let resolve = |s| -> Result<f32, String> {
+            let (n, unit) = dimension(s).ok_or("border-spacing")?;
+            let px = self.px(n, unit)?;
+            if px.fract() != 0. {
+                return Err("border-spacing".into());
+            }
+            Ok(px)
+        };
+        let across = resolve(words[0])?;
+        let down = words
+            .get(1)
+            .map(|s| resolve(s))
+            .transpose()?
+            .unwrap_or(across);
+        Ok([across, down])
+    }
+
     fn scale(self, unit: &str) -> Result<f32, String> {
         Ok(match unit {
             "px" => 1.,

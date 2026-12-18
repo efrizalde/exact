@@ -839,11 +839,12 @@ pub fn emit_fold_hooks(appearance: bool) -> String {
     let mut out = String::from("import UIKit\n");
     let hooks = super::SwiftHooks {
         fold_env: true,
+        typography: true,
         appearance,
         ..Default::default()
     };
     hooks.emit_fold_hooks_body(&mut out);
-    hooks.emit_scroll_positions(&mut out);
+    hooks.emit_scroll_links(&mut out);
     out
 }
 
@@ -899,6 +900,9 @@ impl super::SwiftHooks {
         }
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
+            if self.snap && (dynamic || exact_core_plan::presentation::has_grouped_delete(plan)) {
+                sources.push(crate::root().join("apple/swift/DeleteDismissal.swift"));
+            }
             if self.sidebar_lists() {
                 sources.push(crate::root().join("apple/swift/SidebarList.swift"));
             }
@@ -1110,6 +1114,7 @@ pub(crate) fn select_menus(
 ) {
     if menus {
         sources.push(crate::root().join("apple/swift/BarMenu.swift"));
+        out.push_str("@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n");
         out.push_str("@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? {\n");
         if contexts && images {
             out.push_str(

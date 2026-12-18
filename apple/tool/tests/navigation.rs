@@ -789,6 +789,26 @@ fn ignored_navigation_shards_cover_the_harness() {
 }
 
 #[test]
+#[ignore = "checks the opening position of a pushed list on UIKit"]
+fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
+    check_scroll_clearance(
+        "pushed-list",
+        include_str!("navigation/pushed_list.contract"),
+        "--pushed-list",
+        |row| {
+            let read = |key: &str| row["geometry"][0][key].as_f64().unwrap();
+            assert!(
+                read("port") < read("height") && read("height") < read("window"),
+                "{row}"
+            );
+            assert!(read("offset").abs() <= 0.5, "{row}");
+            assert!(read("bar") > 0. && read("heading") >= read("bar"), "{row}");
+            Ok(())
+        },
+    )
+}
+
+#[test]
 #[ignore = "checks a pinned section in a real navigation controller"]
 fn pinned_heading_tracks_native_clearance() -> Result<()> {
     check_scroll_clearance(

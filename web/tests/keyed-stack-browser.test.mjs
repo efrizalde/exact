@@ -66,7 +66,7 @@ async function frame(page) {
       buttons: nodes('increment').map(node => [!!node.closest('[inert]'), !!node.onclick]),
       homeCount: shown('pane-home')?.querySelector('[data-testid=count]')?.textContent ?? null,
       sheets: [...document.head.querySelectorAll('style')].filter(node =>
-        node.textContent.includes('[data-route-pane][inert]{visibility:hidden}')).length,
+        node.textContent.includes('[data-route-pane=""][inert]')).length,
       rows: nodes('paint-row').filter(node => !node.closest('[inert],[hidden]')).length,
       panes: ['start', 'home', 'away'].flatMap(name => nodes('pane-' + name).map(node =>
         [name, !!node.closest('[inert]'), getComputedStyle(node).visibility])),
@@ -291,7 +291,7 @@ const seeds = [
     'visit identity link'],
   ['covering-css', 'regionState.needsCover=true;', '', 'pane paint'],
   ['covering-64', 'regionState.needsCover=true;',
-    "regionState.needsCover=true;document.head.insertAdjacentHTML('beforeend','<style>[data-route-pane][inert]{visibility:hidden}</style>');",
+    "regionState.needsCover=true;document.head.insertAdjacentHTML('afterbegin','<style>[data-route-pane=\"\"][inert]{visibility:hidden}</style>');",
     'one stylesheet'],
 ];
 for (const [name, from, to, missed, pageError] of seeds) {

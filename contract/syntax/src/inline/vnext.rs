@@ -3,11 +3,11 @@
 //! within small debug-thread stack budgets (`stack_depth`).
 
 use super::{
-    ascribe_use_args, calls, expand_prepared, inline_nodes, map_attr_value, map_positional,
-    rename_nodes, renamed_locals, subst_expr, Ctx, Instance, Subst,
+    expand_prepared, inline_nodes, map_attr_value, map_positional, rename_nodes, renamed_locals,
+    subst_expr, Ctx, Instance, Subst,
 };
 use crate::ast::vnext::{EnumMatchArm, MatchPattern, OutcomeSubject, ViewMatchArm};
-use crate::{Attr, Expr, File, Node, Span, SyntaxError, TypeExpr};
+use crate::{Attr, Expr, File, Node, Span, SyntaxError};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Expand any non-compiled `Node::Use` inside compiled component bodies (e.g., an inline
@@ -18,8 +18,6 @@ pub(super) fn inline_non_compiled_body_uses(
     called: &mut File,
     compiled: &BTreeSet<String>,
     sites: Option<&BTreeSet<(String, Span)>>,
-    prop_tys: &BTreeMap<String, Vec<(String, Option<TypeExpr>)>>,
-    records: &BTreeSet<String>,
     capture_callers: bool,
 ) -> (BTreeMap<String, Vec<Instance>>, Vec<SyntaxError>) {
     let mut errors = Vec::new();
@@ -37,7 +35,7 @@ pub(super) fn inline_non_compiled_body_uses(
         }
         let body = c.clone();
         let root = std::mem::replace(&mut called.components[0], body);
-        let (mut sub_ex, mut sub_err) =
+        let (sub_ex, mut sub_err) =
             expand_prepared(called, capture_callers, false, Some(compiled), sites);
         called.components[0] = root;
         let c = &mut called.components[idx];
@@ -47,7 +45,6 @@ pub(super) fn inline_non_compiled_body_uses(
             && sub_ex.root.resources.len() == c.resources.len()
             && sub_ex.root.mutations.len() == c.mutations.len()
         {
-            ascribe_use_args(&mut sub_ex.root.view, prop_tys);
             c.view = sub_ex.root.view;
             instances.insert(c.name.clone(), sub_ex.instances);
         } else {
@@ -55,12 +52,6 @@ pub(super) fn inline_non_compiled_body_uses(
         }
     }
     called.routes = routes;
-    for c in called.components.iter_mut().skip(1) {
-        if compiled.contains(&c.name) {
-            calls::hygiene(&mut c.actions, records);
-            ascribe_use_args(&mut c.view, prop_tys);
-        }
-    }
     (instances, errors)
 }
 
@@ -125,8 +116,11 @@ pub(super) fn inline_element(
             .iter()
             .all(|a| a.name != "virtualized" || matches!(literal(&a.value), Expr::Bool(false, _)));
     let tabs = ctx.tabs;
-    if has("navigationKey") {
-        ctx.tabs = has("navigationBack");
+    // Lowering supplies the root's Back binding even when it names no control.
+    if std::mem::take(&mut ctx.first_root) {
+        ctx.tabs = has("navigationKey") || ctx.declared_router.is_some();
+    } else if has("navigationKey") {
+        ctx.tabs = false;
     }
     // @ref LLP 1075.003 §9.14 — a tab panel's contents are made
     // when its tab is first selected: they are one arm, which
@@ -173,6 +167,7 @@ pub(super) fn inline_compiled_use(
     ctx: &mut Ctx<'_>,
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
+    ctx.first_root = false;
     ctx.instances.push(Instance {
         component: name.to_owned(),
         parent: Some(ctx.instance),

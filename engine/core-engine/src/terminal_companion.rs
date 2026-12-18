@@ -546,6 +546,9 @@ where
                     crate::state::PendingHostCommand::Focus(id) => {
                         out.push(("focus".into(), alloc::vec![exact_plan::Value::str(&id)]));
                     }
+                    crate::state::PendingHostCommand::ReplaceText(..) => {
+                        unreachable!("range replacement is only drained on Apple hosts")
+                    }
                     crate::state::PendingHostCommand::SelectText(id) => {
                         out.push((
                             "selectText".into(),
@@ -688,12 +691,27 @@ where
         node: u32,
         action: &exact_engine_api::FieldAction,
     ) -> bool {
-        self.session.as_ref().is_some_and(|s| {
-            self.view
-                .numbers
-                .resolve(&s.reader(), node)
-                .is_some_and(|id| s.handler(id, crate::input::field_kind(action)).is_some())
-        })
+        use exact_engine_api::FieldAction::{Blur, Focus};
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+        let reader = session.reader();
+        let Some(id) = self.view.numbers.resolve(&reader, node) else {
+            return false;
+        };
+        if session
+            .handler(id, crate::input::field_kind(action))
+            .is_some()
+        {
+            return true;
+        }
+        if !self.view.sites.focus_bubbles || !matches!(action, Focus | Blur) {
+            return false;
+        }
+        let (_, bubble) = submit::focus_events(matches!(action, Focus));
+        reader
+            .ancestor(id, |slot| session.handler(slot, bubble).is_some())
+            .is_some()
     }
 
     pub fn terminal_submit(&mut self, node: u32) -> Result<(), String> {
@@ -854,8 +872,21 @@ where
     }
 
     pub fn terminal_focus(&mut self, node: u32, entered: bool) -> Result<(), String> {
-        use exact_plan::EventKind::{Blur, Focus};
-        self.companion_event(node, if entered { Focus } else { Blur }, None)
+        let Some(session) = self.session.as_ref() else {
+            return Ok(());
+        };
+        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+            return Ok(());
+        };
+        let route = self
+            .focus_route(id, entered)
+            .map_err(|e| format!("invalid focus target: {e:?}"))?;
+        for (slot, event, payload) in route {
+            if self.focus_listener_live(slot) {
+                self.companion_dispatch_at(slot, event, payload, &[])?;
+            }
+        }
+        Ok(())
     }
 
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
@@ -891,6 +922,16 @@ where
         if session.handler(slot, event).is_none() {
             return Ok(());
         }
+        self.companion_dispatch_at(slot, event, payload, args)
+    }
+
+    fn companion_dispatch_at(
+        &mut self,
+        slot: exact_core::SlotId,
+        event: exact_plan::EventKind,
+        payload: Option<exact_plan::Value>,
+        args: &[exact_plan::Value],
+    ) -> Result<(), String> {
         self.sync_geometry_frames();
         let session = self.session.as_mut().expect("mounted target");
         let changed = if args.is_empty() {
@@ -919,6 +960,27 @@ where
             );
         }
         self.view.status.changed(routed);
+    }
+
+    /// Drain only editor requests. Dialog effects still belong to the modal presenter.
+    pub fn take_editor_commands(&mut self) -> Vec<(String, crate::EditorCommand)> {
+        let Some(session) = self.session.as_mut() else {
+            return Vec::new();
+        };
+        session
+            .drain_matching_commands(|name| exact_core_plan::text_method(name).is_some())
+            .into_iter()
+            .filter_map(|(name, args)| crate::EditorCommand::read(&name, &args))
+            .collect()
+    }
+
+    /// Consume desktop modal effects after the presentation catches up.
+    /// A close and reopen can leave the stack and scene looking unchanged.
+    pub fn take_terminal_dialog_change(&mut self) -> bool {
+        self.session.as_mut().is_some_and(|s| {
+            !s.drain_matching_commands(|name| matches!(name, "showModal" | "close"))
+                .is_empty()
+        })
     }
 
     pub fn show_terminal_modal(&mut self, id: &str) {

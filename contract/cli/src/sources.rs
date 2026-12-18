@@ -34,7 +34,7 @@ use crate::CompileError;
 use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope, STATUS_CALLS};
 use contract_syntax::{File, NameSpans, Span, UseDecl};
 use load::digest;
-pub(crate) use load::{load_partial_in, load_partial_with_sources};
+pub(crate) use load::{load_partial_in, load_partial_with_sources, migration_components};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -241,11 +241,7 @@ pub(crate) fn read_all_in(
     src: &str,
     app_root: &Path,
 ) -> Sources {
-    let root_key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut loader = Loader::new(cx, app_root, path, path.to_path_buf(), src, &root_key);
-    loader.keep_going = true;
-    let _ = loader.load_source(&root_key, src, 0);
-    loader.sources
+    load::read_units(cx, path, src, app_root).sources
 }
 
 impl Loader<'_, '_> {
@@ -1472,6 +1468,7 @@ impl Loader<'_, '_> {
             // A declared source is the root file's (LLP 1162.001 D1).
             sources: std::mem::take(&mut files[0].sources),
             modules: all!(modules),
+            view_events: all!(view_events),
             components: load::take_components(&mut files[first..]),
             // Each block is spliced into its component (LLP 1091.002 D4).
             members: None,

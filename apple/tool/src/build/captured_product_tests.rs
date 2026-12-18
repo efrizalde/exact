@@ -47,22 +47,26 @@ fn dialog_products_select_their_constructor_and_acknowledgement_together() {
 }
 
 #[test]
-fn compile_clock_check_refuses_divergent_flags_and_archives() {
-    let flags = crate::strings(&["-D", "CLOCK", "-D", "CAPTURED_CLOCK"]);
-    let inputs = Some(CapturedInputs {
-        clock: true,
-        shown: true,
-    });
-    assert!(check_clock(true, inputs, "inputs", &flags).is_ok());
-    assert!(check_clock(false, None, "images_shown", &[]).is_ok());
-    for result in [
-        check_clock(true, inputs, "inputs", &flags[..2]),
-        check_clock(true, inputs, "shown", &flags),
-        check_clock(false, None, "vectors", &[]),
+fn back_guard_products_use_the_ordinary_acknowledgement() {
+    let plan = contract::compile(include_str!(
+        "../../tests/navigation_forms/guard_only.contract"
+    ))
+    .unwrap();
+    for (companion, prefix) in [
+        (false, "exact_clock_shown_"),
+        (true, "exact_images_clock_shown_"),
     ] {
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("disagree with the plan clock selection"));
+        let selected = DialogEntries::for_plan(&plan, false, false, companion).unwrap();
+        assert!(selected.guards && !selected.commands);
+        for kind in [
+            "create",
+            "create_styled",
+            "create_inputs",
+            "create_styled_inputs",
+        ] {
+            let (constructor, header, swift) = emit_dialog(selected, format!("{prefix}{kind}"));
+            assert_eq!(constructor, format!("{prefix}{kind}_back_guards"));
+            assert!(header.is_empty() && swift.is_empty());
+        }
     }
 }

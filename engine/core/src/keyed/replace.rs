@@ -15,8 +15,12 @@ impl Turn<'_> {
         parent: SlotId,
         mut rows: Vec<Vec<Scalar>>,
     ) -> Result<(), CoreFault> {
-        let compare = |held: &[Scalar], wanted: &Vec<Scalar>, key| {
-            (text_key(held, key)? == text_key(wanted, key)?).then(|| held == wanted.as_slice())
+        let compare = |held: &KeyedRow, wanted: &Vec<Scalar>, key| {
+            let held_key = match held.key(key) {
+                Some(Scalar::Utf8(s)) => s.as_str(),
+                _ => return None,
+            };
+            (held_key == text_key(wanted, key)?).then(|| held.equals_fields(wanted.as_slice()))
         };
         if self.update_matching(parent, &mut rows, compare, core::mem::take)? {
             return Ok(());
@@ -30,7 +34,7 @@ impl Turn<'_> {
         &mut self,
         parent: SlotId,
         rows: &mut [T],
-        compare: impl Fn(&[Scalar], &T, usize) -> Option<bool>,
+        compare: impl Fn(&KeyedRow, &T, usize) -> Option<bool>,
         take: impl Fn(&mut T) -> Vec<Scalar>,
     ) -> Result<bool, CoreFault> {
         let current = self.collection(parent).ok_or(CoreFault::InvalidPlan)?;
@@ -39,7 +43,7 @@ impl Turn<'_> {
         }
         let mut changed = Vec::new();
         for (index, (id, wanted)) in current.iter().zip(rows.iter()).enumerate() {
-            let held = current.row(id).ok_or(CoreFault::StaleBase)?.fields();
+            let held = current.row(id).ok_or(CoreFault::StaleBase)?;
             // Two keys per pair, then the fields of each matching pair.
             self.table_work().count(|c| c.keys_compared += 2);
             let Some(equal) = compare(held, wanted, current.schema.key_field) else {
@@ -109,10 +113,12 @@ impl Turn<'_> {
         // its nth current occurrence, and occurrences beyond the wanted count are deleted.
         let mut old = BTreeMap::<_, VecDeque<_>>::new();
         let mut record = |(index, id)| {
-            let fields = current.row(id).ok_or(CoreFault::StaleBase)?.fields();
-            old.entry(string_key(fields)?)
-                .or_default()
-                .push_back((index, id, fields));
+            let row = current.row(id).ok_or(CoreFault::StaleBase)?;
+            let key = match row.key(current.schema.key_field) {
+                Some(Scalar::Utf8(s)) => s.clone(),
+                _ => return Err(CoreFault::TypeMismatch),
+            };
+            old.entry(key).or_default().push_back((index, id, row));
             Ok::<_, CoreFault>(())
         };
         match selected {
@@ -159,7 +165,7 @@ impl Turn<'_> {
                     });
                 }
                 remaining.remove(&before);
-                if fields != row {
+                if !fields.equals_fields(&row) {
                     edits.push(KeyedEdit::Update { id, fields: row });
                 }
             } else {

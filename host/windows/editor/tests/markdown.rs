@@ -263,8 +263,15 @@ fn check_styles(doc: &Document, source: &str, add: &str) {
         expected[span.range.start as usize..span.range.end as usize].fill(style);
     }
     for block in parsed.paragraphs {
-        if matches!(block.kind, md::ParagraphKind::Code(_)) {
-            expected[block.range.start as usize..block.range.end as usize].fill(md::CODE);
+        let end = block.range.end as usize;
+        match block.kind {
+            md::ParagraphKind::Code(_) => expected[block.range.start as usize..end].fill(md::CODE),
+            md::ParagraphKind::Heading(_) => {
+                for style in &mut expected[block.content as usize..end] {
+                    *style |= md::BOLD;
+                }
+            }
+            _ => (),
         }
     }
     let mut view = doc.markdown().unwrap();
@@ -341,4 +348,57 @@ fn seeded_checklist_keeps_continuations_and_rechecks_lost_markers() {
         assert_eq!(doc.markdown().unwrap().context(97), 96..98);
     }
     assert_eq!(old.context(97), 96..98);
+}
+
+#[test]
+fn seeded_section_edits_recheck_the_boundary_before_an_unfinished_span() {
+    let row = "## Visit 🦊\r\nmuseum* today\r\n*open\r\n";
+    let mut source = row.repeat(64);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let old = doc.markdown().unwrap();
+    assert_eq!(old.context(97), 96..99);
+    let byte = 32 * row.len();
+    let at = source[..byte].encode_utf16().count();
+    let mut previous = "## Visit 🦊";
+    for (add, start) in [
+        ("## Visit 東京", 96),
+        ("##Visit", 93),
+        ("---", 96),
+        ("--", 93),
+        ("[^1]: note", 96),
+        ("[^1] note", 93),
+        ("> # title", 96),
+        ("####### invalid", 93),
+        ("- [ ] task", 96),
+        ("## Visit 🦊", 96),
+    ] {
+        doc.replace(at..at + previous.encode_utf16().count(), add)
+            .unwrap();
+        source.replace_range(byte..byte + previous.len(), add);
+        previous = add;
+        assert_eq!(doc.markdown().unwrap().context(97), start..99, "{add:?}");
+        check_styles(&doc, &source, add);
+    }
+    assert_eq!(old.context(97), 96..99);
+}
+
+#[test]
+fn seeded_starting_emphasis_stays_within_a_short_section() {
+    let section = "## Visits\nReport\non the museum tour\n";
+    let mut source = section.repeat(64);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let line = 97;
+    let start = section.len() * 32 + "## Visits\n".len();
+    for (at, add) in [
+        (start, "*"),
+        (start + "Report\non the museum".len() + 1, "*"),
+    ] {
+        assert_eq!(doc.markdown().unwrap().context(line), 96..99);
+        doc.replace(at..at, add).unwrap();
+        source.insert_str(at, add);
+        check_styles(&doc, &source, add);
+    }
+    let mut view = doc.markdown().unwrap();
+    assert!(view.line(line + 1).iter().any(|s| s.italic));
+    assert_eq!(view.context(line + 1), 96..99);
 }

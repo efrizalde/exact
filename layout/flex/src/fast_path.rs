@@ -119,7 +119,7 @@ impl Admission {
         } else if s.align_content == AlignContent::Baseline {
             Some("align-content")
         } else {
-            percentages(s, space.percent_basis, space.percent_basis[0], calc).or_else(|| {
+            percentages(s, space.percent_basis, space.padding_basis(), calc).or_else(|| {
                 (0..2)
                     .find(|&a| indefinite(s.gap[a], c.basis()[a], calc))
                     .map(|a| GAP[a])
@@ -163,8 +163,19 @@ impl Admission {
         let stretch_indefinite = matches!(alignment, AlignItems::Stretch | AlignItems::Normal)
             && s.size[1 - a] == LengthValue::Auto
             && !c.definite[1 - c.main];
-        let property = if !c.definite[1 - c.main] && s.size[1 - a].is_stretch() {
-            Some(SIZE[physical(1 - a, s.writing)])
+        let property = if s.max_size[a].is_intrinsic_keyword()
+            || (s.max_size[a].is_stretch() && basis[c.main].is_some())
+        {
+            Some(MAX[physical(a, s.writing)])
+        } else if !c.definite[1 - c.main] && s.uses_stretch(1 - a) {
+            let property = if s.size[1 - a].is_stretch() {
+                SIZE
+            } else if s.min_size[1 - a].is_stretch() {
+                MIN
+            } else {
+                MAX
+            };
+            Some(property[physical(1 - a, s.writing)])
         } else if s.order != 0
             || alignment == AlignItems::Baseline
             || auto_margin

@@ -278,7 +278,7 @@ fn press_supplies_the_mouse_record_after_resolving_the_component_action() {
     let source = r#"component App:
   state chosen = "no"
   action pick(id: string, e: MouseEvent):
-    chosen = id + (e.metaKey ? "M" : "") + (e.shiftKey ? "S" : "") + (e.ctrlKey ? "C" : "") + (e.altKey ? "A" : "") + e.clientX.toString() + "/" + e.clientY.toString()
+    chosen = id + (e.metaKey ? "M" : "") + (e.shiftKey ? "S" : "") + (e.ctrlKey ? "C" : "") + (e.altKey ? "A" : "") + e.clientX.toString() + "/" + e.clientY.toString() + "/" + e.detail.toString()
   action plain(id: string):
     chosen = id
   view:
@@ -298,24 +298,16 @@ component Choice(id: string, choose: action):
         let mut live = boot_components(&plan);
         let one = live.target("one").unwrap();
         let two = live.target("two").unwrap();
-        let record = Value::record(vec![
-            Value::Bool(true),
-            Value::Bool(false),
-            Value::Bool(false),
-            Value::Bool(true),
-            Value::Number(17.5),
-            Value::Number(9.),
-        ]);
-        live.dispatch(one, EventKind::Press, Some(record.clone()))
-            .unwrap();
-        assert_eq!(
-            live.slot_by_name("chosen"),
-            Some(&Value::str("oneMS17.5/9"))
-        );
-        live.dispatch(two, EventKind::Press, Some(record)).unwrap();
-        assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("two")));
+        for (flags, expected) in [(9, "oneMS17.5/9/2"), (6, "oneCA17.5/9/2")] {
+            let record = mouse_record(flags, 17.5, 9., 2.);
+            live.dispatch(one, EventKind::Press, Some(record.clone()))
+                .unwrap();
+            assert_eq!(live.slot_by_name("chosen"), Some(&Value::str(expected)));
+            live.dispatch(two, EventKind::Press, Some(record)).unwrap();
+            assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("two")));
+        }
         live.dispatch(one, EventKind::Press, None).unwrap();
-        assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("one0/0")));
+        assert_eq!(live.slot_by_name("chosen"), Some(&Value::str("one0/0/0")));
     }
 }
 
@@ -467,4 +459,46 @@ component Meter:
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn a_curried_event_argument_uses_the_selected_body() {
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state chosen = 0
+  action pick(id: number):
+    chosen = id
+  view:
+    column:
+      Choice(id="one", choose=pick(41))
+      Choice(id="two", choose=pick(44))
+      text chosen.toString()
+component Choice(id: string, choose: action()):
+  view:
+    button "Pick" press=choose testId=id
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(
+        plan.component_use_action(exact_plan::ComponentUseActionsId(0))
+            .curried
+            .len,
+        1
+    );
+    let mut links = crate::DYNAMIC;
+    links.property_mask |= crate::COMPONENTS;
+    links.body.lower = |wire| {
+        let mut steps = exact_core_eval::lower(wire)?;
+        if let [load, _] = steps.as_mut_slice() {
+            if load.operand == 41f64.to_bits() {
+                load.operand = 73f64.to_bits();
+            }
+        }
+        Ok(steps)
+    };
+    let mut live = crate::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    live.dispatch(live.target("one").unwrap(), EventKind::Press, None)
+        .unwrap();
+    assert_eq!(live.slot_by_name("chosen"), Some(&Value::Number(73.)));
 }

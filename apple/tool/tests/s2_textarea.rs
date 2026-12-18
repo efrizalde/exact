@@ -311,6 +311,10 @@ final class Snapshot {
   }
 }
 
+final class TestWindow: UIWindow {
+  override var isKeyWindow: Bool { true }
+}
+
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var snapshot: Snapshot? = Snapshot()
@@ -386,15 +390,15 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 
 typealias Receive = @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt32) -> Void
 struct ExactSceneAcknowledgement {
-  let target: UInt32
+  let commands: [(UInt32, UInt32)]
 }
 func takeFieldCommands(_ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
   receive(buffer, 60, 1)
   return 1
 }
 func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
-  receive(buffer, 60, ack.target)
-  return 1
+  for (kind, argument) in ack.commands { receive(buffer, kind, argument) }
+  return UInt32(ack.commands.count)
 }
 @MainActor enum KeyboardHost {
   static func owns(_ input: UIView, in view: SessionView) -> Bool { input.isDescendant(of: view) }
@@ -418,7 +422,7 @@ struct TextAreaProbeMain {
   }
 
   static func main() {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let window = TestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
     window.addSubview(host)
     window.makeKeyAndVisible()
@@ -552,7 +556,7 @@ struct TextAreaProbeMain {
     // Focus and select through the same command drain the engine calls.
     let owner = host.session!
     func select(_ id: UInt32) {
-      let ack = id == 1 ? nil : ExactSceneAcknowledgement(target: id)
+      let ack = id == 1 ? nil : ExactSceneAcknowledgement(commands: [(60, id)])
       check(host.applyFieldCommands(owner, ack), "missing selection command")
     }
     func covers(_ editor: any TextInputView) -> Bool {
@@ -588,6 +592,11 @@ struct TextAreaProbeMain {
     select(1)
     select(2)
     check(single.isFirstResponder && single.markedTextRange != nil, "selection interrupted composition")
+    for id: UInt32 in [1, 2] {
+      let edit = ExactSceneAcknowledgement(commands: [(61, id), (64, 120), (65, 0)])
+      check(!host.applyFieldCommands(owner, edit), "replacement interrupted composition")
+    }
+    check(single.isFirstResponder && single.markedTextRange != nil, "replacement committed marked text")
     single.unmarkText()
     s.nodes[2]!.flags |= SceneFlag.disabled
     select(2)
@@ -875,6 +884,50 @@ struct TextAreaProbeMain {
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
     check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
 
+    // Restore the editor disabled by the policy test.
+    s.nodes[2]!.flags = SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
+      | SceneFlag.fieldComputed | SceneFlag.fieldInput
+    area.textInputApplyEnabled(true, editable: true, readonly: false)
+    for id: UInt32 in [1, 2] {
+      let field = host.views[id] as! any TextInputView
+      field.textInputText = "a🌊z"
+      let words: [(UInt32, UInt32)] = [(61, id), (62, 1), (63, 3), (64, 120), (65, 3)]
+      let before = g_posted_texts.count
+      check(host.applyFieldCommands(owner, ExactSceneAcknowledgement(commands: words)),
+        "replacement must reach the focused field")
+      let caret = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.end) }
+      check(caret == 2 && field.textInputText == "axz", "replace a UTF-16 range and move to its end")
+      check(g_posted_texts.count == before + 1 && g_posted_texts.last?.1 == "axz",
+        "each replacement must publish the result once")
+    }
+    area.undoManager?.undo()
+    check(area.text == "a🌊z", "undo the multiline replacement in one step")
+    area.selectedRange = NSRange(location: 1, length: 2)
+    let live: [(UInt32, UInt32)] = [(61, 2), (64, 0x1F334), (64, 97), (65, 0)]
+    let beforeLive = g_posted_texts.count
+    for flag in [SceneFlag.disabled, SceneFlag.fieldReadonly] {
+      s.nodes[2]!.flags |= flag
+      check(!host.replaceTextCommand(live[...]), "protected field accepted a replacement")
+      s.nodes[2]!.flags &= ~flag
+    }
+    s.inertIds.insert(2)
+    check(!host.replaceTextCommand(live[...]), "inert editor accepted a replacement")
+    s.inertIds.remove(2)
+    check(!host.replaceTextCommand(live.dropLast()), "unfinished edit took focus")
+    let partial: [(UInt32, UInt32)] = [(61, 2), (62, 0), (65, 3)]
+    check(!host.replaceTextCommand(partial[...]), "partial range took focus")
+    var pending: TextReplacement?
+    for (kind, word) in live {
+      TextReplacement.consume(&pending, kind, word) { edit in
+        for invalid in [NSRange(location: -1, length: 1), NSRange(location: 0, length: -1)] {
+          check(edit.ranges(in: area.text, selected: invalid) == nil, "accepted negative range")
+        }
+      }
+    }
+    check(host.replaceTextCommand(live[...]), "live replacement lost focus")
+    check(area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
+      "live replacement must preserve the selection over the new text")
+    check(g_posted_texts.count == beforeLive + 1, "refused replacements must not post")
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
@@ -909,9 +962,14 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
 
     fs::write(&field_path, &field_src).unwrap();
     fs::write(&area_path, &area_src).unwrap();
-    let commands = include_str!("../../swift/FieldCommands.swift");
-    let focus = include_str!("../../swift/FieldFocus.swift");
-    let selection = include_str!("../../swift/SelectEditorText.swift");
+    let commands = [
+        include_str!("../../selection/TextReplacement.swift"),
+        include_str!("../../swift/FieldCommands.swift"),
+        include_str!("../../swift/FieldFocus.swift"),
+        include_str!("../../swift/ReplaceText.swift"),
+        include_str!("../../swift/SelectEditorText.swift"),
+    ]
+    .join("\n");
     let glass = include_str!("../../glass/GlassHost.swift");
     let effect = &glass[glass.find("private final class GlassEffectView").unwrap()
         ..glass.find("/// Opt-in UIKit").unwrap()];
@@ -920,8 +978,6 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let harness = format!(
         r#"{TEXTAREA_HARNESS_SWIFT}
 {commands}
-{focus}
-{selection}
 {effect}
 @MainActor private func installMaterial(_ hostView: UIView) -> UIVisualEffectView {{
     let isGroup = false

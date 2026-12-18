@@ -344,6 +344,26 @@ impl Site {
     }
 }
 
+pub(super) const BUTTON_METRICS: bool = cfg!(any(not(exact_core_product), exact_button_metrics));
+
+fn control_size(b: &exact_plan::BindingsRow) -> bool {
+    b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::ControlSize as u16
+}
+
+/// The grouped sheet carries a switch metric for the Mac. It never
+/// contributes a button operand, even in a plan with sized buttons.
+pub fn implicit_control_size(b: &exact_plan::BindingsRow) -> bool {
+    !b.written && control_size(b)
+}
+
+pub fn button_size_binding(b: &exact_plan::BindingsRow) -> bool {
+    b.written && control_size(b)
+}
+
+pub fn needs_button_metrics(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| button_size_binding(&b))
+}
+
 /// The layout operand of a directly authored button size.
 pub fn button_size(p: &Plan, b: &exact_plan::BindingsRow) -> Option<u32> {
     let id = crate::direct(p.code(b.expr), Opcode::Str)?;
@@ -373,25 +393,25 @@ fn button_size_word(p: &Plan, raw: &str) -> Option<u32> {
 }
 
 pub fn measured_button_style(word: &str) -> Option<u32> {
-    if !matches!(
-        word,
-        "plain" | "bordered" | "bordered-prominent" | "glass" | "prominent-glass" | "clear-glass"
-    ) {
-        return None;
-    }
-    exact_schema::BUTTON_STYLES
+    let index = exact_schema::BUTTON_STYLES
         .iter()
-        .position(|&s| s == word)
-        .map(|i| i as u32 + 1)
+        .position(|&s| s == word)?;
+    exact_core::layout_seam::measured_button_ordinal(index as u32 + 1)
 }
 
-#[cfg(any(not(exact_core_product), exact_button_metrics))]
-pub(super) fn button_sizing(
+pub(super) fn control_sizing<const SELECT: u32>(
     p: &Plan,
     n: &exact_plan::NodesRow,
     b: &exact_plan::BindingsRow,
 ) -> bool {
-    button(p, n)
+    if !b.written {
+        return SELECT & crate::LISTS != 0
+            && form_control(p, n) == Some(LayoutKind::Switch)
+            && crate::direct(p.code(b.expr), Opcode::Str)
+                .is_some_and(|id| p.str(StrId(id)) == "-exact-grouped-switch-size");
+    }
+    BUTTON_METRICS
+        && button(p, n)
         && button_sizes(p, b, |_| {})
         && n.bindings.iter().all(|id| {
             let style = p.binding(id);

@@ -60,8 +60,9 @@ pub(crate) fn resolve_alignment(
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Default)]
 pub(crate) enum ContentAlign {
+    #[default]
     Start,
     End,
     Center,

@@ -1,0 +1,10 @@
+check = "bun test docs/site/tests/packages.test.ts"
+measured_ms = 73
+budget_ms = 200
+readings_ms = [73, 70, 70, 71, 71]
+
+gate = true
+
+paths = ["docs/site/tests/packages.test.ts", "docs/site/pages/migrate.md", "modules/PACKAGES.md", "modules/registry/declarations"]
+
+reason = "Keep modules/PACKAGES.md and docs/site/pages/migrate.md aligned with every declared @exact/* package and operation in modules/registry/declarations, including retained seeded drift checks."

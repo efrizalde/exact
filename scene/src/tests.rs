@@ -79,7 +79,7 @@ fn snapshots_refuse_wrong_order_session_and_generation() {
         Snapshot { header, ..Snapshot::default() }.apply(r).is_ok()
     };
     let change = Revision { header, ..Revision::default() };
-    for schema in [223, 224, 227, 228, 229, 230, 231, 232] {
+    for schema in [223, 224, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236] {
         let old = Revision { header: Header { schema, ..header }, ..Revision::default() };
         assert!(!follows(&old, (4, 2, 7)), "accepted obsolete native schema {schema}");
     }
@@ -109,6 +109,17 @@ fn text(text: &str) -> Tables {
 
 fn ack(revision: u64) -> Acknowledgement {
     Acknowledgement { session: 1, generation: 1, revision }
+}
+
+#[test]
+fn an_unchanged_walk_needs_no_revision_number() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.revision = u64::MAX - 1;
+    producer.walked(text("held")).unwrap().unwrap();
+    producer.acknowledge(&ack(u64::MAX)).unwrap();
+    assert!(producer.walked(text("held")).unwrap().is_none());
+    assert!(producer.walked(text("changed")).unwrap_err().contains("sequence exhausted"));
+    assert!(producer.based());
 }
 
 /// Hold 1, take 2 and apply it, change twice, acknowledge 2: one change follows, against 2.

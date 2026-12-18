@@ -149,6 +149,10 @@ pub(crate) fn handlers(plan: &Plan) -> u8 {
     0
 }
 
+pub fn uses_scroll_snap(plan: &Plan) -> bool {
+    selection_for_native(plan, false) & SNAP != 0
+}
+
 pub fn selection(plan: &Plan) -> u8 {
     #[cfg(exact_native)]
     return plan

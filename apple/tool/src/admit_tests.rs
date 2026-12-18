@@ -873,6 +873,28 @@ component App:
 }
 
 #[test]
+fn context_popover_refusal_locates_the_button_even_without_a_menu() {
+    let (dir, plan) = compile_ios_plan(
+        r#"component App:
+  state aimed = false
+  action aim:
+    aimed = true
+  view:
+    button "Hold me" contextmenu=aim contextPopover="menu"
+"#,
+    );
+    for origin in [false, true] {
+        let refusals = check_ios_plan(&plan, dir.path(), origin, false).unwrap_err();
+        assert!(
+            refusals.iter().any(|r| {
+                r.key.as_deref() == Some("host.ios.unpresented-popover") && r.nodes == [NodesId(0)]
+            }),
+            "{refusals:?}"
+        );
+    }
+}
+
+#[test]
 fn context_menu_requires_a_link_and_actionable_submenu() {
     let source = r#"routes nav:
   home "/"

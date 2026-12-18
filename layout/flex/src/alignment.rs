@@ -1,7 +1,53 @@
+use crate::geometry::{Container, U};
+use crate::item::Item;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_layout::*;
+
+#[derive(Default)]
+pub(crate) struct BaselineGroups([Option<[U; 2]>; 2]);
+
+impl Item {
+    pub fn cross_baseline(&self, c: &Container, lines: Baselines, size: U) -> (U, bool) {
+        let axis = 1 - c.main;
+        let last = self.align == AlignItems::LastBaseline;
+        let (offset, end) =
+            lines.in_axis(c.writing, c.text_orientation, axis, self.mode, size, last);
+        (
+            if c.flex_reverse[axis] {
+                size - offset
+            } else {
+                offset
+            },
+            end,
+        )
+    }
+}
+
+impl BaselineGroups {
+    pub fn include(&mut self, c: &Container, item: &Item, lines: Baselines) {
+        let [before, after] = c.sides(1 - c.main);
+        let (baseline, end) = item.cross_baseline(c, lines, item.natural);
+        let ascent = baseline + item.margin[before];
+        let descent = item.natural - baseline + item.margin[after];
+        let [above, below] = self.0[usize::from(end)].get_or_insert([ascent, descent]);
+        *above = (*above).max(ascent);
+        *below = (*below).max(descent);
+    }
+
+    pub fn extent(&self, outer: U) -> U {
+        self.0
+            .into_iter()
+            .flatten()
+            .fold(outer, |size, [a, b]| size.max(a + b))
+    }
+
+    pub fn baseline(&self, end: bool, size: U) -> Option<U> {
+        let [above, below] = self.0[usize::from(end)]?;
+        Some(if end { size - below } else { above })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Packing {

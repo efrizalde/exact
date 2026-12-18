@@ -20,14 +20,14 @@ fn development_links_do_not_embed_app_operands_or_change_other_selections() {
     ] {
         let dev = emit(&first, false, false, false, false).unwrap();
         assert_eq!(dev, emit(&second, false, false, false, false).unwrap());
-        assert!(dev.contains("body: exact_core_eval::lower"));
+        assert!(dev.contains("lower: exact_core_eval::lower"));
         assert!(dev.contains("opcodes: exact_core_eval::supports"));
     }
     let android = |p: &Plan| exact_core_link::emit_module_development(p, false, false).unwrap();
     assert_eq!(android(&first), android(&second));
     let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     assert_ne!(android(&first), android(&plain));
-    assert!(!android(&plain).contains("body: exact_core_eval::lower"));
+    assert!(!android(&plain).contains("lower: exact_core_eval::lower"));
 }
 
 fn plan_with_literal_bodies(total_bodies: usize) -> Plan {
@@ -111,13 +111,13 @@ fn large_plans_cap_static_body_tables_and_still_validate_at_build() {
 }
 
 fn assert_capped(links: &str) {
-    assert!(links.contains("static BODIES:"));
+    assert!(links.contains("exact_core::vm::bodies::contains::<false>"));
     assert!(!links.contains("exact_core_eval::lower("));
     assert_eq!(links.matches("exact_core_eval::op::number").count(), 1);
     assert!(!links.contains("exact_core_eval::calls::"));
     assert!(links.contains("opcodes: |_| true,"));
     assert!(!links.contains("exact_core_eval::Step {"));
-    assert!(!links.contains("body: exact_core_eval::lower"));
+    assert!(!links.contains("lower: exact_core_eval::lower"));
 }
 
 #[test]

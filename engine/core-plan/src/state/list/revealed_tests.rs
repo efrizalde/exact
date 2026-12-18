@@ -2,6 +2,8 @@
 //! journal, and the extent its own state gives it.
 use super::*;
 
+mod measurement_tests;
+
 fn boot(source: &str) -> Session {
     let plan = contract::compile(source).unwrap();
     let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 250 * 64)).unwrap();
@@ -325,10 +327,10 @@ fn a_measured_zero_height_gap_does_not_spend_a_mac_row_on_a_jump() {
     // Vary the available rows, including a shortfall on either side of
     // the gap. The compact band must fit even when it needs new slots.
     let mut list = s.list(id).unwrap().clone();
-    list.mounted.retain(|m| matches!(m.child, Child::Row(_)));
+    Rc::make_mut(&mut list.mounted).retain(|m| matches!(m.child, Child::Row(_)));
     let index = list.index.borrow();
     for slots in (30..=38).rev() {
-        list.mounted.truncate(slots);
+        Rc::make_mut(&mut list.mounted).truncate(slots);
         for offset in [0., 8., 364., 450., 451., 541., 887., 895.] {
             list.offset = offset;
             let window = list.row_window(&index, 100.).unwrap();
@@ -349,82 +351,6 @@ fn a_measured_zero_height_gap_does_not_spend_a_mac_row_on_a_jump() {
             assert_eq!(window.overscan, rows[0]..rows.last().unwrap() + 1);
         }
     }
-}
-
-#[cfg(any(exact_host_appkit, target_os = "windows"))]
-#[test]
-fn matching_measurements_leave_mounted_keys_alone() {
-    let measure = |len| {
-        let source = r#"component App
-  view
-    list listStyle="none" virtualized=true initial-item-count=3 estimated-item-height=5 height=96 width=120 testId="window"
-      for i in range(200) key=`prefix-${i}`
-        view height=5 testId=`row-${i}`
-"#.replace("prefix", &"x".repeat(len));
-        let mut s = boot(&source);
-        let id = s.target("window").unwrap();
-        settle(&mut s, id, 0.);
-        let first = s.report_window(id, 102.).unwrap();
-        assert!(!first.measured);
-        drain(&mut s);
-        let row = s.target("row-45").unwrap();
-        let ready = |s: &Session| s.list(id).unwrap().index.borrow().is_measured_at(45);
-        assert!(!ready(&s));
-        s.limits().outcome_records = s.core().outcomes().len();
-        assert!(s.report_window(id, 102.).is_err());
-        assert!(!ready(&s), "refusal must roll back measured heights");
-        s.limits().outcome_records = usize::MAX;
-        let (calls, bytes) = super::super::work_tests::allocation_work(|| {
-            let next = s.report_window(id, 102.).unwrap();
-            assert!(next.measured);
-            assert_eq!((next.offset, next.maximum), (102., 904.));
-        });
-        assert!(ready(&s));
-        assert_eq!(s.target("row-45"), Some(row));
-        assert!(s.take_revision().is_none());
-        let (lo, hi) = s.window_quiet_interval(id).unwrap();
-        assert!(lo <= 102. && hi > 102.);
-        (calls, bytes)
-    };
-    let (short_calls, short) = measure(8);
-    let (long_calls, long) = measure(1024);
-    eprintln!("matching measurement: {short_calls}/{short} vs {long_calls}/{long}");
-    assert!(
-        long <= 32 * 1024,
-        "rebuilt the measured window in {long} bytes"
-    );
-    assert!(long <= short + 512, "copied row keys: {short} to {long}");
-}
-
-#[cfg(exact_host_appkit)]
-#[test]
-fn mac_changed_row_heights_still_refill_a_nested_window_at_rest() {
-    let mut s = boot(
-        r#"component App
-  state short = false
-  action shrink
-    short = true
-  view
-    column
-      for group in [1] key=group
-        list listStyle="none" virtualized=true estimated-item-height=8 height=96 width=120 testId="window"
-          for i in range(200) key=i
-            view height=(short ? 4 : 8) testId=`row-${i}`
-"#,
-    );
-    let id = s.target("window").unwrap();
-    settle(&mut s, id, 0.);
-    let first = s.target("row-0").unwrap();
-    assert!(s.target("row-26").is_none());
-    s.action(exact_plan::ActionsId(0), &[]).unwrap();
-    drain(&mut s);
-    assert!(s.window_quiet_interval(id).is_none());
-    settle(&mut s, id, 0.);
-    assert_eq!(s.target("row-0"), Some(first));
-    assert!(s.target("row-50").is_some());
-    assert!(s.target("row-51").is_none());
-    assert!(s.window_quiet_interval(id).is_some());
-    assert_eq!(s.window_position(id), Some((0., 1300.)));
 }
 
 #[cfg(exact_host_appkit)]
@@ -1440,6 +1366,7 @@ fn growing_a_local_list_keeps_rows_that_only_read_the_item() {
         let source = counter_beside_list(&row).replace("range(32)", "range(8 + count)");
         let mut s = boot(&source);
         let kept = s.target("item-0").unwrap();
+        let generation = s.style_reader().list_generation(kept).unwrap();
         assert!(s.target("item-7").is_some());
         assert!(s.target("item-8").is_none());
         let before = s.core().table_work().read().rows_rendered;
@@ -1447,7 +1374,9 @@ fn growing_a_local_list_keeps_rows_that_only_read_the_item() {
             .unwrap();
         assert_eq!(s.target("item-0"), Some(kept));
         assert_eq!(s.reader().get(kept).unwrap().text, first);
-        assert!(s.target("item-8").is_some());
+        assert_eq!(s.style_reader().list_generation(kept), Some(generation));
+        let inserted = s.target("item-8").unwrap();
+        assert!(s.style_reader().list_generation(inserted).is_some());
         if cfg!(debug_assertions) && first == "item-0" {
             // Only the group and the new row render.
             assert_eq!(s.core().table_work().read().rows_rendered - before, 2);
@@ -1478,4 +1407,61 @@ fn scrolling_a_time_into_view_formats_it_and_retires_the_old_deadline() {
     s.advance(60000.).unwrap();
     s.run_due().unwrap();
     assert_eq!(s.reader().get(age).unwrap().text, "6 min. ago");
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_nearest_reveals_reuse_the_opening_rows_in_both_directions() {
+    let mut s = boot(
+        r#"component App
+  view
+    list id="threads" listStyle="none" virtualized=true estimated-item-height=36 height=758 width=120 testId="window"
+      for i in range(200) key=i
+        view height=36
+"#,
+    );
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    // Finish the jump with a one-point movement to leave the opening
+    // reserve. Home then has only the ordinary edge slots to reuse.
+    let end = s.window_position(id).unwrap().1;
+    settle(&mut s, id, end - 1.);
+    settle(&mut s, id, end);
+    settle(&mut s, id, 0.);
+    let slots = mounted_rows(&s, id).len();
+    assert_eq!(slots, 43);
+    let mut offset: f64 = 0.;
+    let mut reports = 0;
+    for row in (1..=160).chain((0..160).rev()) {
+        let key = Value::Number(f64::from(row));
+        assert!(s
+            .reveal_row("threads", &key, "nearest", None)
+            .unwrap()
+            .is_some());
+        let next = offset.clamp(
+            (f64::from(row + 3) * 36. - 758.).max(0.),
+            (f64::from(row - 2) * 36.).max(0.),
+        );
+        if offset == next {
+            continue;
+        }
+        offset = next;
+        let live = mounted_rows(&s, id);
+        let lo = (offset / 36.).floor() as usize;
+        let hi = ((offset + 758.) / 36.).ceil() as usize;
+        assert!((lo..hi).all(|i| live.contains(&i)), "gap at {offset}");
+        if s.window_quiet_interval(id)
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&offset))
+        {
+            continue;
+        }
+        settle(&mut s, id, offset);
+        assert_eq!(mounted_rows(&s, id).len(), slots, "row {row}");
+        reports += 1;
+    }
+    assert!((1..140).contains(&reports), "{reports} reports");
+    // A gesture after the last reveal gets the ordinary acceleration buffer.
+    settle(&mut s, id, 0.);
+    settle(&mut s, id, 600.);
+    assert!(mounted_rows(&s, id).len() > slots);
 }

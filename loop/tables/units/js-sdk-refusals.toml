@@ -1,0 +1,22 @@
+prepare = '''
+set -e
+work=${EXACT_HOURLY_PRODUCTS:?the runner supplies a private directory}
+mkdir -p "$work"
+cp js/ibex/sdk-matrix/bun.lock js/ibex/sdk-matrix/package.json "$work/"
+cd "$work"
+bun install --frozen-lockfile --ignore-scripts
+'''
+check = 'SDK_MATRIX="$EXACT_HOURLY_PRODUCTS" cargo test --locked -p exact-js-ts-build --lib -- --ignored --exact admit::tests::sdk::release_refusals'
+
+gate = false
+daily = true
+platform = "linux"
+
+package = "exact-js-ts-build"
+paths = ["js/admit", "js/ibex/sdk-matrix"]
+requires = [
+  "command -v bun",
+  'root="${EXACT_TS_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/exact/ts-tools/esbuild-0.28.2-tsc-7.0.2}"; test -x "$root/bin/esbuild" && { test -x "$root/lib/tsc" || test -x "$root/bin/tsc"; }',
+]
+
+reason = "Check every refusal in the pinned SDK release imports and the Fuse and date-fns controls (LLP 1209.001 D3)."

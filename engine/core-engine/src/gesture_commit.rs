@@ -38,16 +38,19 @@ fn parse_n(s: &str, expected: usize) -> Option<Vec<f64>> {
 }
 
 pub(super) fn mouse(value: &str) -> Option<Value> {
-    let nums = parse_n(value, 3)?;
-    let [x, y, flags] = nums[..] else { return None };
+    let [x, y, flags, detail] = parse_n(value, 4)?[..] else {
+        return None;
+    };
     if !(x as f32).is_finite()
         || !(y as f32).is_finite()
         || !(0.0..=15.0).contains(&flags)
         || flags.fract() != 0.0
+        || detail < 1.0
+        || detail != detail as u32 as f64
     {
         return None;
     }
-    Some(exact_core_plan::mouse_record(flags as u8, x, y))
+    Some(exact_core_plan::mouse_record(flags as u8, x, y, detail))
 }
 
 pub(super) fn parse_core_gesture_commit(
@@ -166,22 +169,19 @@ mod tests {
     use exact_scene::NativeEvent;
 
     #[test]
-    fn press_records_preserve_coordinates_and_only_four_modifier_bits() {
-        for value in [
-            "", "1,2", "1,2,3,4", "1,2,-1", "1,2,16", "1,2,1.5", "1,NaN,0", "1e80,2,1",
-        ] {
+    fn press_records_require_four_modifier_bits_and_a_positive_click_count() {
+        for value in ["", "1,2", "1,2,3", "1,2,3,4,5", "1,2,16,1", "1,2,0,0"] {
             assert!(mouse(value).is_none(), "{value}");
         }
+        for invalid in ["-1", "1.5", "NaN", "1e80"] {
+            assert!(mouse(&format!("1,2,{invalid},1")).is_none());
+            assert!(mouse(&format!("1,2,0,{invalid}")).is_none());
+        }
+        assert!(mouse("1,NaN,0,1").is_none());
+        assert!(mouse("1e80,2,1,1").is_none());
         assert_eq!(
-            mouse("-17,2.5,6"),
-            Some(Value::record(vec![
-                Value::Bool(false),
-                Value::Bool(true),
-                Value::Bool(true),
-                Value::Bool(false),
-                Value::Number(-17.),
-                Value::Number(2.5),
-            ]))
+            mouse("-17,2.5,6,2"),
+            Some(exact_core_plan::mouse_record(6, -17., 2.5, 2.))
         );
     }
 

@@ -30,6 +30,43 @@ fn fixed_box(w: i32, h: i32) -> StyleSite {
     ])
 }
 
+#[test]
+fn a_table_keeps_its_height_when_a_wide_cell_breaks_the_ratio() {
+    for (property, height) in [(StylePropId::HEIGHT, 40), (StylePropId::MIN_HEIGHT, 58)] {
+        let mut session = CoreSession::new(1);
+        session.set_layout_factory(Some(driver_grid_without_inline));
+        let table = session
+            .turn(|t| {
+                let parent = t.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Constraints::new(120 * 64, 120 * 64),
+                    StyleSite::default(),
+                )?;
+                let mut mount = |parent, kind, style| {
+                    t.layout_node("", Some(parent), kind, Constraints::default(), style)
+                };
+                let ratio = StyleValue::Ratio([2.0_f32.to_bits(), 1.0_f32.to_bits()]);
+                let table = mount(
+                    parent,
+                    LayoutKind::Table,
+                    site(&[
+                        rule(property, StyleValue::Length(40 * 64)),
+                        rule(StylePropId::ASPECT_RATIO, ratio),
+                    ]),
+                )?;
+                let row = mount(table, LayoutKind::TableRow, StyleSite::default())?;
+                let cell = mount(row, LayoutKind::TableCell, StyleSite::default())?;
+                mount(cell, LayoutKind::Container, fixed_box(110, 10))?;
+                Ok(table)
+            })
+            .unwrap();
+        let rect = session.reader().get(table).unwrap().layout.unwrap().rect;
+        assert_eq!([rect.width, rect.height], [116 * 64, height * 64]);
+    }
+}
+
 /// Overlapping downward spans with distinct expiries preserve exact HTML §4.9.12.1
 /// placement:
 /// - row 0: td0 (col 0, rowspan 1), td1 (col 1, rowspan 3)

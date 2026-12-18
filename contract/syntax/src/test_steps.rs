@@ -74,6 +74,14 @@ macro_rules! steps {
     };
 }
 
+impl Step {
+    /// Separate the launch lines from later steps, including faults changed mid-test.
+    pub fn split_launch(steps: &[Step]) -> (&[Step], &[Step]) {
+        let leading = steps.iter().take_while(|s| crate::is_launch(s)).count();
+        steps.split_at(leading)
+    }
+}
+
 /// The right side of a comparison in viewport points.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayoutOperand {
@@ -146,7 +154,9 @@ pub enum Step {
         hold: Option<f64>,
         /// Quoted ops run while the finger is down, after the move, before
         /// the hold. Empty when the step names none.
-        during: Vec<String>,
+        during: Vec<DuringOp>,
+        /// Additional moves relative to the previous position, before release.
+        path: Vec<DragLeg>,
         /// Where.
         span: Span,
     },
@@ -157,6 +167,15 @@ pub enum Step {
         width: f64,
         /// Points down.
         height: f64,
+        /// Where.
+        span: Span,
+    },
+    /// `stored draft "old note"` supplies a persisted root value at first launch.
+    Stored {
+        /// The root state's name.
+        name: String,
+        /// The setting as JSON text.
+        value: String,
         /// Where.
         span: Span,
     },
@@ -471,6 +490,15 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `expect name "testId" == "value"` reads a control's accessible name.
+    ExpectName {
+        /// The control's test ID.
+        target: String,
+        /// The whole nonblank name.
+        value: String,
+        /// Source extent.
+        span: Span,
+    },
     /// Inspect a mounted source without starting a drag (LLP 1263.003 D1).
     ExpectDrag {
         /// Source test ID.
@@ -674,4 +702,28 @@ impl Step {
             _ => None,
         }
     }
+}
+
+/// One move with the original pointer still down.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DragLeg {
+    /// Horizontal displacement in points.
+    pub dx: f64,
+    /// Vertical displacement in points.
+    pub dy: f64,
+    /// Move duration in milliseconds.
+    pub over: Option<f64>,
+    /// Delay before continuing in milliseconds.
+    pub hold: Option<f64>,
+    /// Observations at the end of the move.
+    pub during: Vec<DuringOp>,
+}
+
+/// A quoted operation while the pointer is down.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DuringOp {
+    /// A driver read or clock command.
+    Read(String),
+    /// A parsed assertion at the quoted command's source position.
+    Expect(Box<Step>),
 }

@@ -299,6 +299,74 @@ fn seeded_wrapped_edge_arrows_match_the_painted_selection() -> Result<()> {
 
 #[test]
 #[ignore = "run on a signed-in Windows desktop"]
+fn seeded_pending_arrows_check_the_active_paragraph() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let reference = Line::new()?;
+    let body = "Latin עברית كتب ".repeat(256);
+    for (nl, dpi) in [("\n", 96), ("\r\n", 120), ("\n", 144), ("\r\n", 192)] {
+        let first = format!("\u{202e}🦊{body}X");
+        let prefix = format!("{first}{nl}{body}");
+        let word = prefix.encode_utf16().count();
+        let middle = format!("{prefix}draft🦊");
+        let end = middle.encode_utf16().count();
+        let text = format!("{middle}{nl}\u{2067}{body}Z");
+        for (range, motion, extend) in [
+            (word..word, Motion::Right, true),
+            (end..end, Motion::Left, false),
+            (word..word + 5, Motion::Left, false),
+            (word..word + 5, Motion::Right, false),
+        ] {
+            let store = || {
+                let mut doc = Document::new(FIELD, 1, &text).unwrap();
+                doc.select(range.clone()).unwrap();
+                Store::multiline(hwnd, doc)
+            };
+            let actual = store();
+            let expected = store();
+            let line = Line::interactive(hwnd)?;
+            assert_eq!(
+                line.paint(&actual, RECTANGLE, dpi).unwrap_err().code(),
+                TS_E_NOLAYOUT
+            );
+            reference.paint(&expected, RECTANGLE, dpi)?;
+            expected.navigate(motion, extend)?;
+            actual
+                .navigate(motion, extend)
+                .unwrap_or_else(|e| panic!("pending movement at {range:?}, {dpi} DPI: {e:?}"));
+            assert!(actual.edit_target() == expected.edit_target());
+            assert_eq!(actual.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
+
+            // Moving the caret changes paragraphs without changing the revision.
+            for stop in [first.encode_utf16().count(), text.encode_utf16().count()] {
+                for selection in [stop..stop, stop - 1..stop] {
+                    actual.select_span(selection)?;
+                    let target = actual.edit_target();
+                    assert_eq!(
+                        actual.navigate(Motion::Left, false).unwrap_err().code(),
+                        TS_E_NOLAYOUT
+                    );
+                    assert!(actual.edit_target() == target);
+                }
+            }
+
+            actual.select_span(word..word)?;
+            actual.insert("\u{202e}")?;
+            let target = actual.edit_target();
+            assert_eq!(
+                actual.navigate(Motion::Right, false).unwrap_err().code(),
+                TS_E_NOLAYOUT
+            );
+            assert!(actual.edit_target() == target);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run on a signed-in Windows desktop"]
 fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
     let _desktop = isolated::enter()?;
     let window = window()?;
@@ -314,12 +382,30 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
         ("A", "東京", false),
         ("A", "𠮷い", false),
         ("e\u{301}", "x", false),
+        ("x", "école", false),
+        ("x", "e\u{301}cole", false),
+        ("b", "e\u{301}", false),
+        ("א", "𠮷\u{e0100}い", false),
+        ("\u{2067}", "α\u{313}\u{301}λφα\u{2069}", false),
+        ("א", "и\u{306}", false),
+        ("A", "か\u{3099}く", false),
+        ("A", "ס\u{5b5}פ\u{5b6}ר", true),
+        ("\u{2066}", "ك\u{64f}تب\u{2069}", true),
+        ("ب", "ل\u{64e}ا", true),
         ("\u{600}a", "b", false),
         ("o", "ffice", false),
         ("ab", "אב", true),
         ("a(", "א", true),
         ("A", "كتب", true),
         ("ب", "لا", true),
+        ("\u{2067}123\u{2069}", "draft", false),
+        ("\u{2066}🦊\u{2069} ", "שלום", true),
+        ("\u{2068}", "كتب\u{2069}", true),
+        ("\u{2067}", "AB!", false),
+        ("\u{2066}X\u{2067}", "𠮷い\u{2069}\u{2069}", false),
+        ("\u{2067}אב", "cd", false),
+        ("\u{202b}", "AB\u{202c}", false),
+        ("\u{202a}", "בית\u{202c}", true),
     ] {
         let text = format!("{body}{prefix}{word}");
         let start = body.encode_utf16().count() + prefix.encode_utf16().count();
@@ -373,6 +459,18 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
                     assert_eq!(actual.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
                 }
                 assert_eq!(actual.selection(), start..start);
+                if word == "AB!" {
+                    // The cached answer for A cannot resolve ! or order AB.
+                    for range in [start + 3..start + 3, start..start + 2] {
+                        actual.select_span(range)?;
+                        let target = actual.edit_target();
+                        assert_eq!(
+                            actual.navigate(Motion::Left, false).unwrap_err().code(),
+                            TS_E_NOLAYOUT
+                        );
+                        assert!(actual.edit_target() == target);
+                    }
+                }
             }
         }
     }
@@ -519,6 +617,93 @@ fn seeded_emergency_wrap_never_selects_part_of_an_emoji() -> Result<()> {
             assert_eq!(store.selection(), start..end);
             store.insert("X")?;
             assert_eq!(store.value()?, format!("{prefix}X"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows desktop with TSF"]
+fn seeded_distant_arrows_select_and_replace_one_grapheme() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let line = Line::new()?;
+    let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(37_000);
+    let letters = ["W", "\u{200a}", "i", "🦊", "5", "e\u{301}", "Z"];
+    for (units, dpi) in [
+        (524_288, 144),
+        (1_048_576, 192),
+        (1_280_000, 120),
+        (1_650_000, 144),
+    ] {
+        let mut text = prefix[..units].to_owned();
+        let mut stops = vec![units];
+        for letter in letters {
+            text.push_str(letter);
+            stops.push(stops.last().unwrap() + letter.encode_utf16().count());
+        }
+        let end = *stops.last().unwrap();
+        let mut doc = Document::new(FIELD, 1, &text).unwrap();
+        doc.select(end..end).unwrap();
+        let store = Store::new(hwnd, doc);
+        store.enable_history();
+        let binding = Binding::focus(&store)?;
+        let paint = || line.paint(&store, RECTANGLE, dpi);
+        paint()?;
+        let mut x = caret(hwnd)?.x;
+        for right in [false, true] {
+            for i in 1..stops.len() {
+                let at = stops[if right { i } else { stops.len() - 1 - i }];
+                store.navigate(if right { Motion::Right } else { Motion::Left }, false)?;
+                assert_eq!(
+                    store.selection(),
+                    at..at,
+                    "dpi {dpi}, right {right}, step {i}"
+                );
+                paint()?;
+                let next = caret(hwnd)?.x;
+                assert!(if right { next > x } else { next < x });
+                x = next;
+            }
+        }
+        store.navigate(Motion::Left, false)?;
+        store.navigate(Motion::Left, true)?;
+        let accent = end - 3..end - 1;
+        assert_eq!(store.selection(), accent);
+        assert_eq!(store.selected_text()?, "e\u{301}");
+        paint()?;
+        let visible = store.span_rects(accent.clone())?;
+        assert_eq!(visible.len(), 1);
+        store.insert("Q")?;
+        paint()?;
+        assert_eq!(store.selection(), end - 2..end - 2);
+        assert_eq!(query(&binding, (end - 3) as i32)?.2, Some((end - 3) as i32));
+        assert!(store.value()?.ends_with("5QZ"));
+        assert!(store.undo()?);
+        paint()?;
+        assert_eq!(store.selection(), accent);
+        assert_eq!(store.selected_text()?, "e\u{301}");
+        assert_eq!(store.span_rects(accent.clone())?, visible);
+
+        store.insert("a\u{200a}אבג\u{200a}b")?;
+        paint()?;
+        // From the leading edge of א, Right enters the second space.
+        for (from, space) in [(1, 1), (2, 5)] {
+            let at = accent.start + from;
+            store.select_span(at..at)?;
+            store.navigate(Motion::Right, true)?;
+            let left = accent.start + space;
+            assert_eq!(store.selection(), left..left + 1, "dpi {dpi}, from {from}");
+            assert_eq!(store.caret_offset(), left + 1);
+        }
+        // A range client can put the caret on the leading edge of
+        // any letter, even after the last key left a trailing caret.
+        for at in units - 16..units {
+            store.select_span(at..at)?;
+            store.navigate(Motion::Right, true)?;
+            assert_eq!(store.selection(), at..at + 1);
         }
     }
     Ok(())

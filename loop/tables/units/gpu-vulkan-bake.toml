@@ -1,4 +1,4 @@
-check = "cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-bake --features vulkan --lib vulkan -- --include-ignored --nocapture"
+check = "cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-bake --features vulkan --lib --test bake vulkan -- --include-ignored --nocapture"
 
 builds = "Cargo builds the standalone shader bake and the SPIR-V validator fixtures."
 exclusive = ["build-directory"]

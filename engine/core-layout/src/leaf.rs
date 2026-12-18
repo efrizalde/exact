@@ -30,10 +30,11 @@ pub(crate) struct CoreLeaf {
     measurer: Rc<RefCell<TextSource>>,
     asked: Rc<Cell<u64>>,
     at_width: Cell<Option<(i32, Measurement)>>,
+    multiple_widths: Cell<bool>,
     intrinsic: Cell<Option<(Measurement, Measurement)>>,
     /// The first line's baseline from the content top as the host last measured it,
     /// which the box's own baseline (held inside its height) does not state.
-    pub(crate) first_line: Rc<Cell<i32>>,
+    pub(crate) first_line: Cell<i32>,
 }
 
 impl CoreLeaf {
@@ -75,8 +76,9 @@ impl CoreLeaf {
             measurer,
             asked,
             at_width: Cell::new(None),
+            multiple_widths: Cell::new(false),
             intrinsic: Cell::new(None),
-            first_line: Rc::default(),
+            first_line: Cell::default(),
         }
     }
 
@@ -399,26 +401,12 @@ impl CoreLeaf {
             } else {
                 self.asked.set(self.asked.get() + 1);
                 let measurer = self.measurer.borrow();
-                // A line within one layout unit of its offer fits (LLP 1186, the
-                // solvers' `exact_layout_unit::fits`): the host is asked at the offer
-                // and that allowance, and the box keeps the offered width.
-                // The hostless grid answers from the text's retained summary.
-                let offer = w.raw().saturating_add(1);
-                let mut m = if runs.is_none() {
-                    self.text
-                        .measure(&measurer, font, offer)
-                        .unwrap_or_else(|| measurer.receipt(&self.text, font, offer).map(|r| r.0))
-                } else {
-                    measurer.receipt(&self.text, font, offer).map(|r| r.0)
+                let m = text_at_width(&self.text, &measurer, font, w.raw(), || {
+                    self.reservation_bounds(&measurer, font)
+                })?;
+                if self.at_width.replace(Some((w.raw(), m))).is_some() {
+                    self.multiple_widths.set(true);
                 }
-                .map_err(|_| LeafFailure::InvalidReply)?;
-                if let Some((_, res_h)) = self.reservation_bounds(&measurer, font)? {
-                    m.height = m.height.max(res_h);
-                }
-                if m.width < 0 || m.height < 0 || m.baseline < 0 || m.baseline > m.height {
-                    return Err(LeafFailure::InvalidReply);
-                }
-                self.at_width.set(Some((w.raw(), m)));
                 m
             };
             let size = [w, known[1].unwrap_or(u(m.height))];
@@ -498,7 +486,60 @@ impl CoreLeaf {
     }
 }
 
+/// A line within one layout unit of its offer fits (LLP 1186). Ask the host
+/// at that allowance while keeping the offered width for the box.
+pub(super) fn text_at_width(
+    text: &DriverText,
+    measurer: &TextSource,
+    font: MeasureFont<'_>,
+    width: i32,
+    reservation: impl FnOnce() -> Result<Option<(i32, i32)>, LeafFailure>,
+) -> Result<Measurement, LeafFailure> {
+    let offer = width.saturating_add(1);
+    let mut m = if font.runs.is_none() {
+        text.measure(measurer, font, offer)
+            .unwrap_or_else(|| measurer.receipt(text, font, offer).map(|r| r.0))
+    } else {
+        measurer.receipt(text, font, offer).map(|r| r.0)
+    }
+    .map_err(|_| LeafFailure::InvalidReply)?;
+    if let Some((_, height)) = reservation()? {
+        m.height = m.height.max(height);
+    }
+    if m.width < 0 || m.height < 0 || m.baseline < 0 || m.baseline > m.height {
+        return Err(LeafFailure::InvalidReply);
+    }
+    Ok(m)
+}
+
 impl MeasureLeaf for CoreLeaf {
+    fn text_offer(
+        &self,
+        width: Option<LayoutUnit>,
+    ) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+        if self.kind != LayoutKind::Text
+            || self.multiple_widths.get()
+            || self.intrinsic.get().is_some()
+            || self.extras.is_some()
+            || !self.natural_block_is_final()
+        {
+            return Ok(None);
+        }
+        // At a known width only the natural height and unclamped baseline can
+        // vary with the label. They determine the answer at every block cap.
+        if let Some(w) = width {
+            self.measure([Some(w), None])?;
+        }
+        Ok(self
+            .at_width
+            .get()
+            .map(|(w, m)| [w, m.height, m.baseline].map(LayoutUnit::from_raw)))
+    }
+
+    fn first_line(&self) -> i32 {
+        self.first_line.get()
+    }
+
     fn natural_block_is_final(&self) -> bool {
         !matches!(
             self.kind,
@@ -559,7 +600,7 @@ impl super::CoreLayoutDriver {
         style: &ComputedStyle,
         text: &DriverText,
         markdown: bool,
-    ) -> (Rc<dyn MeasureLeaf>, Rc<Cell<i32>>) {
+    ) -> Rc<dyn MeasureLeaf> {
         let natural = self.intrinsic.get(&id).copied();
         let reservation = self.reservations.get(&id).cloned();
         #[cfg(exact_select_control)]
@@ -602,8 +643,7 @@ impl super::CoreLayoutDriver {
             self.measurer.clone(),
             self.asked.clone(),
         );
-        let first_line = leaf.first_line.clone();
-        let leaf: Rc<dyn MeasureLeaf> = if let Some(runs) = self
+        if let Some(runs) = self
             .text_runs
             .get(&id)
             .filter(|_| matches!(kind, LayoutKind::Text | LayoutKind::AbsentText))
@@ -623,8 +663,7 @@ impl super::CoreLayoutDriver {
                 Some(attach) => attach(leaf, style),
                 None => Rc::new(leaf),
             }
-        };
-        (leaf, first_line)
+        }
     }
 
     #[cfg(any(exact_host_appkit, exact_button_metrics))]
@@ -660,10 +699,9 @@ impl super::CoreLayoutDriver {
     pub(crate) fn refresh_leaf(&mut self, id: SlotId, key: NodeKey) {
         self.save_meta(id);
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();
-        let (leaf, cell) = self.make_leaf(id, meta.kind, &meta.style, &meta.text, meta.markdown);
+        let leaf = self.make_leaf(id, meta.kind, &meta.style, &meta.text, meta.markdown);
         self.job.txn_set_leaf(key, Some(leaf));
         let meta = self.nodes.find_mut(&super::slot_key(id)).unwrap();
-        meta.first_line = Some(cell);
         meta.leaf_stale = false;
         self.releafed.push(id);
     }
@@ -806,22 +844,17 @@ impl super::CoreLayoutDriver {
                     | exact_core::style_ir::StyleValue::Points(_)
             )
         };
-        // shortcut: checks direct parent baseline alignment; multi-level/contents/table baseline
-        // inheritance still uses the initial leaf's baseline, which only differs on fallback fonts.
-        let parent_baseline = meta
-            .parent
-            .and_then(|p| self.nodes.find(&super::slot_key(p)))
-            .is_some_and(|pm| pm.style.align == exact_core::style_ir::Align::Baseline);
         !had_runs
             && meta.kind == LayoutKind::Text
-            && !meta.is_caption
+            && meta.key.is_some()
             && definite(meta.style.width)
             && definite(meta.style.height)
             && meta.style.shrink() == 0.0
             && meta.style.flex_basis == exact_core::style_ir::StyleValue::Auto
             && meta.style.align_self == 0
-            && !parent_baseline
-            && meta.first_line.is_some()
+            // A baseline-aligned parent can read a different baseline at the same size.
+            && !meta.parent.and_then(|p| self.nodes.find(&super::slot_key(p)))
+                .is_some_and(|pm| pm.style.align == exact_core::style_ir::Align::Baseline)
             && !meta.text.is_empty()
             && !changed.is_empty()
             && !meta.text.contains('\n')
@@ -835,26 +868,34 @@ impl super::CoreLayoutDriver {
         had_runs: bool,
     ) -> Result<(), CoreFault> {
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();
-        let fixed_text = self.is_fixed_text(meta, &changed, had_runs);
-        let leaf =
-            if !meta.is_caption && self.uses_measured_leaf(meta.kind, &meta.style) && !fixed_text {
-                let key = meta.key.ok_or(CoreFault::StaleSlot)?;
-                Some((
-                    key,
-                    self.make_leaf(id, meta.kind, &meta.style, &changed, meta.markdown),
-                ))
-            } else {
-                None
-            };
+        let measured = !meta.is_caption && self.uses_measured_leaf(meta.kind, &meta.style);
+        let fixed_text = measured && self.is_fixed_text(meta, &changed, had_runs);
+        let leaf = if measured && !fixed_text {
+            let key = meta.key.ok_or(CoreFault::StaleSlot)?;
+            Some((
+                key,
+                self.make_leaf(id, meta.kind, &meta.style, &changed, meta.markdown),
+            ))
+        } else {
+            None
+        };
         if meta.is_caption {
             self.mark_button_dirty(id);
         }
-        self.save_meta(id);
-        let meta = self.nodes.find_mut(&super::slot_key(id)).unwrap();
+        let slot = super::slot_key(id);
+        let meta = self.nodes.find_mut(&slot).unwrap();
+        // A later box edit gets its own record. Rollback restores that box
+        // before restoring its original label.
+        if self.txn_active && !self.meta_saved.contains(&slot) && self.text_saved.insert(slot) {
+            self.undo.push(super::DriverUndo::Text {
+                slot: id,
+                text: core::mem::take(&mut meta.text),
+                stale: meta.leaf_stale,
+            });
+        }
         meta.text = changed;
-        if let Some((key, (leaf, cell))) = leaf {
+        if let Some((key, leaf)) = leaf {
             self.job.txn_set_leaf(key, Some(leaf));
-            meta.first_line = Some(cell);
             meta.leaf_stale = false;
             self.releafed.push(id);
         } else if fixed_text {
@@ -905,6 +946,10 @@ pub(crate) fn styled(base: CoreLeaf, typography: TypographyRows) -> Rc<dyn Measu
 }
 
 impl MeasureLeaf for TypographicLeaf {
+    fn first_line(&self) -> i32 {
+        self.base.first_line()
+    }
+
     fn natural_block_is_final(&self) -> bool {
         self.base.natural_block_is_final()
     }
@@ -921,6 +966,10 @@ struct MultiRunLeaf {
 }
 
 impl MeasureLeaf for MultiRunLeaf {
+    fn first_line(&self) -> i32 {
+        self.base.first_line()
+    }
+
     fn natural_block_is_final(&self) -> bool {
         self.base.natural_block_is_final()
     }

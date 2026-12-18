@@ -12,13 +12,195 @@ use crate::sizing::finalize_simple_tracks;
 use crate::tracks::{unit, Breadth, Track};
 use exact_layout::*;
 use support::{
-    all_zero_edges, exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement,
-    solve_empty_grid_item, solve_leaf_grid_item, ColPlace, PlacedGridItem, PrebuiltGuard,
-    MAX_MIN_PROBE_DEPTH,
+    exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement, solve_childless_item,
+    ColPlace, PlacedGridItem, PrebuiltGuard, MAX_MIN_PROBE_DEPTH,
 };
 
 const MAX_SIMPLE_COLS: usize = 32;
 const MAX_SIMPLE_ITEMS: usize = 4096;
+
+impl BoxGeometry {
+    fn simple_gaps(&self, style: &BoxStyle, calc: &CalcTable) -> Option<[LayoutUnit; 2]> {
+        if self.basis[1].is_none() && style.gap[1].reads_basis(calc) {
+            return None;
+        }
+        Some(
+            resolve_lengths(style.gap, self.basis, calc)
+                .ok()?
+                .map(|gap| gap.unwrap_or_default().max(LayoutUnit::ZERO)),
+        )
+    }
+
+    fn simple_row(&self, style: &BoxStyle, row: usize, calc: &CalcTable) -> Option<Track> {
+        use Breadth::{Auto, Fixed};
+        let (track, cyclic) = Track::new(
+            row as i64,
+            (style.grid.rows.len(), style.grid.rows.get(row)),
+            &style.grid_container.auto_tracks[1],
+            self.basis[1],
+            calc,
+        )
+        .ok()?;
+        // A fixed maximum can cap a content-based automatic minimum.
+        match (track.min, track.max) {
+            (Auto, Auto) | (Fixed(_), Fixed(_) | Auto) if !cyclic => Some(track),
+            _ => None,
+        }
+    }
+
+    fn natural_height_suffices(&self, item: &BoxStyle, calc: &CalcTable) -> bool {
+        // A row in a definite grid can shrink below the natural height when
+        // the item's preferred height depends on the row.
+        self.basis[1].is_none()
+            || item.automatic_content_minimum(1)
+            || matches!(resolve_length(item.size[1], None, calc), Ok(Some(_)))
+    }
+}
+
+/// The initial layout and a patch must agree on which items can be
+/// solved without measuring intrinsic keywords or reviewing columns.
+struct ItemSolvers {
+    block: bool,
+    flex: bool,
+    leaf: bool,
+}
+
+impl ItemSolvers {
+    fn new(cold: &mut ColdContext<'_>) -> Self {
+        Self {
+            block: cold.has_builtin(Solver::Block),
+            flex: cold.has_builtin(Solver::Flex),
+            leaf: cold.has_builtin_leaf(),
+        }
+    }
+
+    fn eligible(
+        &self,
+        tree: &dyn LayoutTree,
+        parent: &BoxStyle,
+        calc: &CalcTable,
+        node: NodeKey,
+        info: &NodeInfo<'_>,
+    ) -> Option<(bool, bool)> {
+        let style = info.style;
+        if !matches!(style.position, Position::Static | Position::Relative)
+            || style.order != 0
+            || style.writing != Writing::default()
+            || style.columns.is_some()
+            || style.uses_intrinsic_keyword(0)
+            || style.has_intrinsic_bounds(1)
+            || info.has_text
+            || info.deps.nan_lengths != 0
+            || row_dependent_ratio(style, calc).ok()?.is_some()
+        {
+            return None;
+        }
+        let has_kids = !info.children.is_empty();
+        let is_leaf = !has_kids && info.has_leaf;
+        let supported = match style.display {
+            Display::Block => self.block,
+            Display::Flex => self.flex,
+            Display::Grid | Display::GridLanes => true,
+            _ => return None,
+        };
+        if has_kids {
+            if !supported || info.has_leaf || !non_scrolling_overflow(style) {
+                return None;
+            }
+        } else {
+            if style.is_scroll_container()
+                || !style
+                    .overflow
+                    .iter()
+                    .all(|v| matches!(v, Overflow::Visible | Overflow::Clip))
+            {
+                return None;
+            }
+            if is_leaf {
+                if !self.leaf
+                    || style.aspect_ratio.is_some()
+                    || style.leaf_sizing.is_replaced()
+                    || matches!(style.leaf_sizing, LeafSizing::Block { .. })
+                    || tree.text_style(node).properties.is_some()
+                    || !tree
+                        .leaf_source(node)
+                        .flatten()
+                        .is_some_and(|src| src.natural_block_is_final())
+                {
+                    return None;
+                }
+            } else if !supported
+                || (style.aspect_ratio.is_some() && style.display != Display::Block)
+            {
+                return None;
+            }
+        }
+        for axis in 0..2 {
+            if matches!(
+                item_alignment(parent, style, axis).0,
+                AlignSelf::Baseline | AlignSelf::LastBaseline
+            ) {
+                return None;
+            }
+        }
+        Some((has_kids, is_leaf))
+    }
+}
+
+/// Only a matching slot in the previous grid can skip a new observation.
+/// A patch can also supply a prior child for recursive layout on a cache miss.
+fn layout_container(
+    ctx: &StepContext<'_>,
+    (node, info): (NodeKey, &NodeInfo<'_>),
+    space: &ConstraintSpace,
+    slot: Option<(FragmentId, usize)>,
+    prior: Option<FragmentId>,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
+) -> Option<(FragmentId, u64, bool)> {
+    let arena = ctx.arena;
+    if let Some((parent, index)) = slot.filter(|_| !cold.has_patched(node)) {
+        if let Some(id) = arena.reuse_child_if_matches(
+            parent, index, node, info.epoch, space, info.deps, info.hints,
+        ) {
+            return Some((id, 0, true));
+        }
+    }
+    let solver = info.style.display.child_solver();
+    if let Some(id) = cold.lookup_cached(
+        arena, node, solver, space, info.deps, info.hints, info.epoch,
+    ) {
+        return Some((id, 0, false));
+    }
+    let previous = prior.or_else(|| {
+        let (parent, index) = slot?;
+        arena.prev_child_at(parent, index, node).map(|(id, _)| id)
+    });
+    let child = StepContext {
+        prior: None,
+        tree: ctx.tree,
+        arena,
+        node,
+        key: None,
+        child: None,
+        child_proof: None,
+        provisional: ctx.provisional,
+        shaping: &[],
+        inline_cache: None,
+    };
+    let question = QuestionKind::Layout(*space);
+    let Ok(FrameAnswer::Layout(id)) =
+        cold.try_answer(solver, &question, &child, previous, budget)?
+    else {
+        return None;
+    };
+    let serial = if cold.recording_obs() {
+        cold.last_serial()
+    } else {
+        0
+    };
+    Some((id, serial, false))
+}
 
 #[inline(never)]
 pub(crate) fn try_answer_cold_grid(
@@ -49,6 +231,7 @@ fn try_answer_cold_grid_inner(
         return None;
     };
     if sp.fragmentainer.is_some()
+        || sp.block_measurement_target().is_some()
         || sp.exclusions.is_some()
         || sp.writing != Writing::default()
         || sp.available[0] == Available::MinContent
@@ -68,9 +251,8 @@ fn try_answer_cold_grid_inner(
         || s.aspect_ratio.is_some()
         || !non_scrolling_overflow(s)
         || s.columns.is_some()
-        || s.size[0].is_intrinsic_keyword()
-        || s.min_size[0].is_intrinsic_keyword()
-        || s.max_size[0].is_intrinsic_keyword()
+        || s.uses_intrinsic_keyword(0)
+        || intrinsic_row_bounds(s, kind) != [false; 2]
         || info.has_text
         || info.has_leaf
         || tree.text_style(node).properties.is_some()
@@ -135,20 +317,11 @@ fn try_answer_cold_grid_inner(
         }
         col_tracks[c] = tr;
     }
-    let col_gap = resolve_length(s.gap[0], Some(basis_x), calc)
-        .ok()?
-        .unwrap_or(LayoutUnit::ZERO)
-        .max(LayoutUnit::ZERO);
-    let row_gap = resolve_length(s.gap[1], geom.basis[1], calc)
-        .ok()?
-        .unwrap_or(LayoutUnit::ZERO)
-        .max(LayoutUnit::ZERO);
+    let [col_gap, row_gap] = geom.simple_gaps(s, calc)?;
 
     let cols = &mut col_tracks[..ncols];
 
-    let allow_block = cold.has_builtin(Solver::Block);
-    let allow_flex = cold.has_builtin(Solver::Flex);
-    let allow_leaf = cold.has_builtin_leaf();
+    let solvers = ItemSolvers::new(cold);
 
     // 2. Scan and place items in sparse row order (validating eligibility in one pass).
     let mut items: Vec<PlacedGridItem> = Vec::with_capacity(kids.len());
@@ -161,67 +334,7 @@ fn try_answer_cold_grid_inner(
         if cs.display == Display::None {
             continue;
         }
-        let simple_pos = cs.position == Position::Static || cs.position == Position::Relative;
-        let has_kids = !cinfo.children.is_empty();
-        let is_leaf = !has_kids && cinfo.has_leaf;
-        if !simple_pos
-            || cs.order != 0
-            || cs.writing != Writing::default()
-            || cs.columns.is_some()
-            || cs.size[0].is_intrinsic_keyword()
-            || cs.min_size[0].is_intrinsic_keyword()
-            || cs.max_size[0].is_intrinsic_keyword()
-            || cinfo.has_text
-            || cinfo.deps.nan_lengths != 0
-            || row_dependent_ratio(cs)
-            || !matches!(
-                cs.display,
-                Display::Block | Display::Flex | Display::Grid | Display::GridLanes
-            )
-        {
-            return None;
-        }
-        if has_kids {
-            let solver_ok = match cs.display {
-                Display::Block => allow_block,
-                Display::Flex => allow_flex,
-                _ => true,
-            };
-            if !solver_ok || cinfo.has_leaf || !non_scrolling_overflow(cs) {
-                return None;
-            }
-        } else if is_leaf {
-            if !allow_leaf
-                || cs.aspect_ratio.is_some()
-                || cs.is_scroll_container()
-                || !matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip)
-                || !matches!(cs.overflow[1], Overflow::Visible | Overflow::Clip)
-                || cs.leaf_sizing.is_replaced()
-                || matches!(cs.leaf_sizing, LeafSizing::Block { .. })
-                || tree.text_style(ch).properties.is_some()
-                || !tree
-                    .leaf_source(ch)
-                    .flatten()
-                    .is_some_and(|src| src.natural_block_is_final())
-            {
-                return None;
-            }
-        } else if (cs.display == Display::Block && !allow_block)
-            || (cs.display == Display::Flex && !allow_flex)
-            || cs.is_scroll_container()
-            || !matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip)
-            || !matches!(cs.overflow[1], Overflow::Visible | Overflow::Clip)
-            || (cs.aspect_ratio.is_some() && cs.display != Display::Block)
-        {
-            return None;
-        }
-        let align_x = item_alignment(s, cs, 0).0;
-        let align_y = item_alignment(s, cs, 1).0;
-        if matches!(align_x, AlignSelf::Baseline | AlignSelf::LastBaseline)
-            || matches!(align_y, AlignSelf::Baseline | AlignSelf::LastBaseline)
-        {
-            return None;
-        }
+        let (has_kids, is_leaf) = solvers.eligible(tree, s, calc, ch, &cinfo)?;
         let place =
             parse_simple_placement(cs.grid_item.placement[0], cs.grid_item.placement[1], ncols)?;
         let (row, col_start, col_end) = match place {
@@ -346,7 +459,6 @@ fn try_answer_cold_grid_inner(
             display: cs.display,
             nat_size: [LayoutUnit::ZERO; 2],
             nat_padding: LayoutSides::default(),
-            nat_border: cs.border,
             nat_baseline: None,
             nat_overflow: LayoutRect::default(),
             nat_baselines: Baselines::default(),
@@ -363,14 +475,7 @@ fn try_answer_cold_grid_inner(
         return None;
     }
 
-    let inner_x = finalize_simple_tracks(
-        cols,
-        col_gap,
-        Some(basis_x),
-        geom.limits[0][0],
-        geom.limits[0][1],
-        geom.align[0],
-    );
+    let inner_x = finalize_simple_tracks(cols, col_gap, &geom, 0);
 
     if any_auto_min_col {
         for it in &items {
@@ -406,22 +511,7 @@ fn try_answer_cold_grid_inner(
     let nrows = s.grid.rows.len().max(max_row + 1);
     let mut rows: Vec<Track> = Vec::with_capacity(nrows);
     for r in 0..nrows {
-        let explicit = s.grid.rows.get(r);
-        let (tr, cyclic) = Track::new(
-            r as i64,
-            (s.grid.rows.len(), explicit),
-            &s.grid_container.auto_tracks[1],
-            geom.basis[1],
-            calc,
-        )
-        .ok()?;
-        if cyclic
-            || !matches!(tr.min, Breadth::Fixed(_) | Breadth::Auto)
-            || !matches!(tr.max, Breadth::Fixed(_) | Breadth::Auto)
-        {
-            return None;
-        }
-        rows.push(tr);
+        rows.push(geom.simple_row(s, r, calc)?);
     }
 
     // 4. Pass 2: Measure natural block height for every item & accumulate row bases.
@@ -443,6 +533,9 @@ fn try_answer_cold_grid_inner(
         )
         .ok()?;
         let row_track = &mut rows[it.row];
+        if row_track.min == Breadth::Auto && !geom.natural_height_suffices(cs, calc) {
+            return None;
+        }
         let needs_row_height = row_track.min == Breadth::Auto || row_track.max == Breadth::Auto;
 
         if it.has_kids {
@@ -450,71 +543,17 @@ fn try_answer_cold_grid_inner(
                 return None;
             }
             if needs_row_height {
-                let solver = match it.display {
-                    Display::Flex => Solver::Flex,
-                    Display::Grid | Display::GridLanes => Solver::Grid,
-                    _ => Solver::Block,
-                };
-                let reused_prev = if cold.has_patched(it.node) {
-                    None
-                } else {
-                    prev.and_then(|pf| {
-                        ctx.arena.reuse_child_if_matches(
-                            pf,
-                            idx,
-                            it.node,
-                            cinfo.epoch,
-                            &mgeo.space,
-                            cinfo.deps,
-                            cinfo.hints,
-                        )
-                    })
-                };
-                let cid = if let Some(reused) = reused_prev {
-                    it.obs_reused_prev = true;
-                    it.obs_serial = 0;
-                    reused
-                } else if let Some(cached) = cold.lookup_cached(
-                    ctx.arena,
-                    it.node,
-                    solver,
+                let (cid, serial, reused) = layout_container(
+                    ctx,
+                    (it.node, &cinfo),
                     &mgeo.space,
-                    cinfo.deps,
-                    cinfo.hints,
-                    cinfo.epoch,
-                ) {
-                    it.obs_reused_prev = false;
-                    it.obs_serial = 0;
-                    cached
-                } else {
-                    it.obs_reused_prev = false;
-                    let child_prev = prev
-                        .and_then(|pf| ctx.arena.prev_child_at(pf, idx, it.node))
-                        .map(|(id, _)| id);
-                    let child_ctx = StepContext {
-                        prior: None,
-                        tree,
-                        arena: ctx.arena,
-                        node: it.node,
-                        key: None,
-                        child: None,
-                        child_proof: None,
-                        provisional: ctx.provisional,
-                        shaping: &[],
-                        inline_cache: None,
-                    };
-                    let qk = QuestionKind::Layout(mgeo.space);
-                    let id = match cold.try_answer(solver, &qk, &child_ctx, child_prev, budget)? {
-                        Ok(FrameAnswer::Layout(id)) => id,
-                        _ => return None,
-                    };
-                    it.obs_serial = if cold.recording_obs() {
-                        cold.last_serial()
-                    } else {
-                        0
-                    };
-                    id
-                };
+                    prev.map(|id| (id, idx)),
+                    None,
+                    cold,
+                    budget,
+                )?;
+                it.obs_serial = serial;
+                it.obs_reused_prev = reused;
                 let (sz, ov, bl, pr, oof_empty) = ctx.arena.with(cid, |f| {
                     (
                         [f.size.width, f.size.height],
@@ -537,80 +576,31 @@ fn try_answer_cold_grid_inner(
                 it.probe_fixed_x = mgeo.space.fixed[0];
                 it.probe_percent_x = mgeo.space.percent_basis[0];
                 it.probe_fit_inline = mgeo.fit_inline;
-                let mb =
-                    mgeo.margin[1][0].unwrap_or_default() + mgeo.margin[1][1].unwrap_or_default();
-                let contrib_h = sz[1] + mb;
-                if row_track.min == Breadth::Auto && contrib_h > row_track.base {
-                    row_track.base = contrib_h;
-                }
-                if row_track.max == Breadth::Auto {
-                    let lim = row_track.limit.unwrap_or(row_track.base);
-                    if contrib_h > lim {
-                        row_track.limit = Some(contrib_h);
-                    }
-                }
-            }
-        } else if it.is_leaf {
-            let (w, h, pad, bl, pr) = solve_leaf_grid_item(
-                tree,
-                it.node,
-                cs,
-                &mut mgeo.space,
-                mgeo.fit_inline,
-                cold.leaf_memos,
-                calc,
-            )?;
-            it.nat_size = [w, h];
-            it.nat_padding = pad;
-            it.nat_border = cs.border;
-            it.nat_baseline = bl;
-            it.nat_proof = pr;
-            if needs_row_height {
-                let mb =
-                    mgeo.margin[1][0].unwrap_or_default() + mgeo.margin[1][1].unwrap_or_default();
-                let contrib_h = h + mb;
-                if row_track.min == Breadth::Auto && contrib_h > row_track.base {
-                    row_track.base = contrib_h;
-                }
-                if row_track.max == Breadth::Auto {
-                    let lim = row_track.limit.unwrap_or(row_track.base);
-                    if contrib_h > lim {
-                        row_track.limit = Some(contrib_h);
-                    }
-                }
             }
         } else {
-            let (w, h, pad, pr) = solve_empty_grid_item(cs, &mgeo.space, calc)?;
+            let (w, h, pad, bl, pr) =
+                solve_childless_item(tree, it.node, cs, &mut mgeo, it.is_leaf, cold.leaf_memos)?;
             it.nat_size = [w, h];
             it.nat_padding = pad;
-            it.nat_border = cs.border;
+            it.nat_baseline = bl;
             it.nat_proof = pr;
-            if needs_row_height {
-                let mb =
-                    mgeo.margin[1][0].unwrap_or_default() + mgeo.margin[1][1].unwrap_or_default();
-                let contrib_h = h + mb;
-                if row_track.min == Breadth::Auto && contrib_h > row_track.base {
-                    row_track.base = contrib_h;
-                }
-                if row_track.max == Breadth::Auto {
-                    let lim = row_track.limit.unwrap_or(row_track.base);
-                    if contrib_h > lim {
-                        row_track.limit = Some(contrib_h);
-                    }
-                }
+        }
+        if needs_row_height {
+            let mb = mgeo.margin[1][0].unwrap_or_default() + mgeo.margin[1][1].unwrap_or_default();
+            let contrib_h = it.nat_size[1] + mb;
+            if row_track.min == Breadth::Auto {
+                row_track.base = row_track.base.max(contrib_h);
+            }
+            if row_track.max == Breadth::Auto
+                && contrib_h > row_track.limit.unwrap_or(row_track.base)
+            {
+                row_track.limit = Some(contrib_h);
             }
         }
     }
 
     // 5. Finalize row heights and positions (matching `AxisSizing`).
-    let inner_y = finalize_simple_tracks(
-        &mut rows,
-        row_gap,
-        geom.basis[1],
-        geom.limits[1][0],
-        geom.limits[1][1],
-        geom.align[1],
-    );
+    let inner_y = finalize_simple_tracks(&mut rows, row_gap, &geom, 1);
     let total_size = LayoutSize {
         width: inner_x + geom.edges[0],
         height: inner_y + geom.edges[1],
@@ -664,6 +654,7 @@ fn try_answer_cold_grid_inner(
                 return None;
             }
             let can_reuse_prebuilt = guard.ids[idx].is_some()
+                && row_basis_independent(cinfo.deps)
                 && !it.probe_fit_inline
                 && it.probe_percent_x == fgeo.space.percent_basis[0]
                 && it.probe_avail_x == fgeo.space.available[0]
@@ -684,67 +675,17 @@ fn try_answer_cold_grid_inner(
                     it.nat_proof,
                 )
             } else {
-                let solver = match it.display {
-                    Display::Flex => Solver::Flex,
-                    Display::Grid | Display::GridLanes => Solver::Grid,
-                    _ => Solver::Block,
-                };
-                let reused_prev = if cold.has_patched(it.node) {
-                    None
-                } else {
-                    prev.and_then(|pf| {
-                        ctx.arena.reuse_child_if_matches(
-                            pf,
-                            idx,
-                            it.node,
-                            cinfo.epoch,
-                            &fgeo.space,
-                            cinfo.deps,
-                            cinfo.hints,
-                        )
-                    })
-                };
-                let cid = if let Some(reused) = reused_prev {
-                    it.obs_reused_prev = true;
-                    it.obs_serial = 0;
-                    reused
-                } else if let Some(cached) = cold.lookup_cached(
-                    ctx.arena,
-                    it.node,
-                    solver,
+                let (cid, serial, reused) = layout_container(
+                    ctx,
+                    (it.node, &cinfo),
                     &fgeo.space,
-                    cinfo.deps,
-                    cinfo.hints,
-                    cinfo.epoch,
-                ) {
-                    it.obs_reused_prev = false;
-                    it.obs_serial = 0;
-                    cached
-                } else {
-                    it.obs_reused_prev = false;
-                    let child_prev = prev
-                        .and_then(|pf| ctx.arena.prev_child_at(pf, idx, it.node))
-                        .map(|(id, _)| id);
-                    let child_ctx = StepContext {
-                        prior: None,
-                        tree,
-                        arena: ctx.arena,
-                        node: it.node,
-                        key: None,
-                        child: None,
-                        child_proof: None,
-                        provisional: ctx.provisional,
-                        shaping: &[],
-                        inline_cache: None,
-                    };
-                    let qk = QuestionKind::Layout(fgeo.space);
-                    let id = match cold.try_answer(solver, &qk, &child_ctx, child_prev, budget)? {
-                        Ok(FrameAnswer::Layout(id)) => id,
-                        _ => return None,
-                    };
-                    it.obs_serial = if rec_obs { cold.last_serial() } else { 0 };
-                    id
-                };
+                    prev.map(|id| (id, idx)),
+                    None,
+                    cold,
+                    budget,
+                )?;
+                it.obs_serial = serial;
+                it.obs_reused_prev = reused;
                 let (sz, ov, bl, pr, oof_empty) = ctx.arena.with(cid, |f| {
                     (
                         f.size,
@@ -760,35 +701,13 @@ fn try_answer_cold_grid_inner(
                 }
                 (cid, sz, ov, bl, pr)
             }
-        } else if it.is_leaf {
-            let (w, h, pad, bl, pr) = if fgeo.space.fixed[1].is_none()
+        } else {
+            let (w, h, pad, bl, pr) = if it.is_leaf
+                && fgeo.space.fixed[1].is_none()
                 && !fgeo.fit_inline
                 && cs.size[1] == LengthValue::Auto
+                && row_basis_independent(cinfo.deps)
             {
-                // Match `apply_block_offer` space mutation for BlockText leaves.
-                if fgeo.space.fixed[0].is_none()
-                    && cs.leaf_sizing == LeafSizing::BlockText
-                    && cs.float == FloatSide::None
-                    && !fgeo.space.ignore_own_size[0]
-                {
-                    if let Available::Definite(avail_w) = fgeo.space.available[0] {
-                        if resolve_length(cs.size[0], fgeo.space.percent_basis[0], calc)
-                            .ok()?
-                            .is_none()
-                        {
-                            let clamped = clamp_stretch(
-                                cs,
-                                0,
-                                avail_w,
-                                fgeo.space.percent_basis[0],
-                                fgeo.space.percent_basis[0],
-                                calc,
-                            )
-                            .ok()?;
-                            fgeo.space.fixed[0] = Some((clamped, Definite(true)));
-                        }
-                    }
-                }
                 (
                     it.nat_size[0],
                     it.nat_size[1],
@@ -797,15 +716,7 @@ fn try_answer_cold_grid_inner(
                     it.nat_proof,
                 )
             } else {
-                solve_leaf_grid_item(
-                    tree,
-                    it.node,
-                    cs,
-                    &mut fgeo.space,
-                    fgeo.fit_inline,
-                    cold.leaf_memos,
-                    calc,
-                )?
+                solve_childless_item(tree, it.node, cs, &mut fgeo, it.is_leaf, cold.leaf_memos)?
             };
             let bls = Baselines {
                 first: bl,
@@ -845,9 +756,9 @@ fn try_answer_cold_grid_inner(
                     it.node,
                     sz,
                     pad,
-                    it.nat_border,
+                    cs.border,
                     bls,
-                    None,
+                    (!it.is_leaf && it.display == Display::Block).then_some(LayoutUnit::ZERO),
                     pr,
                 )
             };
@@ -860,59 +771,6 @@ fn try_answer_cold_grid_inner(
                     ..Default::default()
                 },
                 bls,
-                pr,
-            )
-        } else {
-            let (w, h, pad, pr) = solve_empty_grid_item(cs, &fgeo.space, calc)?;
-            let sz = LayoutSize {
-                width: w,
-                height: h,
-            };
-            let reused_prev = if cold.has_patched(it.node) {
-                None
-            } else {
-                prev.and_then(|pf| {
-                    ctx.arena.reuse_child_if_matches(
-                        pf,
-                        idx,
-                        it.node,
-                        cinfo.epoch,
-                        &fgeo.space,
-                        cinfo.deps,
-                        cinfo.hints,
-                    )
-                })
-            };
-            let cid = if let Some(reused) = reused_prev {
-                it.obs_reused_prev = true;
-                it.obs_serial = 0;
-                reused
-            } else {
-                it.obs_reused_prev = false;
-                it.obs_serial = if rec_obs { cold.alloc_serial() } else { 0 };
-                ctx.arena.insert_leaf_in_space(
-                    &fgeo.space,
-                    cinfo.deps,
-                    cinfo.hints,
-                    cinfo.epoch,
-                    it.node,
-                    sz,
-                    pad,
-                    it.nat_border,
-                    Baselines::default(),
-                    (it.display == Display::Block).then_some(LayoutUnit::ZERO),
-                    pr,
-                )
-            };
-            (
-                cid,
-                sz,
-                LayoutRect {
-                    width: w,
-                    height: h,
-                    ..Default::default()
-                },
-                Baselines::default(),
                 pr,
             )
         };
@@ -970,17 +828,12 @@ fn try_answer_cold_grid_inner(
             let row_auto = rows[it.row].min == Breadth::Auto || rows[it.row].max == Breadth::Auto;
             let ineligible = (col_auto && final_sp.fixed[0].is_some())
                 || (row_auto && final_sp.fixed[1].is_some());
-            let csolver = match it.display {
-                Display::Flex => Solver::Flex,
-                Display::Grid | Display::GridLanes => Solver::Grid,
-                _ => Solver::Block,
-            };
             cold.record_obs(ColdObs {
                 parent: node,
                 parent_solver: Solver::Grid,
                 parent_run: my_serial,
                 child: it.node,
-                child_solver: csolver,
+                child_solver: it.display.child_solver(),
                 child_run: (it.obs_serial != 0).then_some(it.obs_serial),
                 fragment: cid,
                 space: sp_id,

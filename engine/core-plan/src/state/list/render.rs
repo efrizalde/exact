@@ -81,7 +81,7 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
     }
 }
 
-impl Mounted {
+impl RowFacts {
     pub(super) fn changed(
         &self,
         list: &List,
@@ -184,9 +184,7 @@ impl List {
         });
         Ok(RenderedChild {
             node: nodes::view(self, child, children),
-            mount: Mounted {
-                child,
-                slot: None,
+            facts: RowFacts {
                 style,
                 reads,
                 bytes,

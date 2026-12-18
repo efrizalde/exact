@@ -16,11 +16,45 @@ pub(super) struct AdmissionContext<'a> {
 
 pub(super) type Sites = BTreeMap<String, BTreeSet<AdmissionSite>>;
 
+/// Desktop checks already compile the module. Mobile and preview checks need
+/// only the entry declaration, even on a machine without TypeScript tools.
+pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
+    if !matches!(ctx.host, "ios" | "android" | "preview")
+        || !exact_core_plan::has_app_sources(ctx.plan)
+    {
+        return None;
+    }
+    let root = ctx.map.compiled_app_root();
+    let entry = root.join("app.ts");
+    if !entry.is_file() {
+        return None;
+    }
+    let file = rel_display(ctx.cwd, &entry.to_string_lossy());
+    let source = match entry.canonicalize().and_then(|path| {
+        if !path.starts_with(root) {
+            return Err(std::io::Error::other(
+                "keep app.ts inside the app directory",
+            ));
+        }
+        std::fs::read_to_string(path)
+    }) {
+        Ok(source) => source,
+        Err(e) => return Some(Diagnostic::new(ids::CHECK_FINDING, format!("{file}: {e}"))),
+    };
+    let error = exact_js_ts_build::check_app_grants(&source).err()?;
+    let range = Range::in_text(file, &source, error.range.start, error.range.end);
+    Some(
+        Diagnostic::new(ids::CHECK_FINDING, error.message)
+            .actual("contract-ts-grants")
+            .range(range),
+    )
+}
+
 /// A target may supply a more specific repair for the same binding.
 fn binding_repair(key: &str) -> Option<&'static str> {
     Some(match key {
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
-        "value.style.control_size" => "Choose among small, regular and large on a native plain, bordered, bordered-prominent, glass, prominent-glass or clear-glass button.",
+        "value.style.control_size" => exact_apple_tool::admit::CONTROL_SIZE_HINT,
         "style.control_size" => "Omit `-exact-control-size` to use the default size for this control.",
         "prop.wakelock" => "Omit `wakelock`. This target cannot keep the screen awake on request.",
         "prop.orientationlock" => "Omit `orientationlock`. This target cannot change the orientation policy for a mounted view.",

@@ -1648,10 +1648,11 @@ component App
       text "3 patterns" color="ink"
 ```
 
-- `contract forma import css tokens.css` writes a stylesheet's `:root` custom properties
-  into `app.forma`, a `prefers-color-scheme: dark` redeclaration as `light-dark()`, between
-  `// forma:import tokens.css` and `// forma:end`; after an edit, import again. A `.dark` or
-  `[data-theme]` scope, or a value built around a `var()`, is refused by name.
+- `contract forma import css tokens.css` writes `:root` custom properties into `app.forma`
+  between `// forma:import tokens.css` and `// forma:end`. A `prefers-color-scheme: dark`
+  override makes a `light-dark()` pair. Import again to replace that block. If the importer
+  refuses a scope such as `.dark` or `[data-theme]`, or a value built around a `var()`,
+  it names the offending property and writes nothing.
 - A token of another kind (`color="var(--space)"` for a length) is refused as its name is.
 - JavaScript's `var`, a name inside an action, is `let` (`contract vocab let`).
 

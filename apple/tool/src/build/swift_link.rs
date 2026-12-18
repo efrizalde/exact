@@ -3,7 +3,12 @@
 use super::*;
 
 impl swift_hooks::SwiftHooks {
-    pub(super) fn emit_scroll_positions(&self, out: &mut String) {
+    pub(super) fn emit_scroll_links(&self, out: &mut String) {
+        out.push_str(if self.typography {
+            "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self || type == PlainTypographyLabel.self }\n"
+        } else {
+            "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self }\n"
+        });
         if self.scroll && self.native_hints {
             out.push_str(include_str!("../../../swift/ScrollPosition.swift"));
             out.push_str(
@@ -141,6 +146,7 @@ pub(super) fn switch_hooks(colour_scopes: bool) -> String {
 
 #[derive(Default)]
 pub(super) struct OptInHosts {
+    pub radio_segments: bool,
     pub video: bool,
     pub native_views: bool,
     pub select_control: bool,
@@ -203,7 +209,9 @@ pub(super) fn select_opt_in_hosts(
     let switch_control = crate::selection::switch_control(plan, canvas, resident || dynamic_core);
     let file_picker = crate::selection::file_picker(plan, canvas, resident || dynamic_core);
     let date_picker = crate::selection::DatePickers::select(plan, canvas, resident || dynamic_core);
+    let radio_segments = resident || dynamic_core || crate::selection::radio_segments(plan);
     for (selected, source) in [
+        (radio_segments, "apple/controls/RadioSegments.swift"),
         (native_views, "apple/native-views/NativeViewHost.swift"),
         (select_control, "apple/swift/Select.swift"),
         (slider, "apple/swift/Slider.swift"),
@@ -277,6 +285,7 @@ pub(super) fn select_opt_in_hosts(
         sources.push(root().join("apple/fonts/FontsHost.swift"));
     }
     Ok(OptInHosts {
+        radio_segments,
         video,
         native_views,
         select_control,

@@ -67,3 +67,32 @@ fn repeat_names_reject_unbounded_or_nested_groups() {
         assert!(GridLineNames::split_repeated_template(auto, copies).is_err());
     }
 }
+
+#[test]
+fn intrinsic_auto_fill_counts_the_same_tracks_at_every_budget() {
+    let intrinsic = GridTrackSize::MinMax(Box::new((length(40.), GridTrackSize::MaxContent)));
+    for (maximum, track, width) in [
+        (784., length(40.), 760),
+        (200., length(40.), 200),
+        (200., intrinsic, 200),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut grid = source(vec![], vec![]);
+            grid.size[0] = LengthValue::Keyword(SizeKeyword::FitContent);
+            grid.max_size[0] = LengthValue::Px(maximum);
+            grid.grid_container.auto_repeat[0] = Some(GridAutoRepeat {
+                at: 0,
+                tracks: vec![track.clone()],
+                fit: false,
+            });
+            let (mut tree, root, items) = fixture(grid, 2);
+            tree.set_text(items[0], "XXXXXX".into());
+            tree.set_text(items[1], "X".into());
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+            let (id, _, spent) = run(&mut job, root, budget);
+            assert!(spent <= budget);
+            assert_eq!(job.arena().get(id).size.width, px(width));
+            assert_eq!(geometry(&job, id)[1].0.y, px(0));
+        }
+    }
+}

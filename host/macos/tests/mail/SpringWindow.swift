@@ -239,6 +239,10 @@ extension ExactMacAppDelegate {
     guard find("tile-id").flatMap({ host.snapshot?.text($0) }) == "0" else {
       fatalError("a drop on the inner scroll view reached the outer tile")
     }
+    inner.draggingSource = sheetSource
+    guard host.draggingUpdated(inner) == .copy,
+      (sheetSource.localTransfer?.preview as? LinkPreview)?.root === host
+    else { fatalError("missing page preview before navigation") }
     let local = HeldDrag(window, at: point)
     local.draggingSource = source
     defer { local.draggingPasteboard.releaseGlobally() }
@@ -405,12 +409,26 @@ extension ExactMacAppDelegate {
     guard host.draggingUpdated(covered).isEmpty else {
       fatalError("covered window claimed sheet hit")
     }
+    let corner = pane.convert(NSPoint(x: 8, y: 16), to: nil)
+    let blank = HeldDrag(picker, at: corner)
+    blank.draggingSource = sheetSource
+    defer { blank.draggingPasteboard.releaseGlobally() }
+    guard sheetSource.localTransfer?.preview != nil, host.contentHit(at: corner) != nil,
+      !receiver.bounds.contains(receiver.convert(corner, from: nil))
+    else { fatalError("expected a blank sheet margin above the receiver") }
+    _ = pane.draggingEntered(blank)
+    guard sheetSource.localTransfer?.preview == nil else {
+      fatalError("blank sheet must close the page preview")
+    }
     guard pane.registeredDraggedTypes.contains(.html), pane.draggingEntered(proposal) == .copy
     else {
       fatalError("sheet cannot receive the card")
     }
     until("preview in sheet coordinates") {
       find("delivery").flatMap { host.snapshot?.text($0) } == "0/52/47/35/18"
+    }
+    guard host.draggingUpdated(covered).isEmpty else {
+      fatalError("covered document took over the sheet preview")
     }
     host.draggingExited(covered)
     RunLoop.main.run(until: Date().addingTimeInterval(0.02))
