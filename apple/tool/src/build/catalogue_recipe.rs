@@ -13,7 +13,9 @@ pub(super) fn declared_build_environment(name: &str) -> bool {
     // The build-script output records for the catalogue's Cargo units.
     matches!(
         name,
-        "ICU4X_DATA_DIR"
+        "EXACT_CORE_LINKS"
+            | "EXACT_ORIGIN_CODE"
+            | "ICU4X_DATA_DIR"
             | "LIBC_BUILD_VERBOSE"
             | "RUSTC_BOOTSTRAP"
             | "RUST_LIBC_UNSTABLE_FREEBSD_VERSION"

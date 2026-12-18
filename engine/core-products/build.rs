@@ -96,7 +96,9 @@ fn main() {
         fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
         fs::write(output.join(format!("{name}.links.rs")), links).unwrap();
     }
-    for &(name, source, fragment, replacement) in selection_cases::CASES {
+    let cases = selection_cases::CASES.iter().map(|case| (case, false));
+    let uikit = selection_cases::UIKIT.iter().map(|case| (case, true));
+    for (&(name, source, fragment, replacement), native) in cases.chain(uikit) {
         let without = source.replace(fragment, replacement);
         for (variant, source) in [("with", source), ("without", without.as_str())] {
             let mut plan = selection_cases::compile(&output, name, variant, source);
@@ -128,7 +130,12 @@ fn main() {
                 builder.theme_token("25%", "", "50%", 1, &[]);
                 plan = builder.finish().unwrap();
             }
-            let links = exact_core_link::emit(&plan).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let links = if native {
+                exact_core_link::emit_uikit(&plan, false, false, true, false)
+            } else {
+                exact_core_link::emit(&plan)
+            }
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
             fs::write(output.join(format!("{name}.{variant}.rs")), links).unwrap();
             if variant == "with" {
                 fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();

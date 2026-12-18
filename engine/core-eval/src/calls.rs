@@ -9,7 +9,11 @@ use super::{bounds, format, lists, strings, Frame, Handler, Step, Trap};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+#[cfg(not(exact_core_no_std))]
+use exact_motion::math;
 use exact_plan::{strings::MAX_STRING, Opcode, Stdlib, Value};
+#[cfg(exact_core_no_std)]
+use libm as math;
 
 struct Args<'a> {
     values: &'a [Value],
@@ -65,6 +69,9 @@ macro_rules! roster {
         pub fn handler(f: Stdlib) -> Option<Handler> {
             resolve_call(f).map(|(handler, _)| handler)
         }
+        roster!(@steps $($id => $name),+);
+    };
+    (@steps $($id:ident => $name:ident),+) => {
         $(pub fn $name(f: &mut Frame<'_>, step: &Step) -> Result<(), Trap> {
             let n = Stdlib::$id.arity();
             let at = f.stack.len().checked_sub(n).ok_or(Trap::Arity { pc: step.pc, expected: n })?;
@@ -164,6 +171,9 @@ roster! {
     Measure => measure,
 }
 
+// Only hosts with a point reader link this step through lower_linked.
+roster!(@steps ElementFromPoint => element_from_point);
+
 impl Args<'_> {
     fn routing(&self) -> Result<&super::routes::Routes, Trap> {
         self.scope.routes().ok_or_else(|| self.mismatch())
@@ -175,9 +185,8 @@ impl Args<'_> {
     }
     fn top(&self) -> Result<Value, Trap> {
         let r = self.router()?;
-        Ok(self
-            .routing()?
-            .entry_value(exact_route::top(&r).ok_or_else(|| self.mismatch())?))
+        let entry = exact_route::top(&r).ok_or_else(|| self.mismatch())?;
+        Ok(self.routing()?.entry_value(entry))
     }
     fn stack(&self) -> Result<Value, Trap> {
         let r = self.router()?;
@@ -190,12 +199,17 @@ impl Args<'_> {
             self.pc,
         )
     }
-    fn search_param(&self) -> Result<Value, Trap> {
-        let e = self
-            .routing()?
+    fn entry(&self) -> Result<exact_route::Entry, Trap> {
+        self.routing()?
             .entry(&self.values[0])
-            .ok_or_else(|| self.mismatch())?;
-        Ok(Value::str(&exact_route::search_param(&e, self.text(1)?)))
+            .ok_or_else(|| self.mismatch())
+    }
+    fn search_param(&self) -> Result<Value, Trap> {
+        let entry = self.entry()?;
+        Ok(Value::str(&exact_route::search_param(
+            &entry,
+            self.text(1)?,
+        )))
     }
     fn verb(
         &mut self,
@@ -278,6 +292,10 @@ impl Args<'_> {
     fn measure(&mut self) -> Result<Value, Trap> {
         self.scope.geometry(Stdlib::Measure, self.values, self.pc)
     }
+    fn element_from_point(&mut self) -> Result<Value, Trap> {
+        self.scope
+            .geometry(Stdlib::ElementFromPoint, self.values, self.pc)
+    }
     fn formatted(&self, value: Option<Value>) -> Result<Value, Trap> {
         value.ok_or_else(|| self.mismatch())
     }
@@ -339,18 +357,10 @@ impl Args<'_> {
         self.mapped(exact_stdlib::text::uppercase_bounded)
     }
     fn sin(&self) -> Result<Value, Trap> {
-        #[cfg(not(exact_core_no_std))]
-        let v = exact_motion::math::sin(self.number(0)?);
-        #[cfg(exact_core_no_std)]
-        let v = libm::sin(self.number(0)?);
-        Ok(Value::Number(v))
+        Ok(Value::Number(math::sin(self.number(0)?)))
     }
     fn cos(&self) -> Result<Value, Trap> {
-        #[cfg(not(exact_core_no_std))]
-        let v = exact_motion::math::cos(self.number(0)?);
-        #[cfg(exact_core_no_std)]
-        let v = libm::cos(self.number(0)?);
-        Ok(Value::Number(v))
+        Ok(Value::Number(math::cos(self.number(0)?)))
     }
     fn depth(&self) -> Result<Value, Trap> {
         Ok(Value::Number(exact_route::depth(&self.router()?) as f64))
@@ -361,11 +371,7 @@ impl Args<'_> {
         keep_list(values.into_iter().map(Value::str).collect(), self.pc)
     }
     fn fragment(&self) -> Result<Value, Trap> {
-        let e = self
-            .routing()?
-            .entry(&self.values[0])
-            .ok_or_else(|| self.mismatch())?;
-        Ok(Value::str(&e.fragment))
+        Ok(Value::str(&self.entry()?.fragment))
     }
     fn to_string(&mut self) -> Result<Value, Trap> {
         text_of(&self.values[0]).ok_or_else(|| self.mismatch())
@@ -442,11 +448,8 @@ impl Args<'_> {
         Ok(at.map_or(Value::NONE, |i| Value::some(xs[i].clone())))
     }
     fn first(&mut self) -> Result<Value, Trap> {
-        Ok(self
-            .items(0)?
-            .first()
-            .cloned()
-            .map_or(Value::NONE, Value::some))
+        let first = self.items(0)?.first().cloned();
+        Ok(first.map_or(Value::NONE, Value::some))
     }
     fn max(&mut self) -> Result<Value, Trap> {
         let n = exact_stdlib::number::js_max(self.number(0)?, self.number(1)?);

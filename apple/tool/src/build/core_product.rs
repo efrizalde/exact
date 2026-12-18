@@ -106,7 +106,7 @@ fn product_for(
     } else {
         BuildAction::LinkOwn(own)
     };
-    app_product_at(options, (app, source), true, false, None, action, None)
+    options.link_standalone(app, source, action)
 }
 
 fn hello(options: Options, own: Own, observed: bool) -> Result<Product> {
@@ -147,15 +147,7 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
 
 /// Link a standalone Simulator app under the identity declared in its manifest.
 pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        Options::release(true),
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkSimulatorApp,
-        None,
-    )
+    Options::release(true).link_standalone(app, source, BuildAction::LinkSimulatorApp)
 }
 
 /// The paired build of any app on the current engine using the core product's own recipe.
@@ -396,6 +388,12 @@ impl Selected {
 
     pub(super) fn is_shared_host(&self) -> bool {
         self.module_host || self.is_dynamic_core()
+    }
+
+    pub(super) fn select_plan_updates(&mut self, updates: bool) {
+        if let (true, Some(links)) = (updates, &mut self.links) {
+            exact_core_link::enable_plan_updates(links);
+        }
     }
 
     pub(super) fn select_haptic_commands(
@@ -851,10 +849,14 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     if plan.tier2 {
         flags.extend(["--cfg", TIER2_TEXT]);
     }
+    // AppKit module packs can reuse an archive across plans. Its settings
+    // callbacks must still match Links.swift when there is no links file.
+    if plan.root_settings {
+        flags.extend(["--cfg", "exact_root_settings"]);
+    }
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
         for (enabled, flag) in [
-            (plan.root_settings, "exact_root_settings"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.wall_clock, "exact_wall_clock"),
             (plan.select_control, "exact_select_control"),

@@ -75,23 +75,26 @@ pub(super) fn collection(
     if updates::setting(root)?.is_some() {
         return Err("Linux updates do not support collections.".into());
     }
-    if plan.account_partition().is_none() {
-        if !root.join("app.ts").exists() {
-            return api::origin::describe(root, bytes, dev);
-        }
-        if root.join("app.ibc").exists()
-            || !contract::kept_secret_names(root).is_empty()
+    let script = root.join("app.ts").exists();
+    if script
+        && (root.join("app.ibc").exists()
             || exact_static_web::rust_snapshot::package(root)
                 .map_err(|e| e.detail)?
-                .is_some()
-        {
-            return Err("Use app.ts without bundled bytecode, secrets or a Rust worker in a Linux device collection.".into());
+                .is_some())
+    {
+        return Err(
+            "Use app.ts without bundled bytecode or a Rust worker in a Linux collection.".into(),
+        );
+    }
+    if plan.account_partition().is_none() {
+        if !script {
+            return api::origin::describe(root, bytes, dev);
+        }
+        if !contract::kept_secret_names(root).is_empty() {
+            return Err("Use app.ts without secrets in a Linux device collection.".into());
         }
         let module = compile_script(root, plan.plan(), &[], release)?;
         return api::origin::describe_script(root, bytes, dev, module);
-    }
-    if root.join("app.ts").exists() {
-        return Err("Linux account collections cannot run an app.ts worker.".into());
     }
     let auth = contract::Manifest::read(root)?
         .auth()?
@@ -101,7 +104,7 @@ pub(super) fn collection(
             .iter()
             .any(|s| *s != auth.secret)
     {
-        return Err("The Linux account presenter supports only the declared sign-in secret and no app worker".into());
+        return Err("Use only the declared sign-in secret and omit bundled bytecode in a Linux account collection.".into());
     }
     let config = api::account::AuthConfig {
         issuer: auth.issuer,
@@ -112,7 +115,10 @@ pub(super) fn collection(
         callback_uri: auth.callback,
         access_secret: auth.secret,
     };
-    api::account::describe(root, bytes, config, dev)
+    let module = script
+        .then(|| compile_script(root, plan.plan(), &[], release))
+        .transpose()?;
+    api::account::prepare(root, bytes, config, dev, module)
 }
 
 pub(super) fn check(root: &Path, plan: &exact_plan::Plan) -> Result<api::App, String> {

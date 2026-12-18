@@ -604,3 +604,43 @@ fn retired_scene_leaves_reuse_only_clean_views() {
         false,
     );
 }
+
+#[test]
+#[ignore = "sends clicks through a full-size AppKit window"]
+fn painted_controls_in_the_title_bar_receive_clicks() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Title","id":"org.example.title"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        r#"routes nav:
+  home "/"
+component App:
+  state log = "-"
+  action record(key: string):
+    log = log + key
+  view:
+    main navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
+          row height=28 padding-left=120:
+            box display="flex" role="button" testId="box" press=record("B") width=100 height=24 background-color="-exact-fill" align-items="center" justify-content="center":
+              text "Box" testId="caption"
+            button "Painted" press=record("P") testId="painted" appearance="none" width=100 height=24 disabled=(log == "-LBBP")
+            box testId="ground" width=100 height=24 background-color="-exact-fill"
+          button "Below" press=record("L") testId="below" margin-top=50
+          text(log, testId="log")
+"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-title"),
+        "Title",
+        include_str!("TitleWindow.swift"),
+        true,
+    );
+}

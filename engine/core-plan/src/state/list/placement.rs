@@ -19,7 +19,7 @@ pub(super) struct Placement {
     /// The request the last projection carried.
     published: Option<Request>,
     /// A reveal ran since the planner's last turn.
-    revealed: bool,
+    pub(super) revealed: bool,
     /// A reveal ran since the last host report. AppKit tracks only nearest alignment.
     directed: bool,
     /// The offset an acknowledgement observed: its echo starts nothing.

@@ -40,6 +40,7 @@ fn self_only_style_change(
         || old_s.leaf_sizing != new_s.leaf_sizing
         || old_s.position != new_s.position
         || old_s.hypothetical_inline != new_s.hypothetical_inline
+        || old_s.rendered_legend != new_s.rendered_legend
         || old_s.size != new_s.size
         || old_s.min_size != new_s.min_size
         || old_s.max_size != new_s.max_size
@@ -448,6 +449,10 @@ impl SimpleTree {
         }
         let visible = self.unsupported_boxes(k);
         let n = self.node_mut(k);
+        // The fieldset reads this alignment even when the legend keeps its size.
+        if n.style.rendered_legend && n.text_style.text_align != style.text_align {
+            crossed.extend(n.parent);
+        }
         let (before, after) = n.replace_refusal(n.style.admission(&style, n.text_class()));
         n.unsupported_boxes = n.unsupported_boxes - before + after;
         n.text_style = alloc::rc::Rc::new(style);

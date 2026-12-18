@@ -890,3 +890,64 @@ fn new_child_collections_share_insertion_storage() {
         assert_eq!(s.collection(id).unwrap().order().len(), 7);
     }
 }
+
+#[test]
+fn a_new_keyed_style_run_reserves_its_declarations_once() {
+    use exact_core::{
+        keyed::{instances::Instances, tree},
+        layout_seam::LayoutKind,
+        scene_delta::Field,
+        style_ir::{StyleOperand, StylePropId as P, StyleValue},
+        CoreSession,
+    };
+    let mut session = CoreSession::new(17);
+    session.set_layout_driver(Some(Box::new(Fixed::new())));
+    let id = session
+        .turn(|t| t.layout_node("", None, LayoutKind::Container, SPACE, Default::default()))
+        .unwrap();
+    common::settle(&mut session);
+    let requests = Cell::new(0);
+    let mut run = |refuse_first: bool| {
+        let fields = [P::WIDTH, P::MIN_HEIGHT, P::MAX_HEIGHT, P::HEIGHT, P::WIDTH]
+            .into_iter()
+            .zip(1..)
+            .map(|(p, n)| (Field::Style(p, true), Some(n)))
+            .collect();
+        session.turn(|t| {
+            t.set_style_value(id, P::WIDTH, None)?;
+            tree::publish_fields(
+                t,
+                id,
+                fields,
+                &Instances::default(),
+                &mut Instances::default(),
+                i32::eq,
+                |field, turn, id, value| {
+                    let Field::Style(p, _) = field else {
+                        unreachable!()
+                    };
+                    let length = value.map(|n| StyleOperand::Value(StyleValue::Length(*n)));
+                    // Only charge the setter, excluding journal snapshots and the cascade.
+                    let limit = if refuse_first { 0 } else { usize::MAX };
+                    REQUEST.set(Some((0, limit)));
+                    let result = turn.set_style_value(id, p, length);
+                    if let Some((_, left)) = REQUEST.replace(None) {
+                        requests.set(requests.get() + (limit - left));
+                    }
+                    result
+                },
+            )
+        })
+    };
+    assert_eq!(
+        run(true),
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::AllocationRefused
+        )))
+    );
+    run(false).unwrap();
+    let style = session.computed_style(id).unwrap();
+    assert_eq!(style.width, StyleValue::Length(5));
+    assert_eq!(style.height, StyleValue::Length(4));
+    assert_eq!(requests.get(), 1);
+}

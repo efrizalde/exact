@@ -2,6 +2,8 @@
 pub(super) mod clipboard;
 mod load;
 mod network;
+mod retained;
+mod selection;
 mod store;
 
 use super::*;
@@ -791,6 +793,27 @@ fn list_shaped_text_on_appkit() {
     );
 }
 
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the worker"]
+fn authored_positions_on_worker() {
+    authored_positions(true);
+}
+
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the captured session"]
+fn authored_positions_on_main() {
+    authored_positions(false);
+}
+
+fn authored_positions(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Positions",
+        include_str!("positions.contract"),
+        include_str!("PositionsWindow.swift"),
+    );
+}
+
 fn exercise_list_fixture(
     worker: bool,
     case: &str,
@@ -1469,24 +1492,5 @@ extension ExactMacAppDelegate {
 "#
         .replace("EXPECTED", subject);
         exercise_window(dir, &out, "StoreMail", &exercise, false);
-    }
-}
-
-#[test]
-#[ignore = "builds the AppKit editor and reader on both session owners"]
-fn selection_commands_on_appkit() {
-    for worker in [false, true] {
-        exercise_list_fixture(
-            worker,
-            "Replacement",
-            include_str!("replacement.contract"),
-            include_str!("ReplacementWindow.swift"),
-        );
-        exercise_list_fixture(
-            worker,
-            "Selection",
-            include_str!("selection.contract"),
-            include_str!("SelectionWindow.swift"),
-        );
     }
 }

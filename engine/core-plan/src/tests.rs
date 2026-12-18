@@ -4,6 +4,8 @@ use std::{collections::BTreeSet, path::Path};
 
 #[path = "admission_tests.rs"]
 mod admission_tests;
+#[path = "code_pool_tests.rs"]
+mod code_pool_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -25,6 +27,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
+    decoder: Decoder::new(u32::MAX, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,

@@ -10,6 +10,15 @@ class RecordingScrollView: NSScrollView {
 
 func appDialogRowsChanged(_ revision: Revision) -> Bool { !revision.dialogs.isEmpty }
 
+precondition(MemoryLayout<Plain.MacDeferredWrites>.size == 0)
+
+enum ScrollPositionWrites {
+  @MainActor static func move(_ scroll: SceneScrollView, _ axes: UInt32) {
+    scroll.host?.changes.append(Double(axes))
+    scroll.moveClip(to: CGPoint(x: 0, y: 500))
+  }
+}
+
 struct Revision {
   struct Header { var whole = 0 }
   var header = Header()
@@ -17,6 +26,53 @@ struct Revision {
   var dialogs: [UInt32] = []
   var scroll_extents: [UInt32] = []
   var removals: [UInt32] = []
+}
+
+MainActor.assumeIsolated {
+  let host = SessionView()
+  let list = SceneScrollView(nodeId: 3)
+  list.host = host
+  host.rowCount = 100
+  let range = CGRect(x: 0, y: -10, width: 0, height: 8650)
+  func setSlack(_ slack: Double) {
+    host.endSlack = slack
+    list.updateExtent(CGSize(width: 240, height: 9000))
+  }
+  setSlack(1)
+  precondition(list.requestedTop(8639.5, in: range, scale: 1) == 8640)
+  precondition(list.requestedTop(8639.5, in: range, scale: 2) == 8639.5)
+  precondition(list.requestedTop(8639.75, in: range, scale: 2) == 8640)
+  precondition(list.requestedTop(8639.25, in: range, scale: 1) == 8639.25)
+  let short = CGRect(x: 0, y: -10, width: 0, height: 0.5)
+  precondition(list.requestedTop(-10, in: short, scale: 1) == -10)
+  setSlack(0.5)
+  precondition(list.requestedTop(8639.5, in: range, scale: 1) == 8639.5)
+  setSlack(0)
+  precondition(list.requestedTop(8639.75, in: range, scale: 1) == 8639.75)
+}
+
+MainActor.assumeIsolated {
+  let host = SessionView()
+  let list = SceneScrollView(nodeId: 3, frame: NSMakeRect(0, 0, 320, 200))
+  host.views[3] = list
+  list.host = host
+  list.updateExtent(CGSize(width: 320, height: 2000))
+  let center = NotificationCenter.default
+  center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+  list.contentView.scrollToPosition(CGPoint(x: 0, y: 200))
+  host.snapshot!.generation += 1
+  host.deferredWrites.hold(list, generation: host.snapshot!.generation, axes: 2)
+  center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+  precondition(
+    list.contentView.scrollPosition.y == 500, "the old gesture discarded the replacement's request")
+  precondition(host.changes == [2] && host.ends.isEmpty && host.deferredWrites[list] == nil)
+  center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+  list.contentView.scrollToPosition(CGPoint(x: 0, y: 300))
+  host.deferredWrites.hold(list, generation: host.snapshot!.generation, axes: 2)
+  host.snapshot!.generation += 1
+  center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+  precondition(list.contentView.scrollPosition.y == 300, "stale write reached a replacement")
+  precondition(host.changes == [2] && host.deferredWrites[list] == nil)
 }
 
 MainActor.assumeIsolated {

@@ -50,6 +50,7 @@ pub enum Due {
 #[inline(never)]
 fn host_call(target: &str, source: &str, args: Vec<Value>) -> Work {
     Work::Call(Call {
+        forced: false,
         target: target.into(),
         source: source.into(),
         args: Value::list(args).to_bytes(),

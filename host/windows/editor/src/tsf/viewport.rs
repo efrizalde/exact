@@ -530,7 +530,10 @@ impl Layout {
                 focus.y = top.clamp(-y, max - y);
             } else {
                 let right = (width - caret_width as f32 - 1.).max(0.);
-                let prior = old.map_or(0., |l| l.paragraphs[0].x);
+                let prior = match reveal {
+                    Reveal::Left(left) => left,
+                    _ => old.map_or(0., |l| l.paragraphs[0].x),
+                };
                 // On long lines GetMetrics can miss the last visible edge
                 // by hundreds of pixels. Scroll in the caret's coordinates.
                 let (edge, _, _) = focus.probe(f32::MAX, focus.height / 2.)?;

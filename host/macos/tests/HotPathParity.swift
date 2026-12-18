@@ -521,6 +521,7 @@ final class SessionView: NSView {
   var isWindowKey = false
   var buttonBezels = MacButtonBezels()
   var scrollReportsStorage: AnyObject?
+  var deferredWrites = MacDeferredWrites()
   var retiredViews = MacRetiredViews()
   var editorIdle = MacEditorIdle()
   var scrollGeometry = MacScrollGeometry()
@@ -613,6 +614,14 @@ func syncMacTabs(_ h: SessionView, _ s: Snapshot, _ p: [UInt32]) {}
 func syncMacWorkspace(
   _ h: SessionView, _ s: Snapshot, _ w: Bool, _ t: Set<UInt32>, _ rm: [UInt32], _ r: Revision
 ) {}
+struct MacDeferredWrites {
+  func remove(_ view: NSView) {}
+  func resume(_ view: NSView) {}
+}
+struct ScrollPositionWrites {
+  init(_ revision: Revision, _ snapshot: Snapshot) {}
+  func apply(_ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>) {}
+}
 func drainMacWorldCommands(_ h: SessionView) {}
 func snapshotDocumentTitle(_ h: SessionView, _ s: Snapshot) -> String { "" }
 func retireMacNativeView(_ v: NSView) {}

@@ -178,6 +178,12 @@ path = "src/account_main.rs"
 required-features = ["account"]
 
 [[bin]]
+name = "exact-linux-account-script"
+path = "src/account_script_main.rs"
+required-features = ["account", "script"]
+test = false
+
+[[bin]]
 name = "exact-linux-account-commands"
 path = "src/account_commands_main.rs"
 required-features = ["account", "commands"]

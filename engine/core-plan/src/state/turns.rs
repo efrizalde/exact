@@ -557,7 +557,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .state
             .as_mut()
             .and_then(|s| s.live_times.as_mut())
-            .map(|lt| core::mem::replace(&mut lt.context, next_ctx));
+            .map(|lt| {
+                lt.context_changed = lt.context != next_ctx;
+                core::mem::replace(&mut lt.context, next_ctx)
+            });
         let result = self.settle(
             &Default::default(),
             |_, state| {
@@ -573,6 +576,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 }
                 if let (Some(lt), Some(prev_ctx)) = (state.live_times.as_mut(), prev_ctx) {
                     lt.context = prev_ctx;
+                    lt.context_changed = false;
                 }
             }
         }
@@ -616,10 +620,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         let mut names = self.mounted.names.clone();
         let now_ms = self.now_ms;
-        let ctx = lt.context.clone();
         let (next_lt, _) = self
             .core
-            .turn(|turn| lt.stage(turn, &mut names, now_ms, &ctx))
+            .turn(|turn| lt.stage(turn, &mut names, now_ms, &lt.context))
             .map_err(super::ActionError::Core)?;
         self.mounted.names = names;
         state.live_times = Some(Box::new(next_lt));

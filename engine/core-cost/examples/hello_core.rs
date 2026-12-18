@@ -7,9 +7,10 @@ const LINKS: exact_core_plan::Links = include!(concat!(env!("OUT_DIR"), "/hello.
 
 fn hello() -> product::Core {
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/hello.plan"));
-    let plan =
-        Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(std::hint::black_box(bytes))
-            .unwrap();
+    let plan = Plan::decode_product::<{ LINKS.admitted_tables_mask() }, { LINKS.paged_code() }>(
+        std::hint::black_box(bytes),
+    )
+    .unwrap();
     product::open(plan)
 }
 

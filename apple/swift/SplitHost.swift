@@ -72,6 +72,7 @@ final class SplitHost {
     _ view: SessionView,
     outlet: UInt32,
     entries: [ExactSceneEntry],
+    animatePush: Bool = false,
     buildController: (ExactSceneEntry) -> UIViewController,
     makeNavController: (UInt32) -> UINavigationController
   ) -> Bool {
@@ -117,6 +118,7 @@ final class SplitHost {
       restore = carryEditor(detail, in: view)
     }
     defer { restore?() }
+    let canAnimate = animatePush && activeColumns[outlet] == activeCols
     activeColumns[outlet] = activeCols
     fallbackWidths[outlet] = specs
     for existing in Array(columnNavs.keys)
@@ -136,8 +138,18 @@ final class SplitHost {
           ?? makeNav(view: view, outlet: outlet, frame: frame, factory: makeNavController)
         columnNavs[k] = nav
       }
-      let visible = col == 1 ? searchDetailStack(nav, stack) ?? stack : stack
-      if nav.viewControllers != visible { nav.setViewControllers(visible, animated: false) }
+      let visible = view.columnStack(stack, on: nav, column: col)
+      guard nav.viewControllers != visible else { continue }
+      if canAnimate, col != 0, let entry = entries.last, entry.column == col,
+        let current = view.settledTop(nav)
+      {
+        if view.stagePop(visible, on: nav, from: current, outlet: outlet) { continue }
+        if let destination = view.singlePush(visible, on: nav), destination === stack.last {
+          view.pushAnimated(destination, entry, on: nav)
+          continue
+        }
+      }
+      nav.setViewControllers(visible, animated: false)
     }
     place(view, outlet, activeCols, frames)
     for col in activeCols {

@@ -9,30 +9,20 @@ pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerV
 pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
     if selected.field_selection || selected.document_selection {
         swift.push_str(include_str!("../swift/SelectionEvents.swift"));
-        let measures = selected.range_frame;
-        swift.push_str(&format!("let macMeasuresRanges = {measures}\n"));
+        swift.push_str(&format!(
+            "let macMeasuresRanges = {}\n",
+            selected.range_frame
+        ));
     } else {
         swift.push_str("struct MacSelections {}\n@inline(__always) func refreshAppSelection(_ host: SessionView) {}\n");
     }
-    if selected.field_selection {
-        swift.push_str(include_str!("../swift/SelectionCommands.swift"));
+    swift.push_str(if selected.field_selection {
+        include_str!("../swift/SelectionCommands.swift")
     } else {
-        swift.push_str(r#"
-struct MacFieldSelection {
-  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}
-  @inline(__always) func reset() {}
-  @inline(__always) func refresh() {}
-}
-struct MacFieldCommandStub {
-  @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement) -> Bool { false }
-}
-typealias MacFieldCommand = MacFieldCommandStub
-"#);
-    }
-    if selected.document_selection {
-        swift.push_str(
-            r#"
-typealias MacDocumentSelection = MacSelectionWatch
+        "struct MacFieldSelection {\n  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}\n  @inline(__always) func reset() {}\n  @inline(__always) func refresh() {}\n}\nstruct MacFieldCommandStub {\n  @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement) -> Bool { false }\n}\ntypealias MacFieldCommand = MacFieldCommandStub\n"
+    });
+    swift.push_str(if selected.document_selection {
+        r#"typealias MacDocumentSelection = MacSelectionWatch
 @MainActor func clearMacDocumentSelection(_ host: SessionView) {
   for case let view as SceneTextView in host.views.values {
     guard let reader = MacParagraph.reader(view), reader.selectedRange().length > 0,
@@ -40,16 +30,10 @@ typealias MacDocumentSelection = MacSelectionWatch
     reader.setSelectedRange(NSRange(location: 0, length: 0))
   }
 }
-"#,
-        );
+"#
     } else {
-        swift.push_str(r#"
-struct MacDocumentSelection {
-  @inline(__always) func bind(_ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView, paragraph: Bool) {}
-}
-@inline(__always) func clearMacDocumentSelection(_ host: SessionView) {}
-"#);
-    }
+        "struct MacDocumentSelection {\n  @inline(__always) func bind(_ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView, paragraph: Bool) {}\n}\n@inline(__always) func clearMacDocumentSelection(_ host: SessionView) {}\n"
+    });
 }
 
 pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
@@ -139,6 +123,14 @@ struct MacInlineRuns: Hashable {
 }
 "#);
     }
+    swift.push_str(if selected.hrefs && (selected.inline_paragraphs || selected.origin) {
+        include_str!("../swift/InlineLinks.swift")
+    } else {
+        r#"struct MacInlineHits {
+  @inline(__always) func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
+}
+"#
+    });
     if selected.text_selection && selected.native_hints {
         swift.push_str(include_str!("../swift/SelectableParagraph.swift"));
     } else {
@@ -1022,11 +1014,11 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
             "../../../apple/selection/TextReplacement.swift"
         ));
         swift.push_str(include_str!("../swift/ReplaceText.swift"));
-        if selected.field_selection {
-            swift.push_str(include_str!("../swift/SelectionReplacement.swift"));
+        swift.push_str(if selected.field_selection {
+            include_str!("../swift/SelectionReplacement.swift")
         } else {
-            swift.push_str(include_str!("../swift/PlainReplacement.swift"));
-        }
+            include_str!("../swift/PlainReplacement.swift")
+        });
     } else {
         swift.push_str("struct MacTextReplacement {\n  init(_ host: SessionView, _ ids: @autoclosure () -> [UInt32]) {}\n  func owns(_ id: UInt32, _ generation: UInt32) -> Bool { false }\n  @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }\n}\n");
     }

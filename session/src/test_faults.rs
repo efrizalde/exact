@@ -1,5 +1,7 @@
 //! Test-only selectors and the typed replies they deliver to the session.
-use contract_syntax::{CallFailure as CallWord, FetchFailure as FetchWord, Step};
+use contract_syntax::{
+    CallFailure as CallWord, FetchAssertion, FetchCheck, FetchFailure as FetchWord, Step,
+};
 use exact_engine_api::{CallFailure, CallFailureKind, CapabilityInfo, FailureKind, Reply, Work};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -62,15 +64,16 @@ pub struct Hit {
     pub reply: Reply,
 }
 
-enum Injection {
-    Failure(Failure),
-    Response(Reply),
+#[derive(Clone, Copy)]
+pub enum Release<'a> {
+    Fetch(&'a Work<CapabilityInfo>),
+    Call(&'a str),
 }
 
 struct Armed {
     word: String,
     line: u32,
-    injection: Injection,
+    reply: Result<Reply, Failure>,
     // None means every release; Some(0) means exhausted.
     left: Option<u32>,
     met: bool,
@@ -85,20 +88,16 @@ impl Armed {
         (self.left.is_some() && !self.met)
             .then(|| format!("line {}: `{}` matched no release", self.line, self.word))
     }
-
-    fn met(&mut self) {
-        self.left = self.left.map(|n| n - 1);
-        self.met = true;
-    }
 }
 
 #[derive(Default)]
 struct Filter {
     rule: Option<Armed>,
     releases: u64,
+    headers: BTreeMap<String, bool>,
 }
 
-/// Fixture changes leave the counters at each prefix intact.
+/// Fixture changes leave the observations at each prefix intact.
 #[derive(Default)]
 struct Prefixes {
     edges: HashMap<(usize, u8), usize>,
@@ -125,20 +124,24 @@ impl Prefixes {
     }
 
     /// Every matching filter counts the release. Only the most specific live rule replies.
-    fn release(&mut self, url: &str, method: &str) -> Option<&mut Armed> {
+    fn release(&mut self, work: &Work<CapabilityInfo>) -> Option<&mut Armed> {
         let mut node = 0;
         let mut best = None;
-        for byte in url.bytes() {
+        let header_names = || work.headers.iter().map(|(name, _)| name);
+        for byte in work.url.bytes() {
             let Some(&next) = self.edges.get(&(node, byte)) else {
                 break;
             };
             node = next;
             // The wildcard sorts before a method at the same prefix.
             for (index, (key, filter)) in self.entries[node].iter_mut().enumerate() {
-                if key.as_deref().is_some_and(|m| m != method) {
+                if key.as_ref().is_some_and(|m| m != &work.method) {
                     continue;
                 }
                 filter.releases += 1;
+                for (name, present) in &mut filter.headers {
+                    *present = header_names().any(|key| key.eq_ignore_ascii_case(name));
+                }
                 if filter.rule.as_ref().is_some_and(Armed::live) {
                     best = Some((node, index));
                 }
@@ -158,6 +161,7 @@ pub(crate) struct Table {
     calls: HashMap<String, Armed>,
     pub hits: Vec<Hit>,
     pub watch_failures: bool,
+    pub before_data: bool,
     pub carrier_asks: usize,
     pub errors: Vec<String>,
     #[cfg(test)]
@@ -168,14 +172,16 @@ impl Faults {
     pub fn watching(steps: &[Step]) -> Self {
         let mut table = Table::default();
         for step in steps {
-            match step {
-                Step::ExpectNoFailures { .. } | Step::ExpectRefusal { .. } => {
-                    table.watch_failures = true
+            if let Step::ExpectFetch { assertion, .. } = step {
+                let filter = table.fetch.filter(&assertion.prefix, &assertion.method);
+                if let FetchCheck::HasHeader(name) = &assertion.check {
+                    filter.headers.insert(name.clone(), false);
                 }
-                Step::ExpectFetch { prefix, method, .. } => {
-                    table.fetch.filter(prefix, method);
-                }
-                _ => {}
+            } else if matches!(
+                step,
+                Step::ExpectNoFailures { .. } | Step::ExpectRefusal { .. }
+            ) {
+                table.watch_failures = true;
             }
         }
         Self(Arc::new(Mutex::new(table)))
@@ -187,15 +193,31 @@ impl Faults {
 }
 
 impl Table {
-    pub fn releases(&mut self, prefix: &str, method: &Option<String>) -> u64 {
-        self.fetch.filters(prefix)[method].releases
+    pub fn check_fetch(&mut self, assertion: &FetchAssertion) -> Option<String> {
+        let prefix = &assertion.prefix;
+        let filter = &self.fetch.filters(prefix)[&assertion.method];
+        let actual = filter.releases;
+        let target = || match &assertion.method {
+            Some(m) => format!("fetch {prefix:?} method {m}"),
+            None => format!("fetch {prefix:?}"),
+        };
+        match &assertion.check {
+            FetchCheck::Times(n) if actual != u64::from(*n) => {
+                Some(format!("{} expected {n}, got {actual}", target()))
+            }
+            FetchCheck::HasHeader(_) if actual == 0 => Some(format!("no matching {}", target())),
+            FetchCheck::HasHeader(name) if !filter.headers[name] => {
+                Some(format!("last {} missing header {name:?}", target()))
+            }
+            _ => None,
+        }
     }
 
     pub fn arm(&mut self, step: &Step) -> bool {
         let armed = |kind, left| Armed {
             word: step.failure_line().expect("a failure step"),
             line: step.span().line,
-            injection: Injection::Failure(kind),
+            reply: Err(kind),
             left,
             met: false,
         };
@@ -211,7 +233,7 @@ impl Table {
                 let rule = Armed {
                     word: format!("answer fetch {prefix:?}"),
                     line: step.span().line,
-                    injection: Injection::Response(Reply::Response {
+                    reply: Ok(Reply::Response {
                         status: *status,
                         headers: headers.clone(),
                         body: body.as_bytes().to_vec(),
@@ -267,30 +289,28 @@ impl Table {
     }
 
     pub fn cancelled(&mut self, work: &Work<CapabilityInfo>) {
-        self.fetch.release(&work.url, &work.method);
+        self.fetch.release(work);
     }
 
-    /// Deliver once through the supplied door. A refusal at admission leaves the fault armed.
+    /// A held response records its hit on delivery. A refused fault stays armed.
     pub fn deliver(
         &mut self,
-        name: &str,
-        method: Option<&str>,
-        door: impl FnOnce(Reply) -> Result<Work<CapabilityInfo>, String>,
+        release: Release<'_>,
+        door: impl FnOnce(Reply) -> Result<Option<Work<CapabilityInfo>>, String>,
     ) -> bool {
         #[cfg(test)]
         if self.counts.seed {
-            let _ = self.lookup(name, method);
+            let _ = self.lookup(release);
         }
-        let Some(armed) = self.lookup(name, method) else {
+        let Some((armed, name)) = self.lookup(release) else {
             return false;
         };
-        let reply = match &armed.injection {
-            Injection::Failure(kind) => kind.reply(name),
-            Injection::Response(reply) => reply.clone(),
-        };
+        let reply = armed.reply.clone().unwrap_or_else(|kind| kind.reply(name));
         match door(reply.clone()) {
-            Ok(work) => {
-                armed.met();
+            Ok(None) => {}
+            Ok(Some(work)) => {
+                armed.left = armed.left.map(|n| n - 1);
+                armed.met = true;
                 self.hits.push(Hit { work, reply });
             }
             Err(why) => {
@@ -301,25 +321,20 @@ impl Table {
         true
     }
 
-    fn lookup(&mut self, name: &str, method: Option<&str>) -> Option<&mut Armed> {
+    fn lookup<'a>(&mut self, release: Release<'a>) -> Option<(&mut Armed, &'a str)> {
         #[cfg(test)]
         self.counts.lookup();
-        match method {
-            Some(method) => self.fetch.release(name, method),
-            None => self.calls.get_mut(name).filter(|a| a.live()),
+        match release {
+            Release::Fetch(work) => Some((self.fetch.release(work)?, &work.url)),
+            Release::Call(name) => Some((self.calls.get_mut(name).filter(|a| a.live())?, name)),
         }
     }
 
     pub fn unmet(&self) -> Vec<String> {
-        let mut out: Vec<_> = self
-            .fetch
-            .entries
-            .iter()
-            .flat_map(BTreeMap::values)
-            .filter_map(|filter| filter.rule.as_ref())
-            .chain(self.calls.values())
-            .filter_map(Armed::unmet)
-            .collect();
+        let filters = self.fetch.entries.iter().flat_map(BTreeMap::values);
+        let fetches = filters.filter_map(|filter| filter.rule.as_ref());
+        let rules = fetches.chain(self.calls.values());
+        let mut out: Vec<_> = rules.filter_map(Armed::unmet).collect();
         out.sort();
         out
     }

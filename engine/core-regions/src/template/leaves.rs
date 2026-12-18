@@ -62,12 +62,13 @@ impl Forest {
             || p.node(NodesId(id))
                 .bindings
                 .iter()
-                .any(|id| !Self::invariant(p.code(p.binding(id).expr)))
+                .any(|id| !Self::invariant(&p.code_at(p.binding(id).expr)))
         {
             return None;
         }
         // Only pure reads may be probed before the ordinary render.
-        let mut code = exact_plan::bytes::Reader::new(p.code(guard.subject));
+        let subject = p.code_at(guard.subject);
+        let mut code = exact_plan::bytes::Reader::new(&subject);
         while !code.is_empty() {
             use Opcode::*;
             match exact_core_eval::instruction(&mut code).ok()?.0 {
@@ -106,7 +107,7 @@ impl Forest {
             if !matches!(fe.field, Field::Style(..) | Field::HostStyle(_)) {
                 return None;
             }
-            let steps = if !Self::invariant(p.code(p.binding(fe.binding).expr)) {
+            let steps = if !Self::invariant(&p.code_at(p.binding(fe.binding).expr)) {
                 layout |= matches!(fe.field, Field::Style(..));
                 dynamic.push(i);
                 Some(self.bodies.borrow().steps(fe.body)?.clone())
@@ -185,7 +186,7 @@ impl Styles<'_> {
             .filter_map(|&i| {
                 let (_, id, ref body) = self.fields[i];
                 let body = body.as_deref()?;
-                let number = exact_core_eval::row_number(p.code(p.binding(id).expr), body)?;
+                let number = exact_core_eval::row_number(&p.code_at(p.binding(id).expr), body)?;
                 Some((id, number))
             })
             .collect()
@@ -312,7 +313,7 @@ impl Forest {
                 Site::Node(id) if id == declaration => break,
                 Site::Branch(branch_region) => {
                     let r = &p.regions[branch_region as usize];
-                    if r.kind != RegionKind::When || code_reads_external(p.code(r.subject)) {
+                    if r.kind != RegionKind::When || code_reads_external(&p.code_at(r.subject)) {
                         return None;
                     }
                     let next = r

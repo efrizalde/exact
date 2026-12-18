@@ -36,7 +36,7 @@ pub(super) const START: &str = "_exact_apple_auth_start";
 /// the door's C entry, which reaches the sheet, its framework and the Rust launch check.
 pub(super) fn link(args: &mut Vec<String>, auth: bool, simulator: bool) -> Result<()> {
     if auth {
-        let archive = delivery::build_archive(&root(), catalogue::target(simulator), "auth")?;
+        let archive = delivery::build_archive(catalogue::target(simulator), "auth", None)?;
         args.extend(strings(&[
             "-framework",
             "Security",

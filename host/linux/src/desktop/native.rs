@@ -4,8 +4,9 @@ use super::*;
 use exact_scene::{state, Role};
 use gtk4::{
     accessible::State, AccessibleRole as Ar, AccessibleTristate as Tri, InputHints, InputPurpose,
-    ProgressBar, ScrolledWindow, Spinner, TextView,
+    ProgressBar, ScrolledWindow, Spinner, StateFlags as Flags, TextView,
 };
+use std::cell::LazyCell;
 use std::fmt::Write;
 
 #[cfg(feature = "glass-trial")]
@@ -153,6 +154,11 @@ impl ObjectSubclass for PressableData {
     const NAME: &'static str = "ExactDesktopPressable";
     type Type = Pressable;
     type ParentType = Button;
+
+    // The app draws the face. Keep native hover rules off this class.
+    fn class_init(class: &mut Self::Class) {
+        class.set_css_name("exact-pressable");
+    }
 }
 
 impl ObjectImpl for PressableData {}
@@ -182,7 +188,7 @@ impl WidgetImpl for PressableData {
         layout.set_width(w.width().saturating_mul(pango::SCALE));
         let (_, logical) = layout.pixel_extents();
         // A right-to-left line already has an offset inside its layout.
-        let x = ((w.width() - logical.width()).div_euclid(2) - logical.x()).max(0);
+        let x = (w.width() - logical.width()).div_euclid(2) - logical.x();
         let y = (w.height() - logical.height()).div_euclid(2) - logical.y();
         snapshot.save();
         snapshot.translate(&graphene::Point::new(x as f32, y as f32));
@@ -339,14 +345,14 @@ pub(super) struct Native {
     role: Role,
     pressed_state: bool,
     expanded_state: bool,
-    applying: Rc<Cell<bool>>,
+    applying: LazyCell<Rc<Cell<bool>>>,
     edit: Option<Rc<FieldEdit>>,
     tint: Option<gtk4::CssProvider>,
-    advance: Rc<Cell<bool>>,
 }
 
-fn label() -> Label {
+fn label(halign: gtk4::Align) -> Label {
     Label::builder()
+        .halign(halign)
         .ellipsize(pango::EllipsizeMode::End)
         .build()
 }
@@ -370,8 +376,7 @@ fn captioned_symbol(button: &Button, c: &Control) {
             icon.set_halign(gtk4::Align::Center);
             icon.set_valign(gtk4::Align::Center);
             row.append(&icon);
-            let text = label();
-            text.set_halign(gtk4::Align::Center);
+            let text = label(gtk4::Align::Center);
             row.append(&text);
             row.set_can_target(false);
             row.set_halign(gtk4::Align::Center);
@@ -641,12 +646,58 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
+#[derive(Default)]
+pub(super) struct Siblings {
+    first: Option<Widget>,
+    pub tail: Vec<Widget>,
+}
+
+impl Siblings {
+    pub fn push(&mut self, widget: Widget) {
+        if self.first.is_none() {
+            self.first = Some(widget);
+        } else {
+            self.tail.push(widget);
+        }
+    }
+}
+
 pub(super) fn restack<'a>(
-    siblings: HashMap<Fixed, Vec<Widget>>,
-    retired: impl IntoIterator<Item = &'a Widget>,
+    siblings: HashMap<Fixed, Siblings>,
+    retired: impl IntoIterator<Item = &'a Widget, IntoIter: Clone>,
     root: &gtk4::Overlay,
     editors: &Editors,
 ) {
+    // GTK picks the next pointer target at unmap. A button can leave before
+    // its row, so find the surviving container while the tree is intact.
+    let retired = retired.into_iter();
+    let mut pending = HashMap::new();
+    for gone in retired.clone() {
+        let flags = gone.state_flags() & (Flags::PRELIGHT | Flags::ACTIVE);
+        if flags.is_empty() {
+            continue;
+        }
+        let mut ancestor = gone.parent();
+        while let Some(widget) = ancestor {
+            if let Some(parent) = widget.downcast_ref::<Fixed>() {
+                if siblings.contains_key(parent) {
+                    *pending.entry(parent.clone()).or_insert(Flags::empty()) |= flags;
+                    break;
+                }
+            }
+            ancestor = widget.parent();
+        }
+    }
+    for (parent, flags) in pending {
+        if flags == Flags::PRELIGHT {
+            parent.layout_manager().unwrap().allocate(
+                &parent,
+                parent.width(),
+                parent.height(),
+                parent.baseline(),
+            );
+        }
+    }
     for gone in retired {
         editors.fields.borrow_mut().remove(gone);
         let parent = gone.parent();
@@ -655,27 +706,13 @@ pub(super) fn restack<'a>(
             continue;
         }
         if let Some(parent) = parent.and_downcast::<Fixed>() {
-            // GTK picks a new pointer target when the old widget unmaps. Give the
-            // replacement its bounds first, unless a press is already in progress.
-            let flags = gone.state_flags();
-            if flags.contains(gtk4::StateFlags::PRELIGHT)
-                && !flags.contains(gtk4::StateFlags::ACTIVE)
-                && siblings.contains_key(&parent)
-            {
-                parent.layout_manager().unwrap().allocate(
-                    &parent,
-                    parent.width(),
-                    parent.height(),
-                    parent.baseline(),
-                );
-            }
             parent.remove(gone);
         }
     }
     // A departing sibling can make every following child look out of order.
     for (container, children) in siblings {
         let mut previous = None;
-        for child in &children {
+        for child in children.first.iter().chain(&children.tail) {
             if child.prev_sibling().as_ref() != previous {
                 child.insert_after(&container, previous);
             }
@@ -696,6 +733,7 @@ struct FieldEdit {
     serial: Rc<Cell<u64>>,
     input: Sender<Action>,
     focus_serial: Cell<u64>,
+    advance: Cell<bool>,
     sent: Cell<u64>,
     marked: Cell<bool>,
     settling: Cell<bool>,
@@ -711,6 +749,7 @@ impl FieldEdit {
             serial,
             input,
             focus_serial: Cell::default(),
+            advance: Cell::default(),
             sent: Cell::default(),
             marked: Cell::default(),
             settling: Cell::default(),
@@ -762,6 +801,17 @@ impl FieldEdit {
                     let _ = input.send(Action::RefreshField(edit.target));
                 }
             });
+        }
+    }
+
+    fn changed(self: &Rc<Self>, applying: Rc<Cell<bool>>) -> impl Fn(String) + 'static {
+        let weak = Rc::downgrade(self);
+        move |text| {
+            if !applying.get() {
+                if let Some(edit) = weak.upgrade() {
+                    edit.publish(text);
+                }
+            }
         }
     }
 
@@ -911,23 +961,12 @@ impl Native {
         button_focus: &std::cell::OnceCell<gtk4::CssProvider>,
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
-        let applying = Rc::new(Cell::new(false));
+        let applying: LazyCell<Rc<Cell<bool>>> = LazyCell::default();
         let edit =
             (c.kind == Kind::Field).then(|| FieldEdit::new(c.target, serial.clone(), tx.clone()));
         let target = c.target;
         let motion = tx.clone();
-        let advance = Rc::new(Cell::new(false));
-        let guard = applying.clone();
-        let weak = edit.as_ref().map(Rc::downgrade);
         let drag = (tx.clone(), serial);
-        let changed = move |text| {
-            if !guard.get() {
-                let Some(edit) = weak.as_ref().and_then(std::rc::Weak::upgrade) else {
-                    return;
-                };
-                edit.publish(text);
-            }
-        };
         let scroll = c
             .port
             .as_ref()
@@ -988,11 +1027,9 @@ impl Native {
             Kind::Scroll => scroll.as_ref().unwrap().window.clone().upcast(),
             Kind::Field if c.multiline => {
                 let field = hints::new();
-                let observe = edit.as_ref().unwrap().observe(
-                    tx.clone(),
-                    field.upcast_ref(),
-                    applying.clone(),
-                );
+                let editor = edit.as_ref().unwrap();
+                let observe = editor.observe(tx.clone(), field.upcast_ref(), applying.clone());
+                let changed = editor.changed(applying.clone());
                 field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
@@ -1017,14 +1054,14 @@ impl Native {
                 let editor = edit.as_ref().unwrap();
                 let observe = editor.observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
+                let changed = editor.changed(applying.clone());
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
-                let should_advance = advance.clone();
                 let weak = Rc::downgrade(editor);
                 field.connect_activate(move |entry| {
                     let Some(editor) = weak.upgrade() else { return };
                     let _ = submit.send(Action::Submit(target, editor.focus_serial.get()));
-                    if should_advance.get() {
+                    if editor.advance.get() {
                         if let Some(root) = entry.root().and_then(|r| r.downcast::<Window>().ok()) {
                             root.child_focus(gtk4::DirectionType::TabForward);
                         }
@@ -1034,7 +1071,7 @@ impl Native {
                 field.upcast()
             }
             Kind::Text => {
-                let text = label();
+                let text = label(gtk4::Align::Fill);
                 text.set_xalign(0.);
                 text.upcast()
             }
@@ -1051,14 +1088,9 @@ impl Native {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
             _ => {
-                // The app draws the face. Avoid matching native hover rules on
-                // each pointer crossing, but keep the keyboard focus indicator.
                 let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
-                    let button: Button = glib::Object::builder::<Pressable>()
-                        .property("css-name", "exact-pressable")
-                        .property("has-frame", false)
-                        .build()
-                        .upcast();
+                    let button: Button = glib::Object::new::<Pressable>().upcast();
+                    button.set_has_frame(false);
                     let style = button_focus.get_or_init(|| {
                         let style = gtk4::CssProvider::new();
                         style.load_from_string(
@@ -1155,7 +1187,6 @@ impl Native {
             applying,
             edit,
             tint: None,
-            advance,
         })
     }
 
@@ -1262,11 +1293,14 @@ impl Native {
         w.set_sensitive(c.enabled);
         // A group can have a descendant that restores pointer-events:auto.
         w.set_can_target(c.group || !c.meta.pointer_ignored);
-        if c.sticky.is_some() {
-            w.add_css_class("background");
-        } else {
-            w.remove_css_class("background");
-        }
+        let class = |name: &str, on| {
+            if on {
+                w.add_css_class(name)
+            } else {
+                w.remove_css_class(name)
+            }
+        };
+        class("background", c.sticky.is_some());
         w.set_size_request(c.rect.w, c.rect.h);
         #[cfg(feature = "reader-trial")]
         if let Some(reader) = &mut self.reader {
@@ -1330,16 +1364,8 @@ impl Native {
             }
             _ => {}
         }
-        for (class, on) in [
-            ("suggested-action", selected || checked || pressed),
-            ("destructive-action", c.meta.destructive),
-        ] {
-            if on {
-                w.add_css_class(class)
-            } else {
-                w.remove_css_class(class)
-            }
-        }
+        class("suggested-action", selected || checked || pressed);
+        class("destructive-action", c.meta.destructive);
         #[cfg(feature = "commands")]
         if let (Some(picker), Some(field)) = (&self.picker, &c.picker) {
             picker.update(c, field);
@@ -1352,7 +1378,7 @@ impl Native {
             self.applying.set(false);
         }
         if pressable.is_some_and(|button| button.update_caption(c)) {
-            w.update_property(&[Property::Label(name)]);
+            content::set_name(w, name);
             return;
         }
         if c.kind == Kind::Button
@@ -1375,14 +1401,14 @@ impl Native {
             let (purpose, hints) = field_hints(&c.meta);
             field.set_input_purpose(purpose);
             field.set_input_hints(hints);
-            self.advance.set(
+            let edit = self.edit.as_ref().unwrap();
+            edit.advance.set(
                 c.meta
                     .preferences
                     .as_ref()
                     .and_then(|p| p.enter_key.as_deref())
                     == Some("next"),
             );
-            let edit = self.edit.as_ref().unwrap();
             let differs = || field.text().as_str() != c.title;
             if edit.ready(ack, differs) && differs() {
                 self.applying.set(true);
@@ -1452,7 +1478,7 @@ impl Native {
                     .child()
                     .and_then(|child| child.downcast::<Label>().ok())
                     .unwrap_or_else(|| {
-                        let text = label();
+                        let text = label(gtk4::Align::Center);
                         button.set_child(Some(&text));
                         text
                     });
@@ -1464,6 +1490,6 @@ impl Native {
             text::apply(text, c);
         }
         // Setting a label's text can replace its accessible name.
-        w.update_property(&[Property::Label(name)]);
+        content::set_name(w, name);
     }
 }

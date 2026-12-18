@@ -219,3 +219,49 @@ fn an_app_name_titles_a_package_free_publication() {
             .contains("<title>Nested title</title>"));
     }
 }
+
+#[test]
+fn counter_closure_ratchet() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let app = recorded::root().join("apps/web-fixture/counter");
+    let site = temp.path().join("site");
+    let result = build(&options(&app, &site));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    recorded::assert_script_free(&std::fs::read(site.join("index.html")).unwrap());
+    let html = std::fs::read_to_string(site.join("counter/index.html")).unwrap();
+    assert_eq!(html.matches("<script>").count(), 2);
+    let script = recorded::inline_scripts(&html);
+    let limits = &recorded::ratchets()["counter"];
+    for (raw, brotli, source, bound) in [
+        ("raw", "brotli", &html, 3072),
+        ("script", "script_brotli", &script, 1024),
+    ] {
+        let mut compressed = Vec::new();
+        brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
+            .write_all(source.as_bytes())
+            .unwrap();
+        for (key, count) in [(raw, source.len()), (brotli, compressed.len())] {
+            let limit = limits[key].as_integer().unwrap() as usize;
+            println!("counter.{key} = {count}");
+            assert!(count <= limit, "counter.{key} = {count} exceeds {limit}");
+        }
+        assert!(compressed.len() < bound);
+    }
+}
+
+#[test]
+fn read_only_bindings_omit_unused_transaction_helpers() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = recorded::root().join("apps/web-fixture/state-inputs");
+    let site = temp.path().join("site");
+    let result = build_unmeasured(&options(&app, &site));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(html.contains("function deliver(") && html.contains("function derived("));
+    let dead = ["function region(", "function schedule(", "const equal="]
+        .into_iter()
+        .filter(|helper| html.contains(helper))
+        .collect::<Vec<_>>();
+    assert!(dead.is_empty(), "unused helpers {dead:?}");
+}

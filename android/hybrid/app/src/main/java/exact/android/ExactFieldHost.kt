@@ -702,19 +702,20 @@ internal class ExactFieldHost(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (binding.suppressWatch) return
-                val value = s?.toString() ?: ""
+                val value = s ?: ""
                 if (binding.changeOnlyMode) {
-                    binding.changeDraftDirty = (value != binding.changeDraftOriginal)
+                    binding.changeDraftDirty = !android.text.TextUtils.equals(value, binding.changeDraftOriginal)
                     return
                 }
                 val composing = edit.inImeBatchEdit || (s != null && BaseInputConnection.getComposingSpanStart(s) >= 0)
-                if (!ExactActivity.shouldDispatchFieldEdit(composing, value, binding.lastDispatchedText)) {
-                    if (!composing) maybeReleaseHeldEngineText(binding)
+                if (composing) return
+                if (android.text.TextUtils.equals(value, binding.lastDispatchedText)) {
+                    maybeReleaseHeldEngineText(binding)
                     return
                 }
                 val target = scene.nodes[id] ?: return
                 if (target.inert || target.isDisabled || target.isReadonlyField) return
-                dispatchLiveTextEdit(id, binding, target, value)
+                dispatchLiveTextEdit(id, binding, target, value.toString())
             }
         })
         edit.setOnEditorActionListener { v, actionId, event ->

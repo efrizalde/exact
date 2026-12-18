@@ -72,6 +72,7 @@ enum Reveal {
     },
     Caret,
     Page(f32),
+    Left(f32),
     Text(usize, bool),
 }
 
@@ -113,7 +114,7 @@ mod object {
         pub(super) service_epoch: Cell<u64>,
         pub(super) input_scope: InputScope,
         pub(super) pending_scope: Cell<Option<bool>>,
-        pub(super) before: Cell<(TS_SELECTIONSTYLE, bool, Option<f32>)>,
+        pub(super) before: Cell<(TS_SELECTIONSTYLE, bool, Option<Reveal>)>,
         pub(super) rejecting: Cell<bool>,
         pub(super) target: RefCell<Option<Range<usize>>>,
         pub(super) composition_events: RefCell<Option<Vec<CompositionEvent>>>,
@@ -543,12 +544,8 @@ impl Store {
         if let Some(edit) = edit {
             self.target.take();
             if let (Some(before), Some(history)) = (before, self.history.borrow_mut().as_mut()) {
-                history.record(
-                    before,
-                    State::capture(self, &self.document.borrow()),
-                    edit.replaced.clone(),
-                    kind,
-                );
+                let after = State::capture(self, &self.document.borrow());
+                history.record(before, after, edit.replaced.clone(), kind);
             }
             self.record_edit(edit);
         } else {
@@ -940,12 +937,10 @@ impl ITextStoreACP_Impl for Store_Impl {
         n: u32,
     ) -> Result<TS_TEXTCHANGE> {
         self.access(true)?;
-        self.replace(
-            range(start, end)?,
-            &unsafe { decode(*text, n)? },
-            Kind::Atomic,
-        )?
-        .ok_or_else(|| E_INVALIDARG.into())
+        let at = range(start, end)?;
+        let text = unsafe { decode(*text, n)? };
+        self.replace(at, &text, Kind::Atomic)?
+            .ok_or_else(|| E_INVALIDARG.into())
     }
 
     fn InsertTextAtSelection(
@@ -1134,13 +1129,16 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
         }
         // A conversion can scroll the selection offscreen before the
         // service submits an overlong replacement.
-        let row = self.painted_layout().and_then(|view| {
+        let reveal = self.painted_layout().and_then(|view| {
             let (_, at) = self.painted_selection()?;
+            if !self.multiline {
+                return Some(Reveal::Left(view.paragraphs[0].x));
+            }
             let (_, y, _) = view.caret(at).ok()??;
-            Some(view.row_top(y))
+            Some(Reveal::Page(view.row_top(y)))
         });
         self.before
-            .set((self.style.get(), self.trailing.get(), row));
+            .set((self.style.get(), self.trailing.get(), reveal));
         Ok(true.into())
     }
     fn OnUpdateComposition(&self, view: Ref<ITfCompositionView>, new: Ref<ITfRange>) -> Result<()> {
@@ -1190,8 +1188,8 @@ impl Store {
             let change = text_change(&edit.replaced, end);
             self.record_edit(edit);
             self.column.take();
-            let (style, trailing, row) = self.before.get();
-            self.reveal.set(row.map_or(Reveal::Caret, Reveal::Page));
+            let (style, trailing, reveal) = self.before.get();
+            self.reveal.set(reveal.unwrap_or(Reveal::Caret));
             self.style.set(style);
             self.trailing.set(trailing);
             self.notify(Some(change), true)?;

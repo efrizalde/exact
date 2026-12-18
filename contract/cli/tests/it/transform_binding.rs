@@ -76,17 +76,10 @@ const FULL: &str = "width=\"100%\" height=\"100%\" box-sizing=\"border-box\"";
 const CLIP: &str = "overflow=\"hidden\"";
 const ELIGIBILITY: &str = "lower-transform-drag-ineligible";
 
-/// Compare the warning with the kernel's source proof, without needing a host gesture.
-fn eligibility(src: &str, _binds: bool) -> Vec<contract::CompileError> {
+fn eligibility(src: &str) -> Vec<contract::CompileError> {
     let (plan, warnings) = contract::compile_warned(src);
-    let _runner = Runner::boot(
-        plan.unwrap_or_else(|e| panic!("{e}\n{src}")),
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
+    let plan = plan.unwrap_or_else(|e| panic!("{e}\n{src}"));
+    Plan::decode(&plan.encode()).unwrap();
     warnings
         .into_iter()
         .filter(|w| w.id == ELIGIBILITY)
@@ -254,7 +247,7 @@ fn static_transform_geometry_failures_name_the_target_or_clip_and_repair() {
         ),
     ] {
         let src = eligibility_source(&clip, &target);
-        let warnings = eligibility(&src, false);
+        let warnings = eligibility(&src);
         assert!(
             warnings.iter().any(|w| w.message.contains(label)
                 && w.message.contains(repair)
@@ -301,7 +294,7 @@ fn eligible_transform_styles_follow_shorthand_overrides_and_effective_insets() {
         ),
     ] {
         let src = eligibility_source(&clip, &target);
-        assert!(eligibility(&src, true).is_empty(), "{src}");
+        assert!(eligibility(&src).is_empty(), "{src}");
     }
     for (own, binds) in [("", false), ("box-sizing=\"border-box\"", true)] {
         let src = format!(
@@ -311,7 +304,7 @@ fn eligible_transform_styles_follow_shorthand_overrides_and_effective_insets() {
                 &format!("width=\"100%\" height=\"100%\" class=Photo {own}")
             )
         );
-        let warnings = eligibility(&src, binds);
+        let warnings = eligibility(&src);
         assert_eq!(warnings.is_empty(), binds, "{warnings:?}");
     }
 }
@@ -349,7 +342,7 @@ fn transform_geometry_is_checked_independently_of_scroll_ancestors() {
                 "        scroll height=300\n          column testId",
             ),
         ] {
-            let warnings = eligibility(&src, binds);
+            let warnings = eligibility(&src);
             if binds {
                 assert!(warnings.is_empty(), "{warnings:?}\n{src}");
             } else {
@@ -373,7 +366,7 @@ fn transform_diagnostics_preserve_view_defaults_in_dialogs() {
             under(&src, "dialog"),
             src.replace("column id=\"viewport\"", "dialog id=\"viewport\""),
         ] {
-            let warnings = eligibility(&src, binds);
+            let warnings = eligibility(&src);
             if binds {
                 assert!(warnings.is_empty(), "{warnings:?}\n{src}");
             } else {
@@ -406,7 +399,7 @@ fn transform_diagnostics_check_dialog_and_control_path_rows() {
                 &eligibility_source(CLIP, FULL),
                 &format!("{parent} id=\"outer\" {row}"),
             );
-            let warnings = eligibility(&src, false);
+            let warnings = eligibility(&src);
             if warns {
                 assert!(
                     warnings
@@ -431,7 +424,7 @@ fn transform_targets_and_clips_must_be_views() {
                 &format!("column id=\"{element}\""),
                 &format!("{tag} id=\"{element}\""),
             );
-            let warnings = eligibility(&src, false);
+            let warnings = eligibility(&src);
             assert!(
                 warnings.iter().any(|w| w.message.contains(label)
                     && w.message.contains("plain View")
@@ -463,7 +456,7 @@ fn a_root_transform_target_needs_a_clipping_parent() {
         .map(|line| format!("{}\n", line.strip_prefix("  ").unwrap()))
         .collect();
     let src = format!("{component}  view\n{view}");
-    let warnings = eligibility(&src, false);
+    let warnings = eligibility(&src);
     assert!(
         warnings.iter().any(|w| w.message.contains("target `photo`")
             && w.message.contains("clipping parent")
@@ -476,21 +469,15 @@ fn a_root_transform_target_needs_a_clipping_parent() {
 
 #[test]
 fn transform_diagnostics_apply_class_overrides_before_rewriting_transforms() {
-    for (class, own, binds, warns) in [
-        ("rotate(10deg)", "\"none\"", true, false),
-        ("none", "\"rotate(10deg)\"", false, true),
+    for (class, own, warns) in [
+        ("rotate(10deg)", "\"none\"", false),
+        ("none", "\"rotate(10deg)\"", true),
         (
             "rotate(10deg)",
             "(value == 0 ? \"none\" : \"rotate(10deg)\")",
-            true,
             false,
         ),
-        (
-            "none",
-            "(value == 0 ? \"rotate(10deg)\" : \"none\")",
-            false,
-            false,
-        ),
+        ("none", "(value == 0 ? \"rotate(10deg)\" : \"none\")", false),
     ] {
         for (element, label) in [
             ("id=\"photo\"", "target `photo`"),
@@ -502,7 +489,7 @@ fn transform_diagnostics_apply_class_overrides_before_rewriting_transforms() {
                 eligibility_source(CLIP, FULL)
                     .replace(element, &format!("{element} class=Photo transform={own}"))
             );
-            let warnings = eligibility(&src, binds);
+            let warnings = eligibility(&src);
             if warns {
                 assert!(
                     warnings
@@ -525,18 +512,14 @@ fn transform_diagnostics_name_statically_inert_or_disabled_path_elements() {
             ("id=\"viewport\"", "clip `viewport`"),
             ("testId=\"handle\"", "`column` on the handle's path"),
         ] {
-            for (value, binds, warns) in [
-                ("true", false, true),
-                ("false", true, false),
-                ("blocked", false, false),
-            ] {
+            for (value, warns) in [("true", true), ("false", false), ("blocked", false)] {
                 let src = eligibility_source(CLIP, FULL)
                     .replace(
                         "  state value = 0\n",
                         "  state value = 0\n  state blocked = true\n",
                     )
                     .replace(element, &format!("{element} {prop}={value}"));
-                let warnings = eligibility(&src, binds);
+                let warnings = eligibility(&src);
                 if warns {
                     assert!(
                         warnings.iter().any(|w| w.message.contains(label)
@@ -559,21 +542,19 @@ fn transform_diagnostics_check_authored_rows_below_controls_and_collections() {
         "link aria-label=\"Photo\"",
         "list height=300",
     ] {
-        for (target, binds, repair) in [
-            (FULL.to_string(), true, None),
+        for (target, repair) in [
+            (FULL.to_string(), None),
             (
                 FULL.replace("width=\"100%\"", "width=200"),
-                false,
                 Some("width=\"100%\""),
             ),
             (
                 FULL.replace(" box-sizing=\"border-box\"", ""),
-                false,
                 Some("box-sizing=\"border-box\""),
             ),
         ] {
             let src = under(&eligibility_source(CLIP, &target), parent);
-            let warnings = eligibility(&src, binds);
+            let warnings = eligibility(&src);
             if let Some(repair) = repair {
                 assert!(
                     warnings
@@ -598,7 +579,7 @@ fn transform_diagnostics_assume_no_defaults_below_a_grouped_list() {
     ] {
         let src = eligibility_source(CLIP, &target);
         let src = under(&under(&src, "section"), "list listStyle=\"inset-grouped\"");
-        let warnings = eligibility(&src, false);
+        let warnings = eligibility(&src);
         assert!(warnings.is_empty(), "{warnings:?}\n{src}");
     }
 }
@@ -613,23 +594,42 @@ fn dynamic_transform_values_are_not_rejected_from_their_initial_values() {
         "state sizing = \"border-box\"",
         "state sizing = \"content-box\"",
     );
-    for (source, binds) in [(&src, true), (&invalid, false)] {
-        let (plan, warnings) = contract::compile_warned(source);
-        assert!(warnings.iter().all(|w| w.id != ELIGIBILITY), "{warnings:?}");
-        // The layout solver requires fixed clipping even when the compiler accepts
-        // dynamic transform geometry. Exercise both sides of that boundary.
-        let error = Runner::boot(
-            plan.unwrap(),
-            NoData,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .err()
-        .expect("an open overflow binding cannot select the clip axes");
-        assert!(error.contains("style.overflow_x"), "{error}");
-        assert!(eligibility(&source.replace("overflow=clipping", CLIP), binds).is_empty());
+    for source in [&src, &invalid] {
+        assert!(eligibility(source).is_empty());
+        assert!(eligibility(&source.replace("overflow=clipping", CLIP)).is_empty());
     }
+    // Isolate the solver's fixed clip requirement from other dynamic style rows.
+    let clip = eligibility_source("overflow-x=clipping overflow-y=\"hidden\"", FULL).replace(
+        "  state value = 0",
+        "  state value = 0\n  state clipping = \"hidden\"",
+    );
+    let plan = contract::compile(&clip).unwrap();
+    assert_eq!(
+        plan.bindings
+            .iter()
+            .filter(|b| exact_core_plan::bound_overflow(&plan, b))
+            .count(),
+        1
+    );
+    let error = Runner::boot(
+        plan,
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .err()
+    .expect("an open overflow binding cannot select the clip axes");
+    assert!(error.contains(r#""style-binding.computed": 1"#), "{error}");
+    let fixed = clip.replace("overflow-x=clipping", "overflow-x=\"hidden\"");
+    Runner::boot(
+        contract::compile(&fixed).unwrap(),
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
     // A length relative to a font size is resolved only when the app runs.
     let relative = eligibility_source(CLIP, &format!("{FULL} padding=\"1rem\""));
     let (result, warnings) = contract::compile_warned(&relative);
@@ -642,7 +642,7 @@ fn dynamic_transform_values_are_not_rejected_from_their_initial_values() {
             "width=\"100%\" height=\"100%\" class=(value == 0 ? Good : Bad)"
         )
     );
-    assert!(eligibility(&choice, true).is_empty());
+    assert!(eligibility(&choice).is_empty());
 }
 
 #[test]

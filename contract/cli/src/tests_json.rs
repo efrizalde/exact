@@ -1,6 +1,6 @@
 //! The tests as JSON for the driver (LLP 1012).
 
-use contract_syntax::{DuringOp, Expr, LayoutOperand, Step, TapForm, TestDecl};
+use contract_syntax::{DuringOp, Expr, FetchCheck, LayoutOperand, Step, TapForm, TestDecl};
 
 /// A JSON string.
 fn q(s: &str, out: &mut String) {
@@ -631,15 +631,16 @@ fn step_json(step: &Step, s: &mut String) {
                 if *at_most { "<=" } else { "==" }
             ));
         }
-        Step::ExpectFetch {
-            prefix,
-            method,
-            times,
-            ..
-        } => {
+        Step::ExpectFetch { assertion, .. } => {
             s.push_str("{\"op\":\"expect-fetch\",\"prefix\":");
-            fetch_filter(prefix, method, s);
-            s.push_str(&format!(",\"times\":{times}"));
+            fetch_filter(&assertion.prefix, &assertion.method, s);
+            match &assertion.check {
+                FetchCheck::Times(times) => s.push_str(&format!(",\"times\":{times}")),
+                FetchCheck::HasHeader(name) => {
+                    s.push_str(",\"hasHeader\":");
+                    q(name, s);
+                }
+            }
         }
         Step::ExpectRequest {
             method, url, body, ..

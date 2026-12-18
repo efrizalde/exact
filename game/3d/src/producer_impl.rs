@@ -244,7 +244,7 @@ impl $($generic)* Producer for Solids<$mode> {
             pipelines.push(r.pipeline(self.colour(kind, entry)));
         }
         for kind in 0..4 {
-            pipelines.push(r.pipeline(self.depth(kind)));
+            pipelines.push(self.view_depth(kind, |p| r.pipeline(p)));
         }
         let mut at = [[0, 4, 0]; 2];
         if let Some((shadows, parts)) = self.shadows {

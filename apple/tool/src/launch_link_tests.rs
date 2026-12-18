@@ -62,6 +62,27 @@ fn wrong_manifest_value_refuses_before_compilation() {
     );
 }
 
+fn prepare_simulator(source: &Path) -> Failure {
+    build_preparing(Options::release(true), source, |_| {
+        Err("reached prebuild".into())
+    })
+    .unwrap_err()
+}
+
+fn assert_missing_extension(source: &Path, key: &str, extension: &str) {
+    let refusal = prepare_simulator(source);
+    assert_eq!(refusal.class(), exact_diag::Class::Finding, "{refusal}");
+    let message = refusal.to_string();
+    assert!(message.contains(extension), "{message}");
+    assert!(
+        message.contains(&format!("Remove `{key}` from app.json")),
+        "{message}"
+    );
+    let core = build_app_core_from(Options::release(true), "sample", source).unwrap_err();
+    assert_eq!(core.class(), exact_diag::Class::Finding, "{core}");
+    assert_eq!(core.to_string(), message);
+}
+
 #[test]
 fn seeded_widgets_stop_standalone_ios_builds_before_prebuild() {
     let dir = tempfile::tempdir().unwrap();
@@ -86,34 +107,70 @@ component Summary:
             json!({"app": {"id": "org.example.sample", "name": "Sample"}, "widgets": widgets});
         fs::write(dir.path().join("app.json"), app.to_string()).unwrap();
     };
-    let options = Options::release(true);
-    let prepare =
-        || build_preparing(options, &source, |_| Err("reached prebuild".into())).unwrap_err();
     write_widgets(json!([]));
-    assert_eq!(prepare().to_string(), "reached prebuild");
+    assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
 
     let mut widget = json!({
         "kind": "sample", "families": ["systemSmall"], "component": "Summary",
         "props": "SummaryProps", "refresh": "refreshSummary", "preview": {"note": "Sample"}
     });
     write_widgets(json!([widget]));
-    let refusal = prepare();
-    assert_eq!(refusal.class(), exact_diag::Class::Finding, "{refusal}");
-    let message = refusal.to_string();
-    assert!(message.contains("WidgetKit extension"), "{message}");
-    assert!(
-        message.contains("Remove `widgets` from app.json"),
-        "{message}"
-    );
-    let core = build_app_core_from(options, "sample", &source).unwrap_err();
-    assert_eq!(core.to_string(), message);
+    assert_missing_extension(&source, "widgets", "WidgetKit extension");
 
     widget.as_object_mut().unwrap().remove("refresh");
     write_widgets(json!([widget]));
-    let invalid = build_app_core_from(options, "sample", &source).unwrap_err();
+    let invalid = build_app_core_from(Options::release(true), "sample", &source).unwrap_err();
     assert_eq!(invalid.class(), exact_diag::Class::Finding, "{invalid}");
     assert!(
         invalid.to_string().contains("/widgets/0/refresh"),
+        "{invalid}"
+    );
+}
+
+#[test]
+fn seeded_share_target_stops_standalone_ios_builds_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"routes nav:
+  home "/" Home
+  share "/share" Share
+component App:
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Ready"
+component Share:
+  view:
+    text "Shared"
+"#,
+    )
+    .unwrap();
+    let path = dir.path().join("app.json");
+    let mut app =
+        json!({"app": {"id": "com.example.sample", "name": "Sample"}, "host": {"ios": {}}});
+    fs::write(&path, app.to_string()).unwrap();
+    assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+
+    app["share_target"] = json!({
+        "action": "/share", "method": "POST", "enctype": "multipart/form-data",
+        "params": {"text": "text"}
+    });
+    fs::write(&path, app.to_string()).unwrap();
+    assert_missing_extension(&source, "share_target", "share extension");
+
+    app["share_target"]
+        .as_object_mut()
+        .unwrap()
+        .remove("params");
+    fs::write(path, app.to_string()).unwrap();
+    let invalid = build_app_core_from(Options::release(true), "sample", &source).unwrap_err();
+    assert_eq!(invalid.class(), exact_diag::Class::Finding, "{invalid}");
+    assert!(
+        invalid.to_string().contains("/share_target/params"),
         "{invalid}"
     );
 }

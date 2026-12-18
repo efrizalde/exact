@@ -362,6 +362,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     assert!(!sel_int.no_std);
     assert!(sel_int.styled_measure);
     let (hdr, links_int) = emit_links(&sel_int);
+    assert!(!links_int.contains("ExactSceneScrollPosition"));
     assert!(hdr.contains("exact_clock_shown_scroll_quiet"));
     assert!(links_int.contains("let exact_session_press = exact_clock_shown_press"));
 
@@ -392,6 +393,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     // P9 link omission: `apps/hello` must emit zero optional host subsystem references.
     for forbidden in [
         "SceneScrollView(",
+        "ExactSceneScrollPosition",
         "NSWorkspace.shared.open(",
         "let macChoiceMask:",
         "MacDialogHost(",

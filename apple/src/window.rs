@@ -323,151 +323,6 @@ mod launch;
 #[cfg(exact_core_product)]
 pub use launch::*;
 
-/// # Safety
-/// `raw` is a live exclusive `Session` pointer.
-/// Delegates to `exact_session_set_fold_geometry(raw, dual_screen, 0, 0)` (normalizing to `hinge: None`).
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_set_dual_screen(raw: *mut c_void, dual_screen: bool) {
-    exact_session_set_fold_geometry(raw, dual_screen, 0, 0);
-}
-
-/// # Safety
-/// `raw` is a live exclusive `Session` pointer.
-/// Configures dual-screen foldable posture and optional vertical hinge bounds (`LLP 1212.003` D1).
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_set_fold_geometry(
-    raw: *mut c_void,
-    dual_screen: bool,
-    hinge_x: u32,
-    hinge_w: u32,
-) {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(exact_core_product)]
-    if let Ok(loaded) = s.engine() {
-        loaded
-            .engine
-            .set_fold_geometry(dual_screen, hinge_x, hinge_w);
-    }
-    #[cfg(not(exact_core_product))]
-    let _ = (s, dual_screen, hinge_x, hinge_w);
-}
-
-/// # Safety
-/// `raw` is a live exclusive `Session` pointer.
-/// Sets or clears host-reported container bounds (in points) for a presented modal group.
-/// Returns `1` when layout changed (caller should `take()`), `0` when idle, or `-1` on error.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_set_modal_bounds(
-    raw: *mut c_void,
-    modal_group: u32,
-    width: f32,
-    height: f32,
-) -> i32 {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(not(exact_apple_canvas))]
-    {
-        let result = s.engine().map(|loaded| {
-            loaded
-                .engine
-                .set_modal_container_bounds(modal_group, width, height)
-        });
-        s.record_resize_with_insets(result)
-    }
-    #[cfg(exact_apple_canvas)]
-    {
-        let _ = (s, modal_group, width, height);
-        0
-    }
-}
-
-/// # Safety
-/// The session is live and exclusive. The owner identifies a mounted visit.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_attach_inspector(
-    raw: *mut c_void,
-    visit: u64,
-    owner: exact_engine_api::ContentOwnerId,
-    attached: bool,
-) -> i32 {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(not(exact_apple_canvas))]
-    {
-        let result = s
-            .engine()
-            .map(|loaded| loaded.engine.attach_inspector(visit, owner, attached));
-        s.record_resize_with_insets(result)
-    }
-    #[cfg(exact_apple_canvas)]
-    {
-        let _ = (s, visit, owner, attached);
-        -1
-    }
-}
-
-/// # Safety
-/// The session is live and exclusive. A non-null sample is readable for this call.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_update_owner(
-    raw: *mut c_void,
-    owner: exact_engine_api::ContentOwnerId,
-    sample: *const exact_engine_api::OwnerSample,
-) -> i32 {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(not(exact_apple_canvas))]
-    {
-        let result = s
-            .engine()
-            .map(|loaded| loaded.engine.update_owner(owner, sample.as_ref().copied()));
-        s.record_resize_with_insets(result)
-    }
-    #[cfg(exact_apple_canvas)]
-    {
-        let _ = (s, owner, sample);
-        -1
-    }
-}
-
-/// # Safety
-/// The session is live and exclusive. A non-null sample is readable for this call.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_update_owner_with_keyboard(
-    raw: *mut c_void,
-    owner: exact_engine_api::ContentOwnerId,
-    sample: *const exact_engine_api::OwnerSample,
-    keyboard: f32,
-) -> i32 {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(not(exact_apple_canvas))]
-    {
-        let result = s.engine().map(|loaded| {
-            loaded
-                .engine
-                .update_owner_with_keyboard(owner, sample.as_ref().copied(), keyboard)
-        });
-        s.record_resize_with_insets(result)
-    }
-    #[cfg(exact_apple_canvas)]
-    {
-        let _ = (s, owner, sample, keyboard);
-        -1
-    }
-}
-
-/// # Safety
-/// `raw` is a live exclusive `Session` pointer.
-/// Returns `true` if a cross-window auth-fence reset was applied to this session.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_sync_auth_fence(raw: *mut c_void) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(exact_core_product)]
-    if let Ok(loaded) = s.engine() {
-        return loaded.engine.sync_auth_fence();
-    }
-    #[cfg(not(exact_core_product))]
-    let _ = s;
-    false
-}
-
 #[cfg(not(exact_core_product))]
 struct AppHandle {
     plan_bytes: Vec<u8>,
@@ -602,65 +457,6 @@ pub unsafe fn deliver_host_commands(
         }
     }
     count
-}
-
-/// # Safety
-/// `raw` was returned by `exact_session_create*`. Drains resolved ordered host commands
-/// through host_command_wire on command-only turns (`LLP 1258.001` D3).
-#[no_mangle]
-pub unsafe extern "C" fn exact_session_take_host_commands(
-    raw: *mut c_void,
-    context: *mut c_void,
-    receive: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
-) -> u32 {
-    if raw.is_null() {
-        return 0;
-    }
-    let s = &mut *raw.cast::<Session>();
-    let Ok(loaded) = s.engine() else {
-        return 0;
-    };
-    deliver_host_commands(&mut loaded.engine, None, context, receive)
-}
-
-/// # Safety
-/// `raw` was returned by `exact_session_create*`; `shown` points to a valid `Acknowledgement`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_session_acknowledge_host_commands(
-    raw: *mut c_void,
-    shown: *const exact_scene::Acknowledgement,
-    context: *mut c_void,
-    receive: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
-) -> u32 {
-    if raw.is_null() || shown.is_null() {
-        return 0;
-    }
-    let s = &mut *raw.cast::<Session>();
-    let Ok(loaded) = s.engine() else {
-        return 0;
-    };
-    deliver_host_commands(&mut loaded.engine, Some(*shown), context, receive)
-}
-
-/// # Safety
-/// `raw` was returned by `exact_session_create*`.
-#[no_mangle]
-pub unsafe extern "C" fn exact_session_app_scheme(raw: *mut c_void) -> u8 {
-    if raw.is_null() {
-        return 0;
-    }
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(all(exact_core_product, not(exact_core_no_std)))]
-    {
-        s.engine()
-            .ok()
-            .map_or(0, |loaded| loaded.engine.app_scheme())
-    }
-    #[cfg(not(all(exact_core_product, not(exact_core_no_std))))]
-    {
-        let _ = s;
-        0
-    }
 }
 
 #[cfg(not(exact_core_product))]
@@ -847,64 +643,6 @@ pub unsafe extern "C" fn exact_session_create_styled_in_app(
     }
 }
 
-#[cfg(exact_apple_world)]
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_set_surface_record(
-    raw: *mut c_void,
-    name: *const u8,
-    name_len: usize,
-    json: *const u8,
-    json_len: usize,
-) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    let Some(name) = read_utf8_slice(name, name_len) else {
-        return false;
-    };
-    let json = if json.is_null() {
-        None
-    } else {
-        let Some(text) = read_utf8_slice(json, json_len) else {
-            return false;
-        };
-        Some(text)
-    };
-    #[cfg(exact_core_product)]
-    if let Ok(loaded) = s.engine() {
-        return loaded.engine.set_surface_record(name, json) == exact_engine_api::Verdict::Accepted;
-    }
-    #[cfg(not(exact_core_product))]
-    let _ = (s, name, json);
-    false
-}
-
-#[cfg(exact_apple_world)]
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_take_surface_message(
-    raw: *mut c_void,
-    target_out: *mut *const u8,
-    target_len_out: *mut usize,
-    text_out: *mut *const u8,
-    text_len_out: *mut usize,
-) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    #[cfg(exact_core_product)]
-    let message = s
-        .engine()
-        .ok()
-        .and_then(|loaded| loaded.engine.pop_surface_message())
-        .map(|msg| (msg.target, msg.text));
-    #[cfg(not(exact_core_product))]
-    let message = None;
-    write_surface_message_out(
-        s,
-        message,
-        target_out,
-        target_len_out,
-        text_out,
-        text_len_out,
-    )
-}
-
 #[doc(hidden)]
 pub use exact_core_engine::HostCommand;
 
@@ -996,20 +734,23 @@ pub use controller::{
 };
 pub use exact_core_plan::NativeBand;
 
-/// Multi-window, split/fold geometry, auth-fence, and NavSnapshot C ABI exports for
-/// captured-input Apple sessions (`LLP 1212.003` D1/D2).
+/// The plain and captured ABIs bind the same window operations to their
+/// respective session types (LLP 1212.003 D1).
 #[macro_export]
 macro_rules! window_entries {
     ($prefix:literal, $engine:ty) => {
-        $crate::window_entries!(
-            @navigation $crate::captured_session::Session<$engine>,
-            export_name = concat!($prefix, "set_webpage_origin"),
-            export_name = concat!($prefix, "target_id"),
-            export_name = concat!($prefix, "take_window_intent"),
-            export_name = concat!($prefix, "export_nav"),
-            export_name = concat!($prefix, "restore_nav"),
+        $crate::window_entries!(@shared $prefix, $crate::captured_session::Session<$engine>, all());
+        $crate::controller_entry!(
+            $crate::captured_session::Session<$engine>,
+            export_name = concat!($prefix, "update_controller"),
+            export_name = concat!($prefix, "update_controller_regions"),
+            export_name = concat!($prefix, "update_controller_chain")
         );
-        #[export_name = concat!($prefix, "set_dual_screen")]
+    };
+    (@shared $prefix:literal, $session:ty, $export:meta) => {
+        /// # Safety
+        /// The session is live and exclusive. A zero-width hinge clears the fold.
+        #[cfg_attr($export, export_name = concat!($prefix, "set_dual_screen"))]
         pub unsafe extern "C" fn exact_session_set_dual_screen(
             raw: *mut c_void,
             dual_screen: bool,
@@ -1017,14 +758,16 @@ macro_rules! window_entries {
             exact_session_set_fold_geometry(raw, dual_screen, 0, 0);
         }
 
-        #[export_name = concat!($prefix, "set_fold_geometry")]
+        /// # Safety
+        /// The session is live and exclusive. Pass the hinge in outlet coordinates.
+        #[cfg_attr($export, export_name = concat!($prefix, "set_fold_geometry"))]
         pub unsafe extern "C" fn exact_session_set_fold_geometry(
             raw: *mut c_void,
             dual_screen: bool,
             hinge_x: u32,
             hinge_w: u32,
         ) {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             #[cfg(exact_core_product)]
             if let Ok(loaded) = s.engine() {
                 loaded
@@ -1035,14 +778,17 @@ macro_rules! window_entries {
             let _ = (s, dual_screen, hinge_x, hinge_w);
         }
 
-        #[export_name = concat!($prefix, "set_modal_bounds")]
+        /// # Safety
+        /// The session is live and exclusive. Pass container bounds in points.
+        /// Returns 1 for a layout change, 0 when idle and -1 on error.
+        #[cfg_attr($export, export_name = concat!($prefix, "set_modal_bounds"))]
         pub unsafe extern "C" fn exact_session_set_modal_bounds(
             raw: *mut c_void,
             modal_group: u32,
             width: f32,
             height: f32,
         ) -> i32 {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             #[cfg(not(exact_apple_canvas))]
             {
                 let result = s.engine().map(|loaded| {
@@ -1061,14 +807,14 @@ macro_rules! window_entries {
 
         /// # Safety
         /// The session is live and exclusive. The owner identifies a mounted visit.
-        #[export_name = concat!($prefix, "attach_inspector")]
+        #[cfg_attr($export, export_name = concat!($prefix, "attach_inspector"))]
         pub unsafe extern "C" fn exact_session_attach_inspector(
             raw: *mut c_void,
             visit: u64,
             owner: $crate::ContentOwnerId,
             attached: bool,
         ) -> i32 {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             #[cfg(not(exact_apple_canvas))]
             {
                 let result = s
@@ -1085,13 +831,13 @@ macro_rules! window_entries {
 
         /// # Safety
         /// The session is live and exclusive. A non-null sample is readable for this call.
-        #[export_name = concat!($prefix, "update_owner")]
+        #[cfg_attr($export, export_name = concat!($prefix, "update_owner"))]
         pub unsafe extern "C" fn exact_session_update_owner(
             raw: *mut c_void,
             owner: $crate::ContentOwnerId,
             sample: *const $crate::OwnerSample,
         ) -> i32 {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             #[cfg(not(exact_apple_canvas))]
             {
                 let result = s
@@ -1108,14 +854,14 @@ macro_rules! window_entries {
 
         /// # Safety
         /// The session is live and exclusive. A non-null sample is readable for this call.
-        #[export_name = concat!($prefix, "update_owner_with_keyboard")]
+        #[cfg_attr($export, export_name = concat!($prefix, "update_owner_with_keyboard"))]
         pub unsafe extern "C" fn exact_session_update_owner_with_keyboard(
             raw: *mut c_void,
             owner: $crate::ContentOwnerId,
             sample: *const $crate::OwnerSample,
             keyboard: f32,
         ) -> i32 {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             #[cfg(not(exact_apple_canvas))]
             {
                 let result = s.engine().map(|loaded| {
@@ -1134,16 +880,11 @@ macro_rules! window_entries {
             }
         }
 
-        $crate::controller_entry!(
-            $crate::captured_session::Session<$engine>,
-            export_name = concat!($prefix, "update_controller"),
-            export_name = concat!($prefix, "update_controller_regions"),
-            export_name = concat!($prefix, "update_controller_chain")
-        );
-
-        #[export_name = concat!($prefix, "sync_auth_fence")]
+        /// # Safety
+        /// The session is live and exclusive. Returns true after a cross-window reset.
+        #[cfg_attr($export, export_name = concat!($prefix, "sync_auth_fence"))]
         pub unsafe extern "C" fn exact_session_sync_auth_fence(raw: *mut c_void) -> bool {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             #[cfg(exact_core_product)]
             if let Ok(loaded) = s.engine() {
                 return loaded.engine.sync_auth_fence();
@@ -1153,8 +894,10 @@ macro_rules! window_entries {
             false
         }
 
+        /// # Safety
+        /// The session is exclusive. The name and any non-null record are readable.
         #[cfg(exact_apple_world)]
-        #[export_name = concat!($prefix, "set_surface_record")]
+        #[cfg_attr($export, export_name = concat!($prefix, "set_surface_record"))]
         pub unsafe extern "C" fn exact_session_set_surface_record(
             raw: *mut c_void,
             name: *const u8,
@@ -1162,7 +905,7 @@ macro_rules! window_entries {
             json: *const u8,
             json_len: usize,
         ) -> bool {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             let Some(name) = $crate::window::read_utf8_slice(name, name_len) else {
                 return false;
             };
@@ -1184,8 +927,10 @@ macro_rules! window_entries {
             false
         }
 
+        /// # Safety
+        /// The session is exclusive. Non-null output pointers are writable.
         #[cfg(exact_apple_world)]
-        #[export_name = concat!($prefix, "take_surface_message")]
+        #[cfg_attr($export, export_name = concat!($prefix, "take_surface_message"))]
         pub unsafe extern "C" fn exact_session_take_surface_message(
             raw: *mut c_void,
             target_out: *mut *const u8,
@@ -1193,7 +938,7 @@ macro_rules! window_entries {
             text_out: *mut *const u8,
             text_len_out: *mut usize,
         ) -> bool {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             #[cfg(exact_core_product)]
             let message = s
                 .engine()
@@ -1212,65 +957,9 @@ macro_rules! window_entries {
             )
         }
 
-        #[export_name = concat!($prefix, "take_host_commands")]
-        pub unsafe extern "C" fn exact_session_take_host_commands(
-            raw: *mut c_void,
-            context: *mut c_void,
-            receive: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
-        ) -> u32 {
-            if raw.is_null() {
-                return 0;
-            }
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
-            let Ok(loaded) = s.engine() else {
-                return 0;
-            };
-            $crate::window::deliver_host_commands(&mut loaded.engine, None, context, receive)
-        }
-
-        #[export_name = concat!($prefix, "acknowledge_host_commands")]
-        pub unsafe extern "C" fn exact_session_acknowledge_host_commands(
-            raw: *mut c_void,
-            shown: *const exact_scene::Acknowledgement,
-            context: *mut c_void,
-            receive: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
-        ) -> u32 {
-            if raw.is_null() || shown.is_null() {
-                return 0;
-            }
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
-            let Ok(loaded) = s.engine() else {
-                return 0;
-            };
-            $crate::window::deliver_host_commands(
-                &mut loaded.engine,
-                Some(*shown),
-                context,
-                receive,
-            )
-        }
-
-        #[export_name = concat!($prefix, "app_scheme")]
-        pub unsafe extern "C" fn exact_session_app_scheme(raw: *mut c_void) -> u8 {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
-            #[cfg(all(exact_core_product, not(exact_core_no_std)))]
-            {
-                s.engine()
-                    .ok()
-                    .map_or(0, |loaded| loaded.engine.app_scheme())
-            }
-            #[cfg(not(all(exact_core_product, not(exact_core_no_std))))]
-            {
-                let _ = s;
-                0
-            }
-        }
-
-    };
-    (@navigation $session:ty, $origin:meta, $target:meta, $intent:meta, $export:meta, $restore:meta,) => {
         /// # Safety
         /// `raw` is a live exclusive `Session` pointer; `bytes` is readable for `len`.
-        #[$origin]
+        #[cfg_attr($export, export_name = concat!($prefix, "set_webpage_origin"))]
         pub unsafe extern "C" fn exact_session_set_webpage_origin(
             raw: *mut c_void,
             bytes: *const u8,
@@ -1287,7 +976,7 @@ macro_rules! window_entries {
         /// `raw` is a live exclusive `Session` pointer; `len` is writable.
         /// Returns the canonical `targetContentIdentifier` borrowed until the next session output,
         /// or null with `*len = 0` when the active route has no entity key.
-        #[$target]
+        #[cfg_attr($export, export_name = concat!($prefix, "target_id"))]
         pub unsafe extern "C" fn exact_session_target_id(raw: *mut c_void, len: *mut usize) -> *const u8 {
             let s = &mut *raw.cast::<$session>();
             let target = s
@@ -1300,7 +989,7 @@ macro_rules! window_entries {
         /// # Safety
         /// `raw` is a live exclusive `Session` pointer; out pointers are writable when non-null.
         /// Drains one pending `WindowIntent`: returns `0` if empty, `1` for `Open`, `2` for `Close`.
-        #[$intent]
+        #[cfg_attr($export, export_name = concat!($prefix, "take_window_intent"))]
         pub unsafe extern "C" fn exact_session_take_window_intent(
             raw: *mut c_void,
             url_out: *mut *const u8,
@@ -1329,7 +1018,7 @@ macro_rules! window_entries {
 
         /// # Safety
         /// `raw` is a live exclusive `Session` pointer; `len` is writable.
-        #[$export]
+        #[cfg_attr($export, export_name = concat!($prefix, "export_nav"))]
         pub unsafe extern "C" fn exact_session_export_nav(raw: *mut c_void, len: *mut usize) -> *const u8 {
             let s = &mut *raw.cast::<$session>();
             let exported = s
@@ -1341,7 +1030,7 @@ macro_rules! window_entries {
 
         /// # Safety
         /// `raw` is a live exclusive `Session` pointer; `bytes` is readable for `len`.
-        #[$restore]
+        #[cfg_attr($export, export_name = concat!($prefix, "restore_nav"))]
         pub unsafe extern "C" fn exact_session_restore_nav(
             raw: *mut c_void,
             bytes: *const u8,
@@ -1357,14 +1046,77 @@ macro_rules! window_entries {
                 .and_then(|loaded| loaded.engine.restore_nav_snapshot(bytes));
             s.record(result)
         }
+
+        // Captured archives export both sets of names for host commands and the scheme.
+
+        /// # Safety
+        /// Drain command-only turns in wire order (LLP 1258.001 D3).
+        /// The session is exclusive. The receiver must not reenter the session.
+        #[export_name = concat!($prefix, "take_host_commands")]
+        pub unsafe extern "C" fn exact_session_take_host_commands(
+            raw: *mut c_void,
+            context: *mut c_void,
+            receive: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+        ) -> u32 {
+            if raw.is_null() {
+                return 0;
+            }
+            let s = &mut *raw.cast::<$session>();
+            let Ok(loaded) = s.engine() else {
+                return 0;
+            };
+            $crate::window::deliver_host_commands(&mut loaded.engine, None, context, receive)
+        }
+
+        /// # Safety
+        /// The session is exclusive. A non-null acknowledgement is readable.
+        /// The receiver must not reenter the session.
+        #[export_name = concat!($prefix, "acknowledge_host_commands")]
+        pub unsafe extern "C" fn exact_session_acknowledge_host_commands(
+            raw: *mut c_void,
+            shown: *const exact_scene::Acknowledgement,
+            context: *mut c_void,
+            receive: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+        ) -> u32 {
+            if raw.is_null() || shown.is_null() {
+                return 0;
+            }
+            let s = &mut *raw.cast::<$session>();
+            let Ok(loaded) = s.engine() else {
+                return 0;
+            };
+            $crate::window::deliver_host_commands(
+                &mut loaded.engine,
+                Some(*shown),
+                context,
+                receive,
+            )
+        }
+
+        /// # Safety
+        /// The session is live and exclusive.
+        #[export_name = concat!($prefix, "app_scheme")]
+        pub unsafe extern "C" fn exact_session_app_scheme(raw: *mut c_void) -> u8 {
+            if raw.is_null() {
+                return 0;
+            }
+            let s = &mut *raw.cast::<$session>();
+            #[cfg(all(exact_core_product, not(exact_core_no_std)))]
+            {
+                s.engine()
+                    .ok()
+                    .map_or(0, |loaded| loaded.engine.app_scheme())
+            }
+            #[cfg(not(all(exact_core_product, not(exact_core_no_std))))]
+            {
+                let _ = s;
+                0
+            }
+        }
     };
 }
 
 window_entries!(
-    @navigation Session,
-    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
-    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
-    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
-    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
-    cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle),
+    @shared "exact_session_", Session,
+    any(not(feature = "captured-archive"), exact_apple_canvas)
 );

@@ -262,8 +262,8 @@ pub fn landing<'a>(
     questions: &'a BTreeMap<usize, Question>,
     kept: Option<usize>,
 ) -> Option<Landing<'a>> {
-    let body = p.code(p.regions.get(region as usize)?.subject);
-    let mut code = instructions(body);
+    let body = p.code_at(p.regions.get(region as usize)?.subject);
+    let mut code = instructions(&body);
     let first = code.next()?.ok()?;
     let direct = code.next()?.ok()?.op == Opcode::Return && code.next().is_none();
     let (resource, field) = if direct && first.op == Opcode::LoadResource {
@@ -272,7 +272,7 @@ pub fn landing<'a>(
         let flat = if direct && first.op == Opcode::LoadDerive {
             page_derive(p, first.args[0] as usize)?
         } else {
-            page_projection(p, body)?
+            page_projection(p, &body)?
         };
         (flat.resource, Some(flat.field))
     };

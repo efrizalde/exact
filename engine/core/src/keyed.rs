@@ -845,13 +845,14 @@ impl Turn<'_> {
         self.apply_keyed(receipt)
     }
     pub fn apply_keyed(&mut self, mut receipt: KeyedReceipt) -> Result<(), CoreFault> {
-        self.apply_batch(receipt.base, &mut receipt.edits)
+        self.apply_batch(receipt.base, &mut receipt.edits, None)
     }
 
     fn apply_batch(
         &mut self,
         base: ReceiptBase,
         edits: &mut Vec<KeyedEdit>,
+        inserted: Option<&mut Vec<SlotId>>,
     ) -> Result<(), CoreFault> {
         let p = base.parent;
         self.stage(|s| {
@@ -864,7 +865,7 @@ impl Turn<'_> {
                 .validate(base, edits)?;
             s.begin_keyed(base)
         })?;
-        let result = self.apply_edits(p, edits);
+        let result = self.apply_edits(p, edits, inserted);
         if let Err(e) = result {
             self.fault = Some(e)
         }
@@ -891,10 +892,16 @@ impl Turn<'_> {
         self.session.unmount_node(id, handled_parent)
     }
 
-    fn apply_edits(&mut self, p: SlotId, edits: &mut Vec<KeyedEdit>) -> Result<(), CoreFault> {
+    fn apply_edits(
+        &mut self,
+        p: SlotId,
+        edits: &mut Vec<KeyedEdit>,
+        mut inserted: Option<&mut Vec<SlotId>>,
+    ) -> Result<(), CoreFault> {
         let detached = self.session.detach_leading_rows(p, edits)?;
         for (i, edit) in edits.drain(..).enumerate() {
             let c = self.session.keyed.get(p).unwrap();
+            let positioned = c.binding.render_with_position.is_some();
             let n = c.order.len();
             let mut positions = 0..0;
             match edit {
@@ -931,7 +938,7 @@ impl Turn<'_> {
                         Some(anchor.unwrap_or(p)),
                     )?;
                     if named {
-                        self.stage_row_name(id, &fields)?;
+                        self.stage_row_name::<true>(id, &fields)?;
                     }
                     let row_fields = RowFields::new(fields, is_declared, self.session, id);
                     let c = self.session.keyed.edit(p);
@@ -951,6 +958,11 @@ impl Turn<'_> {
                     {
                         c.visits += 1;
                     }
+                    // A later edit can move this row away from the insertion index.
+                    if let Some(slots) = &mut inserted {
+                        slots.try_reserve(1)?;
+                        slots.push(id);
+                    }
                     positions = at + 1..n + 1;
                 }
                 KeyedEdit::Update { id, fields } => {
@@ -969,7 +981,7 @@ impl Turn<'_> {
                         self.set_text(id, &text)?;
                     }
                     if renamed {
-                        self.stage_row_name(id, &fields)?;
+                        self.stage_row_name::<false>(id, &fields)?;
                     }
                     let row_fields = RowFields::new(fields, is_declared, self.session, id);
                     let c = self.session.keyed.edit(p);
@@ -1029,15 +1041,7 @@ impl Turn<'_> {
                     positions = old.min(to)..old.max(to) + 1;
                 }
             }
-            if self
-                .session
-                .keyed
-                .get(p)
-                .unwrap()
-                .binding
-                .render_with_position
-                .is_some()
-            {
+            if positioned {
                 for pos in positions {
                     let c = self.session.keyed.edit(p);
                     let id = c.order.select_logical(pos)?;

@@ -1379,7 +1379,7 @@
     },
     "share_target": {
       "type": "object",
-      "description": "The Web App Manifest's share target: this app in other apps' share sheets (LLP 1133.024 D1). A share arrives as one location, `action` with the shared members under the names `params` gives them; files by a token that `sharedFiles(entry, name)` reads. The Apple bake derives a share extension, Android intent filters; the published web member is always GET with the text members only.",
+      "description": "The Web App Manifest's share target (LLP 1133.024 D1). A share opens `action` with the fields named in `params`. Files arrive as a token for `sharedFiles(entry, name)`. The published web manifest uses GET with text fields only. Omit `share_target` for iOS. Exact does not build an iOS share extension.",
       "required": [
         "action",
         "params"
@@ -1454,7 +1454,7 @@
         },
         "apple": {
           "type": "object",
-          "description": "Apple's words (D6): `NSExtensionActivationRule` beats the derived rule; `postTitle` is a strings key for the compose sheet's post button.",
+          "description": "Share extension settings. Standalone iOS builds refuse `share_target` even when these settings are present.",
           "properties": {
             "NSExtensionActivationRule": {
               "oneOf": [

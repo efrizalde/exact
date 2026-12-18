@@ -1,5 +1,16 @@
 use super::*;
 
+impl Options {
+    pub(super) fn link_standalone(
+        self,
+        app: &str,
+        source: &Path,
+        action: BuildAction<'_>,
+    ) -> Result<Product> {
+        app_product_at(self, (app, source), true, false, None, action, None)
+    }
+}
+
 /// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
 pub fn build(options: Options) -> Result<Product> {
     build_app(options, "hello")
@@ -10,8 +21,7 @@ pub(crate) fn build_preparing(
     source: &Path,
     prebuild: fn(bool) -> Result<PathBuf>,
 ) -> Result<Product> {
-    let action = BuildAction::PrepareAndLink(prebuild);
-    app_product_at(options, ("hello", source), true, false, None, action, None)
+    options.link_standalone("hello", source, BuildAction::PrepareAndLink(prebuild))
 }
 
 pub fn build_app(options: Options, app: &str) -> Result<Product> {
@@ -35,28 +45,14 @@ pub fn build_resident_from(
 
 /// Build an app source and the manifest beside it with the same selected archives.
 pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        options,
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::Link,
-        None,
-    )
+    options.link_standalone(app, source, BuildAction::Link)
 }
+
 #[doc(hidden)]
 pub fn build_image_field_probe(options: Options, app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        options,
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkImageFieldProbe,
-        None,
-    )
+    options.link_standalone(app, source, BuildAction::LinkImageFieldProbe)
 }
+
 #[doc(hidden)]
 pub fn product_directory(name: &str) -> PathBuf {
     let shared = format!("target/skelios/{name}");

@@ -66,5 +66,5 @@ test('an empty module has only its header and no invented function', () => {
 test('the delivery refuses any standard ordered map instantiation', () => {
   assertNoOrderedMap(ledger(wasm).functions);
   const seeded = [...ledger(wasm).functions, { name: 'alloc::collections::btree::map::BTreeMap<i32, u32>::insert', bytes: 9 }];
-  assert.throws(() => assertNoOrderedMap(seeded), /ordered map/);
+  assert.throws(() => assertNoOrderedMap(seeded), /ordered map.*exact_game_core::data::OrderedMap\b/);
 });

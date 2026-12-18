@@ -874,6 +874,11 @@ It presses Space twice, changes the candidate with Down, returns to the
 original with Up and checks that the window disappears after commit.
 The two field positions must move the popup by exactly the same distance.
 
+In a long single-line input, use Down and Up to return to the first
+candidate. Check that its glyph has the same bounds. Press F7 and
+Enter to commit カ. Up, Enter, Undo and Redo must each draw the field
+without measuring it again.
+
 The focus test switches to a private input window during conversion.
 On return, one Undo removes the accepted character. With a zero-length
 limit the original field must stay empty, with nothing to undo or redo.

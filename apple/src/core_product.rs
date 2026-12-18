@@ -137,7 +137,7 @@ pub(super) fn decode<const TABLES: u128>(
     use exact_core_plan::PlanInput;
     match crate::bundled_plan(bytes) {
         Some(bundle) => PlanInput::decode_mapped::<TABLES>(bundle),
-        None => PlanInput::decode::<TABLES>(bytes),
+        None => PlanInput::decode_product::<TABLES, { LINKS.paged_code() }>(bytes),
     }
     .map_err(|e| e.to_string())
 }

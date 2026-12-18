@@ -46,6 +46,10 @@ pub(super) trait Backend {
         Err("Guarded windows require a desktop session".into())
     }
     #[cfg(feature = "account")]
+    fn recovery(&mut self) -> Option<origin::startup::Prompt> {
+        None
+    }
+    #[cfg(feature = "account")]
     fn screen(&self) -> account::Screen {
         account::Screen::Fixed
     }

@@ -1,5 +1,4 @@
-//! A package view's typed props and declared events (LLP 1133.021 §9 items
-//! 1 and 2).
+//! A package view's typed props and declared events (LLP 1172.008.003 D4).
 //!
 //! - **A record or list prop** (`markers: MapMarker[]`) reaches the
 //!   implementation as JSON text under the prop's name, in the one object of
@@ -10,10 +9,10 @@
 //!   a record, whose fields the runtimes hold by position.
 //! - **A declared event** (`{"event": "moveend", "args": ["MapCamera"]}`) is
 //!   heard with `moveend=moved`. The implementation sends it as a message
-//!   whose text is `{"exact:event": "moveend", "args": [...]}`; the handler
-//!   is a `message` handler whose one bound argument is the marker
-//!   `exact:event:moveend`, by which the runtimes choose it and decode the
-//!   arguments by the action's parameter types.
+//!   whose text is `{"exact:event": "moveend", "args": [...]}`. The bound
+//!   arguments of the `message` handler end with the marker
+//!   `exact:event:moveend`. The runtimes evaluate the preceding arguments
+//!   at the mount and decode the event into the remaining parameters.
 //!
 //! The driver reads each view's declaration from the app's packages and
 //! passes it in [`crate::LowerOptions::declared_views`]; a prop it declares
@@ -23,13 +22,12 @@ use crate::cx::LowerCx;
 use crate::{err, LowerError, Lowerer};
 use contract_syntax::{Attr, Expr};
 use contract_types::native_view::{cases, check_handler, fits, Mismatch};
-use contract_types::Ty;
+use contract_types::{Scope, Ty};
 use exact_plan::{ActionsId, Code, EventKind};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 
-/// What marks a declared event's handler: its bound argument's prefix.
-pub const EVENT_MARKER: &str = "exact:event:";
+pub use exact_plan::EVENT_MARKER;
 
 /// One package view's declaration, as the bake reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -168,39 +166,33 @@ impl Lowerer<'_> {
         })
     }
 
-    /// `event=action` on a view that declares `event` with `args`: a
-    /// `message` handler marked as the event's (module doc), the action's
-    /// parameters a prefix of the event's arguments, each typed as one.
+    /// Check only the parameters left after binding the component's arguments.
     pub(crate) fn view_event(
         &mut self,
         tag: &str,
         args: &[String],
+        local: bool,
         a: &Attr,
-        handlers: &mut Vec<(EventKind, ActionsId, Vec<Code>)>,
-    ) -> Result<(), LowerError> {
+        scope: &Scope,
+        locals: u16,
+    ) -> Result<(EventKind, ActionsId, Vec<Code>), LowerError> {
         let event = a.name.as_str();
-        let Expr::Ident(name, _) = &a.value else {
+        let (name, bound, ai, params) = self.handler_target(a)?;
+        let name = contract_syntax::inline::calls::shown(name);
+        let Some(params) = params.get(bound.len()..) else {
             return err(
-                "lower-handler",
-                format!("`{event}=` on `{tag}` names an action of the root: `{event}=moved`"),
+                "lower-handler-arity",
+                format!("`{event}=` binds more arguments than `{name}` takes"),
                 a.span,
             );
         };
-        let Some(ai) = self.action_names.get(name.as_str()).copied() else {
-            return err(
-                "lower-unknown-action",
-                format!("`{name}` is not an action of the root"),
-                a.span,
-            );
-        };
-        let params = &self.types.components[0].actions[ai];
-        match check_handler(params, args) {
+        match check_handler(params, args, local) {
             Ok(()) => {}
             Err(Mismatch::Arity) => {
                 return err(
                     "lower-handler-arity",
                     format!(
-                        "`{name}` takes {} parameters, and `{tag}`'s `{event}` carries {}: {}",
+                        "`{name}` needs {} more arguments, but `{tag}` sends {} on `{event}` ({})",
                         params.len(),
                         args.len(),
                         args.join(", ")
@@ -216,9 +208,12 @@ impl Lowerer<'_> {
                 )
             }
         }
-        let marker = (self.b).constant(&exact_plan::Value::str(&format!("{EVENT_MARKER}{event}")));
-        handlers.push((EventKind::Message, self.actions[ai], vec![marker]));
-        Ok(())
+        let mut codes = self.handler_args(bound, scope, locals)?;
+        codes.push(
+            self.b
+                .constant(&exact_plan::Value::str(&format!("{EVENT_MARKER}{event}"))),
+        );
+        Ok((EventKind::Message, self.actions[ai], codes))
     }
 }
 

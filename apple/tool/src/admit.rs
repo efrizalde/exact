@@ -1,5 +1,6 @@
 //! Pure iOS target admission check shared with `exact check ios` (`LLP 1258.003` D4.2/D4.3).
 
+use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
 use exact_plan::{BindingKind, NodesId, NodesRow, Plan};
@@ -312,12 +313,19 @@ pub fn check_ios_plan(
         );
     }
     for (site, name) in crate::selection::style_refusals_for_product(plan, tier2, canvas) {
+        let action = touch_action_refusal(plan, site, name);
+        let touch_binding = action.as_ref().map(|&(id, _)| id);
         refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
+            nodes: touch_binding.map(|_| NodesId(site)).into_iter().collect(),
+            binding: touch_binding,
             key: Some(format!("host.ios.node.{site}.style.{name}")),
-            message: format!("UIKit cannot present {name} on plan node {site}"),
-            guidance: Some(if name.ends_with("DragFor") {
+            message: match action {
+                Some((_, message)) => message,
+                None => format!("UIKit cannot present {name} on plan node {site}"),
+            },
+            guidance: Some(if touch_binding.is_some() {
+                TOUCH_ACTION_HINT.into()
+            } else if name.ends_with("DragFor") {
                 format!("Give {name} one literal ancestor id and bind its release action on the handle. A photo also needs transformgeometry and a clipping parent.")
             } else if canvas && matches!(name, "rotate" | "rotate_axis" | "layout_transition") {
                 let attr = if name == "layout_transition" { "-exact-layout-transition" } else { "rotate" };
@@ -467,6 +475,7 @@ fn check_uikit_nodes(
     // A control already identified by the scene catalogue has more specific guidance.
     let catalogued: BTreeSet<_> = refusals
         .iter()
+        .filter(|r| r.binding.is_none())
         .flat_map(|r| r.nodes.iter().copied())
         .collect();
     let menu_nodes = check_popovers(plan, refusals);

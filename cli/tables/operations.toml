@@ -1931,10 +1931,11 @@ output = """
 verb = "verify"
 summary = "Check hostless app facts and print a receipt."
 description = """
-Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. In app.test.contract use
-`expect request`, `expect no requests` or `expect fetch "prefix" [method METHOD] times == N`.
-Fresh sessions replay counterexamples. Long walks return a wait handle."""
+Walks check errors, controls, reachability, URLs and reply order.
+Exhaustive walks keep every path. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method M]`
+with `times == N` or `has header "name"`. Failures replay in fresh sessions.
+Long walks return a handle."""
 handler = "crate::ops::verify::verify"
 flags = [
     { name = "handle", help = "Return the walk's handle immediately; take its receipt with exact wait." },
@@ -2423,16 +2424,16 @@ output = '''
 verb = "push"
 summary = "Check, stage or publish local updates."
 description = """
-Check before signing, then stage. Use --set with --check or --publish for a local origin."""
+Check before signing. Verify plan decoding separately for mobile pairs and release sets."""
 handler = "crate::ops::release::push"
 hosts = []
 flags = [
-  { name = "check", help = "Compare a pair or signed release set." },
-  { name = "publish", help = "Switch a checked local release set." },
-  { name = "stage", help = "Verify and stage a signed candidate locally." },
+  { name = "check", help = "Compare a pair or signed set." },
+  { name = "publish", help = "Switch to a checked set." },
+  { name = "stage", help = "Verify and stage a signed candidate." },
 ]
 args = [
-  { name = "set", type = "path", required = false, help = "Release set JSON." },
+  { name = "set", type = "path", required = false, help = "Release set JSON for --check or --publish." },
   { name = "fleet-sha256", type = "string", required = false, help = "Require this inventory digest and no exclusions." },
   { name = "profile", type = "string", required = false, help = "Policy-only distribution profile." },
   { name = "bootstrap", type = "path", required = false, help = "Binary delivery.json." },
@@ -2449,7 +2450,11 @@ output = '''
 {
   "type": "object",
   "additionalProperties": false,
-  "anyOf": [{"required":["state","target","bootstrap_sha256","bootstrap_provenance","recovery","release","manifest_sha256","manifest_bytes","comparison"]},{"required":["profile","admitted","published","verdict"]},{"required":["state","changed","excluded","fleet_sha256","comparison","bootstrap_provenance"]}],
+  "anyOf": [
+    {"required":["state","target","bootstrap_sha256","bootstrap_provenance","plan_decoding","recovery","release","manifest_sha256","manifest_bytes","comparison"]},
+    {"required":["profile","admitted","published","verdict"]},
+    {"required":["state","changed","excluded","fleet_sha256","comparison","bootstrap_provenance","plan_decoding"]}
+  ],
   "properties": {
     "profile": {"type":"string"}, "admitted": {"type":"boolean"}, "published": {"enum":[false]}, "verdict": {"type":"string"},
     "state": { "enum": ["checked", "staged", "published", "unchanged"] },
@@ -2457,6 +2462,7 @@ output = '''
     "target": { "type": "string" },
     "bootstrap_sha256": { "type": "string" },
     "bootstrap_provenance": { "enum": ["unverified"] },
+    "plan_decoding": { "enum": ["pending", "passed"] },
     "recovery": { "type": "object" },
     "release": { "type": ["object", "null"] },
     "manifest_sha256": { "type": "string" },

@@ -4,7 +4,7 @@ use exact_engine_api::{Cause, ScrollMotion};
 #[test]
 fn navigation_mounts_a_grouped_switch_at_its_native_size() {
     use exact_core_plan::StyleColumn;
-    let plan = contract::compile(
+    let mut plan = contract::compile(
         r#"routes nav:
   home "/":
     notifications "/notifications"
@@ -25,6 +25,10 @@ component App:
 "#,
     )
     .unwrap();
+    plan.code_mut().resize(64 * 1024, 0);
+    let plan =
+        super::Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&plan.encode()).unwrap();
+    assert!(plan.is_code_paged());
     for column in [StyleColumn::Ios, StyleColumn::Web] {
         let mut inputs = host(VIEWPORT);
         inputs.column = column;
@@ -46,6 +50,7 @@ component App:
         );
         #[cfg(exact_native)]
         assert!(scene.row::<exact_scene::Material>(details).is_none());
+        assert!(!plan.is_code_materialized());
     }
 }
 

@@ -114,11 +114,12 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-18)
 
-- **Request counts in authored tests** (LLP 1172.025.000 §1.1). Granted on
+- **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. A hostless test may count HTTP requests by URL
-  prefix and optional method from its first launch. The waiver covers
-  only this assertion in the test syntax and driver.
+  prefix and optional method from its first launch and check for a header
+  name on the last match. The waiver covers only these assertions in the
+  test syntax and driver. Header values remain inaccessible.
 
 - **Accessible names in hostless tests** (LLP 1172.025.000 §1.3). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the

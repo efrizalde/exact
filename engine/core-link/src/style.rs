@@ -334,18 +334,16 @@ fn set(
         }
         return Some(Declaration::Palette(colors.into()));
     }
-    if id == K::BackgroundImage {
-        let mut patch = StyleProps::default();
-        set_binding_style(&mut patch, binding, value, plan).ok()?;
-        let RowValue::BackgroundImage(image) = patch.get(id) else {
-            return None;
-        };
-        return paint_values::gradient(image).map(Declaration::Gradient);
-    }
-    if id == K::BoxShadow {
+    if matches!(id, K::BackgroundImage | K::BoxShadow) {
         use super::paint::{ShadowColour, ShadowLayer, ShadowList};
+        if matches!(value, Value::Option(None)) {
+            return Some(Declaration::Clear);
+        }
         let mut patch = StyleProps::default();
         set_binding_style(&mut patch, binding, value, plan).ok()?;
+        if id == K::BackgroundImage {
+            return paint_values::gradient(&patch.background_image).map(Declaration::Gradient);
+        }
         if !patch.mask.has(id) {
             return None;
         }
@@ -468,8 +466,9 @@ fn set(
             });
         if lower.contains("color(--")
             || text.contains("-exact-platform-color(")
-            || (box_property.is_some()
-                && lower.contains("-exact-")
+            || (box_property.is_some_and(|p| {
+                p.border_width_side().is_none() || lower.trim() != "-exact-hairline"
+            }) && lower.contains("-exact-")
                 && !lower.contains("env(-exact-")
                 && !lower.contains("var(--exact-safe-area-inset-")
                 && !exact_kernel_style::style::env::reads_local_region(&lower)
@@ -768,23 +767,23 @@ pub(super) fn metric_with_roles(
 ) -> Option<Declaration> {
     let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
     let is_paint = super::paint::field(id.name()).is_some();
-    if !is_paint {
-        super::style_operand(id)?;
-    }
-    let written = in_column(plan, b, value, column)?;
-    // Keep authored scale tokens separate from compiler-selected row metrics.
-    let row_length = !b.written
-        && value
-            .as_str()
-            .and_then(exact_kernel_style::style::metrics::named)
-            .is_some()
-        && super::style_operand(id).is_some_and(|p| p.font_relative_length());
-    if row_length {
+    let length = !is_paint && super::style_operand(id)?.font_relative_length();
+    let written = in_column(plan, b, value, column);
+    // A ramp can be written directly or supplied by the selected column.
+    if length {
         use exact_kernel_style::style::relative::{named_length, Unit};
-        if let Some(Unit::Ramp(index)) = written.as_str().and_then(named_length) {
+        let text = written.as_ref().unwrap_or(value).as_str();
+        if let Some(Unit::Ramp(index)) = text.and_then(named_length) {
             return Some(Declaration::Set(StyleValue::LengthRamp(index)));
         }
     }
+    let written = written?;
+    let row_length = length
+        && !b.written
+        && value
+            .as_str()
+            .and_then(exact_kernel_style::style::metrics::named)
+            .is_some();
     match parse_metric(plan, b, value, &written, column, allow_roles)? {
         d @ Declaration::Clear => Some(d),
         d @ Declaration::Paint(_) if is_paint => Some(d),
@@ -1106,8 +1105,8 @@ pub(super) fn open_lengths<'a>(
         return Some(out);
     }
     let font = id == StyleId::FontSize;
-    let code = plan.code(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut prefix = None;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
@@ -1129,7 +1128,7 @@ pub(super) fn open_lengths<'a>(
             continue;
         };
         if exact_core_eval::instruction(&mut tail).ok()?.0 != Opcode::Concat
-            || !returns(code, reader.position() + tail.position())
+            || !returns(&code, reader.position() + tail.position())
         {
             continue;
         }
@@ -1224,8 +1223,8 @@ pub(super) fn open_padding(
     {
         return Some(());
     }
-    let code = plan.code(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut word = None;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;

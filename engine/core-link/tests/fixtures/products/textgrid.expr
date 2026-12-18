@@ -1,4 +1,5 @@
 {
+    const PAGED_CODE: bool = false;
     fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {
         match wire {
         _ => None,
@@ -14,6 +15,7 @@ exact_core_plan::Links {
     product: Some(&exact_core_plan::Product { flex: false, grid: false, buttons: false, bound_edges: &[] }),
     clipboard: None,
     property_mask: 0,
+    decoder: exact_core_plan::Decoder::new(0, PAGED_CODE),
     style_column: None,
     run: None,
     layout: Some(exact_core_layout::driver_block_without_inline),

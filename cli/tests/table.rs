@@ -6,6 +6,8 @@
 mod android;
 #[path = "table/authored.rs"]
 mod authored;
+#[path = "table/ios.rs"]
+mod ios;
 #[path = "table/macos.rs"]
 mod macos;
 #[path = "support/mobile.rs"]
@@ -1175,8 +1177,12 @@ component CopyButton:
             ("resource.modules", &[resource][..]),
             ("completion.modules", &[resource, read][..]),
         ] {
-            let d = out
-                .findings
+            let findings = if host == "ios" && key == "send.modules" {
+                &finding(&out, "modules.send").unwrap().consequences
+            } else {
+                &out.findings
+            };
+            let d = findings
                 .iter()
                 .find(|d| d.actual.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("{host} {key}: {:?}", out.findings));

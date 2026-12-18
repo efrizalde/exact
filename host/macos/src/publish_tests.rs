@@ -82,26 +82,34 @@ fn native_layers_share_compilers_but_never_previous_imports() {
 #[cfg(unix)]
 #[test]
 fn native_cache_evicts_the_least_recently_used_recipe() {
+    use super::super::reuse::core_slot;
+
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let open = |key: &str| super::super::reuse::core_slot(root, key, 2).unwrap().0;
-    let first = open("first");
-    let second = open("second");
+    let visit = |key: &str, slots| {
+        let (path, _, guard) = core_slot(root, key, slots).unwrap();
+        // A concurrent process launch can keep the lock alive after drop.
+        guard.unlock().unwrap();
+        path
+    };
+    let first = visit("first", 2);
+    let second = visit("second", 2);
     fs::write(first.join("archive"), "kept").unwrap();
     fs::File::open(&second)
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH)
         .unwrap();
-    assert_eq!(open("first"), first);
-    let third = open("third");
+    assert_eq!(visit("first", 2), first);
+    let third = visit("third", 2);
     assert!(third.is_dir());
     assert!(!second.exists());
-    let guard = fs::File::open(&first).unwrap();
-    guard.lock().unwrap();
-    super::super::reuse::core_slot(root, "third", 1).unwrap();
+
+    let (_, _, guard) = core_slot(root, "first", 2).unwrap();
+    let _inherited = guard.try_clone().unwrap();
+    visit("third", 1);
     assert_eq!(fs::read(first.join("archive")).unwrap(), b"kept");
-    drop(guard);
-    super::super::reuse::core_slot(root, "third", 1).unwrap();
+    guard.unlock().unwrap();
+    visit("third", 1);
     assert!(!first.exists());
 }
 

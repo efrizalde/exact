@@ -1132,7 +1132,7 @@ pub(super) fn pointer_target(
             if b.kind != BindingKind::Style || b.id != exact_schema::StyleId::Cursor as u16 {
                 return None;
             }
-            exact_core_plan::direct(plan.code(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
+            exact_core_plan::direct(&plan.code_at(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
         })
         .unwrap_or("");
     if down | motion | up != 0 || !cursor.is_empty() {

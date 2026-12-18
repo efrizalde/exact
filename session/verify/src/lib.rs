@@ -274,7 +274,7 @@ fn walked(
         (true, Some(answers)) => World::new(Some(answers)),
         (true, None) => match suite.module_worker(app).map_err(Refusal::NoApp)? {
             Some(worker) => World::new(Some(Box::new(move |source: &str, args: &[u8]| {
-                worker.call(source.to_owned(), args.to_vec())
+                worker(source.to_owned(), args.to_vec())
             }))),
             None => World::new(Some(Box::new(Process::start(carrying(app)?())?))),
         },
@@ -314,7 +314,7 @@ fn walked(
     })?;
     let sessions = TestApp { suite: Some(suite), ..TestApp::new(app, &carrying) };
     let replay = |path: &[walk::Input], panics| {
-        replay::replay(sessions, (path, panics), (&router, &journal), options.seed, |_| Ok(()))
+        replay::replay(sessions, (path, panics), &context, options.seed, |_| Ok(()))
     };
     let urls = walk.urls.claim(&walk.walked, &replay, sessions, plan);
     let requests = walk.requests.claim(&walk, &replay, sessions, &context, calls);

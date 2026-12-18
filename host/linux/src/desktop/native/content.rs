@@ -1,5 +1,15 @@
-//! Authoritative edits preserve a live selection but start a new history.
+//! Accessible names and authoritative edits of live widget content.
 use super::*;
+
+pub(super) fn set_name(w: &Widget, name: &str) {
+    use gtk4::ffi;
+    let accessible = w.upcast_ref::<gtk4::Accessible>().as_ptr();
+    let mut label = ffi::GTK_ACCESSIBLE_PROPERTY_LABEL;
+    let value = name.to_value();
+    // SAFETY: The widget, label key and its string GValue stay live for
+    // this synchronous GTK call. A single property needs no vectors.
+    unsafe { ffi::gtk_accessible_update_property_value(accessible, 1, &mut label, value.as_ptr()) }
+}
 
 // Clearing a selection releases PRIMARY on X11. A delayed loss of
 // ownership can then erase the restored selection. Move both ends to

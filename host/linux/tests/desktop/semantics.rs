@@ -300,3 +300,141 @@ fn seeded_opening_size_stops_at_the_first_non_resize() {
     ])
     .is_err());
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_list_item_joins_with_its_pressable() {
+    let plan = contract::compile(
+        r#"component App:
+  state picked = -1
+  action pick(n: number):
+    picked = n
+  view:
+    list(virtualized=true, estimated-item-height=48, width=240, height=96):
+      for i in range(8) key=i:
+        button(display="flex", press=pick(i), width="100%", height=48, appearance="none"):
+          text(`Item ${i}`)
+"#,
+    )
+    .unwrap();
+    let host: Host = Host::boot(plan, "/", (), (), (240, 96)).unwrap();
+    let mut controls = replies(host, [Action::End]).remove(0).controls;
+    let i = controls
+        .iter()
+        .position(|c| c.role == Role::Listitem)
+        .unwrap();
+    let (_, tail) = controls.split_at_mut(i);
+    let (row, children) = tail.split_first_mut().unwrap();
+    row.rect.y = 72;
+    let child = &mut children[0];
+    child.rect.x = 15;
+    assert_eq!(child.parent, Some(row.target));
+    let group = mount(row);
+    let button = mount(child);
+    let list = Fixed::new();
+    let first = Rc::new(Cell::new(None));
+    let observed = first.clone();
+    group.widget.connect_parent_notify(move |w| {
+        if w.parent().is_some() {
+            observed.set(w.first_child().map(|v| {
+                let at = w.downcast_ref::<Fixed>().unwrap().child_transform(&v);
+                (v.accessible_role(), at.map(|t| t.to_translate()))
+            }));
+        }
+    });
+    let old = HashMap::new();
+    let ready = scroll::NewRow::put(&list, &group.widget, row, Some(child), &old);
+    group.container().put(&button.widget, 0., 0.);
+    place(group.container(), &button.widget, child.rect);
+    if let Some(row) = ready {
+        row.show();
+    }
+    assert_eq!(
+        first.get(),
+        Some((Ar::Button, Some((15., child.rect.y as f32))))
+    );
+    assert_eq!(group.widget.accessible_role(), Ar::ListItem);
+    assert_eq!(group.widget.first_child().as_ref(), Some(&button.widget));
+    assert_eq!(
+        list.child_transform(&group.widget)
+            .unwrap()
+            .to_translate()
+            .1,
+        72.
+    );
+    let extra = Label::new(Some("Later"));
+    group.container().put(&extra, 16., 24.);
+    assert_eq!(
+        button.widget.next_sibling().as_ref(),
+        Some(extra.upcast_ref::<Widget>())
+    );
+    list.remove(&group.widget);
+    assert!(scroll::NewRow::put(&list, &group.widget, row, None, &old).is_none());
+    assert_eq!(list.first_child().as_ref(), Some(&group.widget));
+}
+
+pub(super) fn siblings(parent: &Fixed, children: Vec<Widget>) -> HashMap<Fixed, native::Siblings> {
+    let mut group = native::Siblings::default();
+    for child in children {
+        group.push(child);
+    }
+    HashMap::from([(parent.clone(), group)])
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_single_child_keeps_sibling_storage_inline() {
+    let row = Fixed::new();
+    let button = Button::new();
+    row.put(&button, 0., 0.);
+    let mut order = siblings(&row, vec![button.clone().upcast()]);
+    let children = order.get_mut(&row).unwrap();
+    assert_eq!(children.tail.capacity(), 0);
+    let label = Label::new(None);
+    row.put(&label, 0., 0.);
+    children.push(label.clone().upcast());
+    assert_eq!(children.tail.as_slice(), [label.clone().upcast::<Widget>()]);
+    button.insert_after(&row, Some(&label));
+    native::restack(order, [], &gtk4::Overlay::new(), &Default::default());
+    assert_eq!(
+        row.first_child().as_ref(),
+        Some(button.upcast_ref::<Widget>())
+    );
+    assert_eq!(
+        button.next_sibling().as_ref(),
+        Some(label.upcast_ref::<Widget>())
+    );
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_desktop_roles_republish_a_retained_label() {
+    let mut controls = directory();
+    let item = controls.iter_mut().find(|c| c.name == "Express").unwrap();
+    let mut native = mount(item);
+    let label = gtk4::AccessibleProperty::Label;
+    let has_label = |w: &Widget| gtk4::test_accessible_has_property(w, label);
+    for title in ["Express", "Décembre 🚆", "عودة"] {
+        native.widget.reset_property(label);
+        assert!(!has_label(&native.widget));
+        item.name = title.to_owned();
+        item.meta.destructive = title == "Express";
+        item.state = if title == "عودة" {
+            state::SELECTED
+        } else {
+            0
+        };
+        assert!(native.reusable(item));
+        native.apply(item, 0, &mut Default::default());
+        assert!(has_label(&native.widget));
+        assert_eq!(native.widget.accessible_role(), Ar::TreeItem);
+        assert_eq!(
+            native.widget.has_css_class("destructive-action"),
+            title == "Express"
+        );
+        assert_eq!(
+            native.widget.has_css_class("suggested-action"),
+            title == "عودة"
+        );
+    }
+}

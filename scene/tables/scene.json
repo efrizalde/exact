@@ -1289,7 +1289,7 @@
       "from": [
         "Control:File"
       ],
-      "role": "none",
+      "role": "button",
       "drawn_by_role": true,
       "flags": [
         "pressable",
@@ -1875,6 +1875,10 @@
       "name": "PaintOrder",
       "rows": "stacking",
       "presented": true,
+      "raises_unless": {
+        "rank": 1,
+        "isolated": 0
+      },
       "key": [
         "node"
       ],
@@ -4218,6 +4222,9 @@
       "rows": "text_selections",
       "feature": "native",
       "presented": true,
+      "raises_unless": {
+        "enabled": 0
+      },
       "key": [
         "node"
       ],

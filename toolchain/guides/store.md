@@ -13,12 +13,15 @@ path of a directory outside the app. Use a fresh path under it for each
 export so you keep earlier inputs and receipts. Build from a known revision.
 
 The Android hybrid builder requires a JDK, an installed stable platform
-and `ANDROID_HOME`. Supply a launcher
-PNG for your own app. The initial Android product is an arm64 core app
-without a world renderer. Its `image` decodes raster files only: the
-build fails with `android-svg-image` when a reachable `image` names a
-literal `.svg` path under `assets/`. Use an inline `svg` or a PNG asset
-instead.
+and `ANDROID_HOME`. Supply a launcher PNG for your own app. The worker
+builds an arm64 core app and converts hyphens in the app ID to underscores.
+For an embedded game such as Plant Life, set up the hybrid builder's Vulkan
+shader tools. The worker packages the declared world, its renderer and
+its baked files. UI-only apps omit the renderer.
+
+Android `image` decodes raster files only. The build fails with
+`android-svg-image` when a reachable `image` names a literal `.svg`
+path under `assets/`. Use an inline `svg` or a PNG asset instead.
 
 ```sh
 out="$HOME/exact-release"
@@ -87,6 +90,10 @@ the store. Android checks the base module, 16 KiB alignment and matching
 native symbols. The linked manifest and bundle validation wait for export.
 iOS checks the archive path, bundle metadata, plan, launch data, icon,
 privacy manifest, executable, expected signing state and dSYM.
+Each purpose string in `app.json` under `apple.permissions` must match the
+app's `Info.plist` in the archive. If a dependency needs a purpose string
+without a local provider, include it in a signed archive and import it
+with [`ios-archive`](#prepare-on-a-mac). The string grants no access.
 The Mac publisher verifies the device platform, UUIDs, profile and signer.
 Both exports check the approved files again before signing. A successful
 plan leaves `signed` and `store_qualified` false.
@@ -115,6 +122,8 @@ exact release android --store-input "${out:?}/shop-module" \
 
 Keep `app.aab`, `symbols.zip`, the R8 mapping when present, and
 `receipt.json` together. Save `result.store.receipt_sha256` separately.
+For a game, `symbols.zip` contains both the host and renderer libraries.
+The receipt identifies their builds in `native` and `surface`, respectively.
 Native symbols and mappings can reveal implementation details. Give them
 only to the intended diagnostics service. Test the actual splits from
 [bundletool](https://developer.android.com/tools/bundletool) on a device.

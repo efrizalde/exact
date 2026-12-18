@@ -1,17 +1,17 @@
 import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { copyFile as copyDisk, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, writeFile as writeDisk } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
 import { assertNoPost } from '../post/tests/linked.mjs';
-import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-ledger.mjs';
+import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap, orderedMapHint } from './build-ledger.mjs';
 import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
 import { checkContent, commandsFrom } from '../dev/content.mjs';
-import { placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
+import { pageHeaders, placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
 
 assertBunVersion();
 const { rolldown } = await import('./bundler-pin.mjs');
@@ -95,20 +95,20 @@ export function assertNothingDescriptive(names, wasm) {
   if (wasm?.includes(DESCRIBED)) found.push('the data of a type\'s notes for tools (its marker)');
   assert.deepEqual(found, [], `a delivery holds the authoring description: ${found.join(', ')}; fix: call \`authoring::describe\` from a native program alone, and walk an \`Authored\` list in a delivery with a \`Listing\` that takes no name or shape`);
 }
-export function assertNoNames(wasm, names, held) {
+export function assertNoNames(wasm, names, held, toolchain = 'release') {
   const found = [...new Set(Object.values(names))].filter(name => name.length >= 4 && wasm.includes(Buffer.from(name))).sort();
-  const extra = found.find((name, i) => name !== held[i] && !held.includes(name));
-  let message = `delivery wasm names ${found.join(', ')} checked against the list ${held.join(', ')}. fix: remove stale entries from namesHeld and keep it sorted`;
-  if (extra) {
-    const at = wasm.indexOf(extra), end = at + Buffer.byteLength(extra);
+  const added = found.filter(name => !held.includes(name)), removed = held.filter(name => !found.includes(name)).sort();
+  let message = `Checked ${toolchain} Wasm against the list in namesHeld. Added ${JSON.stringify(added)}, removed ${JSON.stringify(removed)}.`;
+  if (added.length) {
+    const extra = added[0], at = wasm.indexOf(extra), end = at + Buffer.byteLength(extra);
     const boundary = /[\p{C}\p{Zl}\p{Zp}\uFFFD]/u;
     const left = wasm.toString('utf8', Math.max(0, at - 32), at).split(boundary).at(-1);
     const right = wasm.toString('utf8', end, end + 32).split(boundary)[0];
-    const match = `${JSON.stringify(extra)} at byte ${at}`;
-    message = left || right
-      ? `delivery wasm matched ${match} near ${JSON.stringify(left + extra + right)}. This can be a substring of game text. fix: reword a matching label or use data::shown for a diagnostic name`
-      : `delivery wasm holds names the sidecar owns: ${match}. fix: use data::shown for a type name`;
-  }
+    const match = `${JSON.stringify(extra)} at byte ${at}`, near = `${match} near ${JSON.stringify(left + extra + right)}.`;
+    if (/[_\p{ID_Start}]\p{ID_Continue}*::$/u.test(left)) message += ` ${near} This looks like a Rust path. fix: give custom looks a public name with Registrar::named_look or use data::shown for a diagnostic name`;
+    else if (left || right) message += ` ${near} This can be a substring of game text. fix: reword a matching label or use data::shown for a diagnostic name`;
+    else message += ` delivery wasm holds names the sidecar owns: ${match}. fix: use data::shown for a type name`;
+  } else message += ' fix: remove stale or duplicate entries from namesHeld and keep it sorted';
   assert.deepEqual(found, held, message);
 }
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::', HEARD_SET = /^<exact_game_audio::sound::heard::Heard>::set\b/;
@@ -118,8 +118,8 @@ export const frameComputeCommands = names => names.some(name => /(?:Registrar>?:
 export const wireMode = (source, reading) => source.replace(/const strict = .+; let offset = 0;/, `const strict = ${reading}, sizing = false, reading = ${reading}; let offset = 0;`).replace('function encode(value, shape, bytes)', reading ? 'function encode(value, shape, bytes)' : 'function encode(value, shape)');
 export const soundGate = (source, sounds, assets = false, embed = false, bridge = false, gamepad = false, osText = false) => `const SOUND = ${sounds}, ASSETS = ${assets}, EMBED = ${embed}, BRIDGE = ${bridge}, GAMEPAD = ${gamepad}, OS_TEXT = ${osText};\n${source}`;
 export function startEarly(html, say = reason => console.error(`the page's head is not read with confidence (${reason}), so its worker starts at open; fix: end what the head leaves open`), place = placeStart) {
-  assert(html.includes('<meta charset="utf-8">'), 'a page\'s HTML has no <meta charset="utf-8">; fix: begin it with one, which the start\'s head follows');
-  const { at, unsure } = place(html);
+  const { at, unsure, missingCharset } = place(html);
+  assert(!missingCharset, 'the page head has no <meta charset="utf-8"> as its first encoding declaration. Start the head with one UTF-8 declaration and remove duplicates.');
   if (unsure) return (say(unsure), html);
   return `${html.slice(0, at)}<link rel="modulepreload" href="./host.mjs"><script data-worker>{const s=document.currentScript,u=new URL('./worker.mjs',document.baseURI).href,w=s.worker=new Worker(u,{type:'module'});w.url=u;w.onerror=e=>{e.preventDefault();w.failed=e};const h=()=>{s.worker?.terminate();delete s.worker};s.end=()=>removeEventListener('pagehide',h);addEventListener('pagehide',h)}</script>${html.slice(at)}`;
 }
@@ -149,8 +149,8 @@ function floatFormattingHint(wasm, functions) {
 export function assertKindCeilings(kinds, allow = {}, wasm, functions = []) {
   const errors = [];
   for (const [kind, limit, hint] of [
-    ['ordered map', allow.ordered ?? 12_000, 'fix: replace the standard ordered map with the shared engine index'],
-    ['slice sort', allow.sort ?? 9_000, 'fix: check sort_unstable_by_key and sort_by_key. For small bounded lists, try ordered insertion or reuse a sorted index. Preserve tie order where required'],
+    ['ordered map', allow.ordered ?? 12_000, orderedMapHint],
+    ['slice sort', allow.sort ?? 9_000, 'fix: check sort_unstable_by_key and sort_by_key. Try exact_game_core::data::shared_sort_by with a comparator or shared_sort_by_key with a u64 key. Both preserve tie order. For small bounded lists, try ordered insertion or reuse a sorted index'],
     ['float formatting', allow.float ?? 0],
   ]) {
     const bytes = kinds[kind]?.bytes ?? 0;
@@ -518,7 +518,7 @@ export async function assertFreeSpace(destination, read = statfs, path = destina
   const where = checked === destination ? destination : `${destination} (checked ${checked})`;
   throw Object.assign(Error(`disk capacity for ${where} is ${Math.floor(gib * 100) / 100} GiB free, below the 15 GiB minimum. fix: free space on this volume and retry`), { name: 'DiskCapacityError' });
 }
-/** Serves a build; `seen` is told each path asked for. */
+export { pageHeaders };
 export function serve(port, root, seen = () => {}) {
   return Bun.serve({ port, hostname: '127.0.0.1', async fetch(request) {
     const pathname = decodeURIComponent(new URL(request.url).pathname), answered = await seen(pathname);
@@ -526,7 +526,7 @@ export function serve(port, root, seen = () => {}) {
     const file = servedFile(root, pathname);
     if (!file) return new Response('Forbidden', { status: 403 });
     const body = Bun.file(file); if (!await body.exists()) return new Response('Not found', { status: 404 });
-    return new Response(body, { headers: { 'Content-Type': ({ '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' })[extname(file)] ?? 'application/octet-stream' } });
+    return new Response(body, { headers: pageHeaders(body) });
   } });
 }
 /** Refuses protected output directories; all paths must already be canonical, and any .git entry counts. */
@@ -682,7 +682,7 @@ async function buildPage(argv, game, place) {
   const wasmImports = WebAssembly.Module.imports(module);
   if (game.osText) assert(wasmImports.every(i => i.module === 'exact_os_text' && ['shape_line', 'rasterize_glyph'].includes(i.name) && i.kind === 'function'), `osText wasm imports only exact_os_text::{shape_line, rasterize_glyph}, got ${JSON.stringify(wasmImports)}`);
   else assert.deepEqual(wasmImports, [], 'wasm has no imports');
-  if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
+  if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? [], toolchain.name);
   const frameRate = development || game.frameRate;
   const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : []), ...(game.devices ? ['devices'] : []), ...(game.pointerLock || game.wheel ? ['pointerLock'] : []), ...(development && game.looks ? ['looks'] : []), ...(development ? ['development'] : []), ...(frameRate ? ['frames'] : [])]);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
@@ -851,7 +851,7 @@ async function buildPage(argv, game, place) {
 }
 
 if (import.meta.main) {
-  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check [--store]] [--webgpu hardware|software] [--bytes] [--record [--record-allowance bytes "reason"]] [--serve]`);
+  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly-YYYY-MM-DD|nightly] [--check [--store]] [--webgpu hardware|software] [--bytes] [--record [--record-allowance bytes "reason"]] [--serve]\nRelease builds default to --toolchain ${NIGHTLY} unless EXACT_GAME_WEB_TOOLCHAIN is set.\n--toolchain nightly selects Rust's rolling nightly.`);
   else {
     const { game, dist } = await build();
     if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);

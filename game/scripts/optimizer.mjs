@@ -5,37 +5,40 @@ import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const OPTIMIZER_VERSION = 'wasm-opt version 133 (version_133)';
+const VERSION = 133;
+const TAG = `version_${VERSION}`;
+export const OPTIMIZER_VERSION = `wasm-opt version ${VERSION} (${TAG})`;
 export function assertOptimizerVersion(version) {
-  assert.equal(version.trim(), OPTIMIZER_VERSION, 'delivery optimizer version differs; fix: install wasm-opt 133');
+  assert.equal(version.trim(), OPTIMIZER_VERSION, `delivery optimizer version differs; fix: install wasm-opt ${VERSION}`);
 }
-// The optimizer is the release's own binary, held by content: a version line is what
-// a program calls itself, and a binary on PATH is the machine's. A row is a platform's
-// archive on the release page, with the SHA-256 of the archive and of each file the
-// optimizer runs from. A platform gains a row from the release's checksum file and
-// the files of its unpacked archive.
-const RELEASE = 'https://github.com/WebAssembly/binaryen/releases/download/version_133';
+// Take the archive checksum from the release and hash each runtime file in that verified archive.
+const RELEASE = `https://github.com/WebAssembly/binaryen/releases/download/${TAG}`;
+function pin(target, archiveHash, executable, executableHash, libraries = {}) {
+  const archive = [`binaryen-${TAG}-${target}.tar.gz`, archiveHash];
+  return { archive, executable, files: { [executable]: executableHash, ...libraries } };
+}
 export const OPTIMIZERS = {
-  'linux-x64': {
-    archive: ['binaryen-version_133-x86_64-linux.tar.gz', '2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489'],
-    files: { 'bin/wasm-opt': '8f25e9fd5db0fc5f210003aaa432922feb2e52d309e430def2f929e34da9466b' },
-  },
-  'darwin-arm64': {
-    archive: ['binaryen-version_133-arm64-macos.tar.gz', 'ad66da82ac13f163e424b1643f16c6dfcccc98b5966296b43e52d3cab04f84a8'],
-    files: {
-      'bin/wasm-opt': '81041e09f332df94db1c2009a64d8f3b85f0431a2c920ccd014d3ceebb343402',
-      'lib/libbinaryen.dylib': '61055e190d84d5db6d1dec63456e0c24dad324ecfd4d2e23740dca217ed89e5a',
-    },
-  },
+  'linux-x64': pin(
+    'x86_64-linux', '2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489',
+    'bin/wasm-opt', '8f25e9fd5db0fc5f210003aaa432922feb2e52d309e430def2f929e34da9466b',
+  ),
+  'darwin-arm64': pin(
+    'arm64-macos', 'ad66da82ac13f163e424b1643f16c6dfcccc98b5966296b43e52d3cab04f84a8',
+    'bin/wasm-opt', '81041e09f332df94db1c2009a64d8f3b85f0431a2c920ccd014d3ceebb343402',
+    { 'lib/libbinaryen.dylib': '61055e190d84d5db6d1dec63456e0c24dad324ecfd4d2e23740dca217ed89e5a' },
+  ),
+  'win32-x64': pin(
+    'x86_64-windows', '17a2cbeac6b5693c5fbafab3838d3c65fd9c1eb38b05f5baec6c657e8c84995b',
+    'bin/wasm-opt.exe', '4217d75f81cf33c4032d82b5d531120069af1a4b43eb7737977bdb2c99a8f4ba',
+  ),
 };
 const INSTALL = 'bun game/scripts/optimizer.mjs --install';
 const HOST = `${process.platform}-${process.arch}`;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-/** Where the pinned optimizer is kept: the directory `EXACT3_BINARYEN` names, or the machine's cache. */
-export const optimizerHome = (env = process.env) => env.EXACT3_BINARYEN ?? join(homedir(), '.cache/exact3/binaryen/version_133');
+export const optimizerHome = (env = process.env) => env.EXACT3_BINARYEN ?? join(homedir(), '.cache/exact3/binaryen', TAG);
 function pinned(platform) {
   const row = OPTIMIZERS[platform];
   assert(row, `no pinned delivery optimizer for ${platform}; fix: add its archive and file hashes to OPTIMIZERS in game/scripts/optimizer.mjs`);
@@ -43,14 +46,15 @@ function pinned(platform) {
 }
 /** The environment the optimizer runs in: the caller's, without the variables that tell the loader to find its library elsewhere or to load another, which would run code that was not hashed. */
 export const optimizerEnv = (env = process.env) => ({ ...Object.fromEntries(Object.entries(env).filter(([name]) => !/^(DYLD_|LD_)/.test(name))), BINARYEN_CORES: '6' });
-/** The pinned optimizer's path, once each file it runs from is held to its hash: read at every call, so a file replaced since the last is seen. An absent file or another program is refused, naming the install. */
+// Recheck every file on each call so a replacement cannot inherit an earlier check.
 export async function resolveOptimizer(home = optimizerHome(), platform = HOST) {
-  for (const [file, hash] of Object.entries(pinned(platform).files)) {
+  const { executable, files } = pinned(platform);
+  for (const [file, hash] of Object.entries(files)) {
     const bytes = await readFile(join(home, file)).catch(() => null);
     assert(bytes, `the delivery optimizer is not installed (no ${join(home, file)}); fix: ${INSTALL}`);
     assert.equal(sha256(bytes), hash, `${join(home, file)} is not the pinned delivery optimizer; fix: ${INSTALL}`);
   }
-  const path = join(home, 'bin/wasm-opt');
+  const path = join(home, executable);
   assertOptimizerVersion(execFileSync(path, ['--version'], { encoding: 'utf8', env: optimizerEnv() }));
   return path;
 }
@@ -75,7 +79,7 @@ export async function publishOptimizer(staging, home, platform = HOST) {
 }
 /** Fetches the release's archive, holds it to its hash before anything is unpacked, and puts the optimizer in place whole. */
 export async function installOptimizer(home = optimizerHome(), platform = HOST, fetched = fetch) {
-  const { archive: [name, hash] } = pinned(platform);
+  const { archive: [name, hash], files } = pinned(platform);
   // An installation that holds is left alone: a build may be running from it.
   const held = await resolveOptimizer(home, platform).catch(() => null);
   if (held) return held;
@@ -87,29 +91,32 @@ export async function installOptimizer(home = optimizerHome(), platform = HOST, 
   const staging = await mkdtemp(`${home}.staging-`);
   try {
     await writeFile(join(staging, name), bytes);
-    execFileSync('tar', ['-xzf', name, '--strip-components', '1'], { cwd: staging });
+    const members = Object.keys(files).map(file => `binaryen-${TAG}/${file}`);
+    execFileSync('tar', ['-xzf', name, '--strip-components', '1', ...members], { cwd: staging });
     await rm(join(staging, name));
     await resolveOptimizer(staging, platform);
-    await publishOptimizer(staging, home, platform);
+    return await publishOptimizer(staging, home, platform);
   } finally {
     await rm(staging, { recursive: true, force: true });
     await rm(`${staging}.replaced`, { recursive: true, force: true });
   }
-  return resolveOptimizer(home, platform);
 }
 async function runOptimizer(path) {
-  const child = Bun.spawn([await resolveOptimizer(), path, '-Oz', '--converge', '-g', '--reorder-functions-by-name',
-    '--one-caller-inline-max-function-size=16', '--enable-bulk-memory', '--enable-sign-ext',
-    '--enable-nontrapping-float-to-int', '-o', '-'], { stdout: 'pipe', stderr: 'pipe', env: optimizerEnv() });
-  const [bytes, error] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text()]);
-  assert.equal(await child.exited, 0, `delivery optimization failed: ${error.trim()}; fix: use valid Wasm with the pinned optimizer`);
-  return Buffer.from(bytes);
+  // Binaryen opens named outputs in binary mode. Windows stdout can translate LF to CRLF.
+  const dir = process.platform === 'win32' ? await mkdtemp(join(tmpdir(), 'wasm-opt-')) : null;
+  try {
+    const output = dir ? join(dir, 'optimized.wasm') : '-';
+    const child = Bun.spawn([await resolveOptimizer(), path, '-Oz', '--converge', '-g', '--reorder-functions-by-name',
+      '--one-caller-inline-max-function-size=16', '--enable-bulk-memory', '--enable-sign-ext',
+      '--enable-nontrapping-float-to-int', '-o', output], { stdout: 'pipe', stderr: 'pipe', env: optimizerEnv() });
+    const [bytes, error] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text()]);
+    assert.equal(await child.exited, 0, `delivery optimization failed: ${error.trim()}; fix: use valid Wasm with the pinned optimizer`);
+    return dir ? await readFile(output) : Buffer.from(bytes);
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
 }
-/**
- * A build's own copy of a compiled module, removed when the process ends. Cargo's path for a target is shared by every
- * build of it, and another build may replace the file between this build's readings: what a build inspects, optimizes
- * and delivers is then one reading.
- */
+// Another build can replace Cargo's output between inspection, optimization and delivery.
 export async function ownCopy(path) {
   const own = `${path}.${process.pid}.own`;
   await copyFile(path, own);

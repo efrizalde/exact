@@ -222,13 +222,14 @@ pub(crate) fn handler(
     h: &exact_plan::HandlersRow,
     press: String,
 ) -> Result<String, String> {
-    let Some(name) = plan.view_event_name(h) else {
+    let Some((name, bound)) = plan.view_event(h) else {
         return Ok(press);
     };
     let params = plan
         .action(h.action)
         .params
         .iter()
+        .skip(bound.len as usize)
         .map(|id| shape(plan, plan.param(id).ty, 0))
         .collect::<Result<Vec<_>, _>>()?;
     let schema = crate::sanitize::escape_inline_script(&serde_json::json!(params).to_string());

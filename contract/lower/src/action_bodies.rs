@@ -91,7 +91,7 @@ fn compact(plan: &mut Plan) {
             .extend_from_slice(&writes[w.start as usize..(w.start + w.len) as usize]);
         w.start = start;
     }
-    let code = std::mem::take(&mut plan.code);
+    let code = std::mem::take(plan.code_mut());
     let mut bytes = Vec::new();
     let mut offsets = HashMap::new();
     plan.each_code_mut(&mut |c| {
@@ -103,5 +103,5 @@ fn compact(plan: &mut Plan) {
             });
         }
     });
-    plan.code = bytes.into();
+    plan.replace_code(bytes);
 }

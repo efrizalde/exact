@@ -76,6 +76,44 @@ fn splice_keeps_adjacent_created_subtrees_together() {
 }
 
 #[test]
+fn splice_regions_preserve_moves_and_visit_only_displaced_rows() {
+    let item = |n| Item {
+        node: Node {
+            node: n,
+            ..Node::default()
+        },
+        children: vec![n + 100],
+    };
+    let mut held: Vec<_> = (0..10).map(item).collect();
+    let mut fresh: Vec<_> = (10..13)
+        .map(|n| Fresh {
+            id: SlotId::initial(n),
+            item: item(n),
+        })
+        .collect();
+    // Swap two disjoint subtrees across an insertion and a deletion that cancel.
+    // A deeper insertion shares its position with the following replacement.
+    let splices = [
+        Splice::new(1, 2, 1, vec![Slot::Held(7..8)]),
+        Splice::new(3, 3, 2, vec![Slot::Fresh(0..1)]),
+        Splice::new(3, 4, 1, vec![Slot::Fresh(1..2)]),
+        Splice::new(5, 6, 1, vec![]),
+        Splice::new(7, 8, 1, vec![Slot::Held(1..2)]),
+        Splice::new(9, 9, 1, vec![Slot::Fresh(2..3)]),
+    ];
+    let (placed, visits) = install_splices(&mut held, &mut fresh, &splices);
+    assert_eq!(placed, [10, 11, 12].map(SlotId::initial));
+    assert_eq!(visits.collect::<Vec<_>>(), [1, 3, 4, 5, 7, 9, 10]);
+    assert_eq!(held, [0, 7, 2, 10, 11, 4, 6, 1, 8, 12, 9].map(item));
+
+    let cut = Splice::new(1, 10, 1, vec![]);
+    let (placed, visits) = install_splices(&mut held, &mut [], &[cut]);
+    assert!(placed.is_empty());
+    assert_eq!(visits.collect::<Vec<_>>(), [1]);
+    assert_eq!(held, [0, 9].map(item));
+}
+
+#[test]
 fn splice_merges_edits_with_created_runs_in_preorder() {
     let item = |node| Item {
         node: Node {

@@ -120,6 +120,8 @@ pub enum Provider {
     TimedQueries,
     #[cfg(feature = "account")]
     Account,
+    #[cfg(all(feature = "account", feature = "script"))]
+    AccountScript,
     #[cfg(feature = "account")]
     AccountCommands,
     #[cfg(feature = "script")]
@@ -1419,9 +1421,7 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         #[cfg(feature = "queries")]
         Some(Payload::Queries(r)) => live::encode(&mut body, r, plan)?,
         #[cfg(feature = "script")]
-        Some(Payload::DeviceScript(bytes, module)) => {
-            script::encode_bytes(&mut body, bytes, module)
-        }
+        Some(Payload::DeviceScript(bytes, code)) => script::pack(&mut body, bytes, code),
         Some(Payload::Device(bytes)) => body.extend_from_slice(bytes),
         #[cfg(feature = "account")]
         Some(Payload::Account(account)) => account.encode(&mut body)?,

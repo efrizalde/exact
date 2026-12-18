@@ -288,6 +288,15 @@ component LoginScreen:
     );
     assert_eq!(cold.url(), "/login?next=%2Fnotes%2F42%23sec");
 
+    let mut replacement = plan.clone();
+    replacement.code_mut().resize(64 * 1024, 0);
+    let paged =
+        Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&replacement.encode()).unwrap();
+    let mut updated = CoreEngine::new(paged, 3, inputs()).unwrap();
+    assert!(updated.plan().is_code_paged());
+    assert_eq!(updated.open("/notes/42#sec").unwrap(), cold.url());
+    assert!(!updated.plan().is_code_materialized());
+
     // 2. Signed-out in-app push redirects to /login; signed-in push mounts /notes/42;
     //    then setting `locked = true` (compound predicate!) reactively evicts to /login!
     let mut engine = CoreEngine::new(&plan, 2, inputs()).unwrap();

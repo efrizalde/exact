@@ -61,7 +61,7 @@ final class SceneScroll: SceneScrollBase {
     return super.focusItems(in: rect)
   }
 }
-final class SceneControl: UIControl {
+final class SceneControl: SceneControlBase {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
     refreshGradient(self as UIView)
@@ -254,7 +254,10 @@ extension SessionView {
         return rect
       }
       let bottom = parent.bounds.height
-      let edge = rect.maxY == bottom - parent.safeAreaInsets.bottom ? bottom : rect.maxY
+      // At 3x, adding the snapped origin and height can round differently
+      // from subtracting the safe inset, even at the same physical pixel.
+      let safeBottom = bottom - parent.safeAreaInsets.bottom
+      let edge = abs(rect.maxY - safeBottom) <= bottom.ulp ? bottom : rect.maxY
       return CGRect(x: rect.minX, y: 0, width: rect.width, height: edge)
     }
 

@@ -79,7 +79,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   response headers are refused. The DOM is depth-checked before conversion.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
-  headings `h1` through `h6` and `pre`,
+  headings `h1` through `h6`, `pre`, `fieldset` and `legend`,
   inline display for `span a code` and the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
@@ -340,6 +340,23 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,
   including an out-of-flow box, separates runs. Runs made entirely of document
   whitespace are suppressed.
+- **Fieldset baselines.** A flex or grid item can be a `fieldset` with
+  one in-flow block `legend`. Both boxes have automatic preferred sizes,
+  static positioning and the container's writing mode and direction.
+  The fieldset can override its inline minimum. The legend has zero
+  margins. Both boxes contain only the empty inline-block lines described
+  under forced breaks, with each atom aligned to the baseline. These checks
+  require a stable document with no script edits.
+
+  The fieldset defaults to a 2 px groove border, 2 px inline margins,
+  0.75 em inline padding, 0.35 em and 0.625 em block padding and a
+  min-content inline minimum. The legend has 2 px inline padding.
+  Selectors and the checker see document order. Layout places the legend
+  over the block-start border and takes both baselines from the remaining
+  content. With a 20 px legend, a 10 px border and 10 px padding, the
+  first line starts 30 px from the fieldset's block-start edge.
+  [HTML §15.3.12](https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements) ·
+  [CSS Align 3 §9](https://www.w3.org/TR/css-align-3/#baseline-rules)
 - **Vertical baseline alignment.** The inherited `text-orientation: sideways`
   uses the alphabetic baseline without changing the writing mode or direction.
   Verify Ahem before measuring the ascent. In a vertical grid, a missing
