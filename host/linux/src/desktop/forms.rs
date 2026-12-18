@@ -1,5 +1,7 @@
 //! One native menu item per displayed option (LLP 1231.000 D22).
 use super::*;
+pub(super) mod files;
+pub(super) mod picker;
 use exact_core_engine::forms::Choices;
 use gtk4::{DropDown, ListItem, SignalListItemFactory, StringList};
 use std::sync::Arc;

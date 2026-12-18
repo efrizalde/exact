@@ -18,7 +18,7 @@ mod work;
 
 pub use account::{account_value, outcome_value, state_name};
 pub use door::{
-    AccountDoor, AccountEngine, Directories, DoorCapability, DoorConfig, Opener, Phase,
+    AccountDoor, AccountEngine, Directories, DoorCapability, DoorConfig, Opener, Outbound, Phase,
 };
 pub use fence::{Engine, Fence, Fenced, FencedDirectory, FencedStore};
 pub use headers::fill;

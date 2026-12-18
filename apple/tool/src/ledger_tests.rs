@@ -171,7 +171,8 @@ fn stable_generated_source_names_reach_the_path_group() {
     assert_eq!(
         group(
             "literal string: exact3/generated/exact-kernel/schema.rs",
-            "/lib/catalogue.a(rust.o)"
+            "/lib/catalogue.a(rust.o)",
+            None,
         ),
         BUILD_PATHS
     );
@@ -202,6 +203,59 @@ fn transport_swift_is_counted_against_the_swift_ceiling() {
         compare(&recorded, &seed),
         ["hello swift: measured 5152 bytes exceeds ceiling 1024 bytes. Remove bytes."]
     );
+}
+
+#[test]
+fn product_module_swift_objects_are_attributed_under_swift() {
+    let map = b"# Object files:\n[ 1] /tmp/Plant_Life-1a2b3c.o\n[ 2] /tmp/ExactHost.o\n[ 3] /tmp/Clock.o\n# Symbols:\n0x0\t0x10\t[ 1] _$s10Plant_Life11AppDelegateC\n0x10\t0x8\t[ 1] _main\n0x18\t0x4\t[ 2] _$s10Foundation3URLV\n0x1c\t0x10\t[ 2] _$s5Notes13SceneDelegateC\n0x2c\t0x4\t[ 2] _$s12_Concurrency4TaskV13SceneDelegateC\n0x30\t0x4\t[ 3] _exact_clock_now\n";
+    let measured = of_link_map(map, 64).unwrap();
+    assert_eq!(measured["swift:Plant_Life"], 24);
+    assert_eq!(measured["swift:Notes"], 24);
+    assert_eq!(measured["object:Clock.o"], 4);
+    assert_eq!(components(&measured)["swift"], 48);
+
+    // An app literally named ExactHost still overrides an earlier foreign symbol in ExactHost.o.
+    let exact_host_map = b"# Object files:\n[ 1] /tmp/ExactHost.o\n# Symbols:\n0x0\t0x4\t[ 1] _$s10Foundation3URLV\n0x4\t0x10\t[ 1] _$s9ExactHost13SceneDelegateC\n";
+    let exact_host = of_link_map(exact_host_map, 32).unwrap();
+    assert_eq!(exact_host["swift:ExactHost"], 20);
+
+    // Substring collisions in object paths (`ExactHelloKit`, `compiler_builtins`) must not
+    // override confirmed standalone Swift ownership, while genuine archives stay Rust.
+    let edge_map = b"# Object files:\n[ 1] /tmp/ExactHelloKit-1.o\n[ 2] /tmp/compiler_builtins-1.o\n[ 3] /tmp/Clock.o\n[ 4] /tmp/libcompiler_builtins-abc.rlib(compiler_builtins-abc.o)\n# Symbols:\n0x0\t0x10\t[ 1] _$s13ExactHelloKit11AppDelegateC\n0x10\t0x8\t[ 1] _main\n0x18\t0x10\t[ 2] _$s17compiler_builtins11AppDelegateC\n0x28\t0x8\t[ 2] _main\n0x30\t0x4\t[ 3] _exact_clock_now\n0x34\t0x6\t[ 4] ___muloti4\n";
+    let edges = of_link_map(edge_map, 64).unwrap();
+    assert_eq!(edges["swift:ExactHelloKit"], 24);
+    assert_eq!(edges["swift:compiler_builtins"], 24);
+    assert_eq!(edges["object:Clock.o"], 4);
+    assert_eq!(edges["rust:compiler_builtins"], 6);
+    assert_eq!(components(&edges)["swift"], 48);
+
+    // Explicit app module from Info.plist attributes Unicode Swift objects without Punycode parsing.
+    let unicode_map = "# Object files:\n[ 1] /tmp/Café-1.o\n# Symbols:\n0x0\t0x10\t[ 1] _$s007Caf_dma11AppDelegateCN\n0x10\t0x8\t[ 1] _main\n".as_bytes();
+    let unicode = of_link_map_for_module(unicode_map, 32, Some("Café")).unwrap();
+    assert_eq!(unicode["swift:Café"], 24);
+
+    // A "Clock" app with a separate C Clock.o must keep C symbols on object:Clock.o (R7).
+    let clock_map = b"# Object files:\n[ 1] /tmp/Clock-1.o\n[ 2] /tmp/Clock.o\n# Symbols:\n0x0\t0x10\t[ 1] _$s5Clock11AppDelegateCN\n0x10\t0x4\t[ 2] _exact_process_start\n";
+    let clock = of_link_map_for_module(clock_map, 20, Some("Clock")).unwrap();
+    assert_eq!(clock["swift:Clock"], 16);
+    assert_eq!(clock["object:Clock.o"], 4);
+    assert_eq!(components(&clock)["swift"], 16);
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("Clock.app");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("Info.plist"),
+        "<plist><dict><key>UISceneDelegateClassName</key><string>Clock.SceneDelegate</string></dict></plist>",
+    )
+    .unwrap();
+    let exe_path = bundle.join("Clock");
+    std::fs::write(&exe_path, [0u8; 20]).unwrap();
+    let map_path = dir.path().join("link.map");
+    std::fs::write(&map_path, clock_map).unwrap();
+    let from_bundle = of_bundle(&map_path, &bundle, &exe_path).unwrap();
+    assert_eq!(from_bundle["swift:Clock"], 16);
+    assert_eq!(from_bundle["object:Clock.o"], 4);
 }
 
 /// A link map of the linker's shape with `symbols` live and one symbol dead-stripped.
@@ -366,7 +420,11 @@ fn another_crates_symbol_is_charged_on_evidence_and_never_for_a_name() {
         "__RINvNtCsddJKuop4qyB_4core3mem7size_ofNtNvNtCs4K7WHyT7ZMf_10serde_json3map3get5StateECs8ROk3KD5bLw_10exact_core",
     ] {
         let named = seeded(20, symbol);
-        assert_eq!(named.crates, held("json-parser", "serde_json", [0, 0, 20]), "{symbol}");
+        assert_eq!(
+            named.crates,
+            held("json-parser", "serde_json", [0, 0, 20]),
+            "{symbol}"
+        );
         assert_eq!(named.findings(), Vec::<String>::new(), "{symbol}");
     }
     // The evidence: a generic instantiated over a forbidden crate's function, over its
@@ -377,10 +435,16 @@ fn another_crates_symbol_is_charged_on_evidence_and_never_for_a_name() {
         "__RNvYNCNvNtCs4K7WHyT7ZMf_10serde_json3map3get0INtNtNtCsddJKuop4qyB_4core3ops8function6FnOnceuE9call_once",
     ] {
         let over = seeded(20, symbol);
-        assert_eq!(over.crates, held("json-parser", "serde_json", [0, 20, 0]), "{symbol}");
+        assert_eq!(
+            over.crates,
+            held("json-parser", "serde_json", [0, 20, 0]),
+            "{symbol}"
+        );
         assert_eq!(
             over.findings(),
-            ["contribution of json-parser: symbols instantiated over serde_json's functions hold 20 B"],
+            [
+                "contribution of json-parser: symbols instantiated over serde_json's functions hold 20 B"
+            ],
             "{symbol}"
         );
         assert_eq!(over.named_only(), Vec::<String>::new(), "{symbol}");
@@ -394,7 +458,9 @@ fn a_rust_symbol_the_gate_cannot_read_refuses_the_link() {
     let unread = seeded(16, "__RNvCs5_12exact_");
     assert_eq!(
         unread.findings(),
-        ["unread: 1 Rust symbols holding 16 B have names the gate cannot read, the first __RNvCs5_12exact_"]
+        [
+            "unread: 1 Rust symbols holding 16 B have names the gate cannot read, the first __RNvCs5_12exact_"
+        ]
     );
     let legacy = seeded(
         16,

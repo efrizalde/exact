@@ -31,7 +31,7 @@ pub use code::{
     resource_evaluation_order, ClipboardSite,
 };
 mod code;
-#[cfg(exact_host_appkit)]
+#[cfg(any(exact_host_appkit, exact_key_routes))]
 pub use code::bubbling_keys;
 pub use code::{
     active_press_cue, binding_closed_values, binding_literal_value, closed_string_words,
@@ -77,7 +77,7 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, Site,
+    needs_clips, needs_date_picker, Site,
 };
 pub use sites::{button_size, button_sizes, measured_button_style};
 pub mod visibility;
@@ -315,6 +315,7 @@ impl Links {
     ) -> impl Fn(&str) -> Option<Lower> {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
+        let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
         move |key| {
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
@@ -323,6 +324,9 @@ impl Links {
             {
                 return Some(Lower::Metadata);
             }
+            let selected = SELECT & self.property_mask;
+            let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
+            let terminal = self.style_column == Some(StyleColumn::Terminal);
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
@@ -338,51 +342,28 @@ impl Links {
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| self.wake_lookup(host, key))
                 .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
+                .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && matches!(key,
                         "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"
-                        | "command.stopPropagation" | "timers.wait.2"))
+                        | "timers.wait.2"))
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| {
-                    (SELECT & self.property_mask & HOST_COMMANDS != 0
+                    (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL"))
-                            || (appkit && key == "command.selectText")
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText"))
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
-                .or_else(|| {
-                    (SELECT & self.property_mask & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY)
-                        .then_some(Lower::Metadata)
-                })
-                .or_else(|| {
-                    (self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key))
-                        .then_some(Lower::Metadata)
-                })
-                .or_else(|| {
-                    (self.style_column == Some(StyleColumn::Terminal))
-                        .then(|| terminal::lookup(key))
-                        .flatten()
-                })
-                .or_else(|| {
-                    if SELECT & LISTS != 0 && self.property_mask & LISTS != 0 {
-                        lists::lookup(key)
-                    } else {
-                        None
-                    }
-                })
+                .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
+                .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
+                .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())
+                .or_else(|| (selected & LISTS != 0).then(|| lists::lookup(key)).flatten())
                 .or_else(|| theme::lookup_extra::<SELECT>(self, key))
-                .or_else(|| {
-                    (SELECT & self.property_mask & HIDDEN_TEXT != 0
-                        && key == support::VISIBILITY_KEY)
-                        .then_some(Lower::Metadata)
-                })
+                .or_else(|| metadata(selected & HIDDEN_TEXT != 0 && key == support::VISIBILITY_KEY))
                 // A row with no unit is in the table of the links that select it.
-                .or_else(|| {
-                    support::unread_key::<SELECT>(self.property_mask, key)
-                        .then_some(Lower::Metadata)
-                })
+                .or_else(|| metadata(support::unread_key::<SELECT>(self.property_mask, key)))
         }
     }
 

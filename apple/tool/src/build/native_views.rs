@@ -30,7 +30,8 @@ pub const NATIVE_VIEW_HOOKS: &str = "\
 @MainActor @inline(__always) func isNativeViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneNativeViewContainer }\n\
 @MainActor @inline(__always) func retireNativeView(_ view: SessionView, _ child: UIView) { view.retireNativeViewChild(child) }\n\
 @MainActor @inline(__always) func disposeNativeViews(_ view: SessionView) { view.disposeAllNativeViews() }\n\
-@MainActor @inline(__always) func resetRecycledNativeView(_ view: SessionView, _ child: UIView) { view.resetRecycledNativeViewChild(child) }\n";
+@MainActor @inline(__always) func resetRecycledNativeView(_ view: SessionView, _ child: UIView) { view.resetRecycledNativeViewChild(child) }\n\
+@MainActor @inline(__always) func syncNativeAccessoryMaskHook(_: SessionView, _ view: UIView, _ adopted: Bool) -> Bool { guard let box = view as? SceneNativeViewContainer else { return false }; box.setAccessoryAdopted(adopted); return true }\n";
 
 /// Exercise the production graph for a simulator slice.
 #[cfg(test)]

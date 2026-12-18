@@ -520,10 +520,11 @@ fn run_lines(
                 value,
                 ..
             } => {
-                let Answer::TestValue(result) = call(client, Op::TestValue(name.clone()))? else {
-                    return Err("the session did not return a test value".into());
+                let request = crate::test_value::request(name, *comparison, value)?;
+                let Answer::TestMatches(result) = call(client, request)? else {
+                    return Err("the session did not return a state assertion".into());
                 };
-                if let Err(why) = crate::test_value::check(result, *comparison, value) {
+                if let Err(why) = result {
                     assertions.push(format!("state {name}: {why}"));
                 }
             }
@@ -587,10 +588,7 @@ fn run_lines(
             }
             Step::ExpectText { target, value, .. } => match find(client, target)? {
                 Some(node) => {
-                    let actual = match call(client, Op::Sync(Question::Text { node }))? {
-                        Answer::Answered(Answered::Texts(text)) => text.join(" "),
-                        _ => return Err(format!("could not read text for {target:?}")),
-                    };
+                    let actual = read_text(client, node, target)?;
                     if actual != *value {
                         assertions.push(format!(
                             "expected text {target:?} to be {value:?}, got Some({actual:?})"
@@ -696,6 +694,13 @@ fn call(client: &Client, op: Op) -> Result<Answer, String> {
     client.call(op).map_err(|refusal| refusal.message)
 }
 
+fn read_text(client: &Client, node: u32, target: &str) -> Result<String, String> {
+    match call(client, Op::Sync(Question::Text { node }))? {
+        Answer::Answered(Answered::Texts(parts)) => Ok(parts.concat()),
+        _ => Err(format!("could not read text for {target:?}")),
+    }
+}
+
 fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
     let question = Question::Find {
         test_id: target.into(),
@@ -795,10 +800,7 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
             let node = find(client, target)?
                 .ok_or_else(|| format!("the Contract test found no field {target:?}"))?;
             let text = if *append {
-                let current = match call(client, Op::Sync(Question::Text { node }))? {
-                    Answer::Answered(Answered::Texts(parts)) => parts.join(""),
-                    _ => return Err(format!("could not read field text for {target:?}")),
-                };
+                let current = read_text(client, node, target)?;
                 format!("{current}{text}")
             } else {
                 text.clone()

@@ -283,32 +283,32 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
         return Ok(format!("{}.value", field_view(flat)));
     }
     let owner = scope.owner(plan, d.owner)?;
-    let args = if d.owner.is_none() {
-        String::new()
-    } else if crate::routes::joined(plan) {
-        if crate::expr::indexed(plan) {
-            format!(
-                "items.slice({}),indices.slice({})",
-                owner.shift(),
-                owner.shift()
-            )
+    let functions = &plan.facts.derive_functions;
+    if d.owner.is_none() {
+        if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
+            functions.borrow_mut().entry(id).or_insert_with(|| {
+                format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}")
+            });
+            return Ok(format!("d{id}()"));
+        }
+    }
+    let joined = d.owner.is_some() && crate::routes::joined(plan);
+    let args = if joined {
+        let offset = owner.shift();
+        let slice = if offset == 0 {
+            String::new()
         } else {
-            format!("items.slice({})", owner.shift())
+            format!(".slice({offset})")
+        };
+        if crate::expr::indexed(plan) {
+            format!("items{slice},indices{slice}")
+        } else {
+            format!("items{slice}")
         }
     } else {
         owner.values(plan).join(",")
     };
-    if !plan.facts.derive_functions.borrow().contains_key(&id) {
-        if d.owner.is_none() {
-            if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
-                let definition = format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}");
-                plan.facts
-                    .derive_functions
-                    .borrow_mut()
-                    .insert(id, definition);
-                return Ok(format!("d{id}()"));
-            }
-        }
+    if !functions.borrow().contains_key(&id) {
         let mut declared = d.owner.map(|a| Scope::at_arm(plan, a)).unwrap_or_default();
         declared.turns = true;
         declared.derive_body = true;
@@ -318,11 +318,12 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
             || instructions(plan.code(d.body)).any(|i| {
                 i.is_ok_and(|i| i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32))
             });
-        let raw_body = crate::expr::lower(plan, d.body, &declared)?;
+        let mut raw_body = crate::expr::lower(plan, d.body, &declared)?;
+        let thunk = crate::expr::capture_thunk(plan, d);
         let trivial_tx = (plan.facts.tx_split || plan.facts.release_single_session)
             && !plan.facts.development
             && !d.unsettled
-            && !crate::expr::capture_thunk(plan, d)
+            && !thunk
             && instructions(plan.code(d.body)).all(|i| {
                 i.is_ok_and(|op| {
                     matches!(
@@ -339,43 +340,52 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
                     )
                 })
             });
-        let params = if d.owner.is_none() {
+        let params = if d.owner.is_some() {
+            crate::shapes::environment(plan, &declared).join(",")
+        } else {
             String::new()
-        } else if crate::routes::joined(plan) {
-            if crate::expr::indexed(plan) {
-                "items,indices".into()
-            } else {
-                "items".into()
-            }
-        } else {
-            declared.values(plan).join(",")
         };
-        let definition = if trivial_tx {
-            format!(
-                "function d{id}(k{}{params}){{{}return {raw_body};}}",
-                if params.is_empty() { "" } else { "," },
-                if d.owner.is_some() && crate::routes::joined(plan) {
-                    "const v=items[0];"
-                } else {
-                    ""
-                }
-            )
+        let comma = if params.is_empty() { "" } else { "," };
+        let mut definition = format!("function d{id}(k{comma}{params}){{");
+        if joined {
+            definition.push_str("const v=items[0];");
+        }
+        if trivial_tx {
+            definition.push_str(&format!("return {raw_body};"));
         } else {
-            let body =
-                if !crate::expr::capture_thunk(plan, d) && crate::resource::guarded(plan, None) {
-                    format!(
-                        "finite({raw_body},{})",
-                        crate::resource::quote(plan.str(d.name))
-                    )
-                } else {
-                    raw_body
-                };
+            // A plain row projection reads one value, even in a deeply nested scope.
+            let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
+            let direct = joined
+                && !thunk
+                && ops.next().is_some_and(|op| match op.op {
+                    Opcode::LoadItem | Opcode::LoadIndex => true,
+                    Opcode::LoadDerive => {
+                        page_derive(plan, op.args[0] as usize).is_none()
+                            && !lazy_input(plan, op.args[0] as u32)
+                    }
+                    _ => false,
+                })
+                && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
+            let deps = if direct {
+                definition.push_str(&format!("const $input={raw_body};"));
+                raw_body = "$input".into();
+                "[$input]".into()
+            } else {
+                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+            };
+            let body = if !thunk && crate::resource::guarded(plan, None) {
+                format!(
+                    "finite({raw_body},{})",
+                    crate::resource::quote(plan.str(d.name))
+                )
+            } else {
+                raw_body
+            };
             let body = if plan.facts.development {
                 format!("($work.derives[{id}]=($work.derives[{id}]||0)+1,{body})")
             } else {
                 body
             };
-            let deps = crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?);
             let locals = crate::active::access(plan, d.body, Opcode::LoadSlot)
                 .into_iter()
                 .filter_map(|slot| {
@@ -384,23 +394,12 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
                     Some(format!("const s{index}=routeLocal({index},k).value;"))
                 })
                 .collect::<String>();
-            format!(
-                "function d{id}(k{}{params}){{{}{locals}return derived({id},k,{deps},()=>{body});}}",
-                if params.is_empty() { "" } else { "," },
-                if d.owner.is_some() && crate::routes::joined(plan) {
-                    "const v=items[0];"
-                } else {
-                    ""
-                }
-            )
-        };
-        plan.facts
-            .derive_functions
-            .borrow_mut()
-            .insert(id, definition);
-    }
-    if d.owner.is_none() && plan.facts.tx_constant_derives.contains_key(&id) {
-        return Ok(format!("d{id}()"));
+            definition.push_str(&format!(
+                "{locals}return derived({id},k,{deps},()=>{body});"
+            ));
+        }
+        definition.push('}');
+        functions.borrow_mut().insert(id, definition);
     }
     Ok(format!(
         "d{id}({}{}{args})",

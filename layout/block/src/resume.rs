@@ -10,14 +10,6 @@ use exact_layout::*;
 const BASELINE_SCAN: usize = 16;
 
 #[inline]
-pub(crate) fn plain_align(a: GridAlignment) -> bool {
-    matches!(
-        a,
-        GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-    )
-}
-
-#[inline]
 fn plain_flow(s: &BoxStyle, space: &ConstraintSpace) -> bool {
     s.display == Display::Block
         && s.writing == Writing::default()

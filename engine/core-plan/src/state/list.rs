@@ -99,6 +99,8 @@ pub(crate) struct List {
     mounts: generations::Mounts,
     /// Pending native reorder drop for scroll-anchor preservation (`LLP 1215.004`).
     pending_reorder_drop: Option<(String, Option<String>)>,
+    /// An opening edge can cover consecutive clip movements before any velocity is known.
+    opening_reserve: Option<u8>,
     /// Discontinuous jumps use a smaller buffer until movement resumes (LLP 1250.001 D4).
     jump_buffer: Option<feedback::JumpBuffer>,
     /// Directional scroll lead multiplier (`[above_mult, below_mult]` in viewport units)
@@ -251,10 +253,7 @@ struct Patch {
 }
 struct RenderedChild {
     node: Node<Value>,
-    reads: BTreeSet<usize>,
-    style: Option<(usize, Rc<RowStyle>)>,
-    bytes: usize,
-    panels: Option<Rc<crate::tabs::Facts>>,
+    mount: Mounted,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -277,7 +276,7 @@ impl Realized {
         self.children
             .iter()
             .filter_map(|(_, prior, fresh)| match fresh {
-                Some(row) => row.panels.as_deref(),
+                Some(row) => row.mount.panels.as_deref(),
                 None => old.mounted[(*prior)?].panels.as_deref(),
             })
             .collect()
@@ -488,6 +487,7 @@ impl List {
             p.regions[site.region as usize]
                 .parent
                 .ok_or(Trap::Malformed { pc: 0 })?,
+            crate::AdmissionHost::CURRENT,
         )
         .map_err(|_| Trap::Malformed { pc: 0 })?;
         let index = SizeIndex::new(options.estimate).map_err(corrupt)?;
@@ -527,23 +527,19 @@ impl List {
             remeasure: false,
             mounts: Default::default(),
             pending_reorder_drop: None,
+            opening_reserve: None,
             jump_buffer: None,
             lead_mult: [1.0, 1.0],
             retain_at_bottom: false,
             #[cfg(test)]
             whole_invalidations: 0,
         };
+        list.read_follow(p, scope)?;
         list.replace(program, p, scope, false)?;
         list.fold();
         let mut nodes = Vec::new();
         for child in list.children()? {
-            let RenderedChild {
-                node,
-                reads,
-                style,
-                bytes,
-                panels,
-            } = list.render(
+            let row = list.render(
                 child,
                 program,
                 p,
@@ -553,23 +549,22 @@ impl List {
                 live,
                 limit.saturating_sub(list.bytes),
             )?;
-            list.body_reads.extend(&reads);
-            list.bytes = list.charge_row(list.bytes, bytes, limit)?;
-            nodes.push(node);
-            list.mounted.push(Mounted {
-                child,
-                slot: None,
-                reads,
-                style,
-                bytes,
-                panels,
-            });
+            list.body_reads.extend(&row.mount.reads);
+            list.bytes = list.charge_row(list.bytes, row.mount.bytes, limit)?;
+            nodes.push(row.node);
+            list.mounted.push(row.mount);
         }
         Ok((nodes, list))
     }
 
     fn reads_any(&self, cells: &BTreeSet<usize>) -> bool {
-        !self.subject.is_disjoint(cells) || self.body_reads_any(cells)
+        !self.subject.is_disjoint(cells)
+            || self
+                .options
+                .follow_reader
+                .as_ref()
+                .is_some_and(|r| !r.reads.is_disjoint(cells))
+            || self.body_reads_any(cells)
     }
 
     fn body_reads_any(&self, changed: &BTreeSet<usize>) -> bool {
@@ -579,10 +574,14 @@ impl List {
                 .any(|&cell| self.measured_reads.cells.get(cell as u64).is_some())
     }
 
-    /// Whether the list subscribes to `cell`: its subject, a mounted row or a measurement
-    /// reads it.
+    /// The owner, a mounted row or a measurement reads this cell.
     fn subscribes(&self, cell: usize) -> bool {
         self.subject.contains(&cell)
+            || self
+                .options
+                .follow_reader
+                .as_ref()
+                .is_some_and(|r| r.reads.contains(&cell))
             || self.body_reads.contains(&cell)
             || self.measured_reads.cells.get(cell as u64).is_some()
     }
@@ -613,9 +612,16 @@ impl List {
         if let Some(site) = site {
             next.site = site;
         }
-        let body_changed = enclosing_changed
-            || self.body_reads_any(changed)
+        if next.options.follow_reader.as_ref().is_some_and(|reader| {
+            change != EnclosingChange::Same
+                || !reader.reads.is_disjoint(changed)
+                || !writes.is_empty() && next.enclosing_reads(reader.reads.iter().copied(), writes)
+        }) {
+            next.read_follow(p, scope)?;
+        }
+        let refresh_all = enclosing_changed
             || !writes.is_empty() && next.enclosing_reads(self.body_cells(), writes);
+        let body_changed = refresh_all || self.body_reads_any(changed);
         let subject_changed = change == EnclosingChange::Membership
             || !self.subject.is_disjoint(changed)
             || !writes.is_empty() && next.enclosing_reads(self.subject.iter().copied(), writes);
@@ -633,9 +639,7 @@ impl List {
             next.replace(program, p, scope, body_changed)?
         } else {
             if body_changed {
-                if enclosing_changed
-                    || (!writes.is_empty() && next.enclosing_reads(self.body_cells(), writes))
-                {
+                if refresh_all {
                     next.invalidate(&mut self.index.borrow_mut())
                         .map_err(corrupt)?;
                 } else {
@@ -916,12 +920,9 @@ impl List {
             } else {
                 for (i, row) in &found.keyed {
                     if !exact_core_eval::equivalent(&self.row(*i).item, &row.item) {
-                        if self.zeroes.borrow().contains(&row.identity) {
-                            self.zeroes.borrow_mut().remove(&row.identity);
-                            self.revive(&mut index, &row.identity).map_err(corrupt)?;
-                        }
                         self.measured_reads.forget(*i);
-                        index.invalidate_row(&row.identity).map_err(corrupt)?;
+                        self.invalidate_row(&mut index, &row.identity)
+                            .map_err(corrupt)?;
                     }
                 }
             }
@@ -932,46 +933,26 @@ impl List {
             self.fresh = found.keyed;
             return Ok((ran, visits));
         }
+        // Fill gaps between fresh keys from the surviving runs. Without a
+        // reorder every retained item stands at its original index.
         let mut items = Vec::with_capacity(found.len);
-        if let Some(runs) = found.runs {
-            let mut keyed = found.keyed.into_iter().peekable();
-            let mut run_iter = runs.into_iter().peekable();
-            while items.len() < found.len {
-                let at = items.len();
-                if keyed.peek().is_some_and(|(i, _)| *i == at) {
-                    items.push(keyed.next().unwrap().1);
-                } else if let Some(&(old_s, new_s, len)) = run_iter.peek() {
-                    if new_s == at {
-                        for k in 0..len {
-                            items.push(self.row(old_s + k).clone());
-                        }
-                        visits += len as u64;
-                        run_iter.next();
-                    } else {
-                        unreachable!("unmatched index in runs");
-                    }
-                } else {
-                    unreachable!("unmatched tail in runs");
-                }
-            }
-        } else {
-            let mut copied_count = 0u64;
-            for (at, row) in found.keyed {
-                if items.len() < at {
-                    for i in items.len()..at {
-                        items.push(self.row(i).clone());
-                        copied_count += 1;
-                    }
-                }
+        let mut keyed = found.keyed.into_iter().peekable();
+        let mut runs = found.runs.map(Vec::into_iter);
+        while items.len() < found.len {
+            let at = items.len();
+            if let Some((_, row)) = keyed.next_if(|(i, _)| *i == at) {
                 items.push(row);
+                continue;
             }
-            if items.len() < found.len {
-                for i in items.len()..found.len {
-                    items.push(self.row(i).clone());
-                    copied_count += 1;
-                }
-            }
-            visits += copied_count;
+            let kept = if let Some(runs) = &mut runs {
+                let (old, new, len) = runs.next().expect("missing retained run");
+                assert_eq!(new, at);
+                old..old + len
+            } else {
+                at..keyed.peek().map_or(found.len, |(i, _)| *i)
+            };
+            visits += kept.len() as u64;
+            items.extend(kept.map(|i| self.row(i).clone()));
         }
         let keys = items.iter().map(|r| Rc::from(r.identity.as_str()));
         index
@@ -1004,34 +985,25 @@ impl List {
         if body_changed || (!prefix_same && !self.measured_reads.rows.is_empty()) {
             self.invalidate(&mut index).map_err(corrupt)?;
         } else if prefix_same {
-            for (i, new_row) in items.iter().enumerate().take(old_len) {
-                if !exact_core_eval::equivalent(&self.row(i).item, &new_row.item) {
-                    if self.zeroes.borrow().contains(&new_row.identity) {
-                        self.zeroes.borrow_mut().remove(&new_row.identity);
-                        self.revive(&mut index, &new_row.identity)
-                            .map_err(corrupt)?;
-                    }
+            for (i, row) in items.iter().enumerate().take(old_len) {
+                if !exact_core_eval::equivalent(&self.row(i).item, &row.item) {
                     self.measured_reads.forget(i);
-                    index.invalidate_row(&new_row.identity).map_err(corrupt)?;
+                    self.invalidate_row(&mut index, &row.identity)
+                        .map_err(corrupt)?;
                 }
             }
         } else {
-            let prev: alloc::collections::BTreeMap<&str, &Value> = (0..old_len)
-                .map(|i| {
-                    let r = self.row(i);
-                    (r.identity.as_str(), &r.item)
-                })
+            let previous: BTreeMap<_, _> = (0..old_len)
+                .map(|i| self.row(i))
+                .map(|r| (&r.identity, &r.item))
                 .collect();
-            for new_row in &items {
-                if let Some(old_item) = prev.get(new_row.identity.as_str()) {
-                    if !exact_core_eval::equivalent(old_item, &new_row.item) {
-                        if self.zeroes.borrow().contains(&new_row.identity) {
-                            self.zeroes.borrow_mut().remove(&new_row.identity);
-                            self.revive(&mut index, &new_row.identity)
-                                .map_err(corrupt)?;
-                        }
-                        index.invalidate_row(&new_row.identity).map_err(corrupt)?;
-                    }
+            for row in &items {
+                if previous
+                    .get(&row.identity)
+                    .is_some_and(|old| !exact_core_eval::equivalent(old, &row.item))
+                {
+                    self.invalidate_row(&mut index, &row.identity)
+                        .map_err(corrupt)?;
                 }
             }
         }
@@ -1241,7 +1213,7 @@ impl List {
             };
             let row = rendered
                 .as_ref()
-                .map_or_else(|| held.unwrap().bytes, |r| r.bytes);
+                .map_or_else(|| held.unwrap().bytes, |r| r.mount.bytes);
             bytes = self.charge_row(bytes, row, limit)?;
             children.push((child, prior, rendered));
         }
@@ -1323,14 +1295,7 @@ impl List {
                 }
                 rank += 1;
             }
-            let (reads, style, bytes, panels) = if let Some(RenderedChild {
-                node,
-                reads,
-                style,
-                bytes,
-                panels,
-            }) = fresh
-            {
+            let mounted = if let Some(RenderedChild { node, mount }) = fresh {
                 if let (Some(id), Child::Row(i)) = (slot, child) {
                     removed.push(address(&self.site.path, &self.row(i).identity));
                     updated.push((id, walk.subtree(turn, id).collect::<Vec<_>>()));
@@ -1346,7 +1311,7 @@ impl List {
                 });
                 turn.table_work()
                     .count(|c| c.rows_rendered += u64::from(matches!(child, Child::Row(_))));
-                (reads, style, bytes, panels)
+                Mounted { slot, ..mount }
             } else {
                 if let (Some(Child::Row(a)), Child::Row(b)) = (held.map(|m| m.child), child) {
                     if a != b || self.len() != old.len() {
@@ -1361,23 +1326,13 @@ impl List {
                         )?;
                     }
                 }
-                let held = held.unwrap();
-                (
-                    held.reads.clone(),
-                    held.style.clone(),
-                    held.bytes,
-                    held.panels.clone(),
-                )
+                Mounted {
+                    child,
+                    ..held.unwrap().clone()
+                }
             };
-            self.body_reads.extend(&reads);
-            self.mounted.push(Mounted {
-                child,
-                slot,
-                reads,
-                style,
-                bytes,
-                panels,
-            });
+            self.body_reads.extend(&mounted.reads);
+            self.mounted.push(mounted);
         }
         tree::place(
             turn,
@@ -1446,6 +1401,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 }
 
+#[cfg(test)]
+mod follow_tests;
 #[cfg(test)]
 mod revealed_tests;
 #[cfg(test)]

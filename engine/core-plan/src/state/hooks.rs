@@ -558,10 +558,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let stateful = self.state.as_ref().is_some();
         let next_styles = (SELECT & crate::MOUNTED_STYLE != 0)
             .then(|| crate::baked::mount_operands(&plan, links, stateful));
-        let next_paint = next_styles
-            .as_ref()
-            .and_then(|s| s.as_ref())
-            .and_then(|s| s.paint());
+        let styles = next_styles.as_ref().and_then(Option::as_deref);
+        let next_paint = styles.and_then(|s| s.paint());
         // Stateless boots do not keep a Sites table. Their static slot numbers
         // follow the same order as the declaration lookup used by paint.
         let paint_link = next_paint.and_then(|p| p.link_body.map(|link| (p, link)));
@@ -608,7 +606,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             exact_core::style_ir::StylePropId,
             Option<exact_core::style_ir::StyleOperand>,
         )> = Vec::new();
-        let mut dynamic: Vec<(SlotId, Field, Option<Value>)> = Vec::new();
+        let mut dynamic = Vec::new();
         let mut labels = Vec::new();
         for (slot, node_id, ctx) in &mounted_slots {
             let node = p.node(*node_id);
@@ -667,21 +665,26 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         Err(e) if e.refused() && field.unsets_on_refusal() => None,
                         v => Some(v.map_err(|e| format!("binding {}: {e:?}", b_id.0))?),
                     };
-                    let value = match links.theme {
-                        Some(t) => value.map(|v| (t.themed)(p, field, v)),
-                        None => value,
+                    let forms = if SELECT & crate::BOUND_STYLE != 0
+                        && self.core.declaration(*slot).is_none()
+                    {
+                        let paint = matches!(field, Field::HostStyle(_));
+                        links.styles.and_then(|u| u.prepare(p, &b, paint))
+                    } else {
+                        None
                     };
-                    dynamic.push((*slot, field, value));
+                    let value = match links.theme {
+                        Some(t) if forms.is_none() => value.map(|v| (t.themed)(p, field, v)),
+                        _ => value,
+                    };
+                    dynamic.push((*slot, field, value, forms));
                 }
             }
         }
-        let baked = next_styles
-            .as_ref()
-            .and_then(|s| s.as_ref())
-            .or(self.styles.as_ref())
-            .and_then(|s| s.values());
+        let baked = styles.and_then(|s| s.values());
         let columns = links.selected_columns::<SELECT>();
         let mounted = &mut self.mounted;
+        let mut journal = Vec::new();
         self.core
             .turn(|turn| {
                 turn.with_baked_styles(baked, |turn| {
@@ -699,22 +702,35 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     for (slot, prop, val) in updates {
                         turn.set_style_value(slot, prop, val)?;
                     }
-                    for (slot, field, val) in dynamic {
-                        crate::field::publish::<SELECT>(
-                            p,
-                            columns,
-                            field,
-                            turn,
-                            &mut mounted.names,
-                            slot,
-                            val.as_ref(),
-                            None,
-                        )?;
+                    for (slot, field, val, forms) in dynamic {
+                        match forms {
+                            Some(forms) => forms.publish(
+                                p,
+                                next_paint,
+                                turn,
+                                slot,
+                                field,
+                                val.as_ref().ok_or(CoreFault::TypeMismatch)?,
+                                &mut journal,
+                                slot.slot + 1,
+                            )?,
+                            None => crate::field::publish::<SELECT>(
+                                p,
+                                columns,
+                                field,
+                                turn,
+                                &mut mounted.names,
+                                slot,
+                                val.as_ref(),
+                                None,
+                            )?,
+                        }
                     }
                     Ok(())
                 })
             })
             .map_err(|verdict| format!("replace_design_plan refused: {verdict:?}"))?;
+        self.journal.append(&mut journal);
         if let Some((paint, link)) = paint_link {
             link(paint, &mut self.core, &order);
         } else if next_styles.is_some() {
@@ -726,6 +742,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         if let Some(state) = self.state.as_mut() {
             state.theme = links.theme;
+            if let Some(region) = &mut state.region {
+                region.reads.invalidate();
+            }
         }
         Ok(())
     }

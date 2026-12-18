@@ -292,7 +292,7 @@ fn auto_promoted_tier2_builds_without_stress_lab() {
     };
     let product = crate::build::build_app_core(sim, "tier2-text")
         .expect("auto-promoted build_app_core(tier2-text) must succeed");
-    let bin = std::fs::read(product.bundle.join("Hello")).expect("read binary");
+    let bin = std::fs::read(&product.executable).expect("read binary");
     assert!(
         bin.windows(b"GlyphTextView".len())
             .any(|w| w == b"GlyphTextView"),

@@ -7,15 +7,20 @@ fn publish_history_commit_matrix() {
     let temporary = tempfile::tempdir().unwrap();
     let app = temporary.path().join("app");
     fs::create_dir(&app).unwrap();
+    let contract_path = app.join("app.contract");
     let manifest = include_str!("history-app.json");
     fs::write(app.join("app.json"), manifest).unwrap();
     let ready = include_str!("history-commits.contract");
-    let closed = ready.replace("dialog id", "dialog overflow=\"auto\" id");
     let small = "range(24)";
     assert_eq!(ready.matches(small).count(), 1, "one retained row fixture");
     let many = ready.replace(small, "range(192)");
     let scroller = "scroll width=320 height=150 overflow=\"auto\"";
     assert_eq!(ready.matches(scroller).count(), 1, "one declared scroller");
+    let disabled = r#"button disabled=true overflow="auto" height=80 testId="disabled-scroll":
+              text "Long label" min-height=700"#;
+    let closed = ready
+        .replace("dialog id", "dialog overflow=\"auto\" id")
+        .replace(scroller, &format!("{disabled}\n            {scroller}"));
     let window = ready.replace(scroller, "column width=320 height=150");
     let window_many = window.replace(small, "range(192)");
     let retained =
@@ -120,7 +125,8 @@ fn publish_history_commit_matrix() {
         "  url \"https://routes.example/__visit-argument\"\n  method \"POST\"\n  body json",
         1,
     );
-    let keyed = include_str!("history-commits-expanded-password.contract").replace(
+    let expanded = include_str!("history-commits-expanded-password.contract");
+    let keyed = expanded.replace(
         "      scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\":\n        text \"Element content\" height=2000 width=1200",
         "      for key in [draft] key=key:\n        scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\":\n          button press=next testId=\"row-open\":\n            text \"Open\"\n          text \"Element content\" height=2000 width=1200",
     );
@@ -140,10 +146,9 @@ fn publish_history_commit_matrix() {
             "              column",
         );
     let paths_ordinary = paths.replace("type=\"password\"", "type=\"text\"");
-    let paths_earlier = paths.replace(
-        "state draft = \"initial\"",
-        "state draft = \"RowKeyProbe-N7q4\"",
-    );
+    let initial = r#"state draft = "initial""#;
+    let earlier = r#"state draft = "RowKeyProbe-N7q4""#;
+    let paths_earlier = paths.replace(initial, earlier);
     let sensitive_ready = ready.replace("input input=edit", "input type=\"password\" input=edit");
     let sensitive_many = sensitive_ready.replace(small, "range(192)");
     let tabs = paths.replacen(
@@ -200,10 +205,7 @@ fn publish_history_commit_matrix() {
         "list listStyle=\"none\"",
         "list virtualized=true estimated-item-height=96 listStyle=\"none\" display=\"block\" height=130 overflow-y=\"auto\"",
     );
-    let paths_legacy = paths_windowed.replace(
-        "state draft = \"initial\"",
-        "state draft = \"RowKeyProbe-N7q4\"",
-    );
+    let paths_legacy = paths_windowed.replace(initial, earlier);
     let paths_fetched = paths
         .replace(
             "component RecordedPaths:",
@@ -298,7 +300,7 @@ component Stack:
         .replace("      else:\n", "      elif top(nav).name == \"other\":\n        text \"Other\" testId=\"other\"\n      else:\n        button press=visitOther testId=\"visit-other\":\n          text \"Visit other\"\n");
     let refusing_router_validation =
         router_validation.replace("divisor / stack(nav).length", "1 / (2 - divisor)");
-    let mut format_cases = Vec::new();
+    let mut variants = Vec::new();
     for (kind, derive, shown) in [
         ("fixed", "divisor.toFixed(2)", "ratio"),
         ("range", "range(divisor)", "`${ratio.length}`"),
@@ -310,28 +312,25 @@ component Stack:
                 button,
                 &format!("        text {shown} testId=\"result\"\n{button}"),
             );
-        for size in [8, 64] {
+        let with_rows = |size| {
             let retained = "        text \"Retained\" testId=\"retained\"\n".repeat(size);
-            let source = source.replace(button, &format!("{retained}{button}"));
-            format_cases.push((format!("entry-format-{kind}-{size}"), source));
+            source.replace(button, &format!("{retained}{button}"))
+        };
+        for size in [8, 64] {
+            variants.push((format!("entry-format-{kind}-{size}"), with_rows(size)));
         }
-        if kind == "range" {
-            format_cases.push((
-                "entry-format-invalid-range".into(),
+        let (seed, changed) = if kind == "range" {
+            (
+                "invalid-range",
                 source.replace("divisor = 2", "divisor = -1"),
-            ));
+            )
         } else {
-            format_cases.push((
-                "entry-format-overwork-seed".into(),
-                source.replace("render=request", "render=build").replace(
-                    button,
-                    &format!(
-                        "{}{button}",
-                        "        text \"Retained\" testId=\"retained\"\n".repeat(64)
-                    ),
-                ),
-            ));
-        }
+            (
+                "overwork-seed",
+                with_rows(64).replace("render=request", "render=build"),
+            )
+        };
+        variants.push((format!("entry-format-{seed}"), changed));
     }
     let whole_validation = cold_validation.replace("render=request", "render=build");
     let cold_fragment = include_str!("cold-fragment.contract");
@@ -347,49 +346,28 @@ component Stack:
         r#"    destination = "/docs""#,
         "    let path = \"/docs\"\n    destination = label == \"Ready\" ? path : \"/docs\"",
     );
-    let cold_controls = [
-        ("split-visit-password", r#"type="password""#),
-        ("split-visit-off", r#"autocomplete="off""#),
-        ("split-visit-off-case", r#"autocomplete="oFF""#),
-        ("split-visit-off-padded", r#"autocomplete=" off ""#),
-        ("split-visit-off-mixed", r#"autocomplete=" OfF ""#),
-        (
-            "split-visit-off-token",
-            r#"autocomplete="section-login OFF name""#,
-        ),
-        ("split-visit-off-last", r#"autocomplete="name off""#),
-        (
-            "split-visit-username",
-            r#"autocomplete="username webauthn""#,
-        ),
-        (
-            "split-visit-code",
-            r#"autocomplete="section-login ONE-TIME-CODE""#,
-        ),
-        (
-            "split-visit-current",
-            r#"autocomplete="current-password webauthn""#,
-        ),
-        ("split-visit-new", r#"autocomplete="new-password""#),
-        (
-            "split-visit-card",
-            r#"autocomplete="section-checkout billing cc-number""#,
-        ),
-        (
-            "split-visit-currency",
-            r#"autocomplete="transaction-currency""#,
-        ),
-        ("split-visit-amount", r#"autocomplete="transaction-amount""#),
-        (
-            "split-visit-computed-type",
-            r#"type=(draft == "declared private" ? "text" : "password")"#,
-        ),
-        (
-            "split-visit-computed-autocomplete",
-            r#"autocomplete=(draft == "declared private" ? "name" : "off")"#,
-        ),
-    ]
-    .map(|(name, property)| (name, cold_visit.replace(r#"type="password""#, property)));
+    let field = |property: &str| cold_visit.replace(r#"type="password""#, property);
+    for (name, token) in [
+        ("off", "off"),
+        ("off-case", "oFF"),
+        ("off-padded", " off "),
+        ("off-mixed", " OfF "),
+        ("off-token", "section-login OFF name"),
+        ("off-last", "name off"),
+        ("username", "username webauthn"),
+        ("code", "section-login ONE-TIME-CODE"),
+        ("current", "current-password webauthn"),
+        ("new", "new-password"),
+        ("card", "section-checkout billing cc-number"),
+        ("currency", "transaction-currency"),
+        ("amount", "transaction-amount"),
+    ] {
+        let source = field(&format!(r#"autocomplete="{token}""#));
+        variants.push((format!("split-visit-{name}"), source));
+    }
+    let kind = field(r#"type=(draft == "declared private" ? "text" : "password")"#);
+    let fill = field(r#"autocomplete=(draft == "declared private" ? "name" : "off")"#);
+    let cold_timer = include_str!("cold-timer.contract");
     let timer_gates = include_str!("cold-timer-gates.contract");
     let timer_cycle = include_str!("cold-timer-cycle.contract");
     let mut extra_timers = (1..8)
@@ -410,16 +388,29 @@ component Stack:
         let mode = if development { "dev" } else { "release" };
         let publication = out.join(mode).join(name);
         let built = exact_static_web::build_with_cold_entries(
-            &exact_static_web::Build {
-                app: app.clone(),
-                out: publication.clone(),
-                development,
-                fragment: None,
-            },
+            &super::publication(&app, &publication, development),
             exact_static_web::ColdEntries::CompareDeferred,
         );
         assert_eq!(built.exit_code, 0, "{publication:?}: {:?}", built.findings);
         assert!(publication.join("index.html").is_file(), "{publication:?}");
+        if development && name == "stack-pane" {
+            // Only the two files, plan and mode contribute here. This app has no
+            // assets, Wasm, session selection, delivery, agent manifest or fragment.
+            let mut inputs = b"exact-static-web-v1\0".to_vec();
+            for part in ["app.contract", stack, "app.json", manifest] {
+                inputs.extend((part.len() as u64).to_le_bytes());
+                inputs.extend(part.as_bytes());
+            }
+            let plan = contract::compile_path(&contract_path).unwrap();
+            inputs.extend(plan.encode());
+            inputs.push(u8::from(development));
+            let digest = contract::plan_digest(&inputs);
+            assert_eq!(
+                built.receipt.input["inputs_sha256"], digest,
+                "check the stack fixture inputs against the digest layout in web/src/lib.rs"
+            );
+            fs::write(publication.with_extension("sha256"), digest).unwrap();
+        }
         let regions = &built.result["regions"];
         let split = regions["continuation"].is_string();
         if let Some(expected) = expected {
@@ -442,6 +433,11 @@ component Stack:
             }
         }
     };
+    macro_rules! fixture {
+        ($name:literal) => {
+            ($name, include_str!(concat!($name, ".contract")))
+        };
+    }
     for (name, source) in [
         ("ready", ready),
         ("closed", &closed),
@@ -456,6 +452,9 @@ component Stack:
         ("split-scroll", &cold),
         ("split-marker", &split_marker),
         ("split-visit-derived", &cold_visit_graph),
+        ("split-visit-password", cold_visit),
+        ("split-visit-computed-type", &kind),
+        ("split-visit-computed-autocomplete", &fill),
         (
             "entry-visit-reload",
             include_str!("cold-visit-reload.contract"),
@@ -472,10 +471,10 @@ component Stack:
         ("entry-detail-back", detail_back),
         ("entry-detail-push", &detail_push),
         ("entry-router-validation-seed", &refusing_router_validation),
-        ("split-cold-timer", include_str!("cold-timer.contract")),
+        ("split-cold-timer", cold_timer),
         (
             "split-cold-timer-many",
-            &include_str!("cold-timer.contract").replace("range(8)", "range(64)"),
+            &cold_timer.replace("range(8)", "range(64)"),
         ),
         ("entry-timer-self", timer_gates),
         ("entry-timer-many", &many_timer_gates),
@@ -508,10 +507,7 @@ component Stack:
         ("scalar-password", password),
         ("scalar-password-ordinary", &ordinary_password),
         ("scalar-password-many", &password_many),
-        (
-            "visit-write-graph",
-            include_str!("visit-write-graph.contract"),
-        ),
+        fixture!("visit-write-graph"),
         ("visit-computed-type", &computed_type),
         ("visit-keyed-records", &keyed),
         ("private-paths-stack", paths),
@@ -525,40 +521,20 @@ component Stack:
         ("private-paths-windowed", &paths_windowed),
         ("private-paths-legacy", &paths_legacy),
         ("private-paths-fetched", &paths_fetched),
-        (
-            "private-windowed-row",
-            include_str!("private-windowed-row.contract"),
-        ),
-        (
-            "private-ordinary-row",
-            include_str!("private-ordinary-row.contract"),
-        ),
-        (
-            "private-scroll-key-row",
-            include_str!("private-scroll-key-row.contract"),
-        ),
-        (
-            "private-change-value-row",
-            include_str!("private-change-value-row.contract"),
-        ),
+        fixture!("private-windowed-row"),
+        fixture!("private-ordinary-row"),
+        fixture!("private-scroll-key-row"),
+        fixture!("private-change-value-row"),
         ("scalar-password-resource-body", &resource_body),
-        (
-            "expanded-password",
-            include_str!("history-commits-expanded-password.contract"),
-        ),
+        ("expanded-password", expanded),
     ]
     .into_iter()
     .chain(
-        cold_controls
-            .iter()
-            .map(|(name, source)| (*name, source.as_str())),
-    )
-    .chain(
-        format_cases
+        variants
             .iter()
             .map(|(name, source)| (name.as_str(), source.as_str())),
     ) {
-        fs::write(app.join("app.contract"), source).unwrap();
+        fs::write(&contract_path, source).unwrap();
         for development in [true, false] {
             let expected =
                 (!name.starts_with("entry-")).then_some(name.starts_with("split") && !development);
@@ -571,25 +547,19 @@ component Stack:
     let (head, rest) = restore.split_once(start).unwrap();
     let (pane, tail) = rest.split_once(end).unwrap();
     let second = pane.replace("testId=\"scroll\"", "testId=\"scroll-2\"");
-    let mut accepted = 0;
-    for (panes, body) in [
+    let layouts = [
         String::new(),
         format!("{start}{pane}"),
         format!("{start}{pane}{second}"),
-    ]
-    .iter()
-    .enumerate()
-    {
+    ];
+    let mut accepted = 0;
+    for (panes, body) in layouts.iter().enumerate() {
         for size in [24, 192] {
             let source =
                 format!("{head}{body}{end}{tail}").replace(small, &format!("range({size})"));
             let whole = source.replace(" render=request", " render=build");
             for (development, split) in [(true, false), (false, false), (false, true)] {
-                fs::write(
-                    app.join("app.contract"),
-                    if split { &source } else { &whole },
-                )
-                .unwrap();
+                fs::write(&contract_path, if split { &source } else { &whole }).unwrap();
                 let name = format!("restore-{}-{panes}-{size}", u8::from(split));
                 publish(&name, development, Some(split));
                 accepted += 1;
@@ -612,15 +582,9 @@ component Stack:
             "      if top(nav).name == \"home\":",
             "      button press=toggleFirst testId=\"first\":\n        text \"First pane\"\n      link href=\"#anchor\" testId=\"fragment\":\n        text \"Fragment\"\n      text \"Anchor\" id=\"anchor\"\n      text \"if(!published||traversing||publishing)return;const focus= /*restore-scroll*/\" testId=\"scroll-marker\"\n      if top(nav).name == \"home\":",
         )
-        .replace(
-            "        if panes:\n",
-            &format!(
-                "        if panes:\n{}        if first:\n",
-                pane
-            ),
-        )
+        .replace(start, &format!("{start}{pane}        if first:\n"))
         .replace("height=2400 min-height=2400 testId=", "height=2400 min-height=2400 width=1200 testId=");
-    fs::write(app.join("app.contract"), recovery).unwrap();
+    fs::write(&contract_path, recovery).unwrap();
     for (mode, development) in [("dev", true), ("release", false)] {
         let publication = out.join(mode).join("scroll-recovery");
         super::publish(&app, &publication, development);

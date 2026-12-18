@@ -269,6 +269,7 @@ fn navigation_detent_vocab_names_its_validated_forms() {
         "medium",
         "positive point height",
         "percentages of the sheet's maximum",
+        "AppKit dialog sheets",
         "fit-content large",
     ] {
         assert!(out.contains(form), "{out}");

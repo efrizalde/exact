@@ -4,6 +4,7 @@ extension ExactMacAppDelegate {
     guard let window, let host = sessionView, macCoreOffMain == expectsWorker
     else { fatalError("missing window or wrong owner") }
     window.layoutIfNeeded()
+    precondition(!window.styleMask.contains(.fullSizeContentView))
     let size = host.bounds.size
     let initial = host.safeAreaInsets
     func check(_ extra: NSEdgeInsets) {
@@ -21,6 +22,7 @@ extension ExactMacAppDelegate {
         if Date() > until { fatalError("expected \(expected), got \(text ?? "missing")") }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
       }
+      precondition(!window.styleMask.contains(.fullSizeContentView))
       precondition(host.bounds.size == size)
     }
     check(NSEdgeInsets())

@@ -463,6 +463,14 @@ impl Default for SpaceInterner {
     }
 }
 impl SpaceInterner {
+    #[cfg(test)]
+    pub(crate) fn starting_at(next: u32) -> Self {
+        Self {
+            next,
+            ..Self::default()
+        }
+    }
+
     #[inline]
     pub fn lookup_hashed(&self, value: &ConstraintSpace, hash: u64) -> Option<SpaceId> {
         let (h, id) = self.recent[(hash as usize) & RECENT_SPACES_MASK];

@@ -38,7 +38,7 @@ fn published(state: &str, actions: &str, view: &str) -> (String, Vec<String>) {
         format!("component App\n{state}{actions}  view\n    column\n{view}"),
     )
     .unwrap();
-    let result = crate::build(&crate::Build {
+    let result = crate::build_unmeasured(&crate::Build {
         app: dir.path().into(),
         out: dir.path().join("site"),
         development: false,
@@ -348,7 +348,7 @@ fn fixture(name: &str) -> (String, exact_plan::Plan) {
         .join("../apps/web-fixture")
         .join(name);
     let dir = tempfile::tempdir().unwrap();
-    let result = crate::build(&crate::Build {
+    let result = crate::build_unmeasured(&crate::Build {
         app: app.clone(),
         out: dir.path().join("site"),
         development: false,
@@ -1013,7 +1013,7 @@ component App:
     )
     .unwrap();
     std::fs::write(app.join("app.contract"), source).unwrap();
-    let result = crate::build(&crate::Build {
+    let result = crate::build_unmeasured(&crate::Build {
         app: app.clone(),
         out: out.path().join("site"),
         development: false,

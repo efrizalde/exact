@@ -13,14 +13,6 @@ use patch::try_patch_prev_block;
 const MAX_BLOCK_INLINE_DEPTH: u8 = 12;
 
 #[inline]
-fn plain_align(a: GridAlignment) -> bool {
-    matches!(
-        a,
-        GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-    )
-}
-
-#[inline]
 fn simple_pos(s: &BoxStyle) -> bool {
     s.position == Position::Static || s.position == Position::Relative
 }

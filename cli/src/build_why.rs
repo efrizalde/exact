@@ -22,6 +22,51 @@ pub fn revision() -> Result<String, String> {
 
 pub fn why(request: &Request) -> Outcome {
     let subject = request.target.as_deref().unwrap_or_default();
+    if subject == "macos/publication"
+        && request.host.is_none()
+        && request.string("property").is_none()
+    {
+        let cache = crate::ops::dev::dev_cache(&request.cwd, "dev-macos");
+        let result = std::fs::read(cache.join("host-decision.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok());
+        let unavailable = || {
+            use exact_diag::{ids, Applicability, Diagnostic, Fix};
+            Outcome::refused(vec![Diagnostic::new(
+                ids::SESSION_WHY_UNANSWERED,
+                "No readable macOS development record in this app.",
+            )
+            .fix(Fix::command(
+                "Build the app once",
+                Applicability::None,
+                ["exact", "dev", "macos", "--once"],
+            ))])
+        };
+        let Some(build) = result else {
+            return unavailable();
+        };
+        let reason = match build["action"].as_str() {
+            Some("reused") => {
+                "reused the shared host. All requirements and native inputs match".to_owned()
+            }
+            Some("rebuilt") => {
+                format!(
+                    "built the shared host. The cache check failed on {}",
+                    build["reason"].as_str().unwrap_or("unknown inputs")
+                )
+            }
+            Some("dedicated") => format!(
+                "built a dedicated host. The shared host lacks {}",
+                build["missing"]
+            ),
+            _ => return unavailable(),
+        };
+        let text = format!("Last successful macOS development build {reason}.\n");
+        return Outcome::new(
+            json!({"subject": subject, "why": {"build": build}, "text": text}),
+            text,
+        );
+    }
     let path = Path::new(subject);
     if request.host.is_some()
         || request.string("property").is_some()

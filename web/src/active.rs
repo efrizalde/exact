@@ -918,6 +918,11 @@ pub(crate) fn handler_codes<'a>(
     std::iter::once(plan.action(handler.action).body)
         .chain(handler.args.iter().map(move |id| plan.arg(id).expr))
 }
+pub(crate) fn component_args<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> + 'a {
+    plan.component_uses
+        .iter()
+        .flat_map(|u| u.args.iter().map(|a| plan.arg(a).expr))
+}
 pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = writable(plan).clone();
     reached.extend(plan.mutations.iter().map(|m| m.slot.0));
@@ -928,11 +933,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
         .collect::<Vec<_>>();
     codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
     codes.extend(plan.facts.replies.actions().map(|id| plan.action(id).body));
-    codes.extend(
-        plan.component_uses
-            .iter()
-            .flat_map(|u| u.args.iter().map(|a| plan.arg(a).expr)),
-    );
+    codes.extend(component_args(plan));
     codes.extend(plan.component_use_actions.iter().flat_map(|ua| {
         std::iter::once(plan.action(ua.target).body)
             .chain(ua.curried.iter().map(|a| plan.arg(a).expr))

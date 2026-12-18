@@ -39,12 +39,13 @@ fn markdown_menu_links_only_for_source_editors() {
         assert!(!markdown_source(&plan, false, true));
         let (mut sources, mut header) = (Vec::new(), String::new());
         link_markdown(selected, &mut sources, &mut header);
-        let hooks = emit(true, selected);
-        assert_eq!(hooks.contains("MarkdownTextArea.self"), expected);
-        assert_eq!(
-            hooks.contains("typealias MarkdownTextAreaBase = GrowingTextArea"),
-            expected
-        );
+        for (growing, base) in [(false, "SceneTextArea"), (true, "GrowingTextArea")] {
+            let hooks = emit(growing, selected);
+            assert_eq!(hooks.contains("MarkdownTextArea.self"), expected);
+            let alias =
+                format!("typealias MarkdownTextAreaBase = {base}\n@MainActor func installEditor");
+            assert_eq!(hooks.contains(&alias), expected);
+        }
         let menu = sources.iter().any(|p| p.ends_with("MarkdownMenu.swift"));
         assert_eq!(menu, expected);
         assert_eq!(header.contains("exact_mac_markdown("), expected);

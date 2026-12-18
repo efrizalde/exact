@@ -40,12 +40,12 @@ fn seeded_guarded_windows_require_a_host_that_fences_siblings() {
     assert!(!loaded.route_guards.is_empty());
     let mut obsolete = bytes;
     use sha2::{Digest, Sha256};
-    let current = b"commands-v6";
+    let current = b"commands-v8";
     let at = obsolete
         .windows(current.len())
         .position(|w| w == current)
         .unwrap();
-    obsolete[at + current.len() - 1] = b'5';
+    obsolete[at + current.len() - 1] = b'7';
     let digest = Sha256::digest(&obsolete[32..]);
     obsolete[..32].copy_from_slice(&digest);
     assert!(exact_linux_api::decode_desktop::<false, false>(&obsolete).is_err());
@@ -242,7 +242,7 @@ fn seeded_data_commands_preserve_the_transport_and_its_checks() {
         assert_eq!(presenter.runner(), format!("exact-linux-{name}-commands"));
         assert!(presenter
             .protocol()
-            .ends_with(&format!("/{name}-commands-v3")));
+            .ends_with(&format!("/{name}-commands-v5")));
         assert_ne!(presenter.protocol(), bare.protocol());
         let bytes = encode(&app, plan).unwrap();
         let refused = exact_linux_api::decode_desktop::<false, false>(&bytes);
@@ -328,12 +328,12 @@ fn seeded_data_windows_keep_host_facts_out_of_the_transport() {
     let mut bytes = encode(&app, &plan).unwrap();
     decode(&bytes).unwrap();
     use sha2::{Digest, Sha256};
-    let version = b"reads-commands-v3";
+    let version = b"reads-commands-v5";
     let at = bytes
         .windows(version.len())
         .position(|w| w == version)
         .unwrap();
-    bytes[at + version.len() - 1] = b'2';
+    bytes[at + version.len() - 1] = b'4';
     let digest = Sha256::digest(&bytes[32..]);
     bytes[..32].copy_from_slice(&digest);
     assert_eq!(
@@ -350,4 +350,63 @@ fn seeded_data_windows_keep_host_facts_out_of_the_transport() {
     plan.sources[slot].name = page;
     assert!(describe(root.path(), &plan, false).is_err());
     assert!(decode(&encode(&app, &plan).unwrap()).is_err());
+}
+
+#[test]
+fn seeded_picker_selects_a_command_presenter_and_keeps_other_types_out() {
+    let root = tempfile::tempdir().unwrap();
+    for kind in ["date", "time", "datetime-local"] {
+        let source = format!(
+            "component Trip:\n  view:\n    input type=\"{kind}\" aria-label=\"Departure\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        for dev in [false, true] {
+            let app = describe(root.path(), &plan, dev);
+            if kind == "datetime-local" {
+                assert!(app.is_err());
+                continue;
+            }
+            let app = app.unwrap();
+            assert_eq!(app.provider(&plan), Provider::Commands);
+            let bytes = encode(&app, &plan).unwrap();
+            let (_, copy) = exact_linux_api::decode_desktop::<false, false>(&bytes).unwrap();
+            assert_eq!(app.provider(&copy), Provider::Commands);
+        }
+    }
+}
+
+#[test]
+fn seeded_file_input_uses_commands_without_granting_a_network_origin() {
+    let source = r#"component Attach:
+  state files: Picked[] = []
+  action selected(items: Picked[]):
+    files = items
+  view:
+    column:
+      input type="file" accept="image/*" multiple change=selected aria-label="Attachments"
+      for item in files key=item.path:
+        image item.path width=40 height=40
+"#;
+    let root = tempfile::tempdir().unwrap();
+    for dev in [false, true] {
+        let plan = contract::compile(source).unwrap();
+        let app = describe(root.path(), &plan, dev).unwrap();
+        assert_eq!(app.provider(&plan), Provider::Commands);
+        assert!(!app.images.remote());
+        let (loaded, p) =
+            exact_linux_api::decode_desktop::<false, false>(&encode(&app, &plan).unwrap()).unwrap();
+        assert_eq!(loaded.provider(&p), Provider::Commands);
+        assert!(!loaded.images.remote());
+        for forged in [
+            source.replace("image item.path", "image item.name"),
+            source.replace("image item.path", r#"image "app:/tmp/picked/key/0""#),
+            source.replace(
+                "image item.path",
+                r#"image ("https://example.org/" + item.path)"#,
+            ),
+        ] {
+            let plan = contract::compile(&forged).unwrap();
+            assert!(describe(root.path(), &plan, dev).is_err());
+        }
+    }
 }

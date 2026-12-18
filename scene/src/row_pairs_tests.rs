@@ -446,6 +446,34 @@ fn untouched_sibling_windows_incur_constant_held_visits_with_indexed_positions()
 }
 
 #[test]
+fn only_appkit_pairs_wrappers_around_native_leaves() {
+    for position in 0..3 {
+        let build = |base: u32| {
+            list_scene(1, |items, sides| {
+                let mut kinds = [Kind::Box, Kind::Box, Kind::Text];
+                kinds[position] = Kind::NativeView;
+                mark_listitem(sides, base);
+                if position == 0 {
+                    items.push(node_item(base, 1, kinds[0], 0, &[]));
+                    return vec![base];
+                }
+                items.push(node_item(base, 1, kinds[0], 0, &[base + 1]));
+                items.push(node_item(base + 1, 1, kinds[1], 0, &[base + 2]));
+                items.push(node_item(base + 2, 1, kinds[2], 0, &[]));
+                vec![base]
+            })
+        };
+        let (held, rev) = make_delta(build(100), build(200));
+        let pairs = collect_from_revision(&held, &rev, &[1], None);
+        if cfg!(exact_host_appkit) && position == 2 {
+            assert_eq!(pairs, vec![Replace::new(200, 100)]);
+        } else {
+            assert!(pairs.is_empty());
+        }
+    }
+}
+
+#[test]
 fn video_canvas_and_webview_rows_never_pair() {
     for kind in [Kind::Video, Kind::Canvas, Kind::WebView] {
         let build = |base: u32| {

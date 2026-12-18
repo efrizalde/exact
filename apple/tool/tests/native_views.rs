@@ -194,6 +194,7 @@ final class DemoMapInstance: ExactNativeInstance {
     ticket = owner.context.frames { _ in }
   }
   override var view: ExactNativeView { surface }
+  override var containerAutoresizingMask: UIView.AutoresizingMask { .flexibleHeight }
   override func setProps(_ props: [String: String]) throws {
     surface.accessibilityValue = props["city"]
   }
@@ -255,6 +256,278 @@ final class DemoMapInstance: ExactNativeInstance {
         "NativeViewHost.swift + Links.swift + app module failed to typecheck:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires macOS Xcode + iOS Simulator runtime"]
+fn container_autoresizing_mask_follows_mount_update_rollback_and_teardown(
+) -> exact_apple_tool::Result<()> {
+    let sdk_out = Command::new("xcrun")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
+        .output()
+        .expect("xcrun iphonesimulator sdk path");
+    assert!(sdk_out.status.success(), "missing iphonesimulator SDK");
+    let sdk = String::from_utf8_lossy(&sdk_out.stdout).trim().to_owned();
+    let target = if cfg!(target_arch = "aarch64") {
+        "arm64-apple-ios17.0-simulator"
+    } else {
+        "x86_64-apple-ios17.0-simulator"
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("ContainerMaskHarness.swift");
+    fs::write(
+        &harness,
+        r#"
+import Foundation
+import UIKit
+
+enum SceneNativeEvent: UInt32 {
+  case activate = 1, controlchange, hoverenter, hoverleave, focus, blur, key, submit, load, message
+}
+
+struct TestError: Error {}
+
+final class MaskModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    [
+      "masked": ExactNativeFactory(for: MaskModule.self) { _, props, events in
+        if props["fail"] == "1" { throw TestError() }
+        return MaskedInstance(props, events)
+      },
+      "plain": ExactNativeFactory(for: MaskModule.self) { _, _, events in
+        PlainInstance(events: events)
+      },
+    ]
+  }
+}
+
+final class MaskedInstance: ExactNativeInstance {
+  private let surface = UIView()
+  private var mask: UIView.AutoresizingMask = .flexibleHeight
+  init(_ props: [String: String], _ events: ExactNativeEvents) {
+    super.init(events: events)
+    try? setProps(props)
+  }
+  override var view: ExactNativeView { surface }
+  override var containerAutoresizingMask: UIView.AutoresizingMask { mask }
+  override func setProps(_ props: [String: String]) throws {
+    if props["mode"] == "both" {
+      mask = [.flexibleWidth, .flexibleHeight]
+    } else if props["mode"] == "none" {
+      mask = []
+    } else {
+      mask = .flexibleHeight
+    }
+  }
+}
+
+final class PlainInstance: ExactNativeInstance {
+  private let surface = UIView()
+  override init(events: ExactNativeEvents) { super.init(events: events) }
+  override var view: ExactNativeView { surface }
+}
+
+@MainActor func exactAppModule(_ tag: String) -> (ExactModule.Type, String)? {
+  tag == "masked" || tag == "plain" ? (MaskModule.self, tag) : nil
+}
+
+@main
+@MainActor
+struct ContainerMaskMain {
+  static func check(_ cond: Bool, _ msg: String) {
+    if !cond {
+      fputs("FAIL: \(msg)\n", stderr)
+      exit(2)
+    }
+  }
+
+  static func main() {
+    let owner = NSObject()
+    let host = AppModuleHost.owned(by: owner)
+    let superview = UIView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let container = UIView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    superview.addSubview(container)
+
+    let mount = NativeMount()
+    // 1. Mount applies containerAutoresizingMask and resizes container + child with superview.
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 1, payload: "masked\0{}", accepted: true) { _, _ in }
+    check(container.autoresizingMask == .flexibleHeight, "mount must apply containerAutoresizingMask")
+    superview.bounds = CGRect(x: 0, y: 0, width: 200, height: 180)
+    superview.layoutIfNeeded()
+    check(abs(container.frame.height - 180) < 0.5, "superview resize must resize container via mask")
+    check(abs((mount.instance?.view.frame.height ?? 0) - 180) < 0.5, "child must follow container resize")
+
+    // 2. In-place setProps updates and clears containerAutoresizingMask.
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 1, payload: "masked\0{\"mode\":\"both\"}", accepted: true) { _, _ in }
+    check(container.autoresizingMask == [.flexibleWidth, .flexibleHeight], "in-place setProps must update mask")
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 1, payload: "masked\0{\"mode\":\"none\"}", accepted: true) { _, _ in }
+    check(container.autoresizingMask == [], "in-place setProps must clear mask when empty")
+
+    // 3. Unacknowledged revision rollback resets containerAutoresizingMask.
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 2, payload: "masked\0{}", accepted: false) { _, _ in }
+    check(container.autoresizingMask == .flexibleHeight, "staged mount must apply mask")
+    host.applied(false)
+    check(container.autoresizingMask == [], "refusal rollback must reset containerAutoresizingMask")
+
+    // 4. Empty tag name resets containerAutoresizingMask.
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 3, payload: "masked\0{}", accepted: true) { _, _ in }
+    check(container.autoresizingMask == .flexibleHeight, "remount must apply mask")
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 4, payload: "", accepted: true) { _, _ in }
+    check(container.autoresizingMask == [], "empty tag teardown must reset containerAutoresizingMask")
+
+    // 5. Creation failure resets containerAutoresizingMask.
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 5, payload: "masked\0{}", accepted: true) { _, _ in }
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 6, payload: "masked\0{\"fail\":\"1\"}", accepted: true) { _, _ in }
+    check(container.autoresizingMask == [], "creation failure must reset containerAutoresizingMask")
+
+    // 6. Unregistered tag error after teardown resets containerAutoresizingMask.
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 7, payload: "masked\0{}", accepted: true) { _, _ in }
+    do {
+      try mount.configure(owner: owner, parent: container, node: 1, generation: 8, payload: "unknown\0{}", accepted: true) { _, _ in }
+      check(false, "unknown tag must throw")
+    } catch {}
+    check(container.autoresizingMask == [], "reconfigure error must reset containerAutoresizingMask")
+
+    // 7. Explicit teardown resets containerAutoresizingMask.
+    try! mount.configure(owner: owner, parent: container, node: 1, generation: 9, payload: "masked\0{}", accepted: true) { _, _ in }
+    mount.teardown()
+    check(container.autoresizingMask == [], "teardown must reset containerAutoresizingMask")
+
+    // 8. Default empty mask preserves an externally installed autoresizingMask (e.g. tab accessory).
+    container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    try! mount.configure(owner: owner, parent: container, node: 2, generation: 1, payload: "plain\0{}", accepted: true) { _, _ in }
+    check(container.autoresizingMask == [.flexibleWidth, .flexibleHeight], "default empty mask must not clobber external mask")
+    mount.teardown()
+    check(container.autoresizingMask == [.flexibleWidth, .flexibleHeight], "teardown of default mask must preserve external mask")
+
+    // 9. Tab accessory adoption and release compose cleanly with module mask updates (B2).
+    container.autoresizingMask = []
+    try! mount.configure(owner: owner, parent: container, node: 3, generation: 1, payload: "masked\0{}", accepted: true) { _, _ in }
+    check(container.autoresizingMask == .flexibleHeight, "initial module mask must be flexibleHeight")
+    mount.setAccessoryAdopted(true, on: container)
+    check(container.autoresizingMask == [.flexibleWidth, .flexibleHeight], "accessory adoption must set both flexible dimensions")
+    // Empty props update while adopted must NOT clear accessory mask.
+    try! mount.configure(owner: owner, parent: container, node: 3, generation: 1, payload: "masked\0{\"mode\":\"none\"}", accepted: true) { _, _ in }
+    check(container.autoresizingMask == [.flexibleWidth, .flexibleHeight], "empty props update while adopted must keep accessory mask")
+    superview.bounds = CGRect(x: 0, y: 0, width: 260, height: 220)
+    superview.layoutIfNeeded()
+    check(abs(container.frame.width - 260) < 0.5 && abs(container.frame.height - 220) < 0.5, "adopted container must track wrapper width and height")
+    // Request flexibleHeight again while adopted, then release without props change.
+    try! mount.configure(owner: owner, parent: container, node: 3, generation: 1, payload: "masked\0{}", accepted: true) { _, _ in }
+    mount.setAccessoryAdopted(false, on: container)
+    check(container.autoresizingMask == .flexibleHeight, "accessory release must restore active module mask")
+    // Identical masks from both owners then release must retain module's both-dimensions mask.
+    try! mount.configure(owner: owner, parent: container, node: 3, generation: 1, payload: "masked\0{\"mode\":\"both\"}", accepted: true) { _, _ in }
+    mount.setAccessoryAdopted(true, on: container)
+    mount.setAccessoryAdopted(false, on: container)
+    check(container.autoresizingMask == [.flexibleWidth, .flexibleHeight], "accessory release must preserve identical module mask")
+    // Rejected update while adopted must keep accessory mask until release, then restore empty.
+    mount.setAccessoryAdopted(true, on: container)
+    try! mount.configure(owner: owner, parent: container, node: 3, generation: 2, payload: "masked\0{}", accepted: false) { _, _ in }
+    host.applied(false)
+    check(container.autoresizingMask == [.flexibleWidth, .flexibleHeight], "rejected update while adopted must keep accessory mask")
+    mount.setAccessoryAdopted(false, on: container)
+    check(container.autoresizingMask == [], "release after rejected update must restore external empty mask")
+
+    print("NATIVE_CONTAINER_MASK_PASSED")
+    exit(0)
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let mount_src =
+        fs::read_to_string(repo_root().join("apple/native-views/NativeMount.swift")).unwrap();
+    let compile = |src: &str, name: &str| -> std::path::PathBuf {
+        let mount_path = temp.path().join(format!("{name}-NativeMount.swift"));
+        let bin = temp.path().join(name);
+        fs::write(&mount_path, src).unwrap();
+        let build = Command::new("xcrun")
+            .args([
+                "--sdk",
+                "iphonesimulator",
+                "swiftc",
+                "-parse-as-library",
+                "-swift-version",
+                "5",
+                "-sdk",
+                &sdk,
+                "-target",
+                target,
+            ])
+            .arg(repo_root().join("modules/apple-runtime/ExactAppModules.swift"))
+            .arg(repo_root().join("apple/native-views/NativeProviders.swift"))
+            .arg(&mount_path)
+            .arg(&harness)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .expect("compile container mask probe");
+        assert!(
+            build.status.success(),
+            "swiftc failed for {name}:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        bin
+    };
+
+    let control_bin = compile(&mount_src, "control");
+
+    // W1 negative control 1: disabling applyEffectiveMask write MUST fail mount check.
+    let sync_anchor = "        parent.autoresizingMask = effective\n";
+    assert_eq!(mount_src.matches(sync_anchor).count(), 1);
+    let seeded_sync = mount_src.replacen(sync_anchor, "", 1);
+    let w1_sync_bin = compile(&seeded_sync, "w1-sync-seed");
+
+    // W1 negative control 2: omitting teardown mask reset MUST fail rollback check.
+    let teardown_anchor = "      requestedMask = []\n      if let parent = container { applyEffectiveMask(parent) }\n";
+    assert_eq!(mount_src.matches(teardown_anchor).count(), 1);
+    let seeded_teardown = mount_src.replacen(teardown_anchor, "", 1);
+    let w1_teardown_bin = compile(&seeded_teardown, "w1-teardown-seed");
+
+    let mut device = exact_apple_tool::simulator::Simulator::named("native-container-mask")?;
+    let outcome = (|| -> exact_apple_tool::Result<()> {
+        let run = |bin: &Path| {
+            Command::new("xcrun")
+                .args(["simctl", "spawn", &device.id, bin.to_str().unwrap()])
+                .output()
+                .map_err(|e| exact_apple_tool::Failure::from(format!("simctl spawn failed: {e}")))
+        };
+
+        let control = run(&control_bin)?;
+        assert!(
+            control.status.success()
+                && String::from_utf8_lossy(&control.stdout)
+                    .contains("NATIVE_CONTAINER_MASK_PASSED"),
+            "control container mask probe failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&control.stdout),
+            String::from_utf8_lossy(&control.stderr)
+        );
+
+        let w1_sync = run(&w1_sync_bin)?;
+        let w1_sync_err = String::from_utf8_lossy(&w1_sync.stderr);
+        assert!(
+            !w1_sync.status.success()
+                && w1_sync_err.contains("FAIL: mount must apply containerAutoresizingMask"),
+            "W1 syncContainerMask seed must fail mount check, stderr:\n{w1_sync_err}"
+        );
+
+        let w1_teardown = run(&w1_teardown_bin)?;
+        let w1_teardown_err = String::from_utf8_lossy(&w1_teardown.stderr);
+        assert!(
+            !w1_teardown.status.success()
+                && w1_teardown_err
+                    .contains("FAIL: refusal rollback must reset containerAutoresizingMask"),
+            "W1 teardown seed must fail rollback check, stderr:\n{w1_teardown_err}"
+        );
+        Ok(())
+    })();
+    let deleted = device.delete();
+    outcome?;
+    deleted
 }
 
 #[cfg(target_os = "macos")]

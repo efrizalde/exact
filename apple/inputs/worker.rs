@@ -72,18 +72,16 @@ impl SharedClock {
         }
     }
 
-    fn set_host(&mut self, now: unsafe extern "C" fn() -> f64) {
+    fn set_host(&mut self, now: unsafe extern "C" fn() -> f64) -> Result<(), &'static str> {
+        let host_now = exact_apple_session::validate_live_clock_sample(unsafe { now() })?;
         self.now_fn = Some(now);
-        // Align host uptime samples back to the worker's boot epoch so deadlines
-        // scheduled before `exact_worker_live_clock` and wakes after it share one epoch,
-        // unless no samples were taken yet (in which case adopt the host epoch directly).
-        if self.last_ms > 0.0 {
-            let host_now = unsafe { now() };
-            let local_now = self.boot.elapsed().as_secs_f64() * 1000.0;
-            self.host_origin = host_now.is_finite().then_some(host_now - local_now);
-        } else {
-            self.host_origin = None;
+        // Align host uptime samples back to the worker's boot epoch so deadlines,
+        // wakes, and launch wall time share one monotonic origin even before open.
+        if self.host_origin.is_none() {
+            let local_now = (self.boot.elapsed().as_secs_f64() * 1000.0).max(self.last_ms);
+            self.host_origin = Some(host_now - local_now);
         }
+        Ok(())
     }
 
     fn sample(&mut self) -> f64 {
@@ -105,11 +103,8 @@ impl SharedClock {
         value
     }
 
-    fn to_host_ms(&self, engine_ms: f64) -> f64 {
-        match self.host_origin {
-            Some(origin) => engine_ms + origin,
-            None => engine_ms,
-        }
+    fn project_deadline(&self, deadline: exact_engine_api::Deadline, host_now: f64) -> (f64, f64) {
+        crate::entries::project_deadline(deadline, host_now, self.host_origin.unwrap_or(0.0))
     }
 
     fn to_engine_ms(&self, host_ms: f64) -> f64 {
@@ -297,23 +292,25 @@ impl WorkerCore {
         }
     }
 
-    fn record_scroll_nodes_from(live: &mut BTreeSet<u32>, rev: &Revision) {
-        if rev.header.whole != 0 {
+    fn record_scroll_nodes_from(live: &mut BTreeSet<u32>, rev: &Revision) -> bool {
+        let mut changed = rev.header.whole != 0;
+        if changed {
             live.clear();
         }
         // A replacement can reuse the removed node number in this revision.
         for rem in &rev.removals {
             if rem.table == exact_scene::Table::Node as u32 {
-                live.remove(&(rem.key as u32));
+                changed |= live.remove(&(rem.key as u32));
             }
         }
         for n in &rev.nodes {
             if n.flags & exact_scene::flag::SCROLLS != 0 {
-                live.insert(n.node);
+                changed |= live.insert(n.node);
             } else {
-                live.remove(&n.node);
+                changed |= live.remove(&n.node);
             }
         }
+        changed
     }
 }
 
@@ -451,9 +448,9 @@ impl Engine for WorkerCore {
             .map_err(|v| format!("initial list measurement: {v:?}"))?;
         let rev = self.loaded.take_revision()?;
         if let Some(ref r) = rev {
-            Self::record_scroll_nodes_from(&mut self.live_scroll_nodes, r);
+            let _scrolls_changed = Self::record_scroll_nodes_from(&mut self.live_scroll_nodes, r);
             #[cfg(any(exact_host_appkit, test))]
-            self.prepare_frame(r);
+            self.prepare_frame(r, _scrolls_changed);
         }
         #[cfg(all(exact_host_appkit, exact_native))]
         self.finish_window_projection(rev.is_some());
@@ -858,7 +855,7 @@ use worker_text::ContextStyledMeasure;
 pub use worker_text::{WorkerCtxCreate, WorkerCtxDrop, WorkerPlainMeasure, WorkerStyledMeasure};
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `create_ctx`/`measure`/`drop_ctx`
+/// Transient bytes are copied before spawning the worker thread. `create_ctx`/`measure`/`drop_ctx`
 /// execute exclusively on the worker thread (zero global state, `P12`).
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
@@ -907,7 +904,11 @@ unsafe fn start_styled(
         )))
         .cast();
     }
-    let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
+    let bytes = slice::from_raw_parts(bytes, len);
+    let plan_bytes = match exact_apple_session::bundled_plan(bytes) {
+        Some(bundle) => std::borrow::Cow::Borrowed(bundle),
+        None => std::borrow::Cow::Owned(bytes.to_vec()),
+    };
     let session = WorkerSession::start(
         move |_| core_styled_engine(&plan_bytes, id, platform(), viewport),
         links.is_null(),
@@ -1117,7 +1118,7 @@ pub unsafe extern "C" fn exact_worker_scroll_quiet(
         .appkit
         .visible
         .as_ref()
-        .and_then(|frame| frame.quiet.get(&node));
+        .and_then(|frame| frame.quiet().get(&node));
     #[cfg(not(exact_host_appkit))]
     let interval = m.quiet.get(&node);
     let Some(&(lo, hi)) = interval else {

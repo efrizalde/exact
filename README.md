@@ -8,7 +8,7 @@ Paste this into your coding agent to try it:
 Based on what you know about me or can guess about me, make me an app I'd be
 interested in with expo/exact. Our first version should be pretty small but well
 designed and show off native components and performance and other nice things
-where Exact really shines. Make it work on web and whatever phone OS I ues (iOS or Android) and whatever desktop operating system I use (MacOS or Linux or Windows) and TUI. When each one ready, give me a link or instructions on how to run it. If iOS, send it to me using https://appdrop.app/. 
+where Exact really shines. Make it work on web and whatever phone OS I use (iOS or Android) and whatever desktop operating system I use (MacOS or Linux or Windows) and TUI. When each one ready, give me a link or instructions on how to run it. If iOS, send it to me using https://appdrop.app/. 
 
 As you go, keep a diary of your experience building the app. When you're done,
 submit it using `exact feedback send`.
@@ -61,6 +61,10 @@ Run these in the app's directory. The first build for a platform compiles its ho
 | Android | `exact build android --profile app-drop`, then `adb install .exact/build/android/app.apk` |
 | [Windows](host/windows/README.md) | `contract build app.contract --target windows -o app.plan`, then `exact-windows app.plan` |
 | Terminal | `exact tui dev terminal.contract app.ts` runs with live reload. `exact tui build terminal.contract app.ts -o my-app` writes one executable. |
+
+On macOS, run `exact dev macos --once` and then `exact why macos/publication` in the app directory. Add `--json` to the second command to compare required and available features. Exact stamps the current plan and assets into a copy of a compatible host and signs it. The JSON field `why.build.validation` shows whether Exact checked the last validated inputs (`snapshot`) or ran Cargo and the native tool checks (`full`). Changed or missing inputs trigger full validation and a rebuild when needed. App-specific bindings such as a native store get a dedicated build.
+
+Worktrees using the same source-installed CLI can share its host under `target/dev-macos/dynamic`. Each worktree keeps its own signed app and build record. Standalone apps use `.exact/dev-macos` and apps in the Exact repository use `target/dev-macos/apps/<app>/host`. Use the CLI built from a worktree when testing changes to Exact itself. That CLI may need its own host.
 
 Windows and the terminal each need one more install, run from the clone:
 

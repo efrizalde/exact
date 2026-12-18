@@ -323,6 +323,34 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
     await loop.close();
   });
 
+  test('reload keeps the page bootstrap and substitutes the development host at its import', async () => {
+    const game = makeFakeGame();
+    const author = `<canvas></canvas>
+<script type="module">window.before = true;</script>
+<script type="module">
+import {open} from './host.mjs';
+window.game = open(document.querySelector('canvas')).then(game => {
+  document.title = 'Ready';
+  return game;
+});
+</script>`;
+    mkdirSync(join(game.dir, 'web'), { recursive: true });
+    writeFileSync(join(game.dir, 'web/index.html'), author);
+    const server = startWebReloadServer({ game, cacheRoot: makeTemp('exact-loop-input-') });
+    try {
+      const html = await (await fetch(server.url)).text();
+      expect(html).toContain(author);
+      const host = await fetch(server.url + '/host.mjs');
+      expect(host.status).toBe(200);
+      expect(host.headers.get('content-type')).toContain('text/javascript');
+      const source = await host.text();
+      expect(source).toContain('/dev/web-shell.mjs');
+      expect(source).not.toContain('transferControlToOffscreen');
+    } finally {
+      server.stop();
+    }
+  });
+
   test('web reload server serves shell, worker, generation wasm, SSE stream, and /tune/ coexistence', async () => {
     const game = makeFakeGame();
     const cacheRoot = makeTemp('exact-loop-web-');
@@ -341,7 +369,7 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
     });
     try {
       const html = await (await fetch(`${server.url}/`)).text();
-      expect(html).toContain('/dev/web-shell.mjs');
+      expect(html).toContain('./host.mjs');
       for (const path of ['web-shell', 'web-worker', 'wire', 'ring/ring', 'ring/command-reader', 'ring/reply-schema', 'ring/shared/replies']) {
         const response = await fetch(`${server.url}/dev/${path}.mjs`);
         expect(response.status).toBe(200);
@@ -409,12 +437,12 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
   });
 
   test('compactHoldQueue drops key pressed and released during hold (O12 Law 6)', () => {
-    const out = shell.compactHoldQueue([
-      { type: 'keydown', code: 'ArrowLeft', timeStamp: 1 },
-      { type: 'keydown', code: 'ArrowRight', timeStamp: 2 },
-      { type: 'keyup', code: 'ArrowLeft', timeStamp: 3 },
-    ]);
-    expect(out).toEqual([{ type: 'keydown', code: 'ArrowRight', timeStamp: 2 }]);
+    const down = { kind: { name: 'Pressed', 0: 'left' }, at: 1 };
+    const right = { kind: { name: 'Pressed', 0: 'right' }, at: 2 };
+    const pointer = { kind: { name: 'Pointer', 0: { phase: { name: 'Up' } } }, at: 3 };
+    const up = { kind: { name: 'Released', 0: 'left' }, at: 4 };
+    expect(shell.compactHoldQueue([down, right, pointer, up])).toEqual([right, pointer]);
+    expect(shell.compactHoldQueue([up, down])).toEqual([up, down]);
   });
 
   test('timed-out JSONL call discards its late reply so the next call and recovery resume receive their own reply', async () => {
@@ -672,12 +700,61 @@ for await (const chunk of Bun.stdin.stream()) {
       expect(schemaRes.status).toBe(200);
       expect(await schemaRes.text()).toContain('export const argumentsShape');
 
-      const html = await (await fetch(`${server.url}/`)).text();
-      expect(html).toContain('"ArrowLeft":"left"');
-      expect(html).toContain('"stride":7');
+      const host = await (await fetch(`${server.url}/host.mjs`)).text();
+      expect(host).toContain('"ArrowLeft":"left"');
+      expect(host).toContain('"stride":7');
     } finally {
       server.stop();
     }
+  });
+
+  test('web edits share the job budget and keep the snapshot until both readers finish', async () => {
+    const game = makeFakeGame();
+    const cacheRoot = makeTemp('exact-web-pair-');
+    const artifactPath = join(cacheRoot, 'output.wasm');
+    const source = join(game.dir, 'src/lib.rs');
+    writeFileSync(join(game.dir, 'Cargo.lock'), '');
+    const calls = [];
+    const schemas = [];
+    const read = dir => readFileSync(join(dir, 'src/lib.rs'), 'utf8');
+    const loop = createWebBuildLoop({
+      game,
+      cacheRoot,
+      env: { CARGO_BUILD_JOBS: '3' },
+      webServer: { broadcast() {} },
+      compileWasm: async ({ snapshotDir, env }) => {
+        calls.push(['wasm', env.CARGO_BUILD_JOBS]);
+        if (read(snapshotDir) === 'broken') throw new Error('bad edit');
+        writeFileSync(artifactPath, read(snapshotDir));
+        return { ok: true, artifactPath };
+      },
+      compileSchema: async ({ snapshotDir, env }) => {
+        calls.push(['schema', env.CARGO_BUILD_JOBS]);
+        if (read(snapshotDir) === 'broken') {
+          writeFileSync(source, 'fixed');
+          loop.trigger();
+          // Let the rejected compile settle before this reader uses its snapshot.
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        schemas.push(read(snapshotDir));
+        return { ok: true };
+      },
+      generateSchema: async ({ snapshotDir }) => {
+        const schemaSource = read(snapshotDir);
+        calls.push(['run', schemaSource]);
+        return { ok: true, schemaSource };
+      },
+    });
+    writeFileSync(source, 'first');
+    await loop.trigger();
+    writeFileSync(source, 'broken');
+    expect((await loop.trigger()).gen).toBe(2);
+    expect(schemas).toEqual(['broken', 'fixed']);
+    expect(calls).toEqual([
+      ['wasm', '3'], ['run', 'first'],
+      ['wasm', '2'], ['schema', '1'],
+      ['wasm', '2'], ['schema', '1'], ['run', 'fixed'],
+    ]);
   });
 
   test('web dev keeps the last good generation on failure and drains edits made during schema generation', async () => {
@@ -753,6 +830,98 @@ for await (const chunk of Bun.stdin.stream()) {
     expect(restart.digest).toBe(recovered.digest);
     expect(readFileSync(join(cacheRoot, first.wasmUrl), 'utf8')).toBe('original');
     expect(readFileSync(join(cacheRoot, first.schemaUrl), 'utf8')).toBe('original');
+  });
+
+  test('interrupting the first build drains it without publishing or reporting one-shot success', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-dev-interrupt-') };
+    const before = process.listeners('SIGINT');
+    const cache = devCacheRoot(game.dir, env);
+    let schemaRuns = 0;
+    const run = args => dev(game, ['--port', '0', ...args], {
+      env,
+      compileWasm: async ({ snapshotDir }) => {
+        const interrupt = process.listeners('SIGINT').find(fn => !before.includes(fn));
+        interrupt('SIGINT');
+        await Bun.sleep(1);
+        expect(existsSync(join(cache, 'active-0'))).toBe(true);
+        return { ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') };
+      },
+      generateSchema: async () => {
+        schemaRuns++;
+        return { ok: true, schemaSource: 'unexpected' };
+      },
+    });
+    await expect(run(['--once'])).rejects.toThrow('interrupted');
+    await run([]);
+    expect(schemaRuns).toBe(0);
+    expect(process.listeners('SIGINT')).toEqual(before);
+    expect(existsSync(join(cache, 'active-0'))).toBe(false);
+    expect(existsSync(join(cache, 'gen/1'))).toBe(false);
+  });
+
+  test('native startup listens before the first snapshot and releases on interruption', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-native-interrupt-') };
+    const before = process.listeners('SIGINT');
+    const session = dev(game, ['--window', '--once'], { env });
+    const interrupt = process.listeners('SIGINT').find(fn => !before.includes(fn));
+    interrupt?.('SIGINT');
+    await expect(session).rejects.toThrow('interrupted');
+    expect(process.listeners('SIGINT')).toEqual(before);
+    expect(existsSync(join(devCacheRoot(game.dir, env), 'active-0'))).toBe(false);
+  });
+
+  test('concurrent dev commands cannot rewrite a running build and release their slots on failure', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-dev-editors-') };
+    const original = readFileSync(join(game.dir, 'src/lib.rs'), 'utf8');
+    const paths = [];
+    const observed = [];
+    const run = () => dev(game, ['--port', '0', '--once'], {
+      env,
+      compileWasm: async ({ snapshotDir }) => {
+        paths.push(snapshotDir);
+        if (paths.length === 1) {
+          writeFileSync(join(game.dir, 'src/lib.rs'), 'new edit');
+          await expect(run()).rejects.toThrow('stop after reading');
+        }
+        observed.push(readFileSync(join(snapshotDir, 'src/lib.rs'), 'utf8'));
+        return { ok: false, stderr: 'stop after reading' };
+      },
+    });
+    await expect(run()).rejects.toThrow('stop after reading');
+    await expect(run()).rejects.toThrow('stop after reading');
+    expect(observed).toEqual(['new edit', original, 'new edit']);
+    expect(paths[0]).not.toBe(paths[1]);
+    expect(paths[2]).toBe(paths[0]);
+  });
+
+  test('a page that restarts in another build directory keeps the old rollback URLs', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-dev-rollback-') };
+    const root = devCacheRoot(game.dir, env);
+    const source = join(game.dir, 'src/lib.rs');
+    const run = before => dev(game, ['--port', '0', '--once'], {
+      env,
+      compileWasm: async ({ snapshotDir }) => {
+        await before?.();
+        return { ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') };
+      },
+      generateSchema: async ({ snapshotDir }) => ({
+        ok: true, schemaSource: readFileSync(join(snapshotDir, 'src/lib.rs'), 'utf8'),
+      }),
+    });
+    writeFileSync(source, 'first');
+    const first = await run();
+    writeFileSync(source, 'second');
+    let restarted;
+    const other = await run(async () => { restarted = await run(); });
+    expect(new Set([first.gen, restarted.gen, other.gen]).size).toBe(3);
+    for (const key of ['wasmUrl', 'schemaUrl']) {
+      expect(readFileSync(join(root, first[key]), 'utf8')).toBe('first');
+      expect(readFileSync(join(root, restarted[key]), 'utf8')).toBe('second');
+    }
   });
 
   test('web dev watches a standalone starter during the first broken build, while --once refuses it', async () => {

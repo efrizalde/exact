@@ -96,6 +96,7 @@ struct WorkspaceRulesTests {
     var commands: [UInt32: String] = [2: "Save", 4: "Save As"]
     let others = (0..<size).map { UInt32($0 + 1000) }
     var siblings: [UInt32] = [3] + others + [1]
+    var branch3: [UInt32] = [5, 4]
     var reads: [UInt32] = []
     var orderReads = 0
     var hidden = false
@@ -106,16 +107,18 @@ struct WorkspaceRulesTests {
     ) -> Bool {
       reads.removeAll()
       orderReads = 0
+      let packedRoots = roots + [9999]
       return projection.update(
         whole: whole, candidates: candidates, changed: changed,
-        removed: removed, reordered: reordered, refreshAll: false, roots: roots, inherits: inherits,
+        removed: removed, reordered: reordered, refreshAll: false,
+        roots: packedRoots.prefix(roots.count), inherits: inherits,
         parent: { id in roots.contains(id) ? -1 : ([1: 0, 2: 1, 3: 0, 4: 3, 5: 3][id] ?? -1) },
         children: { id in
           orderReads += 1
           switch id {
           case 0: return siblings
           case 1: return [2]
-          case 3: return [5, 4]
+          case 3: return branch3
           default: preconditionFailure("walked unrelated descendants")
           }
         },
@@ -135,6 +138,8 @@ struct WorkspaceRulesTests {
     precondition(reads == [2] && orderReads == 0, "single command decoded its siblings")
     precondition(!apply(changed: [0], inherits: false))
     precondition(reads.isEmpty && orderReads == 0, "key listeners reread on an ancestor edit")
+    precondition(!apply(changed: [1, 3, others[0]], reordered: true, inherits: false))
+    precondition(reads.isEmpty && orderReads == 0, "non-fork reorder rebuilt projection")
     siblings.reverse()
     precondition(apply(changed: [0], reordered: true, inherits: false))
     precondition(reads.isEmpty && projection.order == [2, 4], "key listener order")
@@ -145,6 +150,12 @@ struct WorkspaceRulesTests {
     commands[5] = "New"
     precondition(apply(candidates: [5]))
     precondition(projection.values == ["disabled Save All", "disabled New", "disabled Save As"])
+    branch3.reverse()
+    precondition(apply(changed: [3], reordered: true, inherits: false))
+    precondition(projection.order == [2, 4, 5], "fork reorder must update listener order")
+    branch3.reverse()
+    precondition(apply(changed: [3], reordered: true, inherits: false))
+    precondition(projection.order == [2, 5, 4], "fork reorder back must restore order")
     commands[2] = nil
     precondition(apply(candidates: [2]))
     precondition(projection.values == ["disabled New", "disabled Save As"])

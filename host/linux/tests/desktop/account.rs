@@ -65,3 +65,102 @@ fn seeded_account_packages_bind_the_declared_login() {
     wrong.id = "com.exact.other".into();
     assert!(package::decode(&encode(&wrong, &p).unwrap()).is_err());
 }
+
+#[test]
+fn seeded_collection_field_handlers_require_a_matching_presenter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |from: &str, to: &str| {
+        let file = dir.join("app.contract");
+        let edited = source.replace(from, to);
+        assert_ne!(edited, source);
+        std::fs::write(&file, edited).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let old = contract::compile_path_collection_mapped(&root.join("app.contract")).unwrap();
+    let (_, plain) = origin::describe(dir, old.envelope, false).unwrap();
+    assert!(!origin::field_actions(&plain));
+    for handlers in [
+        "input=typeDraft change=typeDraft",
+        "input=typeDraft submit=add",
+    ] {
+        let (app, plan) =
+            origin::describe(dir, compile("input=typeDraft", handlers), false).unwrap();
+        assert!(origin::field_actions(&plan));
+        let bytes = encode(&app, &plan).unwrap();
+        origin::decode(&bytes).unwrap();
+        let unmarked = encode(&app, &plain).unwrap();
+        assert!(origin::decode(&unmarked).is_err());
+    }
+    let misplaced = compile("column gap=8:", "column gap=8 focus=done:");
+    assert!(origin::describe(dir, misplaced, true).is_err());
+}
+
+#[test]
+fn seeded_collection_commands_require_a_matching_presenter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |source: &str| {
+        let file = dir.join("app.contract");
+        std::fs::write(&file, source).unwrap();
+        let compiled = contract::compile_path_collection_mapped(&file).unwrap();
+        origin::describe(dir, compiled.envelope, false)
+    };
+    let (ordinary, plain) = compile(&source).unwrap();
+    assert_eq!(ordinary.provider(&plain).runner(), "exact-linux-origin");
+    let menu = source.replace(
+        "press=save",
+        r#"press=save -exact-menu="file" aria-keyshortcuts="Meta+S""#,
+    );
+    let (app, plan) = compile(&menu).unwrap();
+    assert_eq!(app.provider(&plan).runner(), "exact-linux-origin-commands");
+    origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    assert!(origin::decode(&encode(&app, &plain).unwrap()).is_err());
+    assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
+    for base in [&source, &menu] {
+        let controls = base.replace(
+            "button \"Done\"",
+            r#"input type="checkbox" aria-label="Pin"
+        input type="checkbox" switch aria-label="Alerts"
+        input type="date" aria-label="Due"
+        input type="time" aria-label="Start"
+        input type="range" aria-label="Priority"
+        select value=title change=typeTitle aria-label="Name":
+          option "Oak"
+        button "Done""#,
+        );
+        let (app, plan) = compile(&controls).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v3"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    }
+    for source in [&source, &menu] {
+        let files = source.replace(
+            "button \"Done\"",
+            r#"input type="file" aria-label="Import"
+        button "Done""#,
+        );
+        let (app, plan) = compile(&files).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v3"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    }
+    let inert = menu.replace(
+        "button \"Done\"",
+        r#"button "Other" -exact-menu="file"
+        button "Done""#,
+    );
+    assert!(compile(&inert).is_err());
+}

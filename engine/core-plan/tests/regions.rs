@@ -1376,3 +1376,113 @@ fn full_height_cards_require_a_definite_strip_on_every_path() {
         );
     }
 }
+
+#[test]
+fn fractional_percent_in_keyed_loop_beside_conditional_loop_updates_box_dimensions() {
+    use exact_core::{layout_seam::Constraints, CoreFault, RefusalCause};
+    use exact_core_plan::{ActionError, StyleColumn};
+    use exact_plan::Value;
+
+    let malformed = Err(ActionError::Core(exact_core::CoreVerdict::Refused(
+        RefusalCause::Fault(CoreFault::MalformedStyle),
+    )));
+    let bounds = Constraints::new(400 * 64, 600 * 64);
+    let source = r##"component App:
+  state done = 0
+  action setDone(n: number):
+    done = n
+  view:
+    column width=300 padding=48 gap=12:
+      button "Half" press=setDone(3) testId="half"
+      button "Two thirds" press=setDone(4) testId="thirds"
+      text `Done: ${done} of 6` testId="status"
+      for k in [1, 2] key=k:
+        row width=(k == 1 ? 2 : 1) height=4
+      for id in [1] key=id:
+        Meter(done=done)
+component Meter:
+  props:
+    done: number
+  view:
+    row width=300 background-color="#CCCCCC":
+      row width=`${done / 6 * 100}%` height=12 background-color="#0000FF" testId="bar"
+"##;
+    let plan = compile(source);
+    let mut session = boot(&plan, 7, bounds, StyleColumn::Ios).unwrap();
+    for (n, expected_px) in [(3., 150.), (4., 200.01), (5., 249.99)] {
+        session.action(ActionsId(0), &[Value::Number(n)]).unwrap();
+        let bar = session
+            .reader()
+            .get(session.target("bar").unwrap())
+            .unwrap();
+        let width = bar.layout.unwrap().rect.width as f64 / 64.;
+        assert!((width - expected_px).abs() <= 1. / 64., "{n}: {width}");
+    }
+    for bad in [-1., 1e9] {
+        assert_eq!(
+            session.action(ActionsId(0), &[Value::Number(bad)]),
+            malformed,
+            "expected MalformedStyle for {bad:?}"
+        );
+    }
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert!(
+            matches!(
+                session.action(ActionsId(0), &[Value::Number(bad)]),
+                Err(ActionError::NonFiniteValue { .. })
+            ),
+            "expected NonFiniteValue for {bad:?}"
+        );
+    }
+    let bad_str = "component App:\n  state raw = \"50%\"\n  action setRaw(s: string):\n    raw = s\n  view:\n    column width=300:\n      for k in [1, 2] key=k:\n        row width=(k == 1 ? 2 : 1) height=4\n      for id in [1] key=id:\n        row width=raw height=4\n";
+    let mut bad_session = boot(&compile(bad_str), 7, bounds, StyleColumn::Ios).unwrap();
+    for raw in ["-0.001%", "21474836.48%", "NaN%", "Infinity%", "-Infinity%"] {
+        assert_eq!(
+            bad_session.action(ActionsId(0), &[Value::str(raw)]),
+            malformed,
+            "expected MalformedStyle for {raw}"
+        );
+    }
+
+    // Check every other box dimension family when an earlier keyed loop sets a
+    // closed conditional value on the same property.
+    for (prop, signed) in [
+        ("height", false),
+        ("min-width", false),
+        ("max-width", false),
+        ("min-height", false),
+        ("max-height", false),
+        ("flex-basis", false),
+        ("padding-top", false),
+        ("padding-left", false),
+        ("margin-top", true),
+        ("margin-left", true),
+        ("top", true),
+        ("right", true),
+        ("bottom", true),
+        ("left", true),
+    ] {
+        let contract = format!(
+            "component App:\n  state n = 3\n  action setN(v: number):\n    n = v\n  view:\n    column width=300 height=300:\n      for k in [1, 2] key=k:\n        row {prop}=(k == 1 ? 2 : 1)\n      for id in [1] key=id:\n        row {prop}=`${{n / 6 * 100}}%`\n"
+        );
+        let plan = compile(&contract);
+        let mut session = boot(&plan, 7, bounds, StyleColumn::Ios).unwrap();
+        session.action(ActionsId(0), &[Value::Number(4.)]).unwrap();
+        let neg = session.action(ActionsId(0), &[Value::Number(-4.)]);
+        if signed {
+            neg.unwrap();
+        } else {
+            assert_eq!(neg, malformed, "{prop}: negative percent must fail");
+        }
+    }
+
+    // A closed conditional choice with a non-basis-point percentage still fails admission.
+    let closed_bad = "component App:\n  state done = 3\n  action setDone(n: number):\n    done = n\n  view:\n    column width=300:\n      for k in [1, 2] key=k:\n        row width=(k == 1 ? \"33.333%\" : \"50%\") height=4\n      for id in [1] key=id:\n        row width=`${done / 6 * 100}%` height=4\n";
+    let gaps = admit(&contract::compile(closed_bad).unwrap())
+        .unwrap()
+        .missing;
+    assert!(
+        gaps.contains_key("regions.style-binding.computed"),
+        "{gaps:?}"
+    );
+}

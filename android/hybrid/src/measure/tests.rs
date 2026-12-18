@@ -69,6 +69,12 @@ fn one_natural_line_fits_each_offer_without_changing_normal_wraps() {
     );
     assert_eq!(measure(WhiteSpace::Normal, 0, narrow), wrapped);
     assert_eq!(cache.inner.0.get(), 3);
+    assert_eq!(measure(WhiteSpace::Normal, 2, narrow).height, 48.0);
+    assert_eq!(measure(WhiteSpace::Normal, 3, narrow).height, 72.0);
+    let measured = cache.inner.0.get();
+    assert_eq!(measure(WhiteSpace::Normal, 2, narrow).height, 48.0);
+    assert_eq!(measure(WhiteSpace::Normal, 0, narrow), wrapped);
+    assert_eq!(cache.inner.0.get(), measured);
 }
 
 #[test]
@@ -303,4 +309,147 @@ component App:
     assert_eq!(status_text(&fixed), "Selected 1");
     assert!(press_id(&mut fixed, "btn-short", 50));
     assert_eq!(status_text(&fixed), "Selected 3");
+}
+
+#[test]
+fn measurement_header_packs_the_line_limit_without_aliasing_text_or_flags() {
+    #[derive(Default)]
+    struct Bytes(Vec<u8>);
+    impl Hasher for Bytes {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+        fn finish(&self) -> u64 {
+            self.0.len() as u64
+        }
+    }
+    let mut headers = std::collections::HashSet::new();
+    for text in ["", "A\0", "文🌱"] {
+        for max_lines in [0, 1, 2, line_limit(WhiteSpace::Normal as u32, u32::MAX)] {
+            for (italic, tabular) in [(false, false), (true, false), (false, true), (true, true)] {
+                let key = MeasureKey {
+                    text: Cow::Borrowed(text),
+                    #[cfg(any(feature = "inline-text", not(exact_native)))]
+                    runs: Vec::new(),
+                    size_bits: 0,
+                    weight: 0,
+                    family: 0,
+                    italic,
+                    line_bits: 0,
+                    tabular,
+                    width_bits: 0,
+                    max_lines,
+                };
+                let mut bytes = Bytes::default();
+                key.hash(&mut bytes);
+                let (header, suffix) = bytes.0.split_at(24);
+                assert!(headers.insert(header.to_vec()));
+                assert!(suffix.starts_with(text.as_bytes()));
+            }
+        }
+    }
+}
+
+#[cfg(all(exact_material_type, exact_typography))]
+#[test]
+fn material_titles_and_captions_reach_measurement_before_wrapping() {
+    use crate::Session;
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+    use std::rc::Rc;
+
+    #[derive(Clone, Default)]
+    struct Samples(Rc<RefCell<HashMap<String, (f32, f32)>>>);
+    impl AndroidMeasure for Samples {
+        fn measure(
+            &self,
+            text: &str,
+            size: f32,
+            weight: u16,
+            line: f32,
+            tabular: bool,
+            width: f32,
+        ) -> Metrics {
+            self.0.borrow_mut().insert(text.into(), (size, line));
+            FixedMeasure.measure(text, size, weight, line, tabular, width)
+        }
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      text "Title" font-size="-exact-title1" width=120 testId="title"
+      text "Small" font-size="-exact-caption2"
+      text "Cap" font-size="min(-exact-title1, 32px)" testId="cap"
+      text "Override" font="-exact-title1" line-height=2
+      text "Fixed" font-size=16
+      text "Root" font-size="1rem"
+"#,
+    )
+    .unwrap()
+    .encode();
+    use exact_core::style_ir::{named::MATERIAL_SP, BodyFont};
+    assert_eq!(MATERIAL_SP, [11, 12, 14, 16, 20, 22, 24, 28, 32, 36, 44]);
+    let large = [
+        22., 24., 26., 28., 34., 35., 36., 37.333332, 39.771427, 43.314285, 50.4,
+    ];
+    let samples = Samples::default();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 28.,
+    };
+    let mut session = Session::boot_with_inputs(
+        &plan,
+        1,
+        viewport,
+        SafeAreaInsets::default(),
+        samples.clone(),
+        crate::BootInputs {
+            material: Some(BodyFont::material(large).unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    session.take_and_acknowledge_delta().unwrap();
+    {
+        let at = samples.0.borrow();
+        assert_eq!(at["Title"].0, 37.333332);
+        assert!((at["Title"].1 - 43.314285).abs() < 0.00001);
+        assert_eq!(at["Small"], (22., 28.));
+        assert_eq!(at["Cap"].0, 32.);
+        assert_eq!(at["Override"].1, 2. * 37.333332);
+        assert_eq!(at["Fixed"].0, 16.);
+        assert_eq!(at["Root"].0, 28.);
+    }
+    let id = |name| {
+        session
+            .test_ids
+            .iter()
+            .find_map(|(&id, label)| (label == name).then_some(id))
+            .unwrap()
+    };
+    let (title, cap) = (id("title"), id("cap"));
+    let mut same_body = large;
+    same_body[7] = 38.;
+    let normal = MATERIAL_SP.map(f32::from);
+    let medium = [16.5, 18., 22., 23., 26., 27., 28., 29.333334, 32., 36., 44.];
+    for dp in [same_body, medium, normal, large] {
+        let body = BodyFont::material(dp).unwrap();
+        session.engine_mut().stage_window_font(Some(body));
+        let resized = Viewport {
+            font: body.points(),
+            ..viewport
+        };
+        session
+            .resize_window(resized, SafeAreaInsets::default(), 0., false, 0)
+            .unwrap();
+        session.take_and_acknowledge_delta().unwrap();
+        // Returning to an earlier scale may reuse cached measurements.
+        let scene = session.snapshot();
+        let size = |id| scene.row::<exact_scene::Font>(id).unwrap().0.size;
+        let style = scene.row::<exact_scene::TextStyle>(title).unwrap().0;
+        assert_eq!(size(title), dp[7]);
+        assert!((style.line_height - dp[9]).abs() < 0.00001);
+        assert_eq!(size(cap), dp[7].min(32.));
+    }
 }

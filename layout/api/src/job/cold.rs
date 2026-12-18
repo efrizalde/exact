@@ -179,7 +179,7 @@ impl<'a> ColdContext<'a> {
     pub fn patched_fragment(&self, node: NodeKey) -> Option<FragmentId> {
         self.patched_live
             .and_then(|p| p.get(&node).map(|v| v.0))
-            .or_else(|| self.caches?.observation(&node).and_then(|o| o.accepted))
+            .or_else(|| self.caches?.observation(&node).and_then(|o| o.accepted()))
     }
 
     /// True iff `node` is a held patched boundary or has a held patched descendant whose
@@ -609,7 +609,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             self.state
                 .caches
                 .observation(&q.node)
-                .and_then(|o| o.accepted)
+                .and_then(|o| o.accepted())
         } else if work.dirty_prev.is_empty() {
             None
         } else {
@@ -842,7 +842,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             self.state
                 .caches
                 .observation(&top.node)
-                .and_then(|o| o.accepted)
+                .and_then(|o| o.accepted())
         } else if !self.state.txn.active && !self.state.any_patched_descendant {
             self.state
                 .accepted

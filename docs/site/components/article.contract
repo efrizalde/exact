@@ -141,7 +141,7 @@ component NotFound:
               color="var(--color-icon-tertiary)"
         link href="/docs/start-site" class=MissingCard:
           row align-items="center" justify-content="space-between":
-            text "Website recipe" font-size="var(--text-sm)"
+            text "Build a website" font-size="var(--text-sm)"
               font-weight=600
               color="var(--color-text-default)"
             image "symbol:icon.arrowright" aria-hidden=true

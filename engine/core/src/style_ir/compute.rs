@@ -51,8 +51,8 @@ impl StyleSite {
     ) -> Result<ComputedStyle, CoreFault> {
         let safe_area = environment.map(|e| e.values);
         let mut style = ComputedStyle::default();
-        style.font_size = body.0.units;
-        style.text.precise_size = body.0.precise;
+        style.font_size = body.size.units;
+        style.text.precise_size = body.size.precise;
         if let Some(p) = parent {
             style.text = p.text;
             style.text.presence &= !8;

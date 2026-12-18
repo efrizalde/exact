@@ -20,6 +20,7 @@
 #![deny(missing_docs)]
 
 mod a11y_merge;
+mod action_bodies;
 mod alert_parts;
 pub mod anatomy;
 mod asserts;
@@ -35,7 +36,11 @@ mod chrome;
 mod class;
 mod collection;
 mod components;
+mod components_admit;
+mod components_census;
+pub use components_census::{ComponentCensus, FramingCensus, FramingStage};
 mod components_frames;
+mod components_svg_tint;
 pub use collection::check_collection_port;
 mod color_profile;
 mod contain;

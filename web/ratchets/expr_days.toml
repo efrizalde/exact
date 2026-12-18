@@ -1,0 +1,6 @@
+# The four formatDay styles over the expression fixture's six rows.
+[expr_days]
+raw = 9451
+brotli = 3264
+script = 9114
+script_brotli = 3158

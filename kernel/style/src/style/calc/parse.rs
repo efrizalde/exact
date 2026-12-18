@@ -596,17 +596,40 @@ impl Calc {
             }
             fail => p.new_custom_error(fail),
         })?;
-        if fallback.is_some() {
-            // Core always supplies the safe area. A missing region inherits
-            // that edge. Segments and title-bar areas can be undefined.
-            if self.mode != Mode::Owner || !matches!(term, EnvTerm::Inset(_) | EnvTerm::Region(..))
-            {
-                return why(p, refusal::FALLBACK);
-            }
-            self.owner_read = true;
+        let Some(fallback) = fallback else {
+            return Ok((Node::Env(term), Ty::Length));
+        };
+        if self.mode != Mode::Owner {
+            return why(p, refusal::FALLBACK);
         }
+        self.owner_read = true;
+        // Core always supplies the safe area. A missing region inherits
+        // that edge. Segments can be undefined. A title-bar area keeps a
+        // px or percentage fallback for a host that reports none.
+        let term = match term {
+            EnvTerm::Inset(_) | EnvTerm::Region(..) => term,
+            EnvTerm::TitleBar(var) => match title_bar_fallback(&fallback) {
+                Some((percent, px)) => EnvTerm::TitleBarOr(var, percent.to_bits(), px.to_bits()),
+                None => return why(p, refusal::FALLBACK),
+            },
+            _ => return why(p, refusal::FALLBACK),
+        };
         Ok((Node::Env(term), Ty::Length))
     }
+}
+
+/// A title-bar fallback a host can read without a font, `0`, px or a
+/// percentage, as `(percent, px)`.
+fn title_bar_fallback(text: &str) -> Option<(f32, f32)> {
+    let mut input = ParserInput::new(text);
+    let mut p = Parser::new(&mut input);
+    let value = match p.next().ok()? {
+        Token::Number { value: 0., .. } => (0., 0.),
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => (0., *value),
+        Token::Percentage { unit_value, .. } => (unit_value * 100., 0.),
+        _ => return None,
+    };
+    (value.0.is_finite() && value.1.is_finite() && p.is_exhausted()).then_some(value)
 }
 
 /// Whether a length text holds an `env()` with a fallback, so CSS

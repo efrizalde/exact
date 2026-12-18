@@ -300,6 +300,60 @@ fn seeded_paragraph_stops_ignore_wraps_and_preserve_hard_breaks() -> Result<()> 
 }
 
 #[test]
+fn seeded_paragraph_steps_match_the_keyboard() -> Result<()> {
+    let text = "🦊\r\n\nab\r\n";
+    let store = at(text, 0);
+    assert!(store.span_paragraphs(1, 1, false).is_err());
+    for (point, count, dest, moved) in [
+        (0, i32::MAX, 9, 3),
+        (9, i32::MIN, 0, -3),
+        (3, 2, 5, 2),
+        (3, -1, 0, -1),
+        (4, 1, 5, 1),
+        (5, -1, 4, -1),
+        (6, -2, 4, -2),
+        (8, 6, 9, 1),
+        (9, 1, 9, 0),
+        (0, -1, 0, 0),
+    ] {
+        assert_eq!(store.span_paragraphs(point, count, false)?, (dest, moved));
+        assert_eq!(store.span_lines(point, count, false)?, (dest, moved));
+        store.select_span(point..point)?;
+        let motion = if count > 0 {
+            Motion::ParagraphDown
+        } else {
+            Motion::ParagraphUp
+        };
+        let presses = count.unsigned_abs().min(u16::MAX as u32) as u16;
+        store.advance(motion, true, presses)?;
+        assert_eq!(store.selection(), point.min(dest)..point.max(dest));
+        assert_eq!(store.caret_offset(), dest);
+    }
+    // A nonempty range needs text at its destination.
+    assert_eq!(store.span_paragraphs(0, i32::MAX, true)?, (5, 2));
+    assert_eq!(store.span_paragraphs(5, 1, true)?, (5, 0));
+    assert_eq!(store.span_paragraphs(6, 0, false)?, (6, 0));
+    let last = at(&(text.to_owned() + "界"), 0);
+    assert_eq!(last.span_paragraphs(0, i32::MAX, true)?, (9, 3));
+    assert_eq!(last.span_paragraphs(0, i32::MAX, false)?, (10, 4));
+    assert_eq!(at("", 0).span_paragraphs(0, i32::MAX, true)?, (0, 0));
+    Ok(())
+}
+
+#[test]
+fn seeded_document_move_keeps_a_nonempty_range_at_the_end() -> Result<()> {
+    let store = at("ab\n🦊", 0);
+    let jump = |at, count, expand| store.span_move(at, SpanUnit::Document, count, expand);
+    assert_eq!(jump(0, i32::MAX, true)?, (0, 0));
+    assert_eq!(jump(0, i32::MAX, false)?, (5, 1));
+    assert_eq!(jump(2, 0, false)?, (2, 0));
+    assert_eq!(jump(5, 1, false)?, (5, 0));
+    assert_eq!(jump(5, i32::MIN, false)?, (0, -1));
+    assert!(jump(4, 1, false).is_err());
+    Ok(())
+}
+
+#[test]
 fn seeded_word_stops_track_same_length_edits_and_undo() -> Result<()> {
     let store = at("one abc", 7);
     store.enable_history();

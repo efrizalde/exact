@@ -30,8 +30,20 @@ pub fn clears(text: &str) -> bool {
 
 /// The selected product's additional typed constants, shared by its mounted rows.
 pub trait Baked {
-    fn get(&self, property: P, written: bool, value: Literal<'_>) -> Option<V>;
-    fn clears(&self, _property: P, _written: bool, _value: Literal<'_>) -> bool {
+    fn get(
+        &self,
+        declaration: Option<u32>,
+        property: P,
+        written: bool,
+        value: Literal<'_>,
+    ) -> Option<V>;
+    fn clears(
+        &self,
+        _declaration: Option<u32>,
+        _property: P,
+        _written: bool,
+        _value: Literal<'_>,
+    ) -> bool {
         false
     }
     fn paint(&self, declaration: u32, ordinal: u16, value: Literal<'_>) -> Option<u32>;

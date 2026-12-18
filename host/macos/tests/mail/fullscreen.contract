@@ -2,12 +2,22 @@ routes nav:
   home "/":
     preview "/preview" fullscreen
 component App:
+  state expanded = false
+  state full = true
+  action fill:
+    full = !full
+  action details:
+    showModal("details")
+  action cancelReview:
+    close("finish-dialog")
+  action resize:
+    expanded = !expanded
   action open:
     nav = push(nav, "/preview")
   action previous:
     nav = back(nav)
   view:
-    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+    main viewport-fit="cover" navigationKey=`${top(nav).id}` width="100%" height="100%":
       for e in stack(nav) key=e.id:
         if e.name == "home":
           column navigationKey=`${e.id}` position="absolute" inset=0:
@@ -17,8 +27,31 @@ component App:
           column navigationKey=`${e.id}` position="absolute" inset=0:
             button commandfor="finish-dialog" command="show-modal" testId="ask":
               text "Review"
-            dialog id="finish-dialog" role="dialog" aria-label="Finish preview?":
+            dialog(
+              id="finish-dialog", role="dialog", aria-label="Finish preview?", testId="review",
+              navigationDetent=(full ? (expanded ? "100%" : "large") : (expanded ? "75% large" : "medium large")),
+              navigationGrabber=(expanded ? "visible" : "hidden")
+            ):
+              button press=fill testId="fill":
+                text "Toggle full height"
+              button press=details testId="details":
+                text "Show details"
+              button commandfor="confirm" command="show-modal" testId="confirm":
+                text "Confirm"
+              button press=resize testId="resize":
+                text "Resize"
               button commandfor="finish-dialog" command="close" press=previous testId="finish":
                 text "Finish"
               button commandfor="finish-dialog" command="close":
                 text "Cancel"
+            dialog id="details" aria-label="Details" navigationDetent="medium" testId="detail-sheet":
+              button commandfor="details" command="close" testId="done":
+                text "Done"
+              button press=resize testId="resize-parent":
+                text "Resize review"
+              button press=cancelReview testId="cancel-review":
+                text "Cancel review"
+            dialog id="confirm" role="alertdialog" aria-label="Confirm?":
+              text "All changes saved"
+              button commandfor="confirm" command="close":
+                text "OK"

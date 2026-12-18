@@ -566,7 +566,11 @@ fn scale_origin_tracks_the_mounted_border_box() {
 
 #[test]
 fn transition_gates_keep_the_current_pose_for_release() {
-    let plan = contract::compile(r#"component App:
+    let plan = contract::compile(r#"style Fade:
+  transition="opacity 125ms linear"
+  -exact-layout-transition="250ms ease"
+
+component App:
   state dragging = false
   action move(dx: number, dy: number):
     dragging = dx != 0 || dy != 0
@@ -575,6 +579,7 @@ fn transition_gates_keep_the_current_pose_for_release() {
   view:
     column:
       button "Toggle" testId="trigger" press=toggle
+      view testId="optional" width=(dragging ? 40 : 60) height=12 opacity=(dragging ? 0.5 : 1) style=[dragging ? Fade : none]
       view testId="panel" pan=move width=(dragging ? 220 : 100) height=80 opacity=(dragging ? 0.7 : 1) translate=(dragging ? "31px 0px" : "100px 0px") transition=(dragging ? "none" : "translate 220ms ease-out, rotate 250ms linear, opacity 100ms linear, background-color 350ms ease") -exact-layout-transition=(dragging ? "none" : "300ms ease-in")
       for name in ["badge", "peer"] key=name:
         view testId=name width=12 height=12 scale=(dragging ? 1.2 : 1)
@@ -607,7 +612,11 @@ fn transition_gates_keep_the_current_pose_for_release() {
     let panel = find("panel");
     let badge = find("badge");
     let peer = find("peer");
+    let optional = find("optional");
     for drag in [false, true, false] {
+        let fade = scene.row::<exact_scene::Transform>(optional).unwrap().0;
+        assert_eq!(fade.opacity_timing.duration, if drag { 0.125 } else { 0. });
+        assert_eq!(fade.layout_timing.duration, if drag { 0.25 } else { 0. });
         let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
         let scale = scene.row::<exact_scene::Transform>(badge).unwrap().0;
         assert_eq!(row.transitions, 2 | 4 | 16 | 64 | 128);

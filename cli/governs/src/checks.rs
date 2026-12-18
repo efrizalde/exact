@@ -5,79 +5,43 @@
 //! refused. A command of another program is not resolved.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::discover::{self, Kind, Target, Test};
+use crate::discover::{self, Kind, Package, Target, Test};
 
 /// The workspace's packages by name, each with its directory.
 pub struct Workspace {
     root: PathBuf,
     packages: BTreeMap<String, PathBuf>,
     /// Each package's targets, read once.
-    targets: RefCell<BTreeMap<PathBuf, Vec<Target>>>,
-}
-
-fn manifest(path: &Path) -> Option<toml::Table> {
-    toml::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    targets: RefCell<BTreeMap<PathBuf, Package>>,
 }
 
 fn package_name(dir: &Path) -> Option<String> {
-    let m = manifest(&dir.join("Cargo.toml"))?;
-    Some(m.get("package")?.get("name")?.as_str()?.to_string())
+    let m = discover::manifest(dir).ok()?;
+    discover::string(m.get("package"), "name").map(String::from)
 }
 
-/// Cargo's options that take a value, before `--`.
-const CARGO_VALUED: &[&str] = &[
-    "-p",
-    "--package",
-    "--manifest-path",
-    "--test",
-    "--bench",
-    "--example",
-    "--bin",
-    "--target-dir",
-    "--features",
-    "-F",
-    "--target",
-    "--profile",
-    "-j",
-    "--jobs",
-    "--color",
-    "--message-format",
-    "--config",
-    "-Z",
-    "--exclude",
-];
-
-/// The test harness's options that take a value, after `--`.
-const HARNESS_VALUED: &[&str] = &[
-    "--skip",
-    "--test-threads",
-    "--format",
-    "--color",
-    "--logfile",
-    "-Z",
-    "--shuffle-seed",
-];
-
 /// Which ignored tests run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Ignored {
+    #[default]
     Excluded,
     Only,
     Included,
 }
 
 /// A `cargo` command, read.
+#[derive(Default)]
 struct Cargo<'a> {
     sub: &'a str,
     packages: Vec<(String, PathBuf)>,
-    lib: bool,
-    bins: Vec<&'a str>,
-    all_bins: bool,
-    tests: Vec<&'a str>,
-    all_tests: bool,
+    kinds: Vec<Kind>,
+    features: Vec<&'a str>,
+    all_features: bool,
+    no_defaults: bool,
+    named: Vec<(Kind, &'a str)>,
     runs_nothing: Option<&'a str>,
     filters: Vec<&'a str>,
     skips: Vec<&'a str>,
@@ -88,7 +52,8 @@ struct Cargo<'a> {
 /// `--name=value` as `(--name, Some(value))`.
 fn split_eq(word: &str) -> (&str, Option<&str>) {
     match word.split_once('=') {
-        Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+        Some((name, value)) if name.starts_with("--") || name == "-F" => (name, Some(value)),
+        _ if word.starts_with("-F") && word.len() > 2 => ("-F", Some(&word[2..])),
         _ => (word, None),
     }
 }
@@ -96,11 +61,10 @@ fn split_eq(word: &str) -> (&str, Option<&str>) {
 impl Workspace {
     /// Reads the members of the root `Cargo.toml`.
     pub fn read(root: &Path) -> Result<Workspace, String> {
-        let m = manifest(&root.join("Cargo.toml")).ok_or("the root Cargo.toml does not parse")?;
+        let m = discover::manifest(root)?;
         let members = m
             .get("workspace")
-            .and_then(|w| w.get("members"))
-            .and_then(|m| m.as_array())
+            .and_then(|w| w.get("members")?.as_array())
             .ok_or("the root Cargo.toml lists no workspace members")?;
         let mut packages = BTreeMap::new();
         for member in members.iter().filter_map(|m| m.as_str()) {
@@ -123,11 +87,11 @@ impl Workspace {
     /// Resolves every `cargo` command in `check` (commands joined by `&&`).
     pub fn resolve(&self, check: &str) -> Result<(), String> {
         for command in check.split("&&") {
-            let words: Vec<&str> = command.split_whitespace().collect();
-            if words.first() != Some(&"cargo") {
+            let mut words = command.split_whitespace();
+            if words.next() != Some("cargo") {
                 continue;
             }
-            let cargo = self.read_cargo(&words[1..])?;
+            let cargo = self.read_cargo(words)?;
             if cargo.sub == "test" {
                 self.resolve_test(&cargo)?;
             }
@@ -137,38 +101,32 @@ impl Workspace {
 
     /// A piece names one test command or a resolved binary target.
     pub fn resolve_piece(&self, command: &str) -> Result<(), String> {
-        let words: Vec<&str> = command.split_whitespace().collect();
-        if words.first() != Some(&"cargo") || command.contains(['&', '|', ';', '\n']) {
+        let mut words = command.split_whitespace();
+        if words.next() != Some("cargo") || command.contains(['&', '|', ';', '\n']) {
             return Err(
                 "write one `cargo test -p <package>` or `cargo run -p <package>` command".into(),
             );
         }
-        let c = self.read_cargo(&words[1..])?;
+        let c = self.read_cargo(words)?;
         match c.sub {
             "test" => self.resolve_test(&c),
             "run" if c.packages.len() == 1 => {
                 let (name, dir) = &c.packages[0];
-                let targets = discover::targets(dir)?;
-                let bins: Vec<_> = targets.iter().filter(|t| t.kind == Kind::Bin).collect();
-                let default = manifest(&dir.join("Cargo.toml")).and_then(|m| {
-                    m.get("package")?
-                        .get("default-run")?
-                        .as_str()
-                        .map(str::to_string)
-                });
-                let wanted = c.bins.first().copied().or(default.as_deref());
-                if c.bins.len() <= 1
-                    && match wanted {
-                        Some(w) => bins.iter().any(|b| b.name == w),
-                        None => bins.len() == 1,
-                    }
-                {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "{name}: name an existing binary target with `--bin <name>`"
-                    ))
-                }
+                let targets = discover::package(dir)?.targets;
+                let mut bins = targets.iter().filter(|t| t.kind == Kind::Bin);
+                let manifest = discover::manifest(dir)?;
+                let wanted = match c.named.as_slice() {
+                    [] => discover::string(manifest.get("package"), "default-run"),
+                    [(Kind::Bin, name)] => Some(*name),
+                    _ => return Err(format!("{name}: expected one binary target")),
+                };
+                let found = match wanted {
+                    Some(w) => bins.any(|b| b.name == w),
+                    None => bins.count() == 1,
+                };
+                found.then_some(()).ok_or_else(|| {
+                    format!("{name}: name an existing binary target with `--bin <name>`")
+                })
             }
             _ => Err(
                 "write `cargo test -p <package>` or `cargo run -p <package> --bin <name>`".into(),
@@ -176,83 +134,61 @@ impl Workspace {
         }
     }
 
-    fn read_cargo<'a>(&self, words: &[&'a str]) -> Result<Cargo<'a>, String> {
+    fn read_cargo<'a>(&self, mut args: impl Iterator<Item = &'a str>) -> Result<Cargo<'a>, String> {
         let mut c = Cargo {
-            sub: words.first().copied().unwrap_or(""),
-            packages: Vec::new(),
-            lib: false,
-            bins: Vec::new(),
-            all_bins: false,
-            tests: Vec::new(),
-            all_tests: false,
-            runs_nothing: None,
-            filters: Vec::new(),
-            skips: Vec::new(),
-            exact: false,
-            ignored: Ignored::Excluded,
+            sub: args.next().unwrap_or(""),
+            ..Cargo::default()
         };
         let mut packages = Vec::new();
         let mut manifest_path = None;
-        let mut i = 1;
         let mut harness = false;
-        while i < words.len() {
-            let (w, inline) = split_eq(words[i]);
-            i += 1;
-            if !harness && w == "--" {
-                harness = true;
-                continue;
-            }
-            let valued = if harness {
-                HARNESS_VALUED
-            } else {
-                CARGO_VALUED
+        while let Some(word) = args.next() {
+            let (w, inline) = split_eq(word);
+            let mut value = || {
+                inline
+                    .or_else(|| args.next())
+                    .ok_or_else(|| format!("`{w}` has no value"))
             };
-            let value = if valued.contains(&w) {
-                match inline {
-                    Some(v) => Some(v),
-                    None => {
-                        let v = words.get(i).ok_or(format!("`{w}` has no value"))?;
-                        i += 1;
-                        Some(*v)
-                    }
+            match (harness, w) {
+                (false, "--") => harness = true,
+                (false, "-p" | "--package") => packages.push(value()?),
+                (false, "--manifest-path") => manifest_path = Some(value()?),
+                (false, "-F" | "--features") => c.features.extend(value()?.split(',')),
+                (false, "--all-features") => c.all_features = true,
+                (false, "--no-default-features") => c.no_defaults = true,
+                (false, "--test") => c.named.push((Kind::Test, value()?)),
+                (false, "--bin") => c.named.push((Kind::Bin, value()?)),
+                (false, "--example") => c.named.push((Kind::Example, value()?)),
+                (false, "--lib") => c.kinds.push(Kind::Lib),
+                (false, "--bins") => c.kinds.push(Kind::Bin),
+                (false, "--examples") => c.kinds.push(Kind::Example),
+                (false, "--tests") => c.kinds.push(Kind::Test),
+                (false, "--all-targets") => {
+                    c.kinds
+                        .extend([Kind::Lib, Kind::Bin, Kind::Test, Kind::Example])
                 }
-            } else {
-                None
-            };
-            match (harness, w, value) {
-                (false, "-p" | "--package", Some(v)) => {
-                    packages.push(v);
-                }
-                (false, "--manifest-path", Some(v)) => {
-                    manifest_path = Some(v);
-                }
-                (false, "--test", Some(v)) => c.tests.push(v),
-                (false, "--bin", Some(v)) => c.bins.push(v),
-                (false, "--lib", _) => c.lib = true,
-                (false, "--bins", _) => c.all_bins = true,
-                (false, "--tests" | "--all-targets", _) => {
-                    c.lib = true;
-                    c.all_bins = true;
-                    c.all_tests = true;
+                (true, "--exact") => c.exact = true,
+                (true, "--ignored") => c.ignored = Ignored::Only,
+                (true, "--include-ignored") => c.ignored = Ignored::Included,
+                (true, "--skip") => c.skips.push(value()?),
+                (false, "--no-run" | "--doc" | "--benches") | (true, "--list") | (_, "--bench") => {
+                    c.runs_nothing.get_or_insert(w);
                 }
                 (
                     false,
-                    "--no-run" | "--doc" | "--bench" | "--benches" | "--example" | "--examples",
-                    _,
-                ) => {
-                    c.runs_nothing.get_or_insert(w);
+                    "--target-dir" | "--target" | "--profile" | "-j" | "--jobs"
+                    | "--message-format" | "--config" | "--exclude",
+                )
+                | (true, "--test-threads" | "--format" | "--logfile" | "--shuffle-seed")
+                | (_, "--color" | "-Z") => {
+                    value()?;
                 }
-                (true, "--exact", _) => c.exact = true,
-                (true, "--ignored", _) => c.ignored = Ignored::Only,
-                (true, "--include-ignored", _) => c.ignored = Ignored::Included,
-                (true, "--skip", Some(v)) => c.skips.push(v),
-                (true, "--list" | "--bench", _) => {
-                    c.runs_nothing.get_or_insert(w);
-                }
-                (_, _, None) if !w.starts_with('-') => c.filters.push(w),
+                _ if !w.starts_with('-') => c.filters.push(w),
                 _ => {}
             }
         }
+        // Cargo gives a group selector precedence over names of the same kind.
+        c.named.retain(|(kind, _)| !c.kinds.contains(kind));
         let mut workspace = None;
         if let Some(path) = manifest_path {
             let path = self.root.join(path);
@@ -270,15 +206,13 @@ impl Workspace {
         }
         let scope = workspace.as_ref().unwrap_or(self);
         for name in packages {
-            c.packages.push((name.to_string(), scope.dir_of(name)?));
+            let dir = scope
+                .packages
+                .get(name)
+                .ok_or_else(|| format!("`{name}` is not a package of the workspace"))?;
+            c.packages.push((name.into(), dir.clone()));
         }
         Ok(c)
-    }
-
-    fn dir_of(&self, name: &str) -> Result<PathBuf, String> {
-        self.package(name)
-            .map(Path::to_path_buf)
-            .ok_or(format!("`{name}` is not a package of the workspace"))
     }
 }
 
@@ -302,48 +236,67 @@ fn runs(c: &Cargo, test: &Test) -> bool {
 }
 
 /// The targets of a package the command builds and runs with the harness.
-fn selected<'t>(c: &Cargo, name: &str, targets: &'t [Target]) -> Result<Vec<&'t Target>, String> {
-    for (kind, wanted, word) in [(Kind::Test, &c.tests, "test"), (Kind::Bin, &c.bins, "bin")] {
-        for w in wanted.iter() {
-            match targets.iter().find(|t| t.kind == kind && t.name == *w) {
-                None => return Err(format!("{name} has no {word} target `{w}`")),
-                Some(t) if !t.harness => {
-                    return Err(format!(
-                    "{name}'s {word} target `{w}` sets `harness = false`; what it runs is not read"
-                ))
-                }
-                Some(_) => {}
+fn selected<'t>(c: &Cargo, name: &str, package: &'t Package) -> Result<Vec<&'t Target>, String> {
+    let targets = &package.targets;
+    let prefix = format!("{name}/");
+    let mut pending = c.features.clone();
+    pending.extend((!c.no_defaults).then_some("default"));
+    let mut active = BTreeSet::new();
+    while let Some(flag) = pending.pop() {
+        let flag = flag.strip_prefix(&prefix).unwrap_or(flag);
+        if active.insert(flag) {
+            if let Some(more) = package.features.get(flag) {
+                pending.extend(more.iter().map(String::as_str));
             }
         }
     }
-    let narrowed = c.lib || c.all_bins || c.all_tests || !c.tests.is_empty() || !c.bins.is_empty();
+    let enabled =
+        |t: &Target| c.all_features || t.required.iter().all(|f| active.contains(f.as_str()));
+    for &(kind, wanted) in &c.named {
+        let word = match kind {
+            Kind::Bin => "bin",
+            Kind::Test => "test",
+            Kind::Example => "example",
+            Kind::Lib => "library",
+        };
+        let target = targets
+            .iter()
+            .find(|t| t.kind == kind && t.name == wanted)
+            .ok_or_else(|| format!("{name} has no {word} target `{wanted}`"))?;
+        if !enabled(target) {
+            return Err(format!(
+                "{name}'s {word} target `{wanted}` requires `--features {}`",
+                target.required.join(",")
+            ));
+        }
+        if !target.harness {
+            return Err(format!("{name}'s {word} target `{wanted}` sets `harness = false`; what it runs is not read"));
+        }
+    }
+    // `--tests` selects every target with `test = true`, including examples.
+    let defaults = c.kinds.contains(&Kind::Test) || (c.kinds.is_empty() && c.named.is_empty());
     Ok(targets
         .iter()
-        .filter(|t| t.harness)
+        .filter(|t| t.harness && enabled(t))
         .filter(|t| {
-            !narrowed
-                || match t.kind {
-                    Kind::Lib => c.lib,
-                    Kind::Bin => c.all_bins || c.bins.contains(&t.name.as_str()),
-                    Kind::Test => c.all_tests || c.tests.contains(&t.name.as_str()),
-                }
+            (defaults && t.by_default)
+                || (t.kind != Kind::Test && c.kinds.contains(&t.kind))
+                || c.named.contains(&(t.kind, t.name.as_str()))
         })
         .collect())
 }
 
 /// The names a filter may have meant: tests whose name ends in its last
 /// segment.
-fn near(filter: &str, tests: &[&Test]) -> Vec<String> {
+fn near<'a>(filter: &str, tests: &'a [Test]) -> impl Iterator<Item = &'a str> {
     let last = filter.rsplit("::").next().unwrap_or(filter);
-    let mut out: Vec<String> = tests
+    tests
         .iter()
-        .filter(|t| t.name.rsplit("::").next() == Some(last) || t.name.ends_with(filter))
-        .map(|t| t.name.clone())
-        .collect();
-    out.sort();
-    out.dedup();
-    out.truncate(3);
-    out
+        .map(|t| t.name.as_str())
+        .filter(|name| name.rsplit("::").next() == Some(last) || name.ends_with(filter))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(3)
 }
 
 impl Workspace {
@@ -359,44 +312,37 @@ impl Workspace {
             return Err("a test check names its packages with `-p`".into());
         }
         let mut all: Vec<Test> = Vec::new();
-        let mut chosen = 0;
+        let mut chosen = false;
         for (name, dir) in &c.packages {
             let mut cache = self.targets.borrow_mut();
             if !cache.contains_key(dir) {
-                cache.insert(dir.clone(), discover::targets(dir)?);
+                cache.insert(dir.clone(), discover::package(dir)?);
             }
-            let targets = &cache[dir];
-            let picked = selected(c, name, targets)?;
-            let tests: Vec<&Test> = picked.iter().flat_map(|t| t.tests.iter()).collect();
-            let run = tests.iter().filter(|t| runs(c, t)).count();
-            if c.filters.is_empty() && run == 0 {
+            let picked = selected(c, name, &cache[dir])?;
+            let tests = picked.into_iter().flat_map(|t| &t.tests);
+            if tests.clone().any(|t| runs(c, t)) {
+                chosen = true;
+            } else if c.filters.is_empty() {
                 return Err(format!("the command runs no `#[test]` function of {name}"));
+            } else if !chosen {
+                all.extend(tests.cloned());
             }
-            chosen += run;
-            all.extend(tests.into_iter().cloned());
         }
-        if chosen > 0 {
+        if chosen {
             return Ok(());
         }
-        let refs: Vec<&Test> = all.iter().collect();
-        let filters = c
-            .filters
-            .iter()
-            .map(|f| format!("`{f}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut message = format!(
-            "no `#[test]` function the command builds is selected by {filters}{}",
-            if c.exact {
-                " under `--exact`, which compares the whole name"
-            } else {
-                ""
-            }
-        );
-        let candidates: Vec<String> = c.filters.iter().flat_map(|f| near(f, &refs)).collect();
+        let filters = c.filters.join("`, `");
+        let mut message =
+            format!("no `#[test]` function the command builds is selected by `{filters}`");
+        if c.exact {
+            message.push_str(" under `--exact`, which compares the whole name");
+        }
+        let candidates: Vec<_> = c.filters.iter().flat_map(|f| near(f, &all)).collect();
         if !candidates.is_empty() {
-            let named: Vec<String> = candidates.iter().map(|n| format!("`{n}`")).collect();
-            message.push_str(&format!("; the harness names it {}", named.join(" or ")));
+            message.push_str(&format!(
+                "; the harness names it `{}`",
+                candidates.join("` or `")
+            ));
         }
         Err(message)
     }
@@ -419,8 +365,7 @@ mod tests {
             packages: BTreeMap::new(),
             targets: RefCell::default(),
         };
-        let words: Vec<&'static str> = words.split_whitespace().collect();
-        ws.read_cargo(&words).expect("reads")
+        ws.read_cargo(words.split_whitespace()).expect("reads")
     }
 
     #[test]
@@ -445,7 +390,7 @@ mod tests {
     #[test]
     fn options_with_values_are_not_filters() {
         let c = command("test --test it --features=x -- --test-threads 1 --skip slow name");
-        assert_eq!(c.tests, ["it"]);
+        assert_eq!(c.named, [(Kind::Test, "it")]);
         assert_eq!(c.filters, ["name"]);
         assert_eq!(c.skips, ["slow"]);
     }

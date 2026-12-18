@@ -2803,7 +2803,7 @@ exact why: Explain a request, state, node, style or build target from its record
 
 Usage: exact why [host] <subject> [<property>]
 
-Read the causal record, or give a property for a node's style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged.
+Read the causal record or a node’s style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `macos/publication` explains the last dev host build. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <subject>, required. A ticket, state path, test id, `node <n>`, `<host>/publication` or `./output`.

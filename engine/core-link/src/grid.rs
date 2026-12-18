@@ -159,6 +159,10 @@ fn configure_with(
     let rows = plan
         .bindings
         .iter()
+        .filter(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::GridTemplateColumns as u16
+        })
         .flat_map(|b| super::grid_templates::<true>(plan, &b))
         .map(|(id, word)| {
             let tracks = tracks(word).ok_or("unsupported grid-template-columns value")?;

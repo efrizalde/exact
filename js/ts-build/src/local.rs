@@ -131,19 +131,8 @@ pub fn bundle_local_esm(
     modules: &[&str],
 ) -> Result<String, BuildError> {
     let tools = crate::Tools::resolve()?;
-    let snapshot = crate::snapshot::copy(req)?;
+    let snapshot = crate::web::checked_snapshot(&tools, req, None)?;
     let stage = snapshot.path().canonicalize()?;
-    let source = fs::read_to_string(crate::snapshot::input(&stage, req.entry_file)?)?;
-    fs::write(stage.join("app.contract.d.ts"), req.contract_dts)?;
-    crate::check::types(
-        &tools.checker,
-        &stage,
-        req,
-        &source,
-        &|c| c.output(),
-        None,
-        &snapshot.work,
-    )?;
     // Only bundle the modules the browser compiler has admitted and linked.
     let linked = tempfile::tempdir_in(&stage)?;
     for (i, js) in modules.iter().enumerate() {

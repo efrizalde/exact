@@ -118,17 +118,20 @@ impl List {
             && dirty_indices.len() < mounted_rows
         {
             for i in dirty_indices {
-                let id = &old.row(i).identity;
-                if self.zeroes.borrow().contains(id) {
-                    self.zeroes.borrow_mut().remove(id);
-                    self.revive(index, id)?;
-                }
                 self.measured_reads.forget(i);
-                index.invalidate_row(id)?;
+                self.invalidate_row(index, &old.row(i).identity)?;
             }
             Ok(())
         } else {
             self.invalidate(index)
         }
+    }
+
+    pub(super) fn invalidate_row(&self, index: &mut SizeIndex, id: &str) -> Result<(), IndexError> {
+        if self.zeroes.borrow().contains(id) {
+            self.zeroes.borrow_mut().remove(id);
+            self.revive(index, id)?;
+        }
+        index.invalidate_row(id).map(drop)
     }
 }

@@ -2941,7 +2941,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field, bit 3 authored inputmode, bit 4 authored autocorrect; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
+        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field, bit 3 authored inputmode, bit 4 authored autocorrect, bit 5 passive readout; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
       }
     },
     {
@@ -4551,6 +4551,66 @@
       }
     },
     {
+      "name": "ScrollPosition",
+      "rows": "scroll_positions",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "axes",
+          "u32",
+          [
+            1,
+            3
+          ]
+        ],
+        [
+          "left",
+          "f32"
+        ],
+        [
+          "top",
+          "f32"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "axes": "bit 0 scrollLeft, bit 1 scrollTop. Apply changed axes once after layout."
+      }
+    },
+    {
+      "name": "MarkdownRuns",
+      "rows": "markdown_runs",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "wire",
+          "str",
+          "Base64-encoded little-endian MarkdownRun records over the displayed text, in UTF-16 units (LLP 1186.005 D1)."
+        ]
+      ]
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5109,6 +5169,40 @@
       ]
     },
     {
+      "name": "MarkdownRun",
+      "feature": "native",
+      "fields": [
+        [
+          "length",
+          "u32"
+        ],
+        [
+          "size",
+          "f32"
+        ],
+        [
+          "weight",
+          "u32"
+        ],
+        [
+          "family",
+          "u32"
+        ],
+        [
+          "slant",
+          "u32"
+        ],
+        [
+          "numeric",
+          "u32"
+        ],
+        [
+          "decoration",
+          "u32"
+        ]
+      ]
+    },
+    {
       "name": "MeasureRun",
       "fields": [
         [
@@ -5271,8 +5365,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 223,
-  "admission_version": 224,
+  "native_version": 233,
+  "admission_version": 234,
   "field_traits": {
     "content": [
       [
@@ -5548,6 +5642,8 @@
     ]
   },
   "native_props": [
+    "scrollLeft",
+    "scrollTop",
     "placeholder",
     "autocapitalize",
     "autocomplete",
@@ -5898,8 +5994,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 227,
-  "admission_vector_version": 228,
+  "native_vector_version": 235,
+  "admission_vector_version": 236,
   "vector_kinds": [
     {
       "name": "Svg",

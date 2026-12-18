@@ -379,12 +379,12 @@ impl OutOfFlow {
 /// Counts rather than sticky flags: replacing one contribution preserves its siblings'.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SubtreeDeps {
-    pub percentage: [u64; 2],
-    pub calc: [u64; 2],
-    pub available_block: u64,
-    pub viewport: u64,
-    pub clearance: u64,
-    pub nan_lengths: u64,
+    pub percentage: [u32; 2],
+    pub calc: [u32; 2],
+    pub available_block: u32,
+    pub viewport: u32,
+    pub clearance: u32,
+    pub nan_lengths: u32,
 }
 impl SubtreeDeps {
     pub(crate) fn replace(&mut self, old: Self, new: Self) {
@@ -405,12 +405,14 @@ impl SubtreeDeps {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SubtreeHints {
     /// Default-deny count of nodes in this subtree not positively proven natural-height invariant.
-    pub unproven_natural_height: u64,
+    pub unproven_natural_height: u32,
     /// Count of nodes in this subtree whose inline intrinsic size can depend on block constraints.
-    pub intrinsic_depends_on_block: u64,
+    pub intrinsic_depends_on_block: u32,
     /// Purely node-local firewall flags (never summed across children in `replace`).
     pub node_flags: u8,
 }
+const _: () = assert!(core::mem::size_of::<SubtreeDeps>() <= 32);
+const _: () = assert!(core::mem::size_of::<SubtreeHints>() <= 12);
 impl SubtreeHints {
     pub const NODE_NO_OWN_INLINE_BASIS: u8 = 1 << 0;
     pub const NODE_FIXED_PX_INLINE: u8 = 1 << 1;

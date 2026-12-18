@@ -112,6 +112,7 @@ mod motion_feel;
 mod multicol_width;
 mod named_windows;
 mod names;
+mod native_slot;
 mod navigation_bar;
 mod navigation_detent;
 mod navigation_split;

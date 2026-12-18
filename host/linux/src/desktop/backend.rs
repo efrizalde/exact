@@ -75,6 +75,12 @@ pub(super) trait Backend {
         Err("Collection plans cannot declare image handlers".into())
     }
     fn settle(&mut self) -> Result<(), String>;
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String>;
+    #[cfg(feature = "origin")]
+    fn take_change(&mut self, _: Target, _: u64) -> Option<String> {
+        None
+    }
     fn input(&mut self, action: Action) -> Result<(), String>;
     #[cfg(feature = "transfers")]
     fn transfer(&mut self, _: &mut drag::Session, _: drag::Event) -> Result<(), String> {
@@ -187,6 +193,14 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn advance_height(&mut self, ms: f64) -> Result<(), String> {
         self.advance_height(ms)
     }
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let delivered = self.engine.pick_files(target.node, wire)?;
+        if delivered {
+            self.settle()?;
+        }
+        Ok(delivered)
+    }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
             #[cfg(feature = "activities")]
@@ -253,11 +267,18 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             #[cfg(feature = "commands")]
+            Action::Pick(t, _, text) => {
+                use exact_engine_api::Engine;
+                self.engine
+                    .post(exact_engine_api::Event::Text { node: t.node, text });
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
             Action::Choose(t, _, choice) => {
                 self.engine.choose(t.node, &choice)?;
                 self.settle()
             }
-            Action::Submit(t) => self.submit(t.node),
+            Action::Submit(t, _) => self.submit(t.node),
             Action::Editor(t, serial, entered) => self.editor_focus(
                 crate::host::Editor {
                     node: t.node,

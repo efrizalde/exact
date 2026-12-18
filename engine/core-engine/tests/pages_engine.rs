@@ -198,3 +198,52 @@ component App:
         .flat_map(|turn| &turn.writes)
         .all(|write| write.slot != "feed"));
 }
+
+#[test]
+fn page_share_support_survives_a_focus_change() {
+    use exact_plan::Value;
+    let mut engine = boot(
+        r#"
+type PageFacts = { canShare: bool, canShareFiles: bool, hasFocus: bool }
+component App:
+  resource page = exactPage() as shape PageFacts
+  view:
+    text (page.canShare ? "Ready" : "Unavailable")
+"#,
+    );
+    present(&mut engine);
+    for focused in [true, false, true] {
+        assert_eq!(engine.set_window_focus(focused), Verdict::Accepted);
+        present(&mut engine);
+        let Some(Value::Record(page)) = engine.resource_by_name("page") else {
+            panic!("missing page facts");
+        };
+        let available = cfg!(any(exact_host_appkit, target_os = "ios"));
+        assert_eq!(page[0], Value::Bool(available));
+        assert_eq!(page[1], Value::Bool(false));
+        assert_eq!(page[2], Value::Bool(focused));
+    }
+}
+
+#[cfg(any(exact_host_appkit, target_os = "ios"))]
+#[test]
+fn a_button_enabled_by_can_share_delivers_one_request() {
+    use exact_core_engine::HostCommand;
+    let mut engine = boot(
+        r#"
+type PageFacts = { canShare: bool }
+component App:
+  resource page = exactPage() as shape PageFacts
+  action send:
+    share(title="Example", url="https://example.com/")
+  view:
+    button "Share" disabled=!page.canShare press=send testId="send"
+"#,
+    );
+    present(&mut engine);
+    press(&mut engine, "send");
+    present(&mut engine);
+    let commands = engine.take_host_commands();
+    assert!(matches!(&commands[..], [HostCommand::Share(Some(request))]
+        if request.url.as_deref() == Some("https://example.com/")));
+}

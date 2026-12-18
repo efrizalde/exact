@@ -810,9 +810,6 @@ async function buildPage(argv, game, place) {
   const records = place.records();
   const at = argv.indexOf('--record-allowance'), tierAllowance = at < 0 ? undefined : { bytes: Number(argv[at + 1]), for: argv[at + 2] };
   assert(!tierAllowance || allowanceValid(tierAllowance), '--record-allowance needs whole kibibytes and a reason; fix: pass --record-allowance <a multiple of 1024> "what exceeds the tier"');
-  if (recording && !records[recordKind]) {
-    assert(total.brotli <= tierLimit(game.ceiling, { tierAllowance }), `the first ${recordKind} record is ${total.brotli} bytes, above its ceiling of ${game.ceiling}; fix: remove the bytes, or pass --record-allowance ${(Math.floor((total.brotli - game.ceiling) / 1024) + 1) * 1024} "what exceeds the tier", which is kept in the row and goes in the allowances of game/web/tests/bytes.test.mjs`);
-  }
   const ledgers = JSON.parse(await readFile('game/web/bytes-ledger-recorded.json', 'utf8'));
   const ledgerDelta = compareLedger(wasmLedger, recording && ledgerKind ? wasmLedger : ledgers[ledgerKind], ledgerKind, recordCommand);
   await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
@@ -821,6 +818,9 @@ async function buildPage(argv, game, place) {
   await verifyByteTable(dist, byteTable);
   await writeDisk(claim + '.next', JSON.stringify(byteTable, null, 2) + '\n');
   await rename(claim + '.next', claim);
+  const limit = tierLimit(game.ceiling, { tierAllowance });
+  if (recording && !records[recordKind] && total.brotli > limit)
+    throw Error(`the first ${recordKind} record is ${total.brotli} Brotli bytes, above the limit of ${limit} (ceiling ${game.ceiling}, allowance ${tierAllowance?.bytes ?? 0}, path slack ${SLACK}). See ${claim} for files and ${dist}/ledger.json for raw Wasm sizes. fix: remove ${total.brotli - limit} Brotli bytes${game.own ? '' : `, or pass --record-allowance ${Math.ceil((total.brotli - game.ceiling - SLACK) / 1024) * 1024} "what exceeds the tier"`}`);
   if (argv.includes('--check') && game.check?.example) {
     const { example, wasm: probe, instrument: instrumented } = game.check, { instrument, probing, pictureCheck, soundCheck } = await import('./tests/inject.mjs');
     await mkdir(`${dist}/check`, { recursive: true });

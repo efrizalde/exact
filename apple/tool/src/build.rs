@@ -30,7 +30,7 @@ pub fn prebuild(simulator: bool) -> Result<()> {
 }
 
 pub(crate) use catalogue::prepare as prepare_catalogue;
-pub use catalogue::prepare_host as prebuild_host;
+pub use catalogue::{prepare_host as prebuild_host, HostInputs};
 pub use session_archive::prebuild_ibex_carrier;
 #[cfg(test)]
 mod tier2_plan_check;
@@ -39,7 +39,8 @@ pub(crate) use tier2_plan_check::core_product_tier2_plan_check;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use catalogue::device_cargo;
-pub use catalogue::HostInputs;
+#[cfg(target_os = "macos")]
+pub use catalogue::inputs::build_environment;
 pub fn prebuild_resident() -> Result<()> {
     prebuilt::prepare(|_| Ok(())).map(|_| ())
 }
@@ -96,7 +97,6 @@ mod paths;
 use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
-pub use publication::build_app_with_launch_audit;
 mod scene_headers;
 mod session_archive;
 use session_archive::SessionArchive;
@@ -104,12 +104,12 @@ pub(crate) mod sharing;
 mod swift_hooks;
 mod swift_link;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};
-pub use publication::outcome;
+pub use publication::{build_app_with_launch_audit, outcome};
 use publication::{directory_bytes, launch_link, worlds};
 #[cfg(test)]
 use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
-pub use swift_hooks::window_hooks::SCROLL_EDGE_HOOKS;
+pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
     emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, TIER2_TEXT_C_HEADER,
     WORKER_ENGINE_C_HEADER,
@@ -371,9 +371,9 @@ fn build_at(
         _ => out,
     };
     let swift_cache_root = matrix.as_deref().unwrap_or(&out);
-    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let bundle = out.join("Hello.app");
-    publication::prepare_bundle(&bundle)?;
+    let shared_host = resident.is_some() || reference || own.is_shared_host();
+    let (names, bundle, executable) =
+        publication::ProductNames::prepare(&out, &manifest, shared_host)?;
     let sdk_name = if simulator {
         "iphonesimulator"
     } else {
@@ -388,7 +388,6 @@ fn build_at(
         resident.map(|(id, _, _)| id),
         probe.map(|p| p.name),
     );
-    let executable = bundle.join("Hello");
     let (
         mut navigation,
         mut appearance,
@@ -528,7 +527,7 @@ fn build_at(
             .iter()
             .enumerate()
             .any(|(i, _)| exact_vector::lower::has_bound_path(&plan, i as u32));
-        own.date_picker = date_picker;
+        own.date_picker = date_picker.any();
         image_control_hit =
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         let reloadable = resident.is_some() || dynamic_core;
@@ -640,8 +639,7 @@ fn build_at(
             prompt_fields = alerts && field && crate::selection::prompt_fields(&plan);
             field_change = resident.is_some()
                 || crate::selection::field_handles(&plan, exact_plan::EventKind::Change);
-            field_keys = resident.is_some()
-                || crate::selection::field_handles(&plan, exact_plan::EventKind::Key);
+            field_keys = resident.is_some() || crate::selection::window_keys(&plan);
             hover = resident.is_some()
                 || plan
                     .handlers
@@ -660,7 +658,7 @@ fn build_at(
             sources.push(root().join("apple/swift/Separator.swift"));
         }
         let keys = field_keys || separator_keys;
-        let input_controls = slider || switch_control || file_picker || date_picker;
+        let input_controls = slider || switch_control || file_picker || date_picker.any();
         let native_interactions =
             alerts || hrefs || keys || hover || gesture_commits || search || refresh;
         captured_inputs::add_event_sources(
@@ -995,6 +993,7 @@ fn build_at(
             selected_inputs,
             sharing::Commands {
                 field_drain: field && field_commands,
+                select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
@@ -1113,6 +1112,7 @@ fn build_at(
             drag_links: resident.is_some() || crate::selection::drag_links(&plan),
             local_drops: resident.is_some() || crate::selection::local_drops(&plan),
             images,
+            image_companion: companion,
             image_edges: images && (reloadable || images::uses_edges(&plan)),
             symbol_paint: images && (reloadable || images::uses_symbol_paint(&plan)),
             image_events,
@@ -1212,8 +1212,8 @@ fn build_at(
         );
         has_acceptance = hooks.has_acceptance();
         hooks.select_header_search(search && origin.is_none(), &mut sources);
-        hooks.select_chrome_badges(nav_chrome, &mut sources);
-        swift_hooks::window_hooks::select_menus(
+        hooks.select_chrome_extras(nav_chrome, &plan, reloadable, &mut sources);
+        hooks.select_menus(
             &mut registry,
             &mut sources,
             nav_chrome,
@@ -1377,6 +1377,7 @@ fn build_at(
             out: &out,
             bundle: &bundle,
             executable: &executable,
+            names: &names,
             identifier: &identifier,
             sdk_name,
             sdk: &sdk,

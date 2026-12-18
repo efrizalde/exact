@@ -165,12 +165,21 @@ extension SessionView {
   }
 }
 
+func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
+  let row: ExactSceneMaterial? = snapshot.row(id, .material)
+  return row != nil
+}
+
 @MainActor func applyAppMaterialOnBox(
   _ box: SceneBoxView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, closed: Bool
 ) {
   guard let row: ExactSceneMaterial = snapshot.row(id, .material) else {
     removeAppMaterialFromBox(box, savingFor: host)
     return
+  }
+  // Keep AppKit from fitting the scene box to the effect's intrinsic size.
+  if !box.translatesAutoresizingMaskIntoConstraints {
+    box.translatesAutoresizingMaskIntoConstraints = true
   }
   if #available(macOS 26.0, *), row.group != 0 {
     let group: NSGlassEffectContainerView

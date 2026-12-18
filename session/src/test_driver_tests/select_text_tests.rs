@@ -15,16 +15,16 @@ fn hostless_test_reads_select_bound_value_without_option_labels() {
   view:
     column:
       column testId="card":
-        text "Region"
+        text "Region "
         select value=country change=choose aria-label="Country" testId="country":
           option (country == "CA" ? "Canada (current)" : "Canada") value="CA"
           option "France" value="FR"
-        text "Done"
+        text " Done"
       select value=note change=setNote aria-label="Empty" testId="empty":
         option "None" value=""
         option "One" value="1"
       column testId="unbound-card":
-        text "Region"
+        text "Region "
         select aria-label="Unbound" testId="unbound":
           option "Alpha" value="a"
           option "Beta" value="b"

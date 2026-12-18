@@ -9,7 +9,11 @@ pub(super) fn uses_open_url(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 1)
 }
 
-/// The admission key and reason when UIKit cannot run the sharing or URL commands `plan`
+pub(super) fn uses_select_text(plan: &exact_plan::Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, _| name == "selectText")
+}
+
+/// The admission key and reason when UIKit cannot run the host commands `plan`
 /// issues. The build, `exact check ios` and the resident preflight refuse alike.
 pub(crate) fn command_refusal(
     plan: &exact_plan::Plan,
@@ -24,6 +28,11 @@ pub(crate) fn command_refusal(
     }
     if !canvas && !origin {
         None
+    } else if uses_select_text(plan) {
+        Some((
+            "command.selectText",
+            "selectText requires the captured UIKit session",
+        ))
     } else if uses_share(plan) {
         Some((
             "command.share",
@@ -60,6 +69,7 @@ pub(super) fn emit_drain(
 #[derive(Default)]
 pub(super) struct Commands {
     pub field_drain: bool,
+    pub select_text: bool,
     pub share: bool,
     pub reveal: bool,
     pub scheme: bool,
@@ -73,6 +83,9 @@ pub(super) fn emit(
     header: &mut String,
     swift: &mut String,
 ) {
+    if commands.field_drain && commands.select_text {
+        sources.push(crate::root().join("apple/swift/SelectEditorText.swift"));
+    }
     if !commands.field_drain
         && (commands.share || commands.reveal || commands.scheme || commands.open_url)
     {
@@ -129,6 +142,7 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
             Some(inputs),
             Commands {
                 field_drain,
+                select_text: false,
                 share: true,
                 reveal: true,
                 scheme: true,
@@ -183,3 +197,7 @@ fn a_reveal_without_fields_or_sharing_selects_the_session_drain() {
 #[cfg(test)]
 #[path = "open_url_tests.rs"]
 mod open_url_tests;
+
+#[cfg(test)]
+#[path = "select_text_tests.rs"]
+mod select_text_tests;

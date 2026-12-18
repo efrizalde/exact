@@ -22,6 +22,7 @@ pub(crate) fn select(plan: &Plan) -> Selection {
     let mut arms = plan.facts.route_arms.clone().unwrap_or_default();
     expr::constant_guards(&guarded, &mut arms, true);
     guarded.facts.route_arms = (!arms.is_empty()).then_some(arms);
+    let mut failures = vec![None; guarded.regions.len()];
     for (id, node) in plan.nodes.iter().enumerate() {
         let Some(binding) = props::binding(plan, id, PropId::AccessibilityRole) else {
             continue;
@@ -29,8 +30,9 @@ pub(crate) fn select(plan: &Plan) -> Selection {
         if !crate::regions::included(&guarded, node.parent, node.arm) {
             continue;
         }
-        let mut scope = props::site_scope(&guarded, node.parent, node.arm);
+        let mut scope = props::site_scope_cached(&guarded, node.parent, node.arm, &mut failures);
         scope.finite_items = true;
+        scope.budget = Some(Default::default());
         let mut roles = BTreeSet::new();
         let _ = expr::finite(&guarded, binding.expr, &scope, &mut |value| {
             if let Some(role) = value.as_str() {
@@ -145,3 +147,7 @@ pub(crate) fn idempotent_inline_install(authored: bool) -> String {
     out.push_str("});}");
     out
 }
+
+#[cfg(test)]
+#[path = "tab_keys_tests.rs"]
+mod tests;

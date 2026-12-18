@@ -3,11 +3,12 @@ use super::{catalogue_flags, core_product, push_rustflags, rust_archive_in, swif
 use crate::{run, Failure, Result};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct SessionArchive {
     pub gestures: bool,
     pub ibex_carrier: bool,
     pub select_control: bool,
+    pub key_routes: bool,
     pub wall_clock: bool,
 }
 
@@ -27,15 +28,14 @@ pub fn prebuild_ibex_carrier(simulator: bool) -> Result<()> {
 
 impl SessionArchive {
     pub(super) fn for_plan(plan: &exact_plan::Plan, ibex_carrier: bool) -> Option<Self> {
-        let gestures = swift_hooks::needs_gesture_bridge(plan);
-        let select_control = crate::selection::select_control(plan, false, false);
-        let wall_clock = exact_origin_state::time::reads_wall_clock(plan);
-        (gestures || ibex_carrier || select_control || wall_clock).then_some(Self {
-            gestures,
+        let archive = Self {
+            gestures: swift_hooks::needs_gesture_bridge(plan),
             ibex_carrier,
-            select_control,
-            wall_clock,
-        })
+            select_control: crate::selection::select_control(plan, false, false),
+            key_routes: crate::selection::window_keys(plan),
+            wall_clock: exact_origin_state::time::reads_wall_clock(plan),
+        };
+        (archive != Self::default()).then_some(archive)
     }
 
     fn recipe(self, target: &str, catalogue: &str, piece: &str) -> (String, String, Vec<String>) {
@@ -56,16 +56,16 @@ impl SessionArchive {
 
         let mut flags = Vec::new();
         catalogue_flags(&mut flags, catalogue, false);
-        if catalogue.ends_with("-images") {
-            flags.extend(["--cfg", "exact_vector_images"]);
-        }
-        if self.select_control {
-            dir.push_str("-select");
-            flags.extend(["--cfg", "exact_select_control"]);
-        }
-        if self.wall_clock {
-            dir.push_str("-wall-clock");
-            flags.extend(["--cfg", "exact_wall_clock"]);
+        for (needed, suffix, flag) in [
+            (catalogue.ends_with("-images"), "", "exact_vector_images"),
+            (self.key_routes, "-keys", "exact_key_routes"),
+            (self.select_control, "-select", "exact_select_control"),
+            (self.wall_clock, "-wall-clock", "exact_wall_clock"),
+        ] {
+            if needed {
+                dir.push_str(suffix);
+                flags.extend(["--cfg", flag]);
+            }
         }
         let package = format!("exact-apple-{}", piece.replace('_', "-"));
         let mut args = rust_archive_in(target, &dir, &package);

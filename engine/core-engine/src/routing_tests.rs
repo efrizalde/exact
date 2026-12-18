@@ -1497,3 +1497,4 @@ mod header_links_tests;
 #[cfg(exact_native)]
 mod heading;
 mod local_drag;
+mod pending_tests;

@@ -161,7 +161,7 @@ The [web data guide](DATA.md) covers declared sources, porting TypeScript logic,
 
 ## Read the browser clock and color scheme
 
-Declare `resource clock = exactTime()` in a standalone page. In an action, `clock.epochAtZero + performanceNow()` gives the current Unix time in milliseconds. Each action reads one elapsed sample. The clock also provides the current UTC offset in minutes east of UTC, the language and time zone, and a random seed shared by the page’s clock declarations.
+Declare `resource clock = exactTime()` in a standalone page. In an action, `clock.epochAtZero + performanceNow()` gives the current Unix time in milliseconds. Each action reads one elapsed sample. The clock also provides the current UTC offset in minutes east of UTC, the language and time zone, and a random seed shared by the page’s clock declarations. For a heading such as “Tomorrow”, use `formatDay(then, now, clock.utcOffset, "section")`. It applies the same offset to both Unix timestamps in milliseconds. The web supports all [four day label styles](../contract/reference/docs/recipes/dates-and-days.md) in the default locale (en-US).
 
 Read the browser’s color preference with `exactViewport()`. Declare `prefersColorScheme: string` in its shape. It answers `"light"` or `"dark"` and updates when the preference changes. Declare `devicePixelRatio: number` to read the current display density. It can be fractional and can change while the viewport keeps the same CSS width. The viewport also reports `displayMode`, `prefersReducedTransparency` and `keyboardHeight`. Keyboard height uses CSS pixels. Without keyboard geometry, the browser estimates the covered area from the visual viewport at normal zoom.
 

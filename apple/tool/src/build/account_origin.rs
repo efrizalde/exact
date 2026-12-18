@@ -94,10 +94,7 @@ pub(super) fn unsupported(plan: &exact_plan::Plan) -> Vec<&'static str> {
             selection::separator_keys(plan),
             "a separator's `keydown` handler",
         ),
-        (
-            selection::field_handles(plan, EventKind::Key),
-            "a field's `key` handler",
-        ),
+        (selection::window_keys(plan), "a keyboard event handler"),
         (
             selection::field_completion(plan),
             "a field with both `input` and `change`",

@@ -88,7 +88,8 @@ fn row_recycle_hooks_are_void_without_lists_and_stub_only_unselected_features() 
     SwiftHooks::default().emit(&mut plain);
     assert!(plain.contains("typealias RowRecyclePlan = Void"));
     assert!(plain.contains("func prepareRowRecycle("));
-    assert!(!plain.contains("func rowRecycleShapeFlags("));
+    assert!(plain.contains("func viewShapeFlags("));
+    assert!(!plain.contains("SceneFlag.nativeHover"));
 
     let mut list = String::new();
     SwiftHooks {
@@ -294,29 +295,6 @@ fn gesture_bridge_hooks_are_empty_stubs_until_opted_in() {
 }
 
 #[test]
-fn tier2_hooks_keep_standalone_glyph_text_interactive_and_control_labels_non_interactive() {
-    let mut plain = String::new();
-    SwiftHooks::default().emit(&mut plain);
-    assert!(
-        plain.contains(
-            "@inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }"
-        ),
-        "{plain}"
-    );
-
-    let mut tier2 = String::new();
-    SwiftHooks {
-        tier2_text: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut tier2);
-    assert!(tier2.contains("guard view is GlyphTextView else { return false }"));
-    assert!(tier2.contains("if ancestor is UIControl { return true }"));
-    assert!(tier2.contains("if ancestor === self { return false }"));
-    assert!(!tier2.contains("view is UILabel || view is GlyphTextView"));
-}
-
-#[test]
 fn sdui_hooks_are_void_without_surfaces_and_bind_session_bridge_when_selected() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);
@@ -357,36 +335,6 @@ fn fold_source_matches_the_selected_sdk() {
         std::fs::write(&path, bad).unwrap();
         assert!(select().is_err(), "{bad}");
     }
-}
-
-#[test]
-fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
-    let mut plain = String::new();
-    SwiftHooks::default().emit(&mut plain);
-    assert!(
-        !plain.contains("FoldHost"),
-        "P9: default Links.swift must not mention FoldHost"
-    );
-    assert!(!plain.contains("sendViewportSample"));
-    assert!(!plain.contains("prepareFoldHost"));
-    assert!(!plain.contains("closeFoldHost"));
-
-    let mut wired = String::new();
-    SwiftHooks {
-        viewport: true,
-        fold_env: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut wired);
-    assert!(
-        wired.contains("func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }")
-    );
-    assert!(wired.contains("insets: insets, changed: changed)"));
-    assert!(wired.contains("func sendViewportSample(_ view: SessionView"));
-    assert!(wired.contains("func engineSplitColumnFrames(_ view: SessionView"));
-    assert!(
-        wired.contains("func closeFoldHost(_ view: SessionView) { FoldHost.detach(from: view) }")
-    );
 }
 
 #[test]
@@ -461,10 +409,28 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
 }
 
 #[test]
+fn view_types_follow_the_linked_hosts() {
+    for (images, vectors) in [(true, false), (false, true), (false, false), (true, true)] {
+        let mut links = String::new();
+        SwiftHooks {
+            images,
+            vectors,
+            ..SwiftHooks::default()
+        }
+        .emit_host_hooks(&mut links);
+        assert_eq!(links.contains("return SceneImageView.self"), images);
+        assert_eq!(links.contains("return SceneVectorView.self"), vectors);
+        assert!(!links.contains("func installEditor"));
+    }
+}
+
+#[test]
 fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_1245_s2() {
     let mut plain = String::new();
     SwiftHooks {
         field: true,
+        native_hints: true,
+        text_styles: true,
         typography: true,
         ..SwiftHooks::default()
     }
@@ -473,7 +439,9 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
         !plain.contains("SceneTextArea"),
         "P9: field-only Links.swift must not mention SceneTextArea"
     );
-    assert!(!plain.contains("textAreaViewType"));
+    assert!(plain.contains("case SceneKind.field.rawValue:"));
+    assert!(plain.contains("SessionView.PlatformTextField.self"));
+    assert!(plain.contains("view.installField(field)"));
     assert!(!plain.contains("UITextView"));
 
     let mut wired = String::new();
@@ -486,16 +454,17 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
         ..SwiftHooks::default()
     }
     .emit(&mut wired);
-    assert!(wired.contains(
-        "func textAreaViewType(_ view: SessionView) -> UIView.Type? { SceneTextArea.self }"
-    ));
-    assert!(wired.contains("func installTextAreaView(_ view: SessionView"));
+    assert!(wired.contains("SceneFlag.fieldMultiline"));
+    assert!(wired.contains("return SceneTextArea.self"));
+    assert!(wired.contains("view.installTextArea(area)"));
     assert!(wired.contains("func retireTextArea(_ view: SessionView"));
     assert!(wired.contains("func disposeTextArea(_ view: SessionView"));
     assert!(wired.contains("func applyTextAreaGate(_ view: SessionView"));
-    assert!(wired.contains("func applyTextInputHints(_ id: UInt32"));
-    assert!(wired.contains("func textInputAlignmentFor(_ id: UInt32"));
-    assert!(wired.contains("func applyTextInputDirection(_ id: UInt32"));
+    for editor in [&plain, &wired] {
+        assert!(editor.contains("func applyTextInputHints(_ id: UInt32"));
+        assert!(editor.contains("func textInputAlignmentFor(_ id: UInt32"));
+        assert!(editor.contains("func applyTextInputDirection(_ id: UInt32"));
+    }
     assert!(wired.contains("view is UITextView"));
 
     // P9: apps/hello, apps/shop, apps/caltrain, and apps/notes (input-only) must NOT select TextArea.swift.
@@ -551,6 +520,36 @@ fn modal_sheet_layout_hook_is_emitted_only_for_sheet_products() {
     assert!(sheet_out
         .contains("func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView)"));
     assert!(sheet_out.contains("func scheduleModalBoundsSyncHook(_ view: SessionView)"));
+}
+
+#[test]
+fn nearby_photos_require_the_image_session_and_list_reports() {
+    for (images, row_recycle, image_companion, expected) in [
+        (true, true, false, false),
+        (true, true, true, true),
+        (true, false, true, false),
+        (false, true, true, false),
+    ] {
+        let mut out = String::new();
+        SwiftHooks {
+            images,
+            row_recycle,
+            image_companion,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        for name in [
+            "startNearbyImagesHook(",
+            "renewNearbyImagesHook(",
+            "exact_images_ahead(",
+        ] {
+            assert_eq!(
+                out.contains(name),
+                expected,
+                "{name} for {image_companion:?}"
+            );
+        }
+    }
 }
 
 #[test]

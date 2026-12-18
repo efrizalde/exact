@@ -1,15 +1,29 @@
 // The index holds measured deviations from the estimate.
 function measuredWindowExtent(state,observer,/*control.width-parameter*/signal,scrollTarget){
   /*control.pitch-binding*/ {rail,pitch,queue,port,node}=state;
-  let rows=[],/*control.width-local*/invalid=false,anchor;
-  /*control.height-table*/const tree=new Map(),/*control.heights*/pending=new Map(),dirty=new Set();/*control.height-reuse*//*control.fresh-heights*/
+  let rows=[],width,invalid=false,anchor;
+  /*window-kept{*/let visit,heights;
+  function useVisit(){
+    visit=routeTop()[0];
+    const key=JSON.stringify([visit,node.dataset.k]);
+    state.heights=heights=windowHeights.get(key)??new Map();
+    windowHeights.delete(key);
+    if(windowHeights.size===32)windowHeights.delete(windowHeights.keys().next().value);
+    windowHeights.set(key,heights);
+  }
+  useVisit();state.reuse=heights.size;
+  /*}else{*/const heights=new Map();/*}window-kept*/
+  const tree=new Map(),pending=new Map(),dirty=new Set();/*control.fresh-heights*/
   state.markKeys=positions=>{/*control.retire-approach*/for(const i of positions)dirty.add(i);};
   const reset=()=>{invalid=true;pending.clear();/*control.reset-approach*/queue();};
   state.resize=entries=>{
     for(const entry of entries){
       if(entry.target===/*control.width-target*/){
         const next=entry.contentRect.width;
-        /*control.width-observed*/
+        /*window-kept{*/if((heights.width??next)!==next)reset();
+        if(!invalid)heights.width=next;
+        /*}else{*/if(width!==undefined&&width!==next)reset();/*}window-kept*/
+        width=next;
       }else if(entry.target.parentElement===rail){
         const key=entry.target.firstElementChild?.dataset.k;
         const height=entry.contentRect.height;
@@ -56,7 +70,12 @@ function measuredWindowExtent(state,observer,/*control.width-parameter*/signal,s
     return i;
   };
   state.revise=(next,key,d,actual)=>{
-    /*control.apply-pitch*/
+    /*control.apply-pitch*//*window-kept{*/
+    let reuse;
+    if(rows!==next&&visit!==routeTop()[0]){
+      useVisit();reuse=!invalid&&heights.width===width;
+      rows=next;pending.clear();dirty.clear();invalid=true;
+    }/*}else{*//*}window-kept*/
     /*window-element{*/
     if(travel){
       if(rows!==next||invalid||anchor||state.pressed||travel.event.defaultPrevented)travel=null;
@@ -79,8 +98,13 @@ function measuredWindowExtent(state,observer,/*control.width-parameter*/signal,s
     if(invalid){
       if(actual>=0&&y>0&&state.keys.has(key))anchor??={k:key,d,y};
       invalid=false;
-      heights.clear();/*control.clear-fresh*/
-      tree.clear();/*control.reset-rail*/
+      tree.clear();/*control.clear-fresh*//*window-kept{*/
+      heights.width=width;
+      // Equal row keys can have different heights in another visit of the same list.
+      if(reuse)for(const [k,h] of heights){
+        const i=state.keys.get(k);
+        if(i!==undefined)adjust(i,undefined,h);
+      }else /*}else{*//*}window-kept*/heights.clear();/*control.reset-rail*/
       for(const slot of state.slots.values()){observer.unobserve(slot);observer.observe(slot);}
     }
     const before=rows.length,after=next.length;

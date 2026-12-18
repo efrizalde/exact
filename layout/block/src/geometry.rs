@@ -22,7 +22,7 @@ pub(crate) fn block_margins(
     resolve_margins(style, basis, calc).map(physical_sides)
 }
 #[inline]
-fn physical_sides([top, right, bottom, left]: [U; 4]) -> LayoutSides {
+pub(super) fn physical_sides([top, right, bottom, left]: [U; 4]) -> LayoutSides {
     LayoutSides {
         top,
         right,
@@ -30,6 +30,14 @@ fn physical_sides([top, right, bottom, left]: [U; 4]) -> LayoutSides {
         left,
     }
 }
+#[inline]
+pub(super) fn plain_align(a: GridAlignment) -> bool {
+    matches!(
+        a,
+        GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
+    )
+}
+
 pub(crate) fn join(a: MarginStrut, b: MarginStrut) -> MarginStrut {
     MarginStrut {
         positive: a.positive.max(b.positive),

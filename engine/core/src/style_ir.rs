@@ -756,7 +756,11 @@ impl StyleSite {
 /// The session's body font in binary32 points (LLP 1069.000 D3): a root's size, the base of its
 /// relative sizes and lengths, and what its descendants inherit. The host reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BodyFont(range::Ranged);
+pub struct BodyFont {
+    size: range::Ranged,
+    #[cfg(any(test, exact_material_type))]
+    material: Option<[u32; named::MATERIAL_SP.len()]>,
+}
 #[derive(Default)]
 pub(crate) struct TokenWork(#[cfg(debug_assertions)] pub core::cell::Cell<u64>);
 

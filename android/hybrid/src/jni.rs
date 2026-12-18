@@ -4,6 +4,7 @@
 
 use crate::{AndroidMeasure, Session};
 use exact_engine_api::{Metrics, SafeAreaInsets, Viewport};
+use exact_scene::text::ResolvedStyle;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
@@ -19,6 +20,8 @@ mod raw;
 mod strings_tests;
 #[cfg(exact_wakelock)]
 mod wake;
+#[cfg(exact_wall_clock)]
+mod wall_clock;
 use raw::{find_class, new_byte_array, read_byte_array, throw_refusal};
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub(crate) mod tier2;
@@ -31,6 +34,10 @@ type JByte = i8;
 type JInt = i32;
 type JLong = i64;
 type JFloat = f32;
+#[cfg(not(exact_material_type))]
+type JWindowFont = JFloat;
+#[cfg(exact_material_type)]
+type JWindowFont = JIntArray;
 type JDouble = f64;
 type JSize = i32;
 type JObject = *mut c_void;
@@ -302,10 +309,10 @@ impl JniMeasure {
                 env,
                 cls,
                 b"measureRuns\0",
-                b"(Ljava/lang/String;FIIZFZF[F[B)V\0",
+                b"(Ljava/lang/String;FIIZFZFI[F[B)V\0",
             )
         } else {
-            get_method_id(env, cls, b"measure\0", b"(Ljava/lang/String;FIIZFZF[F)V\0")
+            get_method_id(env, cls, b"measure\0", b"(Ljava/lang/String;FIIZFZFI[F)V\0")
         };
         delete_local_ref(env, cls);
         if method.is_null() {
@@ -339,26 +346,28 @@ impl AndroidMeasure for JniMeasure {
         tabular_nums: bool,
         max_width: f32,
     ) -> Metrics {
-        self.measure_paragraph(
+        self.measure_lines(
             text,
-            exact_scene::text::ResolvedStyle {
+            ResolvedStyle {
                 font_size,
                 font_weight,
                 line_height: Some(line_height),
                 font_variant_numeric: u8::from(tabular_nums),
-                ..exact_scene::text::ResolvedStyle::initial()
+                ..ResolvedStyle::initial()
             },
             &[],
             max_width,
+            0,
         )
     }
 
-    fn measure_paragraph(
+    fn measure_lines(
         &self,
         text: &str,
-        style: exact_scene::text::ResolvedStyle,
+        style: ResolvedStyle,
         runs: &[u8],
         max_width: f32,
+        max_lines: u32,
     ) -> Metrics {
         struct LiveJniMeasureOps<'a> {
             env: JNIEnv,
@@ -375,31 +384,32 @@ impl AndroidMeasure for JniMeasure {
             fn invoke_measure(
                 &mut self,
                 jtext: &JString,
-                font_size: f32,
-                font_weight: u16,
-                font_family: u16,
-                italic: bool,
-                line_height: f32,
-                tabular_nums: bool,
+                style: ResolvedStyle,
                 max_width: f32,
+                max_lines: u32,
             ) {
                 let args = [
                     JValue { l: *jtext },
-                    JValue { f: font_size },
+                    JValue { f: style.font_size },
                     JValue {
-                        i: i32::from(font_weight),
+                        i: i32::from(style.font_weight),
                     },
                     JValue {
-                        i: i32::from(font_family),
+                        i: i32::from(style.font_family),
                     },
                     JValue {
-                        z: u8::from(italic),
+                        z: u8::from(style.font_style as u8 != 0),
                     },
-                    JValue { f: line_height },
                     JValue {
-                        z: u8::from(tabular_nums),
+                        f: style.line_height.unwrap_or(0.0),
+                    },
+                    JValue {
+                        z: u8::from(style.font_variant_numeric & 1 != 0),
                     },
                     JValue { f: max_width },
+                    JValue {
+                        i: max_lines as i32,
+                    },
                     JValue {
                         l: self.owner.out_arr,
                     },
@@ -454,17 +464,8 @@ impl AndroidMeasure for JniMeasure {
                 #[cfg(feature = "inline-text")]
                 runs,
             };
-            let metrics = crate::jni_measure::guarded_measure(
-                &mut ops,
-                text,
-                style.font_size,
-                style.font_weight,
-                style.font_family,
-                style.font_style as u8 != 0,
-                style.line_height.unwrap_or(0.0),
-                style.font_variant_numeric & 1 != 0,
-                max_width,
-            );
+            let metrics =
+                crate::jni_measure::guarded_measure(&mut ops, text, style, max_width, max_lines);
             delete_local_ref(env, runs);
             metrics
         }
@@ -521,51 +522,15 @@ pub unsafe extern "C" fn Java_exact_android_Native_launchRequests(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_create(
-    env: JNIEnv,
-    _class: JClass,
-    plan_bytes: JByteArray,
-    width: JFloat,
-    height: JFloat,
-    font: JFloat,
-    inset_top: JFloat,
-    inset_right: JFloat,
-    inset_bottom: JFloat,
-    inset_left: JFloat,
-    measurer: JObject,
-) -> JLong {
-    let Some(plan) = read_byte_array(env, plan_bytes) else {
-        return 0;
-    };
-    let Some(measure) = JniMeasure::new(env, measurer) else {
-        return 0;
-    };
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
-    let insets = SafeAreaInsets {
-        top: inset_top,
-        right: inset_right,
-        bottom: inset_bottom,
-        left: inset_left,
-    };
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    let booted = {
-        let vm = measure.vm;
-        Session::boot_tier2_jni(&plan, 1, viewport, insets, measure, vm, env, measurer)
-    };
-    #[cfg(not(all(feature = "tier2-text", exact_tier2_text)))]
-    let booted = Session::boot(&plan, 1, viewport, insets, measure);
-    match booted {
-        Ok(session) => Box::into_raw(Box::new(session)) as JLong,
-        Err(refusal) => {
-            throw_refusal(env, &format!("the session refused the plan: {refusal}"));
-            0
-        }
+#[cfg(exact_material_type)]
+unsafe fn window_font(env: JNIEnv, words: JWindowFont) -> Option<exact_core::style_ir::BodyFont> {
+    let bits = raw::read_int_array(env, words, "material-sp")?;
+    let font =
+        exact_core::style_ir::BodyFont::material(bits.map(|word| f32::from_bits(word as u32)));
+    if font.is_none() {
+        throw_refusal(env, "supply positive Material sizes in ascending order");
     }
+    font
 }
 
 #[no_mangle]
@@ -593,7 +558,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_createWithKept(
     kept_bytes: JByteArray,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
+    font: JWindowFont,
     inset_top: JFloat,
     inset_right: JFloat,
     inset_bottom: JFloat,
@@ -604,15 +569,13 @@ pub unsafe extern "C" fn Java_exact_android_Native_createWithKept(
         env,
         plan_bytes,
         kept_bytes,
-        ptr::null_mut(),
-        false,
+        None,
+        #[cfg(exact_wall_clock)]
+        None,
         width,
         height,
         font,
-        inset_top,
-        inset_right,
-        inset_bottom,
-        inset_left,
+        safe_area(inset_top, inset_right, inset_bottom, inset_left),
         measurer,
     )
 }
@@ -628,32 +591,61 @@ pub unsafe extern "C" fn Java_exact_android_IbexNative_createWithKeptAndIbc(
     ibc_bytes: JByteArray,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
+    font: JWindowFont,
     inset_top: JFloat,
     inset_right: JFloat,
     inset_bottom: JFloat,
     inset_left: JFloat,
     measurer: JObject,
 ) -> JLong {
-    if ibc_bytes.is_null() {
-        throw_refusal(env, "empty app.ibc bytecode");
-        return 0;
-    }
     create_with_kept_and_ibc_inner(
         env,
         plan_bytes,
         kept_bytes,
-        ibc_bytes,
-        true,
+        Some(ibc_bytes),
+        #[cfg(exact_wall_clock)]
+        None,
         width,
         height,
         font,
-        inset_top,
-        inset_right,
-        inset_bottom,
-        inset_left,
+        safe_area(inset_top, inset_right, inset_bottom, inset_left),
         measurer,
     )
+}
+
+fn safe_area(top: f32, right: f32, bottom: f32, left: f32) -> SafeAreaInsets {
+    SafeAreaInsets {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
+unsafe fn boot_inputs(
+    env: JNIEnv,
+    kept: &[u8],
+    ibc: Option<JByteArray>,
+    font: JWindowFont,
+    measurer: JObject,
+) -> Option<(crate::BootInputs<'_>, JFloat, JniMeasure)> {
+    let code = read_byte_array(env, ibc.unwrap_or(ptr::null_mut()))?;
+    if ibc.is_some() && code.is_empty() {
+        throw_refusal(env, "empty app.ibc bytecode");
+        return None;
+    }
+    #[cfg(exact_material_type)]
+    let material = window_font(env, font)?;
+    #[cfg(exact_material_type)]
+    let font = material.points();
+    let inputs = crate::BootInputs {
+        kept: (!kept.is_empty()).then_some(kept),
+        ibc: ibc.map(|_| code),
+        #[cfg(exact_material_type)]
+        material: Some(material),
+        ..Default::default()
+    };
+    Some((inputs, font, JniMeasure::new(env, measurer)?))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -661,15 +653,12 @@ unsafe fn create_with_kept_and_ibc_inner(
     env: JNIEnv,
     plan_bytes: JByteArray,
     kept_bytes: JByteArray,
-    ibc_bytes: JByteArray,
-    require_ibc: bool,
+    ibc_bytes: Option<JByteArray>,
+    #[cfg(exact_wall_clock)] wall_clock: Option<crate::WallClockSample>,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
-    inset_top: JFloat,
-    inset_right: JFloat,
-    inset_bottom: JFloat,
-    inset_left: JFloat,
+    font: JWindowFont,
+    insets: SafeAreaInsets,
     measurer: JObject,
 ) -> JLong {
     let Some(plan) = read_byte_array(env, plan_bytes) else {
@@ -678,48 +667,34 @@ unsafe fn create_with_kept_and_ibc_inner(
     let Some(kept) = read_byte_array(env, kept_bytes) else {
         return 0;
     };
-    let Some(ibc) = read_byte_array(env, ibc_bytes) else {
+    let Some((inputs, font, measure)) = boot_inputs(env, &kept, ibc_bytes, font, measurer) else {
         return 0;
     };
-    if require_ibc && ibc.is_empty() {
-        throw_refusal(env, "empty app.ibc bytecode");
-        return 0;
-    }
-    let kept = (!kept.is_empty()).then_some(kept);
-    let ibc = (!ibc.is_empty()).then_some(ibc);
-    let Some(measure) = JniMeasure::new(env, measurer) else {
-        return 0;
+    #[cfg(exact_wall_clock)]
+    let inputs = crate::BootInputs {
+        wall_clock,
+        ..inputs
     };
     let viewport = Viewport {
         width,
         height,
         font,
     };
-    let insets = SafeAreaInsets {
-        top: inset_top,
-        right: inset_right,
-        bottom: inset_bottom,
-        left: inset_left,
-    };
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     let booted = {
         let vm = measure.vm;
-        Session::boot_tier2_jni_with_kept_and_ibc(
-            &plan,
-            1,
-            viewport,
-            insets,
-            measure,
-            kept.as_deref(),
-            ibc,
-            vm,
-            env,
-            measurer,
+        let platform = Box::new(crate::CachedMeasure::new(measure));
+        crate::core_engine::boot_with_plan(&plan, 1, platform, viewport).and_then(
+            |(mut engine, decoded)| {
+                if !crate::tier2_text::install_jni(&mut engine, Some(&decoded), vm, env, measurer) {
+                    return Err("failed to initialize Android Tier-2 JNI shaper bridge".into());
+                }
+                Session::finish_boot(engine, viewport, insets, inputs)
+            },
         )
     };
     #[cfg(not(all(feature = "tier2-text", exact_tier2_text)))]
-    let booted =
-        Session::boot_with_kept_and_ibc(&plan, 1, viewport, insets, measure, kept.as_deref(), ibc);
+    let booted = Session::boot_with_inputs(&plan, 1, viewport, insets, measure, inputs);
     match booted {
         Ok(session) => Box::into_raw(Box::new(session)) as JLong,
         Err(refusal) => {
@@ -1161,7 +1136,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_resizeWindow(
     handle: JLong,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
+    font: JWindowFont,
     inset_top: JFloat,
     inset_right: JFloat,
     inset_bottom: JFloat,
@@ -1173,25 +1148,30 @@ pub unsafe extern "C" fn Java_exact_android_Native_resizeWindow(
         return f32::NAN;
     }
     let session = &mut *(handle as *mut Session);
+    #[cfg(exact_material_type)]
+    let font = {
+        let Some(body) = window_font(_env, font) else {
+            return f32::NAN;
+        };
+        session.engine_mut().stage_window_font(Some(body));
+        body.points()
+    };
     let safe = !session.viewport_cover();
-    session
-        .resize_window(
-            Viewport {
-                width,
-                height,
-                font,
-            },
-            SafeAreaInsets {
-                top: inset_top,
-                right: inset_right,
-                bottom: inset_bottom,
-                left: inset_left,
-            },
-            keyboard,
-            safe,
-            now_ms.max(0) as u64,
-        )
-        .unwrap_or(f32::NAN)
+    let bottom = session.resize_window(
+        Viewport {
+            width,
+            height,
+            font,
+        },
+        safe_area(inset_top, inset_right, inset_bottom, inset_left),
+        keyboard,
+        safe,
+        now_ms.max(0) as u64,
+    );
+    // A rejected window can return before the engine consumes the sample.
+    #[cfg(exact_material_type)]
+    session.engine_mut().stage_window_font(None);
+    bottom.unwrap_or(f32::NAN)
 }
 
 #[no_mangle]
