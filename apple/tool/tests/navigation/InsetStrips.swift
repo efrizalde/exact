@@ -732,6 +732,15 @@ extension FoldHostProbeMain {
         list.contentOffset.y == start, "the returning list lost \(start) at \(list.contentOffset.y)"
       )
     }
+    list.contentOffset.y = 69
+    resize(280, 564, 550)
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "a fitting inspector lost the reader")
+    resize(300, 564, 550)
+    resize(280, 564, 597)
+    check(list.contentOffset.y == 33, "the narrower inspector lost its recovered travel")
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "an intermediate width replaced the reader")
     let requests = Snapshot()
     requests.publish(host, left: 0, top: 69)
     resize(280, 564, 550)
@@ -748,15 +757,6 @@ extension FoldHostProbeMain {
     check(
       list.contentOffset.y == 0,
       "restored the inspector over an explicit reset at \(list.contentOffset.y)")
-    list.contentOffset.y = 69
-    resize(280, 564, 550)
-    resize(374, 565, 673)
-    check(list.contentOffset.y == 69, "a fitting inspector lost the reader")
-    resize(300, 564, 550)
-    resize(280, 564, 597)
-    check(list.contentOffset.y == 33, "the narrower inspector lost its recovered travel")
-    resize(374, 565, 673)
-    check(list.contentOffset.y == 69, "an intermediate width replaced the reader")
     for final: CGFloat in [0, 34] {
       list.contentOffset.y = 69
       resize(280, 564, 597)
