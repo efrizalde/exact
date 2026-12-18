@@ -305,3 +305,57 @@ fn seeded_collection_markdown_picks_an_editor_before_the_first_visit() {
         assert!(error.contains("multiline"), "{error}");
     }
 }
+
+#[test]
+fn seeded_device_script_checks_the_envelope_and_exports_on_each_load() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(fixture.join("app.json"), dir.join("app.json")).unwrap();
+    let file = dir.join("app.contract");
+    let source = std::fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let compile = |source: &str| {
+        std::fs::write(&file, source).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let bytes = compile(
+        &source
+            .replace(
+                "  resource wall",
+                "  resource summary = heading(draft) as shape string else empty()\n  resource wall",
+            )
+            .replace("    column gap=8:", "    column gap=8:\n      text summary"),
+    );
+    let module = |name| {
+        exact_js_ibex_compile::compile_module(
+            "app.ts",
+            &format!("export function {name}(s: string): string {{ return s; }}"),
+        )
+        .unwrap()
+        .bytes
+    };
+    assert!(origin::describe(dir, bytes.clone(), false).is_err());
+    let describe = |bytes, name| origin::describe_script(dir, bytes, false, module(name));
+    assert!(describe(compile(&source), "heading").is_err());
+    assert!(describe(bytes.clone(), "other").is_err());
+    let (mut app, plan) = describe(bytes.clone(), "heading").unwrap();
+    let package = encode(&app, &plan).unwrap();
+    let (loaded, envelope) = origin::decode_script(&package).unwrap();
+    assert_eq!(encode(&loaded, envelope.plan()).unwrap(), package);
+    assert!(origin::decode(&package).is_err());
+    assert!(package::decode(&package).is_err());
+    assert!(exact_linux_api::script::decode(&package).is_err());
+
+    // A fresh digest cannot make the wrong export or collection usable.
+    for payload in [
+        Payload::DeviceScript(bytes.clone(), module("other")),
+        Payload::DeviceScript(bytes.clone(), Vec::new()),
+        Payload::DeviceScript(compile(&source), module("heading")),
+        Payload::Device(bytes),
+    ] {
+        app.payload = Some(payload);
+        assert!(origin::decode_script(&encode(&app, &plan).unwrap()).is_err());
+    }
+}

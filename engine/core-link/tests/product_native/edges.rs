@@ -2,6 +2,42 @@ use exact_core::layout_seam::Constraints;
 use exact_core_plan::StyleColumn;
 
 #[test]
+fn only_uikit_admits_unconditional_length_aliases_to_one_base_name() {
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Gtk, UIKit};
+    let links = exact_core_link::dynamic(StyleColumn::Web);
+    let sample =
+        contract::compile("component App:\n  view:\n    view padding-left=\"4px\"\n").unwrap();
+    let slot = sample.strings.iter().position(|s| s == "4px").unwrap();
+    let plan = |value: &str, kind, role: &str, axis, slices: &[&str]| {
+        let mut p = sample.clone();
+        p.strings.set(slot, "card.inset");
+        let mut builder = exact_plan::builder::PlanBuilder::from_plan(p);
+        if axis {
+            builder.axis("mode", &["compact", "wide"]);
+        }
+        builder.theme_token("card.inset", role, value, kind, slices);
+        builder.finish().unwrap()
+    };
+    let missing = |host, p: &exact_plan::Plan| links.admit_on(host, p, |_, _| {}).unwrap().missing;
+    for bad in [
+        plan("calc(space.xs * 2)", 1, "", false, &[]),
+        plan("space.huge", 1, "", false, &[]),
+        plan("space.xs", 2, "", false, &[]),
+        plan("space.xs", 1, "AccentColor", false, &[]),
+        plan("space.xs", 1, "", true, &[]),
+        plan("space.xs", 1, "", false, &["space.xs", "space.md"]),
+    ] {
+        assert_eq!(missing(UIKit, &bad).get("theme.contextual"), Some(&1));
+    }
+    let alias = plan("space.xs", 1, "", false, &[]);
+    for host in [AppKit, AndroidCanvas, Gtk] {
+        assert_eq!(missing(host, &alias).get("theme.contextual"), Some(&1));
+    }
+    let gaps = missing(UIKit, &alias);
+    assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+#[test]
 fn fractional_percent_literals_stay_exact_in_closed_choices() {
     use exact_kernel_style::StyleId;
     use exact_plan::{BindingKind, Value};

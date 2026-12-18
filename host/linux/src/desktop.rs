@@ -688,6 +688,8 @@ mod origin;
 
 #[cfg(feature = "origin")]
 pub use origin::run_product as run_origin;
+#[cfg(all(feature = "origin", feature = "script"))]
+pub use origin::run_script_product as run_origin_script;
 
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {

@@ -176,6 +176,11 @@ Without one of the two, a reviewer refuses the change.
   The diary port may request feedback at touch-down and blur the contents of a
   view. Ship press haptics first. Each capability is selected by the app.
 
+- **UIKit length aliases in Forma** (LLP 1190), granted 2026-12-18 under the owner's delegation, pending ratification.
+  A length token may name one base length without axes, conditions or a role
+  override. The app's definition takes precedence over the host scale.
+  Expressions over base lengths remain deferred.
+
 - **Native Contract rotation and layout transitions** (owner waiver 2026-12-13,
   LLP 1172.012 E1 and E4). The diary port uses rotation at eight sites and layout
   transitions at nine. Implement rotation first. Each host admits the declarations

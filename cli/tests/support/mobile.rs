@@ -146,6 +146,18 @@ impl Pair {
 }
 
 #[test]
+fn ios_check_accepts_a_forma_length_alias_to_the_base_scale() {
+    let app = include_bytes!("../../../engine/core-products/fixtures/length-alias/app.contract");
+    let design = include_bytes!("../../../engine/core-products/fixtures/length-alias/app.forma");
+    let files = [
+        ("app.contract", app.as_slice()),
+        ("app.forma", design.as_slice()),
+    ];
+    let (out, _) = super::run("exact check ios", &files);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+}
+
+#[test]
 fn the_staged_generation_opens_in_the_delivery_client() {
     for target in ["ios-arm64", "android-arm64"] {
         let pair = Pair::at(now(), target, 1, 2, false, STATE);

@@ -178,7 +178,8 @@ pub(super) fn check_source(
                             super::linux::collection(
                                 coll.map.compiled_app_root(),
                                 coll.envelope,
-                                coll.plan.account_partition().is_some(),
+                                &coll.plan,
+                                false,
                                 false,
                             )
                             .map(|_| ())

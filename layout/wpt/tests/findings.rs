@@ -18,6 +18,22 @@ mod track_pairs;
 const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
 
+pub(crate) const INLINE_IMAGES: &str = r#"<div id="t">
+    <div style="position:relative" data-expected-height="18">
+        <img width="12" height="1" data-offset-y="13"></div>
+    <div style="position:relative" data-expected-height="24">
+        <img width="12" height="20" data-offset-y="0"></div>
+    <div style="position:relative;line-height:17px" data-expected-height="17">
+        <img width="12" height="1" style="font-size:0;margin-bottom:2px" data-offset-y="11"></div>
+    <div style="position:relative;font:16px Ahem" data-expected-height="16">
+        <img width="12" height="1" data-offset-y="12"></div>
+    </div>"#;
+
+#[test]
+fn inline_images_share_the_parent_font_baseline_without_text() {
+    admit(&format!("{AHEM}{INLINE_IMAGES}"), READY);
+}
+
 pub(crate) const VERTICAL_SCROLLPORT: &str = r#"<div id="t" style="overflow:auto;width:200px;height:180px;border:3px solid"
         data-expected-client-width="200" data-expected-client-height="180">
         <div style="height:1200px" data-expected-height="1200"></div></div>"#;

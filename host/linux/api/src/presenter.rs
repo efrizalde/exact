@@ -146,6 +146,8 @@ impl Provider {
 
     pub fn base(self) -> Self {
         match self {
+            #[cfg(feature = "script")]
+            Self::OriginScript => Self::Origin,
             Self::OriginCommands => Self::Origin,
             #[cfg(feature = "account")]
             Self::AccountCommands => Self::Account,
@@ -240,6 +242,8 @@ impl Provider {
             Self::Regions => "private-regions-v1",
             Self::World(world) => &world.protocol(),
             Self::Origin => "origin-v1",
+            #[cfg(feature = "script")]
+            Self::OriginScript => "origin-script-v1",
             Self::OriginCommands => "origin-commands-v6",
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
@@ -293,6 +297,8 @@ impl Provider {
             Self::Regions => "exact-linux-regions",
             Self::World(world) => world.runner(),
             Self::Origin => "exact-linux-origin",
+            #[cfg(feature = "script")]
+            Self::OriginScript => "exact-linux-origin-script",
             Self::OriginCommands => "exact-linux-origin-commands",
             #[cfg(feature = "account")]
             Self::Account => "exact-linux-account",
@@ -353,6 +359,8 @@ impl App {
             Some(Payload::Documents(..)) => {
                 return MotionWindow::Documents.presenter(interactions(plan, false).motion)
             }
+            #[cfg(feature = "script")]
+            Some(Payload::DeviceScript(..)) => return Provider::OriginScript,
             Some(Payload::Device(_)) => return Provider::origin(super::origin::commands(plan)),
             #[cfg(feature = "account")]
             Some(Payload::Account(_)) => return Provider::account(super::origin::commands(plan)),

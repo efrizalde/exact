@@ -273,14 +273,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `offsetWidth - clientWidth` measurement on a visible scrolling block.
   Both reads use the engine's physical width even in vertical writing modes.
   The original script runs in both browser documents.
-- **Fonts.** Only the pinned regular Ahem face supplies glyphs or line metrics.
-  Measuring text or line-box struts requires the Ahem sheet and a checker called after
+- **Fonts.** Only the pinned regular Ahem face supplies glyph advances.
+  Measuring text requires the Ahem sheet and a checker called after
   `document.fonts.ready`. Once ready, `ch` uses the pinned face’s zero advance
   (1 em) and `ex` its x-height (0.8 em). A font-size declaration reads its
-  parent’s metrics. The other allowed family names may appear where no face
-  metrics are needed. A non-replaced in-flow inline box needs them even when empty.
+  parent’s metrics. A non-replaced in-flow inline box requires Ahem even when empty.
   [CSS Values 4 §6.1.1](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
   [CSS Font Loading 3 §3.4](https://www.w3.org/TR/css-font-loading-3/#font-face-set-ready)
+
+  A horizontal line containing only an image still uses the parent font’s
+  [strut](https://www.w3.org/TR/css-inline-3/#inline-height). For regular
+  16 px serif, the replay uses the pinned browser’s 14 px ascent, 3 px descent
+  and 1 px line gap. The normal line is 18 px tall. A 1 px image with zero
+  margins starts 13 px from the top. These metrics do not supply text widths.
 
   A literal `.style.fontSize` assignment can resize verified Ahem text between
   checks. The browser reading preserves inherited sizes and unitless line

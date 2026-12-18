@@ -134,19 +134,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             record(key, n);
         }
     }
-    // An entry that varies by app tuple or names a value the core reads as no literal
-    // changes what every node shows; fixed colour (including fixed literal role overrides
-    // such as `AccentColor` in `app.forma`, `LLP 1258.003` D3), family, length, number, and shadow
-    // entries translate.
+    // A theme entry can change every node. Check even the rows no literal names.
     if let (false, Some(theme)) = (p.theme.is_empty(), links.theme) {
         if !theme.contextual {
+            let scale = host.uikit_viewport(links.style_column);
             let contextual = |r: &exact_plan::ThemeRow| {
                 let name = p.str(r.name);
                 r.slices.len != 0
                     || (theme.colour)(p, name).is_none()
                         && (!p.str(r.role).is_empty()
                             || theme::family(p, name).is_none()
-                                && theme::fixed_style(p, r).is_none())
+                                && theme::fixed_style(p, r, scale).is_none())
             };
             if !p.axes.is_empty() || p.theme.iter().any(contextual) {
                 record("theme.contextual", 1);

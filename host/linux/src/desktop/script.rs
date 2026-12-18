@@ -89,11 +89,16 @@ impl<const DURABLE: bool> Calls for Worker<DURABLE> {
     fn call(&mut self, source: &str, arguments: &[Value], answer: Answer) {
         let mut writer = exact_plan::bytes::Writer::default();
         Value::List(arguments.to_vec().into()).encode(&mut writer);
-        let request = Request {
+        self.enqueue(Request {
             source: source.into(),
             args: writer.into_vec(),
             answer,
-        };
+        });
+    }
+}
+
+impl<const DURABLE: bool> Worker<DURABLE> {
+    fn enqueue(&self, request: Request) {
         let queue = self.send.as_ref().unwrap();
         let failed = match queue.try_send(request) {
             Ok(()) => return,
@@ -131,3 +136,59 @@ pub fn run<const MOTION: bool>() -> Result<(), String> {
         Worker::<false>::open(plan.clone(), module.clone(), None)
     })
 }
+
+#[cfg(feature = "origin")]
+pub(super) struct CollectionCalls<C> {
+    worker: Worker<false>,
+    replies: Arc<crate::answer::Mailbox>,
+    pending: HashMap<u64, C>,
+    next: u64,
+}
+
+#[cfg(feature = "origin")]
+impl<C> CollectionCalls<C> {
+    pub(super) fn open(
+        plan: &Plan,
+        module: Vec<u8>,
+        input: Sender<Action>,
+    ) -> Result<Self, String> {
+        let replies = Arc::new(crate::answer::Mailbox::default());
+        replies.wake_with(Box::new(move || {
+            let _ = input.send(Action::Wake);
+        }));
+        Ok(Self {
+            worker: Worker::open(plan.clone(), module, None)?,
+            replies,
+            pending: HashMap::new(),
+            next: 0,
+        })
+    }
+
+    pub(super) fn dispatch(&mut self, calls: Vec<exact_engine_api::Call<C>>) {
+        for call in calls {
+            let id = self.next;
+            self.next = id.checked_add(1).expect("application call id exhausted");
+            self.pending.insert(id, call.capability);
+            self.worker.enqueue(Request {
+                source: call.source,
+                args: call.args,
+                answer: Answer::to(id, self.replies.clone()),
+            });
+        }
+    }
+
+    pub(super) fn drain(&mut self, mut deliver: impl FnMut(C, exact_engine_api::Reply)) {
+        for message in self.replies.take() {
+            let crate::answer::Mail::Called(id, result) = message else {
+                unreachable!("only application calls use this mailbox")
+            };
+            if let Some(capability) = self.pending.remove(&id) {
+                deliver(capability, exact_engine_api::Reply::Called(result));
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "origin"))]
+#[path = "script_tests.rs"]
+mod tests;

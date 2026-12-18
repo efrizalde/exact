@@ -172,6 +172,9 @@ fn main() {
     let format: Value = serde_json::from_slice(&fs::read(schema).unwrap()).unwrap();
     assert_eq!(format["formatVersion"], 7);
     let mut out = format!("pub const KERNEL_DIGEST: u64 = {SCHEMA_DIGEST};\n");
+    // Only names are needed at admission. The links already carry each column's values.
+    let bases: Vec<_> = exact_schema::SCALE.iter().map(|row| row.name).collect();
+    writeln!(out, "pub const BASE_LENGTHS: &[&str] = &{bases:?};").unwrap();
     let nodes = NodeType::ALL.map(|v| (v as u16, v.name()));
     names(&mut out, "NODES", nodes);
     let scene = "../../scene/tables/scene.json";

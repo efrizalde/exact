@@ -52,7 +52,7 @@ fn main() {
 
     indexed_plans::write(&output);
 
-    for (name, source) in [
+    let sources = [
         ("hello", "../../apps/hello/app.contract"),
         (
             "opacity-only",
@@ -75,12 +75,16 @@ fn main() {
             "../core-plan/tests/fixtures/display-length-nested.contract",
         ),
         ("route", "fixtures/route-product.contract"),
-    ] {
+    ];
+    let fixtures = sources.into_iter().map(|(name, source)| {
         println!("cargo:rerun-if-changed={source}");
         let plan = contract::compile(&fs::read_to_string(source).unwrap())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
+        (name, plan)
+    });
+    for (name, plan) in fixtures.chain(selection_cases::length_aliases(&output)) {
         let links = match name {
-            "line-clamp" | "grouped-button" => {
+            "line-clamp" | "grouped-button" | "direct" | "alias" | "override" => {
                 exact_core_link::emit_uikit(&plan, false, false, true, false)
             }
             "live-font" => {

@@ -64,8 +64,8 @@ pub(crate) fn parse_with_roles_and_themes(
     if value.as_str().and_then(metrics::named).is_some() {
         return None;
     }
-    // The theme reader notes each base name before it reads the scale for it, in the
-    // process's column. The plans admitted define none of their own.
+    // Reject any fallback to the process scale. The column reader substitutes
+    // lengths before the setter runs.
     let (declaration, read) = theme::recorded(|| set(plan, binding, value, allow_roles));
     if read.iter().any(|name| scale::is_base(name)) {
         return None;
@@ -143,14 +143,16 @@ pub(super) fn in_column(
     }
     // A name the design defines is the design's in every column.
     let base = |word: &str| {
+        let value = scale::of(word, column)?;
         let own = plan.theme.iter().any(|row| plan.str(row.name) == word);
-        (!own)
-            .then(|| scale::of(word, column))
-            .flatten()
-            .map(scale::css)
+        (!own).then(|| scale::css(value))
     };
     let text = text.trim();
     base(text)
+        .or_else(|| match exact_core_plan::theme_fixed_scalar(plan, text) {
+            Some((1, name)) => base(name),
+            _ => None,
+        })
         .or_else(|| theme::math_with(text, base))
         .map(|text| Value::str(&text))
 }
@@ -1055,8 +1057,15 @@ pub(super) fn guards(
         s => {
             let raw = s.as_str()?;
             // Display consumes the keyword itself. A token's colour is never a display value.
-            alias = super::theme_fixed_literal(p, raw)
-                .filter(|&resolved| id != exact_kernel_style::StyleId::Display && resolved != raw)
+            let resolved = super::theme_fixed_literal(p, raw)
+                .filter(|_| id != exact_kernel_style::StyleId::Display);
+            // Both layout and paint pass the base name to the column reader.
+            // Share its arm with direct uses instead of emitting one per alias.
+            let raw = resolved
+                .filter(|name| exact_kernel_style::style::scale::is_base(name))
+                .unwrap_or(raw);
+            alias = resolved
+                .filter(|&s| s != raw)
                 .map(|resolved| (true, format!("v.as_str() == Some({resolved:?})")));
             format!("v.as_str() == Some({raw:?})")
         }

@@ -1,6 +1,6 @@
 pub use crate::model_names::display_name;
 use crate::{
-    ahem::{Ahem, Font, GlyphMetric},
+    ahem::{Ahem, Font, GlyphMetric, DEFAULT_SERIF},
     document::{default_display, metadata, Child, Document},
     input::Files,
     model_names::{
@@ -905,8 +905,12 @@ pub fn convert_with_overrides(
             let align = values::parse_grid_alignment(raw)?;
             style.style.grid_item.justify_self = align;
         }
-        style.text.font.weight = styles[index].font.weight;
-        style.text.font.font = FontId(index.try_into().unwrap());
+        let font = styles[index].font;
+        style.text.font.weight = font.weight;
+        style.text.font.font = match (font.family, font.weight, styles[index].writing.mode) {
+            (Family::Serif, 400, WritingMode::HorizontalTb) => DEFAULT_SERIF,
+            _ => FontId(index.try_into().unwrap()),
+        };
         style.text.text_align = styles[index].text_align;
         style.text.vertical_align = styles[index].vertical_align;
         style.text.unicode_bidi = styles[index].bidi;
@@ -1243,12 +1247,8 @@ impl Build<'_, '_, '_> {
                     if style.display == Display::TableCell && !self.table_widths_only {
                         return Err("font".into());
                     }
-                    // Atomic-inline boxes with no sibling text still get a line strut
-                    // from their parent. Allow when all inline atoms are self-contained
-                    // (`inline-grid`/`inline-flex`/`inline-block`) whose own subtrees
-                    // contain either no text OR only verified Ahem text (and thus whose
-                    // checked geometry does not depend on proportional fallback metrics;
-                    // browser reading replay verifies every checked box identically!).
+                    // A line strut supplies no glyph advances. Text inside
+                    // an atomic container still needs its own verified face.
                     let all_atoms_safe = node.children.iter().all(|child| match child {
                         Child::Text(t) => css_whitespace(t) && !maintained_space,
                         Child::Element(id) => {

@@ -163,6 +163,10 @@ object AndroidHybridRegressionTest {
             check(params[0] == Int::class.java && params[1] == Long::class.java &&
                 params[2] == Int::class.java && params[4] == Boolean::class.java
             ) { "Boxed field dispatch in $name: ${params.toList()}" }
+            val result = params.last().declaredMethods.single { it.name == "invoke" }
+            check(result.parameterTypes.contentEquals(arrayOf(Int::class.java, Boolean::class.java, Boolean::class.java))) {
+                "Boxed field result in $name: $result"
+            }
         }
     }
 

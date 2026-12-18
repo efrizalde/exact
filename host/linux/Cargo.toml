@@ -229,6 +229,12 @@ path = "src/origin_main.rs"
 required-features = ["origin"]
 
 [[bin]]
+name = "exact-linux-origin-script"
+path = "src/origin_script_main.rs"
+required-features = ["origin", "script"]
+test = false
+
+[[bin]]
 name = "exact-linux-origin-commands"
 path = "src/origin_commands_main.rs"
 required-features = ["origin", "commands"]

@@ -252,6 +252,11 @@ mod seeds {
             },
             same("one-call", page("", "", pair, "checkLayout('.t')"), "pass"),
             same(
+                "inline-image-baselines",
+                page("", AHEM, crate::findings::INLINE_IMAGES, READY),
+                "pass",
+            ),
+            same(
                 "vertical-scrollport",
                 simple("", crate::findings::VERTICAL_SCROLLPORT),
                 "pass",

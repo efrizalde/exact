@@ -393,6 +393,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [21, "Type-check imported functions for Linux device collections (LLP 1231.000 D25)."],
   [1, "Verify Linux collection menu presenters during packaging (LLP 1231.000 D15)."],
   [2, "Verify collection field support before publishing a Linux application (LLP 1231.000 D10)."],
   [2, "Verify the selected Linux presenter before publishing a routed device collection (LLP 1231.000 D10)."],
@@ -3730,6 +3731,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [102, "Deliver application calls independently of the device collection writer (LLP 1231.000 D25)."],
   [132, "Show multiline hints without affecting editing, layout or Undo (LLP 1231.000 D3)."],
   [272, "Keep focus on the editor, group native replacements and publish the final value on Undo and Redo (LLP 1231.000 D22)."],
   [406, "Apply text commands to mounted GTK fields and publish each changed value once (LLP 1231.000 D22)."],
@@ -3949,6 +3951,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [56, "Bind device collections to verified application bytecode and a matching presenter (LLP 1231.000 D25)."],
   [21, "Select and verify a Linux presenter that can apply text commands (LLP 1231.000 D22)."],
   [1, "Select the collection command presenter for hover handlers (LLP 1231.000 D10)."],
   [16, "Mark packages with field group listeners and admit them in collections (LLP 1231.000 D10)."],
