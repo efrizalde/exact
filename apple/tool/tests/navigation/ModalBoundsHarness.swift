@@ -131,11 +131,17 @@ final class SessionView: UIView {
   { route == 5 ? [.medium(), .large()] : nil }
   func publishWindowActivity() {}
   func drainWindowIntents() {}
+  var split: SplitHost?
   func syncSplitColumns(
-    _ outlet: UInt32, _ entries: [ExactSceneEntry],
+    _ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush: Bool,
     _ build: (ExactSceneEntry) -> UIViewController,
     _ makeNav: (UInt32) -> UINavigationController
-  ) -> Bool { false }
+  ) -> Bool {
+    split?.syncColumns(
+      self, outlet: outlet, entries: entries, animatePush: animatePush, buildController: build,
+      makeNavController: makeNav)
+      ?? false
+  }
   var columns = 1
   func splitColumnCount(_ outlet: UInt32) -> Int { columns }
   func layoutSplitColumns(_ outlet: UInt32) {}
@@ -521,6 +527,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       check(host.posts == 0 && host.refused == nil, "late push completion posted Back")
       let finished = await waitUntil { nav.transitionCoordinator == nil }
       check(finished && nav.viewControllers.count == 3, "push failed to settle")
+      host.checkColumnPush(home, check)
+      let settled = await waitUntil { host.secondary?.transitionCoordinator == nil }
+      check(settled && host.posts == 0, "split push did not settle cleanly")
       writeReport(failures: failures)
       return
     }

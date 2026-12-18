@@ -52,8 +52,11 @@ function patchMarkdown(node,{text,key}){
   }
 }
 /*editor{*/function readerCaption(rows){
-  return rows.map(row=>row.text??(row.tag==='tbody'?'':row.tag==='tr'?
-    row.children.map(c=>readerCaption(c.children)).join(' · '):readerCaption(row.children))).join('');
+  return rows.map(row=>{
+    if(row.tag==='tbody')return '';
+    if(row.tag==='tr')return '\n'+row.children.map(c=>readerCaption(c.children)).join(' · ')+'\n';
+    return row.text??readerCaption(row.children);
+  }).join('');
 }
 function readerRanges(rows,ranges){
   for(const row of rows){

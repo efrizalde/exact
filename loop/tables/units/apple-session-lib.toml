@@ -7,6 +7,6 @@ gate = true
 
 package = "exact-apple-session"
 
-paths = ["apps/web-fixture/routes", "apps/apple-list", "apps/apple-alerts", "engine", "scene", "apple/account-origin/swift/AccountOriginHost.swift", "apple/transport/Carrier.swift", "apple/vectors/Host.swift"]
+paths = ["apps/web-fixture/routes", "apps/apple-list", "apps/apple-alerts", "engine", "scene", "apple/account-origin/swift/AccountOriginHost.swift", "apple/tool/tests/accessibility/radio.contract", "apple/transport/Carrier.swift", "apple/vectors/Host.swift"]
 
 reason = "The library checks session and C revision lifecycles in the blocking tier. The full package runs hourly."

@@ -1,0 +1,17 @@
+check = 'RUSTFLAGS="--cfg exact_canvas_draw --cfg exact_app_calls" cargo test --locked -p exact-linux --lib --features vulkan-canvas seeded_canvas_vulkan -- --ignored --test-threads=1'
+
+builds = "Build the Linux drawing tests with the Vulkan painter."
+exclusive = ["build-directory"]
+
+gate = false
+platform = "linux"
+package = "exact-linux"
+paths = ["host/linux", "gpu", "canvas-painter"]
+requires = [
+    "pkg-config --atleast-version=4.14 gtk4",
+    "vulkaninfo --summary",
+    'test -n "$EXACT_VULKAN_MANIFEST_SHA256"',
+    '''"${EXACT_SPIRV_VAL:-spirv-val}" --version | grep -q '^SPIRV-Tools v2025[.]1 '''',
+]
+
+reason = "Check pixel retention, reset and device loss independently of the GTK display."

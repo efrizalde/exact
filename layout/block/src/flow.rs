@@ -706,8 +706,8 @@ impl Child {
                 });
             }
             f.measured &= frag_proof != HeightProof::Unproved;
-            let last = super::alignment_baseline(style.display, frag_baselines);
-            if !logical::is_orthogonal(parent_writing, style.writing) {
+            if parent_writing.mode == style.writing.mode {
+                let last = super::alignment_baseline(style.display, frag_baselines);
                 f.baseline(frag_baselines.first, last, visual.y);
             }
             // A self-collapsing box that clears a float, moved or not, ends

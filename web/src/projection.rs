@@ -940,6 +940,7 @@ fn emit_checked(
         page.cold.mounted = true;
         page.cold.discrete |= kind == 1;
     }
+    let mut row_id = String::new();
     let mut attrs = if *live {
         if census.split_regions {
             page.region_site(site);
@@ -1217,7 +1218,9 @@ fn emit_checked(
                     if tag == "img" && id == PropId::ImageSource {
                         img_src_at = Some(attrs.len());
                     }
-                    if tag == "img" && id == PropId::Loading {
+                    if id == PropId::TestId && label.is_some_and(|l| l.fixed) {
+                        row_id = attr;
+                    } else if tag == "img" && id == PropId::Loading {
                         if let Some(pos) = img_src_at {
                             attrs.insert_str(pos, &attr);
                             img_src_at = Some(pos + attr.len());
@@ -1317,6 +1320,8 @@ fn emit_checked(
             page.html.push_str(&format!(" style=\"{css}\""));
         }
     }
+    // Group the attributes shared across rows before the item identifier.
+    page.html.push_str(&row_id);
     page.html.push('>');
     if let Some(href) = region_link.filter(|_| collect_links) {
         record_region_link(&mut page.region_links, &href);

@@ -20,6 +20,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       ['cli', 'check', '/check-format-and-fix'],
       ['cli', 'studio-edit', '/studio-scenarios'],
       ['diagnostics', 'sessionno-target', '/sessions'],
+      ['compiler-diagnostics', 'type-unknown-name', '/types'],
       ['cli', 'build-for-the-web', ''],
     ]) {
       const path = `/docs/reference/${guide}`;

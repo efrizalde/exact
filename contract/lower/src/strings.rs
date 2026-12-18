@@ -1,12 +1,18 @@
-//! @ref LLP 1060 D2–D4 — `t(…)` reads the locale slot; the tables it names
-//! are baked after every body.
+//! @ref LLP 1060 — Resolve fixed messages at build time and bake the
+//! remaining lookups after lowering every body.
 
 use super::*;
 use crate::expr::compile;
+use contract_types::strings::Strings;
+use exact_plan::strings::{fill, MAX_STRING};
 use exact_plan::Stdlib;
 
+fn default_catalog_only(strings: &Strings) -> bool {
+    strings.base == "en" && strings.tables.len() == 1
+}
+
 impl<'a> Lowerer<'a> {
-    /// `t` takes the locale slot, key and placeholder name/value pairs.
+    /// A runtime `t` takes the locale slot, key and placeholder name/value pairs.
     pub(crate) fn text_call(
         &mut self,
         asm: &mut Asm,
@@ -15,13 +21,26 @@ impl<'a> Lowerer<'a> {
         scope: &Scope,
         locals: &mut u16,
     ) -> Result<Ty, LowerError> {
-        let (Some(Expr::Str(key, _)), Some(_)) = (args.first(), &self.types.shapes.strings) else {
+        let (Some(Expr::Str(key, _)), Some(strings)) = (args.first(), &self.types.shapes.strings)
+        else {
             return err(
                 "lower-strings",
                 "`t` needs its key and the app's tables",
                 span,
             );
         };
+        if args.len() == 1 && default_catalog_only(strings) {
+            // The checker matched every placeholder. Only message escapes remain.
+            let Some(text) = fill(&strings.base_table()[key], |_| None, MAX_STRING) else {
+                return err(
+                    "lower-strings",
+                    format!("shorten `{key}` in strings/en.json to at most {MAX_STRING} bytes"),
+                    span,
+                );
+            };
+            asm.str(self.b.str(&text));
+            return Ok(Ty::String);
+        }
         let slot = self.locale_slot()?;
         self.texts_used.insert(key.clone());
         asm.load_slot(slot).str(self.b.str(key));
@@ -94,8 +113,7 @@ impl<'a> Lowerer<'a> {
         let Some(strings) = &self.types.shapes.strings else {
             return Ok(());
         };
-        if strings.base == "en"
-            && strings.tables.len() == 1
+        if default_catalog_only(strings)
             && self.locale.is_none()
             && self.format.is_none()
             && !self.sets_locale

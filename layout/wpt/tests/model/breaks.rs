@@ -23,10 +23,7 @@ impl Build<'_, '_, '_> {
         }
         // With zero line height the engine rounds negative half-leading
         // down to a whole pixel. A positive descent would enlarge the line.
-        let metrics = DeterministicShaper {
-            em: parent.font.size,
-        }
-        .metrics(FontId(0));
+        let metrics = crate::ahem::line_metrics(self.tree.text_style(self.nodes[index]).font.font);
         if metrics.ascent < ((metrics.ascent + metrics.descent) * 0.5).ceil() {
             return false;
         }

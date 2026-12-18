@@ -145,13 +145,12 @@ fn seeded_activation_accepts_one_idle_period_after_a_fast_refresh() {
 }
 
 #[cfg(feature = "glass-trial")]
-#[test]
+#[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_sticky_glass_replaces_sharp_ink_inside_the_corner_clip() {
     use cairo::{Context, Format, ImageSurface};
     use glass::Surface::{Heading, Plain, Section};
     use graphene::Rect;
-    gtk4::init().unwrap();
     let owner = glib::Object::new::<Group>();
     let header = glib::Object::new::<Group>();
     let glass = Heading(Some([24., 0., 0., 0.]));
@@ -220,10 +219,9 @@ fn seeded_sticky_glass_replaces_sharp_ink_inside_the_corner_clip() {
     window.close();
 }
 
-#[test]
+#[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_dialog_height_uses_the_message_at_its_displayed_width() {
-    gtk4::init().unwrap();
     let popup = Fixed::new();
     let content = dialog_content(&popup);
     let message = Label::new(Some("Save this note on this device?"));

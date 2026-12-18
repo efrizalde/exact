@@ -499,3 +499,29 @@ fields other names. Names must be unique within each table. Names sent to the
 page must fit in a refusal packet (65,506 UTF-8 bytes) and have no leading
 byte order mark.
 Use `.render::<TheGame>(SEED)` to handle a refusal before printing.
+
+## Animate with a still camera
+
+Suppose the waves on a lake freeze when you release an arrow key. Once the
+camera stops moving, the live clock can rest if nothing else needs a frame.
+Changing a saved counter or publishing its value each tick does not request
+the next frame.
+
+In your custom producer, call `r.deadline()` in `register` alongside the existing
+look and pipeline declarations. If every view shows the lake, update a
+`moving` flag in `sync` and add this method to the same `Producer` implementation.
+
+```rust
+fn until(&self, _: ViewId) -> Option<Tick> {
+    self.moving.then_some(Tick(u64::MAX))
+}
+```
+
+`Tick` and `ViewId` come from `exact_game_core`. A permanent deadline keeps the
+unpaused game drawing even when the picture is unchanged. Return `None` for
+views without motion. For a finite effect, return its last tick instead.
+
+To check the animation, leave the camera still in live mode and compare the
+waves in two frames without sending input or calling `advance`. The
+[session test](../session/tests/publications.rs) checks that the counter keeps
+publishing with a deadline and that the clock can rest without one.

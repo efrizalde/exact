@@ -1029,6 +1029,19 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     if list(&table["tables"]).iter().any(|r| r["feature"] == "native") {
         native_build::generate(table, &mut rust, &mut swift);
     }
+    if env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_some() {
+        let props: Vec<_> = list(&table["native_props"]).iter().map(s).collect();
+        let typography: Vec<_> = list(&table["uikit_styles"]["typography"]).iter().map(s).collect();
+        let groups: Vec<_> = table["native_style_groups"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(field, group)| (field, s(group)))
+            .collect();
+        w!(rust, "pub const NATIVE_PROPS: &[&str] = &{props:?};\n");
+        w!(rust, "pub const NATIVE_STYLE_GROUPS: &[(&str, &str)] = &{groups:?};\n");
+        w!(rust, "pub const TYPOGRAPHY_STYLES: &[&str] = &{typography:?};\n");
+    }
     let mut disposition = String::new();
     for style in list(&kernel["styles"]) {
         let (id, name) = (&style["bit"], s(&style["field"]));

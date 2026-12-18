@@ -39,3 +39,33 @@ reason = "Only the exact core registration test runs. It checks that every test 
 file = "loop/tables/units/engine-game-scene-registration.toml"
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene --tests -- every_test_file_is_registered --exact"
 reason = "Only the exact scene registration test runs. It checks that every test file is registered."
+
+[[exemption]]
+file = "loop/tables/units/collection-candidate.toml"
+check = "cargo test -p exact-collection --test acceptance window_matches_candidate -- --exact --nocapture"
+reason = "The exact filter runs only window_matches_candidate, which compares generated edits with the reference through reopen."
+
+[[exemption]]
+file = "loop/tables/units/engine-api.toml"
+check = "cargo test -p exact-engine-api --test completions -- --exact inventory::completion_inventory completion_matrix"
+reason = "The exact filters select only the completion inventory and its hostless matrix."
+
+[[exemption]]
+file = "loop/tables/units/loop-queue-ownership-refusal.toml"
+check = "cargo test -p exact-loop --lib -- --exact queue::tests::ownership_and_message_refusals_precede_discovery_and_select_no_units queue::tests::a_verified_tree_with_an_unignored_untracked_file_cannot_land queue::tests::lock_excludes_second_writer_and_releases_on_drop queue::tests::expired_lease_refuses_landing_and_cannot_be_stolen_while_live"
+reason = "The exact filters select only the four queue tests for admission, tree identity and the writer lease."
+
+[[exemption]]
+file = "loop/tables/units/loop-queue-record-boundary.toml"
+check = "cargo test -p exact-loop --lib queue::tests::regressions::a_record_directory_becoming_unwritable_respects_the_ref_boundary -- --exact"
+reason = "The exact filter runs only the test that refuses a ref update when the qualification record cannot be written."
+
+[[exemption]]
+file = "loop/tables/units/loop-revision-deny-list.toml"
+check = "cargo test -p exact-loop --lib checks::tests::cap_privacy_external_list_and_vendor_exemption -- --exact"
+reason = "The exact filter selects only the test for the line cap, privacy rules and vendor exemptions."
+
+[[exemption]]
+file = "loop/tables/units/loop-smoke.toml"
+check = "cargo test -p exact-loop --lib -- --exact tests::receipts::disjoint_inputs_invalidate_only_their_reader receipt::tests::receipt_compatibility_is_guarded"
+reason = "The exact filters select only the two tests for receipt invalidation and compatibility."

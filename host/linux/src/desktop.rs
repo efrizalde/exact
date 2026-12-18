@@ -120,14 +120,14 @@ type Shape = (i32, i32, u16, u32);
 
 #[derive(Default)]
 struct GroundData {
-    #[cfg(feature = "account")]
-    opening: std::cell::OnceCell<account::Opening>,
+    #[cfg(feature = "origin")]
+    opening: std::cell::OnceCell<opening::Opening>,
     shapes: RefCell<HashMap<Shape, gdk::MemoryTexture>>,
     node: RefCell<Option<gsk::RenderNode>>,
     drawn: Cell<bool>,
     pending: Cell<Option<u64>>,
     first: Cell<bool>,
-    aim: RefCell<Vec<(Widget, bool)>>,
+    aim: RefCell<Vec<native::aim::Request>>,
 }
 
 #[glib::object_subclass]
@@ -316,8 +316,8 @@ impl WindowState {
     }
 
     fn present(&mut self, frame: Frame) -> Result<(), String> {
-        #[cfg(feature = "account")]
-        if !self.mount_account(&frame.screen) {
+        #[cfg(feature = "origin")]
+        if !self.mount_collection(&frame) {
             return Ok(());
         }
         let ground = self.ground.imp();
@@ -415,6 +415,7 @@ impl WindowState {
         } else {
             controls
         };
+        let aim = native::aim::bind(frame.aim, &controls, frame.dialog.is_some());
         for mut c in controls {
             if let Some(handle) = &mut c.handle {
                 handle.deliveries = frame.receipt.deliveries;
@@ -631,22 +632,19 @@ impl WindowState {
                     .announce(&message, if urgent { High } else { Medium });
             }
         }
-        for (node, focus) in frame.aim {
-            if let Some(native) = self
-                .widgets
-                .iter()
-                .find_map(|(t, n)| (t.node == node).then_some(n))
-            {
-                ground.aim.borrow_mut().push((native.widget.clone(), focus));
-            }
-        }
+        ground.aim.replace(native::aim::mount(
+            &self.widgets,
+            &self.editors,
+            aim,
+            frame.edit,
+        ));
         if let Some(update) = &self.reorder {
             update(mounts, order, frame.receipt);
         }
         self.ground.set_size_request(extent.0, extent.1);
         ground.drawn.set(false);
         let receipt = Some(frame.receipt.id);
-        #[cfg(feature = "account")]
+        #[cfg(feature = "origin")]
         let receipt = receipt.filter(|_| ground.can_present());
         ground.pending.set(receipt);
         self.ground.queue_draw();
@@ -684,10 +682,14 @@ fn wall_at(
 }
 
 #[cfg(feature = "origin")]
+mod opening;
+#[cfg(feature = "origin")]
 mod origin;
 
 #[cfg(feature = "origin")]
 pub use origin::run_product as run_origin;
+#[cfg(all(feature = "origin", feature = "script"))]
+pub use origin::run_script_product as run_origin_script;
 
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
@@ -920,8 +922,8 @@ struct Options {
     editors: Option<editor::Inbox>,
     #[cfg(feature = "commands")]
     member: Option<windows::Member>,
-    #[cfg(feature = "account")]
-    account_window: Option<Rc<glib::WeakRef<Window>>>,
+    #[cfg(feature = "origin")]
+    collection: Option<opening::Collection>,
     dev: bool,
     gesture: Option<Gesture>,
     reorder: bool,
@@ -937,17 +939,6 @@ struct Options {
 }
 
 impl Options {
-    #[cfg(feature = "origin")]
-    fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
-        Self {
-            dev,
-            drain_on_close: true,
-            #[cfg(feature = "commands")]
-            commands: _commands.then(|| commands::Policy::read(_plan)),
-            ..Default::default()
-        }
-    }
-
     fn motion<const MOTION: bool>(&mut self, plan: &exact_plan::Plan) {
         if MOTION {
             self.gesture = Some(gesture::attach);
@@ -1022,8 +1013,8 @@ async fn session(
             editors: presentations,
         #[cfg(feature = "commands")]
         member,
-        #[cfg(feature = "account")]
-        account_window,
+        #[cfg(feature = "origin")]
+        collection,
         dev,
         gesture,
         reorder,
@@ -1074,8 +1065,8 @@ async fn session(
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let root = gtk4::Overlay::new();
     root.set_child(Some(&scroll));
-    #[cfg(feature = "account")]
-    ground.imp().start_account(account_window, &window, &root);
+    #[cfg(feature = "origin")]
+    ground.imp().start_collection(collection, &window, &root);
     let card = Rc::new(native::DialogSlot::new(&root));
     #[cfg(feature = "showcase")]
     if let Some(signal) = sample_failure {
@@ -1296,15 +1287,13 @@ async fn session(
         };
         let clock = ground.imp();
         if clock.drawn.replace(false) {
-            #[cfg(feature = "account")]
+            #[cfg(feature = "origin")]
             if !clock.can_present() {
                 clock.pending.take();
                 return;
             }
             // Scroll only once GTK has allocated the target in this revision.
-            for (widget, focus) in clock.aim.take() {
-                scroll::reveal(&widget, focus);
-            }
+            native::aim::run(clock.aim.take());
             #[cfg(feature = "signed-live")]
             if clock_display.is_some() && !ground.is_mapped() {
                 return;
@@ -1347,7 +1336,8 @@ async fn session(
             closing,
         )) = event
         {
-            if !prompt.retry(&window, closing).await {
+            let choice = prompt.retry(&window, closing);
+            if !state.ground.imp().retry_opening(choice).await {
                 dismissed = Some(prompt.message);
                 break Ok(());
             }
@@ -1402,10 +1392,8 @@ async fn session(
         task.abort();
     }
     state.receipt.set(Receipt::default());
-    #[cfg(feature = "account")]
-    if let Some(opening) = state.ground.imp().opening.get() {
-        opening.stop();
-    }
+    #[cfg(feature = "origin")]
+    state.ground.imp().stop_opening();
     let _ = state.input.send(Action::End);
     state.ground.imp().pending.take();
     gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&Widget>);

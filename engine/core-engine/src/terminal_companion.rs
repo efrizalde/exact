@@ -546,6 +546,9 @@ where
                     crate::state::PendingHostCommand::Focus(id) => {
                         out.push(("focus".into(), alloc::vec![exact_plan::Value::str(&id)]));
                     }
+                    crate::state::PendingHostCommand::ReplaceText(..) => {
+                        unreachable!("range replacement is only drained on Apple hosts")
+                    }
                     crate::state::PendingHostCommand::SelectText(id) => {
                         out.push((
                             "selectText".into(),
@@ -957,6 +960,18 @@ where
             );
         }
         self.view.status.changed(routed);
+    }
+
+    /// Drain only editor requests. Dialog effects still belong to the modal presenter.
+    pub fn take_editor_commands(&mut self) -> Vec<(String, crate::EditorCommand)> {
+        let Some(session) = self.session.as_mut() else {
+            return Vec::new();
+        };
+        session
+            .drain_matching_commands(|name| exact_core_plan::text_method(name).is_some())
+            .into_iter()
+            .filter_map(|(name, args)| crate::EditorCommand::read(&name, &args))
+            .collect()
     }
 
     /// Consume desktop modal effects after the presentation catches up.

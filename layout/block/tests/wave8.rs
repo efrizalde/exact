@@ -236,6 +236,56 @@ fn txn_run(job: &mut LayoutJob, root: NodeKey, w: i32, solver: Solver) -> (Fragm
     (id, spent)
 }
 
+#[test]
+fn an_edited_table_cell_changes_the_intrinsic_width_of_its_parent() {
+    let leaf = |width| Rc::new(LeafMetrics::fixed([u(width), u(10)]));
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        let build = |width| {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    size: [
+                        LengthValue::Keyword(SizeKeyword::MaxContent),
+                        LengthValue::Auto,
+                    ],
+                    ..block()
+                },
+            );
+            let mut table = BoxStyle {
+                display: Display::Table,
+                size: [lpx(40.), LengthValue::Auto],
+                ..block()
+            };
+            table.grid.columns.push(GridTrackSize::Auto);
+            let table = tree.insert(Some(root), table);
+            let cell = tree.insert(Some(table), block());
+            tree.set_measured_leaf(cell, tree.epoch(cell), Some(leaf(width)))
+                .unwrap();
+            (new_session(tree), root, cell)
+        };
+        let (mut job, root, cell) = build(10);
+        let (initial, _) = run_solver(&mut job, root, 200, solver);
+        assert_eq!(job.arena().get(initial).size.width, u(40));
+        for (width, expected) in [(110, 110), (15, 40)] {
+            job.begin_txn();
+            job.txn_set_leaf(cell, Some(leaf(width)));
+            let (id, _) = txn_run(&mut job, root, 200, solver);
+            while !job.commit_txn(&mut Budget::new(1)) {}
+            assert_eq!(job.arena().get(id).size.width, u(expected), "{display:?}");
+            let (mut fresh, root, _) = build(width);
+            fresh.start(root, space(200), solver).unwrap();
+            let other = finish(&mut fresh, 1).root;
+            assert_same_geometry(job.arena(), id, fresh.arena(), other);
+        }
+    }
+}
+
 /// Wave 8A: Fixed-width resize firewall preserves the exact `FragmentId` of a
 /// `width: 240px` sidebar containing percentage children across viewport resizes.
 #[test]

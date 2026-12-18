@@ -155,6 +155,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let link = links.routes.ok_or("link the declared router")?;
         let launch = launch_rooted.unwrap_or(link.launch);
         let (routes, initial) = launch(p, location)?;
+        #[cfg(not(exact_core_product))]
+        let initial = admitted
+            .reload_router
+            .as_deref()
+            .map_or(initial, |r| routes.value(r));
         // The launch router is installed by the check every later router passes.
         if !link.admits(p, &routes, &initial) {
             return Err("the route link refuses the launch router".into());
@@ -238,13 +243,15 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 links.data.and_then(|d| d.host_facts),
             )?)
         },
-        live_times: used.contains_key("prop.datetime").then(|| {
-            let mut lt = crate::live_time::LiveTimes::default();
-            if let Some(ref facts) = host_facts {
-                lt.context = crate::live_time::TimeContext::from_host_facts(facts);
-            }
-            Box::new(lt)
-        }),
+        live_times: links
+            .selected_columns::<SELECT>()
+            .filter(|_| used.contains_key("prop.datetime") || used.contains_key("prop.start"))
+            .map(|columns| {
+                Box::new(crate::live_time::LiveTimes::new(
+                    columns,
+                    host_facts.as_ref(),
+                ))
+            }),
         kept_seed: if DATA {
             kept_seed
                 .filter(|k| !k.entries.is_empty())
@@ -572,9 +579,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         links.regions.and_then(|r| r.descriptions),
     );
     let mut region = if let Some((parent, cut)) = marker {
-        let link = links
-            .selected_regions::<SELECT>(p)
-            .ok_or("link the declared region")?;
+        let link = links.regions.ok_or("link the declared region")?;
         let columns = links.selected_columns::<SELECT>();
         let template = if links.selects_list_shape::<SELECT>(p) {
             Some(crate::regions::shape::<true, SELECT> as crate::regions::RegionTemplate)
@@ -584,13 +589,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             None
         };
         let program = (link.lower)(p, lower, links.styles, columns, template)?;
-        let (link, program) =
+        let (mut link, program) =
             if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-                crate::lists::cells::select(p, links.style_column.unwrap(), link, program)
+                crate::lists::cells::select(p, &links, link, program)
             } else {
                 (link, program)
             };
-        let mut link = link;
         let window_link = if const { SELECT & crate::WINDOWS != 0 } {
             crate::tabs::window_link(crate::lists::cells::authored(program.as_ref()))
         } else {
@@ -598,7 +602,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         };
         let contextual = crate::theme::contextual(links);
         let windowed = windowed_parent::<SELECT>(p, parent)
-            && !(contextual && crate::lists::fallback_eager(p, parent));
+            && !(contextual && crate::lists::fallback_eager(p, parent, &links));
         let direct = windowed && window_link.is_none();
         if direct {
             link = list::select(p, parent, link);
@@ -611,7 +615,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             .and_then(|k| (k.rows)(program.as_ref()))
             .filter(|_| !windowed || direct);
         let regions = if const { SELECT & crate::WINDOWS != 0 } && !direct {
-            crate::lists::window_regions(p, contextual)
+            crate::lists::window_regions(p, &links)
                 .map(|(i, _)| i)
                 .collect()
         } else {
@@ -876,7 +880,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 (links, k)
             });
             state.region = Some(MountedRegion {
-                links: region_links,
+                render: region_links.render,
+                tree: region_links.tree,
+                descriptions: region_links.descriptions,
+                kept_links: region_links.kept,
+                #[cfg(not(exact_core_product))]
+                hostless_lists: region_links.hostless_lists,
                 live,
                 program,
                 position: RegionPosition { parent, cut },

@@ -42,15 +42,7 @@ pub fn build_probe(name: &str, source: &Path) -> Result<Product> {
 
 fn link_notebook(options: Options, action: BuildAction<'_>) -> Result<Product> {
     let source = root().join("apps/notes/fixtures/local/app.contract");
-    app_product_at(
-        options,
-        ("notebook", &source),
-        true,
-        false,
-        None,
-        action,
-        None,
-    )
+    options.link_standalone("notebook", &source, action)
 }
 
 /// Build the `exact-apple-origin` staticlib archive for a specific target triple (`aarch64-apple-darwin`

@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
 import { assertNoPost } from '../post/tests/linked.mjs';
-import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-ledger.mjs';
+import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap, orderedMapHint } from './build-ledger.mjs';
 import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
@@ -149,8 +149,8 @@ function floatFormattingHint(wasm, functions) {
 export function assertKindCeilings(kinds, allow = {}, wasm, functions = []) {
   const errors = [];
   for (const [kind, limit, hint] of [
-    ['ordered map', allow.ordered ?? 12_000, 'fix: replace the standard ordered map with the shared engine index'],
-    ['slice sort', allow.sort ?? 9_000, 'fix: check sort_unstable_by_key and sort_by_key. For small bounded lists, try ordered insertion or reuse a sorted index. Preserve tie order where required'],
+    ['ordered map', allow.ordered ?? 12_000, orderedMapHint],
+    ['slice sort', allow.sort ?? 9_000, 'fix: check sort_unstable_by_key and sort_by_key. Try exact_game_core::data::shared_sort_by with a comparator or shared_sort_by_key with a u64 key. Both preserve tie order. For small bounded lists, try ordered insertion or reuse a sorted index'],
     ['float formatting', allow.float ?? 0],
   ]) {
     const bytes = kinds[kind]?.bytes ?? 0;

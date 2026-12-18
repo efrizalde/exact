@@ -94,7 +94,7 @@ parts: use X from "exact:content"; an option is none or some(…)
   DoneMark(caption="Mon", done=true)
   EmptyState(symbol="symbol:sparkles", title="No habits yet", message="Add one to start a streak.")
   RowText(title="Oat milk", detail="2 in stock", value=some("$3.50"))
-  Badge(label="Full", tint=some("-exact-system-orange"))
+  Badge(label="Requested", tint=some("#fdf1d8"), ink=some("#8a5800"))
   RoundButton(label="Start", tint=some("-exact-system-green"), press=toggle, disabled=false, testId="start")
   AnswerTile(label="Paris", status="idle", press=pick("Paris"), testId="answer-paris")
 
@@ -103,6 +103,7 @@ test steps (app.test.contract; every other form: contract/reference/docs/contrac
   tap "id" (… contextmenu)
   type "id" "text", type "id" key "Enter"
   expect text "id" == "…"
+  expect name "id" == "…"
   expect tree has "id" (missing) · expect disabled "id" (enabled) · expect focused "id" · expect state draft == ""
   clock data · clock settle · clock +5000 · reload
   expect layout "row" top == layout "header" bottom + 8 within 0.5
@@ -207,18 +208,19 @@ composing a screen: One focal point. Emphasis is `buttonStyle="filled"`, not pai
 
 rules
 - Event payload follows captured args: text (field/`select`/date), bool (checkbox/switch), number (range), none (`press`/`submit`). `change=set(i.id)` calls `set(id, payload)`.
+- For text fields, `input` and `change` handlers may take an `InputEvent` after the new text.
 
 ```contract
 component App:
   state low = ""
   state on = false
-  action setLow(v: string):
+  action edit(v: string, e: InputEvent):
     low = v
   action setOn(b: bool):
     on = b
   view:
     column:
-      input(value=low, input=setLow, inputmode="decimal", min=-40, aria-label="Low")
+      input(value=low, input=edit, inputmode="decimal", min=-40, aria-label="Low")
       input(type="checkbox", checked=on, change=setOn, aria-label="On")
 ```
 - `select(value=v, change=set)` holds `option("Label", value="x")`. Tabs: `row(role="tablist")` + `button(role="tab", aria-controls="panel-x", aria-selected=…, press=…)`, panel `column(role="tabpanel", id="panel-x")`; `routes nav:`, `tab`, `select(nav, name)`.

@@ -95,7 +95,7 @@ pub(super) trait Backend {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         Vec::new()
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         Vec::new()
     }
     fn deadline(&mut self) -> Option<f64> {
@@ -302,7 +302,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         std::mem::take(&mut self.view_commands)
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         self.take_native_aim()
     }
     fn deadline(&mut self) -> Option<f64> {

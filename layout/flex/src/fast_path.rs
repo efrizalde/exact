@@ -119,7 +119,7 @@ impl Admission {
         } else if s.align_content == AlignContent::Baseline {
             Some("align-content")
         } else {
-            percentages(s, space.percent_basis, space.percent_basis[0], calc).or_else(|| {
+            percentages(s, space.percent_basis, space.padding_basis(), calc).or_else(|| {
                 (0..2)
                     .find(|&a| indefinite(s.gap[a], c.basis()[a], calc))
                     .map(|a| GAP[a])

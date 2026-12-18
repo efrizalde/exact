@@ -776,7 +776,7 @@ impl DevStyleSnapshot {
         &self.active_regions
     }
 
-    /// Binding evaluation traps recorded while building this snapshot.
+    /// Committed session entries followed by traps from evaluating snapshot bindings.
     pub fn journal(&self) -> impl Iterator<Item = &str> {
         self.journal.iter().map(String::as_str)
     }
@@ -832,12 +832,15 @@ impl DevStyleSnapshot {
             .unwrap_or(false)
     }
 
+    fn route(&self) -> Option<(&Routes, exact_route::Router)> {
+        let routes = self.eval.routes.as_deref()?;
+        let value = self.eval.slots.get(self.plan.router?.0 as usize)?;
+        Some((routes, routes.router(value)?))
+    }
+
     /// The positional `Entry` value from this snapshot's router top.
     pub fn route_top_value(&self) -> Option<Value> {
-        let router_slot = self.plan.router?;
-        let routes = self.eval.routes.as_deref()?;
-        let val = self.eval.slots.get(router_slot.0 as usize)?;
-        let router = routes.router(val)?;
+        let (routes, router) = self.route()?;
         let entry = exact_route::top(&router)?;
         Some(routes.entry_value(entry))
     }
@@ -852,10 +855,7 @@ impl DevStyleSnapshot {
 
     /// Canonical location of a retained visit by id (without fragment).
     pub fn visit_location(&self, id: u64) -> Option<String> {
-        let router_slot = self.plan.router?;
-        let routes = self.eval.routes.as_deref()?;
-        let val = self.eval.slots.get(router_slot.0 as usize)?;
-        let router = routes.router(val)?;
+        let (_, router) = self.route()?;
         router
             .tabs
             .iter()
@@ -866,10 +866,7 @@ impl DevStyleSnapshot {
 
     /// Location of the visit beneath visit `id` on the stack that holds it.
     pub fn location_beneath(&self, id: u64) -> Option<String> {
-        let router_slot = self.plan.router?;
-        let routes = self.eval.routes.as_deref()?;
-        let val = self.eval.slots.get(router_slot.0 as usize)?;
-        let router = routes.router(val)?;
+        let (_, router) = self.route()?;
         router.tabs.iter().find_map(|tab| {
             let at = tab.stack.iter().position(|e| e.id == id)?;
             at.checked_sub(1).map(|below| tab.stack[below].url.clone())
@@ -959,28 +956,8 @@ where
             .ok_or("open a URL before reading development facts")?;
         let authored = self.plan().clone();
 
-        // Map committed root slots by name from the runtime session into authored slot indices.
-        let mut runtime_slots: HashMap<&str, Value> = HashMap::new();
-        for (i, slot) in self.plan.slots.iter().enumerate() {
-            if slot.owner.is_none() {
-                if let Some(v) = session.slot(SlotsId(i as u32)) {
-                    runtime_slots.insert(self.plan.str(slot.name), v.clone());
-                }
-            }
-        }
-        let slots: Vec<Value> = authored
-            .slots
-            .iter()
-            .map(|s| {
-                if s.owner.is_none() {
-                    runtime_slots
-                        .get(authored.str(s.name))
-                        .cloned()
-                        .unwrap_or(Value::Unit)
-                } else {
-                    Value::Unit
-                }
-            })
+        let slots = (0..authored.slots.len())
+            .map(|i| session.slot(SlotsId(i as u32)).cloned().unwrap_or_default())
             .collect();
 
         let mut resources = Vec::with_capacity(authored.resources.len());
@@ -1041,7 +1018,7 @@ where
         let routes = authored
             .router
             .is_some()
-            .then(|| Routes::new(&authored).map(Rc::new))
+            .then(|| Routes::for_window(&authored, self.window.rooted).map(Rc::new))
             .transpose()?;
         let tail = authored
             .resource_pages
@@ -1077,25 +1054,13 @@ where
                 }
             }
         }
-        // Also populate local slots inside expanded component uses or regions from
-        // their live session slots if available by name.
-        for (i, slot) in self.plan.slots.iter().enumerate() {
-            if slot.owner.is_some() {
-                if let Some(v) = session.slot(SlotsId(i as u32)) {
-                    let name = self.plan.str(slot.name);
-                    for (ai, aslot) in authored_arc.slots.iter().enumerate() {
-                        if aslot.owner.is_some() && authored_arc.str(aslot.name) == name {
-                            eval.slots[ai] = v.clone();
-                        }
-                    }
-                }
-            }
-        }
 
         let mut builder = Builder::new(&authored_arc, &index, &eval);
+        builder.journal.extend_from_slice(session.journal());
         builder.build_roots();
 
         let mut tree = StyleTree::new();
+        tree.set_root_font_size(session.core().body_font().points())?;
         if !builder.ops.is_empty() {
             tree.apply(&builder.ops)
                 .map_err(|e| format!("dev style snapshot apply failed: {e}"))?;
@@ -1158,36 +1123,46 @@ where
                     core_to_kernel.insert(c, r);
                     kernel_to_core.insert(r, c);
                     if let Some(row) = reader.get(slot_id) {
-                        if let Ok(Some(value)) = row
-                            .properties
-                            .owned(exact_core::scene_delta::StringProperty::Value)
-                        {
-                            live_overrides.push(Op::SetProp {
-                                id: r,
-                                prop: exact_kernel_style::PropId::Value,
-                                value: exact_kernel_style::PropValue::Str(value.into()),
-                            });
-                        }
-                        if let Ok(text) = row.text.try_string() {
-                            if !text.is_empty()
-                                && tree.node(r).is_some_and(|n| {
-                                    n.props.str(exact_kernel_style::PropId::Text)
-                                        != Some(text.as_str())
-                                })
-                            {
-                                live_overrides.push(Op::SetProp {
-                                    id: r,
-                                    prop: exact_kernel_style::PropId::Text,
-                                    value: exact_kernel_style::PropValue::Str(text.into()),
+                        use exact_core::scene_delta::{columns::Value as Column, StringProperty};
+                        use exact_kernel_style::{PropId, PropValue};
+                        let props = tree.node(r).unwrap().props;
+                        let mut set = |prop, value: Option<PropValue>| {
+                            if props.get(prop) != value.as_ref() {
+                                live_overrides.push(match value {
+                                    Some(value) => Op::SetProp { id: r, prop, value },
+                                    None => Op::ClearProp { id: r, prop },
                                 });
                             }
+                        };
+                        if let Some(value) = row.properties.string(StringProperty::Value) {
+                            value.with_str(|text| set(PropId::Value, Some(text.into())));
                         }
+                        if props.contains(PropId::Start) || props.contains(PropId::End) {
+                            let columns = row.properties.carried();
+                            for prop in [PropId::Start, PropId::End, PropId::Max] {
+                                let value = match columns.as_ref().and_then(|c| c.get(prop as u16))
+                                {
+                                    Some(Column::Float(bits)) => Some(f64::from_bits(*bits).into()),
+                                    Some(Column::Str(text)) => Some(text.with_str(|s| s.into())),
+                                    _ => None,
+                                };
+                                set(prop, value);
+                            }
+                        }
+                        if let Some(reservation) = session.text_reservation(slot_id) {
+                            set(PropId::TextReservation, Some(reservation.into()));
+                        }
+                        row.text.with_str(|text| {
+                            if !text.is_empty() && props.str(PropId::Text) != Some(text) {
+                                set(PropId::Text, Some(text.into()));
+                            }
+                        });
                     }
                 }
             }
         }
         if !live_overrides.is_empty() {
-            let _ = tree.apply(&live_overrides);
+            tree.apply(&live_overrides)?;
         }
 
         let Builder {

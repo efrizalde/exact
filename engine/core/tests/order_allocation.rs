@@ -829,3 +829,64 @@ fn staging_host_numbers_shares_both_indexes_and_keeps_the_old_generation() {
     }
     assert_eq!(candidate, whole);
 }
+
+#[test]
+fn new_child_collections_share_insertion_storage() {
+    use exact_core::{
+        keyed::{instances::Instances, text::Row, tree, KeyedEdit},
+        layout_seam::{Constraints, LayoutKind},
+        style_ir::StyleSite,
+        CoreSession,
+    };
+
+    let node = |i: u32, children| tree::Node {
+        row: Row {
+            key: i.to_string(),
+            text: None,
+            test_id: None,
+        },
+        declaration: 1,
+        kind: LayoutKind::Container,
+        fields: vec![],
+        children,
+    };
+    let rows = (0..4)
+        .map(|i| node(i, (0..7).map(|j| node(j, vec![])).collect()))
+        .collect();
+    let mut s = CoreSession::new(17);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let parent = s
+        .turn(|turn| {
+            let parent = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            tree::attach(turn, parent)?;
+            // Count the seven-edit buffers without refusing a request.
+            let bytes = 7 * std::mem::size_of::<KeyedEdit>();
+            REQUEST.set(Some((bytes, usize::MAX)));
+            let result = tree::reconcile(
+                turn,
+                parent,
+                rows,
+                &Instances::default(),
+                &mut Instances::default(),
+                String::as_str,
+                String::eq,
+                |_, _, _, _| Ok(()),
+            );
+            let (_, left) = REQUEST.replace(None).unwrap();
+            result?;
+            assert!(usize::MAX - left <= 1, "{} buffers", usize::MAX - left);
+            Ok(parent)
+        })
+        .unwrap();
+    let parents = s.collection(parent).unwrap();
+    assert_eq!(parents.order().len(), 4);
+    for id in parents.iter() {
+        assert_eq!(s.collection(id).unwrap().order().len(), 7);
+    }
+}

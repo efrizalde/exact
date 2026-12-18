@@ -366,15 +366,7 @@ pub(crate) fn try_resolve_definite_tracks(
         }
         tracks.push(tr);
     }
-    let [min, max] = geom.limits[grid_axis];
-    let inner = finalize_simple_tracks(
-        &mut tracks,
-        gap,
-        Some(basis),
-        min,
-        max,
-        geom.align[grid_axis],
-    );
+    let inner = finalize_simple_tracks(&mut tracks, gap, geom, grid_axis);
     Some((tracks, gap, inner))
 }
 
@@ -793,15 +785,7 @@ impl LanesFrame {
                 }
             }
         }
-        let [min, max] = geom.limits[a];
-        let inner = finalize_simple_tracks(
-            &mut tracks,
-            self.grid_gap,
-            geom.basis[a],
-            min,
-            max,
-            geom.align[a],
-        );
+        let inner = finalize_simple_tracks(&mut tracks, self.grid_gap, geom, a);
         self.grid_inner = inner;
         self.track_starts = tracks.iter().map(|t| t.start).collect();
         self.track_sizes = tracks.iter().map(|t| t.base).collect();

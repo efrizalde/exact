@@ -3,11 +3,10 @@
 //! same key. It names the checkpoint it stood at and the inputs as its record names them. A
 //! panic's counterexample is replayed to the state before its last input, which must then end
 //! the session: an engine that panics takes its session's thread with it.
-use crate::child::Journal;
 use crate::key::{self, Work};
-use crate::walk::Input;
+use crate::walk::{Context, Input};
 use crate::Seed;
-use exact_engine_api::{Engine, Viewport};
+use exact_engine_api::{Engine, DEFAULT_VIEWPORT};
 use exact_session::api::{Answer, Code, Op, Range, Refused};
 use exact_session::client::Client;
 use exact_session::test_driver::{CompileMode, TestApp};
@@ -36,27 +35,27 @@ impl Drop for Dir {
 pub fn replay(
     app: TestApp<'_>,
     (path, panics): (&[Input], bool),
-    (router, journal): (&str, &Journal),
+    ctx: &Context<'_>,
     seed: Option<Seed>,
     read: impl FnOnce(&Client) -> Result<(), String>,
 ) -> Result<Reached, String> {
-    replay_observed(app, (path, panics), (router, journal), (seed, CompileMode::Verification), read)
+    replay_observed(app, (path, panics), ctx, (seed, CompileMode::Verification), read)
 }
 
 pub(crate) fn replay_observed(
     app: TestApp<'_>,
     (path, panics): (&[Input], bool),
-    (router, journal): (&str, &Journal),
+    ctx: &Context<'_>,
     mode: (Option<Seed>, CompileMode),
     read: impl FnOnce(&Client) -> Result<(), String>,
 ) -> Result<Reached, String> {
     let named = crate::facts::joined(path);
-    if let Some(reached) = journal.ended(&named).filter(|_| panics) {
+    if let Some(reached) = ctx.journal.ended(&named).filter(|_| panics) {
         return Ok(reached.clone());
     }
     let last = path.len() - panics as usize;
     with_session(app, mode, |client| {
-        let reached = drive(client, path.split_at(last), router, (journal, &named))?;
+        let reached = drive(client, path.split_at(last), ctx, &named)?;
         if !panics {
             read(client)?;
         }
@@ -120,8 +119,8 @@ pub(crate) fn fresh() -> Result<PathBuf, String> {
 fn drive(
     client: &mut Client,
     (path, ending): (&[Input], &[Input]),
-    router: &str,
-    (journal, named): (&Journal, &str),
+    ctx: &Context<'_>,
+    named: &str,
 ) -> Result<Reached, String> {
     let refused = |r: Refused| r.message;
     for input in path {
@@ -135,14 +134,14 @@ fn drive(
     };
     let inputs = turns.iter().map(|t| t.input.to_string());
     let inputs = inputs.filter(|i| !i.starts_with("deliver")).collect();
-    let observed = observe(client, router)?;
+    let observed = observe(client, ctx)?;
     let mut inputs: Vec<String> = inputs;
     if !ending.is_empty() {
         // Where a panic ends the process, this is all of the replay an earlier one reached.
         let mut all = inputs.clone();
         all.extend(ending.iter().map(Input::to_string));
         let reached = Reached { key: observed.key, checkpoint: checkpoint.clone(), inputs: all };
-        journal.reached(named, &reached);
+        ctx.journal.reached(named, &reached);
     }
     for input in ending {
         match send(client, input) {
@@ -153,7 +152,7 @@ fn drive(
     Ok(Reached { key: observed.key, checkpoint, inputs })
 }
 
-pub(crate) fn observe(client: &mut Client, router: &str) -> Result<key::Observed, String> {
+pub(crate) fn observe(client: &mut Client, ctx: &Context<'_>) -> Result<key::Observed, String> {
     let url = client.url();
     let writes = client.turns(0).into_iter().flat_map(|t| t.writes);
     let work: Work = (client.outstanding().into_iter())
@@ -161,36 +160,32 @@ pub(crate) fn observe(client: &mut Client, router: &str) -> Result<key::Observed
         .collect();
     let revision = match client.take_revision() {
         Ok(None) => {
-            client.resize(Viewport { width: 390., height: 844., font: 17. });
+            client.resize(DEFAULT_VIEWPORT);
             client.take_revision()
         }
         taken => taken,
     };
-    let shown = revision.and_then(|r| {
-        let mut shown = exact_scene::Snapshot::default();
-        shown.apply(&r.ok_or("the session published no revision")?)?;
-        Ok(key::Snapshot::Core(shown))
-    });
+    let images = || match client.call(Op::ImageNodes).map_err(|r| r.message)? {
+        Answer::ImageNodes(nodes) => Ok(nodes),
+        _ => Err("the session did not return its image nodes".into()),
+    };
+    let shown = revision.and_then(|r| ctx.schema.snapshot(r, images));
     // The key is all a replay reads; what the state offers is the walk's.
     let writes = writes.map(|w| (w.slot, w.value));
-    key::observe(url, shown, writes, work, router, vec![])
+    key::observe(url, shown, writes, work, None, ctx.router, vec![])
 }
 
 pub(crate) fn test_steps(inputs: &[String]) -> Result<Vec<String>, String> {
     inputs
         .iter()
-        .map(|input| {
-            if let Some(url) = input.strip_prefix("open ") {
-                Ok(format!("at {}", quote(url)))
-            } else if let Some(target) =
-                input.strip_prefix("press ").filter(|t| !t.starts_with("node "))
-            {
-                Ok(format!("tap {}", quote(target)))
-            } else if input == "back" || input.starts_with("clock +") {
-                Ok(input.clone())
-            } else {
-                Err(format!("Contract needs a named test step for `{input}`"))
+        .map(|input| match input.split_once(' ') {
+            Some(("open", url)) => Ok(format!("at {}", quote(url))),
+            Some(("press", id)) if !id.starts_with("node ") => Ok(format!("tap {}", quote(id))),
+            Some(("enter", id)) if !id.starts_with("node ") => {
+                Ok(format!("type {} key \"Enter\"", quote(id)))
             }
+            _ if input == "back" || input.starts_with("clock +") => Ok(input.clone()),
+            _ => Err(format!("Contract needs a named test step for `{input}`")),
         })
         .collect()
 }

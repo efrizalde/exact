@@ -685,6 +685,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// A live update wait joins an outstanding publication. A virtual clock
     /// has no presenter and observes the timer's nominal beat.
     pub fn due_for_clock(&self, live: bool) -> Option<(f64, crate::Due)> {
+        let live_time = self
+            .state
+            .as_ref()?
+            .live_times
+            .as_deref()
+            .and_then(|lt| lt.due())
+            .map(|at| (at, crate::Due::LiveTime));
+        [self.task_due(live), live_time]
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+    }
+
+    /// First deadline that can run application work during a seek.
+    pub fn task_due(&self, live: bool) -> Option<(f64, crate::Due)> {
         let state = self.state.as_ref()?;
         let data = if DATA {
             state.data.as_ref().and_then(|d| d.due())
@@ -701,12 +716,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             None
         };
-        let live_time = state
-            .live_times
-            .as_deref()
-            .and_then(|lt| lt.due())
-            .map(|at| (at, crate::Due::LiveTime));
-        [data, timer, live_time]
+        [data, timer]
             .into_iter()
             .flatten()
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))

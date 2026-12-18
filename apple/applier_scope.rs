@@ -14,7 +14,10 @@ const NON_APPLIER: &[&str] = &[
     "TestIdentifiers.swift",
     "Reports.swift",
     "Wake.swift",
+    "WallClock.swift",
     "GestureBridge.swift",
+    // Dismissal handles scroll release and touches against the displayed snapshot.
+    "DeleteDismissal.swift",
     "LinkOffer.swift",
     "WindowHost.swift",
     "SplitHost.swift",

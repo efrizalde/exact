@@ -246,7 +246,7 @@ impl Hooks {
         #[rustfmt::skip]
         let script = [
             pick(self.range_reader, include_str!("../range-number.js")),
-            pick(self.text_writer, include_str!("textarea.js")),
+            &self.text_writer_script(),
             &choices,
             &editor,
             &hold_helper,

@@ -421,7 +421,7 @@ pub(crate) struct Hooks {
     pub(crate) change: bool,
     readers: bool,
     click: bool,
-    general_events: bool,
+    pub(crate) general_events: bool,
     pub(crate) ordinary: bool,
     gesture_targets: String,
     gesture_keys: String,
@@ -1067,7 +1067,7 @@ impl Hooks {
         #[rustfmt::skip]
         let script = [
             pick(self.range_reader, include_str!("range-number.js")),
-            pick(self.text_writer, include_str!("control/textarea.js")),
+            &self.text_writer_script(),
             &choices,
             pick(live_helper, "function controlLive(n){return !n._retired&&n.isConnected&&r.contains(n);}"),
             &editor,

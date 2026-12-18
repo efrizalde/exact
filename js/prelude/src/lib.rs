@@ -57,8 +57,7 @@ pub fn admit_standalone(source: &str) -> Result<exact_js_api::StatelessGrants, R
         GrantedCapabilities::default(),
     )
     .map_err(RuntimeFault::runtime_error)?;
-    let report = admit_source(&source, ModuleOrigin::AppAuthored, grants);
-    if let Some(finding) = report.findings.first().or(report.admitted_traps.first()) {
+    if let Err(finding) = exact_js_admit::check_standalone(&source, grants) {
         return Err(RuntimeFault::ForbiddenGlobal {
             name: format!(
                 "{} at app.ts:{} ({})",

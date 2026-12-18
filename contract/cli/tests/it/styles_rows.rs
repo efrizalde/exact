@@ -633,6 +633,7 @@ fn calculated_grid_tracks_lower_in_attributes_and_styles() {
 #[test]
 fn a_class_choice_is_the_class_it_chooses() {
     use crate::exact_runner::Offer;
+    use exact_kernel_style::StyleId::{OverflowX, OverflowY};
     for (tag, a, b) in [
         ("column", "flex-direction=\"row\"", "gap=0"),
         ("row", "display=\"none\"", "opacity=1"),
@@ -665,20 +666,15 @@ fn a_class_choice_is_the_class_it_chooses() {
             node("ba", "(on ? B : A)"),
         );
         let plan = contract::bake(contract::compile(&src).unwrap(), NoData).unwrap();
-        let mut r = Runner::boot(
-            plan,
-            NoData,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let mut live = crate::style_snapshot::Live::new(plan, |id, literal| {
+            !literal && matches!(id, OverflowX | OverflowY)
+        });
         for on in [true, false] {
-            let k = r.kernel_mut();
+            let snapshot = live.snapshot();
+            let mut k = Kernel::from_tree(snapshot.tree().clone());
             let root = k.node_by_key(k.find_by_test_id("root")[0]).unwrap().id;
             k.compute_layout(root, Offer::definite(400.0, 800.0))
                 .unwrap();
-            let k = r.kernel();
             let seen = |id: &str| {
                 let n = k.node_by_key(k.find_by_test_id(id)[0]).unwrap();
                 let mut style = n.style.clone();
@@ -700,7 +696,7 @@ fn a_class_choice_is_the_class_it_chooses() {
                 seen(no),
                 "{tag} A: {a}; B: {b}; on={on}: (on ? B : A)"
             );
-            r.act("flip", vec![]).unwrap();
+            live.runner.act("flip", vec![]).unwrap();
         }
     }
 }

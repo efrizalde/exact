@@ -345,6 +345,11 @@ fn emit(
                 return Ok(Ty::String);
             }
             let t = compile(l, asm, obj, scope, locals)?;
+            if field == "detail" && matches!(&t, Ty::Record(shape) if shape == "MouseEvent") {
+                if let Some(sites) = &mut l.sites {
+                    sites.mouse_detail.get_or_insert(*span);
+                }
+            }
             let Some((index, ty)) = l.types.shapes.member(&t, field) else {
                 let Ty::Record(shape) = t else {
                     return err("lower-not-a-record", format!("`{t}` has no fields"), *span);

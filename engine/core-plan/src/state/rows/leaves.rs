@@ -356,6 +356,7 @@ fn with_reads(kept: &Kept, reads: BTreeSet<usize>, bytes: usize) -> Kept {
         identity: kept.identity.clone(),
         key: kept.key.clone(),
         item: kept.item.clone(),
+        first_else: kept.first_else,
         key_bytes: kept.key_bytes,
         own: kept.own,
         bytes,

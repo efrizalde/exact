@@ -38,6 +38,13 @@ pub enum StyleOp {
         /// Property value.
         value: PropValue,
     },
+    /// Remove an authored property that the committed presentation cleared.
+    ClearProp {
+        /// Wire node id.
+        id: u32,
+        /// Property to remove.
+        prop: PropId,
+    },
     /// Apply a style patch onto `id`.
     SetStyle {
         /// Wire node id.
@@ -292,12 +299,16 @@ impl StyleTree {
                         self.by_id.insert(*id, idx);
                     }
                 }
-                StyleOp::SetProp { id, prop, value } => {
+                StyleOp::SetProp { id, prop, .. } | StyleOp::ClearProp { id, prop } => {
                     let idx = *self
                         .by_id
                         .get(id)
                         .ok_or_else(|| format!("unknown style node {id}"))?;
-                    self.nodes[idx].props.set(*prop, value.clone());
+                    if let StyleOp::SetProp { value, .. } = op {
+                        self.nodes[idx].props.set(*prop, value.clone());
+                    } else {
+                        self.nodes[idx].props.remove(*prop);
+                    }
                 }
                 StyleOp::SetStyle { id, patch } => {
                     let idx = *self

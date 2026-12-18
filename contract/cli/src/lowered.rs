@@ -430,19 +430,23 @@ fn compile_loaded_lowered_with_holes(
     let checking = holes_out.is_some();
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
         if let Some(routes) = &file.routes {
-            let reserved = manifest.json["web_routes"]["reserved_literals"] == true;
+            let options = &manifest.json["web_routes"];
+            let reserved = options["reserved_literals"] == true;
             if reserved && sources.allow_web_options {
                 contract_types::routes::check_reserved_paths(&file)
                     .map_err(|error| vec![sources.resolve(error.into())])?;
             }
-            let checked = if plan
-                .routes
-                .iter()
-                .any(|r| plan.str(r.pages) == exact_plan::STATIC_PAGES)
-            {
+            let client_shell = sources.allow_web_options && options["client_shell"] == true;
+            let check_table = checking || client_shell;
+            // Separate documents can use Unicode literals. Check captures for
+            // overlap and leave output path conflicts to the publisher.
+            let documents = sources.allow_web_options && !check_table && !reserved;
+            let checked = if plan.routes.iter().any(|r| {
+                plan.str(r.pages) == exact_plan::STATIC_PAGES
+                    || (documents && plan.str(r.pattern).contains(':'))
+            }) {
                 exact_core_route::check_open_patterns(plan)
-            } else if checking && reserved && plan.route_params.is_empty() {
-                // The language check precedes web admission, which checks the full table.
+            } else if sources.allow_web_options && reserved && plan.route_params.is_empty() {
                 let patterns: Vec<_> = routes
                     .rows
                     .iter()
@@ -454,8 +458,7 @@ fn compile_loaded_lowered_with_holes(
                     })
                     .collect();
                 exact_route::loc::check_reserved_path_patterns(&patterns)
-            } else if checking || (reserved && !sources.allow_web_options) {
-                // Publishers diagnose conflicting output files before opening the router.
+            } else if check_table || (reserved && !sources.allow_web_options) {
                 exact_core_route::canonical_url(plan, None).map(drop)
             } else {
                 Ok(())

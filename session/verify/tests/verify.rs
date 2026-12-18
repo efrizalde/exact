@@ -137,6 +137,8 @@ fn image_routes_are_read(r: &Receipt) -> Result<(), String> {
 #[test]
 fn the_scene_walk_reads_an_image_beside_a_named_control_on_two_routes() {
     let r = receipt(&fixture("image-routes"), &Options::default());
+    let [names] = r.properties() else { panic!("{r}") };
+    assert_eq!(names.verdict(), "held", "{r}");
     image_routes_are_read(&r).unwrap();
     println!("{r}");
 }

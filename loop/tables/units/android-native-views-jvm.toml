@@ -1,0 +1,15 @@
+check = 'RUSTFLAGS="--cfg exact_native --cfg exact_native_views" cargo test -p exact-android --test native_views -- --ignored --nocapture'
+
+builds = "Compile the native view wire types and run the Kotlin fixtures against the Android SDK."
+exclusive = ["build-directory"]
+
+gate = false
+package = "exact-android"
+paths = ["android/hybrid", "scene"]
+requires = [
+    '''sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"; ls "$sdk"/platforms/android-3[6-9]*/android.jar "$sdk"/platforms/android-[4-9][0-9]*/android.jar 2>/dev/null | grep -q .''',
+    '''test -x "${KOTLINC:-/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc}" || test -x "$HOME/.local/kotlinc/bin/kotlinc" || command -v kotlinc''',
+    'test -x "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java" || command -v java',
+]
+
+reason = "Check native view host behavior on the JVM with the scene event ordinals."

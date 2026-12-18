@@ -166,12 +166,13 @@ reason = "The shaping boundary: glyph advances and offsets, font metrics and a f
 
 ["layout/block/src/shaper.rs"]
 class = "advance"
-reason = "The block's batch shaper keeps each font's em as the shaper states it."
+reason = "The batch shaper keeps the font's em and checks ascent and descent for NaN. For vertical text it rounds each to the nearest pixel with half ties down. A central baseline gives the odd pixel to the right (LLP 1186.000 S11.3)."
 "BatchShaper" = "stored 1"
 "answer" = "local 1, call 5, constant 1, field 2"
 "configure" = "call 2, field 3"
 "default" = "call 1"
 "deterministic" = "call 3, constant 1, field 1"
+"metrics" = "named 4, local 1, arithmetic 1, comparison 1, cast 4, call 4, constant 1, field 6"
 
 ["layout/block/src/line_output.rs"]
 class = "advance"

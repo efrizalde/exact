@@ -65,14 +65,6 @@ pub fn haptic_commands_required(plan: &Plan) -> bool {
     any_command(plan, |name, _| name == "haptic")
 }
 
-/// Select the wake reducer and its host consumer only for a plan that binds `wakelock`
-/// (LLP 1172.008.001 D1).
-pub fn wakelock_required(plan: &Plan) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Wakelock as u16)
-}
-
 /// Whether `plan` declares a virtualized list seek (`scrollIntoView` with 7 arguments).
 pub fn list_seek_required(plan: &Plan) -> bool {
     any_command(plan, |name, argc| name == "scrollIntoView" && argc == 7)

@@ -54,6 +54,8 @@ struct RowFacts {
 pub(crate) struct List {
     site: SoleSite,
     options: Options,
+    #[cfg(not(exact_core_product))]
+    keep_initial_page: bool,
     items: Rc<Vec<Keyed>>,
     /// Prepended rows in reverse logical order (`prefix.last()` is logical index 0).
     prefix: Rc<Vec<Keyed>>,
@@ -501,6 +503,8 @@ impl List {
         let mut list = List {
             site,
             options,
+            #[cfg(not(exact_core_product))]
+            keep_initial_page: false,
             items: Default::default(),
             prefix: Default::default(),
             suffix: Default::default(),
@@ -1077,7 +1081,11 @@ impl List {
                 Trap::Constraint(crate::lists::EXTENT).at(ReadSite::Region(self.site.region))
             );
         }
-        let (ranges, overscan) = match self.port {
+        // Keep a complete initial page addressable across authored layout reads.
+        let port = self.port;
+        #[cfg(not(exact_core_product))]
+        let port = port.filter(|_| !self.keep_initial_page || index.len() > self.options.initial);
+        let (ranges, overscan) = match port {
             None => {
                 let initial = 0..self.options.initial.min(index.len());
                 (vec![initial.clone()], initial)

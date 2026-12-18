@@ -247,6 +247,7 @@ func suppressLayerActions(_ layer: CALayer) {}
             swiftc.args(["-Xcc", "-DIMAGES", "-D", "IMAGES"]);
         }
         let out = swiftc
+            .arg(root.join("apple/scene/SceneReads.swift"))
             .arg(root.join("apple/swift/SidebarList.swift"))
             .args(["Snapshot", "GroupedLines"].map(|n| root.join(format!("apple/swift/{n}.swift"))))
             .args(["Scene.swift", "Links.swift"].map(|n| dir.path().join(n)))
@@ -276,5 +277,42 @@ fn scroll_position_reads_require_scroll_and_native_hints() {
             assert_eq!(links.matches("struct ScrollPositionWrites").count(), 1);
             assert_eq!(links.contains("ExactSceneScrollPosition"), selected);
         }
+    }
+}
+
+#[test]
+fn only_generated_grouped_deletes_claim_the_next_swipe() {
+    let generated = include_str!("../../tests/gestures/delete-rows/app.contract");
+    let authored = r#"component App:
+  view:
+    list listStyle="inset-grouped":
+      section:
+        scroll height=68 swipeContent="content" swipeTrailing="exact-swipe-delete" overflow-x="scroll" scroll-snap-type="x mandatory":
+          row id="content":
+            text "Breakfast"
+          button "Archive" id="exact-swipe-delete"
+"#;
+    for (source, expected) in [(generated, true), (authored, false)] {
+        let plan = contract::compile(source).unwrap();
+        let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
+        crate::admit::admit_ios_plan(&plan, &crate::root(), false).unwrap();
+        let policies = exact_core_plan::presentation::resolve(&plan);
+        let rows: Vec<_> = policies
+            .iter()
+            .filter(|(_, p)| p.grouped_edges & 1 != 0)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1.grouped_edges & 16 != 0, expected);
+        let mut hooks = SwiftHooks {
+            appearance: true,
+            snap: crate::selection::snap(&plan),
+            ..Default::default()
+        };
+        let mut sources = vec![];
+        hooks.select_list_paint(&plan, false, &mut sources);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("DeleteDismissal.swift")),
+            expected
+        );
     }
 }

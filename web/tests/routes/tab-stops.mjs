@@ -22,6 +22,7 @@ const codes = {Tab:9, Enter:13, ArrowLeft:37, ArrowUp:38, ArrowRight:39, ArrowDo
 async function key(p, name, expected, modifiers = 0) {
   for (const type of ['keyDown', 'keyUp']) {
     await p.call('Input.dispatchKeyEvent', {
+      ...(name==='Enter' && type==='keyDown' ? {text:'\r'} : {}),
       type, key:name === 'KeyA' ? 'a' : name, code:name, modifiers, windowsVirtualKeyCode:codes[name]
     });
   }
@@ -36,6 +37,96 @@ async function walk(p, ...ids) {
   for (const id of ids.slice(1)) await key(p, 'Tab', id);
   for (const id of ids.slice(0,-1).reverse()) await key(p, 'Tab', id, 8);
 }
+
+async function stop(p, role, expected) {
+  assert.deepEqual(await p.evaluate(`[...document.querySelectorAll('[role=${role}] button:enabled')]
+    .filter(n=>n.tabIndex===0).map(n=>n.dataset.testid)`), [expected], role+' entry');
+}
+
+const recovery = {
+  async 'toolbar loses its last button'(p) {
+    await focus(p,'before');
+    await key(p,'Tab','Bold');
+    await key(p,'End','Code');
+    await key(p,'Enter','Underline');
+    await stop(p,'toolbar','Underline');
+    await key(p,'Tab','one');
+    await key(p,'Tab','Underline',8);
+  },
+  async 'toolbar loses its middle button'(p) {
+    await focus(p,'Bold');
+    await key(p,'ArrowRight','Italic');
+    await key(p,'Enter','Underline');
+    await stop(p,'toolbar','Underline');
+  },
+  async 'tab removed then neighbour disabled'(p) {
+    await focus(p,'one');
+    await key(p,'ArrowRight','two');
+    await key(p,'Enter','three');
+    assert.equal(await p.evaluate(node('two')),null);
+    await stop(p,'tablist','three');
+    assert.equal(await selected(p),'one');
+    await key(p,'Enter','one');
+    await stop(p,'tablist','one');
+    await key(p,'Tab','red');
+    await key(p,'Tab','one',8);
+  },
+  async 'disable the last tab'(p) {
+    await focus(p,'one');
+    await key(p,'ArrowLeft','three');
+    await key(p,'Enter','two');
+    assert.equal(await p.evaluate(`${node('three')}.disabled`),true);
+    await stop(p,'tablist','two');
+    await key(p,'ArrowLeft','one');
+    await stop(p,'tablist','one');
+  },
+  async 'late list uses its previous order and leaves other groups alone'(p) {
+    await p.evaluate(`(()=>{
+      const late=document.createElement('div');
+      late.role='tablist';
+      for(const id of ['a','b','c','d']){
+        const button=document.createElement('button');
+        button.role='tab';button.dataset.testid=id;button.textContent=id;
+        late.append(button);
+      }
+      document.body.append(late);
+    })()`);
+    await focus(p,'b');
+    await p.evaluate(`${node('a')}.remove();${node('b')}.remove();${node('c')}.ariaDisabled='true'`);
+    assert.equal(await active(p),'d');
+    assert.equal(await p.evaluate(`${node('d')}.tabIndex`),0);
+    await focus(p,'after');
+    await p.evaluate(`${node('c')}.ariaDisabled='false';${node('d')}.remove()`);
+    assert.equal(await active(p),'after');
+    assert.equal(await p.evaluate(`${node('c')}.tabIndex`),0);
+  },
+  async 'explicit focus wins and an empty group can refill'(p) {
+    await focus(p,'two');
+    await p.evaluate(`${node('two')}.click();${node('after')}.focus()`);
+    assert.equal(await active(p),'after');
+    await p.evaluate(`${node('one')}.disabled=${node('three')}.disabled=true`);
+    await p.evaluate(`${node('one')}.disabled=${node('three')}.disabled=false`);
+    assert.equal(await active(p),'after');
+    await stop(p,'tablist','one');
+  },
+  async 'radio arrows press and menu arrows only focus'(p) {
+    await focus(p,'red');
+    assert.equal(await canceled(p,'ArrowRight','blue'),true);
+    assert.equal(await p.evaluate(`${node('blue')}.ariaChecked`),'true');
+    await stop(p,'radiogroup','blue');
+    await key(p,'ArrowUp','red');
+    assert.equal(await canceled(p,'ArrowRight','red',8),false);
+    await focus(p,'open');
+    await p.evaluate(`${node('save')}.onclick=()=>self.saved=true`);
+    assert.equal(await canceled(p,'ArrowDown','save'),true);
+    assert.equal(await canceled(p,'ArrowRight','save'),false);
+    assert.equal(await p.evaluate('!!self.saved'),false);
+    await key(p,'ArrowDown','open');
+    await p.evaluate(`${node('open')}.disabled=true`);
+    assert.equal(await active(p),'save');
+    assert.equal(await p.evaluate('!!self.saved'),false);
+  }
+};
 
 const embeddedFocus = {
   async 'nested fragment rejected focus'(p) {
@@ -547,6 +638,18 @@ export function tabStopTests({test,tab,afterAll}) {
     }
   },300000);
   for (const mode of ['release','dev']) {
+    for(const [name,run] of Object.entries(recovery)){
+      test(`tab lists recovery ${name}/${mode}`,()=>serve('local-recovery',mode,run),300000);
+    }
+    for(const shadow of [true,false]){
+      test(`tab lists recovery fragment shadow=${shadow}/${mode}`,()=>serve('local-static',mode,async p=>{
+        await mountFragment(p,readFileSync(join(output,'local-fragment-recovery',mode,'index.html'),'utf8'),shadow);
+        await p.evaluate("embeddedTabs.querySelector('[data-testid=first]').focus()");
+        await key(p,'Enter');
+        assert.equal(await p.evaluate('embeddedTabs.getRootNode().activeElement?.dataset.testid'),'last');
+        await walk(p,'before','one','two','inner-0');
+      }),300000);
+    }
     for(const [name,run] of Object.entries(embeddedFocus)){
       test(`tab lists ${name}/${mode}`,()=>serve(name==='direct shadow-root mount'?'local-plain':'local-static',mode,async p=>{
         const html=readFileSync(join(output,'local-fragment',mode,'index.html'),'utf8');

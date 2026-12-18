@@ -344,6 +344,26 @@ impl Site {
     }
 }
 
+pub(super) const BUTTON_METRICS: bool = cfg!(any(not(exact_core_product), exact_button_metrics));
+
+fn control_size(b: &exact_plan::BindingsRow) -> bool {
+    b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::ControlSize as u16
+}
+
+/// The grouped sheet carries a switch metric for the Mac. It never
+/// contributes a button operand, even in a plan with sized buttons.
+pub fn implicit_control_size(b: &exact_plan::BindingsRow) -> bool {
+    !b.written && control_size(b)
+}
+
+pub fn button_size_binding(b: &exact_plan::BindingsRow) -> bool {
+    b.written && control_size(b)
+}
+
+pub fn needs_button_metrics(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| button_size_binding(&b))
+}
+
 /// The layout operand of a directly authored button size.
 pub fn button_size(p: &Plan, b: &exact_plan::BindingsRow) -> Option<u32> {
     let id = crate::direct(p.code(b.expr), Opcode::Str)?;
@@ -379,13 +399,19 @@ pub fn measured_button_style(word: &str) -> Option<u32> {
     exact_core::layout_seam::measured_button_ordinal(index as u32 + 1)
 }
 
-#[cfg(any(not(exact_core_product), exact_button_metrics))]
-pub(super) fn button_sizing(
+pub(super) fn control_sizing<const SELECT: u32>(
     p: &Plan,
     n: &exact_plan::NodesRow,
     b: &exact_plan::BindingsRow,
 ) -> bool {
-    button(p, n)
+    if !b.written {
+        return SELECT & crate::LISTS != 0
+            && form_control(p, n) == Some(LayoutKind::Switch)
+            && crate::direct(p.code(b.expr), Opcode::Str)
+                .is_some_and(|id| p.str(StrId(id)) == "-exact-grouped-switch-size");
+    }
+    BUTTON_METRICS
+        && button(p, n)
         && button_sizes(p, b, |_| {})
         && n.bindings.iter().all(|id| {
             let style = p.binding(id);
@@ -532,10 +558,8 @@ pub(super) fn button(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     n.node_type == NodeType::Control as u8
         && literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "button")
 }
-/// Whether a `Control` with `type="progress"` has a statically fixed progress kind:
-/// `Progress` when neither `value` nor `start` is bound, `ProgressBar` when one is bound
-/// without `Opcode::None` (so it cannot toggle between determinate and indeterminate at
-/// runtime).
+/// The initial progress kind. A timed bar becomes indeterminate when
+/// its endpoints no longer define a valid interval.
 pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8
         || !literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "progress")
@@ -558,28 +582,6 @@ pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind>
     } else {
         LayoutKind::Progress
     })
-}
-
-/// A `progress` written with `start` or `end` is timed: the reference's clock shows the
-/// live fraction of the interval while both instants make one, and clears both otherwise.
-/// The core keeps no such clock, so each is refused by name.
-pub(super) fn timed_progress(
-    p: &Plan,
-    n: &exact_plan::NodesRow,
-    missing: &mut impl FnMut(String, usize),
-) {
-    if n.node_type != NodeType::Control as u8
-        || !literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "progress")
-    {
-        return;
-    }
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
-        for (prop, key) in [(PropId::Start, "start"), (PropId::End, "end")] {
-            if b.kind == BindingKind::Prop && b.id == prop as u16 {
-                missing(format!("value.prop.{key}"), 1);
-            }
-        }
-    }
 }
 
 fn may_emit_none(mut code: &[u8]) -> bool {

@@ -633,6 +633,40 @@ component Detail(line: Entry, previous: Entry?):
 }
 
 #[test]
+fn fixed_height_button_can_own_a_static_range_label() {
+    let base = include_str!("../tests/workloads/routes.contract");
+    let source = base.replace(
+        "      button press=open testId=\"open\"\n        text \"Open\"",
+        "      scroll height=120\n        for i in range(48) key=i\n          button press=open height=30 flex-shrink=0 testId=`row-${i}` aria-label=\"Open & read\"\n            text `Item ${i}`",
+    );
+    let label = "`Item ${i}`";
+    for (from, to, plain) in [
+        (label, label, true),
+        (label, "\"\"", false),
+        (label, "\"   \"", false),
+        (label, "`日本語 & café مرحبا 123 אבג ${i}`", false),
+        (label, "`Item ${i} (${count})`", false),
+        (label, "`Item ${i}` font-weight=700", false),
+        (label, "`Item ${i}` testId=`label-${i}`", false),
+        ("height=30", "", false),
+        ("height=30", "height=0", false),
+        ("height=30", "height=30 width=60", false),
+        ("height=30", "height=(i + 30)", false),
+    ] {
+        let page = crate::expr_tests::build(&source.replace(from, to)).unwrap();
+        let (html, script) = page.split_once("<script>").unwrap();
+        assert!(html.contains("aria-label=\"Open &amp; read\""));
+        assert!(html.contains("data-testid=\"row-47\""));
+        assert_eq!(html.contains("<button data-k=\"n4\" "), !plain);
+        assert_eq!(
+            html.contains("data-testid=\"row-47\">Item 47</button>"),
+            plain
+        );
+        assert_eq!(script.contains("key:'n5'+k"), !plain);
+    }
+}
+
+#[test]
 fn seeded_large_range_shares_the_parent_binding_cache() {
     let manifest = r#"{"name":"Rows","app":{"id":"test.rows","name":"Rows"}}"#;
     let base = include_str!("../tests/workloads/routes.contract");

@@ -124,6 +124,8 @@ fn notebook_admits_its_origin_envelope_for_apple_selection() {
     )
     .unwrap();
     let decoded = CollectionPlan::decode(&selected.envelope, Admission::Open).unwrap();
+    assert!(selected.check_view(false, true).is_err());
+    selected.check_view(true, true).unwrap();
     assert_eq!(decoded.declaration().name, "notes");
     assert_eq!(
         decoded.plan().app_id,

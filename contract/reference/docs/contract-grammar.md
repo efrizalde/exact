@@ -269,3 +269,20 @@ plan; a host carries none.
 | Action path | An action can reach at most eight writes in one turn. A branch contributes the larger arm and an action call contributes its callee's bound. Split a turn that needs more. |
 | Write status | `pending(result)` lasts until settlement. `failed(result)` tests whether the latest attempt was refused, and `failure(result)` supplies its reason. Use `current` on the collection itself. |
 | Write continuation | Use a named result and its status reads to show the outcome of a collection write. |
+
+## Authored tests
+
+In `app.test.contract`, both `exact test` and `exact verify` match outgoing HTTP
+requests by a nonempty URL prefix. The optional `method` restricts matches to
+`GET`, `POST`, `PUT`, `PATCH` or `DELETE`. Matching starts at the test's first
+launch and continues through reloads. It includes requests that are still
+pending, requests the app cancelled and requests a fixture answered or failed.
+
+- `expect fetch "<prefix>" [method METHOD] times == N` counts all matches.
+  `N` is a whole number from 0 through 4294967295.
+- `expect fetch "<prefix>" [method METHOD] has header "<name>"` requires at
+  least one match. It checks the last matching request the app released,
+  regardless of reply order. Field names ignore ASCII case
+  ([RFC 9110 §5.1](https://www.rfc-editor.org/rfc/rfc9110#section-5.1)).
+  The check sees only the presence of the named field when the app releases
+  the request. It cannot compare or print the value.

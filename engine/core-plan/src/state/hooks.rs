@@ -151,11 +151,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
     }
 
-    /// Append a line to the session's journal buffer.
-    pub fn push_log(&mut self, line: String) {
-        self.journal.push(line);
-    }
-
     /// All journal lines recorded so far on this session.
     pub fn journal_lines(&self) -> &[String] {
         &self.journal
@@ -166,6 +161,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.occurrence(target)
             .map(|(id, _)| exact_plan::NodesId(*id))
             .or_else(|| self.mounted.node(target))
+    }
+
+    /// Measurement candidates installed by the last committed presentation turn.
+    pub fn text_reservation(&self, id: SlotId) -> Option<&str> {
+        self.state.as_ref()?.live_times.as_ref()?.reservation(id)
     }
 
     /// Armed timers and their next firing timestamp in milliseconds.

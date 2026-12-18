@@ -952,6 +952,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,
@@ -1269,6 +1270,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         // A node with a state and no authored role has its kind's role in the row.
         if role.is_some() || state.0 != 0 {
             let role = role.unwrap_or(kind.role() as u32);
+            if helpers::custom_radio_group::<SELECT>(role, row) {
+                state.0 |= exact_scene::state::CUSTOMRADIOGROUP;
+            }
             side(
                 sides,
                 exact_scene::Authored::new(node, role, state.0, state.1),

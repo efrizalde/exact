@@ -697,6 +697,37 @@ fn fixed_container_visits_each_item_once() {
 }
 
 #[test]
+fn vertical_columns_ask_orthogonal_items_for_their_inline_contribution() {
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        let parent = BoxStyle {
+            writing: Writing {
+                mode,
+                ..Default::default()
+            },
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Baseline,
+            size: [LengthValue::Auto; 2],
+            ..container()
+        };
+        let child = BoxStyle {
+            display: Display::Block,
+            ..Default::default()
+        };
+        let (tree, root) = flat(parent, &[child]);
+        let (result, requests) = observe(
+            tree,
+            root,
+            registry(),
+            Solver::Flex,
+            ConstraintSpace::default(),
+        );
+        assert!(requests[0].starts_with("Intrinsic"), "{requests:#?}");
+        assert_eq!(children(&result)[0].1.width, px(80.));
+        assert_eq!(children(&result)[0].1.height, px(25.));
+    }
+}
+
+#[test]
 fn horizontal_baseline_export_uses_the_aligned_orthogonal_edge() {
     let vertical = BoxStyle {
         display: Display::Block,

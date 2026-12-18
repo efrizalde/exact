@@ -445,7 +445,7 @@ fn offline_images_report_each_mounted_source_once() {
       button "Toggle" press=toggle testId="toggle"
 "#;
     std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    for offline in [false, true] {
+    let cases = [false, true].map(|offline| {
         let (first, next, remounted, message) = if offline {
             (2, 3, 4, "error")
         } else {
@@ -469,20 +469,121 @@ fn offline_images_report_each_mounted_source_once() {
 "#
         );
         std::fs::write(dir.path().join("app.test.contract"), test).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_exact"));
-        cmd.env_remove("EXACT_TEST_OFFLINE_IMAGES");
-        if offline {
-            cmd.env("EXACT_TEST_OFFLINE_IMAGES", "1");
-        }
-        let out = cmd
-            .current_dir(dir.path())
+        let outputs = ["test", "verify"].map(|verb| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_exact"));
+            cmd.env_remove("EXACT_TEST_OFFLINE_IMAGES");
+            if offline {
+                cmd.env("EXACT_TEST_OFFLINE_IMAGES", "1");
+            }
+            cmd.current_dir(dir.path())
+                .args([verb, "--json"])
+                .output()
+                .unwrap()
+        });
+        (offline, outputs)
+    });
+    let closed = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .current_dir(dir.path())
+        .arg("close")
+        .output()
+        .unwrap();
+    for (offline, outputs) in cases {
+        let [tested, verified] = outputs.map(|out| {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(out.status.success(), "offline={offline}: {report}");
+            report
+        });
+        let test = &tested["result"]["tests"][0];
+        let claim = &verified["result"]["properties"][0];
+        assert_eq!(test["carrier_asks"], 0);
+        assert_eq!(claim["fact"], "unavailable image");
+        assert_eq!(claim["verdict"], "held");
+        assert_eq!(claim["evidence"]["walk"]["fixed"], test["inputs"]);
+    }
+    assert!(closed.status.success());
+}
+
+#[test]
+#[cfg(unix)]
+fn hostless_tests_check_record_order_in_the_declared_rust_module() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let duo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/duo-lab");
+    fs::create_dir_all(app.join("rust/src")).unwrap();
+    for file in [
+        "app.json",
+        "rust/Cargo.toml",
+        "rust/src/lib.rs",
+        "rust/answers.json",
+    ] {
+        fs::copy(duo.join(file), app.join(file)).unwrap();
+    }
+    let source = r#"type Item = { id: number, title: string, summary: string, body: string[] }
+type ImageRow = { id: number, asset: string, caption: string }
+type Block = { id: number, text: string }
+type Document = { blocks: Block[] }
+type FeedRow = { id: number, who: string, body: string }
+type KeyboardRow = { id: number }
+component App:
+  resource items = items() as shape Item[]
+  resource rows = imageRows() as shape ImageRow[]
+  resource doc = document() as shape Document
+  resource feed = feed() as shape FeedRow[]
+  resource keys = keyboardRows() as shape KeyboardRow[]
+  view:
+    text items.length.toString() testId="count"
+"#;
+    fs::write(
+        app.join("app.test.contract"),
+        r#"test "Read the Rust records":
+  clock settle
+  expect text "count" == "24"
+  expect state items.0.title == "The division region"
+  expect state doc.blocks.0.id == 0
+  expect no failures
+test "Fail one query":
+  fail call "items" as unavailable times 1
+  clock settle
+  expect text "count" == "0"
+  expect no failures
+"#,
+    )
+    .unwrap();
+    let run = |source: &str| {
+        fs::write(app.join("app.contract"), source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(app)
             .args(["test", "--json"])
             .output()
             .unwrap();
-        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(out.status.success(), "offline={offline}: {report}");
-        assert_eq!(report["result"]["tests"][0]["carrier_asks"], 0);
-    }
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code().unwrap(), report["exit_code"]);
+        report
+    };
+    let report = run(source);
+    assert_eq!(report["exit_code"], 0, "{}", report["findings"]);
+    assert_eq!(report["result"]["tests"][0]["carrier_asks"], 5);
+    assert_eq!(report["result"]["tests"][1]["carrier_asks"], 4);
+    let refuse = |source, reason: &str| {
+        let report = run(source);
+        assert_eq!(report["exit_code"], 1);
+        assert!(
+            report["findings"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{report}"
+        );
+    };
+    let swapped = source.replace(
+        "title: string, summary: string",
+        "summary: string, title: string",
+    );
+    refuse(&swapped, "field order");
+    fs::write(app.join("rust/src/lib.rs"), "").unwrap();
+    refuse(source, "Rust inputs changed");
 }
 
 #[test]

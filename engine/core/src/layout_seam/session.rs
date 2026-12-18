@@ -723,6 +723,10 @@ impl Turn<'_> {
     pub fn text_present(&mut self, id: SlotId, present: bool) -> Result<(), CoreFault> {
         self.change_kind(id, LayoutKind::AbsentText, LayoutKind::Text, present)
     }
+    /// An invalid interval has no value and measures as an activity indicator.
+    pub fn progress_present(&mut self, id: SlotId, present: bool) -> Result<(), CoreFault> {
+        self.change_kind(id, LayoutKind::Progress, LayoutKind::ProgressBar, present)
+    }
     pub(crate) fn field_multiline(&mut self, id: SlotId, multiline: bool) -> Result<(), CoreFault> {
         self.change_kind(id, LayoutKind::Field, LayoutKind::TextArea, multiline)
     }
@@ -767,6 +771,13 @@ impl Turn<'_> {
             };
             if !matches!(row.kind, LayoutKind::Text | LayoutKind::AbsentText) {
                 return Ok(());
+            }
+            // A live time owns the run while formatted. Keep its fallback
+            // mounted so a later invalid instant can reveal it again.
+            if row.formatted_time != reservation.is_some() {
+                s.layout.edit(id, &mut s.scratch.journal)?.formatted_time = reservation.is_some();
+                s.layout
+                    .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;
             }
             if let Some(driver) = s.layout_links.driver.as_mut() {
                 driver.set_text_reservation(id, reservation)?;

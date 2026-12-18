@@ -1,0 +1,84 @@
+component App
+  state dormant = true
+  state opening = 4500
+  action activate
+    dormant = false
+    opening = 0
+  state paused = false
+  action pause
+    paused = true
+  action resume
+    paused = false
+  state count = 100
+  state late = 0
+  action populate
+    late = 100
+  state requested = 9500
+  state left = 30
+  state top = 50
+  state ends = 0
+  state moves = 0
+  state observed = 0
+  action reached
+    ends = ends + 1
+  action moved(x: number, y: number)
+    observed = y
+    moves = moves + 1
+  action across
+    left = 0
+  action down
+    top = 900
+  action start
+    requested = 0
+  action seek
+    requested = 4500
+  action reveal
+    requested = 1800
+    scrollIntoView("rows", "r75", block="start", behavior="instant")
+  action fill(n: number)
+    count = n
+  view
+    column width="100%" height="100%"
+      row height=360 flex-shrink=0 inert=paused
+        list id="rows" testId="rows" listStyle="none" virtualized=true initial-item-count=4 estimated-item-height=90 width=320 height=360 flex-shrink=0 scrollTop=requested scrollFollowEnd=true reachend=reached scroll=moved
+          for i in range(count) key=`r${i}`
+            row width="100%" height=90
+              text `Row ${i}` testId=`row-${i}`
+        list testId="late" listStyle="none" virtualized=true initial-item-count=4 estimated-item-height=90 width=240 height=360 flex-shrink=0 scrollTop=4500
+          for j in range(late) key=`l${j}`
+            row width="100%" height=90
+              text `Late ${j}` testId=`late-${j}`
+        list testId="tall" listStyle="none" virtualized=true initial-item-count=4 estimated-item-height=90 width=160 height=360 flex-shrink=0 scrollTop=9500 scrollFollowEnd=true
+          for k in range(100) key=`t${k}`
+            row width="100%" height=360 testId=`tall-${k}` background-color="#eeeeee"
+              text `Tall ${k}` testId=`title-${k}`
+        list testId="fractional" listStyle="none" virtualized=true initial-item-count=4 estimated-item-height=90 width=120 height=360 flex-shrink=0 scrollTop=8639.5 scrollFollowEnd=true
+          for f in range(100) key=`f${f}`
+            row width="100%" height=90
+              text `Tail ${f}` testId=`tail-${f}`
+        column width=120 height=360 flex-shrink=0 inert=dormant
+          list testId="sleeping" listStyle="none" virtualized=true initial-item-count=4 estimated-item-height=90 width=120 height=360 flex-shrink=0 scrollTop=opening
+            for n in range(100) key=`s${n}`
+              row width="100%" height=90
+                text `Item ${n}` testId=`item-${n}`
+      scroll width=200 height=100 flex-shrink=0 overflow-x="auto" overflow-y="auto" scrollLeft=left scrollTop=top testId="pane"
+        -exact-scroll-content-inset="10px 15px 20px 5px"
+        column width=500 height=500 flex-shrink=0
+      text `${ends}:${moves}:${observed}` testId="events"
+      text `${count}` testId="count"
+      text `${requested}` testId="request"
+      row
+        button "Populate" press=populate testId="populate"
+        button "Across" press=across testId="across"
+        button "Down" press=down testId="down"
+        button "Start" press=start testId="start"
+        button "Seek" press=seek testId="seek"
+        button "Reveal" press=reveal testId="reveal"
+        button "Empty" press=fill(0) testId="empty"
+        button "Short" press=fill(3) testId="short"
+        button "Long" press=fill(100) testId="long"
+        button "Append" press=fill(110) testId="append"
+      row
+        button "Activate" press=activate testId="activate"
+        button "Pause" press=pause testId="pause"
+        button "Resume" press=resume testId="resume"

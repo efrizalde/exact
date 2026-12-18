@@ -87,7 +87,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             &self.plan,
             state.columns::<SELECT>(),
             paint_rows,
-            state.region.as_ref().and_then(|r| r.links.descriptions),
+            state.region.as_ref().and_then(|r| r.descriptions),
         );
         let mut refusal = None;
         let mut turn_did_reset = false;
@@ -563,7 +563,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             changed.insert(cell(&self.plan, resource, ResourcePart::Value));
                         }
                     }
-                    let base = region.links.kept.map(|links| {
+                    let base = region.kept_links.map(|links| {
                         let mut program = rows::Program::new(
                             state,
                             links,
@@ -615,12 +615,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 &region.live,
                                 outer,
                             )
-                            .map_err(|e| match e {
-                                rows::Failure::Trap(e) => {
-                                    refuse(region_refusal(&self.plan, e), CoreFault::InvalidPlan)
-                                }
-                                rows::Failure::Fault(f) => f,
-                            })?
+                            .map_err(|e| region_fault(&self.plan, e, &mut refuse))?
                             .map(|patch| (*k, patch)),
                             _ => None,
                         };

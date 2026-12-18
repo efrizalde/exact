@@ -448,6 +448,7 @@ fn linked_lengths_round_trip_only_on_sizes_and_positions_with_a_finite_term() {
         StylePropId::RIGHT,
         StylePropId::BOTTOM,
         StylePropId::LEFT,
+        StylePropId::FONT_SIZE,
     ] {
         assert!(property.accepts(value));
     }

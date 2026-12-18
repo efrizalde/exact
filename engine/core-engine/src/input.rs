@@ -21,9 +21,8 @@ impl WindowCommit {
 }
 
 #[cfg(not(exact_core_no_std))]
-pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
+pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> EventKind {
     use exact_engine_api::FieldAction::*;
-    use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
         Hover(_) => EventKind::Hover,
@@ -395,6 +394,16 @@ where
             #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
             Event::Field { node, action } => self.dispatch_field(*node, action, writes),
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
+            #[cfg(all(
+                feature = "development",
+                not(any(exact_core_no_std, exact_core_product))
+            ))]
+            Event::Pick { node, wire } => self.authored_pick(*node, wire.as_deref(), writes),
+            #[cfg(all(
+                not(exact_core_no_std),
+                any(not(feature = "development"), exact_core_product)
+            ))]
+            Event::Pick { .. } => Verdict::AppRefused,
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
                     return Verdict::AppRefused;
@@ -410,6 +419,7 @@ where
             }
             Event::Press { node }
             | Event::Text { node, .. }
+            | Event::Enter { node }
             | Event::Paste { node, .. }
             | Event::ContextMenu { node } => {
                 use exact_plan::EventKind::{Input, Press};
@@ -462,17 +472,16 @@ where
                     };
                     (kind, Some(value))
                 } else {
-                    let context = matches!(event, Event::ContextMenu { .. });
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
                         not(exact_core_product)
                     ))]
-                    let session = match self.authored_press(id, context, writes) {
+                    let session = match self.authored_activation(id, event, writes) {
                         Some(verdict) => return verdict,
                         None => self.session.as_ref().expect("mounted target"),
                     };
-                    if context {
+                    if !matches!(event, Event::Press { .. }) {
                         return Verdict::AppRefused;
                     }
                     if session.handler(id, Press).is_none() {
@@ -567,7 +576,6 @@ where
         value: &mut String,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use exact_plan::EventKind;
         use exact_scene::NativeEvent;
         let session = self.session.as_ref().expect("mounted target");
         match kind {
@@ -1147,7 +1155,9 @@ where
         view: &mut PublicationState<SELECT>,
         window: &WindowState,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
-        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS } {
+        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
+            && !session.hostless_lists()
+        {
             for (_, args) in
                 session.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 7)
             {
@@ -1191,11 +1201,10 @@ where
         if session.commands().is_empty() {
             return;
         }
-        for args in session.drain_named_commands("postMessage") {
-            if let (Some(text), Some(target)) = (
-                args.first().and_then(Value::as_str),
-                args.get(1).and_then(Value::as_str),
-            ) {
+        for (_, args) in
+            session.drain_command_overloads(|name, arity| name == "postMessage" && arity == 2)
+        {
+            if let (Some(text), Some(target)) = (args[0].as_str(), args[1].as_str()) {
                 self.window.surface_messages.push(crate::SurfaceMessage {
                     target: target.to_owned(),
                     text: text.to_owned(),

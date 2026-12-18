@@ -1,0 +1,31 @@
+prepare = "bun install --frozen-lockfile"
+tool_build = "cargo build --locked -p exact-cli --bin exact"
+check = "CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun test web/tests/real-ime-composition-browser.test.mjs --timeout 120000"
+hourly_seconds = 60.0
+
+builds = "Build the exact CLI publisher before running the Chromium IME composition checks."
+
+exclusive = ["build-directory", "browser", "bun-install"]
+
+gate = false
+daily = true
+platform = "linux"
+
+package = "exact-static-web"
+
+paths = [
+    "apps/hello/app.json",
+    "cli",
+    "engine",
+    "plan",
+    "web/src",
+    "web/tests/real-ime-composition-browser.test.mjs",
+    "web/tests/support/browser.mjs",
+    "tools/browser",
+    "package.json",
+    "bun.lock",
+]
+
+requires = ["command -v bun"]
+
+reason = "Drive Chromium composition through DevTools in both publications. Check conversion, cancellation and field repair. Reject overwritten text, duplicate delivery and a missing composition end."

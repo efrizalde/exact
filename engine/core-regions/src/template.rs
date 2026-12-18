@@ -455,6 +455,8 @@ impl RowStyle {
 
 /// One occurrence rendered on its own.
 pub struct Rendered {
+    /// Only meaningful for a wrapper with a single conditional child.
+    pub first_else: bool,
     pub nodes: Vec<Node<Value>>,
     pub reads: alloc::collections::BTreeSet<usize>,
     pub bytes: usize,

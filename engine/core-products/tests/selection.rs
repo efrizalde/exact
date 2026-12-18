@@ -15,6 +15,10 @@ mod indexed;
 mod line_clamp;
 #[path = "support/line_height.rs"]
 mod line_height;
+#[path = "support/live_font.rs"]
+mod live_font;
+#[path = "support/width.rs"]
+mod width;
 
 const VIEWPORT: Viewport = Viewport {
     width: 390.,
@@ -1202,8 +1206,8 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     }
     pair!("columns", CARRIED, "prop.disabled");
     pair!("schedule", SCHEDULED, "send.schedule-unlinked");
-    pair!("state", STATEFUL, "evaluator.unlinked");
-    pair!("styles", STYLED, "style.unlinked");
+    pair!("state", STATEFUL, "evaluator.unlinked", "layout.text-root");
+    pair!("styles", STYLED, "style.unlinked", "layout.text-root");
     pair!("binding", BOUND_STYLE, "style-binding.computed");
     pair!("root-font", ROOT_FONT, "command.setRootFontSize");
     pair!("paint", MOUNTED_STYLE, "paint.unlinked");

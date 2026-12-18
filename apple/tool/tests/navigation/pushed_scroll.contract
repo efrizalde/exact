@@ -1,0 +1,21 @@
+routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  action navigate(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationBack="back" width="100%" height="100%" navigationKey=`${top(nav).id}` navigate=navigate interactive-widget="resizes-content":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
+            header:
+              h2 "Places"
+            link "Show peaks" href="/detail"
+        if e.name == "detail":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto" navigationScroll="peaks":
+            header:
+              h2 "Detail"
+            scroll id="peaks" width="100%" height="100%":
+              column min-height=760 padding-top=16:
+                text "Peaks"

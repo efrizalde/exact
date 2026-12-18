@@ -192,6 +192,85 @@ extension FoldHostProbeMain {
     strip.contentOffset.x = 21 - left
     apply()
     check(strip.contentOffset.x == 21 - left, "a repeated pass moved the reader")
+    // At 3x, a one-pixel inset falls between two layout units.
+    let previous = controller.additionalSafeAreaInsets
+    let pixel = 1 / parent.traitCollection.displayScale
+    let originalMode = parent.contentInsetAdjustmentBehavior
+    for mode in [originalMode, .always] {
+      parent.contentInsetAdjustmentBehavior = mode
+      for extra in [(pixel, CGFloat(0)), (0, pixel), (pixel, pixel), (0, 0)] {
+        controller.additionalSafeAreaInsets.left = previous.left + extra.0
+        controller.additionalSafeAreaInsets.right = previous.right + extra.1
+        parent.window?.layoutIfNeeded()
+        let safe = parent.safeAreaInsets
+        let clip = parent.bounds.width - safe.left - safe.right
+        group.frame.origin.x = safe.left
+        group.frame.size.width = clip
+        strip.frame = stripBacking(strip, group.bounds)
+        host.sideCredit?.left = Float((safe.left * 64).rounded() / 64)
+        host.sideCredit?.right = Float((safe.right * 64).rounded() / 64)
+        apply()
+        check(
+          abs(strip.bounds.width - parent.bounds.width) < 0.001,
+          "a pixel of side clearance clipped the gallery")
+        check(
+          abs(strip.contentOffset.x + strip.adjustedContentInset.left - 21) < 0.001
+            && abs(strip.accessibilityFrame.width - clip) < 0.001,
+          "a fractional edge moved the gallery reader or accessible clip")
+      }
+    }
+    parent.contentInsetAdjustmentBehavior = originalMode
+    apply()
+    host.sideCredit?.left -= 1.0 / 64
+    apply()
+    check(strip.frame == group.bounds, "a missing layout unit counted as full clearance")
+    host.sideCredit?.left = Float(left)
+    host.paddingQueries = 0
+    apply()
+    check(host.paddingQueries == 2, "repeated gallery clearance reads: \(host.paddingQueries)")
+    for id in UInt32(13)...19 {
+      let sibling = ViewportScroll(frame: group.bounds.offsetBy(dx: 0, dy: CGFloat(id - 12) * 48))
+      sibling.contentSize = strip.contentSize
+      sibling.tag = Int(id)
+      group.addSubview(sibling)
+      host.views[id] = sibling
+      host.locateScrollInset(id, under: group)
+    }
+    host.paddingQueries = 0
+    apply()
+    check(host.paddingQueries == 9, "eight galleries must share one parent reading")
+    for id in UInt32(13)...19 {
+      let sibling = host.views.removeValue(forKey: id)!
+      check(sibling.bounds.width == parent.bounds.width, "sibling lost the shared clearance")
+      host.retireScrollInset(id, sibling, keepingDisplay: false)
+      sibling.removeFromSuperview()
+    }
+    let writes = strip.originWrites
+    let tall = parent.contentSize.height
+    for height in [parent.bounds.height, parent.bounds.height / 2, tall] {
+      parent.contentSize.height = height
+      apply()
+      check(parent.contentSize.height == height, "unexpected list height")
+      check(
+        strip.frame.minX == -left && strip.bounds.width == parent.bounds.width,
+        "a fitting list clipped the gallery at the safe edge")
+      check(
+        strip.contentOffset.x + strip.adjustedContentInset.left == 21
+          && strip.accessibilityFrame == port,
+        "list height changed the gallery reader or accessible area")
+    }
+    check(strip.originWrites == writes, "list height rewrote the gallery offset")
+    // A wider document lets UIKit add side insets that the list pays in padding.
+    // Returning to the original width withdraws both contributions in one pass.
+    let originalWidth = parent.contentSize.width
+    parent.contentSize.width = parent.bounds.width + 1
+    apply()
+    check(strip.frame == group.bounds, "a scrolling parent lent its horizontal clearance")
+    parent.contentSize.width = originalWidth
+    host.queries.removeAll()
+    apply()
+    check(host.queries == [12, 11], "the strip needs one update after its parent")
+    check(strip.contentOffset.x == 21 - left, "the gallery lost its reader on return")
     func checkTravel(_ end: Double) {
       let axis = mainAxis(strip)
       check(
@@ -310,18 +389,27 @@ extension FoldHostProbeMain {
       if let move { strip.contentOffset.x = move - strip.adjustedContentInset.left }
       apply()
       let actual = strip.contentOffset.x + strip.adjustedContentInset.left
+      // The side contribution crosses the bridge as a Float.
+      let tolerance: CGFloat = travel == travel.rounded() ? 0 : 0.001
       check(
-        strip.adjustedContentInset.left == (travel == 0 ? 0 : side)
-          && mainAxis(strip).maximum == Double(travel),
+        abs(strip.adjustedContentInset.left - (travel == 0 ? 0 : side)) <= tolerance
+          && abs(mainAxis(strip).maximum - Double(travel)) <= Double(tolerance),
         "expected a moving side inset and \(travel) points of travel")
       check(
-        actual == expected,
+        abs(actual - expected) <= tolerance,
         "sidebar resize expected \(expected) at \(travel) points of travel, got \(actual)")
     }
     for start in [CGFloat(0), 21, 40] {
       strip.contentOffset.x = start - left
-      for travel in [CGFloat(10), 16, 40, 56, 40, 0, 10, 40] {
+      // A clamped reader can coincide with the last card for one frame.
+      for travel in [
+        CGFloat(10), 16, 21, 22, 40, 56, 40, 0, 10, 21, 21 + pixel, 22, 0, pixel,
+        28 + pixel * 2, 29 + pixel * 2, 40,
+      ] {
         resizeSidebar(travel, expected: start == 40 ? travel : min(start, travel))
+        let settled = strip.originWrites
+        apply()
+        check(strip.originWrites == settled, "idle gallery wrote its offset at \(travel)")
       }
     }
     for moved in [CGFloat(4), 0] {
@@ -757,36 +845,56 @@ extension FoldHostProbeMain {
     window.layoutIfNeeded()
     let height = host.bounds.height
     let base = list.adjustedContentInset
-    for start: CGFloat in [69, 7] {
-      resize(374, height, height + 108)
+    // Make the sheet's travel independent of the window's own safe area.
+    let sheetHeight = height + 108 - base.top - base.bottom
+    let fittingHeight = height - 14 - base.top - base.bottom
+    let pixel = 1 / window.traitCollection.displayScale
+    for start: CGFloat in [69, 108, 0, 7] {
+      resize(374, height, sheetHeight)
       list.contentOffset.y = start - list.adjustedContentInset.top
-      resize(280, height, height - base.top - base.bottom - 14)
-      for depth: CGFloat in [34, 15, 34, 0, 34, 0] {
-        root.additionalSafeAreaInsets.bottom = depth
+      resize(280, height, fittingHeight)
+      for (top, bottom): (CGFloat, CGFloat) in [
+        (0, 34), (0, 15), (0, 34), (0, 0), (0, 34), (0, 0),
+        (34, 0), (15, 0), (34, 0), (90, 90), (7, 8), (0, 0),
+        (0, 14 + pixel), (14 + pixel, 0), (34 + 2 * pixel, 0), (90 + pixel, 90 - pixel), (0, 0),
+      ] {
+        root.additionalSafeAreaInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
         window.layoutIfNeeded()
+        host.terms.overlap.top = Float(list.safeAreaInsets.top)
         host.terms.overlap.bottom = Float(list.safeAreaInsets.bottom)
         refreshOwner()
         window.layoutIfNeeded()
-        check(list.adjustedContentInset.bottom == base.bottom + depth, "lost native bottom inset")
-        check(list.contentInset == .zero, "double counted native clearance")
-        let distance = list.contentOffset.y + list.adjustedContentInset.top
+        let inset = list.adjustedContentInset
         check(
-          abs(distance - min(start, max(0, depth - 14))) < 0.5,
-          "native clearance \(depth) left \(distance)")
+          abs(inset.top - base.top - top) < 0.001
+            && abs(inset.bottom - base.bottom - bottom) < 0.001,
+          "lost native inset")
+        check(
+          list.verticalScrollIndicatorInsets == .zero
+            && list.horizontalScrollIndicatorInsets == .zero,
+          "duplicated UIKit indicator clearance")
+        check(list.contentInset == .zero, "double counted native clearance")
+        let distance = list.contentOffset.y + inset.top
+        let depth = top + bottom
+        let travel = max(0, depth - 14)
+        let expected = start == 108 ? travel : min(start, travel)
+        check(
+          abs(distance - expected) < 0.001,
+          "native clearance \(depth) left \(distance) from \(start), expected \(expected)")
       }
-      resize(374, height, height + 108)
+      resize(374, height, sheetHeight)
       check(
         abs(list.contentOffset.y + list.adjustedContentInset.top - start) < 0.5,
         "native clearance lost the sheet position")
     }
-    resize(280, height, height - base.top - base.bottom - 14)
+    resize(280, height, fittingHeight)
     for depth: CGFloat in [34, 15, 34, 0] {
       let paid = min(20, depth)
       host.padding.bottom = Float(paid)
       root.additionalSafeAreaInsets.bottom = depth
       window.layoutIfNeeded()
       host.terms.overlap.bottom = Float(list.safeAreaInsets.bottom)
-      resize(280, height, height - base.top - base.bottom - 14 + paid)
+      resize(280, height, fittingHeight + paid)
       let distance = list.contentOffset.y + list.adjustedContentInset.top
       check(
         abs(distance - min(7, max(0, depth - 14))) < 0.5,

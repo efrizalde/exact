@@ -242,6 +242,35 @@ fn build_request_checks_the_plan_before_prebuilding() {
         "UIKit cannot present corner_shape on plan node 0; remove those styles or add their scene and applier translation"
     );
 
+    let menu = r#"component App:
+  state picked = false
+  action pick:
+    picked = true
+  view:
+    column:
+      button "Add" popovertarget="picker"
+      column id="picker" popover="auto" role="menu":
+        button "Photo" press=pick popovertarget="picker" popovertargetaction="hide"
+"#;
+    for source in [
+        menu.to_owned(),
+        menu.replace(
+            "button \"Add\" popovertarget",
+            "button \"Add\" press=pick contextmenu=pick contextPopover",
+        ),
+    ] {
+        fs::write(&unsupported, source).unwrap();
+        let resident = build::resident::Resident::preflight("picker", &staging).unwrap_err();
+        assert!(resident.to_string().contains("popover"), "{resident}");
+        let refused = build_request_from(&request, &unsupported, prebuild_probe);
+        assert_eq!(refused.findings[0].id, "apple.check-failed");
+        assert!(
+            refused.findings[0].message.contains("popover"),
+            "{:?}",
+            refused.findings
+        );
+    }
+
     // Cross-platform styles (cursor, text-transform, box-shadow, content-visibility,
     // contain-intrinsic-height) must pass both UIKit and core-plan admission on iOS.
     let cross_platform = staging.join("app.contract");

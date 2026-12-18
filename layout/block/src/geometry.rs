@@ -50,7 +50,9 @@ pub(crate) fn sum(s: MarginStrut) -> U {
 pub fn positioned(s: &BoxStyle) -> bool {
     matches!(s.position, Position::Absolute | Position::Fixed)
 }
-pub(crate) fn separate(s: &BoxStyle) -> bool {
+/// Whether a block-level box's own style isolates its contents from outer
+/// floats. The parent can also isolate it, for example as a flex item.
+pub fn separate(s: &BoxStyle) -> bool {
     positioned(s)
         || s.float != FloatSide::None
         // CSS Box Alignment 3 §5.1: a block container with content
@@ -439,15 +441,13 @@ impl crate::MeasuredBlockFrame {
         n: NodeKey,
         v: MinMaxSizes,
     ) -> Result<U, UnitDiagnostic> {
-        let (contribution, margins) = self.intrinsic_child_contribution(ctx, n, v)?;
+        let outer = self.intrinsic_child_contribution(ctx, n, v)?;
         let style = ctx.tree.style(n);
-        let min_outer = contribution.min_content + margins;
-        let max_outer = contribution.max_content + margins;
-        self.intrinsics.min_content = self.intrinsics.min_content.max(min_outer);
+        self.intrinsics.min_content = self.intrinsics.min_content.max(outer.min_content);
         let dir = ctx.tree.style(ctx.node).writing.direction;
         self.clear_float_run(style.clear, dir);
         let side = usize::from(!left(style.float, dir));
-        self.float_run[side] = self.float_run[side] + max_outer;
+        self.float_run[side] = self.float_run[side] + outer.max_content;
         let sum = self.float_run[0] + self.float_run[1];
         self.intrinsics.max_content = self.intrinsics.max_content.max(sum);
         self.float_run_peak = self.float_run_peak.max(sum);
@@ -459,16 +459,16 @@ impl crate::MeasuredBlockFrame {
         ctx: &StepContext<'_>,
         n: NodeKey,
         v: MinMaxSizes,
-    ) -> Result<(MinMaxSizes, U), UnitDiagnostic> {
+    ) -> Result<MinMaxSizes, UnitDiagnostic> {
         let style = ctx.tree.style(n);
         let calc = ctx.tree.calc_table();
         let parent_writing = ctx.tree.style(ctx.node).writing;
         let m = sides(style.margin, self.metrics.inner(0), calc)?;
         let [m_inline, _] = crate::logical::physical_axis_sides(parent_writing, m);
-        // A replaced leaf's answer already includes its CSS sizing.
-        // Resolving the preferred width again loses the cyclic
-        // maximum used in its min-content contribution.
+        // Reapplying the preferred width loses a replaced leaf's cyclic
+        // maximum or a table's column minimums.
         let contribution = if style.leaf_sizing.is_replaced()
+            || style.display == Display::Table
             || crate::logical::is_orthogonal(parent_writing, style.writing)
             || style.uses_intrinsic_keyword(0)
         {
@@ -482,7 +482,11 @@ impl crate::MeasuredBlockFrame {
                 max_content: v.max_content - metrics.edges[0],
             })
         };
-        Ok((contribution, m_inline[0] + m_inline[1]))
+        let margins = m_inline[0] + m_inline[1];
+        Ok(MinMaxSizes {
+            min_content: contribution.min_content + margins,
+            max_content: contribution.max_content + margins,
+        })
     }
 
     pub(crate) fn record_intrinsic_child(
@@ -496,23 +500,21 @@ impl crate::MeasuredBlockFrame {
             let _ = self.record_intrinsic_float(ctx, n, v)?;
             return Ok(());
         }
-        let (contribution, margins) = self.intrinsic_child_contribution(ctx, n, v)?;
-        let min_outer = contribution.min_content + margins;
-        let max_outer = contribution.max_content + margins;
-        self.intrinsics.min_content = self.intrinsics.min_content.max(min_outer);
+        let outer = self.intrinsic_child_contribution(ctx, n, v)?;
+        self.intrinsics.min_content = self.intrinsics.min_content.max(outer.min_content);
         let dir = ctx.tree.style(ctx.node).writing.direction;
         if separate(style) {
             self.clear_float_run(style.clear, dir);
             self.intrinsics.max_content = self
                 .intrinsics
                 .max_content
-                .max(self.float_run[0] + self.float_run[1] + max_outer);
+                .max(self.float_run[0] + self.float_run[1] + outer.max_content);
         } else {
             self.intrinsics.max_content = self
                 .intrinsics
                 .max_content
                 .max(self.float_run[0] + self.float_run[1])
-                .max(max_outer);
+                .max(outer.max_content);
         }
         self.float_run = [Z; 2];
         self.float_run_peak = Z;

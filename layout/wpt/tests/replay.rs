@@ -161,6 +161,51 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            Seed {
+                edit: Some(("justify-self:stretch;", "justify-self:normal;")),
+                ..same(
+                    "positioned-table-fit",
+                    simple(
+                        r#"<style>.box::before {content:'';display:block;width:10px;height:20px}</style>"#,
+                        r#"<div style="width:40px;height:40px;position:relative"><div id="t" class="box" style="display:table;position:absolute;inset:5px;justify-self:stretch" data-expected-width="30" data-expected-height="20"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("border-spacing:2px 2px;", "border-spacing:0;")),
+                ..same(
+                    "missing-outer-cell-spacing",
+                    simple(
+                        "",
+                        r#"<table id="t" data-expected-width="6"><tr><td data-offset-x="2"></td></tr></table>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("display:table;", "display:block;")),
+                ..same(
+                    "table-fills-parent",
+                    simple(
+                        "",
+                        r#"<div style="width:120px"><div id="t" style="display:table" data-expected-width="51"><div style="width:51px"></div></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            same(
+                "vertical-line-overflow",
+                simple(
+                    "",
+                    &format!(
+                        r#"<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:baseline;width:200px">
+                        <div style="writing-mode:vertical-lr;font:10px/10px monospace" data-offset-x="0">{}</div></div>"#,
+                        "W".repeat(200)
+                    ),
+                ),
+                "fails",
+            ),
             same(
                 "preceding-block-overflow",
                 simple(
@@ -206,6 +251,11 @@ mod seeds {
                 status: "reading-differs",
             },
             same("one-call", page("", "", pair, "checkLayout('.t')"), "pass"),
+            same(
+                "inline-image-baselines",
+                page("", AHEM, crate::findings::INLINE_IMAGES, READY),
+                "pass",
+            ),
             same(
                 "vertical-scrollport",
                 simple("", crate::findings::VERTICAL_SCROLLPORT),
@@ -256,6 +306,19 @@ mod seeds {
             Seed {
                 edit: Some(("display:inline;", "display:block;")),
                 ..same("static-position", static_position, "reading-differs")
+            },
+            Seed {
+                edit: Some(("Paragraph above the grid", "")),
+                ..same(
+                    "missing-paragraph",
+                    simple(
+                        "",
+                        r#"<p>Paragraph above the grid</p>
+                        <div id="t" style="position:absolute;display:grid;grid-template-columns:40px"
+                            data-expected-width="40"></div>"#,
+                    ),
+                    "reading-differs",
+                )
             },
             same(
                 "float-below-viewport",

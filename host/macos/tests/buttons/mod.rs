@@ -478,7 +478,19 @@ fn direct_jump_survives_another_scrollers_completion() {
 #[ignore = "builds ARIA landmarks and widgets and reads their AppKit roles offscreen"]
 fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
     let app = tempfile::tempdir().unwrap();
-    let mut view = String::from("component App:\n  view:\n    column width=\"100%\":\n");
+    let mut view = String::from(
+        r##"component App:
+  state shifted = false
+  action shift:
+    shifted = !shifted
+  view:
+    column width="100%":
+      scroll testId="rows" width=320 height=200 box-sizing="border-box" padding-top=(shifted ? 98 : 106):
+        button display="flex" press=shift testId="toggle" width=120 height=44:
+          text (shifted ? "Less" : "More") width=100 height=24
+        box width=120 height=400 background-color="#eee"
+"##,
+    );
     let roles = [
         "main",
         "navigation",
@@ -517,6 +529,24 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView else { fatalError("no window") }
     window.layoutIfNeeded()
+    guard let id = host.testIds.first(where: { $0.value == "toggle" })?.key,
+      let toggle = host.views[id] as? SceneControlView, let list = toggle.enclosingScrollView,
+      let document = list.documentView
+    else { fatalError("missing custom button in scroll view") }
+    precondition(host.snapshot!.node(id)?.kind == SceneKind.pressable.rawValue)
+    let local = toggle.frame
+    let start = toggle.convert(toggle.bounds, to: list).minY
+    precondition(toggle.accessibilityLabel() == "More")
+    for (caption, dy) in [("Less", CGFloat(-8)), ("More", 0)] {
+      precondition(toggle.accessibilityPerformPress())
+      window.layoutIfNeeded()
+      precondition(host.views[id] === toggle && host.snapshot!.name(id) == caption)
+      precondition(toggle.frame == local && document.bounds.minY == -dy)
+      precondition(toggle.convert(toggle.bounds, to: list).minY == start + dy)
+      guard toggle.accessibilityLabel() == caption else {
+        fatalError("expected " + caption + ", announced " + (toggle.accessibilityLabel() ?? "nil"))
+      }
+    }
     var reads = 0
     func named() -> Bool {
       reads += 1

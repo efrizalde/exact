@@ -40,3 +40,44 @@ fn uikit_reads_shadow_layers_from_state() {
         assert_eq!(parse(invalid), None);
     }
 }
+
+#[test]
+fn absent_class_paint_clears_the_shadow_and_gradient() {
+    use exact_core::layout_seam::Constraints;
+    use exact_core_plan::StyleColumn;
+
+    let plan = contract::compile(
+        r##"style Card
+  box-shadow="0 2px 4px #112233"
+  background-image="linear-gradient(#000, #fff)"
+style Plain
+  opacity=1
+component App
+  state raised = true
+  action flip
+    raised = !raised
+  view
+    view width=40 height=20 class=(raised ? Card : Plain)
+"##,
+    )
+    .unwrap();
+    let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut session = exact_core_plan::boot_selected(
+        &plan,
+        1,
+        Constraints::new(320 * 64, 640 * 64),
+        "/",
+        0.,
+        links,
+    )
+    .unwrap();
+    for raised in [true, false, true] {
+        let row = session.reader().node_at(0).unwrap();
+        let paint = session.style_reader().paint(0, &row, [40., 20.]).unwrap();
+        assert_eq!(paint.shadows.len(), usize::from(raised));
+        assert_eq!(paint.gradient.is_some(), raised);
+        session.action(exact_plan::ActionsId(0), &[]).unwrap();
+    }
+    exact_core_link::emit_uikit(&plan, false, false, true, true).unwrap();
+}

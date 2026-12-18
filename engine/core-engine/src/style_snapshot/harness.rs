@@ -92,6 +92,11 @@ where
         Ok(())
     }
 
+    /// Journal entries kept by the session across style snapshots.
+    pub fn session_journal(&self) -> &[String] {
+        self.session.as_ref().map_or(&[], Session::journal)
+    }
+
     /// Drain pending host commands emitted by committed actions.
     pub fn drain_session_commands(&mut self) -> Vec<(String, Vec<Value>)> {
         self.session
@@ -113,7 +118,26 @@ where
         self.record(Cause::Event(Event::Back), verdict, writes)
     }
 
-    /// Set the committed router directly (used by reload/carry test harnesses).
+    /// Seed a fresh session with the visits retained across a development reload.
+    pub fn open_carrying_router(
+        &mut self,
+        url: &str,
+        router: exact_route::Router,
+    ) -> Result<String, exact_engine_api::Refusal> {
+        if self.session.is_some() {
+            return Err(exact_engine_api::Refusal {
+                reason: exact_location::Reason::Table,
+                detail: "session is already open".into(),
+                fix: "reload into a fresh session",
+            });
+        }
+        self.admitted.reload_router = Some(Box::new(router));
+        let opened = self.open_with_seed(url, None);
+        self.admitted.reload_router = None;
+        opened
+    }
+
+    /// Commit the host's next router through the session's route checks.
     pub fn set_committed_router(&mut self, router: exact_route::Router) -> Verdict {
         let mut writes = Vec::new();
         let verdict = self.set_router_value(router, &mut writes);

@@ -1,9 +1,14 @@
 check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform web-chrome"
 # Cold entries take 10.5 s, sources 13.8 s and the routes browser suite 921 s.
-# Focus and control checks take 27 s.
+# Allow 27 s for focus and control checks and 20 s for pointer occlusion.
+# Allow 20 s for the inactive route paint check.
+# Allow 20 s for the accessibility tree check.
+# Allow 45 s for the verifier probe.
+# Allow 90 s for the comparison with Firefox on Linux. WebKit takes 20 to 35 s on macOS.
+# Allow 20 s for RTL and bidirectional composition.
 # The Chromium store checks take 208.5 s plus 12 s of preparation.
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
-hourly_seconds = 1193.0
+hourly_seconds = 1408.0
 
 gate = false
 platform = "linux"

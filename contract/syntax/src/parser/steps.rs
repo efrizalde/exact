@@ -5,6 +5,7 @@ use crate::{CallFailure, FetchFailure};
 
 /// The hosts a test's `on` names, as the driver names them.
 const TEST_HOSTS: [&str; 7] = ["web", "macos", "ios", "tvos", "linux", "windows", "android"];
+const EXPECT_READS: &str = "`expect` reads `tree`, `text`, `name`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `fetch`, `request`, `no requests`, or `no failures`";
 
 impl Parser<'_> {
     /// `font "Name" = "path.ttf"`, or a block of `weight [weight] [italic] =
@@ -1040,7 +1041,7 @@ impl Parser<'_> {
                         return self.err(
                             "syntax-expected-step",
                             format!(
-                                "`expect` reads `tree`, `text`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, or `no failures`, found {}",
+                                "{EXPECT_READS}, found {}",
                                 describe(&other)
                             ),
                         )
@@ -1124,6 +1125,18 @@ impl Parser<'_> {
                         target: self.str_lit("a testId")?,
                         span,
                     },
+                    "name" => {
+                        let target = self.str_lit("a control's testId")?;
+                        self.expect_punct("==")?;
+                        let value = self.str_lit("the accessible name")?;
+                        if target.trim().is_empty() || value.trim().is_empty() {
+                            return self.err(
+                                "syntax-expected-step",
+                                "`expect name` requires a nonblank testId and accessible name",
+                            );
+                        }
+                        Step::ExpectName { target, value, span }
+                    }
                     "text" => {
                         let target = self.str_lit("a testId")?;
                         let other = match self.peek_kind() {
@@ -1163,6 +1176,7 @@ impl Parser<'_> {
                     "midi" => self.expect_midi(span)?,
                     "mediasession" => self.expect_media_session(span)?,
                     "perf" => self.expect_perf(span)?,
+                    "fetch" => self.expect_fetch(span)?,
                     "request" => {
                         let method = self.request_method()?;
                         let url = self.str_lit("the full request URL")?;
@@ -1242,7 +1256,7 @@ impl Parser<'_> {
                         };
                         return self.err(
                             "syntax-expected-step",
-                            format!("`expect` reads `tree`, `text`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `request`, `no requests`, or `no failures`, not `{other}`{hint}"),
+                            format!("{EXPECT_READS}, not `{other}`{hint}"),
                         );
                     }
                 }
