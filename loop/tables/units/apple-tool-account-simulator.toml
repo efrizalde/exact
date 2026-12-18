@@ -10,6 +10,7 @@ package = "exact-apple-tool"
 paths = [
   "Cargo.lock",
   "apple",
+  "apps/apple-appearance",
   "apps/notes/release",
   "apps/frame",
   "apps/hello",
