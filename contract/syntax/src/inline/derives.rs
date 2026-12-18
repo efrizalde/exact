@@ -714,6 +714,66 @@ fn dependencies(expr: &Expr, indices: &BTreeMap<&str, usize>, out: &mut BTreeSet
         .for_each(|child| dependencies(child, indices, out));
 }
 
+fn expr_reads<'a>(e: &'a Expr, out: &mut BTreeSet<&'a str>) {
+    if let Expr::Ident(name, _) | Expr::Call(name, _, _) = e {
+        out.insert(name);
+    }
+    e.operands().for_each(|child| expr_reads(child, out));
+}
+
+/// Value names in a block, including arguments and expanded call bodies.
+pub(super) fn stmt_reads<'a>(body: &'a [Stmt], out: &mut BTreeSet<&'a str>) {
+    for st in body {
+        match st {
+            Stmt::Assign { expr: e, .. } | Stmt::Let { expr: e, .. } => expr_reads(e, out),
+            Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
+                args.iter().for_each(|a| expr_reads(a, out))
+            }
+            Stmt::Call { args, body, .. } => {
+                args.iter().for_each(|a| expr_reads(a, out));
+                stmt_reads(body, out);
+            }
+            Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {}
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+                ..
+            } => {
+                expr_reads(cond, out);
+                stmt_reads(then, out);
+                stmt_reads(otherwise, out);
+            }
+            Stmt::Match {
+                subject,
+                some,
+                none,
+                ..
+            } => {
+                expr_reads(subject, out);
+                stmt_reads(&some.1, out);
+                stmt_reads(none, out);
+            }
+            Stmt::MatchArms {
+                subject,
+                outcome,
+                arms,
+                ..
+            } => {
+                expr_reads(subject, out);
+                if let Some(o) = outcome {
+                    if let Some(g) = &o.gate {
+                        expr_reads(g, out);
+                    }
+                }
+                for arm in arms {
+                    stmt_reads(&arm.body, out);
+                }
+            }
+        }
+    }
+}
+
 /// Every name written in the component's view, states, actions and
 /// resources (their arguments, gates and lists): the derives any of them
 /// may read.
@@ -721,75 +781,18 @@ fn read_outside_derives<'c>(
     c: &'c Component,
     indices: &BTreeMap<&'c str, usize>,
 ) -> BTreeSet<&'c str> {
-    fn expr<'a>(e: &'a Expr, out: &mut BTreeSet<&'a str>) {
-        if let Expr::Ident(name, _) | Expr::Call(name, _, _) = e {
-            out.insert(name);
-        }
-        e.operands().for_each(|child| expr(child, out));
-    }
-    fn stmts<'a>(body: &'a [Stmt], out: &mut BTreeSet<&'a str>) {
-        for st in body {
-            match st {
-                Stmt::Assign { expr: e, .. } | Stmt::Let { expr: e, .. } => expr(e, out),
-                Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
-                    args.iter().for_each(|a| expr(a, out))
-                }
-                Stmt::Call { args, body, .. } => {
-                    args.iter().for_each(|a| expr(a, out));
-                    stmts(body, out);
-                }
-                Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {}
-                Stmt::If {
-                    cond,
-                    then,
-                    otherwise,
-                    ..
-                } => {
-                    expr(cond, out);
-                    stmts(then, out);
-                    stmts(otherwise, out);
-                }
-                Stmt::Match {
-                    subject,
-                    some,
-                    none,
-                    ..
-                } => {
-                    expr(subject, out);
-                    stmts(&some.1, out);
-                    stmts(none, out);
-                }
-                Stmt::MatchArms {
-                    subject,
-                    outcome,
-                    arms,
-                    ..
-                } => {
-                    expr(subject, out);
-                    if let Some(o) = outcome {
-                        if let Some(g) = &o.gate {
-                            expr(g, out);
-                        }
-                    }
-                    for arm in arms {
-                        stmts(&arm.body, out);
-                    }
-                }
-            }
-        }
-    }
     fn nodes<'a>(view: &'a [Node], out: &mut BTreeSet<&'a str>) {
         for e in Node::walk(view).flat_map(Node::exprs) {
-            expr(e, out);
+            expr_reads(e, out);
         }
     }
     let mut out = BTreeSet::new();
     nodes(&c.view, &mut out);
     for b in c.states.iter().chain(&c.provides) {
-        expr(&b.expr, &mut out);
+        expr_reads(&b.expr, &mut out);
     }
     for a in &c.actions {
-        stmts(&a.body, &mut out);
+        stmt_reads(&a.body, &mut out);
     }
     for r in &c.resources {
         for name in r.request_reads() {

@@ -1,13 +1,9 @@
 use crate::{node_module_pkg, AdmitCounts, BuildError};
-use exact_js_admit::{admit_and_rewrite_traps, admit_source, GrantedCapabilities, ModuleOrigin};
+use exact_js_admit::{Bundle, GrantedCapabilities, ModuleOrigin};
 use exact_js_prelude::check_forbidden_globals;
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{
-    ComputedMemberExpression, ExportNamedDeclaration, Expression, IdentifierReference, Statement,
-    StaticMemberExpression,
-};
-use oxc_ast_visit::Visit;
+use oxc_ast::ast::{ExportNamedDeclaration, Expression, Statement};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde::Deserialize;
@@ -149,7 +145,42 @@ pub fn admit_bundle_with_origins(
     inputs: &[&str],
     grants: GrantedCapabilities,
 ) -> Result<(String, bool, AdmitCounts), BuildError> {
-    admit(raw, map, inputs, grants, &Default::default())
+    let (text, intl, counts) = admit(raw, map, inputs, grants, &Default::default())?;
+    Ok((text, intl.used, counts))
+}
+
+// The bundler emits its helpers before the first mapped line. Only name a
+// helper when its declaration encloses the refusal in that unmapped prefix.
+fn generated_helper(prefix: &str, byte: usize) -> Option<String> {
+    if byte >= prefix.len() {
+        return None;
+    }
+    let arena = Allocator::default();
+    let parsed = Parser::new(&arena, prefix, SourceType::mjs()).parse();
+    if !parsed.diagnostics.is_empty() {
+        return None;
+    }
+    for stmt in &parsed.program.body {
+        let Statement::VariableDeclaration(vars) = stmt else {
+            continue;
+        };
+        for decl in &vars.declarations {
+            if (decl.span.start as usize..decl.span.end as usize).contains(&byte)
+                && decl.init.as_ref().is_some_and(Expression::is_function)
+            {
+                let name = &decl.id.get_binding_identifier()?.name;
+                return name
+                    .starts_with("__")
+                    .then(|| format!("generated helper `{name}`"));
+            }
+        }
+    }
+    None
+}
+
+struct Intl {
+    used: bool,
+    native_error: Option<BuildError>,
 }
 
 fn admit(
@@ -158,7 +189,7 @@ fn admit(
     immediate_inputs: &[&str],
     grants: GrantedCapabilities,
     mounts: &crate::snapshot::SourceMounts,
-) -> Result<(String, bool, AdmitCounts), BuildError> {
+) -> Result<(String, Intl, AdmitCounts), BuildError> {
     let lines: Vec<&str> = bundle_mjs.split_inclusive('\n').collect();
     let (origins, locs) = decode_line_origins(sourcemap_json, &lines, immediate_inputs)?;
     let mut counts = AdmitCounts {
@@ -166,8 +197,9 @@ fn admit(
         ..Default::default()
     };
     let mut out = String::with_capacity(bundle_mjs.len());
+    let bundle = Bundle::new(bundle_mjs);
     let (mut i, mut byte_off) = (0, 0);
-    let raw_fail = |tag: &str, f: &exact_js_admit::Finding, base: usize| {
+    let raw_fail = |origin, f: &exact_js_admit::Finding, base: usize| {
         let l = base + f.line.max(1);
         let mut loc = locs.get(l.saturating_sub(1)).cloned().flatten();
         if let Some(src) = &mut loc {
@@ -184,7 +216,22 @@ fn admit(
             ),
             None => format!("bundle line {l}"),
         };
-        let hint = if f.symbol == "[<dynamic>]" {
+        let helper = if base == 0 && loc.is_none() {
+            let end = lines
+                .iter()
+                .zip(&locs)
+                .take_while(|(_, loc)| loc.is_none())
+                .map(|(line, _)| line.len())
+                .sum::<usize>();
+            generated_helper(&bundle_mjs[..end], f.byte_start)
+        } else {
+            None
+        };
+        let tag = helper.as_deref().unwrap_or(match origin {
+            ModuleOrigin::NodeModules => "node_modules",
+            ModuleOrigin::AppAuthored => "app",
+        });
+        let hint = if f.symbol == "[<dynamic>]" && helper.is_none() {
             "; use `switch`/`if` or `Map.get(...)` instead of dynamic object key indexing (`obj[key]`), or `.at(i)` for array lookup"
         } else {
             ""
@@ -203,100 +250,20 @@ fn admit(
             byte_off += lines[i].len();
             i += 1;
         }
-        let seg = &bundle_mjs[start_byte..byte_off];
         counts.admit_segments += 1;
-        counts.admit_bytes += seg.len();
-        if origin == ModuleOrigin::AppAuthored {
-            let rep = admit_source(seg, origin, grants);
-            if let Some(f) = rep.findings.first().or(rep.admitted_traps.first()) {
-                return Err(raw_fail("app", f, start_line));
-            }
-            out.push_str(seg);
-        } else {
-            let (rewritten, _) = admit_and_rewrite_traps(seg, origin, grants)
-                .map_err(|rep| raw_fail("node_modules", &rep.findings[0], start_line))?;
-            out.push_str(&rewritten);
-        }
+        counts.admit_bytes += byte_off - start_byte;
+        let (admitted, _) = bundle
+            .admit_segment(start_byte..byte_off, origin, grants)
+            .map_err(|rep| raw_fail(origin, &rep.findings[0], start_line))?;
+        out.push_str(&admitted);
     }
     counts.prelude_bytes = out.len();
     check_forbidden_globals(&out)
         .map_err(|f| BuildError::new("contract-ts-admission", format!("bundle refused: {f}")))?;
-    counts.intl_bytes = out.len();
-    let uses_intl = detect_uses_intl(&out);
-    Ok((out, uses_intl, counts))
-}
-
-fn is_intl_member_method(name: &str) -> bool {
-    matches!(
-        name,
-        "localeCompare"
-            | "toLocaleString"
-            | "toLocaleDateString"
-            | "toLocaleTimeString"
-            | "toLocaleLowerCase"
-            | "toLocaleUpperCase"
-            | "formatToParts"
-            | "formatRangeToParts"
-    )
-}
-
-struct IntlVisitor {
-    found: bool,
-}
-
-impl<'a> Visit<'a> for IntlVisitor {
-    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if it.name == "Intl" {
-            self.found = true;
-        }
-    }
-
-    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-        if self.found {
-            return;
-        }
-        let prop = it.property.name.as_str();
-        if is_intl_member_method(prop)
-            || (prop == "Intl"
-                && matches!(
-                    it.object.get_inner_expression(),
-                    Expression::Identifier(id) if id.name == "globalThis"
-                ))
-        {
-            self.found = true;
-            return;
-        }
-        oxc_ast_visit::walk::walk_static_member_expression(self, it);
-    }
-
-    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
-        if self.found {
-            return;
-        }
-        if let Expression::StringLiteral(lit) = it.expression.get_inner_expression() {
-            if let Some(prop) = lit.value.as_str() {
-                if is_intl_member_method(prop)
-                    || (prop == "Intl"
-                        && matches!(
-                            it.object.get_inner_expression(),
-                            Expression::Identifier(id) if id.name == "globalThis"
-                        ))
-                {
-                    self.found = true;
-                    return;
-                }
-            }
-        }
-        oxc_ast_visit::walk::walk_computed_member_expression(self, it);
-    }
-}
-
-fn detect_uses_intl(src: &str) -> bool {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, src, SourceType::mjs()).parse();
-    let mut visitor = IntlVisitor { found: false };
-    visitor.visit_program(&parsed.program);
-    visitor.found
+    counts.intl_bytes = bundle_mjs.len();
+    let (used, required) = bundle.intl();
+    let native_error = required.map(|f| raw_fail(origins[f.line - 1], f, 0));
+    Ok((out, Intl { used, native_error }, counts))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +282,7 @@ pub struct ExportClause {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundleSource {
     text: String,
+    pub(super) native_error: Option<BuildError>,
     export: Option<ExportClause>,
 }
 
@@ -334,7 +302,11 @@ impl BundleSource {
                 return Err(export_range_error());
             }
         }
-        Ok(Self { text, export })
+        Ok(Self {
+            text,
+            export,
+            native_error: None,
+        })
     }
 
     pub fn export(&self) -> Option<&ExportClause> {
@@ -406,7 +378,9 @@ pub(crate) fn admit_and_format(
     mounts: &crate::snapshot::SourceMounts,
 ) -> Result<(BundleSource, bool, AdmitCounts), BuildError> {
     let (bundle, intl, counts) = admit(raw, map, inputs, grants, mounts)?;
-    Ok((format_exports(bundle)?, intl, counts))
+    let mut source = format_exports(bundle)?;
+    source.native_error = intl.native_error;
+    Ok((source, intl.used, counts))
 }
 
 #[cfg(test)]

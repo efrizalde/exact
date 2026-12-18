@@ -224,7 +224,6 @@ impl Built {
             items,
             rows,
             removals,
-            replaces: Vec::new(),
         }
     }
 
@@ -970,7 +969,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             if self.navigation {
                 let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
                 let update = crate::native::Navigation::extract(
-                    &host,
+                    node,
+                    &host.row,
                     site,
                     &self.plan,
                     Some(host.children.clone()),
@@ -1015,8 +1015,13 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         if self.navigation {
             let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-            let update =
-                crate::native::Navigation::extract(&host, site, &self.plan, children.clone())?;
+            let update = crate::native::Navigation::extract(
+                node,
+                &host.row,
+                site,
+                &self.plan,
+                children.clone(),
+            )?;
             built.nav_updates.push((node, update));
         }
         #[cfg(exact_native)]

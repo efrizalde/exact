@@ -520,6 +520,24 @@ fn ends_where_the_loader_says(name: &str, bytes: &[u8]) {
     }
 }
 
+#[test]
+fn only_a_complete_known_grant_section_may_follow_the_manifest() {
+    let mut bytes = with_capabilities();
+    let end = bytes.len();
+    exact_js_api::StatelessGrants::BOTH.append_to(&mut bytes);
+    ends_where_the_loader_says("stateless grants", &bytes);
+    for prefix in end + 1..bytes.len() {
+        assert!(verify_ibc_bytes(&bytes[..prefix]).is_err());
+    }
+    for mask in [0, 4, 255] {
+        *bytes.last_mut().unwrap() = mask;
+        assert!(verify_ibc_bytes(&bytes).is_err());
+    }
+    bytes[end + 3] = b'2';
+    *bytes.last_mut().unwrap() = 1;
+    assert!(verify_ibc_bytes(&bytes).is_err());
+}
+
 /// A nonempty capability manifest is the last section.
 #[test]
 fn a_capability_manifest_ends_the_artifact() {

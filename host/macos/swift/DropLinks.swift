@@ -20,7 +20,7 @@ extension SessionView {
       if commit {
         item.end()?.finish()
       } else {
-        item.exit(root)
+        item.preview?.finish()
       }
     }
     // The last clip movement can still be waiting for the run loop. Its action
@@ -35,10 +35,10 @@ extension SessionView {
     }
     let point = sender.draggingLocation
     let client = root.convert(point, from: nil)
-    var path = DropPath()
     var hit = LocalLinkTransfer.hitOwner.withValue(ObjectIdentifier(self)) {
       contentHit(at: point)
     }
+    var path = DropPath(hitRoot: hit != nil)
     while let current = hit, current !== root {
       if macFieldNodeId(current) != nil {
         leave()

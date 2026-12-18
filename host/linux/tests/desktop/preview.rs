@@ -1,10 +1,9 @@
 use super::*;
 use gtk4::cairo::{Context, Format, ImageSurface};
 
-#[test]
+#[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_transfer_lift_preserves_visible_pixels_and_the_grab_point() {
-    gtk4::init().unwrap();
     let window = Rect::new(0., 0., 200., 100.);
     let card = Rect::new(10., 10., 80., 40.);
     let point = Point::new(12.5, 21.);

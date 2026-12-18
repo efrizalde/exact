@@ -1,4 +1,10 @@
-check = "env RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --test predictive_back && env RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --features back-to-first-tab --test predictive_back && env RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back && env RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back -- --ignored --nocapture"
+check = """
+set -e
+RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --test predictive_back
+RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --features back-to-first-tab --test predictive_back
+RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back
+RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back -- --ignored --nocapture
+"""
 builds = "Compiles exact-android predictive_back tests with exact_native, exact_dialogs, exact_back_fence, and back-to-first-tab flags and compiles Android hybrid Kotlin graphs against the Android SDK."
 exclusive = ["build-directory"]
 unavailable_exit = 77

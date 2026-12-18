@@ -1,7 +1,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use exact_plan::{bytes::Reader, Opcode, Stdlib, StrId};
+use exact_plan::{bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
 pub(crate) struct Instruction {
     pub op: Opcode,
@@ -826,32 +826,50 @@ mod scalar {
         TypesId,
     };
 
-    fn input_type(p: &Plan, arm: Option<ArmsId>, op: Op, id: u32) -> Option<TypesId> {
+    fn input_type<const COMPONENTS: bool>(
+        p: &Plan,
+        arm: Option<ArmsId>,
+        op: Op,
+        id: u32,
+        rotation: bool,
+    ) -> Option<TypesId> {
         match op {
-            Op::LoadSlot => super::guard_slot::<true>(p, arm, SlotsId(id)),
+            Op::LoadSlot => super::guard_slot::<COMPONENTS>(p, arm, SlotsId(id)),
             Op::LoadDerive => {
                 let row = p.derives.get(id as usize)?;
-                (!row.unsettled && row.owner.is_none()).then_some(row.ty)
+                if row.unsettled {
+                    // Inlining can leave a Boolean argument in the caller's row.
+                    // Check visibility at every read, even for a body already checked.
+                    return (rotation
+                        && p.type_(row.ty).kind == Kind::Bool
+                        && crate::grid_guard_in_scope::<COMPONENTS>(p, arm, row.owner?))
+                    .then_some(row.ty);
+                }
+                row.owner.is_none().then_some(row.ty)
             }
             _ => None,
         }
     }
 
-    pub(crate) fn boolean_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
-        result(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
+    pub(crate) fn boolean_choice<const COMPONENTS: bool>(
+        p: &Plan,
+        arm: Option<ArmsId>,
+        b: &BindingsRow,
+    ) -> bool {
+        result::<COMPONENTS>(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
     }
 
     #[cfg(not(exact_core_no_std))]
     pub(crate) fn scalar_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
         matches!(
-            result(p, arm, b, None, &mut BTreeSet::new(), 0),
+            result::<true>(p, arm, b, None, &mut BTreeSet::new(), 0),
             Some(Kind::Number | Kind::String)
         )
     }
 
     // The domain walk bounds the returned values. Check the stack on every path
-    // to a decision, including predicates and alternatives inside settled derives.
-    fn result(
+    // to a decision, including predicates and alternatives inside derives.
+    fn result<const COMPONENTS: bool>(
         plan: &Plan,
         arm: Option<ArmsId>,
         b: &BindingsRow,
@@ -862,16 +880,18 @@ mod scalar {
         if depth == super::MAX_CHOICE_DEPTH {
             return None;
         }
-        let mut checked_input = |owner, op, id| {
-            let ty = input_type(plan, owner, op, id)?;
+        let rotation = crate::paint::rotates(b);
+        let mut checked_input = |reader, op, id| {
+            let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation)?;
             if op == Op::LoadDerive && seen.insert((id, depth)) {
                 let inner = BindingsRow {
                     expr: super::domain::alternative_body(plan, id)?,
                     ..*b
                 };
-                // Settled derives run outside the use site's item and component frames.
+                let owner = plan.derives[id as usize].owner;
                 let row = plan.type_(ty);
-                if result(plan, None, &inner, Some(ty), seen, depth + 1)? != row.kind {
+                if result::<COMPONENTS>(plan, owner, &inner, Some(ty), seen, depth + 1)? != row.kind
+                {
                     return None;
                 }
                 if row.kind == Kind::String && !row.fields.is_empty() {
@@ -912,7 +932,7 @@ mod scalar {
                     row.kind
                 }
                 Op::LoadItem | Op::LoadBound | Op::LoadIndex => {
-                    frame_input(plan, arm, step.op, arg, &mut checked_input, |item| {
+                    let project = |item| {
                         let row = plan.type_(item);
                         if step.op != Op::LoadItem || row.kind != Kind::Record {
                             return Some(row.kind);
@@ -928,7 +948,8 @@ mod scalar {
                         }
                         let id = exact_plan::FieldsId(row.fields.start + field.args[0] as u32);
                         Some(plan.type_(plan.field(id).ty).kind)
-                    })?
+                    };
+                    frame_input::<COMPONENTS>(plan, arm, step.op, arg, &mut checked_input, project)?
                 }
                 Op::BindLocal if stack.pop()? == Kind::Bool => {
                     locals += 1;
@@ -1012,17 +1033,17 @@ mod scalar {
     // Admission also checks the subject body before trusting its declared type.
     #[cfg(not(exact_core_no_std))]
     pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
-        frame_input(
+        frame_input::<true>(
             p,
             arm,
             op,
             depth,
-            |owner, op, id| input_type(p, owner, op, id),
+            |owner, op, id| input_type::<true>(p, owner, op, id, false),
             |item| Some(p.type_(item).kind),
         )
     }
 
-    fn frame_input(
+    fn frame_input<const COMPONENTS: bool>(
         p: &Plan,
         arm: Option<ArmsId>,
         op: Op,
@@ -1030,7 +1051,7 @@ mod scalar {
         input: impl FnOnce(Option<ArmsId>, Op, u32) -> Option<TypesId>,
         project: impl FnOnce(TypesId) -> Option<Kind>,
     ) -> Option<Kind> {
-        let source = crate::display_scope::guard_source(p, arm, depth, op)?;
+        let source = crate::display_scope::guard_source::<COMPONENTS>(p, arm, depth, op)?;
         if op == Op::LoadIndex {
             return Some(Kind::Number);
         }
@@ -1262,6 +1283,61 @@ pub fn closed_values(
     domain::values::<0>(p, b, false, false, add)
 }
 
+/// A helper can construct a fixed CSS expression after lowering its arguments
+/// to locals. Evaluate only straight-line templates with the plan's own text
+/// conversions. The emitted guard still compares the entire runtime string.
+pub fn fixed_template(
+    p: &exact_plan::Plan,
+    b: &exact_plan::BindingsRow,
+) -> Option<exact_plan::Value> {
+    use exact_core_eval::{op, Scope, Step, Trap};
+    use exact_plan::{Opcode, Stdlib, Value};
+    struct Closed;
+    impl Scope for Closed {
+        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
+            Err(Trap::Malformed { pc })
+        }
+        fn executable(&self, _: u32) -> Option<alloc::rc::Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, _: Option<u32>) -> Option<u16> {
+            None
+        }
+    }
+    let code = p.code(b.expr);
+    let mut reader = exact_plan::bytes::Reader::new(code);
+    let mut steps = Vec::new();
+    let mut joined = false;
+    while !reader.is_empty() {
+        let pc = reader.position();
+        let (opcode, [mut operand, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
+        // Select only the template instructions. A product never links the dynamic resolver.
+        let run: fn(&mut exact_core_eval::Frame<'_>, &Step) -> Result<(), Trap> = match opcode {
+            Opcode::Number => op::number,
+            Opcode::Str => op::string,
+            Opcode::BindLocal => op::bind,
+            Opcode::LoadLocal => op::local,
+            Opcode::DropLocal => op::drop_local,
+            Opcode::Neg => op::neg,
+            Opcode::Return => op::finish,
+            Opcode::Call if operand == Stdlib::ToString as u64 => {
+                operand = Stdlib::ToString.arity() as u64;
+                exact_core_eval::calls::to_string
+            }
+            Opcode::Concat => {
+                joined = true;
+                op::concat
+            }
+            _ => return None,
+        };
+        steps.push(Step { run, pc, operand });
+    }
+    if !joined {
+        return None;
+    }
+    exact_core_eval::run(&steps, p, &mut Closed).ok()
+}
+
 /// [`closed_values`] with the selected guard calls and display option matches.
 pub(crate) fn guarded_values<const SELECT: u32>(
     p: &exact_plan::Plan,
@@ -1301,12 +1377,23 @@ pub fn binding_literal_value(
 pub fn binding_closed_values(
     p: &exact_plan::Plan,
     b: &exact_plan::BindingsRow,
+    add: impl FnMut(exact_plan::Value) -> Option<()>,
+) -> Option<()> {
+    binding_closed_values_with::<0>(p, b, true, add)
+}
+
+/// Like [`binding_closed_values`], with the selected guard calls. Border admission
+/// requires distinct conditional results when proving a side has its own colour.
+pub fn binding_closed_values_with<const SELECT: u32>(
+    p: &Plan,
+    b: &BindingsRow,
+    allow_identical_arms: bool,
     mut add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
     if let Some(value) = binding_literal_value(p, b) {
         return add(value);
     }
-    domain::values::<0>(p, b, true, true, add)
+    domain::values::<SELECT>(p, b, allow_identical_arms, true, add)
 }
 
 /// An authored press action or link can turn a label into a press target.
@@ -1325,11 +1412,17 @@ fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
 }
 
 /// A host needs a press cue if any reachable value can request feedback.
-pub fn active_press_cue(plan: &exact_plan::Plan, binding: &exact_plan::BindingsRow) -> bool {
-    press_cue(binding)
-        && domain::values::<{ crate::GUARD_CALLS }>(plan, binding, true, true, |value| {
-            (value.as_str() == Some("none")).then_some(())
-        })
+pub fn active_press_cue(plan: &Plan, binding: &BindingsRow) -> bool {
+    selected_press_cue::<{ crate::GUARD_CALLS }>(plan, binding, u32::MAX)
+}
+
+pub(crate) fn selected_press_cue<const SELECT: u32>(p: &Plan, b: &BindingsRow, mask: u32) -> bool {
+    let silent = |v: exact_plan::Value| (v.as_str() == Some("none")).then_some(());
+    press_cue(b)
+        && match SELECT & mask & crate::GUARD_CALLS {
+            0 => domain::values::<0>(p, b, true, true, silent),
+            _ => domain::values::<SELECT>(p, b, true, true, silent),
+        }
         .is_none()
 }
 

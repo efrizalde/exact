@@ -3,6 +3,13 @@
 [The tabs starter](../patterns/tabs/app.contract) (`contract vocab tabs`) gives native tabs with separate stacks: iOS's bar, a sidebar on iPad and
 wide Mac/web windows.
 
+On iPhone with iOS 26 or later, set `tab-bar-minimize="on-scroll-down"` on
+the root `row role="tablist"` to shrink the native bar as the user scrolls
+down and expand it on the way back. Use `on-scroll-up` for a bottom-aligned
+feed or `never` to keep the bar expanded. Omit the attribute or use
+`automatic` to let UIKit decide. The route needs a vertical scroll view
+that reaches the bottom edge. Other hosts keep their usual behavior.
+
 For an **app-drawn bar**, use `appearance="none"`: iOS lays routes full-height.
 Overlay the bar and pad **every route** by its height plus the bottom safe inset.
 Root `viewport-fit="cover"` exposes the insets. Label the badge for VoiceOver.

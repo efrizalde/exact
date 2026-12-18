@@ -1,71 +1,45 @@
-# Recipe: files, SQLite and grants
+# Recipe: files and grants
 
-Where an app keeps things, and its `grants` line:
-
-| What | Where | Grant |
-| --- | --- | --- |
-| A setting | `state … persist` ([a remembered setting](persisted-setting.md)) | none |
-| A small collection | a JSON file, `storage.fs` (start-here's list) | `fs.read app:/data/items.json`, `fs.write …` |
-| A collection that grows or is queried | SQLite, `storage.sqlite` | `sqlite.open app:/data/journal.db` |
-| A secret: a token | `store.get`, `store.set` | `secret.keep token` |
-| Data the app ships | `data name: T from "./f.json"` (or `.md`/`.txt`; [shipped data](shipped-data.md)) | none |
-| A file read by path | app.json `host.ios.resources` (and `.macos`) | `fs.read bundle:/Resources/x` (its `to`) |
-| A server | `fetch` ([a REST server](rest-backend.md)) | `net.fetch https://api.example.com` |
-| A server named at run time | `fetch`, a socket | `net.fetch https:`, `net.websocket wss:` (any host and port); plain `http:` on Apple also needs `appTransportSecurity.allowsArbitraryLoads` |
-
-A journal in SQLite (start-here's field and Add):
+A named function in `app.ts` receives exactly the arguments in its Contract
+call. To keep a small value across launches, mark root state with `persist`
+and pass the value to the function. On iOS and Android, set `app.id` in
+`app.json` and keep each encoded value within 16 KiB.
 
 ```contract
-type Entry = {
-  id: string,
-  text: string,
-}
-
-type Reply = {
-  ok: bool,
-}
-
-component Journal
-  resource entries = loadEntries() as shape Entry[] else empty()
-  mutation added as shape Reply refreshes entries
-  action add(text: string)
-    send added = addEntry(text)
-  view
-    column
-      for e in entries key=e.id
-        text e.text
+component Journal:
+  state draft = "" persist
+  resource summary = summarize(draft) as shape string else empty()
+  action edit(value: string):
+    draft = value
+  view:
+    column:
+      input value=draft input=edit aria-label="Draft" testId="draft"
+      text summary testId="summary"
 ```
 
 ```ts
-import type { Answer, Database, Sources, Storage } from './app.contract.d.ts';
-
-const DB = 'app:/data/journal.db';
-export const grants = `sqlite.open ${DB}`;
-
-async function use<T>(storage: Storage, work: (db: Database) => Promise<T>): Promise<T> {
-  const db = await storage.sqlite.open(DB);
-  try {
-    await db.execute('CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY, text TEXT NOT NULL)');
-    return await work(db);
-  } finally { await db.close(); }
+export function summarize(draft: string): string {
+  return draft.trim() || "No draft";
 }
-const sources: Sources = {
-  loadEntries: (_args, _store, storage) => use(storage, async (db) =>
-    (await db.query('SELECT id, text FROM entries ORDER BY id DESC')).rows
-      .map(([id, text]) => ({ id: String(id), text: String(text) }))), // an INTEGER is a bigint
-  addEntry: ([text], _store, storage) => use(storage, async (db) => {
-    await db.execute('INSERT INTO entries (text) VALUES (?)', [text]);
-    return { ok: true };
-  }),
-};
-export const answer: Answer = (source, args, store, storage, native) => sources[source](args, store, storage, native);
 ```
 
-- A grant covers its path and its tree (`fs.write app:/data`); anything else is refused,
-  code `denied`. A native line names a directory (`fs.read /etc`). `app:/data` is kept,
-  `app:/cache` refetchable, `app:/tmp` scratch ([a native module's](native-module.md)
-  `context.data`, `.cache`, `.temporary`).
-- A file is bytes (`readFile`, `atomicWriteFile`); a missing one is code `ENOENT`: answer
-  the empty collection, and branch on `e.code`, never the message.
-- SQLite: `query` reads, `execute` writes, `transaction([...])` writes several or none.
-- At build there is no storage (code `bake`): let it through.
+This example needs no grant. Use a literal `export const grants` in
+`app.ts` for capabilities the host supplies, such as `clock` for
+`Date.now()` on native hosts. Put each grant on its own line.
+
+## Choose where to keep data
+
+- For settings and short drafts, see [a remembered setting](persisted-setting.md).
+- For read-only JSON, Markdown or text bundled with the app, use
+  [shipped data](shipped-data.md). A native module can also read files
+  packaged as resources.
+- For records, check [which hosts support collections](../../../../docs/site/pages/data.md#check-which-hosts-run-it).
+- For a SQLite database on iOS, an [app-owned module](../../../../modules/AUTHORING.md)
+  must provide the database operations. Keep the connection in the module
+  and expose each transaction as one async operation. On iOS and in the
+  hostless runner, each named call starts with fresh TypeScript module state.
+
+`Storage` and `Database` in `app.contract.d.ts` describe interfaces. The host
+does not pass a `Storage` object to a named source. Native builds and the
+hostless runner refuse `sqlite.open` in `app.ts`. Export the function
+Contract calls by name. An `answer` dispatcher cannot supply `summarize`.

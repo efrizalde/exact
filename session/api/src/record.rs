@@ -60,6 +60,13 @@ pub enum Input {
     Open {
         url: String,
     },
+    Enter {
+        target: String,
+    },
+    Pick {
+        target: String,
+        cancel: bool,
+    },
     ContextMenu {
         target: String,
     },
@@ -70,6 +77,10 @@ pub enum Input {
         target: String,
     },
     Type {
+        target: String,
+        text: String,
+    },
+    Paste {
         target: String,
         text: String,
     },
@@ -182,9 +193,14 @@ impl Display for Input {
                     points.as_deref().unwrap_or("clear")
                 )
             }
+            Input::Enter { target } => write!(f, "enter {target}"),
+            Input::Pick { target, cancel } => {
+                write!(f, "pick {target}{}", if *cancel { " cancel" } else { "" })
+            }
             Input::ContextMenu { target } => write!(f, "contextmenu {target}"),
             Input::Press { target } => write!(f, "press {target}"),
             Input::Type { target, text } => write!(f, "type {target} {}", quoted(text)),
+            Input::Paste { target, text } => write!(f, "type {target} paste {}", quoted(text)),
             Input::Back => write!(f, "back"),
             Input::Scroll { target, offset } => write!(
                 f,

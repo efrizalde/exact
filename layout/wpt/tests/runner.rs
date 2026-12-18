@@ -385,8 +385,8 @@ pub fn evaluate_scripted(
                         }
                     }
                 }
-                // `support/style-change.js` assigns `.phase` class to each target and runs
-                // `checkLayout("." + phase, false)`, which selects those targets in document order.
+                // A generated ID selects one element. A phase class can select
+                // several elements, which the checker visits in document order.
                 let mut indices: Vec<usize> = targets.iter().map(resolve_target).collect::<Result<
                     Vec<_>,
                     _,

@@ -1,4 +1,5 @@
 use super::{host, Op};
+use exact_engine_api::Engine;
 
 #[test]
 fn projected_header_keeps_the_authored_weight_and_first_subtitle() {
@@ -94,6 +95,46 @@ component App:
             assert_eq!(title, "Sections");
             assert_eq!(chrome.large, 1);
             assert!(h.scene.row::<exact_scene::Covered>(chrome.header).is_some());
+        }
+    }
+}
+
+/// A host that draws no native bar keeps a route's header and the root tablist where they
+/// are authored, and a host with a bar has both covered. Built without canvas images, as an
+/// app that shows none is. Seed: the tab bar covering the tablist whenever an app shows no
+/// images leaves the tablist covered for a host that draws it.
+#[test]
+fn a_host_that_draws_its_bars_keeps_the_header_and_tablist_uncovered() {
+    let source = r#"routes nav:
+  tab chats "/"
+  tab settings "/settings"
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
+      column flex=1 navigationKey=`${top(nav).id}` navigationBar="auto":
+        header testId="header":
+          text "Chats" role="heading" aria-level=1
+        text "body"
+      row role="tablist" testId="tabs" height=56:
+        button role="tab" aria-selected=(nav.tab == "chats") press=pick("chats") flex=1:
+          image "symbol:home" width=22 height=22
+          text "Chats"
+        button role="tab" aria-selected=(nav.tab == "settings") press=pick("settings") flex=1:
+          image "symbol:gear" width=22 height=22
+          text "Settings"
+"#;
+    let plan = contract::compile(source).unwrap();
+    for drawn in [false, true] {
+        let mut h = crate::failure_tests::Host::new(&plan);
+        h.engine.set_drawn_bars(drawn);
+        h.engine.open("/").unwrap();
+        h.apply(&Op::Present);
+        for name in ["header", "tabs"] {
+            let node = h.node(name);
+            let covered = h.scene.row::<exact_scene::Covered>(node).is_some();
+            assert_eq!(covered, !drawn, "{name} with drawn bars {drawn}");
         }
     }
 }

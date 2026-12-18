@@ -96,6 +96,37 @@ impl Plan {
         })
     }
 
+    /// An action prop can forward a press through several component uses.
+    /// Only the shortest bound prefix for each action can expose a trailing parameter.
+    pub fn takes_mouse_record(&self) -> bool {
+        let mut pending: Vec<_> = self
+            .handlers
+            .iter()
+            .filter(|h| h.event == super::EventKind::Press)
+            .map(|h| (h.action, h.args.len))
+            .collect();
+        let mut seen = BTreeMap::new();
+        while let Some((action, bound)) = pending.pop() {
+            if seen.get(&action.0).is_some_and(|&prior| prior <= bound) {
+                continue;
+            }
+            seen.insert(action.0, bound);
+            if let Some((def, slot)) = self.component_action_prop(action) {
+                for frame in self.component_use_frames.iter() {
+                    if self.component_use(frame.use_id).def == def {
+                        if let Some(id) = frame.action_args.iter().nth(slot as usize) {
+                            let arg = self.component_use_action(id);
+                            pending.push((arg.target, bound.saturating_add(arg.curried.len)));
+                        }
+                    }
+                }
+            } else if self.action(action).params.len > bound {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Look up the [`ComponentDefFramesRow`] for `def`, if `def` is framed.
     pub fn def_frame(&self, def: ComponentDefsId) -> Option<&ComponentDefFramesRow> {
         self.component_def_frames.iter().find(|df| df.def == def)

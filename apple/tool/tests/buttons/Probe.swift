@@ -19,6 +19,7 @@ struct Probe {
     case 9: config = .glass()
     case 10: config = .prominentGlass()
     case 11: config = .clearGlass()
+    case 12: config = .prominentClearGlass()
     default: fatalError("unexpected style")
     }
     config.titleLineBreakMode = .byWordWrapping
@@ -66,7 +67,7 @@ struct Probe {
     checkButtonStartup()
     let scale = UIScreen.main.scale
     let faces = Set(
-      [UInt32(1), 6, 8, 9, 10, 11].flatMap { style in
+      [UInt32(1), 6, 8, 9, 10, 11, 12].flatMap { style in
         [UInt32(1), 2, 3].map { ButtonFace(style: style, size: $0) }
       })
     let captions = [

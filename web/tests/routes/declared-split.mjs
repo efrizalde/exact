@@ -10,7 +10,8 @@ const engines = ['chromium', 'firefox', 'webkit'];
 const profiles = ['dev', 'release'];
 const routes = [['home','/'], ['first','/first','home'], ['second','/second','home'], ['sheet','/sheet','home']];
 export function declaredSplitTests({ test, afterAll }) {
-  let root, ready;
+  let root;
+  const publications = new Map();
   const servers = new Map();
   function serve(name, directory, mutate) {
     if (!servers.has(name)) servers.set(name, Bun.serve({
@@ -26,18 +27,21 @@ export function declaredSplitTests({ test, afterAll }) {
     return servers.get(name);
   }
 
-  function fixtures() { return ready ??= publish(); }
+  function fixtures(variant = '') {
+    if (!publications.has(variant)) publications.set(variant, publish(variant));
+    return publications.get(variant);
+  }
 
-  async function publish() {
-    root = await mkdtemp(join(tmpdir(), 'exact-split-'));
-    const publish = Bun.spawn(['cargo','test','-q','-p','exact-web-routes-check','declared_split_has_separate_top_markup'], {
-      env: { ...process.env, EXACT_DECLARED_SPLIT_SITE: root },
+  async function publish(variant) {
+    if (variant) await fixtures();
+    else root = await mkdtemp(join(tmpdir(), 'exact-split-'));
+    const args = variant ? ['declared_split_regression_publication', '--', '--ignored'] : ['declared_split_has_separate_top_markup'];
+    const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-web-routes-check', ...args], {
+      env: { ...process.env, EXACT_DECLARED_SPLIT_SITE: root, EXACT_DECLARED_SPLIT_VARIANT: variant },
       stdout: 'inherit', stderr: 'inherit',
     });
-    assert.equal(await publish.exited, 0, 'split fixture publishes in both profiles');
-    for (const profile of profiles) {
-      serve(profile, join(root, profile));
-    }
+    assert.equal(await child.exited, 0, `${variant || 'split'} fixture publishes in both profiles`);
+    for (const profile of profiles) serve(variant + profile, join(root, variant, profile));
   }
 
   afterAll(async () => {
@@ -65,25 +69,13 @@ export function declaredSplitTests({ test, afterAll }) {
     } finally { await browser.close(); }
   }
 
-  const regressions = new Map();
-  function regression(name) {
-    if (!regressions.has(name)) regressions.set(name, (async () => {
-      await fixtures();
-      const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-web-routes-check', 'declared_split_regression_publication', '--', '--ignored'], {
-        env: { ...process.env, EXACT_DECLARED_SPLIT_SITE: root, EXACT_DECLARED_SPLIT_VARIANT: name },
-        stdout: 'inherit', stderr: 'inherit',
-      });
-      assert.equal(await child.exited, 0, `${name} fixture publishes in both profiles`);
-    })());
-    return regressions.get(name);
-  }
-
-  function regressionTest(variant, width, title, check) {
-    for (const profile of profiles) {
-      test(`declared split ${title}/${profile}`, async () => {
-        await regression(variant);
-        const {url} = serve(variant + profile, join(root, variant, profile));
-        await withPage('chromium', width, (page, errors) => check(page, url, errors));
+  function regressionTest(variant, width, title, check, browsers = ['chromium']) {
+    for (const engine of browsers) for (const profile of profiles) {
+      const suffix = engine === 'chromium' ? profile : engine + '/' + profile;
+      test(`declared split ${title}/${suffix}`, async () => {
+        await fixtures(variant);
+        const {url} = servers.get(variant + profile);
+        await withPage(engine, width, (page, errors) => check(page, url, errors));
       }, 45_000);
     }
   }
@@ -202,21 +194,22 @@ export function declaredSplitTests({ test, afterAll }) {
       node.focus();
       const box = node.getBoundingClientRect();
       const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-      return [getComputedStyle(node).visibility, document.activeElement === node, node.contains(hit)];
+      const clip = getComputedStyle(node.closest('[data-route-list]')).clipPath;
+      return [clip, document.activeElement === node, node.contains(hit)];
     });
     await page.goto(new URL('/first?cold', url).href);
-    const cold = await readLink();
+    const covered = ['polygon(0px 0px)', false, false];
+    assert.deepEqual(await readLink(), covered, 'the cold list clips the link and prevents focus and hits');
+    assert.equal(await page.getByTestId('collapsed').evaluate(row => getComputedStyle(row).visibility), 'collapse');
     await page.goto(new URL('/first', url).href);
     await frames(page);
-    assert.deepEqual(cold, ['hidden', false, false],
-      'the narrow cold list subtree has no paint, focus or pointer target');
-    assert.deepEqual(await readLink() ?? ['hidden', false, false], ['hidden', false, false],
-      'activation keeps the narrow subtree out of paint and input');
+    const link = await readLink();
+    if (link) assert.deepEqual(link, covered, 'a retained narrow link stays covered');
     assert.equal(await page.getByTestId('list').evaluate(node => node.inert), true);
     await page.setViewportSize({ width: 900, height: 760 });
     await frames(page);
-    assert.deepEqual(await readLink(), ['visible', true, true], 'the wide list link can paint and receive input');
-  });
+    assert.deepEqual(await readLink(), ['none', true, true], 'the wide list link can paint and receive input');
+  }, engines);
 
   function paneReaders(profile, seed) {
     return withPage('chromium', 900, async (page, errors) => {
@@ -286,7 +279,7 @@ export function declaredSplitTests({ test, afterAll }) {
 
   async function tabResetWork(browser, rows, width, profile, seed = false) {
     const name = 'retained-tab-' + rows;
-    await regression(name);
+    await fixtures(name);
     const server = serve('work-' + name + profile + seed, join(root, name, profile),
       seed ? html => once(html, 'function* routeScrollReset(selection,skip){',
         'function* routeScrollReset(selection,skip){(function visit(node){if(node.inert||node.hidden)return;for(const child of node.children)visit(child);})(r);') : undefined);

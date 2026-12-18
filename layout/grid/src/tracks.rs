@@ -231,7 +231,7 @@ impl Track {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Contribution {
     /// Sharing edge (true for end) and baseline distances at min-content and max-content.
     pub baseline: Option<(bool, [LayoutUnit; 2])>,
@@ -245,8 +245,9 @@ pub(crate) struct Contribution {
     pub fixed_max: Option<LayoutUnit>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub(crate) enum IntrinsicStage {
+    #[default]
     Minimum,
     MinContent,
     MaxAuto,
@@ -337,7 +338,7 @@ impl IntrinsicStage {
     ) -> LayoutUnit {
         match self {
             Self::Minimum if spanning && flexible => c.explicit_minimum,
-            Self::Minimum if constrained && !flexible => c
+            Self::Minimum if constrained && spanning => c
                 .min_content
                 .min(c.fixed_max.unwrap_or(LayoutUnit::MAX))
                 .max(c.minimum),

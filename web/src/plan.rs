@@ -194,6 +194,7 @@ pub(crate) struct Facts {
     pub(crate) commands: OnceCell<crate::commands::Selection>,
     pub(crate) controlled: OnceCell<bool>,
     pub(crate) direct_form: OnceCell<bool>,
+    mouse_record: OnceCell<bool>,
     pub(crate) derive_transaction: OnceCell<bool>,
     pub(crate) dynamic_setter: Cell<bool>,
     pub(crate) changing_mode: OnceCell<bool>,
@@ -217,6 +218,7 @@ pub(crate) struct Facts {
     pub(crate) keyed_resources: OnceCell<bool>,
     pub(crate) bound_split: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
+    pub(crate) has_tabpanel: OnceCell<bool>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: Rc<OnceCell<bool>>,
     pub(crate) url_input: Rc<[OnceCell<Option<crate::url_inputs::Input>>; 2]>,
@@ -388,6 +390,13 @@ impl<'p> Plan<'p> {
         let mut plan = self.selection();
         plan.timers.selected = Some(ids);
         plan
+    }
+
+    pub(crate) fn takes_mouse_record(&self) -> bool {
+        *self
+            .facts
+            .mouse_record
+            .get_or_init(|| self.plan.takes_mouse_record())
     }
 
     pub(crate) fn handler(&self, id: HandlersId) -> std::borrow::Cow<'_, HandlersRow> {

@@ -457,7 +457,7 @@ fn check_child_action_calls_in_view(
                 ..
             } => {
                 let control = contract_syntax::payload_control(tag, attrs);
-                for a in attrs {
+                for a in attrs.iter().filter(|a| shapes.is_host_handler(tag, a)) {
                     check_handler_expr(
                         &a.name,
                         control,
@@ -568,9 +568,6 @@ fn check_handler_expr(
     shapes: &Shapes,
     sink: &mut Sink,
 ) {
-    if !crate::payload::is_handler(attr, expr) {
-        return;
-    }
     let (name, args, span): (&str, &[Expr], Span) = match expr {
         Expr::Ident(n, sp) => (n.as_str(), &[], *sp),
         Expr::Call(n, args, sp) => (n.as_str(), args.as_slice(), *sp),

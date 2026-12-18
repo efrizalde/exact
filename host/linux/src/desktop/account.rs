@@ -17,22 +17,10 @@ use exact_engine_origin::{Collecting, Origin};
 use exact_origin_state::Draws;
 use exact_secrets::LeasedBackend;
 pub use product::run as run_product;
-use std::sync::{mpsc::Receiver, Arc, Weak};
+use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Default)]
-pub(super) enum Screen {
-    #[default]
-    Fixed,
-    Waiting,
-    Active(Weak<()>),
-}
-
-impl Screen {
-    pub(super) fn expired(&self) -> bool {
-        matches!(self, Self::Active(screen) if screen.upgrade().is_none())
-    }
-}
+pub(super) use super::opening::Screen;
 
 pub(super) fn wait(events: &Receiver<Action>, deadline: Option<f64>, now: f64) -> Action {
     let Some(at) = deadline else {
@@ -191,6 +179,11 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         &()
     }
 
+    #[cfg(feature = "commands")]
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
+        std::mem::take(&mut self.view.aim)
+    }
+
     fn stale(&self) -> bool {
         self.view.dirty
     }
@@ -263,7 +256,7 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
 
 fn present(
     config: DoorConfig,
-    store: SharedStore<exact_secrets::LinuxStore>,
+    open: impl FnOnce() -> Result<SharedStore<exact_secrets::LinuxStore>, String> + Send + 'static,
     browser: Browser,
     name: String,
     options: Options,
@@ -278,10 +271,13 @@ fn present(
     let result = window(
         name,
         Options {
-            account_window: Some(target),
+            collection: Some(opening::Collection::Account(target)),
             ..options
         },
         move |font, channels| {
+            let Some((store, size)) = open_at_size(&channels.events, open)? else {
+                return Ok(());
+            };
             let input = channels.input.clone();
             let _changes = store
                 .backend()
@@ -289,11 +285,35 @@ fn present(
                     let _ = input.send(Action::Wake);
                 })
                 .map_err(|e| e.to_string())?;
-            run(config, &store, authorize, font, channels)
+            run(config, &store, authorize, font, channels, size)
         },
     );
     dialogs.abort();
     result
+}
+
+// No controls are mounted yet. A wake can precede the first viewport, and
+// opening the provider can outlast a resize or a request to close.
+fn open_at_size<T>(
+    events: &Receiver<Action>,
+    open: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<(T, (u32, u32))>, String> {
+    let mut size = loop {
+        match events.recv() {
+            Ok(Action::Size(w, h)) => break worker::dimensions(w, h)?,
+            Ok(Action::End) | Err(_) => return Ok(None),
+            _ => {}
+        }
+    };
+    let store = open()?;
+    loop {
+        match events.try_recv() {
+            Ok(Action::Size(w, h)) => size = worker::dimensions(w, h)?,
+            Ok(Action::End) | Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+            Err(mpsc::TryRecvError::Empty) => return Ok(Some((store, size))),
+            _ => {}
+        }
+    }
 }
 
 fn run<B: LeasedBackend + 'static>(
@@ -302,12 +322,9 @@ fn run<B: LeasedBackend + 'static>(
     authorize: Authorize,
     font: text::Font,
     channels: worker::Channels,
+    size: (u32, u32),
 ) -> Result<(), String> {
     let endpoint = format!("{}/api/me", config.auth.issuer);
-    let Ok(Action::Size(w, h)) = channels.events.recv() else {
-        return Ok(());
-    };
-    let size = worker::dimensions(w, h)?;
     let zero = Instant::now();
     let row = font.row;
     let opener: exact_auth_door::Opener = Rc::new(move |selection, launch| {

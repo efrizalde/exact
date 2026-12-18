@@ -252,10 +252,18 @@ impl Presentation {
         self.verdict(
             "post input against its displayed target",
             |engine| {
-                engine.post(Event::Shown {
-                    revision: target.revision,
-                    generation: target.generation,
-                    input: Box::new(input),
+                engine.post(match input {
+                    // AppKit activation already carries its displayed target.
+                    #[cfg(all(exact_native, exact_host_appkit))]
+                    Event::Native {
+                        kind: exact_scene::NativeEvent::Activate,
+                        ..
+                    } => input,
+                    _ => Event::Shown {
+                        revision: target.revision,
+                        generation: target.generation,
+                        input: Box::new(input),
+                    },
                 })
             },
             &[Verdict::Queued],

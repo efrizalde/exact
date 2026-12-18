@@ -6,7 +6,7 @@ fn launch<const MOTION: bool, const TRANSFER: bool>(
     window: api::DataWindow,
 ) -> Result<Option<(api::App, Plan, LaunchUrl, bool)>, String> {
     let provider = window.presenter(MOTION, TRANSFER);
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<MOTION>(provider)? else {
         return Ok(None);
     };
     let (app, plan) = bundle.decode(api::decode_for::<MOTION>)?;

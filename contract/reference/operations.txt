@@ -1,10 +1,7 @@
-Ops      a target is a testId, else a view's exact text or label
-  tree [<target>|--ax] · logs · layout|perf [<target>] · resize <w>x<h> · close · back
-  state [<name>] [--full]  a state, resource or field, dotted: groceries.0.done; >8 KB: sizes
-  tap <target> [contextmenu|hover|drag <dx> <dy>|down|…] · tap up
-  type <target> <text>|key <Name>   (a select, date or checkbox: its value)
-  clock data|settle|held|+<ms> [real]    replies · transitions · push
-  check [dark|both]  what is wrong · screenshot <png> [over <ms> every <ms>] [window]  window: bars
-  screenshot <png> compare <ref> · prefer <feature> <value> · fail|pass fetch <prefix>`,
+Ops      exact <verb> [web|ios] drives the app's session; a target is a test id
+  open <url> · press <target> · type <target> --text <text> · back · scroll <target> --to end
+  show [<target>] · requests · answer <ticket> --body <file>|--failed <why> · clock +<ms>|settle
+  wait [<target>] --shows <text> --within <ms> · why <subject> · inspect [<target>] · reopen <checkpoint> · close
+  no host: record · checkpoint · test · verify [--depth <n>] [--states <n>]`,
 verify: {
-usage: 'exact verify [web|ios|windows|android] [--sim <udid|name>] [--shots <dir>] [--rescroll] [--strict] [--json]'
+usage: 'exact verify [--depth <integer>] [--states <integer>] [--merge <string>] [--handle]'

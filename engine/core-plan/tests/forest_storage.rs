@@ -2,7 +2,7 @@
 use exact_core::keyed::instances::{Instances, LocalWrites};
 use exact_core_eval::{lower, Scope, Step, Trap};
 use exact_core_plan::{
-    vocab::{NodeType, PropId},
+    vocab::{NodeType, PropId, StyleId},
     TAB_REGIONS,
 };
 use exact_core_regions::template::{
@@ -10,8 +10,8 @@ use exact_core_regions::template::{
     Forest,
 };
 use exact_plan::{
-    asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, Plan, RegionKind, SlotsId, TypeKind,
-    Value,
+    asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, Opcode, Plan, RegionKind, SlotsId,
+    TypeKind, Value,
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -297,4 +297,216 @@ fn only_mounted_bodies_materialize_once_across_calls_and_remounts() {
         }
         live = next;
     }
+}
+
+fn build_multi_tab_plan(tabs: usize, sections_per_tab: usize) -> Plan {
+    let mut b = PlanBuilder::new(exact_schema::SCHEMA_DIGEST, 1);
+    let num_ty = b.primitive(TypeKind::Number);
+    let zero = b.constant(&Value::Number(0.0));
+    let off = b.constant(&Value::Bool(false));
+
+    let active = b.slot("active_tab", num_ty, zero);
+    let counter = b.slot("counter", num_ty, zero);
+
+    let mut switch_asm = Asm::new();
+    switch_asm.load_param(0);
+    switch_asm.store_slot(active);
+    let switch_code = b.code(switch_asm);
+    b.action("switch", &[("tab", num_ty)], &[active], switch_code);
+
+    let mut inc_asm = Asm::new();
+    inc_asm.load_slot(counter);
+    inc_asm.number(1.0);
+    inc_asm.simple(Opcode::Add);
+    inc_asm.store_slot(counter);
+    let inc_code = b.code(inc_asm);
+    b.action("inc", &[], &[counter], inc_code);
+
+    let style = |id: StyleId, expr| BindingsRow {
+        kind: BindingKind::Style,
+        id: id as u16,
+        expr,
+        written: true,
+    };
+    let prop = |id: PropId, expr| BindingsRow {
+        kind: BindingKind::Prop,
+        id: id as u16,
+        expr,
+        written: true,
+    };
+    let s_flex = b.constant(&Value::str("flex"));
+    let s_col = b.constant(&Value::str("column"));
+    let n_8 = b.constant(&Value::Number(8.0));
+    let n_12 = b.constant(&Value::Number(12.0));
+    let n_16 = b.constant(&Value::Number(16.0));
+    let n_24 = b.constant(&Value::Number(24.0));
+    let n_100 = b.constant(&Value::Number(100.0));
+
+    let root = b.node(NodeType::View as u8, None, None, 0, &[], &[], None);
+
+    for tab in 0..tabs {
+        let mut cond_asm = Asm::new();
+        cond_asm.load_slot(active);
+        cond_asm.number(tab as f64);
+        cond_asm.simple(Opcode::Eq);
+        let tab_cond = b.code(cond_asm);
+
+        let (_, tab_arms) = b.region(
+            RegionKind::When,
+            Some(root),
+            None,
+            tab as u32,
+            tab_cond,
+            off,
+            2,
+        );
+        let tab_arm = tab_arms[0];
+
+        // Reading the counter at entry distinguishes a fresh mount from a retained slot.
+        let mut init = Asm::new();
+        init.load_slot(counter);
+        init.number((tab * 10 + 5) as f64);
+        init.simple(Opcode::Add);
+        let init_code = b.code(init);
+        let local_slot = b.slot(&format!("tab_{tab}_local"), num_ty, init_code);
+        b.set_slot_owner(local_slot, tab_arm);
+
+        let container = b.node(
+            NodeType::View as u8,
+            None,
+            Some(tab_arm),
+            0,
+            &[
+                style(StyleId::Display, s_flex),
+                style(StyleId::FlexDirection, s_col),
+                style(StyleId::PaddingTop, n_8),
+                style(StyleId::PaddingBottom, n_8),
+                style(StyleId::PaddingLeft, n_12),
+                style(StyleId::PaddingRight, n_12),
+                style(StyleId::Width, n_100),
+            ],
+            &[],
+            None,
+        );
+
+        let mut summary_asm = Asm::new();
+        summary_asm.load_slot(counter);
+        summary_asm.load_slot(local_slot);
+        summary_asm.simple(Opcode::Add);
+        summary_asm.call(exact_plan::Stdlib::ToString);
+        let summary_code = b.code(summary_asm);
+        let tid = b.constant(&Value::str(&format!("tab-{tab}-val")));
+
+        b.node(
+            NodeType::Text as u8,
+            Some(container),
+            Some(tab_arm),
+            0,
+            &[
+                prop(PropId::TestId, tid),
+                prop(PropId::Text, summary_code),
+                style(StyleId::FontSize, n_16),
+                style(StyleId::MinHeight, n_24),
+            ],
+            &[],
+            None,
+        );
+
+        for sec in 0..sections_per_tab {
+            let (_, sec_arms) = b.region(
+                RegionKind::When,
+                Some(container),
+                Some(tab_arm),
+                (sec + 1) as u32,
+                tab_cond,
+                off,
+                2,
+            );
+            let sec_arm = sec_arms[0];
+            let label = b.constant(&Value::str(&format!("tab-{tab}-sec-{sec}")));
+            let sec_box = b.node(
+                NodeType::View as u8,
+                None,
+                Some(sec_arm),
+                0,
+                &[
+                    style(StyleId::Display, s_flex),
+                    style(StyleId::PaddingTop, n_8),
+                    style(StyleId::PaddingBottom, n_8),
+                    style(StyleId::PaddingLeft, n_12),
+                    style(StyleId::PaddingRight, n_12),
+                ],
+                &[],
+                None,
+            );
+            b.node(
+                NodeType::Text as u8,
+                Some(sec_box),
+                Some(sec_arm),
+                0,
+                &[prop(PropId::Text, label), style(StyleId::FontSize, n_16)],
+                &[],
+                None,
+            );
+        }
+    }
+
+    b.finish().expect("valid multi-tab plan")
+}
+
+#[test]
+fn cold_tabs_keep_a_compact_forest_and_initialize_local_slots_on_entry() {
+    use exact_core::layout_seam::Constraints;
+    use exact_core_plan::{Admitted, StyleColumn};
+    use exact_plan::{input::PlanInput, table_id, ActionsId};
+
+    let plan = build_multi_tab_plan(12, 160);
+    let bytes = plan.encode();
+    let input = PlanInput::decode::<{ table_id::ALL_MASK }>(&bytes).unwrap();
+    let links = exact_core_link::dynamic(StyleColumn::Web);
+    let admitted = Admitted::<true, { u32::MAX }>::new(input, links).unwrap();
+
+    let rlink = links.regions.unwrap();
+    let (blocks, bytes) = LIVE.get();
+    let lowered = (rlink.lower)(
+        admitted.plan(),
+        links.body.lower,
+        links.styles,
+        links.columns,
+        None,
+    )
+    .unwrap();
+    let (n, size) = LIVE.get();
+    let (blocks, held) = (n - blocks, size - bytes);
+    drop(lowered);
+    println!("12 tabs retain {held} bytes in {blocks} allocations");
+    assert!(
+        held < 120_000 && blocks < 20,
+        "{held} bytes in {blocks} allocations"
+    );
+
+    let mut session = admitted
+        .boot(1, Constraints::new(800 * 64, 600 * 64), "/", 0.0)
+        .unwrap();
+    let text = |session: &exact_core_plan::Session, tab: u32| {
+        let target = session.target(&format!("tab-{tab}-val")).unwrap();
+        session
+            .reader()
+            .get(target)
+            .unwrap()
+            .text
+            .try_string()
+            .unwrap()
+    };
+    assert_eq!(text(&session, 0), "5");
+    assert!(session.target("tab-7-val").is_none());
+    session.action(ActionsId(1), &[]).unwrap();
+    assert_eq!(text(&session, 0), "6");
+    session.action(ActionsId(0), &[Value::Number(7.0)]).unwrap();
+    assert!(session.target("tab-0-val").is_none());
+    assert_eq!(text(&session, 7), "77");
+    session.action(ActionsId(1), &[]).unwrap();
+    assert_eq!(text(&session, 7), "78");
+    session.action(ActionsId(0), &[Value::Number(0.0)]).unwrap();
+    assert_eq!(text(&session, 0), "9");
 }

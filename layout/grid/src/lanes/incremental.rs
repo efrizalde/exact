@@ -1,8 +1,8 @@
 //! Synchronous cold-inline, O(1) tail-append, and checkpointed smooth-resize fast paths
 //! for CSS Grid Level 3 Grid Lanes (`display: grid-lanes` / `inline-grid-lanes`).
 use super::{
-    advance_cursor, child_solver, grid_axis_for, has_item_bit, lanes_item_geometry, pick_lane,
-    resolve_lane_span, resolve_tolerance, set_item_bit, span_extent, try_resolve_definite_tracks,
+    advance_cursor, grid_axis_for, has_item_bit, lanes_item_geometry, pick_lane, resolve_lane_span,
+    resolve_tolerance, set_item_bit, span_extent, try_resolve_definite_tracks,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
@@ -138,7 +138,7 @@ fn solve_lanes_child(
     }
     let has_kids = !cinfo.children.is_empty();
     let is_leaf = !has_kids && cinfo.has_leaf;
-    let csolver = child_solver(cs.display);
+    let csolver = cs.display.child_solver();
     let span_size = span_extent(&p.track_starts, &p.track_sizes, start_lane, span);
     let mut item_geom = lanes_item_geometry(
         &p.geom,

@@ -540,12 +540,13 @@ fn notes_dropped_save_guards_are_caught() {
     let orig =
         std::fs::read_to_string(notes_dir.join("app.contract")).expect("read notes app.contract");
     let forma = std::fs::read_to_string(notes_dir.join("app.forma")).expect("read app.forma");
-    let full = "let loaded = not pending(detail) and not failed(detail) and detail.id == openId";
+    let full = "let loaded = !pending(detail) && !failed(detail) && detail.id == openId";
     assert!(orig.contains(full), "expected save guard line in apps/notes");
 
     let run_case = |label: &str, replacement: &str, reply: Option<(u16, u64)>| -> bool {
         let mutated = orig.replace(full, replacement);
-        let tmp = std::env::temp_dir().join(format!("exact3-1196-guard-{label}"));
+        let tmp =
+            std::env::temp_dir().join(format!("exact3-1196-guard-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         std::fs::write(tmp.join("app.contract"), mutated).unwrap();
@@ -587,19 +588,15 @@ fn notes_dropped_save_guards_are_caught() {
 
     // W1 mutants: dropping each guard lets an unsafe PATCH slip through.
     assert!(
-        run_case("drop-pending", "let loaded = not failed(detail)", None),
+        run_case("drop-pending", "let loaded = !failed(detail)", None),
         "dropping pending guard must be observable"
     );
     assert!(
-        run_case("drop-failed", "let loaded = not pending(detail)", Some((500, 1))),
+        run_case("drop-failed", "let loaded = !pending(detail)", Some((500, 1))),
         "dropping failed guard must be observable"
     );
     assert!(
-        run_case(
-            "drop-id-eq",
-            "let loaded = not pending(detail) and not failed(detail)",
-            Some((200, 99))
-        ),
+        run_case("drop-id-eq", "let loaded = !pending(detail) && !failed(detail)", Some((200, 99))),
         "dropping detail.id == openId guard must let wrong-id PATCH slip through"
     );
 }

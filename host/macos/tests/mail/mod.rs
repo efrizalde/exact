@@ -798,6 +798,7 @@ fn exercise_list_fixture(
     fixture: &str,
 ) -> tempfile::TempDir {
     let name = format!("List{case}");
+    let compact_toolbar = worker && matches!(case, "Search" | "Regions");
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
     fs::write(dir.join("app.contract"), contract).unwrap();
@@ -817,7 +818,7 @@ fn exercise_list_fixture(
         dir.join("app.json"),
         serde_json::json!({
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
-            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":case == "Search" && worker}}}
+            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
         })
         .to_string(),
     )

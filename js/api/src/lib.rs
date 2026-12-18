@@ -6,6 +6,8 @@
 //! `CallFailureKind::Unavailable` with structured diagnostic prefixes and typed turn records.
 #![forbid(unsafe_code)]
 
+mod grants;
+pub use grants::StatelessGrants;
 pub mod execution_mode;
 pub use execution_mode::{
     global_access, ExecutionMode, GlobalAccess, GlobalRule, SubtleCryptoGroup,
@@ -40,6 +42,8 @@ pub struct EngineConfig {
     pub freeze_intrinsics: bool,
     /// Optional agent seed for deterministic session-owned `crypto` randomness (`"typescript"` label).
     pub agent_seed: Option<u64>,
+    /// A host may further restrict the grants carried by the app.
+    pub grant_limit: Option<StatelessGrants>,
 }
 
 impl Default for EngineConfig {
@@ -51,6 +55,7 @@ impl Default for EngineConfig {
             disable_eval: true,
             freeze_intrinsics: true,
             agent_seed: None,
+            grant_limit: None,
         }
     }
 }
@@ -72,6 +77,13 @@ pub struct CompiledModule {
     pub name: String,
     pub format: BytecodeFormat,
     pub bytes: Vec<u8>,
+}
+
+impl CompiledModule {
+    pub fn with_grants(mut self, grants: StatelessGrants) -> Self {
+        grants.append_to(&mut self.bytes);
+        self
+    }
 }
 
 /// Typed containment or execution fault from a native JS engine.
@@ -211,6 +223,7 @@ pub struct CallOutcome {
     pub value_bytes: Vec<u8>,
     /// Number of randomness draws made during the call (marks device-dependent reads, E20/E1).
     pub entropy_draws: u64,
+    pub clock_reads: u64,
     /// Session-local console lines emitted during the call.
     pub console_lines: Vec<String>,
     /// Engine boundary crossings executed (counted cost law W10: 1 per call).
@@ -222,6 +235,7 @@ pub struct CallOutcome {
 pub struct CallRecord {
     pub source: String,
     pub entropy_draws: u64,
+    pub clock_reads: u64,
     pub console_lines: Vec<String>,
     pub fault: Option<RuntimeFault>,
     pub vm_retired: bool,
@@ -326,6 +340,7 @@ impl<E: JsEngine, F: FnMut(&EngineConfig) -> Result<E, RuntimeFault>> StatelessD
             self.records.push(CallRecord {
                 source: call.source.clone(),
                 entropy_draws: 0,
+                clock_reads: 0,
                 console_lines: Vec::new(),
                 fault: Some(fault.clone()),
                 vm_retired: false,
@@ -345,6 +360,7 @@ impl<E: JsEngine, F: FnMut(&EngineConfig) -> Result<E, RuntimeFault>> StatelessD
                     self.records.push(CallRecord {
                         source: call.source.clone(),
                         entropy_draws: 0,
+                        clock_reads: 0,
                         console_lines: Vec::new(),
                         fault: Some(fault.clone()),
                         vm_retired: true,
@@ -367,6 +383,7 @@ impl<E: JsEngine, F: FnMut(&EngineConfig) -> Result<E, RuntimeFault>> StatelessD
                 self.records.push(CallRecord {
                     source: call.source.clone(),
                     entropy_draws: outcome.entropy_draws,
+                    clock_reads: outcome.clock_reads,
                     console_lines: outcome.console_lines,
                     fault: None,
                     vm_retired: false,
@@ -385,6 +402,7 @@ impl<E: JsEngine, F: FnMut(&EngineConfig) -> Result<E, RuntimeFault>> StatelessD
                 self.records.push(CallRecord {
                     source: call.source.clone(),
                     entropy_draws: 0,
+                    clock_reads: 0,
                     console_lines: Vec::new(),
                     fault: Some(fault.clone()),
                     vm_retired: retired,

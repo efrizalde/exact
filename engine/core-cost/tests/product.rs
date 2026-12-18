@@ -145,7 +145,7 @@ fn object_crate(path: &str) -> Option<String> {
 #[cfg(target_os = "macos")]
 /// The platform's `time -l` report of one run: instructions retired by the whole process
 /// and its peak footprint, with what the launcher printed.
-fn timed(exe: &Path, args: &[&str]) -> (u64, u64, String) {
+fn timed(exe: &Path, args: &[&str]) -> (i64, i64, String) {
     let out = Command::new("/usr/bin/time")
         .arg("-l")
         .arg(exe)
@@ -154,7 +154,7 @@ fn timed(exe: &Path, args: &[&str]) -> (u64, u64, String) {
         .unwrap();
     assert!(out.status.success(), "{} failed", exe.display());
     let report = String::from_utf8_lossy(&out.stderr);
-    let field = |name: &str| -> u64 {
+    let field = |name: &str| -> i64 {
         let line = report.lines().find(|l| l.trim_end().ends_with(name));
         let line = line.unwrap_or_else(|| panic!("no {name} in {report}"));
         line.split_whitespace().next().unwrap().parse().unwrap()
@@ -185,19 +185,20 @@ fn launch(exe: &Path) -> serde_json::Value {
             continue;
         }
         let r: serde_json::Value = serde_json::from_str(printed.trim()).unwrap();
-        main.push(r["engine_instructions"].as_u64().unwrap());
-        ns.push(r["main_to_frame_ns"].as_u64().unwrap());
+        main.push(r["engine_instructions"].as_i64().unwrap());
+        ns.push(r["main_to_frame_ns"].as_i64().unwrap());
         whole.push(instructions);
         peak.push(footprint);
         base.push(empty);
         base_peak.push(empty_peak);
     }
-    let range = |mut v: Vec<u64>| {
+    let range = |mut v: Vec<i64>| {
         v.sort_unstable();
         serde_json::json!({"min": v[0], "median": v[v.len() / 2], "max": v[v.len() - 1]})
     };
-    let above: Vec<u64> = whole.iter().zip(&base).map(|(a, b)| a - b).collect();
-    let peak_above: Vec<u64> = peak.iter().zip(&base_peak).map(|(a, b)| a - b).collect();
+    // A noisy baseline can exceed its paired launch. Keep the signed difference.
+    let above: Vec<i64> = whole.iter().zip(&base).map(|(a, b)| a - b).collect();
+    let peak_above: Vec<i64> = peak.iter().zip(&base_peak).map(|(a, b)| a - b).collect();
     serde_json::json!({
         "main_to_frame_instructions": range(main),
         "main_to_frame_ns": range(ns),
@@ -331,6 +332,64 @@ fn a_step_held_by_both_products_is_refused_in_each() {
 }
 
 #[cfg(target_os = "macos")]
+const PRODUCTS: [(&str, &str, Option<&str>); 8] = [
+    ("exact-core-cost", "hello_core", Some("launch_core")),
+    ("exact-core-link", "product_flex", None),
+    ("exact-core-link", "product_scroll", None),
+    ("exact-core-cost", "rows_core", None),
+    ("exact-core-link", "product_state", None),
+    ("exact-core-link", "product_calls", None),
+    ("exact-core-cost", "notes_core", None),
+    ("exact-core-products", "adapter_hello", None),
+];
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "builds release products on arm64 macOS"]
+fn routes_and_window_rendering_follow_the_plan() {
+    let dir = workspace().join("target/core-cost");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    let list = ("exact-core-products", "adapter_list", None);
+    for (package, example, _) in PRODUCTS.into_iter().chain([list]) {
+        let (map, exe) = linked(package, example, &dir);
+        let map = std::fs::read(map).unwrap();
+        let map = String::from_utf8_lossy(&map);
+        let bytes = exe.metadata().unwrap().len();
+        // The linker can fold constant Sole callbacks into identical keyed-row
+        // methods. Count the two render methods, which only windows use.
+        let code = families_by(&map, |_, symbol| {
+            if symbol.contains("15exact_core_plan5state4list") {
+                if symbol.contains("4List6render") {
+                    return Some("List::render".into());
+                }
+                if symbol.contains("5Sites") && symbol.contains("4Sole6render") {
+                    return Some("Sites::render".into());
+                }
+            }
+            crate_of(symbol)
+        });
+        println!("{example}: {bytes} B");
+        for family in ROUTE_CODE
+            .into_iter()
+            .chain(["List::render", "Sites::render"])
+        {
+            let selected = if ROUTE_CODE.contains(&family) {
+                example == "notes_core"
+            } else {
+                example == "adapter_list"
+            };
+            let held = code.get(family).copied().unwrap_or_default();
+            println!("  {family}: {held} B");
+            if (held > 0) != selected {
+                failures.push(format!("{example}: {family} {held} B, selected {selected}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "builds and runs release products on arm64 macOS"]
 fn hello_and_text_free_products_on_both_engines() {
@@ -350,16 +409,7 @@ fn hello_and_text_free_products_on_both_engines() {
             "--examples",
         ]));
     let mut product_bytes = BTreeMap::new();
-    for (package, example, launcher) in [
-        ("exact-core-cost", "hello_core", Some("launch_core")),
-        ("exact-core-link", "product_flex", None),
-        ("exact-core-link", "product_scroll", None),
-        ("exact-core-cost", "rows_core", None),
-        ("exact-core-link", "product_state", None),
-        ("exact-core-link", "product_calls", None),
-        ("exact-core-cost", "notes_core", None),
-        ("exact-core-products", "adapter_hello", None),
-    ] {
+    for (package, example, launcher) in PRODUCTS {
         let (map, exe) = linked(package, example, &dir);
         let map = std::fs::read(map).unwrap();
         // A map can hold symbol names that are not UTF-8; their bytes still count.
@@ -382,6 +432,11 @@ fn hello_and_text_free_products_on_both_engines() {
             let refused = selected_refusals(example, &plan_of(example), &map);
             assert!(refused.is_empty(), "{refused:#?}");
             let own = own_code(&map);
+            if matches!(example, "hello_core" | "adapter_hello") {
+                for family in ["exact_layout_block", "exact_markdown"] {
+                    assert_eq!(own.get(family), None, "{example} links {family}");
+                }
+            }
             for family in ROUTE_CODE {
                 let held = own.get(family).is_some_and(|&b| b > 0);
                 assert_eq!(held, example == "notes_core", "{example}: {family}");

@@ -132,9 +132,24 @@ fn seeded_word_steps_match_rich_edit_at_grapheme_stops() -> Result<()> {
     let text = "今日は東京です".encode_utf16().collect::<Vec<_>>();
     let segmenter = japanese::segmenter("und")?;
     assert!(japanese::spans(&segmenter, &text)?.is_empty());
+    let block = "A\n今日は東京です\r\nB";
+    let chars = block.chars();
+    assert_eq!(japanese::prefix(chars.clone(), Some(&segmenter), 5), 5);
+    assert_eq!(japanese::prefix(chars.clone(), None, 500), 4);
+    assert_eq!(japanese::prefix(chars.clone().rev(), None, 500), 3);
+    assert_eq!(
+        japanese::prefix(chars.clone(), Some(&segmenter), 500),
+        chars.count()
+    );
+    assert_eq!(
+        japanese::prefix("あ".repeat(4097).chars(), Some(&segmenter), 4097),
+        4096
+    );
     let neutral = |language: &str| -> Result<bool> {
-        let segmenter = japanese::segmenter(language)?;
-        Ok(segmenter.ResolvedLanguage()? == "und")
+        Ok(matches!(
+            japanese::segmenter(language)?,
+            japanese::Rules::Neutral
+        ))
     };
     let chinese = neutral("zh-CN")?;
     let japanese = neutral("ja-JP")?;
@@ -469,7 +484,12 @@ fn seeded_word_counts_cross_whole_lines_like_individual_steps() -> Result<()> {
         "a".repeat(4500),
         rows.repeat(90)
     );
-    let single = at(&text, 0);
+    compare_counts(&text)?;
+    compare_counts(&kana_note().repeat(4))
+}
+
+fn compare_counts(text: &str) -> Result<()> {
+    let single = at(text, 0);
     let mut stops = vec![0];
     let end = text.encode_utf16().count();
     while *stops.last().unwrap() != end {
@@ -479,7 +499,7 @@ fn seeded_word_counts_cross_whole_lines_like_individual_steps() -> Result<()> {
         stops.push(next);
     }
     for first in [0, 1, stops.len() / 2, stops.len() - 2, stops.len() - 1] {
-        let store = at(&text, stops[first]);
+        let store = at(text, stops[first]);
         for n in [i32::MIN, -1601, -257, 257, 1601, i32::MAX] {
             for expand in [false, true] {
                 let last = stops.len() - 1 - usize::from(expand);

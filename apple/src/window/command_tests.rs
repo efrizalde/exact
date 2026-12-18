@@ -1,0 +1,81 @@
+use super::{host_command_wire, HostCommand};
+
+#[test]
+fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
+    let [x, y] = [23.5, -0.25].map(f32::to_bits);
+    let commands = [
+        HostCommand::Focus(9),
+        HostCommand::Share(Some(Box::new(exact_core_engine::ShareRequest {
+            origin: None,
+            title: String::new(),
+            text: "X".into(),
+            url: None,
+            pictures: Vec::new(),
+        }))),
+        HostCommand::ScrollBy(u32::MAX, [x, y]),
+        HostCommand::Blur,
+    ];
+    assert!(commands.into_iter().flat_map(host_command_wire).eq([
+        (2, 9),
+        (53, 0),
+        (12, b'X' as u32),
+        (15, 1),
+        (54, u32::MAX),
+        (55, x),
+        (56, y),
+        (3, 0),
+    ]));
+}
+
+#[test]
+fn an_opened_url_keeps_each_scalar_between_its_start_and_open_words() {
+    let commands = [
+        HostCommand::OpenUrl("a:é".into()),
+        HostCommand::OpenUrl(String::new()),
+        HostCommand::Blur,
+    ];
+    assert!(commands.into_iter().flat_map(host_command_wire).eq([
+        (57, 0),
+        (58, u32::from('a')),
+        (58, u32::from(':')),
+        (58, u32::from('é')),
+        (59, 0),
+        (57, 0),
+        (59, 0),
+        (3, 0),
+    ]));
+}
+
+#[test]
+fn replacements_keep_live_and_explicit_ranges_separate() {
+    use exact_core_engine::{ReplacementSelection, TextReplacement};
+    let commands = [
+        HostCommand::ReplaceText(
+            9,
+            Box::new(TextReplacement {
+                text: "🌊".into(),
+                range: None,
+                selection: ReplacementSelection::Preserve,
+            }),
+        ),
+        HostCommand::ReplaceText(
+            5,
+            Box::new(TextReplacement {
+                text: String::new(),
+                range: Some([0, 2]),
+                selection: ReplacementSelection::End,
+            }),
+        ),
+        HostCommand::Blur,
+    ];
+    assert!(commands.into_iter().flat_map(host_command_wire).eq([
+        (61, 9),
+        (64, u32::from('🌊')),
+        (65, 0),
+        (61, 5),
+        (62, 0),
+        (63, 2),
+        (65, 3),
+        (3, 0),
+    ]));
+}

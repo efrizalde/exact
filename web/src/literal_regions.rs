@@ -326,7 +326,7 @@ pub(crate) fn admitted(
     let rows = [
         ("publication", !census.development && !census.edit_only && census.paint.is_none()
             && census.pointer.css.is_empty() && plan.facts.viewport_bake.is_empty()
-            && census.scheme_cookie.is_none() && !tabs.enabled && tabs.authored.is_empty()),
+            && census.scheme_cookie.is_none() && tabs.script.is_none() && tabs.authored.is_empty()),
         ("routes", plan.routes.iter().filter(|r| !r.notfound).nth(1).is_some()
             && plan.routes.iter().all(route) && documents.len() == plan.routes.len()
             && plan.query_params.is_empty()

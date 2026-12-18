@@ -153,6 +153,7 @@ pub(super) fn env(term: EnvTerm, out: &mut String) {
     }
     out.push_str("env(");
     match term {
+        EnvTerm::InputPx => unreachable!("binding inputs exist only during linking"),
         EnvTerm::Inset(edge) => {
             out.push_str("safe-area-inset-");
             out.push_str(edge.name());

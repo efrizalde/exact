@@ -1,0 +1,8 @@
+{
+  "regions/gc3sbFmI4_tRRNDFwdNheA1ob13E0nqvp64xltANaqU.js": {
+    "brotli": 8898,
+    "file": "regions/gc3sbFmI4_tRRNDFwdNheA1ob13E0nqvp64xltANaqU.js",
+    "raw": 30539,
+    "reason": "The shared runtime checks the history entry before resuming a deferred traversal. Its route table carries the content hashes of both view modules."
+  }
+}

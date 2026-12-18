@@ -155,7 +155,7 @@ pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<St
 }
 
 pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<String, String> {
-    let mut out = String::from("exact_core_plan::Links {\n");
+    let mut out = String::from("{\n");
     let mut bodies = BTreeSet::new();
     if session {
         p.each_code(&mut |row| {
@@ -170,80 +170,89 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
         for bytes in bodies {
             exact_core_eval::lower(bytes)?;
         }
-        out.push_str(
-            "    body: exact_core_eval::lower,\n    opcodes: exact_core_eval::supports,\n",
-        );
+        out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: None, lower: exact_core_eval::lower },\n    opcodes: exact_core_eval::supports,\n");
         return Ok(out);
     }
     if bodies.len() > 4_096 || bodies.iter().map(|b| b.len()).sum::<usize>() > 262_144 {
         capped_bodies(&mut out, bodies)?;
     } else {
-        const MAX_BODY_PATTERNS: usize = 256;
-        const MAX_PATTERN_BYTES: usize = 256;
-        // Thousands of overlapping patterns exhaust rustc's pattern checker.
-        let indexed = bodies.len() > MAX_BODY_PATTERNS;
-        out.push_str(if indexed {
-            "    body: |wire| {\n        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
-        } else {
-            "    body: |wire| match wire {\n"
-        });
-        for bytes in bodies {
-            if indexed {
-                write!(out, "            (b\"{}\", ", bytes.escape_ascii()).unwrap();
-            } else if bytes.len() > MAX_PATTERN_BYTES {
-                // Slice patterns recurse once per byte. Compare long bodies in a guard.
-                let wire = bytes.escape_ascii();
-                write!(out, "        _ if wire == b\"{wire}\" => Ok((").unwrap();
-            } else {
-                write!(out, "        {bytes:?} => Ok((").unwrap();
-            }
-            exact_core_eval::write_linked_body(bytes, &mut out)?;
-            out.push_str(if indexed { "),\n" } else { ").to_vec()),\n" });
-        }
-        out.push_str(if indexed {
-            r#"        ];
-        match BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)) {
-            Ok(i) => Ok(BODIES[i].1.to_vec()),
-            Err(_) => Err("unlinked Contract body; regenerate the evaluator links".into()),
-        }
-    },
-"#
-        } else {
-            "        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n"
-        });
+        static_bodies(&mut out, bodies)?;
+        out.push_str("    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }\n");
+        out.push_str(BODY_LINK);
+        out.push_str("        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }\n");
     }
-    // A product's bodies are its admission of instructions.
-    out.push_str("    opcodes: |_| true,\n");
+    out.push_str("        Err(\"unlinked Contract body; regenerate the evaluator links\".into())\n    } },\n    opcodes: |_| true,\n");
     Ok(out)
+}
+
+const BODY_LINK: &str = "exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n";
+
+fn static_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String> {
+    // Thousands of overlapping patterns exhaust rustc's pattern checker.
+    let indexed = bodies.len() > 256;
+    out.push_str("    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n");
+    out.push_str(if indexed {
+        "        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
+    } else {
+        "        match wire {\n"
+    });
+    for bytes in bodies {
+        if indexed {
+            write!(out, "            (b\"{}\", ", bytes.escape_ascii()).unwrap();
+        } else if bytes.len() > 256 {
+            // Slice patterns recurse once per byte. Compare long bodies in a guard.
+            write!(
+                out,
+                "        _ if wire == b\"{}\" => Some(",
+                bytes.escape_ascii()
+            )
+            .unwrap();
+        } else {
+            write!(out, "        {bytes:?} => Some(").unwrap();
+        }
+        exact_core_eval::write_linked_body(bytes, out)?;
+        out.push_str("),\n");
+    }
+    out.push_str(if indexed {
+        r#"        ];
+        BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)).ok().map(|i| BODIES[i].1)
+    }
+"#
+    } else {
+        "        _ => None,\n        }\n    }\n"
+    });
+    Ok(())
 }
 
 /// Large products keep one reference per handler instead of one per instruction.
 /// Check membership before decoding so even a valid foreign operand is refused.
 fn capped_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String> {
     let mut handlers = BTreeSet::new();
-    out.push_str("    body: |wire| {\n        static BODIES: &[&[u8]] = &[\n");
-    for bytes in bodies {
+    for bytes in &bodies {
         exact_core_eval::resolve_symbols(bytes, |op, call, name| {
             handlers.insert((op as u8, call.map(|f| f as u8), name));
         })?;
-        writeln!(out, "            b\"{}\",", bytes.escape_ascii()).unwrap();
     }
+    let exact_core::vm::bodies::Index {
+        directory,
+        data,
+        hashed,
+    } = exact_core::vm::bodies::encode(&bodies)?;
+    writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains::<{hashed}>(&{directory:?}, b\"{}\", wire)\n    }}", data.escape_ascii()).unwrap();
+    out.push_str(BODY_LINK);
     out.push_str(
-        r#"        ];
-        if BODIES.binary_search(&wire).is_err() {
-            return Err("unlinked Contract body; regenerate the evaluator links".into());
-        }
-        exact_core_eval::lower_linked(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {
+        r#"        if admits_body(wire) {
+            return exact_core_eval::lower_linked(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {
 "#,
     );
     for (op, call, name) in handlers {
         writeln!(
             out,
-            "            ({op}, {call:?}) => Some(exact_core_eval::{name}),"
+            "                ({op}, {call:?}) => Some(exact_core_eval::{name}),"
         )
         .unwrap();
     }
-    out.push_str("            _ => None,\n        })\n    },\n");
+    out.push_str("                _ => None,\n            });\n        }\n");
     Ok(())
 }
 
@@ -368,6 +377,106 @@ pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
     )
 }
 
+pub struct AndroidStyleRefusal {
+    pub key: String,
+    pub message: String,
+    pub repair: String,
+    pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
+}
+
+/// The canvas receives final translations and opacity, and the width and colour of each edge.
+pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefusal> {
+    use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
+    use exact_kernel_style::StyleId;
+    use exact_motion::{Property, Transitions};
+    use std::collections::BTreeMap;
+
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Gap {
+        Transition(Property),
+        OpenTransition,
+        BorderPattern,
+    }
+
+    let mut gaps = BTreeMap::<Gap, BTreeSet<_>>::new();
+    for (index, b) in p.bindings.iter().enumerate() {
+        if b.kind != exact_plan::BindingKind::Style {
+            continue;
+        }
+        let site = AdmissionSite::Binding(BindingsId(index as u32));
+        if b.id == StyleId::Transition as u16 {
+            let known = binding_closed_values(p, &b, |value| {
+                let rows = Transitions::parse(transition_text(&value)?).ok()?;
+                for property in [Property::Translate, Property::Opacity] {
+                    if rows.matching(property).is_some_and(|row| row.starts()) {
+                        gaps.entry(Gap::Transition(property))
+                            .or_default()
+                            .insert(site);
+                    }
+                }
+                Some(())
+            });
+            if known.is_none() {
+                gaps.entry(Gap::OpenTransition).or_default().insert(site);
+            }
+        } else if super::predicates::border_pattern(p, &b) {
+            gaps.entry(Gap::BorderPattern).or_default().insert(site);
+        }
+    }
+    gaps.into_iter().map(|(gap, sites)| {
+        let (key, message, repair) = match gap {
+            Gap::Transition(property) => {
+                let name = property.name();
+                (
+                    format!("host.android.transition.{name}"),
+                    format!("Android cannot animate `{name}` with `transition`."),
+                    format!("Omit `transition` for an immediate `{name}` change. For a scale animation, keep only the `scale` entry."),
+                )
+            }
+            Gap::OpenTransition => (
+                "host.android.transition".into(),
+                "Android cannot check every property in this transition.".into(),
+                "Use a literal scale transition or omit `transition`.".into(),
+            ),
+            Gap::BorderPattern => (
+                "host.android.border-pattern".into(),
+                "Android draws dashed and dotted borders as solid lines.".into(),
+                "Use `solid` for the border style or `none` to hide the border.".into(),
+            ),
+        };
+        AndroidStyleRefusal { key, message, repair, sites }
+    })
+}
+
+#[test]
+fn android_links_refuse_missing_canvas_effects() {
+    let canvas = Some(NativeTarget {
+        host: AdmissionHost::AndroidCanvas,
+        scene_admission: None,
+    });
+    for (style, reason) in [
+        (r#"transition="translate -exact-spring()""#, "translate"),
+        (r#"transition="all 1s, translate 0s""#, "opacity"),
+        (r#"transition=(on ? "opacity 2s" : "none")"#, "opacity"),
+        ("transition=timing", "literal"),
+        (r#"border-right-style="dashed""#, "solid"),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state on = false
+  state timing = "none"
+  action update(value: string):
+    timing = value
+  view:
+    view {style}
+"#
+        ))
+        .unwrap();
+        let message = require_presenters(&plan, canvas).expect_err(style);
+        assert!(message.contains(reason), "{style} received {message}");
+    }
+}
+
 /// Check that the selected native target can present every admitted style and control.
 pub(super) fn require_presenters(
     p: &Plan,
@@ -380,8 +489,13 @@ pub(super) fn require_presenters(
     if scene.is_none() && super::plan_uses_gradient(p) {
         return Err("linear backgrounds require a native LinearGradient presenter".into());
     }
-    // The metric column alone cannot supply a transform presenter.
     let host = native_target.map(|t| t.host);
+    if host == Some(AdmissionHost::AndroidCanvas) {
+        if let Some(issue) = android_style_refusals(p).next() {
+            return Err(format!("{} {}", issue.message, issue.repair));
+        }
+    }
+    // The metric column alone cannot supply a transform presenter.
     let presents_rotation = match host {
         Some(AdmissionHost::UIKit | AdmissionHost::AppKit) => scene.is_some(),
         Some(AdmissionHost::AndroidCanvas) => true,

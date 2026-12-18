@@ -247,3 +247,45 @@ internal fun testNativeViewAndVideoGeometryProjectionParity() {
         "opaque pointer-events:auto child inside pointer-events:none parent still occludes",
     )
 }
+
+internal fun testFieldReveal() {
+    val scene = SceneState()
+    fun port(id: Int, height: Float) = SceneNode(id).also {
+        it.flags = FLAG_SCROLLS
+        it.height = height
+        it.contentHeight = 700f
+        scene.nodes[id] = it
+    }
+    val outer = port(1, 700f)
+    val inner = port(2, 600f).apply {
+        parentId = 1
+        y = 100f
+    }
+    val field = SceneNode(3).apply {
+        kind = KIND_FIELD
+        parentId = 2
+        width = 240f
+        y = 540f
+        height = 40f
+    }
+    scene.nodes[3] = field
+    val focus = FieldFocus(3, field.generation)
+    fun reveal(): Boolean {
+        scene.revision++
+        return focus.reveal(scene, 0) { node, y -> node.moveScroll(node.scrollX, y) }
+    }
+    check(!reveal())
+    inner.height = 300f
+    outer.height = 380f
+    check(reveal())
+    requireHybridEquals(280f, inner.scrollY, "inner viewport reveals the bottom edge")
+    requireHybridEquals(20f, outer.scrollY, "outer viewport uses the new inner offset")
+
+    inner.scrollY = 32f
+    check(!reveal() && inner.scrollY == 32f)
+    inner.height = 280f
+    check(reveal() && inner.scrollY == 300f)
+    field.generation++
+    inner.height = 260f
+    check(!reveal() && inner.scrollY == 300f)
+}

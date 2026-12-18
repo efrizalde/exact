@@ -14,7 +14,8 @@ use crate::{
 };
 use std::fmt::Write;
 
-const VOID: [&str; 4] = ["br", "img", "link", "meta"];
+pub const BEFORE_CLASS: &str = "exact-before-";
+const VOID: [&str; 5] = ["br", "img", "input", "link", "meta"];
 
 /// The URL path the reading of `path` is served at, beside the original so
 /// that relative references resolve the same.
@@ -67,7 +68,7 @@ pub fn html(doc: &Document<'_>, styles: &Styles) -> String {
         if let Some(css) = bs {
             write!(
                 extra_style,
-                ".exact-before-{idx}::before{{content:'';{css}}}"
+                ".{BEFORE_CLASS}{idx}::before{{content:'';{css}}}"
             )
             .unwrap();
         }
@@ -111,7 +112,7 @@ fn element(doc: &Document<'_>, styles: &Styles, extra_style: &str, index: usize,
             wrote_class = true;
             write!(
                 out,
-                " class=\"{} exact-before-{index}\"",
+                " class=\"{} {BEFORE_CLASS}{index}\"",
                 escape(value, true)
             )
             .unwrap();
@@ -120,7 +121,7 @@ fn element(doc: &Document<'_>, styles: &Styles, extra_style: &str, index: usize,
         }
     }
     if has_before && !wrote_class {
-        write!(out, " class=\"exact-before-{index}\"").unwrap();
+        write!(out, " class=\"{BEFORE_CLASS}{index}\"").unwrap();
     }
     if !styles.elements[index].is_empty() {
         write!(out, " style=\"{}\"", escape(&styles.elements[index], true)).unwrap();

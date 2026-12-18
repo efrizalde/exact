@@ -379,6 +379,7 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
 pub fn eval_font_ops(
     ops: &[MathOp],
     root: u16,
+    input_px: f64,
     viewport: [f32; 2],
     root_font: f32,
     parent: f32,
@@ -389,6 +390,7 @@ pub fn eval_font_ops(
     };
     let reads = Cell::new(FontCalculation::default());
     let env = MathEnv {
+        input_px,
         root_font,
         font: Some((parent, &reads)),
         ..MathEnv::from(&document)
@@ -404,12 +406,13 @@ impl MathTable {
     pub fn font(
         &self,
         id: u32,
+        input_px: f64,
         viewport: [f32; 2],
         root_font: f32,
         parent: f32,
     ) -> Option<FontCalculation> {
         let root = *self.roots.get(id.checked_sub(1)? as usize)?;
-        eval_font_ops(self.ops, root, viewport, root_font, parent)
+        eval_font_ops(self.ops, root, input_px, viewport, root_font, parent)
     }
 }
 

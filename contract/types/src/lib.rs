@@ -48,6 +48,7 @@ mod literals;
 mod match_arms;
 mod media;
 mod mutations;
+pub mod native_view;
 mod owned;
 mod pages;
 pub use pages::page_status;
@@ -218,6 +219,7 @@ pub struct Shapes {
     /// The native modules' sends that answer nothing, by program-unique
     /// name: a statement naming one sends it (LLP 1133.004 D5).
     pub effects: std::collections::BTreeSet<String>,
+    view_events: BTreeMap<String, contract_syntax::ViewEvents>,
     /// Where `x.length` reads a record's field (`lists::LengthReads`).
     pub(crate) lengths: Arc<std::sync::Mutex<lists::LengthReads>>,
     /// Nominal shape resolved for each `base with { ... }` span (`records::RecordUpdateShapes`).
@@ -1130,6 +1132,7 @@ pub fn check_declarations(
 ) -> Result<Shapes, TypeError> {
     let mut shapes = Shapes {
         strings,
+        view_events: file.view_events.clone(),
         track_list_maxima: list_maximum::declared_in(file),
         ..Shapes::default()
     };
@@ -1390,8 +1393,12 @@ fn check_with_sites(
     // Each component's calls of its own actions, expanded in its own scope
     // before any body is checked (LLP 1089 D7): a child's body holds them.
     let (called, refused) = contract_syntax::inline::calls::expand_file(file);
-    for e in refused {
-        sink.push(TypeError::new(e.id, e.message, e.span));
+    if !refused.is_empty() {
+        for e in refused {
+            sink.push(TypeError::new(e.id, e.message, e.span));
+        }
+        // Unexpanded action calls still look like unknown host commands.
+        return (Err(sink.errors), sink.holes);
     }
     vnext::check_children(&called, &mut types, &mut sink);
     // The root is checked against its inlined view, so a handler's real call

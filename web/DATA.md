@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Data on the web
 
 ## Data layers and `app.ts`
@@ -35,7 +37,7 @@ Move each authenticated write from the old `answer` dispatcher to a declared HTT
 
 A keyed read can use a declared HTTP source or a pure TypeScript export. Members retain their identity across reordering. Removing a key releases that member, and a late answer cannot replace a value after the key returns. File access and native operations need their own host capabilities.
 
-A web action can keep `copyText(value)` when `app.json` declares the `clipboard.write` grant. See [Copy text on the web](../contract/reference/docs/recipes/native-module.md#copy-text-on-the-web).
+A web action can keep `copyText(value)` when `app.json` declares the `clipboard.write` grant.
 
 Use `openURL(url)` to open a new tab or `share(title=, text=, url=)` to ask the browser to share a link. Both need an active user gesture. URLs must use HTTP or HTTPS, or start with a single `/`. The web host rejects credentials in URLs, file shares, and completion handlers for `openURL`.
 
@@ -63,33 +65,29 @@ Run `exact check web app.contract --json` in the app directory before porting a 
 | Android | Refused | Refused |
 | iOS | Qualification build only | Admitted by the account build |
 | macOS | Admitted by the native host | Refused |
+| Linux | Admitted by the native host | Admitted by the account build |
 
-The [web publication census](src/census_tests.rs) tracks the missing origin collection port. [LLP 1172.026.006](../llp/1172.026.006-the-first-collection-an-app-reaches.spec.md) describes the native port. Until the publisher carries it, a static build stops at the collection declaration.
+A static web build cannot open a collection. Both `exact check web` and `exact --static-web build` report `web.input-invalid` at the collection's declaration, and the build publishes no site.
 
-For a small preference or draft, declare a root slot such as `state draft = "" persist`. Its default storage key includes the plan digest and its JSON save limit is 65,536 UTF-16 code units. To carry it across publications on the same origin, list `"draft": {}` in `web_settings.slots` and keep the namespace, version and slot name stable. To keep a choice in the current tab across reloads, use `"draft": {"scope": "window"}`. This reads and writes sessionStorage, including any legacy key. Each stable value must fit in 16 KiB of UTF-8 JSON. Both forms support scalars, optional scalars and scalar lists. An accepted turn saves a slot only when its value differs from the value the page loaded or last saved, so a page that changes one slot leaves the other slots as another tab saved them. A failed save is tried again on the next accepted turn. See [Sharing browser settings across publications](../contract/reference/docs/recipes/persisted-setting.md#sharing-browser-settings-across-publications).
+For a small preference or draft, declare a root slot such as `state draft = "" persist`. Its default storage key includes the plan digest and its JSON save limit is 65,536 UTF-16 code units. To carry it across publications on the same origin, list `"draft": {}` in `web_settings.slots` and keep the namespace, version and slot name stable. To keep a choice in the current tab across reloads, use `"draft": {"scope": "window"}`. This reads and writes sessionStorage, including any legacy key. Each stable value must fit in 16 KiB of UTF-8 JSON. Both forms support scalars, optional scalars and scalar lists. An accepted turn saves a slot only when its value differs from the value the page loaded or last saved, so a page that changes one slot leaves the other slots as another tab saved them. A failed save is tried again on the next accepted turn.
 
-For an offline web editor with thousands of records, store rows in IndexedDB from an app-owned view. Declare the view tag (for example, `"modules": ["diary-editor"]`) in `app.json` and mount `diary-editor` in Contract. Implement the view in `modules/web/index.js` and keep shared calculations in pure TypeScript. The [app-owned view example](src/modules.rs#L561-L601) shows the module exports, Contract props and message handler.
-
-Open a database with a stable app-specific name and create an object store with `keyPath: "id"` during its version upgrade. Read an entry with `get(id)`. Save an insert or edit with `put(record)` in a `readwrite` transaction, keeping the same ID on edits. Report success when the transaction completes, surface open or transaction failures to the editor, and close the database when the view is destroyed. The same browser profile and serving origin can reopen those rows after publication. The view owns schema upgrades. If it syncs edits, store each pending edit with its retry ID and reuse that ID on retry. Local writes work offline once the page has loaded. An offline launch also needs a cached page and assets.
-
-#### Signed-out Notes on the web
-
-**Blocked on web support for one local collection.** The first milestone is to run [the local Notes fixture](../apps/notes/fixtures/local/app.contract) unchanged while signed out. The storage backend is still open. Account storage, multiple collections and aggregate queries are separate work.
-
-In a clean copy of `apps/notes/fixtures/local`, run both commands with a fresh output path.
-
-```sh
-exact check web app.contract --json
-exact --static-web build . --out ../site
+```json
+{
+  "web_settings": {
+    "version": 1,
+    "slots": {
+      "draft": {},
+      "units": { "from": [{ "key": "editor:prefs", "path": ["units"] }] }
+    }
+  }
+}
 ```
 
-Today both commands report `web.input-invalid` at the `notes` declaration and the build writes no site. Use the following checks to track the port.
+`namespace` defaults to the app's `app.id`. Each slot names a root state declared `persist`. A `from` entry imports a value that an older page saved under another key, and its `path` selects a field of that JSON value.
 
-- [ ] Both commands succeed. Serve the published site in a fresh browser profile.
-- [ ] Add two notes with distinct titles. Verify that the newer note appears first and record both IDs.
-- [ ] Edit and save the older note. Verify that it moves to the top by `updatedAt desc`, retains its ID and leaves exactly two notes.
-- [ ] Reload on the same origin. Verify both IDs, the edited title and the order.
-- [ ] Serve a second publication with a changed plan digest on the same origin. Reopen it in the same profile without clearing storage and verify the same two notes and order.
+For an offline web editor with thousands of records, store rows in IndexedDB from an app-owned view. Declare the view tag (for example, `"modules": ["diary-editor"]`) in `app.json` and mount `diary-editor` in Contract. Implement the view in `modules/web/index.js` and keep shared calculations in pure TypeScript. The module exports `abi = 1` and the functions `create`, `setProps` and `destroy`.
+
+Open a database with a stable app-specific name and create an object store with `keyPath: "id"` during its version upgrade. Read an entry with `get(id)`. Save an insert or edit with `put(record)` in a `readwrite` transaction, keeping the same ID on edits. Report success when the transaction completes, surface open or transaction failures to the editor, and close the database when the view is destroyed. The same browser profile and serving origin can reopen those rows after publication. The view owns schema upgrades. If it syncs edits, store each pending edit with its retry ID and reuse that ID on retry. Local writes work offline once the page has loaded. An offline launch also needs a cached page and assets.
 
 ### Reads and saves in a routed form
 

@@ -278,6 +278,7 @@ test('form work follows its inputs at eight and sixty-four retained bindings', a
   for (const {size, helper, html} of cases.work) {
     const readings = await countWork(html);
     console.info(`${helper}, ${size} retained bindings: ${JSON.stringify(readings)}`);
+    if (helper === 'no slice') expect(readings.enter.counts.slice).toBe(0);
     const failures = Object.entries(readings).flatMap(([op, reading]) => excessWork(op, reading.counts));
     expect(failures, failures.join('\n')).toEqual([]);
     const counts = Object.fromEntries(Object.entries(readings).map(([op, reading]) => [op, reading.counts]));

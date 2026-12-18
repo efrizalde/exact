@@ -1,4 +1,5 @@
 //! Project the scene into GTK widgets. Signal closures are bound to one shown target.
+pub(super) mod aim;
 use super::*;
 use exact_scene::{state, Role};
 use gtk4::{
@@ -9,6 +10,80 @@ use std::fmt::Write;
 
 #[cfg(feature = "glass-trial")]
 mod glass;
+
+pub(super) struct DialogSlot {
+    root: gtk4::Overlay,
+    widgets: std::cell::OnceCell<DialogWidgets>,
+}
+
+pub(super) struct DialogWidgets {
+    pub card: gtk4::Frame,
+    pub content: gtk4::Overlay,
+    popup: Fixed,
+}
+
+impl DialogSlot {
+    pub(super) fn new(root: &gtk4::Overlay) -> Self {
+        Self {
+            root: root.clone(),
+            widgets: Default::default(),
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.widgets.get().is_some_and(|d| d.card.get_visible())
+    }
+
+    pub(super) fn popup(&self) -> &Fixed {
+        &self.widgets.get().expect("modal frame").popup
+    }
+
+    pub(super) fn display(&self, page: &ScrolledWindow, visible: bool) -> Option<&DialogWidgets> {
+        let dialog = if visible {
+            self.widgets.get_or_init(|| {
+                let popup = Fixed::new();
+                let content = dialog_content(&popup);
+                let card = gtk4::Frame::builder()
+                    .accessible_role(Ar::Dialog)
+                    .child(&content)
+                    .visible(false)
+                    .halign(gtk4::Align::Center)
+                    .valign(gtk4::Align::Center)
+                    .build();
+                card.add_css_class("background");
+                self.root.add_overlay(&card);
+                // Menus and notices can already be above the page.
+                card.insert_after(&self.root, Some(page));
+                DialogWidgets {
+                    card,
+                    content,
+                    popup,
+                }
+            })
+        } else {
+            self.widgets.get()?
+        };
+        // A hidden parent must not prevent dismissal.
+        if dialog.card.get_visible() != visible {
+            dialog.card.set_visible(visible);
+            page.set_sensitive(!visible);
+            page.update_state(&[State::Hidden(visible)]);
+        }
+        visible.then_some(dialog)
+    }
+}
+
+// GtkFixed measures wrapped labels at their minimum width. The worker
+// already sized the dialog using the line breaks at the displayed width.
+pub(super) fn dialog_content(popup: &Fixed) -> gtk4::Overlay {
+    let content = gtk4::Overlay::new();
+    content.add_overlay(popup);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content
+}
 
 pub(super) fn wheel_step(
     shift: i32,
@@ -212,6 +287,29 @@ fn push_fill(css: &mut String, kind: Kind, rgba: u32) {
     }
 }
 
+// Insets keep GTK from adding border widths to the engine's allocation.
+fn push_insets(css: &mut String, p: &exact_scene::Paint) {
+    let start = css.len();
+    for (x, y, colour) in [
+        (0., p.top, p.top_light),
+        (-p.right, 0., p.right_light),
+        (0., -p.bottom, p.bottom_light),
+        (p.left, 0., p.left_light),
+    ] {
+        if (x != 0. || y != 0.) && colour & 255 != 0 {
+            let prefix = if css.len() == start {
+                "box-shadow: "
+            } else {
+                ", "
+            };
+            write!(css, "{prefix}inset {x}px {y}px 0 #{colour:08x}").unwrap();
+        }
+    }
+    if css.len() != start {
+        css.push(';');
+    }
+}
+
 pub(super) struct Native {
     #[cfg(feature = "providers")]
     pub child: Option<views::Mount>,
@@ -233,6 +331,8 @@ pub(super) struct Native {
     drawing: raster::Drawing,
     pub pose: Option<Rc<Cell<photo::Pose>>>,
     pub menu: Option<Box<layers::Command>>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub link: Option<std::sync::Arc<origin::links::Link>>,
     handle: Option<Box<height::Mount>>,
     dataset: Option<String>,
     kind: Kind,
@@ -549,11 +649,26 @@ pub(super) fn restack<'a>(
 ) {
     for gone in retired {
         editors.fields.borrow_mut().remove(gone);
-        if gone.parent().as_ref() == Some(root.upcast_ref()) {
+        let parent = gone.parent();
+        if parent.as_ref() == Some(root.upcast_ref()) {
             root.remove_overlay(gone);
             continue;
         }
-        if let Some(parent) = gone.parent().and_then(|w| w.downcast::<Fixed>().ok()) {
+        if let Some(parent) = parent.and_downcast::<Fixed>() {
+            // GTK picks a new pointer target when the old widget unmaps. Give the
+            // replacement its bounds first, unless a press is already in progress.
+            let flags = gone.state_flags();
+            if flags.contains(gtk4::StateFlags::PRELIGHT)
+                && !flags.contains(gtk4::StateFlags::ACTIVE)
+                && siblings.contains_key(&parent)
+            {
+                parent.layout_manager().unwrap().allocate(
+                    &parent,
+                    parent.width(),
+                    parent.height(),
+                    parent.baseline(),
+                );
+            }
             parent.remove(gone);
         }
     }
@@ -569,74 +684,39 @@ pub(super) fn restack<'a>(
     }
 }
 
-// Clearing a selection releases PRIMARY on X11. A delayed loss of
-// ownership can then erase the restored selection. Move both ends to
-// the replacement before removing the original text.
-fn replace_entry(field: &Entry, source: &str) {
-    let Some(text) = field.delegate().filter(|text| text.is_focus()) else {
-        field.set_text(source);
-        return;
-    };
-    let cursor = text.position();
-    let anchor = text.selection_bound();
-    if anchor != cursor {
-        let buffer = field.buffer();
-        let old = buffer.length();
-        // The two strings may exceed GTK's entry buffer limit together.
-        let inserted = buffer.insert_text(old, source);
-        if usize::from(inserted) == source.chars().count() {
-            let shift = |i: i32| i32::from(old) + i.min(i32::from(inserted));
-            field.select_region(shift(anchor), shift(cursor));
-            buffer.delete_text(0, Some(old));
-            return;
-        }
-    }
-    field.set_text(source);
-    let end = i32::from(field.text_length());
-    field.select_region(anchor.min(end), cursor.min(end));
-}
-
-pub(super) fn replace_text(field: &TextView, source: &str) {
-    let buffer = field.buffer();
-    if !field.is_focus() || !field.is_editable() {
-        buffer.set_text(source);
-        return;
-    }
-    let cursor = buffer.cursor_position();
-    let anchor = buffer.iter_at_mark(&buffer.selection_bound()).offset();
-    if cursor == anchor {
-        buffer.set_text(source);
-        buffer.place_cursor(&buffer.iter_at_offset(cursor.min(buffer.char_count())));
-        return;
-    }
-    let old = buffer.char_count();
-    buffer.begin_irreversible_action();
-    buffer.insert(&mut buffer.end_iter(), source);
-    let length = buffer.char_count() - old;
-    let shift = |i: i32| buffer.iter_at_offset(old + i.min(length));
-    buffer.select_range(&shift(cursor), &shift(anchor));
-    buffer.delete(&mut buffer.start_iter(), &mut buffer.iter_at_offset(old));
-    buffer.end_irreversible_action();
-}
+mod content;
+mod hints;
+use content::replace_entry;
+pub(super) use content::replace_text;
+#[cfg(feature = "commands")]
+pub(super) mod history;
 
 struct FieldEdit {
     target: Target,
+    serial: Rc<Cell<u64>>,
+    input: Sender<Action>,
     focus_serial: Cell<u64>,
     sent: Cell<u64>,
     marked: Cell<bool>,
     settling: Cell<bool>,
     deferred: Cell<bool>,
+    #[cfg(feature = "commands")]
+    selection: Cell<u64>,
 }
 
 impl FieldEdit {
-    fn new(target: Target) -> Rc<Self> {
+    fn new(target: Target, serial: Rc<Cell<u64>>, input: Sender<Action>) -> Rc<Self> {
         Rc::new(Self {
             target,
+            serial,
+            input,
             focus_serial: Cell::default(),
             sent: Cell::default(),
             marked: Cell::default(),
             settling: Cell::default(),
             deferred: Cell::default(),
+            #[cfg(feature = "commands")]
+            selection: Cell::default(),
         })
     }
 
@@ -646,27 +726,51 @@ impl FieldEdit {
         field: &Widget,
         applying: Rc<Cell<bool>>,
     ) -> impl Fn(&str) + 'static {
+        let area = field.downcast_ref::<TextView>().map(|v| v.downgrade());
         let preedit = scroll::watch_caret(field, applying);
         let weak = Rc::downgrade(self);
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
             preedit(!text.is_empty());
-            let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
-            if !ended || edit.settling.replace(true) {
+            #[cfg(feature = "commands")]
+            history::invalidate(&edit);
+            let active = !text.is_empty();
+            if edit.marked.replace(active) == active {
+                return;
+            }
+            if active {
+                if let Some(view) = area.as_ref().and_then(|v| v.upgrade()) {
+                    view.queue_draw();
+                }
+                return;
+            }
+            if edit.settling.replace(true) {
                 return;
             }
             // GTK can clear the preedit before delivering the committed text.
             // Let that edit enter the queue first. Never replay a saved string.
+            let area = area.clone();
             let weak = weak.clone();
             let input = input.clone();
             glib::idle_add_local_once(move || {
                 let Some(edit) = weak.upgrade() else { return };
                 edit.settling.set(false);
+                if let Some(view) = area.and_then(|v| v.upgrade()) {
+                    view.queue_draw();
+                }
                 if !edit.marked.get() && edit.deferred.take() {
                     let _ = input.send(Action::RefreshField(edit.target));
                 }
             });
         }
+    }
+
+    fn publish(&self, text: String) {
+        let n = self.serial.get() + 1;
+        self.serial.set(n);
+        self.sent.set(n);
+        self.deferred.set(false);
+        let _ = self.input.send(Action::Edit(self.target, n, text));
     }
 
     fn ready(&self, ack: u64, differs: impl FnOnce() -> bool) -> bool {
@@ -693,6 +797,8 @@ pub(super) struct Editors {
 impl Editors {
     pub fn register(&self, native: &Native) {
         if let Some(edit) = &native.edit {
+            #[cfg(feature = "commands")]
+            history::watch(native, edit);
             self.fields
                 .borrow_mut()
                 .insert(native.widget.clone(), Rc::downgrade(edit));
@@ -768,6 +874,10 @@ impl Native {
     }
 
     pub fn reusable(&self, c: &Control) -> bool {
+        #[cfg(all(feature = "commands", feature = "origin"))]
+        if self.link != c.link {
+            return false;
+        }
         #[cfg(feature = "providers")]
         if let Some(child) = &self.child {
             return self.parent == c.parent
@@ -802,24 +912,20 @@ impl Native {
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
         let applying = Rc::new(Cell::new(false));
-        let edit = (c.kind == Kind::Field).then(|| FieldEdit::new(c.target));
+        let edit =
+            (c.kind == Kind::Field).then(|| FieldEdit::new(c.target, serial.clone(), tx.clone()));
         let target = c.target;
         let motion = tx.clone();
         let advance = Rc::new(Cell::new(false));
         let guard = applying.clone();
         let weak = edit.as_ref().map(Rc::downgrade);
-        let input = tx.clone();
-        let drag = (tx.clone(), serial.clone());
+        let drag = (tx.clone(), serial);
         let changed = move |text| {
             if !guard.get() {
                 let Some(edit) = weak.as_ref().and_then(std::rc::Weak::upgrade) else {
                     return;
                 };
-                let n = serial.get() + 1;
-                serial.set(n);
-                edit.sent.set(n);
-                edit.deferred.set(false);
-                let _ = input.send(Action::Edit(target, n, text));
+                edit.publish(text);
             }
         };
         let scroll = c
@@ -881,13 +987,7 @@ impl Native {
             }
             Kind::Scroll => scroll.as_ref().unwrap().window.clone().upcast(),
             Kind::Field if c.multiline => {
-                let field = TextView::builder()
-                    .wrap_mode(gtk4::WrapMode::WordChar)
-                    .accepts_tab(false)
-                    .top_margin(6)
-                    .left_margin(8)
-                    .right_margin(8)
-                    .build();
+                let field = hints::new();
                 let observe = edit.as_ref().unwrap().observe(
                     tx.clone(),
                     field.upcast_ref(),
@@ -985,7 +1085,13 @@ impl Native {
                     selection_keys(&button);
                 }
                 let menu = c.menu.clone();
-                button.connect_clicked(move |_| {
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                let link = c.link.clone();
+                button.connect_clicked(move |_button| {
+                    #[cfg(all(feature = "commands", feature = "origin"))]
+                    if let Some(link) = &link {
+                        return link.activate(_button, target, &tx);
+                    }
                     let action = match &menu {
                         Some(cmd) => Action::Menu(target, cmd.clone()),
                         None => Action::Press(target),
@@ -1041,6 +1147,8 @@ impl Native {
                 .cloned(),
             kind: c.kind,
             menu: c.menu.clone(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            link: c.link.clone(),
             role: c.role,
             pressed_state: false,
             expanded_state: false,
@@ -1148,21 +1256,7 @@ impl Native {
                 )
                 .unwrap();
             }
-            // Insets keep GTK from adding border widths to the engine's allocation.
-            let mut shadows = Vec::new();
-            for (x, y, colour) in [
-                (0., p.top, p.top_light),
-                (-p.right, 0., p.right_light),
-                (0., -p.bottom, p.bottom_light),
-                (p.left, 0., p.left_light),
-            ] {
-                if (x != 0. || y != 0.) && colour & 255 != 0 {
-                    shadows.push(format!("inset {x}px {y}px 0 #{colour:08x}"));
-                }
-            }
-            if !shadows.is_empty() {
-                write!(properties, "box-shadow: {};", shadows.join(", ")).unwrap();
-            }
+            push_insets(&mut properties, &p);
         }
         self.background.apply(w, properties);
         w.set_sensitive(c.enabled);
@@ -1292,6 +1386,8 @@ impl Native {
             let differs = || field.text().as_str() != c.title;
             if edit.ready(ack, differs) && differs() {
                 self.applying.set(true);
+                #[cfg(feature = "commands")]
+                history::invalidate(edit);
                 replace_entry(field, &c.title);
                 self.applying.set(false);
             }
@@ -1323,6 +1419,8 @@ impl Native {
             field.set_input_purpose(purpose);
             field.set_input_hints(hints);
             field.update_property(&[Property::Label(name), Property::MultiLine(true)]);
+            let edit = self.edit.as_ref().unwrap();
+            hints::apply(&field, c, edit);
             let buffer = field.buffer();
             let differs = || {
                 let (a, b) = buffer.bounds();
@@ -1332,12 +1430,7 @@ impl Native {
             let markdown = c.meta.markup_markdown || self.markdown.is_some();
             #[cfg(not(feature = "commands"))]
             let markdown = false;
-            if self
-                .edit
-                .as_ref()
-                .unwrap()
-                .ready(ack, || markdown || differs())
-            {
+            if edit.ready(ack, || markdown || differs()) {
                 self.applying.set(true);
                 if markdown {
                     #[cfg(feature = "commands")]

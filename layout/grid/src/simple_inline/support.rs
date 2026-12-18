@@ -27,7 +27,6 @@ pub(super) struct PlacedGridItem {
     /// Natural border-box size measured in Pass 2 (for leaves / empty boxes / prebuilt containers).
     pub(super) nat_size: [LayoutUnit; 2],
     pub(super) nat_padding: LayoutSides,
-    pub(super) nat_border: LayoutSides,
     pub(super) nat_baseline: Option<LayoutUnit>,
     pub(super) nat_overflow: LayoutRect,
     pub(super) nat_baselines: Baselines,
@@ -113,10 +112,7 @@ pub(crate) fn prepare_grid_frame_for_pool(f: &mut GridFrame) -> bool {
     f.axes = [None, None];
     f.refs.arena = None;
     f.children = ChildList::default();
-    f.baselines.shared[0].clear();
-    f.baselines.shared[1].clear();
-    f.baselines.shared_last[0].clear();
-    f.baselines.shared_last[1].clear();
+    f.baselines = Default::default();
     f.inline_contributions.clear();
     if f.inline_contributions.capacity() > 64 {
         f.inline_contributions.shrink_to(64);
@@ -149,24 +145,17 @@ pub(crate) fn recycle_grid_frame(f: &mut GridFrame, kind: &QuestionKind) -> bool
     f.repeats = Default::default();
     f.intrinsic_min = None;
     f.inline_cursor = 0;
-    f.row_dependent_columns = false;
+    f.column_review = None;
     f.reviewed_columns = false;
     f.repeat_columns = false;
     f.repeated_for_intrinsic = false;
     f.index = 0;
     f.laid_out_held_from = 0;
-    f.baselines.first = None;
-    f.baselines.last = None;
     f.overflow = LayoutRect::default();
     f.scroll_content = None;
     f.measured_block = true;
     f.lanes = None;
     true
-}
-
-#[inline]
-pub(super) fn all_zero_edges(edges: &[LengthValue; 4]) -> bool {
-    edges[0].is_zero_px() && edges[1].is_zero_px() && edges[2].is_zero_px() && edges[3].is_zero_px()
 }
 
 #[inline]
@@ -208,16 +197,34 @@ pub(super) fn parse_simple_placement(
     }
 }
 
+#[inline]
+fn intrinsic_inline_bounds(
+    style: &BoxStyle,
+    calc: &CalcTable,
+) -> Option<(LayoutUnit, LayoutUnit, LayoutUnit)> {
+    let edges = box_edges(style, None, calc).ok()?[0];
+    let border = |v| style.specified_border_size(v, 0, edges);
+    let min = resolve_length(style.min_size[0], None, calc)
+        .ok()?
+        .map_or(edges, border);
+    let max = resolve_length(style.max_size[0], None, calc)
+        .ok()?
+        .map_or(LayoutUnit::MAX, border);
+    Some((edges, min, max.max(min)))
+}
+
 /// Conservative read-only upper bound on a box's `min-content` inline border size.
 /// Returns `None` if any unsupported feature is encountered.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn upper_min_content_inline(
     tree: &dyn LayoutTree,
     node: NodeKey,
+    info: &NodeInfo<'_>,
+    precomputed: Option<(LayoutUnit, LayoutUnit, LayoutUnit)>,
     env: EnvRevision,
     leaf_memos: &mut Pages<LeafMemo>,
     depth: u8,
 ) -> Option<LayoutUnit> {
-    let info = tree.node_info(node);
     let s = info.style;
     let ratio_neutral = s.aspect_ratio.is_none()
         || (s.size[1] == LengthValue::Auto
@@ -233,38 +240,17 @@ pub(super) fn upper_min_content_inline(
         return None;
     }
     let calc = tree.calc_table();
-    let pad = if all_zero_edges(&s.padding) {
-        [LayoutUnit::ZERO; 4]
+    let (edges, min_b, max_b) = if let Some(bounds) = precomputed {
+        bounds
     } else {
-        resolve_nonneg_edges(&s.padding, None, calc).ok()?
+        let (edges, min_b, max_b) = intrinsic_inline_bounds(s, calc)?;
+        if s.size[0] != LengthValue::Auto {
+            if let Some(v) = resolve_length(s.size[0], None, calc).ok()? {
+                return Some(s.specified_border_size(v, 0, edges).min(max_b).max(min_b));
+            }
+        }
+        (edges, min_b, max_b)
     };
-    let border = s.padding_edge_inset();
-    let edges = pad[3] + pad[1] + border.left + border.right;
-    let min_b = if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
-        resolve_length(s.min_size[0], None, calc)
-            .ok()?
-            .map_or(edges, |v| s.specified_border_size(v, 0, edges))
-    } else {
-        edges
-    };
-    let max_b = if s.max_size[0] != LengthValue::Auto {
-        resolve_length(s.max_size[0], None, calc)
-            .ok()?
-            .map_or(LayoutUnit::MAX, |v| s.specified_border_size(v, 0, edges))
-            .max(min_b)
-    } else {
-        LayoutUnit::MAX
-    };
-    let spec_b = if s.size[0] != LengthValue::Auto {
-        resolve_length(s.size[0], None, calc)
-            .ok()?
-            .map(|v| s.specified_border_size(v, 0, edges))
-    } else {
-        None
-    };
-    if let Some(sb) = spec_b {
-        return Some(sb.min(max_b).max(min_b));
-    }
     let kids = info.children;
     if kids.is_empty() {
         if info.has_leaf {
@@ -287,7 +273,7 @@ pub(super) fn upper_min_content_inline(
     let is_nowrap_row = s.display == Display::Flex
         && s.flex_direction == FlexDirection::Row
         && s.flex_wrap == FlexWrap::Nowrap;
-    let gap = if is_nowrap_row {
+    let gap = if is_nowrap_row && !s.gap[0].is_zero_px() {
         resolve_length(s.gap[0], None, calc)
             .ok()?
             .unwrap_or(LayoutUnit::ZERO)
@@ -298,11 +284,12 @@ pub(super) fn upper_min_content_inline(
     let mut acc = 0i64;
     let mut count = 0usize;
     for &ch in kids {
-        let cs = tree.style(ch);
+        let cinfo = tree.node_info(ch);
+        let cs = cinfo.style;
         if cs.display == Display::None || cs.position == Position::Absolute {
             continue;
         }
-        let mut cw = upper_min_content_inline(tree, ch, env, leaf_memos, depth - 1)?;
+        let mut cw = upper_min_content_inline(tree, ch, &cinfo, None, env, leaf_memos, depth - 1)?;
         if is_nowrap_row && cs.flex_basis != LengthValue::Auto {
             if let Some(fb) = resolve_length(cs.flex_basis, None, calc).ok()? {
                 let cedges = box_edges(cs, None, calc).ok()?[0];
@@ -356,28 +343,7 @@ pub(super) fn exact_intrinsic_inline(
     {
         return None;
     }
-    let pad = if all_zero_edges(&s.padding) {
-        [LayoutUnit::ZERO; 4]
-    } else {
-        resolve_nonneg_edges(&s.padding, None, calc).ok()?
-    };
-    let border = s.padding_edge_inset();
-    let edges = pad[3] + pad[1] + border.left + border.right;
-    let min_b = if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
-        resolve_length(s.min_size[0], None, calc)
-            .ok()?
-            .map_or(edges, |v| s.specified_border_size(v, 0, edges))
-    } else {
-        edges
-    };
-    let max_b = if s.max_size[0] != LengthValue::Auto {
-        resolve_length(s.max_size[0], None, calc)
-            .ok()?
-            .map_or(LayoutUnit::MAX, |v| s.specified_border_size(v, 0, edges))
-            .max(min_b)
-    } else {
-        LayoutUnit::MAX
-    };
+    let (edges, min_b, max_b) = intrinsic_inline_bounds(s, calc)?;
     if s.size[0] != LengthValue::Auto {
         if let Some(v) = resolve_length(s.size[0], None, calc).ok()? {
             let sz = s.specified_border_size(v, 0, edges).min(max_b).max(min_b);
@@ -435,10 +401,7 @@ pub(super) fn exact_intrinsic_inline(
         if cs.display == Display::None || cs.position == Position::Absolute {
             continue;
         }
-        if cs.size[0].is_intrinsic_keyword()
-            || cs.min_size[0].is_intrinsic_keyword()
-            || cs.max_size[0].is_intrinsic_keyword()
-        {
+        if cs.uses_intrinsic_keyword(0) {
             return None;
         }
         if is_row
@@ -521,10 +484,62 @@ pub(super) fn item_min_inline_upper(
     } else if !content_minimum {
         edges
     } else {
-        let mc = upper_min_content_inline(tree, node, env, leaf_memos, MAX_MIN_PROBE_DEPTH)?;
+        let bounds = Some((edges, min_bound, max_bound));
+        let mc = upper_min_content_inline(
+            tree,
+            node,
+            cinfo,
+            bounds,
+            env,
+            leaf_memos,
+            MAX_MIN_PROBE_DEPTH,
+        )?;
         mc.max(min_bound).min(max_bound)
     };
     Some(i64::from(minimum.raw()) + margins)
+}
+
+#[inline]
+pub(super) fn solve_childless_item(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    style: &BoxStyle,
+    geometry: &mut ItemGeometry,
+    is_leaf: bool,
+    memos: &mut Pages<LeafMemo>,
+) -> Option<(
+    LayoutUnit,
+    LayoutUnit,
+    LayoutSides,
+    Option<LayoutUnit>,
+    HeightProof,
+)> {
+    let calc = tree.calc_table();
+    if is_leaf {
+        return solve_leaf_grid_item(
+            tree,
+            node,
+            style,
+            &mut geometry.space,
+            geometry.fit_inline,
+            memos,
+            calc,
+        );
+    }
+    if geometry.fit_inline {
+        // An empty item's min-content and max-content sizes both consist
+        // of its padding and border. Fit them before distributing free space.
+        let edges = box_edges(style, geometry.space.padding_basis(), calc).ok()?[0];
+        let sizes = MinMaxSizes {
+            min_content: edges,
+            max_content: edges,
+        };
+        geometry
+            .resolve_inline_fit(style, Writing::default(), Some(sizes), calc)
+            .ok()?;
+    }
+    let (w, h, pad, proof) = solve_empty_grid_item(style, &geometry.space, calc)?;
+    Some((w, h, pad, None, proof))
 }
 
 #[inline]
@@ -548,51 +563,32 @@ pub(crate) fn solve_empty_grid_item(
     let mut size = [None; 2];
     for a in 0..2 {
         if !space.ignore_own_bounds[a] {
-            if cs.min_size[a] != LengthValue::Auto && !cs.min_size[a].is_zero_px() {
-                min[a] = resolve_length(cs.min_size[a], space.percent_basis[a], calc)
-                    .ok()?
-                    .map_or(edges[a], |v| cs.specified_border_size(v, a, edges[a]));
-            }
-            if cs.max_size[a] != LengthValue::Auto {
-                max[a] = resolve_length(cs.max_size[a], space.percent_basis[a], calc)
-                    .ok()?
-                    .map_or(LayoutUnit::MAX, |v| {
-                        cs.specified_border_size(v, a, edges[a])
-                    });
-            }
+            [min[a], max[a]] = space.border_limits(cs, a, edges[a], calc).ok()?;
         }
         size[a] = if let Some((fixed, _)) = space.fixed[a] {
             Some(fixed)
-        } else if space.ignore_own_size[a] || cs.size[a] == LengthValue::Auto {
+        } else if space.ignore_own_size[a] {
             None
         } else {
-            resolve_length(cs.size[a], space.percent_basis[a], calc)
+            space
+                .border_size(cs, a, cs.size[a], edges[a], calc)
                 .ok()?
-                .map(|v| {
-                    cs.specified_border_size(v, a, edges[a])
-                        .min(max[a])
-                        .max(min[a])
-                })
+                .map(|v| v.min(max[a]).max(min[a]))
         };
     }
     let mut definite = [0, 1].map(|a| size[a].is_some() && space.fixed[a].is_none_or(|p| p.1 .0));
     if let Some(r) = AspectRatio::preferred(cs.aspect_ratio).ok()? {
-        let re = if cs.ratio_box_sizing() == BoxSizing::ContentBox {
-            edges
-        } else {
-            [LayoutUnit::ZERO; 2]
-        };
-        let raw = |v: LayoutUnit, to: usize| r.transfer(v - re[1 - to], to == 0) + re[to];
+        let transfer = |v, to| cs.transfer_border_size(r, edges, to, v);
         if let (None, Some(h), false) = (size[0], size[1], space.ignore_own_size[0]) {
-            size[0] = Some(raw(h, 0).min(max[0]).max(min[0]));
+            size[0] = Some(transfer(h, 0).min(max[0]).max(min[0]));
             definite[0] = definite[1];
         }
         if size[0].is_none() && size[1].is_none() {
             if !space.ignore_own_bounds[0] && cs.min_size[1] != LengthValue::Auto {
-                min[0] = min[0].max(raw(min[1], 0).min(max[0]));
+                min[0] = min[0].max(transfer(min[1], 0).min(max[0]));
             }
             if !space.ignore_own_bounds[0] && max[1] != LayoutUnit::MAX {
-                max[0] = max[0].min(raw(max[1], 0).max(min[0]));
+                max[0] = max[0].min(transfer(max[1], 0).max(min[0]));
             }
         }
         if size[0].is_none() {
@@ -602,7 +598,7 @@ pub(crate) fn solve_empty_grid_item(
             }
         }
         if let (Some(w), None) = (size[0], size[1]) {
-            size[1] = Some(raw(w, 1).min(max[1]).max(min[1]));
+            size[1] = Some(transfer(w, 1).min(max[1]).max(min[1]));
             definite[1] = definite[0];
         }
     }
@@ -616,7 +612,7 @@ pub(crate) fn solve_empty_grid_item(
     } else {
         HeightProof::Measured
     };
-    Some((w, h, sides(pad), proof))
+    Some((w, h, physical_sides(pad), proof))
 }
 
 #[inline]
@@ -637,30 +633,6 @@ pub(crate) fn solve_leaf_grid_item(
     HeightProof,
 )> {
     let src = tree.leaf_source(ch).flatten()?;
-    if space.fixed[0].is_none()
-        && cs.leaf_sizing == LeafSizing::BlockText
-        && cs.float == FloatSide::None
-        && !space.ignore_own_size[0]
-        && !fit_inline
-    {
-        if let Available::Definite(avail_w) = space.available[0] {
-            if resolve_length(cs.size[0], space.percent_basis[0], calc)
-                .ok()?
-                .is_none()
-            {
-                let clamped = clamp_stretch(
-                    cs,
-                    0,
-                    avail_w,
-                    space.percent_basis[0],
-                    space.percent_basis[0],
-                    calc,
-                )
-                .ok()?;
-                space.fixed[0] = Some((clamped, Definite(true)));
-            }
-        }
-    }
     let pad = if all_zero_edges(&cs.padding) {
         [LayoutUnit::ZERO; 4]
     } else {
@@ -671,152 +643,18 @@ pub(crate) fn solve_leaf_grid_item(
         pad[3] + pad[1] + border.left + border.right,
         pad[0] + pad[2] + border.top + border.bottom,
     ];
-    let mut min_c = [LayoutUnit::ZERO; 2];
-    let mut max_c = [LayoutUnit::MAX; 2];
-    let mut spec_c = [None; 2];
-    for a in 0..2 {
-        let to_c = |v: LayoutUnit| match cs.box_sizing {
-            BoxSizing::ContentBox => v.max(LayoutUnit::ZERO),
-            BoxSizing::BorderBox => (v - edges[a]).max(LayoutUnit::ZERO),
-        };
-        if !space.ignore_own_bounds[a] {
-            if cs.min_size[a] != LengthValue::Auto && !cs.min_size[a].is_zero_px() {
-                if let Some(v) =
-                    resolve_length(cs.min_size[a], space.percent_basis[a], calc).ok()?
-                {
-                    min_c[a] = to_c(v);
-                }
-            }
-            if cs.max_size[a] != LengthValue::Auto {
-                if let Some(v) =
-                    resolve_length(cs.max_size[a], space.percent_basis[a], calc).ok()?
-                {
-                    max_c[a] = to_c(v);
-                }
-            }
-        }
-        if !space.ignore_own_size[a] && cs.size[a] != LengthValue::Auto {
-            if let Some(v) = resolve_length(cs.size[a], space.percent_basis[a], calc).ok()? {
-                spec_c[a] = Some(to_c(v));
-            }
-        }
-    }
-    let clamp_c = |a: usize, v: LayoutUnit| v.min(max_c[a]).max(min_c[a]);
-    let known_w = if let Some((fw, _)) = space.fixed[0] {
-        Some((fw - edges[0]).max(LayoutUnit::ZERO))
-    } else if let Some(sw) = spec_c[0] {
-        Some(clamp_c(0, sw))
-    } else if fit_inline {
-        if let Available::Definite(offer) = space.available[0] {
-            let (min_w, max_w, _, _) =
-                measure_leaf_cached(tree, ch, src.as_ref(), space.env, [None, None], leaf_memos)?;
-            let v_min = clamp_c(0, min_w) + edges[0];
-            let v_max = clamp_c(0, max_w) + edges[0];
-            let fitted = v_max.min(offer).max(v_min);
-            let clamped = clamp_stretch(
-                cs,
-                0,
-                fitted,
-                space.percent_basis[0],
-                space.percent_basis[0],
-                calc,
-            )
-            .ok()?;
-            space.fixed[0] = Some((clamped, Definite(true)));
-            Some((clamped - edges[0]).max(LayoutUnit::ZERO))
-        } else {
+    if fit_inline {
+        let Available::Definite(offer) = space.available[0] else {
             return None;
-        }
-    } else {
-        None
-    };
-    let known_h = if let Some((fh, _)) = space.fixed[1] {
-        Some((fh - edges[1]).max(LayoutUnit::ZERO))
-    } else {
-        spec_c[1].map(|sh| clamp_c(1, sh))
-    };
-    let (w_c, h_c, bl) = if let Some(kw) = known_w {
-        let (_, _, nat_h, bl) = measure_leaf_cached(
-            tree,
-            ch,
-            src.as_ref(),
-            space.env,
-            [Some(kw), known_h],
-            leaf_memos,
-        )?;
-        let h_c = known_h.unwrap_or_else(|| clamp_c(1, nat_h));
-        let bl = if known_h.is_none() && h_c != nat_h {
-            measure_leaf_cached(
-                tree,
-                ch,
-                src.as_ref(),
-                space.env,
-                [Some(kw), Some(h_c)],
-                leaf_memos,
-            )?
-            .3
-        } else {
-            bl
         };
-        (kw, h_c, bl)
-    } else {
-        let (_, max_w, nat_h, bl) = measure_leaf_cached(
-            tree,
-            ch,
-            src.as_ref(),
-            space.env,
-            [None, known_h],
-            leaf_memos,
-        )?;
-        let w_c = clamp_c(0, max_w);
-        let (h_c, bl) = if w_c != max_w {
-            let (_, _, h2, bl2) = measure_leaf_cached(
-                tree,
-                ch,
-                src.as_ref(),
-                space.env,
-                [Some(w_c), known_h],
-                leaf_memos,
-            )?;
-            let h_c = known_h.unwrap_or_else(|| clamp_c(1, h2));
-            let bl = if known_h.is_none() && h_c != h2 {
-                measure_leaf_cached(
-                    tree,
-                    ch,
-                    src.as_ref(),
-                    space.env,
-                    [Some(w_c), Some(h_c)],
-                    leaf_memos,
-                )?
-                .3
-            } else {
-                bl2
-            };
-            (h_c, bl)
-        } else {
-            let h_c = known_h.unwrap_or_else(|| clamp_c(1, nat_h));
-            let bl = if known_h.is_none() && h_c != nat_h {
-                measure_leaf_cached(
-                    tree,
-                    ch,
-                    src.as_ref(),
-                    space.env,
-                    [Some(w_c), Some(h_c)],
-                    leaf_memos,
-                )?
-                .3
-            } else {
-                bl
-            };
-            (h_c, bl)
-        };
-        (w_c, h_c, bl)
-    };
-    let bl_box = bl.map(|b| b + pad[0] + border.top);
-    let proof = if known_h.is_some() && space.fixed[1].is_none_or(|(_, d)| d.0) {
-        HeightProof::Definite
-    } else {
-        HeightProof::Measured
-    };
-    Some((w_c + edges[0], h_c + edges[1], sides(pad), bl_box, proof))
+        let (min_w, max_w, _, _) =
+            measure_leaf_cached(tree, ch, src.as_ref(), space.env, [None, None], leaf_memos)?;
+        let fitted = (max_w + edges[0]).min(offer).max(min_w + edges[0]);
+        let [min, max] = space.border_limits(cs, 0, edges[0], calc).ok()?;
+        space.fixed[0] = Some((fitted.min(max).max(min), Definite(true)));
+    }
+    let ([w, h], baseline, proof) =
+        measure_simple_leaf(tree, ch, src.as_ref(), space, edges, leaf_memos)?;
+    let bl_box = baseline.map(|b| b + pad[0] + border.top);
+    Some((w, h, physical_sides(pad), bl_box, proof))
 }

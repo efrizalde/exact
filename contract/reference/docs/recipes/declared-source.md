@@ -60,4 +60,7 @@ A reply's `errors` fail it with `error` (`extensions.code` is `failure(r).reason
 secret needs `secret.keep github.token` in `app.ts`'s grants; while it is absent nothing
 is sent (`refused`). A `send` takes `method "POST"` and `body json`.
 
-Token refresh, pagination, offline queues, overlays, streams and uploads stay in `app.ts`.
+To show a proposed value while a write is in flight, use a Contract `derive`
+such as `derive shown = pending(saved) ? proposed : item`. A mutation that
+`refreshes item` asks for a new answer after the write settles. Named
+TypeScript sources have no automatic `overlay` hook.

@@ -265,7 +265,7 @@ pub fn mounted<'a, const DATA: bool, const SELECT: u32>(
         Binding::RepeatedWidget { .. } => {
             // Stateless rows have an address even when there is no handler context.
             let row = session.core().repeated_row(slot)?;
-            let exact_core::keyed::Scalar::Utf8(address) = row.fields().first()? else {
+            let exact_core::keyed::Scalar::Utf8(address) = row.key(0)? else {
                 return None;
             };
             let mut keys = exact_core_regions::template::occurrences(address)

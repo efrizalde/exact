@@ -271,7 +271,8 @@ public final class ExactMediaSession: ExactMediaAudioSlice, Sendable {
     let fragmented = file.map { topLevelBoxes(of: $0).contains("moof") } ?? false
     return RecordingOutput(
       durationMs: min(Self.maxRecordingDurationMs, elapsedMs),
-      fragmentedMp4: fragmented
+      fragmentedMp4: fragmented,
+      path: nil
     )
   }
 

@@ -41,6 +41,43 @@ fn device(
     entry: LaunchUrl,
     check: impl FnOnce(&Sender<Action>, &mut Pages),
 ) {
+    let (input, mut pages, handle) = launch(root, source, entry);
+    check(&input, &mut pages);
+    input.send(Action::End).unwrap();
+    handle.join().unwrap().unwrap();
+}
+
+pub(super) fn channels(
+    entry: LaunchUrl,
+    #[cfg(feature = "commands")] commands: bool,
+) -> (worker::Channels, Pages) {
+    let (frames, pages) = unbounded();
+    let (input, events) = mpsc::channel();
+    let channels = worker::Channels {
+        scale: 1,
+        drain_on_close: true,
+        system: Default::default(),
+        entry,
+        #[cfg(feature = "commands")]
+        commands,
+        #[cfg(feature = "commands")]
+        port: None,
+        frames,
+        input,
+        events,
+    };
+    (channels, pages)
+}
+
+fn launch(
+    root: &std::path::Path,
+    source: &str,
+    entry: LaunchUrl,
+) -> (
+    Sender<Action>,
+    Pages,
+    std::thread::JoinHandle<Result<(), String>>,
+) {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
     std::fs::copy(fixture.join("app.json"), root.join("app.json")).unwrap();
@@ -51,21 +88,14 @@ fn device(
     let bytes = api::encode(&app, &plan).unwrap();
     let (app, envelope) = api::origin::decode(&bytes).unwrap();
     entry.check(envelope.plan()).unwrap();
-    let (frames, mut pages) = unbounded();
-    let (input, events) = mpsc::channel();
-    let channels = worker::Channels {
-        scale: 1,
-        drain_on_close: true,
-        system: Default::default(),
+    #[cfg(feature = "commands")]
+    let commands = app.provider(&plan) == api::Provider::OriginCommands;
+    let (channels, pages) = channels(
         entry,
         #[cfg(feature = "commands")]
-        commands: app.provider(&plan) == api::Provider::OriginCommands,
-        #[cfg(feature = "commands")]
-        port: None,
-        frames,
-        input: input.clone(),
-        events,
-    };
+        commands,
+    );
+    let input = channels.input.clone();
     let store = root.join("data");
     let handle = std::thread::spawn(move || {
         let font = text::Font {
@@ -73,13 +103,18 @@ fn device(
             round: true,
             description: "Sans 12".into(),
         };
-        run(store, app, envelope, Default::default(), font, channels)
+        run(
+            store,
+            app,
+            envelope,
+            Default::default(),
+            font,
+            channels,
+            false,
+        )
     });
-    let send = |action| input.send(action).unwrap();
-    send(Action::Size(540, 480));
-    check(&input, &mut pages);
-    send(Action::End);
-    handle.join().unwrap().unwrap();
+    input.send(Action::Size(540, 480)).unwrap();
+    (input, pages, handle)
 }
 
 #[test]
@@ -191,6 +226,8 @@ collection notes: Note key id origin:
 component Notebook:
   state draft = ""
   state log = ""
+  action visit(tag: string, e: FocusEvent):
+    log = log + tag + e.target
   action enter:
     log = log + "F"
   action typeDraft(v: string):
@@ -202,9 +239,9 @@ component Notebook:
   action save:
     write saved = notes.add(Note(title=draft))
   view:
-    column:
+    column focusin=visit("+") focusout=visit("-"):
       if !pending(notes):
-        input value=draft input=typeDraft change=commit focus=enter blur=leave submit=save aria-label="Title"
+        input id="t" value=draft input=typeDraft change=commit focus=enter blur=leave submit=save aria-label="Title"
         text `Events: ${log}`
       list virtualized=true height=240 estimated-item-height=48:
         for n in notes:
@@ -233,7 +270,7 @@ component Notebook:
             send(Action::Editor(t, 2, false));
             send(Action::Size(520, 470));
             let log = wait_for(input, pages, |f| f.size == (520, 470));
-            assert!(target(&log, "Events: FCAshBFB").is_some());
+            assert!(target(&log, "Events: F+tCAshB-tF+tB-t").is_some());
             send(Action::Presented(log.receipt.id));
             send(Action::Editor(t, 3, true));
             send(Action::Edit(t, 5, "Oak".into()));
@@ -408,6 +445,54 @@ fn saved_by_controls(
 
 #[cfg(feature = "commands")]
 #[test]
+fn seeded_collection_hover_writes_only_from_live_pointer_targets() {
+    let saved = saved_by_controls(
+        r#"  state trace = ""
+  state locked = false
+  action mark(tag: string, inside: bool):
+    trace = trace + tag + (inside ? "+" : "-")
+  action lock(inside: bool):
+    locked = true
+    trace = trace + (inside ? "L" : "!")
+  action keep(inside: bool):
+    write notes.add(Note(title=trace + (inside ? "in" : "out"), updatedAt=1))"#,
+        r#"column testId="group" hover=mark("G"):
+          button "Lock" hover=lock disabled=locked
+        column pointer-events="none":
+          button "Blocked" hover=mark("B")
+          button "Keep" pointer-events="auto" hover=keep"#,
+        |list, input| {
+            let group = list
+                .controls
+                .iter()
+                .find(|c| c.meta.test_id.as_deref() == Some("group"))
+                .unwrap();
+            assert!(group.group && !group.meta.has_press);
+            let lock = target(list, "Lock").unwrap();
+            let keep = target(list, "Keep").unwrap();
+            let stale = Target {
+                generation: keep.generation + 1,
+                ..keep
+            };
+            for (t, inside) in [
+                (stale, true),
+                (group.target, true),
+                (lock, true),
+                (lock, false),
+                (group.target, false),
+                (target(list, "Blocked").unwrap(), true),
+                (keep, true),
+                (keep, false),
+            ] {
+                input.send(Action::Hover(t, inside)).unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["G+LG-in", "G+LG-out"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
 fn seeded_collection_range_saves_one_normalized_commit_before_close() {
     use exact_core_engine::forms::ControlEdit::Adjust;
     let saved = saved_by_controls(
@@ -542,4 +627,377 @@ fn seeded_collection_files_allow_a_caption_without_writing_a_row() {
         },
     );
     assert!(saved.is_empty());
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_dialogs_keep_accepted_writes_and_reject_retired_presses() {
+    let project = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace(
+            "  action add:",
+            r#"  state guard = true
+  state attempts = 0
+  action blocked:
+    attempts = attempts + 1
+    preventDefault()
+  action check:
+    if guard:
+      guard = false
+      preventDefault()
+    else:
+      write notes.add(Note(title="Cancel", updatedAt=2))
+  action confirmed:
+    write notes.add(Note(title="Press", updatedAt=1))
+  action finished:
+    write notes.add(Note(title="Close", updatedAt=3))
+  action add:"#,
+        )
+        .replace(
+            r#"button "Add note" press=add testId="add""#,
+            r#"button "Ask" commandfor="ask" command="show-modal"
+        dialog id="ask" width=340 height=300 aria-label="Save?" cancel=check close=finished:
+          text `Attempts ${attempts}`
+          button "Blocked" press=blocked commandfor="ask" command="close"
+          button "Save" press=confirmed commandfor="ask" command="request-close"
+          button "Keep" commandfor="ask" command="close""#,
+        );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let send = |a| input.send(a).unwrap();
+            let show = |pages: &mut Pages| {
+                let frame = wait_for(input, pages, |f| {
+                    target(f, "Ask").is_some() && f.dialog.is_none()
+                });
+                send(Action::Presented(frame.receipt.id));
+                send(Action::Press(target(&frame, "Ask").unwrap()));
+                let dialog = wait_for(input, pages, |f| f.dialog.is_some());
+                send(Action::Presented(dialog.receipt.id));
+                dialog
+            };
+            let first = show(pages);
+            let old = target(&first, "Save").unwrap();
+            send(Action::Press(target(&first, "Blocked").unwrap()));
+            let blocked = wait_for(input, pages, |f| target(f, "Attempts 1").is_some());
+            assert_eq!(blocked.back, first.back);
+            send(Action::Presented(blocked.receipt.id));
+            send(Action::Back(first.back.unwrap()));
+            send(Action::Size(530, 470));
+            let guarded = wait_for(input, pages, |f| f.size == (530, 470));
+            assert!(guarded.dialog.is_some());
+            send(Action::Presented(guarded.receipt.id));
+            send(Action::Press(target(&guarded, "Keep").unwrap()));
+            let second = show(pages);
+            assert_ne!(second.back, first.back);
+            send(Action::Press(old));
+            send(Action::Back(first.back.unwrap()));
+            send(Action::Size(510, 460));
+            let current = wait_for(input, pages, |f| f.size == (510, 460));
+            assert_eq!(current.back, second.back);
+            send(Action::Presented(current.receipt.id));
+            send(Action::Press(target(&current, "Save").unwrap()));
+            let done = wait_for(input, pages, |f| f.dialog.is_none());
+            assert!(target(&done, "Ask").is_some());
+        },
+    );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let page = wait_for(input, pages, |f| target(f, "Ask").is_some());
+            let mut titles: Vec<_> = page
+                .controls
+                .iter()
+                .filter_map(|c| c.meta.test_id.as_deref()?.strip_prefix("open-"))
+                .collect();
+            titles.sort_unstable();
+            assert_eq!(titles, ["Cancel", "Close", "Close", "Press"]);
+        },
+    );
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_dialogs_reopen_in_place_and_keep_a_write_if_close_refuses() {
+    let project = tempfile::tempdir().unwrap();
+    let extra = "    write notes.add(Note(title=\"Overflow\", updatedAt=1))\n".repeat(8);
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace("  action add:", &format!(r#"  action reopen:
+    close("ask")
+    showModal("ask")
+  action keep:
+    write notes.add(Note(title="Kept", updatedAt=1))
+  action overflow:
+{extra}  action add:"#))
+        .replace(r#"button "Add note" press=add testId="add""#, r#"button "Ask" commandfor="ask" command="show-modal" -exact-menu="file" aria-keyshortcuts="Control+S"
+        dialog id="ask" role="alertdialog" aria-label="Save?" cancel=reopen close=overflow:
+          button "Confirm" press=keep commandfor="ask" command="close""#);
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let send = |a| input.send(a).unwrap();
+            let list = wait_for(input, pages, |f| target(f, "Ask").is_some());
+            let ask = target(&list, "Ask").unwrap();
+            let key = commands::Chord::authored("Control+S").unwrap();
+            assert!(list.commands.owns(ask, Some(&key)));
+            send(Action::Presented(list.receipt.id));
+            send(Action::Command(ask, Some(key)));
+            let first = wait_for(input, pages, |f| f.dialog.is_some());
+            assert!(!first.commands.owns(ask, None));
+            send(Action::Presented(first.receipt.id));
+            send(Action::Back(first.back.unwrap()));
+            let reopened = page(pages);
+            assert!(reopened.dialog.is_some());
+            assert_ne!(reopened.back, first.back);
+            send(Action::Presented(reopened.receipt.id));
+            send(Action::Press(target(&first, "Confirm").unwrap()));
+            send(Action::Size(510, 460));
+            let current = wait_for(input, pages, |f| f.size == (510, 460));
+            assert_eq!(current.back, reopened.back);
+            send(Action::Presented(current.receipt.id));
+            send(Action::Press(target(&current, "Confirm").unwrap()));
+            let done = wait_for(input, pages, |f| f.dialog.is_none());
+            assert!(done.commands.owns(ask, None));
+        },
+    );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let list = wait_for(input, pages, |f| target(f, "Ask").is_some());
+            assert!(target(&list, "Kept").is_some());
+            assert!(target(&list, "Overflow").is_none());
+        },
+    );
+}
+
+#[cfg(feature = "commands")]
+pub(in crate::desktop) fn click(
+    frame: &Frame,
+    name: &str,
+) -> (Action, futures_channel::oneshot::Receiver<links::Grant>) {
+    let control = frame.controls.iter().find(|c| c.name == name).unwrap();
+    control.link.as_ref().unwrap().request(control.target)
+}
+
+#[cfg(feature = "commands")]
+pub(in crate::desktop) fn approval(input: &Sender<Action>, frame: &Frame) -> links::Grant {
+    let (help, reply) = click(frame, "Help");
+    input.send(help).unwrap();
+    glib::MainContext::new().block_on(async {
+        match select(reply, glib::timeout_future(Duration::from_secs(8))).await {
+            Either::Left((Ok(grant), _)) => grant,
+            _ => panic!("No browser approval for the displayed link"),
+        }
+    })
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_links_recheck_the_destination_after_an_edit() {
+    let source = r#"routes nav:
+  home "/":
+    note "/notes/:id"
+type Note = {
+  id: string,
+  title: string,
+}
+collection notes: Note key id origin:
+  order (id)
+component Notebook:
+  state draft = "1"
+  action edit(v: string):
+    draft = v
+  action mark:
+    write notes.add(Note(title=draft))
+  view:
+    column:
+      if top(nav).name == "note":
+        text `Detail ${top(nav).params.id}`
+      else:
+        input value=draft input=edit aria-label="Number"
+        link href=path("note", draft) aria-label="Read note":
+          text "Read note"
+        link href="https://example.com/help" aria-label="Help":
+          text "Help"
+        link href=draft aria-label="Preview":
+          text "Preview"
+        link href="/notes/3" press=mark aria-label="Mark note":
+          text "Mark note"
+        list virtualized=true height=200 estimated-item-height=48:
+          for n in notes:
+            row height=48:
+              text `Saved ${n.title}`
+"#;
+    let project = tempfile::tempdir().unwrap();
+    device(
+        project.path(),
+        source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let send = |a| input.send(a).unwrap();
+            let list = wait_for(input, pages, |f| target(f, "Read note").is_some());
+            send(Action::Presented(list.receipt.id));
+            let row = list
+                .controls
+                .iter()
+                .find(|c| c.name == "Read note")
+                .unwrap();
+            assert!(row.enabled);
+            let old = row.target;
+            send(Action::Edit(
+                target(&list, "Number").unwrap(),
+                1,
+                "2".into(),
+            ));
+            send(click(&list, "Read note").0);
+            send(click(&list, "Mark note").0);
+            send(Action::Size(517, 480));
+            let edited = wait_for(input, pages, |f| f.size == (517, 480));
+            assert_eq!(edited.url, "/");
+            assert_eq!(target(&edited, "Read note"), Some(old));
+            assert!(target(&edited, "Saved 2").is_none());
+            send(Action::Presented(edited.receipt.id));
+            send(click(&edited, "Mark note").0);
+            let marked = wait_for(input, pages, |f| target(f, "Saved 2").is_some());
+            assert_eq!(marked.url, "/");
+            send(Action::Presented(marked.receipt.id));
+            send(click(&marked, "Read note").0);
+            let detail = wait_for(input, pages, |f| target(f, "Detail 2").is_some());
+            assert_eq!(detail.url, "/notes/2");
+            send(Action::Presented(detail.receipt.id));
+            send(Action::Back(detail.back.unwrap()));
+            let list = wait_for(input, pages, |f| target(f, "Read note").is_some());
+            assert_eq!(list.url, "/");
+            send(Action::Presented(list.receipt.id));
+            send(Action::Edit(
+                target(&list, "Number").unwrap(),
+                2,
+                "https://example.com/help?note=private".into(),
+            ));
+            send(Action::Size(518, 480));
+            let edited = wait_for(input, pages, |f| f.size == (518, 480));
+            send(Action::Presented(edited.receipt.id));
+            assert!(
+                !edited
+                    .controls
+                    .iter()
+                    .find(|c| c.name == "Preview")
+                    .unwrap()
+                    .enabled
+            );
+            let (unknown, mut denied) = click(&edited, "Preview");
+            send(unknown);
+            let mut opened = None;
+            approval(input, &edited).submit(|url| opened = Some(url.to_owned()));
+            assert!(denied.try_recv().is_err());
+            assert_eq!(opened.as_deref(), Some("https://example.com/help"));
+        },
+    );
+}
+
+#[test]
+fn seeded_device_recovery_preserves_the_route_and_rejects_duplicate_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let source = r#"routes nav:
+  home "/":
+    note "/notes/:id"
+type Note = {
+  id: string,
+  title: string,
+}
+collection notes: Note key id origin:
+  order (id)
+component Notebook:
+  view:
+    column:
+      if top(nav).name == "note":
+        text `Note ${top(nav).params.id}`
+      else:
+        text "All notes"
+      list virtualized=true height=200 estimated-item-height=48:
+        for n in notes:
+          text n.title
+"#;
+    let (owner, mut first, handle) = launch(root.path(), source, LaunchUrl::default());
+    let list = page(&mut first);
+    assert!(target(&list, "All notes").is_some());
+    owner.send(Action::Presented(list.receipt.id)).unwrap();
+    let route = "/notes/7";
+    let entry = LaunchUrl::split(&["--url".into(), route.into()]).unwrap().0;
+    let (input, mut pages, other) = launch(root.path(), source, entry);
+    let denied = page(&mut pages);
+    assert!(denied.controls.is_empty());
+    assert_eq!(denied.receipt.id, 0);
+    let prompt = denied.refusal.unwrap();
+    assert!(prompt.message.contains("store is busy"));
+    let send = |a| input.send(a).unwrap();
+    send(Action::Size(512, 440));
+    send(Action::Retry(prompt.id));
+    send(Action::Retry(prompt.id));
+    let again = page(&mut pages).refusal.unwrap();
+    assert_ne!(again.id, prompt.id);
+    owner.send(Action::End).unwrap();
+    handle.join().unwrap().unwrap();
+    send(Action::Retry(prompt.id));
+    send(Action::Size(525, 445));
+    send(Action::Retry(again.id));
+    let opened = page(&mut pages);
+    assert_eq!(opened.size, (525, 445));
+    assert_eq!(opened.url, route);
+    assert!(target(&opened, "Note 7").is_some());
+    send(Action::Presented(opened.receipt.id));
+    send(Action::Retry(again.id));
+    send(Action::Back(opened.back.unwrap()));
+    let list = wait_for(&input, &mut pages, |f| target(f, "All notes").is_some());
+    assert_eq!(list.url, "/");
+    send(Action::End);
+    other.join().unwrap().unwrap();
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_text_commands_reach_an_unchanged_device_frame() {
+    let project = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace(
+            "  action add:",
+            "  action choose:\n    selectText(\"note\")\n  action add:",
+        )
+        .replace("input value=draft", "input id=\"note\" value=draft")
+        .replace(
+            r#"button "Add note" press=add"#,
+            r#"button "Choose" press=choose"#,
+        );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let first = wait_for(input, pages, |f| target(f, "Choose").is_some());
+            let button = target(&first, "Choose").unwrap();
+            let field = target(&first, "New note").unwrap();
+            input.send(Action::Presented(first.receipt.id)).unwrap();
+            input.send(Action::Press(button)).unwrap();
+            let command = page(pages);
+            assert_eq!(
+                command.aim,
+                [(
+                    field.node,
+                    crate::host::Aimed::Edit(exact_core_engine::EditorCommand::Select)
+                )]
+            );
+            input.send(Action::Presented(command.receipt.id)).unwrap();
+            input.send(Action::Size(522, 462)).unwrap();
+            let resized = wait_for(input, pages, |f| f.size == (522, 462));
+            assert!(resized.aim.is_empty());
+        },
+    );
 }

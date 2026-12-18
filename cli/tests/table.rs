@@ -2,12 +2,16 @@
 //! reference page (P15), and every verb's passing envelope against the
 //! schema generated from its row.
 
+#[path = "table/android.rs"]
+mod android;
 #[path = "table/authored.rs"]
 mod authored;
 #[path = "table/macos.rs"]
 mod macos;
 #[path = "support/mobile.rs"]
 mod mobile;
+#[path = "table/reference.rs"]
+mod reference;
 mod support;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "table/updates.rs"]
@@ -18,7 +22,7 @@ mod vectors;
 use exact_cli::table::{BUDGET, OPERATIONS};
 use exact_op::{Envelope, Verdict};
 use sha2::{Digest, Sha256};
-use support::{generated, validate, Scratch, GOVERNED_DOC};
+use support::{validate, Scratch, GOVERNED_DOC};
 
 type Files<'a> = &'a [(&'a str, &'a [u8])];
 
@@ -148,6 +152,29 @@ fn finding_sites<'a>(out: &'a Envelope, key: &str) -> Vec<(&'a str, usize)> {
         .chain(finding.related.iter().map(|loc| &loc.range))
         .map(|r| (r.file.as_str(), r.line))
         .collect::<Vec<_>>()
+}
+
+#[test]
+fn named_source_checks_locate_the_unsupported_sqlite_grant() {
+    let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
+    let entry = br#"import type { Storage } from './app.contract';
+export const grants = "sqlite.open app:/data/probe.db";
+export function probe() { return "ready"; }"#;
+    let files: Files = &[("app.contract", contract), ("app.ts", entry)];
+    for command in [
+        "exact check ios",
+        "exact check android",
+        "exact check --strict",
+    ] {
+        let (out, _) = run(command, files);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        assert_eq!(finding_sites(&out, "contract-ts-grants"), [("app.ts", 2)]);
+        let error = finding(&out, "contract-ts-grants").unwrap();
+        assert!(error.message.contains("sqlite.open"));
+    }
+    let static_view = b"component App:\n  view:\n    text \"Ready\"\n";
+    let plain: Files = &[("app.contract", static_view), files[1]];
+    assert_eq!(run("exact check ios", plain).0.exit_code, 0);
 }
 
 #[test]
@@ -348,16 +375,6 @@ fn verbs_and_help_bytes_are_within_their_budget() {
         "help is {bytes} bytes, over the budget of {} in cli/tables/operations.toml; shorten it, or raise \
          the budget there with the reason",
         BUDGET.help_bytes
-    );
-}
-
-#[test]
-fn the_reference_page_is_current() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("REFERENCE.md");
-    generated(
-        &path,
-        &exact_cli::reference::page(),
-        "cargo test -p exact-cli --test table",
     );
 }
 
@@ -634,7 +651,7 @@ fn dev_refuses_unsupported_registered_host_without_session_engine_wording() {
     let rendered = exact_cli::render::envelope(&envelope);
     assert!(
         !rendered.contains("session's engine"),
-        "non-engine host_optional verb must not suggest session's engine:\n{rendered}"
+        "dev must not suggest using the session's engine:\n{rendered}"
     );
 }
 

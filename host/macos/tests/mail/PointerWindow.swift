@@ -69,15 +69,15 @@ extension ExactMacAppDelegate {
       NSEvent.mouseEvent(
         with: type, location: location, modifierFlags: flags,
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-        context: nil, eventNumber: 3, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 0.5)!
+        context: nil, eventNumber: 3, clickCount: 2, pressure: type == .leftMouseUp ? 0 : 0.5)!
     }
     hit.mouseDown(with: edge(.leftMouseDown))
     hit.mouseUp(with: edge(.leftMouseUp, flags: [.command, .shift, .option]))
     until("modified press at release") {
-      text("detail") == "pickSAM/\(Int(x))/\(Int(yPick))"
+      text("detail") == "pickSAM/\(Int(x))/\(Int(yPick))/2"
     }
     precondition(host.performAccessiblePress(find("pick")!))
-    until("accessibility clears the mouse record") { text("detail") == "pick/0/0" }
+    until("accessibility clears the mouse record") { text("detail") == "pick/0/0/0" }
 
     let origin = midpoint(thumb)
     let t = floor(ProcessInfo.processInfo.systemUptime)
@@ -173,7 +173,10 @@ extension ExactMacAppDelegate {
     let center = midpoint(button)
     send(.leftMouseDown, center.x, y: center.y)
     send(.leftMouseUp, center.x, [.shift], y: center.y)
-    until("press after up") { text("edges") == "DU/1" && text("detail").hasPrefix("dragS/") }
+    until("press after up") {
+      text("edges") == "DU/1" && text("detail").hasPrefix("dragS/")
+        && text("detail").hasSuffix("/1")
+    }
     send(.leftMouseDown, center.x, y: center.y, at: t)
     send(.leftMouseDragged, center.x + 15, y: center.y, at: t + 0.0625)
     send(.leftMouseUp, center.x + 15, y: center.y, at: t + 0.25)

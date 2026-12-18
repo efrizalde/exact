@@ -1,6 +1,6 @@
 //! The vocabulary card, printed by `contract vocab` with no name (LLP 1116.010 D1),
 //! generated from the function roster, grammar tables, component calls, test-step
-//! table, operation help and symbols. `card.md` supplies only the prose those tables do
+//! table, session commands and symbols. `card.md` supplies only the prose those tables do
 //! not carry. Tests hold its examples and the generated card to those declarations and
 //! a 12 KB cap.
 
@@ -111,11 +111,11 @@ pub fn steps() -> Vec<String> {
         .collect()
 }
 
-/// The agent's operations: `agent --help`'s `Ops` block, from its source.
+/// The session's commands: the `Ops` block of `contract/reference/operations.txt`.
 pub fn operations() -> String {
     let start = HELP
         .find("Ops      ")
-        .expect("scripts/help.mjs has the agent's operations");
+        .expect("operations.txt has the session's commands");
     let block = &HELP[start..];
     let end = block.find("`,").expect("the operations end the text");
     block[..end].replacen("Ops      ", "ops: ", 1)
@@ -210,7 +210,7 @@ pub fn card() -> String {
     for (_, call) in part_calls() {
         out += &format!("  {call}\n");
     }
-    out += "\ntest steps (app.test.contract; every other form: docs/contract-grammar.md)\n";
+    out += "\ntest steps (app.test.contract; every other form: contract/reference/docs/contract-grammar.md)\n";
     for s in steps() {
         out += &format!("  {s}\n");
     }
@@ -252,6 +252,81 @@ mod tests {
     use super::*;
     use crate::vocab::concepts::Concept;
     use contract_lower::{tags, vocab};
+
+    /// The `exact` CLI's operation table, the source of the verbs and flags the card names.
+    fn operation_table() -> Vec<toml::Value> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../cli/tables/operations.toml"
+        );
+        let table: toml::Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
+        table["operation"].as_array().unwrap().clone()
+    }
+
+    fn operation_arguments(op: &toml::Value) -> Vec<String> {
+        ["args", "flags"]
+            .iter()
+            .filter_map(|key| op.get(key).and_then(toml::Value::as_array))
+            .flatten()
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn operation_specs() -> BTreeMap<String, (Vec<String>, Vec<String>)> {
+        operation_table()
+            .iter()
+            .map(|op| {
+                let verb = op["verb"].as_str().unwrap().to_owned();
+                let hosts = op
+                    .get("hosts")
+                    .and_then(toml::Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(toml::Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let args = operation_arguments(op);
+                (verb, (hosts, args))
+            })
+            .collect()
+    }
+
+    fn verify_arguments() -> Vec<String> {
+        operation_specs()
+            .remove("verify")
+            .expect("the operation table has `verify`")
+            .1
+    }
+
+    /// The card's page on the docs site: what `contract vocab` prints, checked in.
+    fn card_page() -> String {
+        format!(
+            "# Contract lookup card\n\n\
+             `contract vocab` prints this card: the functions, tags, parts, test steps, \
+             session commands and short how-tos of Contract. Run `contract vocab <name>` \
+             for one entry and `contract vocab --all` for every table. Generated from the \
+             compiler's tables; do not edit.\n\n````text\n{}````\n",
+            card()
+        )
+    }
+
+    #[test]
+    fn the_card_page_is_current() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../reference/CARD.md");
+        let page = card_page();
+        if std::env::var_os("EXACT_BLESS").is_some() {
+            std::fs::write(path, &page).unwrap();
+            return;
+        }
+        let committed = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            committed == page,
+            "contract/reference/CARD.md is not what `contract vocab` prints; regenerate it \
+             with `EXACT_BLESS=1 cargo test -p contract --bin contract vocab::card`"
+        );
+    }
 
     /// The card's size, in bytes: a builder's context is re-sent at every step
     /// (12 KB since LLP 1116.011 D1 added the how-to).
@@ -332,15 +407,49 @@ mod tests {
             );
         }
         let ops = operations();
-        for op in [
-            "tree",
-            "tap <target>",
-            "type <target>",
-            "clock data",
-            "screenshot",
-        ] {
-            assert!(ops.contains(op), "no operation `{op}`: {ops}");
+        let specs = operation_specs();
+        let mut named = Vec::new();
+        let mut no_host_count = 0usize;
+        for line in ops.lines().skip(1) {
+            let trimmed = line.trim();
+            let (takes_host, rest) = match trimmed.strip_prefix("no host:") {
+                Some(rest) => (false, rest.trim()),
+                None => (true, trimmed),
+            };
+            for item in rest.split(" · ") {
+                let Some(verb) = item.split_whitespace().next() else {
+                    continue;
+                };
+                named.push(verb);
+                let Some((hosts, args)) = specs.get(verb) else {
+                    panic!(
+                        "the card names `exact {verb}`, which cli/tables/operations.toml does not: {ops}"
+                    );
+                };
+                if takes_host {
+                    assert!(
+                        hosts.iter().any(|h| h == "web") && hosts.iter().any(|h| h == "ios"),
+                        "the card lists `exact {verb}` under `[web|ios]`, but cli/tables/operations.toml declares hosts {hosts:?}"
+                    );
+                } else {
+                    no_host_count += 1;
+                    assert!(
+                        hosts.is_empty(),
+                        "the card lists `exact {verb}` under `no host:`, but cli/tables/operations.toml declares hosts {hosts:?}"
+                    );
+                }
+                for flag in item
+                    .split([' ', '|', '[', ']'])
+                    .filter(|w| w.starts_with("--"))
+                {
+                    assert!(
+                        args.iter().any(|a| *a == flag[2..]),
+                        "`{flag}` on `exact {verb}` is not in cli/tables/operations.toml ({args:?})"
+                    );
+                }
+            }
         }
+        assert!(named.len() >= 15 && no_host_count >= 1, "{ops}");
         let card = card();
         for c in super::super::concepts::concepts() {
             assert!(card.contains(c.name), "{}", c.name);
@@ -551,16 +660,25 @@ mod tests {
             .nth(1)
             .and_then(|s| s.split("usage: '").nth(1))
             .and_then(|s| s.split('\'').next())
-            .expect("scripts/help.mjs gives verify's usage");
+            .expect("operations.txt gives verify's usage");
         let rule = hows
             .iter()
             .find(|h| h.title.contains("verify"))
             .map(|h| h.rule.as_str());
         let rule = rule.expect("a how-to for verify");
-        for flag in ["verify ios", "--shots <dir>"] {
-            let usage = flag.replace("verify ios", "[web|ios");
+        for flag in ["--depth", "--states"] {
             assert!(rule.contains(flag), "the verify how-to names `{flag}`");
-            assert!(verify.contains(&usage), "`{flag}` is not in `{verify}`");
+            assert!(verify.contains(flag), "`{flag}` is not in `{verify}`");
+        }
+        let table = verify_arguments();
+        for flag in verify
+            .split(['[', ']', ' '])
+            .filter(|w| w.starts_with("--"))
+        {
+            assert!(
+                table.iter().any(|a| *a == flag[2..]),
+                "`{flag}` is not an argument of `exact verify` in cli/tables/operations.toml"
+            );
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         // The how-tos the lookups ask for, by title.

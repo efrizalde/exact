@@ -277,7 +277,7 @@ class ExactActivity : WakeActivity() {
         }
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
-        rootLayout = FrameLayout(this)
+        rootLayout = FieldScrollLayout(this)
         canvasView = ExactCanvasView(
             context = this,
             scene = scene,

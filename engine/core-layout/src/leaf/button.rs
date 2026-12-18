@@ -9,11 +9,7 @@ pub(crate) fn configured(
     if size == 0 {
         return None;
     }
-    let style = match style {
-        0 => 1,
-        1 | 6 | 8 | 9 | 10 | 11 => style,
-        _ => return None,
-    };
+    let style = exact_core::layout_seam::measured_button_ordinal(style)?;
     Some(([style, size], source.buttons()?.clone()))
 }
 
@@ -22,7 +18,7 @@ pub(crate) struct ButtonLeaf {
     configuration: [u32; 2],
     title: String,
     symbol: [i32; 2],
-    pub(crate) first_line: Rc<Cell<i32>>,
+    pub(crate) first_line: Cell<i32>,
 }
 
 impl ButtonLeaf {
@@ -38,7 +34,7 @@ impl ButtonLeaf {
             configuration,
             title,
             symbol: [width, height].map(|v| point_units(v).unwrap_or_default()),
-            first_line: Rc::default(),
+            first_line: Cell::default(),
         }
     }
 
@@ -59,6 +55,10 @@ impl ButtonLeaf {
 mod tests;
 
 impl MeasureLeaf for ButtonLeaf {
+    fn first_line(&self) -> i32 {
+        self.first_line.get()
+    }
+
     fn natural_block_is_final(&self) -> bool {
         true
     }

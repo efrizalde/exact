@@ -148,6 +148,7 @@ mod sheet_page;
 mod sound;
 mod source_locations;
 mod source_map;
+mod source_map_cli;
 mod spelling;
 mod stack_depth;
 mod static_data_pages;

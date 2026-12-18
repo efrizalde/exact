@@ -314,37 +314,174 @@ fn equal(candidate: &CanonicalTree, reference: &CanonicalTree) -> bool {
 }
 #[test]
 fn indefinite_cross_stretch_needs_the_line_before_placement() {
-    let child = BoxStyle {
-        size: [
-            LengthValue::Auto,
-            LengthValue::Keyword(SizeKeyword::Stretch),
-        ],
-        align_self: AlignSelf::FlexStart,
-        ..item(20.)
-    };
-    let tall = BoxStyle {
-        size: [LengthValue::Auto, LengthValue::Px(30.)],
-        ..item(20.)
-    };
-    let items = [child, tall];
-    let build = || flat(container(), &items);
-    let (tree, root) = build();
-    let space = ConstraintSpace::default();
-    let exit = diagnose_fast_path_exit(&tree, root, &space)
-        .unwrap()
-        .unwrap();
-    assert_eq!((exit.node.index, exit.property), (1, "height"));
-    let reference = run(tree, root, space, general_flex_factory, 1).0;
-    let first = reference.fragments[reference.root.0 as usize]
-        .children
-        .iter()
-        .next()
-        .unwrap()
-        .fragment;
-    assert_eq!(reference.fragments[first.0 as usize].size.height, px(30.));
-    for budget in [1, u32::MAX] {
+    use LengthValue::{Auto, Keyword, Px};
+    let stretch = Keyword(SizeKeyword::Stretch);
+    for (size, min, max, property, expected) in [
+        (stretch, Auto, Auto, "height", 30.),
+        (Px(10.), stretch, Auto, "min-height", 30.),
+        (Px(50.), Auto, stretch, "max-height", 50.),
+    ] {
+        let child = BoxStyle {
+            size: [Auto, size],
+            min_size: [Px(0.), min],
+            max_size: [Auto, max],
+            align_self: AlignSelf::FlexStart,
+            ..item(20.)
+        };
+        let tall = BoxStyle {
+            size: [LengthValue::Auto, LengthValue::Px(30.)],
+            ..item(20.)
+        };
+        let items = [child, tall];
+        let build = || flat(container(), &items);
         let (tree, root) = build();
-        assert_eq!(run(tree, root, space, flex_factory, budget).0, reference);
+        let space = ConstraintSpace::default();
+        let exit = diagnose_fast_path_exit(&tree, root, &space).unwrap();
+        assert_eq!(
+            exit.map(|e| (e.node.index, e.property)),
+            Some((1, property))
+        );
+        let reference = run(tree, root, space, general_flex_factory, 1).0;
+        let first = reference.fragments[reference.root.0 as usize]
+            .children
+            .iter()
+            .next()
+            .unwrap()
+            .fragment;
+        assert_eq!(
+            reference.fragments[first.0 as usize].size.height,
+            px(expected)
+        );
+        for budget in [1, u32::MAX] {
+            let (tree, root) = build();
+            assert_eq!(run(tree, root, space, flex_factory, budget).0, reference);
+        }
+    }
+}
+
+#[test]
+fn a_stretched_item_with_an_intrinsic_maximum_needs_general_distribution() {
+    use LengthValue::{Auto, Keyword, Px};
+    for (direction, axis, property) in [
+        (FlexDirection::Row, 0, "max-width"),
+        (FlexDirection::Column, 1, "max-height"),
+    ] {
+        let build = || {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    size: [Px(120.); 2],
+                    flex_direction: direction,
+                    ..container()
+                },
+            );
+            let mut child = BoxStyle {
+                flex_basis: Auto,
+                size: [Px(70.); 2],
+                ..item(0.)
+            };
+            child.size[axis] = Keyword(SizeKeyword::Stretch);
+            child.max_size[axis] = Keyword(SizeKeyword::MaxContent);
+            let key = tree.insert(Some(root), child);
+            tree.insert(
+                Some(key),
+                BoxStyle {
+                    size: [Px(40.); 2],
+                    ..item(40.)
+                },
+            );
+            (tree, root)
+        };
+        let space = ConstraintSpace::default();
+        let (tree, root) = build();
+        let exit = diagnose_fast_path_exit(&tree, root, &space).unwrap();
+        let reference = run(tree, root, space, general_flex_factory, 1).0;
+        let first = reference.fragments[reference.root.0 as usize]
+            .children
+            .iter()
+            .next()
+            .unwrap()
+            .fragment;
+        let size = reference.fragments[first.0 as usize].size;
+        assert_eq!([size.width, size.height][axis], px(40.));
+        for budget in [1, u32::MAX] {
+            let (tree, root) = build();
+            assert_eq!(run(tree, root, space, flex_factory, budget).0, reference);
+        }
+        assert_eq!(
+            exit.map(|e| (e.node.index, e.property)),
+            Some((1, property))
+        );
+    }
+}
+
+#[test]
+fn a_ratio_limits_the_hypothetical_main_size_at_both_budgets() {
+    use LengthValue::{Auto, Keyword, Px};
+    let stretch = Keyword(SizeKeyword::Stretch);
+    for (size, width) in [([stretch, Px(40.)], 80.), ([Auto, stretch], 180.)] {
+        let solve = |factory, budget| {
+            let parent = BoxStyle {
+                size: [Px(180.), Px(120.)],
+                ..container()
+            };
+            let child = BoxStyle {
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                size,
+                flex_basis: Auto,
+                max_size: [Keyword(SizeKeyword::MaxContent), Auto],
+                ..item(0.)
+            };
+            let (tree, root) = flat(parent, &[child]);
+            run(tree, root, ConstraintSpace::default(), factory, budget).0
+        };
+        let tree = solve(general_flex_factory, 1);
+        let child = tree.fragments[tree.root.0 as usize]
+            .children
+            .iter()
+            .next()
+            .unwrap()
+            .fragment;
+        assert_eq!(tree.fragments[child.0 as usize].size.width, px(width));
+        for budget in [1, u32::MAX] {
+            assert_eq!(solve(flex_factory, budget), tree);
+        }
+    }
+}
+
+#[test]
+fn a_ratio_limits_the_stretched_cross_size_at_both_budgets() {
+    use LengthValue::{Auto, Keyword, Px};
+    for (grow, height) in [(0., 100.), (1., 200.)] {
+        let solve = |factory, budget| {
+            let parent = BoxStyle {
+                size: [Px(400.), Px(300.)],
+                ..container()
+            };
+            let child = BoxStyle {
+                size: [Px(200.), Auto],
+                flex_grow: grow,
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                max_size: [Auto, Keyword(SizeKeyword::MaxContent)],
+                ..container()
+            };
+            let (tree, root) = flat(parent, &[child]);
+            run(tree, root, ConstraintSpace::default(), factory, budget).0
+        };
+        let reference = solve(general_flex_factory, 1);
+        let child = reference.fragments[reference.root.0 as usize]
+            .children
+            .get(0)
+            .unwrap()
+            .fragment;
+        assert_eq!(
+            reference.fragments[child.0 as usize].size.height,
+            px(height)
+        );
+        for budget in [1, u32::MAX] {
+            assert_eq!(solve(flex_factory, budget), reference, "{grow} {budget}");
+        }
     }
 }
 
@@ -1077,4 +1214,257 @@ fn flex_patcher_rejects_container_gap_and_align_items_edits_with_child_edit() {
         tx_canon, fresh_canon,
         "flex container gap + align-items edit paired with child edit must match fresh"
     );
+}
+
+#[test]
+fn zero_gutter_scroll_flex_and_shrink_block_children_match_reference() {
+    struct WrapLeaf(i32, i32, i32);
+    impl MeasureLeaf for WrapLeaf {
+        fn natural_block_is_final(&self) -> bool {
+            true
+        }
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            let max_w = LayoutUnit::from_raw(self.0 * 64);
+            let min_w = LayoutUnit::from_raw(self.1 * 64);
+            let w = known[0].unwrap_or(max_w);
+            let lines = if w.raw() <= 0 {
+                2
+            } else {
+                (max_w.raw() + w.raw() - 1) / w.raw()
+            }
+            .max(1);
+            let h = LayoutUnit::from_raw(lines * self.2 * 64);
+            let mut measured = LeafMetrics::fixed([max_w, h]);
+            measured.contributions[0].min_content = min_w.min(max_w);
+            measured.size = [w, known[1].unwrap_or(h)];
+            measured.baseline = Some(px(12.).min(measured.size[1]));
+            Ok(measured)
+        }
+    }
+
+    let solve = |flex: SolverFactory, sliced: bool| {
+        let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+        reg.flex = flex;
+        reg.register_measured_leaves();
+        let mut job = LayoutReleases::default().into_job(1, 1, SimpleTree::default(), reg);
+        job.begin_txn();
+        let scroll = job.txn_insert(
+            None,
+            BoxStyle {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                box_sizing: BoxSizing::BorderBox,
+                size: [LengthValue::Px(260.), LengthValue::Px(120.)],
+                padding: [LengthValue::Px(8.); 4],
+                gap: [LengthValue::Px(6.); 2],
+                overflow: [Overflow::Hidden, Overflow::Auto],
+                ..Default::default()
+            },
+        );
+        let mut clipped = None;
+        for i in 0..4 {
+            let mut row_s = BoxStyle {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                flex_wrap: if i == 2 {
+                    FlexWrap::Wrap
+                } else {
+                    FlexWrap::Nowrap
+                },
+                align_items: if i == 3 {
+                    AlignItems::Stretch
+                } else {
+                    AlignItems::Center
+                },
+                gap: [LengthValue::Px(8.), LengthValue::Px(4.)],
+                ..Default::default()
+            };
+            if i == 1 {
+                row_s.position = Position::Relative;
+                row_s.inset = [
+                    LengthValue::Px(3.),
+                    LengthValue::Auto,
+                    LengthValue::Auto,
+                    LengthValue::Px(5.),
+                ];
+            }
+            let row = job.txn_insert(Some(scroll), row_s);
+            let chip = job.txn_insert(
+                Some(row),
+                BoxStyle {
+                    display: Display::Block,
+                    box_sizing: BoxSizing::BorderBox,
+                    padding: [
+                        LengthValue::Px(2.),
+                        LengthValue::Px(6.),
+                        LengthValue::Px(2.),
+                        LengthValue::Px(6.),
+                    ],
+                    ..Default::default()
+                },
+            );
+            let mut label = BoxStyle {
+                display: Display::Block,
+                ..Default::default()
+            };
+            if i == 1 {
+                label.size[1] = LengthValue::Px(6.);
+            }
+            let leaf = job.txn_insert(Some(chip), label);
+            if i == 1 {
+                clipped = Some(leaf);
+            }
+            job.txn_set_leaf(leaf, Some(std::rc::Rc::new(WrapLeaf(44 + i * 10, 24, 16))));
+            if i == 2 {
+                let child = job.txn_insert(
+                    Some(row),
+                    BoxStyle {
+                        display: Display::Block,
+                        ..Default::default()
+                    },
+                );
+                job.txn_set_leaf(child, Some(std::rc::Rc::new(WrapLeaf(30, 12, 16))));
+            }
+            let grow = job.txn_insert(
+                Some(row),
+                BoxStyle {
+                    display: Display::Block,
+                    flex_grow: 1.,
+                    min_size: [LengthValue::Px(0.), LengthValue::Auto],
+                    ..Default::default()
+                },
+            );
+            job.txn_set_leaf(grow, Some(std::rc::Rc::new(WrapLeaf(180 + i * 40, 36, 18))));
+        }
+        let sp = ConstraintSpace {
+            available: [Available::Definite(px(260.)), Available::Definite(px(120.))],
+            percent_basis: [Some(px(260.)), Some(px(120.))],
+            ..Default::default()
+        };
+        let slices = LayoutCheckpoints::default();
+        let roots = [(scroll, sp, Solver::Flex)];
+        {
+            let mut task = std::pin::pin!(job.txn_revalidate_roots(&roots, &slices));
+            if sliced {
+                loop {
+                    if let core::task::Poll::Ready(result) =
+                        slices.poll(task.as_mut(), &mut Budget::new(1))
+                    {
+                        break result;
+                    }
+                }
+            } else {
+                slices.run_to_completion(task.as_mut(), &mut Budget::new(u32::MAX))
+            }
+        }
+        .unwrap();
+        while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
+        let tree = canonicalize_fragment_tree(job.arena(), job.accepted_fragment(scroll).unwrap());
+        let label = tree
+            .fragments
+            .iter()
+            .find(|f| Some(f.node) == clipped)
+            .unwrap();
+        assert_eq!(label.baselines.first, Some(px(6.)));
+        tree
+    };
+
+    let fast = solve(exact_layout_flex::measured_flex_factory, false);
+    let reference = solve(general_flex_factory, true);
+    assert_eq!(fast, reference);
+}
+
+#[test]
+fn scrolling_flex_respects_the_content_minimum() {
+    let solve = |factory, slice, column| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                flex_direction: if column {
+                    FlexDirection::Column
+                } else {
+                    FlexDirection::Row
+                },
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Stretch,
+                size: [
+                    LengthValue::Px(if column { 40. } else { 100. }),
+                    LengthValue::Px(100.),
+                ],
+                overflow: [Overflow::Hidden, Overflow::Auto],
+                ..container()
+            },
+        );
+        let block = tree.insert(
+            Some(root),
+            BoxStyle {
+                display: Display::Block,
+                flex_basis: if column {
+                    LengthValue::Auto
+                } else {
+                    LengthValue::Px(20.)
+                },
+                ..Default::default()
+            },
+        );
+        tree.insert(
+            Some(block),
+            BoxStyle {
+                display: Display::Block,
+                min_size: [LengthValue::Px(80.), LengthValue::Auto],
+                size: [LengthValue::Auto, LengthValue::Px(20.)],
+                ..Default::default()
+            },
+        );
+        let mut registry =
+            SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+        registry.flex = factory;
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
+        job.start(root, ConstraintSpace::default(), Solver::Flex)
+            .unwrap();
+        loop {
+            match job.step(&mut Budget::new(slice)) {
+                Poll::Done(answer) => break canonicalize_fragment_tree(job.arena(), answer.root),
+                Poll::Yielded => (),
+                _ => panic!("expected layout"),
+            }
+        }
+    };
+    for column in [true, false] {
+        let fast = solve(flex_factory, u32::MAX, column);
+        let reference = solve(general_flex_factory, 1, column);
+        assert_eq!(reference.fragments[1].size.width, px(80.));
+        assert_eq!(fast.fragments[1].size.width, px(80.));
+        assert_eq!(fast, reference);
+    }
+}
+
+#[test]
+fn scroll_column_keeps_the_fitted_width_of_a_non_stretched_item() {
+    let parent = BoxStyle {
+        flex_direction: FlexDirection::Column,
+        size: [LengthValue::Px(100.); 2],
+        align_items: AlignItems::FlexStart,
+        overflow: [Overflow::Hidden, Overflow::Auto],
+        ..container()
+    };
+    let child = BoxStyle {
+        display: Display::Flex,
+        padding: [LengthValue::Px(2.); 4],
+        ..Default::default()
+    };
+    for nested in [false, true] {
+        let solve = |factory, slice| {
+            let (mut tree, root) = flat(parent.clone(), core::slice::from_ref(&child));
+            if nested {
+                tree.insert(Some(tree.children(root)[0]), item(20.));
+            }
+            run(tree, root, ConstraintSpace::default(), factory, slice).0
+        };
+        assert_eq!(
+            solve(flex_factory, u32::MAX),
+            solve(general_flex_factory, 1)
+        );
+    }
 }

@@ -159,6 +159,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "obs_mark",
             "last_serial",
             "prev_serial",
+            "has_caches",
             "lookup_cached",
             "bookmark_dirty",
             "bookmark_overlays",

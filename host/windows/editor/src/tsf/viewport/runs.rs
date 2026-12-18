@@ -12,33 +12,43 @@ pub(super) fn probe(
     unsafe {
         layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut metrics)?;
     }
-    // Far along a line, HitTestPoint can return the cluster to the
-    // side of the point, even outside its own reported rectangle.
+    // On long lines HitTestPoint can miss by several clusters. Double
+    // the distance from its answer until we pass the point, then bisect.
     let right = x > metrics.left + metrics.width;
-    if inside.as_bool() && (right || x < metrics.left) && metrics.length == 1 {
+    if inside.as_bool() && (right || x < metrics.left) {
         let rtl = metrics.bidiLevel % 2 != 0;
-        let neighbor = if right != rtl {
-            metrics.textPosition.checked_add(1)
-        } else {
-            metrics.textPosition.checked_sub(1)
-        };
-        if let Some(at) = neighbor {
-            let mut next = DWRITE_HIT_TEST_METRICS::default();
+        let forward = right != rtl;
+        let start = metrics.textPosition;
+        let end = start + metrics.length;
+        let mut near = 0u32;
+        let mut far = if forward { u32::MAX - end } else { start + 1 };
+        while far - near > 1 {
+            let distance = near + near.max(1).min((far - near) / 2);
+            let at = if forward {
+                end + distance - 1
+            } else {
+                start - distance
+            };
+            let mut hit = DWRITE_HIT_TEST_METRICS::default();
             let (mut left, mut top) = (0., 0.);
-            let hit =
-                unsafe { layout.HitTestTextPosition(at, false, &mut left, &mut top, &mut next) };
-            if hit.is_ok()
-                && next.textPosition == at
-                && next.length == 1
-                && next.bidiLevel == metrics.bidiLevel
-                && next.top == metrics.top
-                && next.left < x
-                && x < next.left + next.width
-                && next.top <= y
-                && y < next.top + next.height
+            let result =
+                unsafe { layout.HitTestTextPosition(at, false, &mut left, &mut top, &mut hit) };
+            if result.is_err()
+                || hit.top != metrics.top
+                || hit.bidiLevel != metrics.bidiLevel
+                || !(hit.textPosition..hit.textPosition + hit.length).contains(&at)
             {
-                let after = (x >= next.left + next.width / 2.) != rtl;
-                return Ok((next, after, true));
+                far = distance;
+            } else if hit.left <= x
+                && x <= hit.left + hit.width
+                && hit.top <= y
+                && y < hit.top + hit.height
+            {
+                return Ok((hit, (x >= hit.left + hit.width / 2.) != rtl, true));
+            } else if (right && x > hit.left + hit.width) || (!right && x < hit.left) {
+                near = distance;
+            } else {
+                far = distance;
             }
         }
     }

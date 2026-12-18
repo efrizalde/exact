@@ -170,6 +170,28 @@ fn lower_with_census(
 }
 
 #[test]
+fn repeated_component_uses_the_default_only_for_an_omitted_prop() {
+    let source = r#"component App
+  view
+    column
+      Badge()
+      Badge(label="Sale")
+
+component Badge(label: string = "New")
+  view
+    text label
+"#;
+    let lower = |src| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
+    let plan = lower(source);
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 2);
+    let explicit = source
+        .replace("Badge()", r#"Badge(label="New")"#)
+        .replace(r#" = "New""#, "");
+    assert_eq!(plan, lower(&explicit));
+}
+
+#[test]
 fn framing_census_is_off_by_default_and_reports_stages_reasons_and_counts() {
     let design = "forma app\n\ntheme\n  brand = #2563eb\n";
     let src = r##"component App

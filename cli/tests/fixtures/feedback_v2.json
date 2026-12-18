@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "description": "Cross-product Authoring Diaries v2 wire payload conformance vectors (LLP 5000.033 r3) shared by snapback6, exact3, ibex3, and the Cloudflare Worker collector.",
+  "description": "Authoring Diaries v2 payload conformance vectors shared by snapback6, exact3, ibex3 and the collector.",
   "validSubmissions": [
     {
       "name": "tier1-snapback6-with-embedded-ibex-and-workaround",

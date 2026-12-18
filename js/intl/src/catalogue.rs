@@ -5,15 +5,17 @@
 //! identical keys trigger 0 rebuilds (W10 counted cost law).
 
 use crate::blob::PostcardBlobProvider;
+use crate::datetime::{DateComponents, DateParts, DateProvider, DateTimePattern};
+use crate::number_parts::{tagged, NumberParts};
+use crate::FormatPart;
 use chrono::{Datelike, Offset, TimeZone as ChronoTzTrait, Timelike};
 use chrono_tz::Tz;
 use fixed_decimal::{Decimal, FloatPrecision, Sign, SignedRoundingMode, UnsignedRoundingMode};
 use icu_calendar::Date;
 use icu_casemap::CaseMapper;
 use icu_datetime::fieldsets::enums::CompositeFieldSet;
-use icu_datetime::fieldsets::{self, YMD};
 use icu_datetime::input::{DateTime, Time, ZonedDateTime};
-use icu_datetime::DateTimeFormatter;
+use icu_datetime::{DateTimeFormatter, FormattedDateTime};
 use icu_decimal::options::{
     CompactDecimalFormatterOptions, DecimalFormatterOptions, GroupingStrategy,
 };
@@ -27,13 +29,17 @@ use icu_experimental::relativetime::options::Numeric as RtNumeric;
 use icu_experimental::relativetime::{RelativeTimeFormatter, RelativeTimeFormatterOptions};
 use icu_list::options::{ListFormatterOptions, ListLength};
 use icu_list::ListFormatter;
-use icu_locale_core::Locale;
+use icu_locale_core::{subtags::Subtag, Locale};
 use icu_plurals::{PluralCategory, PluralRules};
+use icu_provider::buf::BufferMarker;
 use icu_provider::prelude::*;
-use icu_time::zone::{IanaParser, UtcOffset};
+use icu_time::zone::{iana::IanaParserExtended, IanaParser, UtcOffset};
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hash;
+use std::sync::Arc;
+use writeable::adapters::CoreWriteAsPartsWrite;
 use writeable::{Part, PartsWrite, Writeable};
 
 /// Per-category upper bound on cached `icu4x` formatters inside [`IntlCatalogue`] so
@@ -126,20 +132,29 @@ pub enum RoundingMode {
 }
 
 impl RoundingMode {
-    /// The specification's `roundingMode` strings, or `None` for a value it does not define.
+    const NAMES: [(&'static str, Self); 9] = [
+        ("ceil", Self::Ceil),
+        ("floor", Self::Floor),
+        ("expand", Self::Expand),
+        ("trunc", Self::Trunc),
+        ("halfCeil", Self::HalfCeil),
+        ("halfFloor", Self::HalfFloor),
+        ("halfExpand", Self::HalfExpand),
+        ("halfTrunc", Self::HalfTrunc),
+        ("halfEven", Self::HalfEven),
+    ];
+
     pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "ceil" => Self::Ceil,
-            "floor" => Self::Floor,
-            "expand" => Self::Expand,
-            "trunc" => Self::Trunc,
-            "halfCeil" => Self::HalfCeil,
-            "halfFloor" => Self::HalfFloor,
-            "halfExpand" => Self::HalfExpand,
-            "halfTrunc" => Self::HalfTrunc,
-            "halfEven" => Self::HalfEven,
-            _ => return None,
-        })
+        Self::NAMES
+            .into_iter()
+            .find_map(|(s, mode)| (s == name).then_some(mode))
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .into_iter()
+            .find_map(|(s, mode)| (mode == self).then_some(s))
+            .expect("every rounding mode has an ECMA-402 name")
     }
 
     fn signed(self) -> SignedRoundingMode {
@@ -197,21 +212,23 @@ pub enum StyleLength {
     Short,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+impl StyleLength {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Long => "long",
+            Self::Medium => "medium",
+            Self::Short => "short",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DateTimeOptions {
     pub date_style: Option<StyleLength>,
     pub time_style: Option<StyleLength>,
     pub time_zone: Option<String>,
-}
-
-impl Default for DateTimeOptions {
-    fn default() -> Self {
-        Self {
-            date_style: Some(StyleLength::Medium),
-            time_style: None,
-            time_zone: None,
-        }
-    }
+    pub components: DateComponents,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -265,11 +282,46 @@ struct DateKey {
     date_style: Option<StyleLength>,
     time_style: Option<StyleLength>,
     has_tz: bool,
+    components: DateComponents,
+}
+
+struct CachedDateTimeFmt {
+    formatter: DateTimeFormatter<CompositeFieldSet>,
+    pattern: Arc<DateTimePattern>,
 }
 
 struct CachedNumberFmt {
     digits: NumberDigits,
     affixes: NumberAffixes,
+    numbering_system: Subtag,
+}
+
+// ICU4X exposes the resolved numbering system on the successful DecimalDigitsV1 request.
+// Observe that request during construction so locale fallback needs no second lookup.
+struct FormatterData<'a> {
+    provider: &'a PostcardBlobProvider,
+    numbering_system: Cell<Option<Subtag>>,
+}
+
+impl DynamicDataProvider<BufferMarker> for FormatterData<'_> {
+    fn load_data(
+        &self,
+        marker: DataMarkerInfo,
+        req: DataRequest,
+    ) -> Result<DataResponse<BufferMarker>, DataError> {
+        let response = self.provider.load_data(marker, req)?;
+        if marker.id == icu_decimal::provider::DecimalDigitsV1::INFO.id {
+            self.numbering_system
+                .set(req.id.marker_attributes.as_str().parse().ok());
+        }
+        Ok(response)
+    }
+}
+
+pub struct ResolvedNumberOptions {
+    pub locale: String,
+    pub numbering_system: Subtag,
+    pub options: NumberOptions,
 }
 
 enum NumberDigits {
@@ -289,10 +341,10 @@ enum NumberAffixes {
 /// One unchanged cross-platform ECMA-402 catalogue reading a `.postcard` blob.
 pub struct IntlCatalogue {
     provider: PostcardBlobProvider,
-    iana: IanaParser,
+    iana: IanaParserExtended<IanaParser>,
     casemap: CaseMapper,
     numbers: BoundedCache<(String, NumberOptions), CachedNumberFmt>,
-    datetimes: BoundedCache<DateKey, DateTimeFormatter<CompositeFieldSet>>,
+    datetimes: BoundedCache<DateKey, CachedDateTimeFmt>,
     plurals: BoundedCache<(String, PluralKind), PluralRules>,
     lists: BoundedCache<(String, ListKind, ListWidth), ListFormatter>,
     relatives:
@@ -304,7 +356,7 @@ impl IntlCatalogue {
     /// Initialize from an immutable `icu.postcard` asset (all-locales or `app.json`-pruned).
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, String> {
         let provider = PostcardBlobProvider::from_bytes(bytes)?;
-        let iana = IanaParser::try_new_with_buffer_provider(&provider)
+        let iana = IanaParserExtended::try_new_with_buffer_provider(&provider)
             .map_err(|e| format!("load IanaParser from icu.postcard: {e}"))?;
         let casemap = CaseMapper::try_new_with_buffer_provider(&provider)
             .map_err(|e| format!("load CaseMapper from icu.postcard: {e}"))?;
@@ -352,6 +404,35 @@ impl IntlCatalogue {
         Ok(())
     }
 
+    /// Combine the cached formatter's locale and currency data with this instance's precision.
+    /// An absent maximum selects compact notation's combined precision rule.
+    pub fn resolve_number_options(
+        &mut self,
+        locale_tag: &str,
+        mut options: NumberOptions,
+    ) -> Result<ResolvedNumberOptions, String> {
+        let key = self.ensure_number_formatter(locale_tag, &options)?;
+        let fmt = self.numbers.get(&key).expect("just inserted");
+        let numbering_system = fmt.numbering_system;
+        let (mut locale, canonical) = key;
+        if let Some((base, extension)) = locale.split_once("-u-") {
+            if extension.strip_prefix("nu-") != Some(numbering_system.as_str()) {
+                locale.truncate(base.len());
+            }
+        }
+        options.style = canonical.style;
+        let (min, max) = resolved_fraction_digits(&options, fmt.currency_digits());
+        if max.is_some() {
+            options.min_fraction_digits = Some(min);
+            options.max_fraction_digits = max;
+        }
+        Ok(ResolvedNumberOptions {
+            locale,
+            numbering_system,
+            options,
+        })
+    }
+
     /// Validate `locale_tag` and `DateTimeOptions` (including IANA `timeZone`) eagerly and warm
     /// the cached `DateTimeFormatter`.
     pub fn validate_datetime_options(
@@ -359,12 +440,7 @@ impl IntlCatalogue {
         locale_tag: &str,
         options: &DateTimeOptions,
     ) -> Result<(), String> {
-        let tz_name = options.time_zone.as_deref().unwrap_or("UTC");
-        let _: Tz = tz_name
-            .parse()
-            .map_err(|_| format!("unknown IANA timeZone `{tz_name}`"))?;
-        self.ensure_datetime_formatter(locale_tag, options)?;
-        Ok(())
+        self.resolve_datetime_options(locale_tag, options).map(drop)
     }
 
     /// Validate `locale_tag` and `PluralKind` eagerly and warm the cached `PluralRules`.
@@ -400,11 +476,35 @@ impl IntlCatalogue {
         options: &NumberOptions,
         value: f64,
     ) -> Result<String, String> {
+        let mut text = CoreWriteAsPartsWrite(String::new());
+        self.write_number(locale_tag, options, value, &mut text)?;
+        Ok(text.0)
+    }
+
+    /// Joining the ECMA-402 parts reproduces [`Self::format_number`] for the same arguments.
+    pub fn format_number_parts(
+        &mut self,
+        locale_tag: &str,
+        options: &NumberOptions,
+        value: f64,
+    ) -> Result<Vec<FormatPart>, String> {
+        let mut out = NumberParts::new(&options.style);
+        self.write_number(locale_tag, options, value, &mut out)?;
+        Ok(out.parts)
+    }
+
+    fn write_number(
+        &mut self,
+        locale_tag: &str,
+        options: &NumberOptions,
+        value: f64,
+        sink: &mut impl PartsWrite,
+    ) -> Result<(), String> {
         let key = self.ensure_number_formatter(locale_tag, options)?;
         self.numbers
             .get(&key)
             .expect("just inserted")
-            .format(value, options)
+            .write(value, options, sink)
     }
 
     fn ensure_number_formatter(
@@ -438,19 +538,20 @@ impl IntlCatalogue {
         if !options.use_grouping {
             compact_opts.grouping_strategy = Some(GroupingStrategy::Never);
         }
+        let data = FormatterData {
+            provider: &self.provider,
+            numbering_system: Cell::new(None),
+        };
         let digits = match options.notation {
             NumberNotation::Standard => {
-                let f = DecimalFormatter::try_new_with_buffer_provider(
-                    &self.provider,
-                    locale.into(),
-                    dec_opts,
-                )
-                .map_err(|e| format!("DecimalFormatter({locale}): {e}"))?;
+                let f =
+                    DecimalFormatter::try_new_with_buffer_provider(&data, locale.into(), dec_opts)
+                        .map_err(|e| format!("DecimalFormatter({locale}): {e}"))?;
                 NumberDigits::Standard(f)
             }
             NumberNotation::CompactShort => {
                 let f = CompactDecimalFormatter::try_new_short_with_buffer_provider(
-                    &self.provider,
+                    &data,
                     locale.into(),
                     compact_opts,
                 )
@@ -459,7 +560,7 @@ impl IntlCatalogue {
             }
             NumberNotation::CompactLong => {
                 let f = CompactDecimalFormatter::try_new_long_with_buffer_provider(
-                    &self.provider,
+                    &data,
                     locale.into(),
                     compact_opts,
                 )
@@ -520,34 +621,92 @@ impl IntlCatalogue {
                 }
             }
         };
-        Ok(CachedNumberFmt { digits, affixes })
+        let numbering_system = data
+            .numbering_system
+            .get()
+            .ok_or("missing decimal numbering system")?;
+        Ok(CachedNumberFmt {
+            digits,
+            affixes,
+            numbering_system,
+        })
     }
 
     fn ensure_datetime_formatter(
         &mut self,
         locale_tag: &str,
         options: &DateTimeOptions,
-    ) -> Result<DateKey, String> {
+    ) -> Result<&CachedDateTimeFmt, String> {
         let (canonical_locale, locale) = canonicalize_locale_for_cache(locale_tag, true)?;
         let has_tz = options.time_zone.is_some() && options.time_style.is_some();
         let key = DateKey {
             locale: canonical_locale,
             date_style: options.date_style,
             time_style: options.time_style,
+            components: options.components,
             has_tz,
         };
         if !self.datetimes.contains_key(&key) {
-            let fset = build_fieldset(options.date_style, options.time_style, has_tz);
-            let dtf = DateTimeFormatter::try_new_with_buffer_provider(
-                &self.provider,
-                (&locale).into(),
-                fset,
-            )
-            .map_err(|e| format!("DateTimeFormatter({locale_tag}): {e}"))?;
-            self.datetimes.insert(key.clone(), dtf);
+            let source = FormatterData {
+                provider: &self.provider,
+                numbering_system: Cell::new(None),
+            };
+            let data = DateProvider {
+                data: source.as_deserializing(),
+                components: options.components,
+            };
+            let formatter =
+                DateTimeFormatter::try_new_unstable(&data, (&locale).into(), options.fieldset()?)
+                    .map_err(|e| format!("DateTimeFormatter({locale_tag}): {e}"))?;
+            // Name-only patterns never request digits. Use the same locale fallback
+            // as NumberFormat and reuse its cached formatter in that case.
+            let numbering_system = match source.numbering_system.get() {
+                Some(digits) => digits,
+                None => {
+                    let number_key =
+                        self.ensure_number_formatter(locale_tag, &NumberOptions::default())?;
+                    self.numbers
+                        .get(&number_key)
+                        .expect("just inserted")
+                        .numbering_system
+                }
+            };
+            let pattern = Arc::new(DateTimePattern::new(
+                &formatter,
+                locale,
+                options,
+                numbering_system,
+            )?);
+            self.datetimes
+                .insert(key.clone(), CachedDateTimeFmt { formatter, pattern });
             self.formatter_builds += 1;
         }
-        Ok(key)
+        Ok(self.datetimes.get(&key).expect("just inserted"))
+    }
+
+    fn time_zone(&self, options: &DateTimeOptions) -> Result<(Tz, icu_time::TimeZone), String> {
+        let name = options.time_zone.as_deref().unwrap_or("UTC");
+        let zone = self.iana.as_borrowed().parse(name);
+        let canonical = match zone.canonical {
+            "Etc/UTC" | "Etc/GMT" => "UTC",
+            "Etc/Unknown" => name,
+            id => id,
+        };
+        let tz = canonical
+            .parse()
+            .map_err(|_| format!("unknown IANA timeZone `{name}`"))?;
+        Ok((tz, zone.time_zone))
+    }
+
+    /// Return the cached date pattern and the canonical time zone for this instance.
+    pub fn resolve_datetime_options(
+        &mut self,
+        locale_tag: &str,
+        options: &DateTimeOptions,
+    ) -> Result<(Arc<DateTimePattern>, &'static str), String> {
+        let (tz, _) = self.time_zone(options)?;
+        let cached = self.ensure_datetime_formatter(locale_tag, options)?;
+        Ok((cached.pattern.clone(), tz.name()))
     }
 
     pub fn format_datetime(
@@ -556,10 +715,32 @@ impl IntlCatalogue {
         options: &DateTimeOptions,
         epoch_ms: i64,
     ) -> Result<String, String> {
-        let tz_name = options.time_zone.as_deref().unwrap_or("UTC");
-        let tz: Tz = tz_name
-            .parse()
-            .map_err(|_| format!("unknown IANA timeZone `{tz_name}`"))?;
+        Ok(self
+            .formatted_datetime(locale_tag, options, epoch_ms)?
+            .write_to_string()
+            .into_owned())
+    }
+
+    pub fn format_datetime_parts(
+        &mut self,
+        locale_tag: &str,
+        options: &DateTimeOptions,
+        epoch_ms: i64,
+    ) -> Result<Vec<FormatPart>, String> {
+        let mut out = DateParts::default();
+        self.formatted_datetime(locale_tag, options, epoch_ms)?
+            .write_to_parts(&mut out)
+            .map_err(|e| e.to_string())?;
+        Ok(out.0)
+    }
+
+    fn formatted_datetime(
+        &mut self,
+        locale_tag: &str,
+        options: &DateTimeOptions,
+        epoch_ms: i64,
+    ) -> Result<FormattedDateTime<'_>, String> {
+        let (tz, bcp47_tz) = self.time_zone(options)?;
         let secs = epoch_ms.div_euclid(1000);
         let nanos = (epoch_ms.rem_euclid(1000) as u32) * 1_000_000;
         let utc_dt = chrono::DateTime::from_timestamp(secs, nanos)
@@ -577,9 +758,9 @@ impl IntlCatalogue {
         )
         .map_err(|e| format!("invalid time: {e}"))?;
 
-        let key = self.ensure_datetime_formatter(locale_tag, options)?;
-        let dtf = self.datetimes.get(&key).expect("just inserted");
-        let bcp47_tz = self.iana.as_borrowed().parse(tz_name);
+        let dtf = &self
+            .ensure_datetime_formatter(locale_tag, options)?
+            .formatter;
         let utc_off = UtcOffset::try_from_seconds(offset_secs)
             .map_err(|e| format!("invalid UTC offset {offset_secs}: {e}"))?;
         let zone_info = bcp47_tz.with_offset(Some(utc_off)).at_date_time(DateTime {
@@ -591,7 +772,7 @@ impl IntlCatalogue {
             time: icu_time,
             zone: zone_info,
         };
-        Ok(dtf.format(&zdt).write_to_string().into_owned())
+        Ok(dtf.format(&zdt))
     }
 
     fn ensure_plural_rules(
@@ -793,58 +974,87 @@ fn canonicalize_number_options(options: &NumberOptions) -> NumberOptions {
 }
 
 impl CachedNumberFmt {
-    fn format(&self, value: f64, options: &NumberOptions) -> Result<String, String> {
+    fn currency_digits(&self) -> Option<u8> {
+        match &self.affixes {
+            NumberAffixes::Currency { positive, .. } => Some(positive.fraction_digits),
+            _ => None,
+        }
+    }
+
+    fn write(
+        &self,
+        value: f64,
+        options: &NumberOptions,
+        sink: &mut impl PartsWrite,
+    ) -> Result<(), String> {
         let negative = !value.is_nan() && value.is_sign_negative();
         if !value.is_finite() {
             let token = if value.is_nan() {
-                "NaN"
-            } else if negative && matches!(self.affixes, NumberAffixes::Decimal) {
-                "-∞"
+                tagged("nan", "NaN")
             } else {
-                "∞"
+                tagged("infinity", "∞")
             };
-            return Ok(self.affixes.apply(token, negative));
+            if negative && matches!(self.affixes, NumberAffixes::Decimal) {
+                // Decimal signs belong to the digit formatter. Signed zero supplies
+                // the localized sign and direction marks without a compact label.
+                let zero = Decimal::from(0).with_sign(Sign::Negative);
+                let pattern = match &self.digits {
+                    NumberDigits::Standard(f) => NumberPattern::capture(f.format(&zero))?,
+                    NumberDigits::Compact(f) => NumberPattern::capture(
+                        f.format_with_exponent(&zero, 0)
+                            .map_err(|e| e.to_string())?,
+                    )?,
+                };
+                return sink
+                    .with_part(parts::MINUS_SIGN, |w| pattern.write(&token, w))
+                    .map_err(|e| e.to_string());
+            }
+            return self
+                .affixes
+                .write(token, negative, sink)
+                .map_err(|e| e.to_string());
         }
         let compact = match &self.digits {
             NumberDigits::Standard(_) => None,
             NumberDigits::Compact(f) => Some(f),
         };
-        let currency_digits = match &self.affixes {
-            NumberAffixes::Currency { positive, .. } => Some(positive.fraction_digits),
-            _ => None,
-        };
-        let (mut dec, exponent) = rounded_decimal(value, options, compact, currency_digits)?;
+        let (mut dec, exponent) = rounded_decimal(value, options, compact, self.currency_digits())?;
         if !matches!(self.affixes, NumberAffixes::Decimal) {
             dec.set_sign(Sign::None);
         }
         match &self.digits {
-            NumberDigits::Standard(f) => Ok(self.affixes.apply(f.format(&dec), negative)),
+            NumberDigits::Standard(f) => self.affixes.write(f.format(&dec), negative, sink),
             NumberDigits::Compact(f) => {
                 let formatted = f
                     .format_with_exponent(&dec, exponent)
                     .map_err(|e| e.to_string())?;
-                Ok(self.affixes.apply(formatted, negative))
+                self.affixes
+                    .write(tagged("compact", formatted), negative, sink)
             }
         }
+        .map_err(|e| e.to_string())
     }
 }
 
 impl NumberAffixes {
-    fn apply(&self, number: impl Writeable, negative: bool) -> String {
+    fn write(
+        &self,
+        number: impl Writeable,
+        negative: bool,
+        sink: &mut impl PartsWrite,
+    ) -> fmt::Result {
         match self {
-            Self::Decimal => number.write_to_string().into_owned(),
+            Self::Decimal => number.write_to_parts(sink),
             Self::Percent(payload) => {
                 let ess = payload.get();
                 if negative {
                     ess.signed_pattern
-                        .interpolate((number, &ess.minus_sign))
-                        .write_to_string()
-                        .into_owned()
+                        .interpolate((number, tagged("minusSign", &ess.minus_sign)))
+                        .write_to_parts(sink)
                 } else {
                     ess.unsigned_pattern
                         .interpolate([number])
-                        .write_to_string()
-                        .into_owned()
+                        .write_to_parts(sink)
                 }
             }
             Self::Currency {
@@ -852,11 +1062,7 @@ impl NumberAffixes {
                 negative: minus,
             } => {
                 let pattern = if negative { minus } else { positive };
-                let mut result = String::with_capacity(pattern.text.len());
-                result.push_str(&pattern.text[..pattern.number.start]);
-                number.write_to(&mut result).expect("writing to a String");
-                result.push_str(&pattern.text[pattern.number.end..]);
-                result
+                pattern.write(number, sink)
             }
         }
     }
@@ -871,6 +1077,12 @@ struct NumberPattern {
 }
 
 impl NumberPattern {
+    fn write(&self, number: impl Writeable, sink: &mut (impl PartsWrite + ?Sized)) -> fmt::Result {
+        sink.write_str(&self.text[..self.number.start])?;
+        number.write_to_parts(sink)?;
+        sink.write_str(&self.text[self.number.end..])
+    }
+
     fn capture(formatted: impl Writeable) -> Result<Self, String> {
         let mut pattern = Self::default();
         formatted
@@ -986,79 +1198,6 @@ fn rounded_decimal(
         dec.trim_end_if_integer();
     }
     Ok((dec, exponent))
-}
-
-fn build_fieldset(
-    date_style: Option<StyleLength>,
-    time_style: Option<StyleLength>,
-    with_tz: bool,
-) -> CompositeFieldSet {
-    use icu_datetime::fieldsets::enums::{
-        DateAndTimeFieldSet, DateFieldSet, TimeFieldSet, ZoneFieldSet,
-    };
-    match (date_style, time_style, with_tz) {
-        (Some(d), None, _) => {
-            let ds = match d {
-                StyleLength::Full => DateFieldSet::YMDE(fieldsets::YMDE::long()),
-                StyleLength::Long => DateFieldSet::YMD(YMD::long()),
-                StyleLength::Medium => DateFieldSet::YMD(YMD::medium()),
-                StyleLength::Short => DateFieldSet::YMD(YMD::short()),
-            };
-            CompositeFieldSet::Date(ds)
-        }
-        (None, Some(t), false) => {
-            let ts = match t {
-                StyleLength::Full | StyleLength::Long | StyleLength::Medium => {
-                    TimeFieldSet::T(fieldsets::T::medium())
-                }
-                StyleLength::Short => TimeFieldSet::T(fieldsets::T::short()),
-            };
-            CompositeFieldSet::Time(ts)
-        }
-        (None, Some(t), true) => {
-            let ts = match t {
-                StyleLength::Full | StyleLength::Long | StyleLength::Medium => {
-                    fieldsets::T::medium().with_zone(fieldsets::zone::SpecificShort)
-                }
-                StyleLength::Short => {
-                    fieldsets::T::short().with_zone(fieldsets::zone::SpecificShort)
-                }
-            };
-            CompositeFieldSet::TimeZone(ts.into_enums())
-        }
-        (Some(d), Some(t), false) => {
-            let ymd = match d {
-                StyleLength::Full | StyleLength::Long => YMD::long(),
-                StyleLength::Medium => YMD::medium(),
-                StyleLength::Short => YMD::short(),
-            };
-            let dt = match t {
-                StyleLength::Full | StyleLength::Long | StyleLength::Medium => {
-                    DateAndTimeFieldSet::YMDT(ymd.with_time_hms())
-                }
-                StyleLength::Short => DateAndTimeFieldSet::YMDT(ymd.with_time_hm()),
-            };
-            CompositeFieldSet::DateTime(dt)
-        }
-        (Some(d), Some(t), true) => {
-            let ymd = match d {
-                StyleLength::Full | StyleLength::Long => YMD::long(),
-                StyleLength::Medium => YMD::medium(),
-                StyleLength::Short => YMD::short(),
-            };
-            let zdt = match t {
-                StyleLength::Full | StyleLength::Long | StyleLength::Medium => ymd
-                    .with_time_hms()
-                    .with_zone(fieldsets::zone::SpecificShort),
-                StyleLength::Short => ymd.with_time_hm().with_zone(fieldsets::zone::SpecificShort),
-            };
-            CompositeFieldSet::DateTimeZone(zdt.into_enums())
-        }
-        (None, None, true) => {
-            CompositeFieldSet::Zone(ZoneFieldSet::SpecificShort(fieldsets::zone::SpecificShort))
-        }
-        (None, None, false) => CompositeFieldSet::Date(DateFieldSet::YMD(YMD::medium())),
-    }
 }
 
 fn build_relative_formatter(

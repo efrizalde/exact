@@ -344,13 +344,13 @@ fn side(t: &Value) -> String {
         None => "fn validate_text(&self, _text: &str) -> Result<(), String> { Ok(()) }\n".into(),
     };
     format!(
-        "impl Side for {name} {{\nconst TABLE: Table = Table::{name};\nconst BY_NODE: bool = {};\n\
+        "impl Side for {name} {{\nconst TABLE: Table = Table::{name};\nconst BY_NODE: bool = {};\nconst HAS_TEXT: bool = {};\n\
          #[allow(clippy::unnecessary_cast)]\nfn key(&self) -> u64 {{ self.{key} as u64 }}\nfn text(&self) -> (u32, u32) {{ {get} }}\n\
          fn set_text(&mut self, at: (u32, u32)) {{ {set} }}\n\
          fn rows(r: &Revision) -> &Vec<Self> {{ &r.{plural} }}\nfn rows_mut(r: &mut Revision) -> &mut Vec<Self> {{ &mut r.{plural} }}\n\
          fn of(s: &Sides) -> &Rows<Self> {{ &s.{plural} }}\nfn of_mut(s: &mut Sides) -> &mut Rows<Self> {{ &mut s.{plural} }}\n\
          fn validate(&self) -> Result<(), String> {{ {validation}Ok(()) }}\n{text_validation}}}",
-        key == "node"
+        key == "node", text.is_some()
     )
 }
 
@@ -589,6 +589,15 @@ fn main() {
         println!("cargo:rustc-check-cfg=cfg(exact_{cfg})");
     }
     let images = env!("CARGO_PKG_NAME") == "exact-scene-images";
+    // The base iOS catalogue and the core without std share the smaller map implementation.
+    println!("cargo:rustc-check-cfg=cfg(exact_chunked_rows)");
+    let base_ios = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios")
+        && env::var_os("CARGO_CFG_EXACT_NATIVE").is_none()
+        && env::var_os("CARGO_CFG_EXACT_TYPOGRAPHY").is_none()
+        && !images;
+    if !base_ios && env::var_os("CARGO_CFG_EXACT_CORE_NO_STD").is_none() {
+        println!("cargo:rustc-cfg=exact_chunked_rows");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_scene_images)");
     if scene_colours() {
         println!("cargo:rustc-cfg=exact_scene_colours");
@@ -1019,6 +1028,19 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     );
     if list(&table["tables"]).iter().any(|r| r["feature"] == "native") {
         native_build::generate(table, &mut rust, &mut swift);
+    }
+    if env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_some() {
+        let props: Vec<_> = list(&table["native_props"]).iter().map(s).collect();
+        let typography: Vec<_> = list(&table["uikit_styles"]["typography"]).iter().map(s).collect();
+        let groups: Vec<_> = table["native_style_groups"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(field, group)| (field, s(group)))
+            .collect();
+        w!(rust, "pub const NATIVE_PROPS: &[&str] = &{props:?};\n");
+        w!(rust, "pub const NATIVE_STYLE_GROUPS: &[(&str, &str)] = &{groups:?};\n");
+        w!(rust, "pub const TYPOGRAPHY_STYLES: &[&str] = &{typography:?};\n");
     }
     let mut disposition = String::new();
     for style in list(&kernel["styles"]) {

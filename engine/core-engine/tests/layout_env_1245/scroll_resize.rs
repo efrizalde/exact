@@ -2,33 +2,51 @@ use super::*;
 
 #[test]
 fn contained_header_moves_a_long_document_without_visiting_the_rows() {
-    check_header(false);
+    check_header(false, "flex=1", false);
+    check_header(false, FULL_PORT, false);
 }
 
 #[test]
 fn safe_area_padding_translates_fixed_rows_without_measuring_text() {
-    check_header(true);
+    check_header(true, "flex=1", false);
+    check_header(true, FULL_PORT, false);
+    check_header(true, FULL_PORT, true);
 }
 
-fn check_header(padded: bool) {
+const FULL_PORT: &str = r#"width="100%" height="100%" box-sizing="border-box""#;
+
+fn check_header(padded: bool, size: &str, grouped: bool) {
     let padding = if padded {
         r#"padding-top="max(96px, var(--exact-safe-area-inset-top, 0px))" padding-bottom="var(--exact-safe-area-inset-bottom, 0px)""#
     } else {
         ""
     };
-    let plan = compile(&r#"
+    let mut rows = vec![
+        r#"text "A row whose text must wrap when its available width becomes narrower." testId="row""#,
+    ];
+    rows.extend(std::iter::repeat_n("column height=44", 512));
+    rows.push(r#"column height=24 testId="last""#);
+    let body = if grouped {
+        format!(
+            "column testId=\"body\"\n              {}",
+            rows.join("\n              ")
+        )
+    } else {
+        rows.join("\n            ")
+    };
+    let plan = compile(&format!(
+        r#"
 routes nav
   home "/"
 component App
   view
     main width="100%" height="100%"
       for e in stack(nav) key=e.id
-        column navigationKey=`${e.id}` width="100%" height=180 testId="owner"
-          scroll flex=1 testId="list" PADDING
-            text "A row whose text must wrap when its available width becomes narrower." testId="row"
-ROWS
-            column height=24 testId="last"
-"#.replace("PADDING", padding).replace("ROWS", &"            column height=44\n".repeat(512)));
+        column navigationKey=`${{e.id}}` width="100%" height=180 testId="owner"
+          scroll {size} testId="list" {padding}
+            {body}
+"#
+    ));
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -70,7 +88,20 @@ ROWS
             assert_eq!(work.solver_work, 0);
         }
         worst = worst.max(work.child_visits);
-        sync_snapshot(&mut engine, &mut scene);
+        if grouped && !unchanged {
+            let body = node_id(&mut engine, "body");
+            let revision = engine.take_revision().unwrap().unwrap();
+            assert_eq!(revision.nodes.len(), 1);
+            assert_eq!(revision.nodes[0].node, body);
+            let h = &revision.header;
+            scene.apply(&revision).unwrap();
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+                Verdict::Accepted
+            );
+        } else {
+            sync_snapshot(&mut engine, &mut scene);
+        }
         let owner = if padded {
             (0., 0., 466., 678.)
         } else {
@@ -79,7 +110,9 @@ ROWS
         assert_eq!(node_frame(&mut engine, &scene, "owner"), owner);
         assert_eq!(node_frame(&mut engine, &scene, "list").3, owner.3);
         let mut expected = last;
-        if padded {
+        if grouped {
+            assert_eq!(node_frame(&mut engine, &scene, "body").1, top.max(96.));
+        } else if padded {
             expected.1 += top.max(96.) - 106.;
         }
         assert_eq!(node_frame(&mut engine, &scene, "last"), expected);
@@ -392,6 +425,56 @@ fn check_late_binding(plan: Plan) {
 }
 
 #[test]
+fn horizontal_snap_reports_the_selected_page_with_or_without_explicit_overflow() {
+    use exact_engine_api::{scroll_observation, Event};
+    use exact_scene::{ScrollExtent, Target};
+
+    for overflow in [r#"overflow-x="auto""#, ""] {
+        let plan = compile(&format!(
+            r#"component App:
+  state at = 0
+  action moved(x: number, y: number):
+    at = max(0, min(3, round(max(x, -x) / 320)))
+  view:
+    column width="100%" height="100%":
+      scroll testId="slides" scroll-snap-type="x mandatory" scrollbar-width="none" {overflow} overflow-y="hidden" flex=1 min-height=0 scroll=moved:
+        row height="100%":
+          for i in range(4) key=i:
+            view width=320 flex-shrink=0 scroll-snap-align="start"
+      text `Page ${{at + 1}}` testId="page"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(320., 640.).viewport())).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let slides = mounted(&mut engine, &scene, "slides");
+        let (extent, _) = scene.row::<ScrollExtent>(slides.node).unwrap();
+        let axis = extent.report_axis;
+        assert_eq!(extent.width, 1280.);
+        assert_eq!(node_text(&mut engine, &scene, "page"), "Page 1");
+        for (offset, page) in [(320., "Page 2"), (960., "Page 4"), (0., "Page 1")] {
+            let h = scene.header;
+            let target = Target::new(h.revision, slides.node, slides.generation);
+            let (record, value) =
+                scroll_observation(h.session, h.generation, target, offset, 960., false);
+            assert_eq!(
+                engine.post(Event::Observed { record, value }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                node_text(&mut engine, &scene, "page"),
+                page,
+                "{overflow:?} axis={axis} offset={offset}"
+            );
+        }
+        assert_eq!(axis, 1);
+    }
+}
+
+#[test]
 fn scroll_reports_follow_the_listener_axis_even_without_layout_overflow() {
     let plan = compile(
         r#"
@@ -409,6 +492,8 @@ component App
       scroll testId="port" width=240 height=40 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(vertical ? "column" : "row") scroll=moved
         -exact-scroll-content-inset="10px 84px 10px 16px"
         column width=220 height=40
+      scroll testId="down" width=240 height=40 display="flex" flex-direction="row" overflow-x="hidden" scroll=moved
+        column width=220 height=160
       scroll testId="completion" width=240 height=40 overflow-x="auto" overflow-y="hidden" scrollend=settled
         column width=220 height=40
       scroll testId="plain" width=240 height=40
@@ -428,6 +513,7 @@ component App
     let list = node_id(&mut engine, "list");
     let plain = node_id(&mut engine, "plain");
     let toggle = node_id(&mut engine, "toggle");
+    let down = node_id(&mut engine, "down");
     let completion = node_id(&mut engine, "completion");
     for horizontal in [true, false, true] {
         assert_eq!(engine.reports_scroll_x(port), horizontal);
@@ -438,6 +524,7 @@ component App
         };
         assert_eq!(axis(port), Some(if horizontal { 1 } else { 2 }));
         assert_eq!(axis(list), Some(2));
+        assert_eq!(axis(down), Some(2));
         assert_eq!(axis(completion), Some(1));
         assert_eq!(axis(plain).unwrap_or(0), 0);
         engine.post(exact_engine_api::Event::Press { node: toggle });

@@ -34,9 +34,9 @@ mod code;
 #[cfg(any(exact_host_appkit, exact_key_routes))]
 pub use code::bubbling_keys;
 pub use code::{
-    active_press_cue, binding_closed_values, binding_literal_value, closed_string_words,
-    closed_values, closed_words, display_toggles, has_press_action, literal_numbers,
-    optional_displays,
+    active_press_cue, binding_closed_values, binding_closed_values_with, binding_literal_value,
+    closed_string_words, closed_values, closed_words, display_toggles, fixed_template,
+    has_press_action, literal_numbers, optional_displays,
 };
 mod computed;
 pub mod paint;
@@ -44,8 +44,9 @@ mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
     bind_selected_style, bind_style, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, literal_value, math_px, open_style_supported, parse_scalar_open, solvers,
-    BoundStyle, Declaration, GridLink, StyleLink, StyleUnit, SCALAR_STYLES,
+    guarded_forms, literal_value, math_px, may_return_unit, open_line_height, open_style_supported,
+    parse_scalar_open, parse_scalar_open_with, solvers, themed_line_height, BoundStyle,
+    Declaration, GridLink, LineHeights, StyleLink, StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
@@ -57,6 +58,23 @@ mod field;
 pub mod live_time;
 mod panels;
 pub use panels::{native_bar, tabs};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextMethod {
+    Select,
+    SelectionRange,
+    RangeText,
+}
+
+pub fn text_method(name: &str) -> Option<TextMethod> {
+    match name {
+        "selectText" => Some(TextMethod::Select),
+        "setSelectionRange" => Some(TextMethod::SelectionRange),
+        "setRangeText" => Some(TextMethod::RangeText),
+        _ => None,
+    }
+}
+
 /// Commands whose host is an AppKit window. Bare focus is shared with other hosts.
 pub fn appkit_command(name: &str) -> bool {
     matches!(name, "hideWindow" | "setWindowOpacity" | "exitFullscreen")
@@ -79,7 +97,10 @@ pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
     needs_clips, needs_date_picker, Site,
 };
-pub use sites::{button_size, button_sizes, measured_button_style};
+pub use sites::{
+    button_size, button_size_binding, button_sizes, implicit_control_size, measured_button_style,
+    needs_button_metrics,
+};
 pub mod visibility;
 pub use exact_scroll_placement::{
     Ack as PlacementAck, Payload as PlacementPayload, Request as PlacementRequest,
@@ -88,12 +109,39 @@ pub use exact_scroll_placement::{
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
-    geometry_view, is_carryable_root_slot, mouse_record, needs_session, types_compatible,
-    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
-    TerminalCarry, WindowFeedback, MAX_CLOCK,
+    geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
+    types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
+    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
+
+/// The iOS column needs literal colours even when the build host can carry roles.
+pub const fn supports_colour_roles(column: Option<StyleColumn>) -> bool {
+    cfg!(not(any(target_os = "ios", exact_no_scene_colours)))
+        && !matches!(column, Some(StyleColumn::Ios))
+}
+
+/// Contract `InputEvent` in field order with a collapsed UTF-16 selection.
+pub fn input_record(
+    value: &Value,
+    checked: bool,
+    caret: usize,
+    kind: &str,
+    data: Option<&str>,
+) -> Value {
+    Value::record(vec![
+        value.clone(),
+        Value::Bool(checked),
+        Value::Number(caret as f64),
+        Value::Number(caret as f64),
+        Value::str("none"),
+        Value::str(kind),
+        data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
+        Value::Bool(false),
+        Value::Bool(false),
+    ])
+}
 
 /// Validate a geometry declaration and project it before a native view is mounted.
 pub fn unmounted_geometry(
@@ -133,16 +181,28 @@ pub use links::{
     RegionRender, RegionShape, Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink,
     BORDERS, BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS,
     COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT,
-    HOST_COMMANDS, HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, LITERAL_COLOURS,
-    MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS,
-    REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL,
-    STYLED, TABS, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED, LISTS,
+    LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER,
+    PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS,
+    SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS,
+    VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
-pub use theme::{family as theme_family, fixed_literal as theme_fixed_literal, FULL_THEME};
+pub use theme::{
+    family as theme_family, fixed_literal as theme_fixed_literal,
+    fixed_scalar as theme_fixed_scalar, FULL_THEME,
+};
 mod theme;
 use columns::rule_of;
+
+/// Keep admission and execution together when a host replaces an evaluator.
+/// Dynamic readers admit by opcode and call in the census instead.
+#[derive(Clone, Copy)]
+pub struct Bodies {
+    pub admits: Option<fn(&[u8]) -> bool>,
+    pub lower: BodyLink,
+}
 
 #[derive(Clone, Copy)]
 pub struct Links {
@@ -157,7 +217,7 @@ pub struct Links {
     /// native bar, or declares a tab. The bits are [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`],
     /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
     pub property_mask: u32,
-    pub body: BodyLink,
+    pub body: Bodies,
     /// The opcode names admission accepts: the evaluator's own table where admission is
     /// dynamic. A product passes every name and links no table: its bodies are selected
     /// from its own plan's instructions, and an instruction of another plan is in a body
@@ -316,7 +376,20 @@ impl Links {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
+        let image_errors = uikit
+            || appkit
+            || host == AdmissionHost::Gtk
+            || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
         move |key| {
+            // Only the authored runner installs UIKIT_TEST. A native presenter
+            // still needs its own source of resize events.
+            #[cfg(not(exact_native))]
+            if host == AdmissionHost::UIKit
+                && key == "handlers.event.resize"
+                && self.native.is_some_and(|t| t.host == AdmissionHost::UIKit)
+            {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
                 && self.native.is_some_and(|tables| tables.live_delivery)
@@ -340,8 +413,9 @@ impl Links {
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| self.wake_lookup(host, key))
-                .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
+                .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && matches!(key,
@@ -352,7 +426,7 @@ impl Links {
                 .or_else(|| {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText"))
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
@@ -369,11 +443,9 @@ impl Links {
 
     /// A target admits a wake holder only alongside its selected consumer (LLP 1172.008.001).
     fn wake_lookup(self, host: AdmissionHost, key: &str) -> Option<Lower> {
+        use AdmissionHost as H;
         (support::WAKE_ROWS
-            && matches!(
-                host,
-                AdmissionHost::UIKit | AdmissionHost::AndroidCanvas | AdmissionHost::Portable
-            )
+            && matches!(host, H::UIKit | H::AppKit | H::AndroidCanvas | H::Portable)
             && self.property_mask & WAKELOCK != 0
             && key == support::WAKELOCK_KEY)
             .then_some(support::WAKELOCK_COLUMN)
@@ -488,7 +560,7 @@ pub use tags::needs_conditional_descriptions;
 pub use translate::mount_order;
 
 use exact_core::layout_seam::Constraints;
-use exact_plan::{BindingKind, Opcode, Plan, SlotsId, Stdlib};
+use exact_plan::{BindingKind, Opcode, Plan, SlotsId, Stdlib, Value};
 use support::Lower;
 
 pub use exact_core::vm::{Admission, Counts};
@@ -496,9 +568,9 @@ pub use exact_core::vm::{Admission, Counts};
 pub use style_selection::{
     grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
     measures_typography, needs_offset_bases, needs_paint_order, plain_text_style, selectable_group,
-    selectable_text, selection_binding, style_operand, suppress_focus_ring, unread_rows,
-    unread_style, unsupported_blocks, uses_selection_group, uses_text_selection, OffsetLink,
-    OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    selectable_text, selection_binding, style_operand, suppress_focus_ring, uikit_inert,
+    unread_rows, unread_style, unsupported_blocks, uses_selection_group, uses_text_selection,
+    OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;

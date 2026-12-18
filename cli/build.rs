@@ -3,11 +3,12 @@
 //! A refusal id or handler that does not exist fails the build where the
 //! generated code names it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +17,16 @@ struct Table {
     refusals: Vec<String>,
     budget: Budget,
     flag: Vec<Flag>,
+    section: Vec<Section>,
+    output_defs: BTreeMap<String, String>,
     operation: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Section {
+    title: String,
+    verbs: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,8 +76,7 @@ struct Row {
     hosts: Vec<String>,
     #[serde(default)]
     engine: bool,
-    #[serde(default)]
-    host_optional: bool,
+    without_host: Option<String>,
     target: Option<Target>,
     #[serde(default)]
     flags: Vec<Flag>,
@@ -78,6 +87,7 @@ struct Row {
     cancellation: String,
     refusals: Vec<String>,
     output: String,
+    output_defs: Option<String>,
     refused: Option<String>,
 }
 
@@ -128,7 +138,7 @@ fn main() {
         let _ = writeln!(
             ops,
             "    OpSpec {{\n        verb: {:?},\n        summary: {:?},\n        description: {:?},\n        \
-             handler: {},\n        hosts: &{:?},\n        engine: {},\n        host_optional: {},\n        target: {target},\n        flags: &[{}],\n        \
+             handler: {},\n        hosts: &{:?},\n        engine: {},\n        without_host: {:?},\n        target: {target},\n        flags: &[{}],\n        \
              args: &[{}],\n        side_effects: &[{}],\n        progress: Progress::{},\n        cancellation: Cancellation::{},\n        \
              refusals: &[{}],\n        output: {:?},\n        refused: {:?},\n    }},",
             row.verb,
@@ -144,7 +154,7 @@ fn main() {
             },
             row.hosts,
             row.engine,
-            row.host_optional,
+            row.without_host,
             flags(&row.flags),
             row.args.iter().map(|a| format!(
                 "ArgSpec {{ name: {:?}, kind: ArgKind::{}, required: {}, positional: {}, help: {:?}, range: {:?} }}",
@@ -154,24 +164,28 @@ fn main() {
             variant(&row.progress),
             variant(&row.cancellation),
             ids(&row.refusals),
-            row.output.trim(),
+            output_schema(row, &table.output_defs),
             row.refused.as_deref().map(str::trim),
         );
     }
     if !verbs.contains("help") {
         fail("the table needs a `help` row: `--help` runs it");
     }
+    let section = |s: &Section| format!("({:?}, &{:?})", s.title, s.verbs);
+    let sections: Vec<_> = table.section.iter().map(section).collect();
     let generated = format!(
         "pub const HOSTS: &[&str] = &{:?};\n\
          pub static GLOBAL_FLAGS: &[FlagSpec] = &[{}];\n\
          pub static GLOBAL_REFUSALS: &[exact_diag::Id] = &[{}];\n\
          pub const BUDGET: Budget = Budget {{ verbs: {}, help_bytes: {} }};\n\
+         pub static SECTIONS: &[(&str, &[&str])] = &[{}];\n\
          pub static OPERATIONS: &[OpSpec] = &[\n{ops}];\n",
         table.hosts,
         flags(&table.flag),
         ids(&table.refusals),
         table.budget.verbs,
         table.budget.help_bytes,
+        sections.join(", "),
     );
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out.join("table.rs"), generated).unwrap();
@@ -229,9 +243,9 @@ fn check_row(
             ));
         }
     }
-    if row.host_optional && (row.engine || row.hosts.is_empty()) {
+    if row.without_host.is_some() && (row.engine || row.hosts.is_empty()) {
         fail(&format!(
-            "{at}: `host_optional` requires at least one host and cannot combine with `engine`"
+            "{at}: `without_host` requires at least one host and cannot combine with `engine`"
         ));
     }
     let mut own = BTreeSet::new();
@@ -280,16 +294,29 @@ fn check_row(
     if !["instant", "per-file"].contains(&row.cancellation.as_str()) {
         fail(&format!("{at}: cancellation must be instant or per-file"));
     }
-    for (name, schema) in [
-        ("output", Some(&row.output)),
-        ("refused", row.refused.as_ref()),
-    ] {
-        match schema.map(|s| serde_json::from_str::<serde_json::Value>(s)) {
-            None | Some(Ok(serde_json::Value::Object(_))) => {}
-            Some(Ok(_)) => fail(&format!("{at}: {name} must be a JSON schema object")),
-            Some(Err(e)) => fail(&format!("{at}: {name} is not JSON: {e}")),
-        }
+}
+
+fn output_schema(row: &Row, shared: &BTreeMap<String, String>) -> String {
+    let at = format!("operation `{}`", row.verb);
+    let parse = |name: &str, text: &str| match serde_json::from_str(text) {
+        Ok(object @ Value::Object(_)) => object,
+        Ok(_) => fail(&format!("{at}: {name} must be a JSON schema object")),
+        Err(e) => fail(&format!("{at}: {name} is not JSON: {e}")),
+    };
+    if let Some(refused) = &row.refused {
+        parse("refused", refused);
     }
+    let mut output = parse("output", &row.output);
+    if let Some(name) = &row.output_defs {
+        let defs = shared
+            .get(name)
+            .unwrap_or_else(|| fail(&format!("{at}: unknown output_defs `{name}`")));
+        if output.get("$defs").is_some() {
+            fail(&format!("{at}: output defines $defs twice"));
+        }
+        output["$defs"] = parse(name, defs);
+    }
+    output.to_string()
 }
 
 fn check_word(word: &str, what: &str) {

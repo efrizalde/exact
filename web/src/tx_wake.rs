@@ -97,7 +97,7 @@ return verifiedRegion(path,i);}};"
     // 2. Build the compact inline Cold Wake-Up Door and replace the main activation script
     // (also removing any redundant inline early-input recorder script and cold `data-k="n..."`
     // attributes that `coldPatch` stamps automatically on wake).
-    let door = build_wake_door();
+    let door = build_wake_door(plan);
     let mut out = String::with_capacity(patched.len() - (script_end - script_start) + door.len());
     let prefix = strip_cold_data_k(&strip_early_recorder(&patched[..script_start]));
     out.push_str(&prefix);
@@ -208,9 +208,8 @@ fn strip_cold_data_k(html: &str) -> String {
     out
 }
 
-fn build_wake_door() -> String {
-    let body = crate::sanitize::escape_inline_script(
-        "(()=>{const s=document.currentScript,r=s.parentElement,iu=location.pathname+location.search;s.remove();\
+fn build_wake_door(plan: &Plan) -> String {
+    let script = "(()=>{const s=document.currentScript,r=s.parentElement,iu=location.pathname+location.search;s.remove();\
 async function verifiedRegion(p,i){if(!('integrity'in Request.prototype))throw Error('SRI');\
 const q=await fetch('/'+p,{integrity:i,mode:'same-origin'});\
 if(!q.ok)throw Error(p);\
@@ -231,7 +230,7 @@ for(const[n,v]of vs){if(!r.contains(n))continue;\
 if(n.type==='checkbox'||n.type==='radio'){if(n.checked!==v)n.checked=v;if(n.model!==v)ev(n,'change');}\
 else{if(n.value!==v)n.value=v;if(n.model!==v)ev(n,n.localName==='select'?'change':'input');}}\
 for(const[k,t,e]of q.splice(0)){if(!r.contains(t)||t.disabled||t.closest('[inert]'))continue;\
-if(k)ev(t,'submit');else if(t._door&&t._press)t._door(e);else t.click();}\
+if(k)ev(t,'submit');else if(t._door&&t._press)t._door(e);else t./*click*/;}\
 return api;});\
 on(r,'pointerdown',e=>{if(e.target?.closest?.('a,'+btn+','+inp))load().catch(()=>{});});\
 on(r,'focusin',e=>{if(e.target?.matches?.(inp))load().catch(()=>{});});\
@@ -247,7 +246,11 @@ const u=new URL(e.destination.url);if(u.origin!==location.origin)return;\
 e.intercept({focusReset:'manual',scroll:'manual',async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{if(!e.signal.aborted)location.assign(e.destination.url);}}});});\
 on(nv,'currententrychange',e=>{if(!aw&&e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());});\
 }else on(self,'popstate',()=>{if(!aw)wake().then(b=>b.onEntryChange({navigationType:'traverse'}),()=>location.reload());});\
-})();",
+})();";
+    let script = script.replace(
+        "/*click*/",
+        crate::active::events::replay_click(plan.takes_mouse_record()),
     );
+    let body = crate::sanitize::escape_inline_script(&script);
     format!("<script>{body}</script>")
 }

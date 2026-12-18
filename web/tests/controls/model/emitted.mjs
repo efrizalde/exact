@@ -32,7 +32,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { cdpBrowser } from '../../../../tools/browser/launch.mjs';
+import { cdpBrowser, closeSharedCdpBrowsers, retainCleanupError } from '../../../../tools/browser/launch.mjs';
 import { tool } from '../../../../tools/browser/paths.mjs';
 import { RULE, rules } from './session.mjs';
 import { sequences } from './sequences.mjs';
@@ -510,14 +510,15 @@ if (import.meta.main) {
     else replyValues[index] = payload;
   };
   const replyUrl = `${server.url.origin}/control-reply`;
-  const browser = await cdpBrowser({ args: ['--disable-back-forward-cache'] });
   const ratchet = join(here, 'agree.json'), listed = new Set(existsSync(ratchet) ? JSON.parse(readFileSync(ratchet, 'utf8')).pairs : []);
   const record = [], failures = [], agreeing = [], driven = [];
-  const walks = resourceReplies ? [] : only && !only.includes('walks')
-    ? only.filter(id => /^walk-\d+$/.test(id)).map(id => pageWalk(Number(id.slice(5))))
-    : Array.from({ length: walkCount }, (_, seed) => pageWalk(seed));
   let ran = 0, skipped = 0, cancelled = 0, pages = 0, emulated = 0, quiet = 0, touched = 0, walkPairs = 0, walkAgree = 0;
+  let browser, bodyError;
   try {
+    const walks = resourceReplies ? [] : only && !only.includes('walks')
+      ? only.filter(id => /^walk-\d+$/.test(id)).map(id => pageWalk(Number(id.slice(5))))
+      : Array.from({ length: walkCount }, (_, seed) => pageWalk(seed));
+    browser = await cdpBrowser({ args: ['--disable-back-forward-cache'] });
     const queue = resourceReplies
       ? sequences.filter((q) => !q.emitted && replySpec(q))
       : [...sequences, ...(sliceTwo ? [inputOnly] : []), ...walks];
@@ -570,7 +571,20 @@ if (import.meta.main) {
       if (!candidate && !walk && !sliceTwo && !resourceReplies && q.main !== 'same' && PAGES.every(([page]) => row[page].model === 'agrees')) failures.push({ id: q.id, page: 'every page', problem: 'the sequence states a difference and every page agrees with the model at every event' });
       record.push(row);
     }
-  } finally { await browser.close(); server.stop(true); }
+  } catch (error) {
+    bodyError = error;
+    throw error;
+  } finally {
+    try {
+      await browser?.close();
+      await closeSharedCdpBrowsers();
+    } catch (cleanupError) {
+      if (bodyError) retainCleanupError(bodyError, cleanupError);
+      else throw cleanupError;
+    } finally {
+      server.stop(true);
+    }
+  }
   if (process.env.EXACT_CONTROL_RECORD) writeFileSync(process.env.EXACT_CONTROL_RECORD, JSON.stringify(record, null, 1));
   for (const row of record) {
     if (row.skipped) continue;

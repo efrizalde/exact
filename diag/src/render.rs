@@ -33,7 +33,7 @@ fn at(range: &Range) -> String {
     format!("{}:{}:{}", range.file, range.line, range.column)
 }
 
-fn class_word(class: Class) -> &'static str {
+pub(crate) fn class_word(class: Class) -> &'static str {
     match class {
         Class::Finding => "finding",
         Class::Usage => "usage",

@@ -1,6 +1,6 @@
 use exact_android_tool::{
     build, build_game, generate_world_table, parse_verify_hybrid_args, preflight,
-    stage_android_native_views, verify_hybrid_apk, Product, Result,
+    stage_android_native_views, verify_hybrid_apk, Baker, Product, Result,
 };
 use std::path::Path;
 use std::process::ExitCode;
@@ -36,6 +36,16 @@ fn run() -> Result<()> {
             let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             match generate_world_table(&workspace, Path::new(app_dir), Path::new(out_dir))? {
                 Some(gen) => {
+                    let mode = match gen.baker {
+                        Baker::Shaders => "shaders",
+                        Baker::Assets => "assets",
+                        Baker::Standalone => "standalone",
+                    };
+                    println!("world_baker={mode}");
+                    println!(
+                        "world_manifest={}",
+                        gen.package_dir.join("Cargo.toml").display()
+                    );
                     println!("world_package={}", gen.spec.package);
                     println!("world_stem={}", gen.spec.stem);
                     println!("manifest={}", gen.manifest.display());

@@ -168,6 +168,33 @@ fn rows(count: u32) -> Tables {
 }
 
 #[test]
+fn retiring_a_window_packs_removals_without_per_node_allocations() {
+    fn retire(count: u32) -> usize {
+        let mut producer = Producer::new(1, 1).unwrap();
+        let whole = producer.next(rows(count)).unwrap().unwrap();
+        producer
+            .acknowledge(&exact_scene::Acknowledgement::new(
+                1,
+                whole.header.revision,
+                1,
+            ))
+            .unwrap();
+        let next = rows(64);
+        ALLOCATIONS.with(|c| c.set(Some(0)));
+        let delta = producer.next(next).unwrap().unwrap();
+        let allocated = ALLOCATIONS.with(|c| c.replace(None)).unwrap();
+        assert_eq!(delta.removals.len(), 2 * (count as usize - 64));
+        assert_eq!(delta.nodes.len(), 1);
+        allocated
+    }
+
+    let small = retire(128);
+    let large = retire(1024);
+    println!("retire 128 rows: {small}, 1024 rows: {large}");
+    assert!(large <= small + 8);
+}
+
+#[test]
 fn packing_a_window_allocates_for_arenas_instead_of_each_child_list_and_string() {
     fn pack(count: u32, clone_children: bool, clone_text: bool) -> usize {
         let tables = rows(count);
