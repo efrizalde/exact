@@ -14,6 +14,15 @@ impl Collecting {
         &self.engine
     }
 
+    #[cfg(all(feature = "development", not(exact_core_product)))]
+    pub fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        let before = self.engine.next_turn_index();
+        let result = self.engine.test_clock(step);
+        self.after_turns(before);
+        self.publish_owed();
+        result
+    }
+
     /// Take the displayed revision with its matching desktop metadata (LLP 1231.000 D10).
     pub fn take_revision_with_terminal(
         &mut self,

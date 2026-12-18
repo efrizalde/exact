@@ -25,6 +25,39 @@ fn seeded_button_fill_keeps_theme_motion_off_authored_colors() {
 }
 
 #[test]
+fn seeded_insets_skip_empty_edges_and_keep_paint_order() {
+    let mut css = String::from("border-radius: 4px;");
+    let mut paint = exact_scene::Paint {
+        top_light: 0xff0000ff,
+        right: 2.,
+        right_light: 0x8800ff00,
+        ..Default::default()
+    };
+    push_insets(&mut css, &paint);
+    assert_eq!(css, "border-radius: 4px;");
+
+    paint.top = 1.5;
+    push_insets(&mut css, &paint);
+    assert_eq!(
+        css,
+        "border-radius: 4px;box-shadow: inset 0px 1.5px 0 #ff0000ff;"
+    );
+
+    css.clear();
+    paint.right_light = 0x8800ff80;
+    paint.bottom = 3.;
+    paint.bottom_light = 0xffff00ff;
+    paint.left = 4.;
+    paint.left_light = 0x00ff00ff;
+    push_insets(&mut css, &paint);
+    assert_eq!(
+        css,
+        "box-shadow: inset 0px 1.5px 0 #ff0000ff, inset -2px 0px 0 #8800ff80, \
+         inset 0px -3px 0 #ffff00ff, inset 4px 0px 0 #00ff00ff;"
+    );
+}
+
+#[test]
 fn seeded_secret_and_literal_fields_override_word_completion() {
     let mut meta = exact_core_engine::TerminalNodeMeta {
         preferences: Some(Box::new(exact_core_engine::FieldPreferences {

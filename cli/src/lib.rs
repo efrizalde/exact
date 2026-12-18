@@ -9,7 +9,6 @@
 pub mod build_why;
 pub mod help;
 pub mod parse;
-pub mod reference;
 pub mod render;
 pub mod schema;
 pub mod spec;

@@ -16,7 +16,15 @@ struct Table {
     refusals: Vec<String>,
     budget: Budget,
     flag: Vec<Flag>,
+    section: Vec<Section>,
     operation: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Section {
+    title: String,
+    verbs: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -161,17 +169,21 @@ fn main() {
     if !verbs.contains("help") {
         fail("the table needs a `help` row: `--help` runs it");
     }
+    let section = |s: &Section| format!("({:?}, &{:?})", s.title, s.verbs);
+    let sections: Vec<_> = table.section.iter().map(section).collect();
     let generated = format!(
         "pub const HOSTS: &[&str] = &{:?};\n\
          pub static GLOBAL_FLAGS: &[FlagSpec] = &[{}];\n\
          pub static GLOBAL_REFUSALS: &[exact_diag::Id] = &[{}];\n\
          pub const BUDGET: Budget = Budget {{ verbs: {}, help_bytes: {} }};\n\
+         pub static SECTIONS: &[(&str, &[&str])] = &[{}];\n\
          pub static OPERATIONS: &[OpSpec] = &[\n{ops}];\n",
         table.hosts,
         flags(&table.flag),
         ids(&table.refusals),
         table.budget.verbs,
         table.budget.help_bytes,
+        sections.join(", "),
     );
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out.join("table.rs"), generated).unwrap();

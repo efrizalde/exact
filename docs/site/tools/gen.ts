@@ -831,23 +831,25 @@ const allPages = builtVersions.flatMap(built => built.pages);
 const allListed = builtVersions.flatMap(built => built.listed);
 const allDocs = builtVersions.flatMap(built => built.docs);
 
-// A new guide can take over the path while the old guide keeps its section links.
-const movedSections = new Map<string, { path: string; hashes: string[] }>();
+// Bookmarks use the original document's heading IDs. Headings still on that page take precedence.
+const movedHeadings = new Map<string, [string, AnchorTarget][]>();
 for (const doc of latestBuilt.docs) {
-  const from = doc.nav.movedSectionsFrom;
+  const { path, source, split, movedSectionsFrom: from } = doc.nav;
+  if (split && mainPath(source)) {
+    movedHeadings.set(path, [...doc.anchors].filter(([, target]) => target.fragment && target.path !== path));
+  }
   if (!from) continue;
   const current = latestBuilt.docs.find(d => d.nav.path === from);
-  if (!current || current === doc || doc.nav.split || current.nav.split || movedSections.has(from)) {
-    throw new Error(`Cannot forward sections from ${from} to ${doc.nav.path}. Use two distinct, unsplit guides and one destination per path.`);
+  if (!current || current === doc || split || current.nav.split || movedHeadings.has(from)) {
+    throw new Error(`Cannot forward sections from ${from} to ${path}. Use two distinct, unsplit guides and one destination per path.`);
   }
-  const hashes = [...doc.anchors.keys()].filter(id => !current.anchors.has(id)).map(id => '#' + id);
-  movedSections.set(from, { path: doc.nav.path, hashes });
+  movedHeadings.set(from, [...doc.anchors].filter(([id]) => !current.anchors.has(id)));
 }
 
 const toListedEntry = (built: BuiltVersion) => (p: SitePage) => ({
   version: p.version,
   path: p.path,
-  movedSections: movedSections.get(p.path),
+  movedHeadings: movedHeadings.get(p.path),
   route: p.route,
   title: p.title,
   headTitle: built.headTitleOf(p),

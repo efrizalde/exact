@@ -1172,11 +1172,12 @@ fn web_link(href: &str) -> bool {
             .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
 }
 
-pub(super) fn markdown(properties: &Properties) -> bool {
-    properties.carried().is_some_and(|set| {
-        column_text(set.as_ref(), PropId::Markup)
-            .is_some_and(|s| s.with_str(|m| m.eq_ignore_ascii_case("markdown")))
-    })
+pub(super) fn markdown<const SELECT: u32>(properties: &Properties) -> bool {
+    SELECT & exact_core_plan::CARRIED != 0
+        && properties.carried().is_some_and(|set| {
+            column_text(set.as_ref(), PropId::Markup)
+                .is_some_and(|s| s.with_str(|m| m.eq_ignore_ascii_case("markdown")))
+        })
 }
 
 /// Carried `PropId::Target` string on a link node (`LLP 1212.002` D3).

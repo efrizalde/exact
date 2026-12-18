@@ -306,6 +306,53 @@ impl CoreEngine {
         Self::development(app, session, accounts, true)
     }
 
+    /// Run one clock input. A virtual seek gives the host a chance to answer
+    /// released work before advancing beyond that deadline.
+    pub fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        use exact_core_plan::TIMER_FIRE_LIMIT;
+        let refused = "the Contract test's Clock was refused";
+        let now = self.now_ms();
+        let (by, seek) = match step {
+            TestClock::Advance(ms) => (ms, Some((now + ms, 0))),
+            TestClock::Resume { until_ms, fired } if fired <= TIMER_FIRE_LIMIT => {
+                (until_ms - now, Some((until_ms, fired)))
+            }
+            TestClock::Resume { .. } => return Err(refused.into()),
+            TestClock::RealSlice(ms) => (ms, None),
+        };
+        let input = Event::Clock { by_ms: Some(by) };
+        if self.posted_len() != 0 || self.post(input) != Verdict::Queued {
+            return Err(refused.into());
+        }
+        let start = self.log.turns.len();
+        self.timing.seek = seek;
+        let verdict = self.run();
+        self.timing.seek = None;
+        let turns = &self.log.turns[start..];
+        // A pause or budget refusal has no final cutoff turn. Every recorded
+        // clock turn in that batch is a fire, including those with zero delta.
+        let fired = seek.map_or(0, |(_, fired)| fired) + turns.len();
+        if verdict == Verdict::CommitRefused {
+            if let Some(turn) = turns.iter().find(|t| t.verdict == Verdict::CommitRefused) {
+                return Err(self
+                    .detail(turn.index)
+                    .and_then(|d| d.refusal.clone())
+                    .unwrap_or_else(|| verdict.fix().into()));
+            }
+            if fired == TIMER_FIRE_LIMIT {
+                return Err(format!(
+                    "The clock step exceeded the limit of {TIMER_FIRE_LIMIT} timer fires. Split the advance into smaller `clock +N` steps."
+                ));
+            }
+        }
+        if verdict != Verdict::Accepted {
+            return Err(refused.into());
+        }
+        Ok(seek.and_then(|(until_ms, _)| {
+            (self.now_ms() < until_ms).then_some(TestClock::Resume { until_ms, fired })
+        }))
+    }
+
     fn development(
         app: &Compiled,
         session: u64,

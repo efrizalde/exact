@@ -399,25 +399,9 @@ impl CoreLeaf {
             } else {
                 self.asked.set(self.asked.get() + 1);
                 let measurer = self.measurer.borrow();
-                // A line within one layout unit of its offer fits (LLP 1186, the
-                // solvers' `exact_layout_unit::fits`): the host is asked at the offer
-                // and that allowance, and the box keeps the offered width.
-                // The hostless grid answers from the text's retained summary.
-                let offer = w.raw().saturating_add(1);
-                let mut m = if runs.is_none() {
-                    self.text
-                        .measure(&measurer, font, offer)
-                        .unwrap_or_else(|| measurer.receipt(&self.text, font, offer).map(|r| r.0))
-                } else {
-                    measurer.receipt(&self.text, font, offer).map(|r| r.0)
-                }
-                .map_err(|_| LeafFailure::InvalidReply)?;
-                if let Some((_, res_h)) = self.reservation_bounds(&measurer, font)? {
-                    m.height = m.height.max(res_h);
-                }
-                if m.width < 0 || m.height < 0 || m.baseline < 0 || m.baseline > m.height {
-                    return Err(LeafFailure::InvalidReply);
-                }
+                let m = text_at_width(&self.text, &measurer, font, w.raw(), || {
+                    self.reservation_bounds(&measurer, font)
+                })?;
                 self.at_width.set(Some((w.raw(), m)));
                 m
             };
@@ -496,6 +480,32 @@ impl CoreLeaf {
         };
         Ok(out)
     }
+}
+
+/// A line within one layout unit of its offer fits (LLP 1186). Ask the host
+/// at that allowance while keeping the offered width for the box.
+pub(super) fn text_at_width(
+    text: &DriverText,
+    measurer: &TextSource,
+    font: MeasureFont<'_>,
+    width: i32,
+    reservation: impl FnOnce() -> Result<Option<(i32, i32)>, LeafFailure>,
+) -> Result<Measurement, LeafFailure> {
+    let offer = width.saturating_add(1);
+    let mut m = if font.runs.is_none() {
+        text.measure(measurer, font, offer)
+            .unwrap_or_else(|| measurer.receipt(text, font, offer).map(|r| r.0))
+    } else {
+        measurer.receipt(text, font, offer).map(|r| r.0)
+    }
+    .map_err(|_| LeafFailure::InvalidReply)?;
+    if let Some((_, height)) = reservation()? {
+        m.height = m.height.max(height);
+    }
+    if m.width < 0 || m.height < 0 || m.baseline < 0 || m.baseline > m.height {
+        return Err(LeafFailure::InvalidReply);
+    }
+    Ok(m)
 }
 
 impl MeasureLeaf for CoreLeaf {

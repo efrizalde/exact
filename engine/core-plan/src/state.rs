@@ -31,7 +31,7 @@ pub use list::{PLACEMENT_PIXEL, PLACES};
 mod mount;
 mod root_font;
 mod selection;
-pub use selection::{direct, needs_session};
+pub use selection::{direct, needs_session, plain_text_root};
 mod terminal_reload;
 pub use terminal_reload::{is_carryable_root_slot, types_compatible, CarryReport, TerminalCarry};
 

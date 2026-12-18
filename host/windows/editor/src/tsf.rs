@@ -121,7 +121,7 @@ mod object {
         pub(super) spans: RefCell<span::Spans>,
         pub(super) history: RefCell<Option<History>>,
         pub(super) words: RefCell<Option<word::Words>>,
-        pub(super) implicit_direction: Cell<Option<u64>>,
+        pub(super) direction_check: Cell<Option<(u64, usize, bool)>>,
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
         pub(super) text_scale: Cell<f32>,
@@ -235,7 +235,7 @@ impl Store {
             spans: RefCell::default(),
             history: RefCell::default(),
             words: RefCell::default(),
-            implicit_direction: Cell::default(),
+            direction_check: Cell::default(),
             waiting: Cell::default(),
             wheel: Cell::default(),
             ready_rows: RefCell::default(),
@@ -627,15 +627,8 @@ impl Store {
                     word.end.max(end)
                 }
             }
-            ParagraphUp | ParagraphDown => {
-                let count = steps as i32;
-                let count = if matches!(motion, ParagraphDown) {
-                    count
-                } else {
-                    -count
-                };
-                self.span_paragraphs(point, count, false)?.0
-            }
+            ParagraphUp => self.span_paragraphs(point, -(steps as i32), false)?.0,
+            ParagraphDown => self.span_paragraphs(point, steps as i32, false)?.0,
             Home => 0,
             End | SelectAll => self.document.borrow().units(),
             Left | Right => {

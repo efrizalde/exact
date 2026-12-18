@@ -6,6 +6,7 @@ import { ogSiteName, ogTitle, site } from '../constants/site.ts';
 import { archivedVersions, LATEST_VERSION, type ArchivedVersion } from '../constants/versions.ts';
 import { SERVER, SERVER_CARD_PATH } from '../worker/mcp.ts';
 import { bySection, checkSitemapSectionTypes, SITEMAP_SECTION_TYPES, siteOverview, versionOverview } from './page-lists.ts';
+import type { AnchorTarget } from './headings.ts';
 
 const SITE = resolve(import.meta.dir, '..');
 const DIST = resolve(SITE, process.argv[2] ?? 'dist');
@@ -14,7 +15,7 @@ const ORIGIN = site.origin;
 type Page = {
   version?: string;
   path: string;
-  movedSections?: { path: string; hashes: string[] };
+  movedHeadings?: [string, AnchorTarget][];
   route: string;
   title: string;
   headTitle: string;
@@ -281,17 +282,29 @@ function shareMetaFor(p: Page | undefined): string {
   return tags.join('');
 }
 
+// Fragments never reach the server. Only pages with moved headings need the lookup.
+function followBookmark(page: Page): string {
+  if (!page.movedHeadings?.length) return '';
+  return `<script>(()=>{
+    const moved = new Map(${json(page.movedHeadings)});
+    function follow() {
+      let id;
+      try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+      const target = moved.get(id);
+      if (target) location.replace(target.path + location.search + '#' + target.fragment);
+    }
+    addEventListener('hashchange', follow);
+    follow();
+  })();</script>`;
+}
+
 function headFor(p: Page | undefined): string {
   const share = shareMetaFor(p);
   const webmcpTag = `<script defer src="./${webmcpFile}"></script>`;
   if (!p) return `${INLINE_SITE_STYLE}${share}${SITE_TAGS}${webmcpTag}`;
   const { markdown, jsonLd, robots } = pageTags(p);
   const robotsTag = robots ? `<meta name="robots" content="${esc(robots)}">` : '';
-  const moved = p.movedSections;
-  const forward = moved
-    ? `<script>if(${json(moved.hashes)}.includes(location.hash))location.replace(${json(moved.path)}+location.search+location.hash)</script>`
-    : '';
-  return `${forward}${INLINE_SITE_STYLE}${p.path === '/' ? landingHead : ''}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
+  return `${followBookmark(p)}${INLINE_SITE_STYLE}${p.path === '/' ? landingHead : ''}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
 }
 
 for (const p of pages) {

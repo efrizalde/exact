@@ -491,3 +491,35 @@ fn seeded_collection_links_retire_pending_browser_approval_on_lock() {
         assert!(reply.try_recv().is_err());
     });
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_markdown_retires_the_editor_before_a_late_edit() {
+    let source = fixture::NOTES.replace(
+        "input value=title",
+        r#"textarea markup="markdown" value=title"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        let body = editor.controls.iter().find(|c| c.name == "Title").unwrap();
+        assert!(body.multiline && body.meta.markup_markdown);
+        send(Action::Presented(editor.receipt.id));
+        send(Action::Edit(body.target, 1, "**draft**".into()));
+        let draft = wait_for(input, pages, |f| {
+            f.controls.iter().any(|c| c.title == "**draft**")
+        });
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(draft.screen.expired());
+        send(Action::Edit(body.target, 2, "late".into()));
+        send(Action::Press(target(&draft, "Save").unwrap()));
+        send(Action::Size(511, 470));
+        let locked = wait_for(input, pages, |f| f.size == (511, 470));
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(target(&locked, "Title").is_none());
+        assert!(note_ids(&locked).is_empty());
+    });
+}

@@ -123,6 +123,48 @@ help = "Count warnings: one makes the verdict `findings`."
 name = "help"
 help = "Print the verb's help; the same as `exact help <verb>`."
 
+# The reference page's sections, in order: a title and its verbs, in the order
+# the page lists them. Every verb is in exactly one. Each title becomes a
+# /docs/reference/cli/<slug> route on exact.expo.dev: add a description in
+# docs/site/constants/navigation.ts (and run bun tools/gen.ts) for a new
+# section, and add a redirect in docs/site/constants/redirects.ts if renamed.
+
+[[section]]
+title = "Help and feedback"
+verbs = ["help", "version", "ops", "explain", "governs", "feedback"]
+
+[[section]]
+title = "Set up and develop"
+verbs = ["setup", "update", "dev", "module", "migrate"]
+
+[[section]]
+title = "Check, format and fix"
+verbs = ["check", "fmt", "fix"]
+
+[[section]]
+title = "Drive a session"
+verbs = ["open", "press", "type", "back", "scroll", "clock", "wait", "show", "close"]
+
+[[section]]
+title = "Inspect and edit"
+verbs = ["select", "deselect", "provenance", "lookup", "inspect", "style", "set-token", "set-style", "undo"]
+
+[[section]]
+title = "Requests, records and checkpoints"
+verbs = ["requests", "answer", "record", "why", "checkpoint", "reopen", "leases", "handles"]
+
+[[section]]
+title = "Studio scenarios"
+verbs = ["studio declare", "studio select", "studio deselect", "studio input", "studio edit", "studio tick", "studio show"]
+
+[[section]]
+title = "Test and verify"
+verbs = ["test", "verify"]
+
+[[section]]
+title = "Build and release"
+verbs = ["build", "release", "push", "symbolicate"]
+
 [[operation]]
 verb = "help"
 summary = "Print help for exact or for one verb."

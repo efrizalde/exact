@@ -12,7 +12,10 @@ fn native_core_components_match_inline_and_decouple_decoder_from_execution() {
     let hello_links = exact_core_link::emit(&hello).unwrap();
     assert!(!hello.uses_components_format());
     assert!(hello.component_defs.is_empty());
-    assert!(hello_links.contains("property_mask: 0,"), "{hello_links}");
+    assert!(
+        hello_links.contains(&format!("property_mask: {},", exact_core_plan::TEXT_ROOT)),
+        "{hello_links}"
+    );
 
     // 2. Typed-route plan with 0 component defs: DECODE_COMPONENTS set, COMPONENTS unset.
     let routed = contract::compile(

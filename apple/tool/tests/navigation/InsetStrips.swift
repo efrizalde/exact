@@ -647,7 +647,7 @@ extension FoldHostProbeMain {
     resize(280, 489, 597)
     func changeHeight(_ height: CGFloat, _ expected: CGFloat) {
       var positions: [UInt32: ViewportScrollInsets.Position] = [:]
-      host.recordInspectorFrame(11, list, &positions)
+      host.recordScrollFrame(11, list, &positions)
       list.frame.size.height = height
       host.applyReportedInsets(positions)
       check(
@@ -667,7 +667,7 @@ extension FoldHostProbeMain {
     // Growing the document can precede setting the frame in the same revision.
     var positions = [UInt32(11): ViewportScrollInsets.Position(list)]
     list.contentSize.height += 40
-    host.recordInspectorFrame(11, list, &positions)
+    host.recordScrollFrame(11, list, &positions)
     list.frame.size.height = 620
     host.applyReportedInsets(positions)
     check(list.contentOffset.y == 17, "UIKit did not clamp the new document")

@@ -740,8 +740,22 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         live: bool,
         mut visit: impl FnMut(&mut Self, f64, crate::Due) -> bool,
     ) -> bool {
+        self.visit_clock_batch(through, limit_total, live, 0, |session, at, due, _| {
+            visit(session, at, due)
+        })
+    }
+
+    /// A host can shorten the cutoff to finish the current deadline, then
+    /// resume with the fires already charged to the same advance.
+    pub fn visit_clock_batch(
+        &mut self,
+        mut through: f64,
+        limit_total: bool,
+        live: bool,
+        mut fires: usize,
+        mut visit: impl FnMut(&mut Self, f64, crate::Due, &mut f64) -> bool,
+    ) -> bool {
         let mut deferred = Vec::new();
-        let mut fires = 0usize;
         let mut last_at = None;
         let mut exhausted = false;
         while let Some((at, due)) = self.due_for_clock(live).filter(|(at, _)| *at <= through) {
@@ -754,7 +768,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 break;
             }
             fires += 1;
-            if !visit(self, at, due) {
+            if !visit(self, at, due, &mut through) {
                 match due {
                     crate::Due::Queue(i) | crate::Due::Then(i) if DATA => {
                         let book = self.state.as_mut().unwrap().data.as_mut().unwrap();

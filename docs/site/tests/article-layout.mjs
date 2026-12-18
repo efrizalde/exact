@@ -65,7 +65,7 @@ export function registerArticleLayoutTests({ visit, withPage }) {
     };
     const pair = await cards('/docs/start-site');
     expect(pair['page-next'].left > 0).toBe(pairSideBySide);
-    expect([await cards('/docs/learn/contract-for-humans'), await cards('/docs/agents')]).toEqual([{ 'page-next': pair['page-next'] }, { 'page-previous': pair['page-previous'] }]);
+    expect([await cards('/docs/learn/contract-for-humans'), await cards('/docs/agents/contract-card')]).toEqual([{ 'page-next': pair['page-next'] }, { 'page-previous': pair['page-previous'] }]);
   }));
 
   test('every highlighted code token reaches 4.5:1 against its code block', async () => {

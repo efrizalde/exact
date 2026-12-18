@@ -145,7 +145,7 @@ fn object_crate(path: &str) -> Option<String> {
 #[cfg(target_os = "macos")]
 /// The platform's `time -l` report of one run: instructions retired by the whole process
 /// and its peak footprint, with what the launcher printed.
-fn timed(exe: &Path, args: &[&str]) -> (u64, u64, String) {
+fn timed(exe: &Path, args: &[&str]) -> (i64, i64, String) {
     let out = Command::new("/usr/bin/time")
         .arg("-l")
         .arg(exe)
@@ -154,7 +154,7 @@ fn timed(exe: &Path, args: &[&str]) -> (u64, u64, String) {
         .unwrap();
     assert!(out.status.success(), "{} failed", exe.display());
     let report = String::from_utf8_lossy(&out.stderr);
-    let field = |name: &str| -> u64 {
+    let field = |name: &str| -> i64 {
         let line = report.lines().find(|l| l.trim_end().ends_with(name));
         let line = line.unwrap_or_else(|| panic!("no {name} in {report}"));
         line.split_whitespace().next().unwrap().parse().unwrap()
@@ -185,19 +185,20 @@ fn launch(exe: &Path) -> serde_json::Value {
             continue;
         }
         let r: serde_json::Value = serde_json::from_str(printed.trim()).unwrap();
-        main.push(r["engine_instructions"].as_u64().unwrap());
-        ns.push(r["main_to_frame_ns"].as_u64().unwrap());
+        main.push(r["engine_instructions"].as_i64().unwrap());
+        ns.push(r["main_to_frame_ns"].as_i64().unwrap());
         whole.push(instructions);
         peak.push(footprint);
         base.push(empty);
         base_peak.push(empty_peak);
     }
-    let range = |mut v: Vec<u64>| {
+    let range = |mut v: Vec<i64>| {
         v.sort_unstable();
         serde_json::json!({"min": v[0], "median": v[v.len() / 2], "max": v[v.len() - 1]})
     };
-    let above: Vec<u64> = whole.iter().zip(&base).map(|(a, b)| a - b).collect();
-    let peak_above: Vec<u64> = peak.iter().zip(&base_peak).map(|(a, b)| a - b).collect();
+    // A noisy baseline can exceed its paired launch. Keep the signed difference.
+    let above: Vec<i64> = whole.iter().zip(&base).map(|(a, b)| a - b).collect();
+    let peak_above: Vec<i64> = peak.iter().zip(&base_peak).map(|(a, b)| a - b).collect();
     serde_json::json!({
         "main_to_frame_instructions": range(main),
         "main_to_frame_ns": range(ns),
@@ -382,6 +383,11 @@ fn hello_and_text_free_products_on_both_engines() {
             let refused = selected_refusals(example, &plan_of(example), &map);
             assert!(refused.is_empty(), "{refused:#?}");
             let own = own_code(&map);
+            if matches!(example, "hello_core" | "adapter_hello") {
+                for family in ["exact_layout_block", "exact_markdown"] {
+                    assert_eq!(own.get(family), None, "{example} links {family}");
+                }
+            }
             for family in ROUTE_CODE {
                 let held = own.get(family).is_some_and(|&b| b > 0);
                 assert_eq!(held, example == "notes_core", "{example}: {family}");
