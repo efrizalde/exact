@@ -306,6 +306,7 @@ pub(super) fn check_source(
             cwd: &request.cwd,
             host,
         };
+        let mut gaps = None;
         if host != "linux" && (preview || !is_origin) {
             let mut admission_sites = admit::Sites::new();
             let column = if host == "ios" {
@@ -338,20 +339,7 @@ pub(super) fn check_source(
                     .insert(id);
             });
             match admission {
-                Ok(adm) if !adm.missing.is_empty() => admit::push_admission_missing(
-                    &ctx,
-                    &adm.missing,
-                    &admission_sites,
-                    |k| match (preview, host, k) {
-                        (true, _, _) => None,
-                        (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
-                            Some(CANVAS_ROTATION.into())
-                        }
-                        _ => exact_macos::format_refusal_guidance(k).1,
-                    },
-                    &mut findings,
-                    &mut error_count,
-                ),
+                Ok(adm) if !adm.missing.is_empty() => gaps = Some((adm.missing, admission_sites)),
                 Err(err) => {
                     error_count += 1;
                     findings.push(Diagnostic::new(ids::CHECK_FINDING, err.to_string()));
@@ -359,7 +347,31 @@ pub(super) fn check_source(
                 _ => {}
             }
         }
-        let engine_admitted = error_count == 0;
+        let engine_admitted = error_count == 0 && gaps.is_none();
+        let ios_refusals = if host == "ios" {
+            exact_apple_tool::admit::check_ios_plan(&plan, app_dir, is_origin, engine_admitted)
+                .err()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some((mut missing, mut sites)) = gaps {
+            admit::prefer_style_refusals(&mut missing, &mut sites, &ios_refusals);
+            admit::push_admission_missing(
+                &ctx,
+                &missing,
+                &sites,
+                |k| match (preview, host, k) {
+                    (true, _, _) => None,
+                    (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
+                        Some(CANVAS_ROTATION.into())
+                    }
+                    _ => exact_macos::format_refusal_guidance(k).1,
+                },
+                &mut findings,
+                &mut error_count,
+            );
+        }
         if !is_origin {
             if let Some(diagnostic) = admit::app_grants(&ctx) {
                 findings.push(diagnostic);
@@ -444,15 +456,10 @@ pub(super) fn check_source(
                     refuse(r.message, r.key, r.guidance, r.sites);
                 }
             }
-        } else if host == "ios" {
-            if let Err(refusals) =
-                exact_apple_tool::admit::check_ios_plan(&plan, app_dir, is_origin, engine_admitted)
-            {
-                for r in refusals {
-                    let sites = r.sites();
-                    refuse(r.message, r.key, r.guidance, sites);
-                }
-            }
+        }
+        for r in ios_refusals {
+            let sites = r.sites();
+            refuse(r.message, r.key, r.guidance, sites);
         }
         overall_ok = error_count == 0;
     }

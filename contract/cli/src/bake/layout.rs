@@ -46,6 +46,7 @@ fn from_unit(u: LayoutUnit) -> f32 {
 struct TextLeaf {
     text: String,
     paragraph: Paragraph,
+    reserved: [LayoutUnit; 2],
 }
 
 impl MeasureLeaf for TextLeaf {
@@ -56,21 +57,23 @@ impl MeasureLeaf for TextLeaf {
         let max_m = mono.measure(&runs, &self.paragraph, AxisOffer::MaxContent);
         let offer = known[0].map_or(AxisOffer::MaxContent, |w| AxisOffer::Definite(from_unit(w)));
         let m = mono.measure(&runs, &self.paragraph, offer);
+        let width = |w| px(w).max(self.reserved[0]);
+        let height = |h| px(h).max(self.reserved[1]);
         let size = [
-            known[0].unwrap_or_else(|| px(m.width)),
-            known[1].unwrap_or_else(|| px(m.height)),
+            known[0].unwrap_or_else(|| width(m.width)),
+            known[1].unwrap_or_else(|| height(m.height)),
         ];
         Ok(LeafMetrics {
             size,
             has_natural_size: true,
             contributions: [
                 MinMaxSizes {
-                    min_content: px(min_m.width),
-                    max_content: px(max_m.width),
+                    min_content: width(min_m.width),
+                    max_content: width(max_m.width),
                 },
                 MinMaxSizes {
-                    min_content: px(max_m.height),
-                    max_content: px(min_m.height),
+                    min_content: height(max_m.height),
+                    max_content: height(min_m.height),
                 },
             ],
             ratio: None,
@@ -207,7 +210,8 @@ fn lower_style(node: &StyleNodeRef<'_>, env: &Env, calc: &mut el::CalcTable) -> 
     {
         size = [LengthValue::Px(300.0), LengthValue::Px(150.0)];
     }
-    let dir = match node.computed_row(StyleId::Direction, |r| r.direction) {
+    let direction = node.computed_row(StyleId::Direction, |r| r.direction);
+    let dir = match direction {
         Direction::Ltr => el::Direction::Ltr,
         Direction::Rtl => el::Direction::Rtl,
     };
@@ -239,12 +243,10 @@ fn lower_style(node: &StyleNodeRef<'_>, env: &Env, calc: &mut el::CalcTable) -> 
     BoxStyle {
         display,
         position,
-        inset: [
-            lower_dim(&s.top, env, calc, LengthValue::Auto),
-            lower_dim(&s.right, env, calc, LengthValue::Auto),
-            lower_dim(&s.bottom, env, calc, LengthValue::Auto),
-            lower_dim(&s.left, env, calc, LengthValue::Auto),
-        ],
+        order: s.order,
+        inset: s
+            .inset_rows(|| direction)
+            .map(|(_, d)| lower_dim(d, env, calc, LengthValue::Auto)),
         size,
         min_size: [
             lower_dim(&s.min_width, env, calc, LengthValue::Auto),
@@ -343,6 +345,9 @@ fn collect_text_runs(tree: &StyleTree, id: u32, out: &mut String) {
     };
     if let Some(t) = node.props.str(PropId::Text) {
         out.push_str(t);
+        if node.props.str(PropId::SemanticTag) == Some("time") {
+            return;
+        }
     }
     for child in node.children() {
         if tree
@@ -376,10 +381,27 @@ fn make_leaf(tree: &StyleTree, node: &StyleNodeRef<'_>) -> Rc<dyn MeasureLeaf> {
         NodeType::Text => {
             let mut text = String::new();
             collect_text_runs(tree, node.id, &mut text);
-            let mut resolved = node.style.clone();
-            resolved.font_size = em;
+            let resolved = node.computed_style(exact_kernel_style::StyleMask::INHERITED);
             let paragraph = Paragraph::from_style(&resolved);
-            Rc::new(TextLeaf { text, paragraph })
+            let mut reserved = [LayoutUnit::ZERO; 2];
+            if let Some(samples) = node.props.str(PropId::TextReservation) {
+                let mono = Monospace::default();
+                for sample in samples.lines() {
+                    let runs = [TextRun::new(sample, paragraph.strut)];
+                    let size = mono.measure(&runs, &paragraph, AxisOffer::MaxContent);
+                    // As in CoreLeaf, round an unwrapped width up to avoid an extra line.
+                    let width =
+                        LayoutUnit::saturating_from_f64(f64::from(size.width), Rounding::Ceil)
+                            .unwrap_or(LayoutUnit::ZERO);
+                    reserved[0] = reserved[0].max(width);
+                    reserved[1] = reserved[1].max(px(size.height));
+                }
+            }
+            Rc::new(TextLeaf {
+                text,
+                paragraph,
+                reserved,
+            })
         }
         NodeType::TextInput => {
             if node.style.field_sizing == exact_kernel_style::FieldSizing::Content {
@@ -392,7 +414,11 @@ fn make_leaf(tree: &StyleTree, node: &StyleNodeRef<'_>) -> Rc<dyn MeasureLeaf> {
                     resolved.white_space = exact_kernel_style::WhiteSpace::PreWrap;
                 }
                 let paragraph = Paragraph::from_style(&resolved);
-                Rc::new(TextLeaf { text, paragraph })
+                Rc::new(TextLeaf {
+                    text,
+                    paragraph,
+                    reserved: [LayoutUnit::ZERO; 2],
+                })
             } else {
                 Rc::new(FixedLeaf {
                     width: 150.0,

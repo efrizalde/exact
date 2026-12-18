@@ -1,7 +1,7 @@
 use crate::Result;
 use exact_apple_stamp::classify::{container_nodes, has_heading};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
-use exact_plan::bytecode::instructions;
+use exact_plan::bytecode::instructions_of;
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_schema::{NodeType, PropId, StyleId, StyleMask};
 include!("../../link_table.rs");
@@ -101,15 +101,11 @@ fn scan_required_links(
         surface_answer |= name == "exactSurface";
     }
     each_unit(&mut |code| {
-        let (bytes, _) = plan.read_code(plan.code(code));
-        for instruction in instructions(bytes).flatten() {
+        for instruction in instructions_of(plan.read_code_at(code).0).flatten() {
             let args = instruction.args;
             match instruction.op {
                 Opcode::Command => {
-                    let name = plan.str(StrId(args[0] as u32));
-                    if name == "scrollIntoView" && args[1] == 7 {
-                        seek = true;
-                    }
+                    seek |= args[1] == 7 && plan.str(StrId(args[0] as u32)) == "scrollIntoView";
                 }
                 Opcode::Call => {
                     if let Some(f) = Stdlib::from_wire(args[0] as u8) {
@@ -146,21 +142,11 @@ fn scan_required_links(
         }
         seek = group && handle;
     }
-    let requests = if origin {
-        let answered = |name| plan.str(name) == "exactTime";
-        !plan.fetches.is_empty()
-            || !plan.mutations.is_empty()
-            || plan.sources.iter().any(|source| !answered(source.name))
-            || plan
-                .resources
-                .iter()
-                .any(|resource| !answered(resource.source))
-    } else {
-        !plan.sources.is_empty()
-            || !plan.fetches.is_empty()
-            || !plan.mutations.is_empty()
-            || !plan.resources.is_empty()
-    };
+    let external = |name| !origin || plan.str(name) != "exactTime";
+    let requests = !plan.fetches.is_empty()
+        || !plan.mutations.is_empty()
+        || plan.sources.iter().any(|s| external(s.name))
+        || plan.resources.iter().any(|r| external(r.source));
     let components = !plan.component_defs.is_empty()
         || !plan.route_params.is_empty()
         || !plan.redirects.is_empty()
@@ -172,7 +158,7 @@ fn scan_required_links(
         transport: transport.then_some(()),
         router: plan.router.is_some().then_some(()),
         settings: (!origin && plan.root_settings_required()).then_some(()),
-        lists: lists.then_some(ListFlag(seek && lists)),
+        lists: lists.then_some(ListFlag(seek)),
         canvas: node(NodeType::Canvas).then_some(()),
         format: format.then_some(()),
         geometry: geometry.then_some(()),
@@ -206,13 +192,8 @@ pub(crate) use canvas::{app_canvas, app_drawers_requested, resident_canvas, Canv
 
 pub fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
     use exact_plan::{Opcode, StrId};
-    let [op, index @ .., ret] = plan.read_code(plan.code(expr)).0 else {
-        return None;
-    };
-    if *op != Opcode::Str as u8 || *ret != Opcode::Return as u8 {
-        return None;
-    }
-    Some(plan.str(StrId(u32::from_le_bytes(index.try_into().ok()?))))
+    let id = exact_core_plan::direct(&plan.read_code_at(expr).0, Opcode::Str)?;
+    Some(plan.str(StrId(id)))
 }
 
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
@@ -277,15 +258,32 @@ pub(crate) enum OriginCollection {
     Notebook,
 }
 
-impl OriginCollection {
-    /// The selection for an admitted envelope, checked against its declaration.
+/// The envelope reader and the owned code representation compiled into its archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OriginArchive {
+    pub collection: OriginCollection,
+    pub paged_code: bool,
+}
+
+impl OriginArchive {
     pub(crate) fn for_envelope(envelope: &[u8]) -> Result<Self> {
         let opened =
             CollectionPlan::decode_with_account(envelope, Admission::Open, CollectionPlan::decode)
                 .map_err(|e| e.to_string())?;
-        Self::for_plan(&opened).check(opened)
+        let paged_code = opened.plan().needs_code_paging();
+        Ok(Self {
+            collection: OriginCollection::for_plan(&opened).check(opened)?,
+            paged_code,
+        })
     }
 
+    pub(crate) fn with_updates(mut self, updates: bool) -> Self {
+        self.paged_code |= updates;
+        self
+    }
+}
+
+impl OriginCollection {
     fn for_plan(opened: &CollectionPlan) -> Self {
         if notebook_write_stamps(opened) {
             Self::Notebook
@@ -534,6 +532,7 @@ fn selects_style(plan: &exact_plan::Plan, selects: impl Fn(StyleId) -> bool) -> 
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
             && !exact_core_plan::visibility::declaration(&b)
+            && (b.id != StyleId::UserSelect as u16 || exact_core_plan::selection_binding(plan, &b))
             && StyleId::from_bit(b.id.into()).is_some_and(&selects)
     })
 }
@@ -771,7 +770,7 @@ pub(crate) fn style_refusals_for_product(
                             StyleId::from_bit(b.id.into()),
                             Some(StyleId::OverflowWrap | StyleId::TextAlign)
                         )
-                        && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
+                        && exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str)
                             .is_none()
                 })
             {
@@ -983,7 +982,7 @@ fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
 /// token, or it reads anything but constants.
 fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String]) -> bool {
     use exact_plan::{Opcode, StrId};
-    instructions(plan.code(code)).any(|decoded| {
+    instructions_of(plan.code_at(code)).any(|decoded| {
         let Ok(i) = decoded else { return true };
         match i.op {
             Opcode::Str => plan
@@ -1325,7 +1324,7 @@ pub(crate) fn style_reads(
         .iter()
         .filter(|b| b.kind == BindingKind::Style)
         .any(|b| {
-            instructions(plan.code(b.expr)).flatten().any(|i| {
+            instructions_of(plan.code_at(b.expr)).flatten().any(|i| {
                 i.op.operands().iter().zip(i.args).any(|(kind, arg)| {
                     matches!(kind, Operand::Str) && reads(b.id, b.expr, plan.str(StrId(arg as u32)))
                 })

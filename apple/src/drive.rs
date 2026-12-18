@@ -172,102 +172,58 @@ impl<E: Engine> SessionState<E> {
     }
 }
 
-/// # Safety
-/// Session is exclusive and bytes readable; output is borrowed until the next drive.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_drive(
-    raw: *mut c_void,
-    bytes: *const u8,
-    len: usize,
-    count: *mut usize,
-) -> *const u8 {
-    let output = (*raw.cast::<Session>()).drive_json(bytes, len);
-    *count = output.len();
-    output.as_ptr()
-}
-
-/// # Safety
-/// Session is exclusive, len is writable; result is borrowed until the next drive/url.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_url(raw: *mut c_void, len: *mut usize) -> *const u8 {
-    let output = (*raw.cast::<Session>()).url_output();
-    *len = output.len();
-    output.as_ptr()
-}
-
-/// # Safety
-/// Session is exclusive and bytes readable for len. Install fixtures before carrying work.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_fixtures(
-    raw: *mut c_void,
-    bytes: *const u8,
-    len: usize,
-) -> bool {
-    (*raw.cast::<Session>()).install_fixtures(bytes, len)
-}
-
-/// # Safety
-/// Session is exclusive and the development table is readable for len.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_development_sites(
-    raw: *mut c_void,
-    bytes: *const u8,
-    len: usize,
-) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    let result = s.engine().and_then(|e| {
-        e.engine
-            .development_sites(slice::from_raw_parts(bytes, len))
-    });
-    s.record(result)
-}
-
 #[doc(hidden)]
 #[macro_export]
 macro_rules! drive_entries {
     ($prefix:literal, $engine:ty) => {
+        $crate::drive_entries!(@shared $prefix, $crate::captured_session::Session<$engine>, all());
+    };
+    (@shared $prefix:literal, $session:ty, $export:meta) => {
         /// # Safety
-        /// Session is exclusive and bytes readable; output is borrowed until the next drive.
-        #[export_name = concat!($prefix, "drive")]
+        /// The session is exclusive, `bytes` is readable and `count` is writable.
+        /// The output is borrowed until the next drive.
+        #[cfg_attr($export, export_name = concat!($prefix, "drive"))]
         pub unsafe extern "C" fn exact_session_drive(
             raw: *mut c_void,
             bytes: *const u8,
             len: usize,
             count: *mut usize,
         ) -> *const u8 {
-            let output =
-                (*raw.cast::<$crate::captured_session::Session<$engine>>()).drive_json(bytes, len);
+            let output = (*raw.cast::<$session>()).drive_json(bytes, len);
             *count = output.len();
             output.as_ptr()
         }
+
         /// # Safety
-        /// Session is exclusive, len is writable; result is borrowed until the next drive/url.
-        #[export_name = concat!($prefix, "url")]
+        /// The session is exclusive and `len` is writable. The result is borrowed
+        /// until the next drive or URL read.
+        #[cfg_attr($export, export_name = concat!($prefix, "url"))]
         pub unsafe extern "C" fn exact_session_url(raw: *mut c_void, len: *mut usize) -> *const u8 {
-            let output = (*raw.cast::<$crate::captured_session::Session<$engine>>()).url_output();
+            let output = (*raw.cast::<$session>()).url_output();
             *len = output.len();
             output.as_ptr()
         }
+
         /// # Safety
         /// Session is exclusive and bytes readable for len. Install fixtures before carrying work.
-        #[export_name = concat!($prefix, "fixtures")]
+        #[cfg_attr($export, export_name = concat!($prefix, "fixtures"))]
         pub unsafe extern "C" fn exact_session_fixtures(
             raw: *mut c_void,
             bytes: *const u8,
             len: usize,
         ) -> bool {
-            (*raw.cast::<$crate::captured_session::Session<$engine>>()).install_fixtures(bytes, len)
+            (*raw.cast::<$session>()).install_fixtures(bytes, len)
         }
 
         /// # Safety
         /// Session is exclusive and the development table is readable for len.
-        #[export_name = concat!($prefix, "development_sites")]
+        #[cfg_attr($export, export_name = concat!($prefix, "development_sites"))]
         pub unsafe extern "C" fn exact_session_development_sites(
             raw: *mut c_void,
             bytes: *const u8,
             len: usize,
         ) -> bool {
-            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            let s = &mut *raw.cast::<$session>();
             let result = s.engine().and_then(|e| {
                 e.engine
                     .development_sites(slice::from_raw_parts(bytes, len))
@@ -276,3 +232,8 @@ macro_rules! drive_entries {
         }
     };
 }
+
+drive_entries!(
+    @shared "exact_session_", Session,
+    any(not(feature = "captured-archive"), exact_apple_canvas)
+);

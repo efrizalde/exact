@@ -4,6 +4,8 @@ use std::{collections::BTreeSet, path::Path};
 
 #[path = "admission_tests.rs"]
 mod admission_tests;
+#[path = "code_pool_tests.rs"]
+mod code_pool_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -25,6 +27,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
+    decoder: Decoder::new(u32::MAX, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -1058,28 +1061,8 @@ fn catalog_roles_match_scene_role_ordinals() {
             .map(|(_, i)| *i),
         Some(exact_scene::Role::Tabpanel as u32)
     );
-    #[cfg(any(exact_canvas_images, exact_vectors))]
-    {
-        assert_eq!(
-            catalog::ROLES
-                .iter()
-                .find(|(n, _)| *n == "image")
-                .map(|(_, i)| *i),
-            Some(exact_scene::Role::Image as u32)
-        );
-        assert_eq!(
-            catalog::ROLES
-                .iter()
-                .find(|(n, _)| *n == "img")
-                .map(|(_, i)| *i),
-            Some(exact_scene::Role::Image as u32)
-        );
-    }
-    #[cfg(not(any(exact_canvas_images, exact_vectors)))]
-    {
-        assert!(catalog::ROLES
-            .iter()
-            .all(|(n, _)| *n != "image" && *n != "img"));
+    for token in ["image", "img"] {
+        assert!(catalog::ROLES.contains(&(token, exact_scene::Role::Image as u32)));
     }
 }
 

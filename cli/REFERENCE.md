@@ -4531,10 +4531,11 @@ exact verify: Check hostless app facts and print a receipt.
 
 Usage: exact verify [--depth <integer>] [--states <integer>] [--merge <string>] [--handle]
 
-Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. In app.test.contract use
-`expect request`, `expect no requests` or `expect fetch "prefix" [method METHOD] times == N`.
-Fresh sessions replay counterexamples. Long walks return a wait handle.
+Walks check errors, controls, reachability, URLs and reply order.
+Exhaustive walks keep every path. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method M]`
+with `times == N` or `has header "name"`. Failures replay in fresh sessions.
+Long walks return a handle.
 
 Hosts: none; it takes no host.
 Target: none.

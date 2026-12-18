@@ -769,10 +769,8 @@ fn a_refused_icons_uses_are_not_refused_again() {
     assert_eq!(ids, ["forma-icon-svg"], "{errors:?}");
 }
 
-/// Stage 9 A2: a grouped row led by an svg-only icon is a standard cell
-/// whose symbol is "" and whose icon is its token form, which Apple draws
-/// as the cell's template image; an `sf` icon's row names its symbol and
-/// carries no icon.
+/// The image source keeps the fallback SVG alongside any native symbol
+/// until the host selects a representation.
 #[test]
 fn a_grouped_row_carries_an_svg_only_icon() {
     struct NoData;
@@ -827,7 +825,10 @@ fn a_grouped_row_carries_an_svg_only_icon() {
         images[0].0.as_deref(),
         Some("symbol:icon||0 -960 960 960|M760-200v-160H200Z|icons/reply.svg")
     );
-    assert_eq!(images[1].0.as_deref(), Some("symbol:sf/bubble.left"));
+    assert_eq!(
+        images[1].0.as_deref(),
+        Some("symbol:icon|bubble.left|0 -960 960 960|M760-200v-160H200Z|icons/reply.svg")
+    );
     assert_eq!(
         images[2].0.as_deref(),
         Some("symbol:icon||0 0 24 24||icons/two.svg")

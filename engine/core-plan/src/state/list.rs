@@ -113,8 +113,8 @@ pub(crate) struct List {
     /// driven by recent scroll delta so steady high-speed flings (48k–96k pt/s) stay ahead
     /// of the leading edge without enlarging trailing overscan (`LLP 1250.001`).
     lead_mult: [f64; 2],
-    /// A dense AppKit turn may keep the previous rows through bottom padding.
-    retain_at_bottom: bool,
+    /// A clipped buffer or a jump may keep adjacent mounted rows.
+    retain_rows: bool,
     #[cfg(test)]
     whole_invalidations: u64,
 }
@@ -131,13 +131,6 @@ struct MeasuredReads {
 }
 
 impl MeasuredReads {
-    fn cleared() -> Self {
-        Self {
-            reset: true,
-            ..Self::default()
-        }
-    }
-
     fn settle(&mut self) {
         self.toggled.clear();
         self.reset = false;
@@ -151,7 +144,12 @@ impl MeasuredReads {
         if reads.is_empty() {
             return;
         }
-        self.rows.put(row as u64, Rc::new(reads.clone()));
+        // A report visits the window in order. Neighbors often read the same cells.
+        let shared = match self.rows.get(row.saturating_sub(1) as u64) {
+            Some(old) if **old == *reads => old.clone(),
+            _ => Rc::new(reads.clone()),
+        };
+        self.rows.put(row as u64, shared);
         for &cell in reads {
             let count = self.cells.get(cell as u64).copied().unwrap_or(0);
             self.cells.put(cell as u64, count + 1);
@@ -540,7 +538,7 @@ impl List {
             opening_reserve: None,
             jump_buffer: None,
             lead_mult: [1.0, 1.0],
-            retain_at_bottom: false,
+            retain_rows: false,
             #[cfg(test)]
             whole_invalidations: 0,
         };
@@ -561,7 +559,7 @@ impl List {
                 live,
                 limit.saturating_sub(list.bytes),
             )?;
-            list.body_reads.extend(&rendered.facts.reads);
+            list.body_reads.extend(rendered.facts.reads());
             list.bytes = list.charge_row(list.bytes, rendered.facts.bytes, limit)?;
             nodes.push(rendered.node);
             mounted.push(Mounted {
@@ -645,7 +643,7 @@ impl List {
         // A scroll report reads the installed list after the slot exchange.
         // Until then the mounted positions belong to the previous rows.
         if subject_changed || body_changed {
-            next.retain_at_bottom = false;
+            next.retain_rows = false;
         }
         let index_turn = (subject_changed || body_changed).then(|| IndexTurn::arm(self));
         let work = if subject_changed {
@@ -1060,7 +1058,10 @@ impl List {
         Ok(())
     }
     fn invalidate(&mut self, index: &mut SizeIndex) -> Result<(), IndexError> {
-        self.measured_reads = MeasuredReads::cleared();
+        self.measured_reads = MeasuredReads {
+            reset: true,
+            ..MeasuredReads::default()
+        };
         #[cfg(test)]
         {
             self.whole_invalidations += 1;
@@ -1360,7 +1361,7 @@ impl List {
                 }
                 held.unwrap().facts.clone()
             };
-            self.body_reads.extend(&facts.reads);
+            self.body_reads.extend(facts.reads());
             mounted.push(Mounted { child, slot, facts });
         }
         tree::place(

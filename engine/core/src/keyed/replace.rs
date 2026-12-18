@@ -83,6 +83,7 @@ impl Turn<'_> {
         base: ReceiptBase,
         rows: impl ExactSizeIterator<Item = Vec<Scalar>>,
         edits: &mut Vec<KeyedEdit>,
+        inserted: Option<&mut Vec<SlotId>>,
     ) -> Result<(), CoreFault> {
         if rows.len() == 0 {
             return Ok(());
@@ -94,7 +95,7 @@ impl Turn<'_> {
             let at = u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?;
             edits.push(KeyedEdit::Insert { at, fields });
         }
-        self.apply_batch(base, edits)
+        self.apply_batch(base, edits, inserted)
     }
 
     /// Each root site has its own key prefix, so matches and moves never
@@ -117,7 +118,7 @@ impl Turn<'_> {
                 .iter()
                 .all(|row| text_key(row, current.schema.key_field).is_some())
         {
-            return self.populate(current.base(), rows.into_iter(), &mut Vec::new());
+            return self.populate(current.base(), rows.into_iter(), &mut Vec::new(), None);
         }
         // Each key's occurrences, in collection order: the nth wanted row with a key takes
         // its nth current occurrence, and occurrences beyond the wanted count are deleted.

@@ -135,6 +135,7 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         TimedQueries,
     ];
     let verify_only = [
+        AccountScript,
         OriginScript,
         Account,
         Providers,
@@ -181,10 +182,21 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
 
 #[test]
 fn seeded_local_notebook_uses_checked_typescript_imports() {
+    notebook_script("fixtures/local", "exact-linux-origin-script");
+}
+
+#[test]
+fn seeded_account_notes_uses_checked_typescript_imports() {
+    notebook_script("release", "exact-linux-account-script");
+}
+
+fn notebook_script(path: &str, runner: &str) {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let fixture = super::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/fixtures/local");
+    let fixture = super::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../apps/notes")
+        .join(path);
     fs::copy(fixture.join("app.json"), root.join("app.json")).unwrap();
     let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
     let source = source
@@ -210,11 +222,11 @@ export const heading: TypeScriptSources["heading"] = preview;"#,
     }
     let extra = root.join("app.ibc");
     fs::write(&extra, "extra bytecode").unwrap();
-    assert!(build().err().unwrap().contains("bundled bytecode"));
+    assert!(build().err().unwrap().contains("bytecode"));
     fs::remove_file(extra).unwrap();
     let (app, plan, _) = build().unwrap();
     let presenter = app.provider(&plan);
-    assert_eq!(presenter.runner(), "exact-linux-origin-script");
+    assert_eq!(presenter.runner(), runner);
     assert!(super::needs_verification(presenter, false));
     assert!(!super::can_prelaunch(presenter));
     fs::write(

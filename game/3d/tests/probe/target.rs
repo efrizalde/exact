@@ -2,8 +2,7 @@ use exact_game_render_core::{LINEAR_FORMAT, TARGET_FORMAT};
 use exact_gpu_device::{Command, Frame, Handle, SampleCount, TextureDesc, TextureUsage};
 
 pub const SIDE: u32 = 16;
-/// Makes the host's target first, and reads it and the float scene back last.
-pub fn read_scene(frame: &mut Frame, target: Handle<exact_gpu_device::Texture>) {
+pub fn read_target(frame: &mut Frame, target: Handle<exact_gpu_device::Texture>) {
     let desc = TextureDesc {
         size: exact_gpu_device::Size {
             width: SIDE,
@@ -19,6 +18,14 @@ pub fn read_scene(frame: &mut Frame, target: Handle<exact_gpu_device::Texture>) 
     frame
         .commands
         .insert(0, Command::CreateTexture(target, desc));
+    frame.commands.push(Command::ReadTexture {
+        texture: target,
+        into: 1,
+    });
+}
+
+pub fn read_scene(frame: &mut Frame, target: Handle<exact_gpu_device::Texture>) {
+    read_target(frame, target);
     let mut scene = None;
     for command in &mut frame.commands {
         if let Command::CreateTexture(handle, desc) = command {
@@ -29,10 +36,6 @@ pub fn read_scene(frame: &mut Frame, target: Handle<exact_gpu_device::Texture>) 
         }
     }
     let scene = scene.expect("a lit view's frame makes its float scene");
-    frame.commands.push(Command::ReadTexture {
-        texture: target,
-        into: 1,
-    });
     frame.commands.push(Command::ReadTexture {
         texture: scene,
         into: 2,

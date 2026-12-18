@@ -1931,10 +1931,11 @@ output = """
 verb = "verify"
 summary = "Check hostless app facts and print a receipt."
 description = """
-Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. In app.test.contract use
-`expect request`, `expect no requests` or `expect fetch "prefix" [method METHOD] times == N`.
-Fresh sessions replay counterexamples. Long walks return a wait handle."""
+Walks check errors, controls, reachability, URLs and reply order.
+Exhaustive walks keep every path. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method M]`
+with `times == N` or `has header "name"`. Failures replay in fresh sessions.
+Long walks return a handle."""
 handler = "crate::ops::verify::verify"
 flags = [
     { name = "handle", help = "Return the walk's handle immediately; take its receipt with exact wait." },

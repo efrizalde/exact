@@ -84,7 +84,7 @@ impl List {
         for m in old.mounted.iter() {
             if let Child::Row(i) = m.child {
                 mounted_rows += 1;
-                if !m.facts.reads.is_disjoint(changed) {
+                if !m.facts.reads().is_disjoint(changed) {
                     dirty_indices.push(i);
                 }
             }

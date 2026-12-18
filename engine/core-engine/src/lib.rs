@@ -1349,17 +1349,28 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
+        self.map_calls(|_, call, _| call)
+    }
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    fn map_calls<T>(&mut self, project: impl Fn(&Self, Call<Capability>, bool) -> T) -> Vec<T> {
         let calls = self
             .session
             .as_mut()
-            .map_or_else(Vec::new, |s| s.take_calls());
+            .map_or_else(Vec::new, Session::take_calls);
         calls
             .into_iter()
-            .map(|issued| Call {
-                capability: self.capability(issued.capability),
-                target: issued.call.target,
-                source: issued.call.source,
-                args: issued.call.args,
+            .map(|issued| {
+                let call = Call {
+                    capability: self.capability(issued.capability),
+                    target: issued.call.target,
+                    source: issued.call.source,
+                    args: issued.call.args,
+                };
+                project(self, call, issued.call.forced)
             })
             .collect()
     }
@@ -1429,5 +1440,7 @@ mod kept_answers_tests;
 mod kept_tests;
 #[cfg(test)]
 mod routing_tests;
+#[cfg(all(test, exact_native))]
+mod selection_tests;
 #[cfg(all(test, debug_assertions))]
 mod work_tests;

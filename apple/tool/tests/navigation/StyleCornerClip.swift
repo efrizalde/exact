@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+typealias SceneControlBase = UIControl
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }

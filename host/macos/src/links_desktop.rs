@@ -93,6 +93,14 @@ struct MacInlineRuns: Hashable {
 }
 "#);
     }
+    swift.push_str(if selected.hrefs && (selected.inline_paragraphs || selected.origin) {
+        include_str!("../swift/InlineLinks.swift")
+    } else {
+        r#"struct MacInlineHits {
+  @inline(__always) func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
+}
+"#
+    });
     if selected.text_selection && selected.native_hints {
         swift.push_str(include_str!("../swift/SelectableParagraph.swift"));
     } else {

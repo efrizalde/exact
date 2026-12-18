@@ -84,12 +84,8 @@ impl Registry {
     }
 
     pub fn select_seek(&mut self) {
-        self.lists = true;
+        self.select_lists();
         self.list_seek = true;
-        #[cfg(not(target_os = "android"))]
-        {
-            self.row_pairs = Some(crate::default_row_pairs());
-        }
     }
 
     /// Check that the selected session links satisfy an ordinary plan's list-seek requirement.
@@ -98,8 +94,10 @@ impl Registry {
         if self.list_seek {
             return Ok(());
         }
-        const TABLES: u128 = crate::core_product::LINKS.admitted_tables_mask();
-        let plan = exact_plan::Plan::decode_admitted::<TABLES>(bytes).map_err(|e| e.to_string())?;
+        use crate::core_product::LINKS;
+        const TABLES: u128 = LINKS.admitted_tables_mask();
+        let plan = exact_plan::Plan::decode_product::<TABLES, { LINKS.paged_code() }>(bytes)
+            .map_err(|e| e.to_string())?;
         if exact_core_plan::list_seek_required(&plan) {
             return Err("missing links: seek; supply these capability links".into());
         }

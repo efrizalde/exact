@@ -263,7 +263,7 @@ fn resource_steps(
     plan: &exact_plan::Plan,
 ) -> Result<Vec<exact_plan::bytecode::Instruction>, String> {
     let mut reads = Vec::new();
-    for step in instructions(&plan.code) {
+    for step in instructions(&plan.code_bytes()) {
         let step = step.map_err(|error| format!("cannot read plan code ({error:?})"))?;
         if step.op.operands() != [Operand::Idx("resources")] {
             continue;
@@ -327,7 +327,7 @@ fn fold(
     }
     for step in reads {
         let index = step.args[0] as usize;
-        let code = folded.code.to_mut();
+        let code = folded.code_mut();
         let id = if let Some(position) = positions[index] {
             position.0
         } else {
@@ -365,10 +365,10 @@ fn fold(
         let key = exact_plan::bytecode::page_query_key(&folded, resource, page.next_expr)?.finish();
         if folded.code(page.query_key_expr) != key {
             folded.resource_pages[i].query_key_expr = exact_plan::Code {
-                offset: folded.code.len() as u32,
+                offset: folded.code_len() as u32,
                 len: key.len() as u32,
             };
-            folded.code.to_mut().extend(key);
+            folded.code_mut().extend(key);
         }
         folded.resource_pages[i].resource = resource;
     }

@@ -2,12 +2,16 @@ use super::*;
 
 #[test]
 fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
-    for style in [
-        r#"visibility="hidden""#,
-        r#"user-select="none""#,
-        r#"outline-style="none""#,
+    for (style, accepts_passive_view) in [
+        (r#"visibility="hidden""#, false),
+        (r#"user-select="none""#, true),
+        (r#"outline-style="none""#, false),
     ] {
-        for (element, accepted) in [(r#"text "hello""#, true), ("view", false)] {
+        for (element, accepted) in [
+            (r#"text "hello""#, true),
+            ("view", accepts_passive_view),
+            ("view tabindex=0", false),
+        ] {
             let source = format!("component App:\n  view:\n    {element} {style}\n");
             let plan = contract::compile(&source).unwrap();
             let per_app = selection::style_refusals(&plan);

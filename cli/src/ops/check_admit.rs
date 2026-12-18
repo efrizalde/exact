@@ -62,6 +62,30 @@ fn binding_repair(key: &str) -> Option<&'static str> {
     })
 }
 
+/// Remove only the computed bindings for which UIKit gives a specific repair.
+pub(super) fn prefer_style_refusals(
+    missing: &mut BTreeMap<String, usize>,
+    sites: &mut Sites,
+    refusals: &[exact_apple_tool::IosAdmissionRefusal],
+) {
+    const KEY: &str = "style-binding.computed";
+    let (Some(count), Some(ids)) = (missing.get_mut(KEY), sites.get_mut(KEY)) else {
+        return;
+    };
+    let bindings = refusals
+        .iter()
+        .filter(|r| r.key.as_deref().and_then(host_style).is_some())
+        .filter_map(|r| r.binding);
+    for id in bindings {
+        if ids.remove(&AdmissionSite::Binding(id)) {
+            *count -= 1;
+        }
+    }
+    if *count == 0 {
+        missing.remove(KEY);
+    }
+}
+
 fn ios_module_refusal(
     plan: &Plan,
     ids: &BTreeSet<AdmissionSite>,

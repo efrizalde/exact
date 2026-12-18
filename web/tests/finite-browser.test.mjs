@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
+import {seed as replaceOnce} from './sources-seeds.mjs';
 
 test('finite style leaves follow state and keyed rows in Chrome, with a swapped-leaf seed',async()=>{
  const temp=mkdtempSync(resolve(tmpdir(),'exact-finite-'));
@@ -204,16 +205,40 @@ test('navigation-only shells pass native input to the selected visit',async()=>{
   const output=resolve(temp,'page.html');const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test','routed_items','navigation_only_shell','--','--include-ignored'],{env:{...process.env,EXACT_SHELL_PAGE:output},stdout:'inherit',stderr:'inherit'});expect(run.exitCode).toBe(0);
   const original=readFileSync(output,'utf8');let html=original;
   server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(){return new Response(html,{headers:{'Content-Type':'text/html'}});}});
-  browser=await cdpBrowser();const {sessionId}=await browser.page('about:blank');const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
-  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
-  for(const seed of ['none','covered','adoption']){
-   html=seed==='covered'?original.replace('children.every(row=>row.inert===true)','false'):seed==='adoption'?original.replace('document.currentScript.remove();','').replace('const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);','const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));'):original;if(seed!=='none')expect(html).not.toBe(original);
-   await send('Page.navigate',{url:`http://127.0.0.1:${server.port}/?seed=${seed}`});await fixtureReady({evaluate},'navigation shells',`!!document.body?.sessionHost && !!document.querySelector('[data-testid="press-first"]')`);
-   const box=await evaluate(`(()=>{const b=document.querySelector('[data-testid="press-first"]').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2};})()`);
+  browser=await cdpBrowser();
+  async function press(name,page,{plain=false}={}){
+   html=page;
+   const {sessionId}=await browser.page(`http://127.0.0.1:${server.port}/?seed=${name}`);
+   const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
+   const evaluate=async expression=>{
+    const r=await send('Runtime.evaluate',{expression,returnByValue:true});
+    if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));
+    return r.result.value;
+   };
+   await fixtureReady({evaluate},name,`!!document.body?.sessionHost && !!document.querySelector('[data-testid="press-first"]')`);
+   // Tab panel CSS also lets clicks through. Plain containers rely on the shell's inert state alone.
+   if(plain)await evaluate(`document.querySelectorAll('[role=tabpanel]').forEach(panel=>panel.removeAttribute('role'))`);
+   const box=await evaluate(`(()=>{
+    document.addEventListener('click',event=>{
+     window.hit=event.target.closest('[data-testid]')?.dataset.testid || event.target.id;
+    },{capture:true,once:true});
+    const b=document.querySelector('[data-testid="press-first"]').getBoundingClientRect();
+    return {x:b.x+b.width/2,y:b.y+b.height/2};
+   })()`);
    for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});
-   const actual=await evaluate(`[document.querySelector('[data-testid="press-first"]').textContent,document.querySelectorAll('[data-testid="press-first"]').length]`);if(seed!=='none')expect(actual).not.toEqual(['1',1]);else expect(actual).toEqual(['1',1]);
+   return evaluate(`({hit:window.hit,counts:Array.from(document.querySelectorAll('[data-testid="press-first"]'),button=>button.textContent)})`);
   }
-  console.info('native pointer input reaches the selected visit through navigation-only containers; covered-shell seed refused');
+  const accepted={hit:'press-first',counts:['1']};
+  expect(await press('original',original)).toEqual(accepted);
+  expect(await press('plain',original,{plain:true})).toEqual(accepted);
+  const covered=replaceOnce(original,'children.every(row=>row.inert===true)','false');
+  expect(await press('covered',covered,{plain:true})).toEqual({hit:'panel-second',counts:['0']});
+
+  // Retain the shared launch and activation script so adoption fails. Collapsing duplicate keys leaves a stale button.
+  const retained=replaceOnce(original,'launchScript.remove();','');
+  const unadopted=replaceOnce(retained,'document.currentScript.remove();','');
+  const duplicate=replaceOnce(unadopted,'old.has(n.dataset.k)?Symbol():n.dataset.k','n.dataset.k');
+  expect(await press('adoption',duplicate)).toEqual({hit:'press-first',counts:['0','0']});
  }finally{await browser?.close();server?.stop();rmSync(temp,{recursive:true,force:true});}
 },120000);
 

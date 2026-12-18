@@ -11,6 +11,7 @@ pub(super) const DATA: SourceLinks = SOURCES
     .with_geometry()
     .with_host_facts()
     .with_page();
+pub(super) static ACCOUNT_SOURCES: SourceLinks = DATA.with_accounts();
 
 pub(super) fn layout_readers(selectors: &mut String, admission: &exact_core_plan::Admission) {
     if admission.used.contains_key("resource.exactViewport") {
@@ -32,14 +33,11 @@ pub(super) const fn dynamic_theme(
 
 /// Use the same links for preview admission and session startup (LLP 1258.003).
 pub fn development(plan: &Plan, column: StyleColumn, accounts: bool) -> Links {
-    static ACCOUNT_SOURCES: SourceLinks = DATA.with_accounts();
-    let base = dynamic(column);
+    let mut base = dynamic(column);
+    if accounts {
+        base.data = Some(&ACCOUNT_SOURCES);
+    }
     Links {
-        data: if accounts {
-            Some(&ACCOUNT_SOURCES)
-        } else {
-            base.data
-        },
         theme: Some(dynamic_theme(FULL_THEME)),
         property_mask: (base.property_mask & !TABS) | tabs(plan) | IMAGES | IMAGE_ERRORS,
         ..base

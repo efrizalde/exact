@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 
+export const pageHeaders = file => ({ 'Content-Type': file.type.split(';', 1)[0] });
+
 /** The page reads its checker outputs after the checker has released the bake lock.
  * Keep them and the generated constants together until the build has consumed them. */
 export async function withPageContent(game, place, build) {

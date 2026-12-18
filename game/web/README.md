@@ -40,12 +40,14 @@ export name or kind. Architecture and layered-frame checks run both modules;
 The same path optimizes the game's module, its mixer and its check modules.
 Development builds keep the compiler's bytes.
 
-A sidecar name can also occur inside a label. For example, a type called
-`Gate` matches the text `Gate open`. The build gives the byte offset in
-`fixture.wasm` and quotes nearby text when available. Check the matching
-label before changing a type. Use `data::shown` for diagnostic names that
-belong in the sidecar. A substring still counts, and an obsolete entry in
-the page's `namesHeld` also fails the build.
+The build compares the sidecar names found in `fixture.wasm` with the page's
+`namesHeld` for the selected toolchain. It lists every addition and removal,
+then shows the byte offset and nearby text for the first new match. For example,
+`Gate` matches both the label `Gate open` and the Rust path `game::Gate`.
+Check the label in the first case. For a custom look, `Registrar::look`
+keeps the Rust path. Give it a public name with `r.named_look::<Gate>("door")`.
+Use `data::shown` for diagnostic names that belong in the sidecar. A substring
+still counts, and a stale entry in `namesHeld` also fails the build.
 
 When a Wasm module exceeds several function size limits, the build reports
 them together. Under each total it lists up to three of the largest matching
@@ -274,6 +276,31 @@ seeded deadline; the close seed withholds completion after the child has exited.
 The parent gives each invocation 15 seconds and verifies its
 nonzero exit, named refusal, dead browser PID, closed port and removed directory.
 
+## Sharing the keyboard with a page
+
+Pass the element around the canvas and its controls as `keyTarget` on a
+bridge or device page. A movement key stays down across a click on a HUD
+button. Focusing a text field, an editable region or a select releases
+the game's keys. A button held through `game.press` keeps its action down.
+
+Put a modal dialog outside that element. When `showModal()` moves focus
+into the dialog, the game releases its inputs and keys in the dialog
+stay there. With `document.body` as the target, those keys would still
+reach the game.
+
+To reserve a browser shortcut, stop its keydown on the way to the game.
+For example, this leaves Alt+Left available for browser history even
+when the game binds ArrowLeft. Let keyup through so a key pressed
+before Alt can still end its action.
+
+```js
+const keyTarget = document.querySelector('#game-keys');
+keyTarget.addEventListener('keydown', event => {
+  if (event.altKey && event.code === 'ArrowLeft') event.stopPropagation();
+}, { capture: true });
+const game = await open(canvas, { keyTarget });
+```
+
 ## Simultaneous touch controls
 
 On a `devices: true` page, add `exact_game_web::export_virtual_controls!();` beside
@@ -309,6 +336,17 @@ reverses Y once. Ending a finger keeps its submitted displacement. Losing
 focus, suspending or replacing the world forgets all fingers and pending
 motion. A fresh down starts a new contact.
 
+## Include files in a custom page
+
+The build writes the game's HTML as `index.html` at the root of the output directory (`web/dist` by default). It doesn't follow links or imports. List each extra file in `page.mjs`, including files that a script or stylesheet loads. For example, add these fields to the page description.
+
+```js
+html: 'web/index.html',
+files: ['web/theme.css', 'web/app.mjs', 'web/extra.js'],
+```
+
+Paths in `files` start beside `page.mjs`. The build copies each file to the same relative path under the output directory and counts its bytes toward the release budget. In this example, `index.html` links to `./web/theme.css` and loads `./web/app.mjs`, which imports `./extra.js`. Check the file list in `bytes.json` and open the page with only the output directory served.
+
 ## Check a release in Chromium
 
 Native rendering can accept WGSL that Dawn rejects in a browser. For example, WGSL requires parentheses when mixing `&&` and `||`. Write `(a && b) || c` if the conjunction should run first.
@@ -326,7 +364,7 @@ Software mode runs both WebGPU and the canvas through SwiftShader. Leave Chromiu
 
 The check runs after each release build, before its first byte record and before the next build can replace the files. It opens the production host, worker and Wasm on a bare canvas with the defaults in `page.mjs`, holds the clock and requests a draw. The build report includes `webgpu.adapter` and `webgpu.digest`. A refusal stops shipment and names the profile. For a shader error, read Dawn's line, column and excerpt from the assembled WGSL.
 
-This covers startup and the held draw. The game's HTML, visible pixels, later scenes and pipelines created on demand need their own checks. Software rendering checks the submission without proving hardware support or performance.
+`webgpu.digest` is the SHA-256 hash of the GPU commands and data recorded for that draw. Two games can draw different pictures with the same digest if they uploaded different textures at startup and reuse them in the same commands. Check the game's own HTML and visible pixels separately, including later scenes and pipelines created on demand. Software rendering checks the submission without proving hardware support or performance.
 
 To check existing records separately on hardware, run the following from a standalone game. This rebuilds both pinned releases in a temporary directory. Add `--toolchain nightly` or `--toolchain stable` to select one.
 
@@ -499,3 +537,29 @@ fields other names. Names must be unique within each table. Names sent to the
 page must fit in a refusal packet (65,506 UTF-8 bytes) and have no leading
 byte order mark.
 Use `.render::<TheGame>(SEED)` to handle a refusal before printing.
+
+## Animate with a still camera
+
+Suppose the waves on a lake freeze when you release an arrow key. Once the
+camera stops moving, the live clock can rest if nothing else needs a frame.
+Changing a saved counter or publishing its value each tick does not request
+the next frame.
+
+In your custom producer, call `r.deadline()` in `register` alongside the existing
+look and pipeline declarations. If every view shows the lake, update a
+`moving` flag in `sync` and add this method to the same `Producer` implementation.
+
+```rust
+fn until(&self, _: ViewId) -> Option<Tick> {
+    self.moving.then_some(Tick(u64::MAX))
+}
+```
+
+`Tick` and `ViewId` come from `exact_game_core`. A permanent deadline keeps the
+unpaused game drawing even when the picture is unchanged. Return `None` for
+views without motion. For a finite effect, return its last tick instead.
+
+To check the animation, leave the camera still in live mode and compare the
+waves in two frames without sending input or calling `advance`. The
+[session test](../session/tests/publications.rs) checks that the counter keeps
+publishing with a deadline and that the clock can rest without one.

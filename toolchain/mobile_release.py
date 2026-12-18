@@ -84,7 +84,10 @@ def source_id(app):
 
 
 def identity(app, platform):
-    config = json.loads((app / "app.json").read_bytes())
+    return manifest_identity(json.loads((app / "app.json").read_bytes()), platform)
+
+
+def manifest_identity(config, platform):
     info = config.get("app", config)
     identifier, label = info["id"], info["name"]
     check(re.fullmatch(r"[A-Za-z][\w-]*(\.[A-Za-z][\w-]*)+", identifier, re.ASCII)
@@ -566,9 +569,32 @@ def apple_archive(archive, meta, signed=True):
     return native, plan
 
 
+def apple_purposes(bundle):
+    info = plistlib.loads((bundle / "Info.plist").read_bytes())
+    return {key: value for key, value in info.items() if key.endswith("UsageDescription")}
+
+
+def check_apple_purposes(archive, config):
+    declared = config.get("apple", {}).get("permissions", {})
+    check(isinstance(declared, dict), "Use an object for app.json apple.permissions.")
+    if not declared:
+        return
+    purposes = apple_purposes(only(archive / "Products/Applications", "*.app"))
+    for key, text in declared.items():
+        field = f"app.json apple.permissions.{key}"
+        check(isinstance(text, str) and text.strip(), f"Supply a nonblank purpose in {field}.")
+        actual = purposes.get(key)
+        if not isinstance(actual, str) or actual.strip() != text.strip():
+            reason = "differs from" if key in purposes else "is missing the purpose from"
+            raise ValueError(f"The archived app's Info.plist {reason} {field}. "
+                             "Rebuild with that purpose. For a dependency without a provider, "
+                             "use ios-archive to import a signed archive that includes it.")
+
+
 def apple_resources(app):
     launch = app / "launch.exls"
-    return sha(app / "PrivacyInfo.xcprivacy"), sha(launch) if launch.exists() else None
+    return (sha(app / "PrivacyInfo.xcprivacy"), sha(launch) if launch.exists() else None,
+            apple_purposes(app))
 
 
 def sign_apple(root, meta, work, out):
@@ -607,7 +633,7 @@ def sign_apple(root, meta, work, out):
     (app / binary).chmod(0o755)
     check(apple_product(app, meta, True) == expected, "export changed native identity or plan")
     check(apple_resources(app) == approved,
-          "export changed approved launch or privacy resources")
+          "export changed approved launch data, privacy manifest or usage descriptions")
     if unsigned:
         shutil.make_archive(str(out / "signed.xcarchive"), "zip", root, archive.name)
     shutil.make_archive(str(out / "symbols"), "zip", archive, "dSYMs")
@@ -620,8 +646,9 @@ def approve(app, root, approval, platform, version, build):
     products = ("android",) if platform == "android" else ("ios-archive", "ios")
     check(meta["platform"] == platform and meta["product"] in products,
           "worker product or platform mismatch")
-    check(meta["source"] == source_id(app) and identity(app, platform) == (meta["id"], meta["name"]),
-          "source or app identity mismatch")
+    check(meta["source"] == source_id(app), "source mismatch")
+    config = json.loads((app / "app.json").read_bytes())
+    check(manifest_identity(config, platform) == (meta["id"], meta["name"]), "app identity mismatch")
     version_check(meta["version"], meta["build"])
     check((not version or version == meta["version"]) and (not build or build == meta["build"]),
           "version or build number differs from worker")
@@ -640,6 +667,7 @@ def approve(app, root, approval, platform, version, build):
         check(all(name.startswith("App.xcarchive/") for name in meta["files"]), "extra worker files")
         check(re.fullmatch(r"[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", meta["native"]),
               "invalid archive UUID")
+        check_apple_purposes(root / "App.xcarchive", config)
     origin = "local-unattested"
     if os.getenv("EXACT_WORKER_PUBLIC_KEY") or os.getenv("EXACT_WORKER_SIGNATURE"):
         run("openssl", "dgst", "-sha256", "-verify", require("EXACT_WORKER_PUBLIC_KEY"),

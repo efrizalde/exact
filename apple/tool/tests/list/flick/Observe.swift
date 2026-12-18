@@ -93,6 +93,26 @@ final class Flick: XCTestCase {
     XCTAssertTrue(detail.waitForExistence(timeout: 3))
     XCTAssertEqual(detail.label, "Tile 1-0")
     print("Flick \(bundle) tap: 1 run, 1 detail")
+    if bundle == release { dragInsideRows(app) }
+  }
+
+  private func dragInsideRows(_ app: XCUIApplication) {
+    let picks = app.staticTexts["picks"]
+    XCTAssertEqual(picks.label, "Picks 0")
+    for (count, id) in ["simple", "row"].enumerated() {
+      let target = app.buttons[id]
+      XCTAssertTrue(target.isHittable)
+      let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.85))
+      for delta in [CGVector(dx: -140, dy: 0), CGVector(dx: -67, dy: -106)] {
+        let end = start.withOffset(delta)
+        XCTAssertTrue(target.frame.contains(end.screenPoint))
+        start.press(forDuration: 0.2, thenDragTo: end, withVelocity: 400, thenHoldForDuration: 0)
+        XCTAssertEqual(picks.label, "Picks \(count)", "\(id) activated on drag \(delta)")
+      }
+      start.tap()
+      XCTAssertTrue(
+        picks.wait(for: \.label, toEqual: "Picks \(count + 1)", timeout: 3), picks.label)
+    }
   }
 
   private func startPoint(_ app: XCUIApplication) -> XCUICoordinate {

@@ -758,20 +758,20 @@ test "read":
 }
 
 #[test]
-fn fetch_counts_require_a_prefix_and_a_whole_number() {
-    let tests = contract::tests(
-        r#"test "count":
+fn fetch_assertions_take_a_count_or_a_header_name() {
+    let source = r#"test "requests":
   expect fetch "/items" times == 0
   expect fetch "/items" method PATCH times == 2
-"#,
-    )
-    .unwrap();
+  expect fetch "/items" method POST has header "Content-Type"
+"#;
+    let tests = contract::tests(source).unwrap();
     let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
     assert_eq!(
         json[0]["steps"],
         serde_json::json!([
             {"op":"expect-fetch", "prefix":"/items", "times":0, "line":2},
-            {"op":"expect-fetch", "prefix":"/items", "method":"PATCH", "times":2, "line":3}
+            {"op":"expect-fetch", "prefix":"/items", "method":"PATCH", "times":2, "line":3},
+            {"op":"expect-fetch", "prefix":"/items", "method":"POST", "hasHeader":"Content-Type", "line":4}
         ])
     );
     for bad in [
@@ -780,6 +780,9 @@ fn fetch_counts_require_a_prefix_and_a_whole_number() {
         "times == 4294967296",
         "times 1",
         "method GTE times == 1",
+        r#"has header """#,
+        r#"has header "bad name""#,
+        r#"has header "Authorization" == "value""#,
     ] {
         let source = format!("test \"bad\":\n  expect fetch \"/items\" {bad}\n");
         assert!(contract::tests(&source).is_err(), "{bad}");

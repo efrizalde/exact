@@ -29,6 +29,20 @@ fn android_reader_emits_tier_changes_for_rows_and_removals() {
 }
 
 #[test]
+#[should_panic(expected = "Entry must not raise the Android tier")]
+fn android_only_tier_cannot_depend_on_a_row_value() {
+    let mut source = generator::read_table("tables/scene.json");
+    let entry = source["tables"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["name"] == "Entry")
+        .unwrap();
+    entry["raises_unless"] = serde_json::json!({"presentation": 0});
+    generator::android_reader_from_source(source, &runtime());
+}
+
+#[test]
 fn focus_wire_refuses_internal_and_tail_padding() {
     let table = generator::read_table("tables/scene.json");
     let focus = &table["focus_extension"];

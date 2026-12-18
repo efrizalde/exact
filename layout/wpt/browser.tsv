@@ -154,6 +154,9 @@ css/css-flexbox/alignment/flex-align-baseline-004.html	pass	6	1
 css/css-flexbox/alignment/flex-align-baseline-005.html	pass	3	1
 css/css-flexbox/alignment/flex-align-baseline-006.html	pass	3	1
 css/css-flexbox/alignment/flex-align-baseline-007.html	pass	3	1
+css/css-flexbox/alignment/flex-align-baseline-fieldset-001.html	pass	4	1
+css/css-flexbox/alignment/flex-align-baseline-fieldset-002.html	pass	4	1
+css/css-flexbox/alignment/flex-align-baseline-fieldset-003.html	pass	4	1
 css/css-flexbox/alignment/flex-content-alignment-with-abspos-001.html	pass	1	1
 css/css-flexbox/box-sizing-min-max-sizes-001.html	pass	2	1
 css/css-flexbox/change-column-flex-width.html	pass	1	1
@@ -235,6 +238,9 @@ css/css-grid/alignment/grid-align-baseline-001.html	pass	6	1
 css/css-grid/alignment/grid-align-baseline-002.html	pass	6	1
 css/css-grid/alignment/grid-align-baseline-003.html	pass	3	1
 css/css-grid/alignment/grid-align-baseline-004.html	pass	2	1
+css/css-grid/alignment/grid-align-baseline-fieldset-001.html	pass	4	1
+css/css-grid/alignment/grid-align-baseline-fieldset-002.html	pass	4	1
+css/css-grid/alignment/grid-align-baseline-fieldset-003.html	pass	4	1
 css/css-grid/alignment/grid-alignment-implies-size-change-001.html	pass	2	2
 css/css-grid/alignment/grid-alignment-implies-size-change-002.html	pass	2	2
 css/css-grid/alignment/grid-alignment-implies-size-change-003.html	pass	2	2

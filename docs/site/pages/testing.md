@@ -71,6 +71,7 @@ Put `prefer` lines first to set preferences before the app opens, or between ste
 | `expect state count == 2` | Checks a state, derive or resource. `>=` and `<=` also work. |
 | `expect disabled "id"`, `expect enabled "id"` | Checks a control's `disabled`. |
 | `expect fetch "https://api.example.com/" times == 1` | Counts requests with this URL prefix since the test began, including across reloads. Add `method GET` before `times` to count only GETs. |
+| `expect fetch "https://notes.example/" method PATCH has header "Content-Type"` | Checks the last matching request for that header name, ignoring case. Omit `method PATCH` to include every method. |
 | `expect request GET "https://api.example.com/meal"` | Requires a batch of exactly one request. Match its method and full URL, then its JSON body if present. |
 | `expect no requests` | Checks that the latest batch is empty. |
 | `fail fetch "url" times 1` | Fails the next matching request, as a lost connection does. |
@@ -94,7 +95,7 @@ test "The meal loads":
 
 Each launch, reload or user input starts a new batch of HTTP requests. `expect request` and `expect no requests` read and clear that batch, including requests a fixture answered.
 
-`expect fetch` counts each request as soon as the app sends it, even if it gets no answer, fails or is cancelled. Reading the count leaves the batch intact. Clearing the batch leaves the count intact.
+Both forms of `expect fetch` match requests from the first launch through reloads. A request matches as soon as the app sends it, even if it gets no answer, fails or is cancelled. Neither check clears the batch. Clearing the batch leaves both checks unchanged.
 
 At the same URL prefix, the rule with `method GET` takes precedence over a `fail fetch` that matches any method. Put this failure test in its own file.
 
@@ -114,7 +115,21 @@ test "Opening a note sends no edits":
   expect fetch "https://notes.example/notes/1" method PATCH times == 0
 ```
 
-The [Notes tests](../../@main/apps/notes/app.test.contract) check the body of each save request with `expect request` and retry after a failed read.
+To check that Save sent one PATCH with a `Content-Type` header, use both forms together.
+
+```contract-test
+test "Save sends a content type":
+  at "/notes/1"
+  before data
+  type "title" "Revised"
+  tap "save"
+  expect fetch "https://notes.example/notes/1" method PATCH times == 1
+  expect fetch "https://notes.example/notes/1" method PATCH has header "Content-Type"
+```
+
+If several requests match, `has header` checks the last one the app sent, regardless of reply order. It fails if none matched or if that request lacked the header. You can check for `Authorization` without reading or printing its value.
+
+The [Notes tests](../../@main/apps/notes/app.test.contract) also check the body of each save request with `expect request` and retry after a failed read.
 
 ## Run the tests
 

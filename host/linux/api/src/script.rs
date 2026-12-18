@@ -44,10 +44,10 @@ pub(super) fn validate(
 }
 
 pub(super) fn encode(body: &mut Vec<u8>, plan: &Plan, module: &[u8]) {
-    encode_bytes(body, &plan.encode(), module);
+    pack(body, &plan.encode(), module);
 }
 
-pub(super) fn encode_bytes(body: &mut Vec<u8>, bytes: &[u8], module: &[u8]) {
+pub(super) fn pack(body: &mut Vec<u8>, bytes: &[u8], module: &[u8]) {
     body.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     body.extend_from_slice(bytes);
     body.extend_from_slice(module);

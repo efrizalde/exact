@@ -47,7 +47,7 @@ fn device(
     handle.join().unwrap().unwrap();
 }
 
-pub(super) fn channels(
+pub(in crate::desktop) fn channels(
     entry: LaunchUrl,
     #[cfg(feature = "commands")] commands: bool,
 ) -> (worker::Channels, Pages) {

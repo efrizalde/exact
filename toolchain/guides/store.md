@@ -90,6 +90,10 @@ the store. Android checks the base module, 16 KiB alignment and matching
 native symbols. The linked manifest and bundle validation wait for export.
 iOS checks the archive path, bundle metadata, plan, launch data, icon,
 privacy manifest, executable, expected signing state and dSYM.
+Each purpose string in `app.json` under `apple.permissions` must match the
+app's `Info.plist` in the archive. If a dependency needs a purpose string
+without a local provider, include it in a signed archive and import it
+with [`ios-archive`](#prepare-on-a-mac). The string grants no access.
 The Mac publisher verifies the device platform, UUIDs, profile and signer.
 Both exports check the approved files again before signing. A successful
 plan leaves `signed` and `store_qualified` false.

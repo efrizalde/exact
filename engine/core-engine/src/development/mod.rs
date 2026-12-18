@@ -1310,7 +1310,7 @@ fn subject_reads(
         (BTreeSet::new(), BTreeSet::new(), vec![(code, frames.len())]);
     while let Some((code, depth)) = todo.pop() {
         let Ok(code) =
-            exact_plan::bytecode::instructions(plan.code(code)).collect::<Result<Vec<_>, _>>()
+            exact_plan::bytecode::instructions(&plan.code_at(code)).collect::<Result<Vec<_>, _>>()
         else {
             continue;
         };

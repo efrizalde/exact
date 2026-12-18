@@ -52,7 +52,7 @@ impl SelectionTable {
         let mut seen = std::collections::BTreeSet::new();
         let mut out = vec![];
         while let Some(code) = todo.pop() {
-            for i in exact_plan::bytecode::instructions(plan.read_code(plan.code(code)).0) {
+            for i in exact_plan::bytecode::instructions(&plan.read_code_at(code).0) {
                 let i = i.map_err(|e| format!("{e:?}"))?;
                 let n = i.args[0] as usize;
                 match i.op {

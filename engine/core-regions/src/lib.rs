@@ -537,7 +537,7 @@ impl Region {
         if let Some(old_len) = kept.unique_len(false) {
             if old_len > 0
                 && items.len() != old_len
-                && template::delivered::own_item_only(p.code(p.regions[region as usize].key))
+                && template::delivered::own_item_only(&p.code_at(p.regions[region as usize].key))
             {
                 if let Some(fast) =
                     self.try_end_runs(&items, key, p, scope, region, kept, old_len)?

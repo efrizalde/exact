@@ -42,6 +42,65 @@ fn row_storage_reserves_the_declared_fields_together() {
 }
 
 #[test]
+fn an_unnamed_row_only_needs_a_clear_after_a_name() {
+    use crate::scene_delta::{PropertyWrite, StringProperty::TestId};
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let fields = |key: &str, name: Option<&str>| {
+        Row {
+            key: key.into(),
+            text: Some(String::from("Title")),
+            test_id: name.map(String::from),
+        }
+        .fields(
+            String::as_str,
+            [Scalar::U32(1), Scalar::U32(LayoutKind::Text as u32)],
+        )
+    };
+    let rows = |a, b| vec![fields("a", a), fields("b", b)];
+    let parent = session
+        .turn(|turn| {
+            let p = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            attach(turn, p)?;
+            turn.replace_keyed(p, rows(None, Some("named")))?;
+            assert!(!turn.session.scratch.writes.iter().any(|w| matches!(
+                w,
+                crate::journal::Write::Property(_, PropertyWrite::String(TestId, None))
+            )));
+            Ok(p)
+        })
+        .unwrap();
+    let ids = session
+        .collection(parent)
+        .unwrap()
+        .iter()
+        .collect::<Vec<_>>();
+    let name = |core: &CoreSession, i: usize| {
+        core.reader()
+            .get(ids[i])
+            .unwrap()
+            .properties
+            .owned(TestId)
+            .unwrap()
+    };
+    assert_eq!(name(&session, 0), None);
+    assert_eq!(name(&session, 1).as_deref(), Some("named"));
+    session
+        .turn(|turn| turn.replace_keyed(parent, rows(Some(""), None)))
+        .unwrap();
+    assert_eq!(name(&session, 0).as_deref(), Some(""));
+    assert_eq!(name(&session, 1), None);
+}
+
+#[test]
 fn borrowed_comparison_rejects_each_changed_child_scalar() {
     let node = Node {
         row: Row {
@@ -195,4 +254,61 @@ fn small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation() {
         keys.iter().filter(|&&k| rows_copy.get(k).is_some()).count(),
         10
     );
+}
+
+#[test]
+fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let insert = |at, key: &str| Placed::Insert {
+        at,
+        node: Node {
+            row: Row {
+                key: key.into(),
+                text: None,
+                test_id: None,
+            },
+            declaration: 1,
+            kind: LayoutKind::Text,
+            fields: vec![(Field::Role, Some(String::from(key)))],
+            children: Vec::new(),
+        },
+    };
+    let mut live = Instances::default();
+    let (parent, ids) = session
+        .turn(|turn| {
+            let parent = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            attach(turn, parent)?;
+            let ids = place(
+                turn,
+                parent,
+                vec![insert(0, "first"), insert(1, "next"), insert(0, "second")],
+                &Instances::default(),
+                &mut live,
+                String::as_str,
+                String::eq,
+                |_, _, _, _| Ok(()),
+            )?;
+            let batch = turn.session.scratch.splices.last().unwrap();
+            assert_eq!(batch.parent, parent);
+            assert_eq!(batch.edits.len(), 2);
+            for (edit, run) in batch.edits.iter().zip([&ids[..2], &ids[2..]]) {
+                assert!(matches!(edit, SpliceEdit::Replace { index: 0, remove: 0, insert } if insert == run));
+            }
+            Ok((parent, ids))
+        })
+        .unwrap();
+    let order: Vec<_> = session.collection(parent).unwrap().iter().collect();
+    assert_eq!(ids, [order[1], order[2], order[0]]);
+    for (id, key) in ids.into_iter().zip(["first", "next", "second"]) {
+        assert_eq!(live.fields(id), &[(Field::Role, Some(String::from(key)))]);
+    }
 }

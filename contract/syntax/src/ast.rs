@@ -1,7 +1,9 @@
 //! The abstract syntax tree.
 pub use crate::colours::{ColorProfileDecl, DesignSource, ThemeDecl};
 pub use crate::tap::{DragOffer, TapForm};
-pub use crate::test_steps::{DragLeg, DuringOp, LayoutOperand, StateComparison, Step, TestDecl};
+pub use crate::test_steps::{
+    DragLeg, DuringOp, FetchAssertion, FetchCheck, LayoutOperand, StateComparison, Step, TestDecl,
+};
 use crate::Span;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;

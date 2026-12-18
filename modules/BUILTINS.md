@@ -21,6 +21,7 @@ nothing.
 | `copyText` | Yes | Yes | Yes | Yes | Yes |
 | `haptic` | No | Yes | Accepted | Accepted | Accepted |
 | `wakelock` attribute | No | Yes | Yes | Yes | No |
+| `orientationlock` attribute | No | Yes | No | No | No |
 | `video` element | Yes | Yes | Yes | Yes | No |
 | `audio` element | Yes | No | No | No | No |
 | Live activities | No | Accepted | Accepted | Accepted | Yes |
@@ -179,6 +180,43 @@ On iOS and macOS, `exact check` refuses `wakelock` if the app declares an
 origin collection or has a nonempty `worlds` object in `app.json`. On iOS,
 it also refuses `wakelock` if the app has both a `canvas` element and a
 `data/Cargo.toml` file.
+
+## Lock the screen orientation
+
+In a standalone iOS app, set `orientationlock` on an element to request
+an orientation while the element is displayed on a visible route. iOS
+can decline to rotate.
+
+```contract
+component App:
+  view:
+    column orientationlock="portrait":
+      text "Scan the code"
+```
+
+`"portrait"` and `"landscape"` each allow both rotations. Add `-primary`
+or `-secondary` to pick one. `"natural"` requests upright portrait.
+`"current"` keeps the orientation the screen has when the request begins.
+If iOS hasn't reported one yet, Exact waits for the first reading.
+`"any"` adds no restriction. Hiding the element, removing it or setting
+`"none"` withdraws the request.
+
+Requests can only narrow the orientations the app and device allow.
+On iPhone, `orientation` in `app.json` limits that set. On iPad, the app
+allows all four orientations by default. If no allowed orientation
+satisfies every visible request, the app ignores the requests until
+the conflict clears.
+
+If `app.json` sets `orientation` to `"landscape"`, `exact check` rejects
+the portrait example above with `orientationlock-outside-manifest`.
+
+Put the request on the screen content. If you write `orientationlock`
+inside a `dialog` or popover in the same component, `exact check` reports
+`orientationlock-in-top-layer`. If a child component makes the request
+there, Exact ignores it.
+
+`exact check ios` also refuses `orientationlock` in the same apps where
+it refuses [`wakelock`](#keep-the-screen-on).
 
 ## Play video and audio
 

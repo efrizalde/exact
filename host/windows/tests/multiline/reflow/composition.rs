@@ -482,3 +482,85 @@ fn reject(hwnd: HWND, text: &str, dpi: u32, view: FieldView) -> Result<()> {
     assert!(store.value()? == format!("{text}Z"));
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone on a signed-in Windows desktop"]
+fn seeded_candidate_changes_use_only_the_spare_layout() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    for (copies, prior) in [(4096, false), (512, false), (512, true)] {
+        let text = "Latin עברית كتب ".repeat(copies);
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let paint = || draw(hwnd, &line, &store);
+        let snapshot = || -> Result<_> {
+            let hit = query(&binding, 2)?;
+            assert!(!hit.1 && hit.2 == Some(2));
+            store.clear_caret()?;
+            let pixels = pixels_across(hwnd, RECTANGLE, 406)?;
+            Ok((
+                store.painted_selection(),
+                hit,
+                store.span_rects(2..4)?,
+                pixels,
+            ))
+        };
+        let first = snapshot()?;
+        if prior {
+            store.insert("P")?;
+            assert_eq!(paint()?, 1);
+        }
+        write(&binding, Action::Select(2, 2))?;
+        paint()?;
+        let original = snapshot()?;
+        let comp = write(&binding, Action::Begin(2, 2, "冬季"))?.unwrap();
+        assert_eq!(paint()?, 1);
+        let winter = snapshot()?;
+        let convert = |word: &str, layouts| -> Result<_> {
+            write(&binding, Action::Convert(comp.clone(), word.into()))?;
+            assert_eq!(paint()?, layouts, "{word}, copies={copies}, prior={prior}");
+            let end = 2 + word.encode_utf16().count();
+            assert_eq!(store.composition(), Some(2..end));
+            assert!(store
+                .span_text(2..end, -1)?
+                .into_iter()
+                .eq(word.encode_utf16()));
+            assert_eq!(store.selection(), end..end);
+            snapshot()
+        };
+        let registry = convert("登記", 1)?;
+        assert!(winter.3 != registry.3);
+        // Two 65,536-unit views fit exactly. An earlier Undo takes priority.
+        let miss = usize::from(prior);
+        assert!(convert("冬季", miss)? == winter);
+        assert!(convert("登記", miss)? == registry);
+        let kana = convert("とうき", 1)?;
+        assert!(convert("登記", miss)? == registry);
+        assert!(convert("とうき", usize::from(prior || copies == 4096))? == kana);
+        assert!(convert("登記", miss)? == registry);
+        assert!(!store.undo()?);
+        write(&binding, Action::End(comp))?;
+        assert_eq!(paint()?, 0);
+        let committed = snapshot()?;
+        assert!(committed.3 != registry.3);
+        if copies == 512 && !prior {
+            // The previous candidate belongs only to the composition that ended.
+            store.set_limit(text.encode_utf16().count());
+            let next = write(&binding, Action::Begin(2, 2, "とうき"))?.unwrap();
+            assert_eq!(paint()?, 1, "kept an uncommitted candidate");
+            write(&binding, Action::End(next))?;
+            assert_eq!(paint()?, 0);
+            assert!(snapshot()? == committed);
+        }
+        assert!(store.undo()?);
+        assert_eq!(paint()?, 0);
+        assert!(snapshot()? == original);
+        if prior {
+            assert!(store.undo()?);
+            assert_eq!(paint()?, 0);
+            assert!(snapshot()? == first);
+        }
+    }
+    Ok(())
+}

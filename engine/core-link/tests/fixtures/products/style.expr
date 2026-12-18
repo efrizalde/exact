@@ -1,4 +1,5 @@
 {
+    const PAGED_CODE: bool = false;
     fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {
         match wire {
         _ => None,
@@ -14,6 +15,7 @@ exact_core_plan::Links {
     product: Some(&exact_core_plan::Product { flex: false, grid: false, buttons: false, bound_edges: &[] }),
     clipboard: None,
     property_mask: 0,
+    decoder: exact_core_plan::Decoder::new(0, PAGED_CODE),
     style_column: None,
     run: None,
     layout: Some(exact_core_layout::driver_block_without_inline),
@@ -29,7 +31,7 @@ exact_core_plan::Links {
         57 if b.written == true && v.as_str() == Some("2px 3px 4px red") => Some(Shadows(exact_core_plan::paint::ShadowList::new(Box::new([ShadowLayer { geometry: [1073741824, 1077936128, 1082130432, 0], colour: Fixed(4278190335), inset: false }])))),
         63 if b.written == true && v.as_str() == Some("contain") => Some(Paint(exact_core_plan::paint::PaintOp::fit(2))),
         66 if b.written == true && v.as_str() == Some("italic") => Some(Set(Keyword(1))),
-        69 if b.written == true && v.as_str() == Some("24px") => Some(Set(Length(1536))),
+        69 if b.written == true && v.as_str().map(str::trim_ascii) == Some("24px") => Some(Set(Length(1536))),
         72 if b.written == true && v.as_str() == Some("tabular-nums") => Some(Set(Keyword(1))),
         86 if b.written == true && v.as_str() == Some("#123456") => Some(Paint(exact_core_plan::paint::PaintOp::tint(exact_core_plan::paint::Tint::Pair([305420031, 305420031])))),
         _ => None, } }, bind: None, metric: None, baked: Some(exact_core_plan::baked::prepare), paint: Some(&exact_core_plan::paint::FIXED), offsets: None, grid: None, math: None, font_math: None, insets: None, typography: None }),

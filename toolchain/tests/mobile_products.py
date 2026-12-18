@@ -305,7 +305,10 @@ class Products(unittest.TestCase):
         app = root / "App.xcarchive/Products/Applications/Hello.app"
         app.mkdir(parents=True)
         (root / "App.xcarchive/dSYMs").mkdir()
-        resources = {"launch.exls": b"approved", "PrivacyInfo.xcprivacy": b"approved"}
+        info = {"CFBundleExecutable": "Hello"}
+        approved = dict(info, NSMicrophoneUsageDescription="Record a note.")
+        resources = {"launch.exls": b"approved", "PrivacyInfo.xcprivacy": b"approved",
+                     "Info.plist": release.plistlib.dumps(approved)}
         for name, data in resources.items():
             (app / name).write_bytes(data)
         expected = (meta["native"], meta["plan"])
@@ -318,10 +321,8 @@ class Products(unittest.TestCase):
             dest = argv[argv.index("-exportPath") + 1]
             dest.mkdir()
             with ZipFile(dest / "App.ipa", "w") as z:
-                info = release.plistlib.dumps({"CFBundleExecutable": "Hello"})
                 for name, data in dict(resources, Hello=b"binary").items():
                     z.writestr("Payload/Hello.app/" + name, data)
-                z.writestr("Payload/Hello.app/Info.plist", info)
 
         env = dict(EXACT_APPLE_TEAM="T", EXACT_STORE_CERT_SHA256="a" * 64,
                    EXACT_APPLE_PROFILE="UUID")
@@ -339,7 +340,8 @@ class Products(unittest.TestCase):
                 work = self.root / name
                 work.mkdir()
                 if name in resources:
-                    resources[name] = b"changed"
+                    original = resources[name]
+                    resources[name] = release.plistlib.dumps(info) if name == "Info.plist" else b"changed"
                 product.return_value = ("wrong", "wrong") if name == "plan" else expected
                 if name == "ok":
                     result = release.sign_apple(root, meta, work, work)
@@ -349,7 +351,7 @@ class Products(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "export changed"):
                         release.sign_apple(root, meta, work, work)
                 if name in resources:
-                    resources[name] = b"approved"
+                    resources[name] = original
             imported = self.root / "imported"
             imported.mkdir()
             selected = (None, {"UUID": "UUID"}, None, "pinned", "iPhone Distribution: Example")
@@ -620,13 +622,13 @@ class Products(unittest.TestCase):
                     else "12345678-1234-1234-1234-123456789ABC")
         return root, meta
 
-    def preview(self, root, meta, out=""):
+    def preview(self, root, meta, out="", mode="plan"):
         (root / "input.json").unlink(missing_ok=True)
         approval = release.seal(root, meta)
         with patch.object(Path, "cwd", return_value=self.app), \
              patch.dict(release.os.environ, {}, clear=True), \
              patch.object(release, "run", side_effect=AssertionError("unexpected SDK or signer")):
-            return release.main(meta["platform"], root, approval, out, "", "", "plan")
+            return release.main(meta["platform"], root, approval, out, "", "", mode)
 
     def preview_module(self, root, meta, entries, out=""):
         with ZipFile(root / "base.zip", "w") as z:
@@ -718,6 +720,13 @@ class Products(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "world differs"):
                 self.preview(root, {k: v for k, v in meta.items() if k not in ("surface", "world")})
 
+    def declare_apple_purposes(self, meta, purposes):
+        manifest = self.app / "app.json"
+        config = json.loads(manifest.read_bytes())
+        config["apple"] = {"permissions": purposes}
+        manifest.write_bytes(release.encode(config))
+        meta["source"] = release.source_id(self.app)
+
     def test_plan_checks_apple_archive_before_requesting_signing_tools(self):
         root, meta = self.prepared("ios")
         archive = root / "App.xcarchive"
@@ -756,13 +765,18 @@ class Products(unittest.TestCase):
                 self.preview(root, meta)
             path.write_bytes(content)
         (app / "launch.exls").unlink()
+        self.declare_apple_purposes(meta, {"NSCameraUsageDescription": " Scan items. "})
+        with self.assertRaisesRegex(ValueError, "NSCameraUsageDescription"):
+            self.preview(root, meta)
+        info["NSCameraUsageDescription"] = "Scan items."
+        (app / "Info.plist").write_bytes(plist(info))
         self.assertIn("archive-layout", self.preview(root, meta)["checked"])
         (archive / "Info.plist").write_bytes(plist({
             "ApplicationProperties": {"ApplicationPath": "Applications/Other.app"}}))
         with self.assertRaisesRegex(ValueError, "archive path"):
             self.preview(root, meta)
 
-    def test_unsigned_archive_has_its_own_inspection_and_cannot_sign_a_rehearsal(self):
+    def unsigned_archive(self):
         root, meta = self.prepared("ios")
         meta.update(product="ios", rehearsal=True)
         archive = root / "App.xcarchive"
@@ -784,6 +798,30 @@ class Products(unittest.TestCase):
         dwarf = archive / "dSYMs/Hello.app.dSYM/Contents/Resources/DWARF/Hello"
         dwarf.parent.mkdir(parents=True)
         dwarf.write_bytes(b"debug info")
+        return root, meta, app, info
+
+    def test_store_checks_declared_apple_purposes_without_a_provider(self):
+        root, meta, app, info = self.unsigned_archive()
+        key = "NSMicrophoneUsageDescription"
+        self.declare_apple_purposes(meta, {key: "Record a probe note."})
+        meta["rehearsal"] = False
+
+        out = self.root / "export"
+        for mode in ("plan", "inspect", "export"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, f"missing.*{key}.*ios-archive"):
+                self.preview(root, meta, out if mode == "export" else "", mode)
+        self.assertFalse(out.exists())
+        plist = app / "Info.plist"
+        info[key] = "An old purpose."
+        plist.write_bytes(release.plistlib.dumps(info))
+        with self.assertRaisesRegex(ValueError, f"differs.*{key}"):
+            self.preview(root, meta)
+        info[key] = "Record a probe note."
+        plist.write_bytes(release.plistlib.dumps(info))
+        self.assertIn("bundle-metadata", self.preview(root, meta)["checked"])
+
+    def test_unsigned_archive_has_its_own_inspection_and_cannot_sign_a_rehearsal(self):
+        root, meta, app, info = self.unsigned_archive()
         result = self.preview(root, meta)
         self.assertTrue(result["rehearsal"])
         self.assertIn("archive-layout", result["checked"])
@@ -801,7 +839,8 @@ class Products(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, reason, msg=path):
                 self.preview(root, meta)
             extra.unlink()
-        (app / "Info.plist").write_bytes(plist(dict(info, DTPlatformName="iphonesimulator")))
+        info["DTPlatformName"] = "iphonesimulator"
+        (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
         with self.assertRaises(ValueError):
             self.preview(root, meta)
 

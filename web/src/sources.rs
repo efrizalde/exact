@@ -4,7 +4,7 @@ use super::{quote, transactional, Checked};
 use crate::active::events::replace_once;
 use crate::expr::request_expr;
 use crate::plan::Plan;
-use exact_plan::{TypeKind, TypesId};
+use exact_plan::{Code, TypeKind, TypesId};
 
 #[path = "sources_pages.rs"]
 mod pages;
@@ -540,6 +540,7 @@ pub(crate) fn wire(
     runtime = replace_once(&runtime, GATES_END, "")?;
     if !plan.resource_pages.is_empty() {
         let app = crate::app_data::esm::page_calls(plan);
+        crate::expr::Helper::Equal.require(plan);
         runtime = pages::wire(runtime, keyed(plan), app)?;
     }
     let operations = graphql(plan).map(quote).collect::<Vec<_>>();
@@ -588,8 +589,7 @@ fn unobserved_failure_resources(plan: &Plan, tail: bool) -> Vec<usize> {
     };
     let mut observed = std::collections::BTreeSet::new();
     plan.each_code(&mut |body| {
-        let slice = &plan.code[body.offset as usize..(body.offset + body.len) as usize];
-        for ins in exact_plan::bytecode::instructions(slice).flatten() {
+        for ins in exact_plan::bytecode::instructions(&plan.code_at(body)).flatten() {
             if reads.contains(&ins.op) {
                 for (operand, arg) in ins.op.operands().iter().zip(ins.args) {
                     if *operand == Operand::Idx("resources") {
@@ -1249,10 +1249,10 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
             bodies.insert((body.offset, body.len));
         });
     } else {
-        bodies.insert((0, plan.code.len() as u32));
+        bodies.insert((0, plan.code_len() as u32));
     }
     let code = bodies.into_iter().flat_map(|(start, len)| {
-        exact_plan::bytecode::instructions(&plan.code[start as usize..(start + len) as usize])
+        exact_plan::bytecode::instructions_of(plan.code_at(Code { offset: start, len }))
             .map(move |instruction| instruction.map(|i| (start as usize, i)))
     });
     let Ok(code) = code.collect::<Result<Vec<_>, _>>() else {
@@ -1301,7 +1301,7 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
         })
         .collect::<Vec<_>>();
     for (offset, old) in references {
-        plan.code.to_mut()[offset..offset + 4].copy_from_slice(&map[old].unwrap().to_le_bytes());
+        plan.code_mut()[offset..offset + 4].copy_from_slice(&map[old].unwrap().to_le_bytes());
     }
     for row in &mut plan.resources {
         if let Some(id) = &mut row.placeholder {

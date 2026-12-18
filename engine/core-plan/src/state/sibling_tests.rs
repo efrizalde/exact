@@ -956,7 +956,10 @@ fn landing_reuses_empty_pages_outside_the_preview_band() {
         "      if current == 1:\n        text \"Next\"\n      scroll width",
     );
     for app in [source, mixed.as_str()] {
-        let p = contract::compile(app).unwrap();
+        let mut p = contract::compile(app).unwrap();
+        p.code_mut().resize(64 * 1024, 0);
+        let p = Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&p.encode()).unwrap();
+        assert!(p.is_code_paged());
         let mut sessions = pair(&p, crate::DYNAMIC);
         let mut previous = 0i32;
         for page in [1i32, 2, 90, 0] {
@@ -983,6 +986,7 @@ fn landing_reuses_empty_pages_outside_the_preview_band() {
             assert!(saved >= empty, "saved {saved} of {empty} empty pages");
             previous = page;
         }
+        assert!(!p.is_code_materialized());
     }
 }
 

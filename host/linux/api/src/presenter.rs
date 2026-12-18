@@ -149,6 +149,8 @@ impl Provider {
             #[cfg(feature = "script")]
             Self::OriginScript => Self::Origin,
             Self::OriginCommands => Self::Origin,
+            #[cfg(all(feature = "account", feature = "script"))]
+            Self::AccountScript => Self::Account,
             #[cfg(feature = "account")]
             Self::AccountCommands => Self::Account,
             Self::Transfer => Self::Commands,
@@ -247,6 +249,8 @@ impl Provider {
             Self::OriginCommands => "origin-commands-v6",
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
+            #[cfg(all(feature = "account", feature = "script"))]
+            Self::AccountScript => "account-script-v1",
             #[cfg(feature = "account")]
             Self::AccountCommands => "account-commands-v6",
             #[cfg(feature = "script")]
@@ -302,6 +306,8 @@ impl Provider {
             Self::OriginCommands => "exact-linux-origin-commands",
             #[cfg(feature = "account")]
             Self::Account => "exact-linux-account",
+            #[cfg(all(feature = "account", feature = "script"))]
+            Self::AccountScript => "exact-linux-account-script",
             #[cfg(feature = "account")]
             Self::AccountCommands => "exact-linux-account-commands",
             #[cfg(feature = "script")]
@@ -362,6 +368,8 @@ impl App {
             #[cfg(feature = "script")]
             Some(Payload::DeviceScript(..)) => return Provider::OriginScript,
             Some(Payload::Device(_)) => return Provider::origin(super::origin::commands(plan)),
+            #[cfg(all(feature = "account", feature = "script"))]
+            Some(Payload::Account(a)) if a.module.is_some() => return Provider::AccountScript,
             #[cfg(feature = "account")]
             Some(Payload::Account(_)) => return Provider::account(super::origin::commands(plan)),
             None => {}

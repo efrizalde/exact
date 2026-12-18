@@ -538,7 +538,9 @@ component App:
     fs::write(
         app.join("app.test.contract"),
         r#"test "Read the Rust records":
-  clock settle
+  before data
+  expect text "count" == "0"
+  clock data
   expect text "count" == "24"
   expect state items.0.title == "The division region"
   expect state doc.blocks.0.id == 0

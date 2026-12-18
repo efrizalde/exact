@@ -160,7 +160,7 @@ impl LeafMemo {
             epoch,
             env,
             min_w: NO_LEAF_UNIT,
-            max_w: 0,
+            max_w: NO_LEAF_UNIT,
             nat_h: 0,
             nat_baseline: NO_LEAF_UNIT,
             nat_block_cap: NO_LEAF_UNIT,

@@ -86,5 +86,6 @@ exact-motion = { path = "../../motion" }
 exact-core-engine = { path = "../../engine/core-engine", features = ["ssr"] }
 exact-core-link = { path = "../../engine/core-link" }
 exact-engine-api = { path = "../../engine/api" }
+exact-scene = { path = "../../scene" }
 exact-origin-state = { path = "../../engine/origin-state" }
 exact-plan-observe = { path = "../../plan/observe" }

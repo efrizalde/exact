@@ -114,26 +114,15 @@ pub(super) fn unsupported(plan: &exact_plan::Plan) -> Vec<&'static str> {
 /// secrets its grants keep: `None` for a collection without an account partition, and a
 /// refusal, naming the remedy, for an account partition whose app does not sign in, whose
 /// app.json does not read, or which uses what the account archive does not carry.
-#[cfg(test)]
 pub(super) fn select(
-    manifest: std::result::Result<contract::Manifest, String>,
-    kept: &[String],
+    dir: &Path,
     plan: &CollectionPlan,
-) -> std::result::Result<Option<String>, String> {
-    select_in(manifest, kept, plan, false)
-}
-
-pub(super) fn select_in(
-    manifest: std::result::Result<contract::Manifest, String>,
-    kept: &[String],
-    plan: &CollectionPlan,
-    has_ibex_carrier: bool,
 ) -> std::result::Result<Option<String>, String> {
     let name = &plan.declaration().name;
     if plan.account_partition().is_none() {
         return Ok(None);
     }
-    let manifest = manifest.map_err(|why| {
+    let manifest = contract::Manifest::read(dir).map_err(|why| {
         format!(
             "The collection `{name}` declares `partition account keep-sealed`, but app.json does not read: {why}. Fix app.json so its `auth` block reads."
         )
@@ -145,7 +134,7 @@ pub(super) fn select_in(
     };
     let auth = manifest.auth()?.ok_or_else(unsigned)?;
     let mut unsupported = unsupported(plan.plan());
-    if has_ibex_carrier {
+    if dir.join("app.ibc").is_file() {
         unsupported.push("bundled `app.ibc`");
     }
     if !unsupported.is_empty() {
@@ -154,7 +143,7 @@ pub(super) fn select_in(
             unsupported.join(", ")
         ));
     }
-    Ok(Some(record(&auth, kept)?))
+    record(&auth, &contract::kept_secret_names(dir)).map(Some)
 }
 
 /// What the build selects for the app at `dir` without building it: the sign-in record of an
@@ -165,13 +154,7 @@ pub fn selected(dir: &Path) -> std::result::Result<Option<String>, String> {
     let contract::PortCompiled::Collection(compiled) = compiled else {
         return Ok(None);
     };
-    let kept = contract::kept_secret_names(dir);
-    select_in(
-        contract::Manifest::read(dir),
-        &kept,
-        &compiled.plan,
-        dir.join("app.ibc").is_file(),
-    )
+    select(dir, &compiled.plan)
 }
 
 /// The hooks `Links.swift` carries for an account product with `record`.
@@ -213,8 +196,8 @@ pub(super) fn startup(
 
 /// The account-origin archive, which carries the session's entries, the account door, the
 /// Keychain store and the sign-in unit, built with the device recipe like every opt-in unit.
-pub(super) fn archive(target: &str) -> Result<PathBuf> {
-    delivery::build_archive(&root(), target, "account-origin")
+pub(super) fn archive(target: &str, paged_code: bool) -> Result<PathBuf> {
+    delivery::build_archive(target, "account-origin", Some(paged_code))
 }
 
 /// Appends the sign-in archive of an app that signs in, unless the app is an account

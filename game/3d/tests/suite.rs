@@ -72,6 +72,8 @@ mod compressed_models;
 mod cover;
 #[path = "culling.rs"]
 mod culling;
+#[path = "dither_depth.rs"]
+mod dither_depth;
 #[path = "effects_and_particles.rs"]
 mod effects_and_particles;
 #[path = "example.rs"]

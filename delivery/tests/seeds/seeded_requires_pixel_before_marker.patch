@@ -1,11 +1,11 @@
 --- a/delivery/src/boot.rs
 +++ b/delivery/src/boot.rs
-@@ -359,7 +359,7 @@
-     pub fn crash_marker(&self, id: BootId) -> Result<CrashMarker> {
+@@ -396,7 +396,7 @@
+     pub(crate) fn open_crash_marker_if_open(&self, id: BootId) -> Result<Option<CrashMarker>> {
          let (_lock, mut boot, _) = self.lock_boot(None)?;
          let first_pixel_ms = match self.owned_attempt(&mut boot, id)?.stage {
 -            BootStage::PreFirstPixel { .. } => None,
 +            BootStage::PreFirstPixel { .. } => return Err(Error::BootStage),
              BootStage::PostFirstPixel { first_pixel_ms, .. } => Some(first_pixel_ms),
-             BootStage::Closed => return Err(Error::BootStage),
+             BootStage::Closed => return Ok(None),
          };

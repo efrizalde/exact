@@ -56,7 +56,11 @@ fn try_patch_prev_block_inner(
     let calc = tree.calc_table();
     let metrics = Metrics::new(s, sp, calc).ok()?;
     let separate = tree.parent(node).is_none() || sp.new_formatting_context || crate::separate(s);
-    if !crate::resume::container(&metrics, s, sp, separate) {
+    // A patch can skip the entire prefix, but baseline collection reads
+    // it. A leading legend belongs to the border, outside that scan.
+    if !crate::resume::container(&metrics, s, sp, separate)
+        || !crate::resume::child_style_ok(tree.style(*kids.first()?))
+    {
         return None;
     }
     let inner_w = metrics.inner(0)?;

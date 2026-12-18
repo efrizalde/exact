@@ -1176,21 +1176,7 @@ impl Parser<'_> {
                     "midi" => self.expect_midi(span)?,
                     "mediasession" => self.expect_media_session(span)?,
                     "perf" => self.expect_perf(span)?,
-                    "fetch" => {
-                        let (prefix, method) = self.fetch_filter("expect fetch")?;
-                        self.expect_word("times")?;
-                        self.expect_punct("==")?;
-                        let token = self.next();
-                        let times = match token.kind {
-                            TokenKind::Number(_) => self.number_spelling(token.span).parse().ok(),
-                            _ => None,
-                        }.ok_or_else(|| SyntaxError {
-                            id: "syntax-expected-step",
-                            message: "a request count must be a whole number from 0 to 4294967295".into(),
-                            span: token.span,
-                        })?;
-                        Step::ExpectFetch { prefix, method, times, span }
-                    }
+                    "fetch" => self.expect_fetch(span)?,
                     "request" => {
                         let method = self.request_method()?;
                         let url = self.str_lit("the full request URL")?;

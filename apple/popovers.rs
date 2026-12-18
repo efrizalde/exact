@@ -180,9 +180,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && word(id, Popover).as_deref() == Some("auto")
             && word(id, AccessibilityRole).as_deref() == Some("menu")
     };
-    let expr = |id, prop| {
-        last_prop(plan, &plan.node(id), prop).map(|p| plan.read_code(plan.code(p.expr)).0)
-    };
+    let expr =
+        |id, prop| last_prop(plan, &plan.node(id), prop).map(|p| plan.read_code_at(p.expr).0);
     // A forwarded binding can retain the outer expression. A reference
     // written inside a repeat reads the same item through extra scopes.
     // In either case, check the evaluated target again at publication.
@@ -201,8 +200,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         if from.len() != to.len() {
             return Some(false);
         }
-        use exact_plan::bytecode::instructions;
-        for (a, b) in instructions(from).zip(instructions(to)) {
+        use exact_plan::bytecode::instructions_of;
+        for (a, b) in instructions_of(from).zip(instructions_of(to)) {
             let mut a = a.ok()?;
             let b = b.ok()?;
             if a.op == exact_plan::Opcode::LoadItem {
@@ -231,7 +230,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && right.kind == left.kind
             && left.arm == right.arm
             && a.0 - left.arms.start == b.0 - right.arms.start
-            && plan.code(left.subject) == plan.code(right.subject)
+            && plan.code_at(left.subject) == plan.code_at(right.subject)
     };
     let names = |id, root| same_guard(id, root) && expr(id, Popovertarget) == expr(root, Id);
     let choice = |id, root| {
@@ -265,7 +264,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && labels.all(|label| {
                 let hidden = [Opcode::Bool as u8, 1, Opcode::Return as u8];
                 plan.node(label).node_type == NodeType::Text as u8
-                    && expr(label, AccessibilityElementsHidden) == Some(hidden.as_slice())
+                    && expr(label, AccessibilityElementsHidden).as_deref()
+                        == Some(hidden.as_slice())
             })
     };
     let mut context_routes = std::collections::BTreeMap::new();
@@ -399,7 +399,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             || last_prop(plan, &plan.node(route), NavigationBar)
                 .is_some_and(|b| !all_closed_words(plan, &b, |s| s != "none"))
             || children(route)
-                .filter(|&child| expr(child, Id) == Some(id_code))
+                .filter(|&child| expr(child, Id).as_ref() == Some(&id_code))
                 .count()
                 != 1
         {

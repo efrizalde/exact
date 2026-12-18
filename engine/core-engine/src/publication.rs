@@ -49,6 +49,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub native_views: bool,
     #[cfg(exact_native)]
     pub field_policy: bool,
+    #[cfg(exact_native)]
+    pub selectable_paragraphs: bool,
     #[cfg(not(exact_core_no_std))]
     pub focus_bubbles: bool,
     #[cfg(exact_native)]
@@ -157,7 +159,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             presentation: links
                 .native
                 .and_then(|n| n.presentation)
-                .map(|resolve| resolve(plan))
+                .map(|resolve| resolve(plan, links.styles.map(|s| s.parse)))
                 .unwrap_or_default(),
             authored,
             hidden_text,
@@ -184,6 +186,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             submit: false,
             #[cfg(exact_native)]
             native_views: has("node.NativeView"),
+            #[cfg(exact_native)]
+            selectable_paragraphs: links.publishes_selectable_text::<SELECT>(plan, _uses),
             #[cfg(not(exact_core_no_std))]
             focus_bubbles,
             #[cfg(exact_native)]
@@ -247,15 +251,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         let control = if ty != NodeType::Control {
             None
         } else if SELECT & exact_core_plan::PROPERTY_WORDS != 0 {
-            let role = row
-                .map(|r| r.properties.owned(RoleTokens))
-                .transpose()?
-                .flatten();
-            let has_value = row
-                .map(|r| r.properties.owned(Value))
-                .transpose()?
-                .flatten()
-                .is_some();
+            let property = |field| row.map_or(Ok(None), |r| r.properties.owned(field));
+            let role = property(RoleTokens)?;
+            let has_value = property(Value)?.is_some();
             exact_schema::ControlKind::from_parts(ty, s.control(plan), role.as_deref(), has_value)
         } else {
             Some(UNNAMED_CONTROL)
@@ -810,15 +808,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 .owned(StringProperty::RoleTokens)
                 .map_err(fault)?
             {
-                let img_without_images = !cfg!(any(exact_canvas_images, exact_vectors))
-                    && tokens
-                        .split_ascii_whitespace()
-                        .any(|t| t.eq_ignore_ascii_case("img") || t.eq_ignore_ascii_case("image"));
-                if !img_without_images {
-                    return Err(format!(
-                        "role `{tokens}` is not in scene/tables/scene.json; add it there"
-                    ));
-                }
+                return Err(format!(
+                    "role `{tokens}` is not in scene/tables/scene.json; add it there"
+                ));
             }
         }
         let frame = core.host_frame(row);
@@ -952,6 +944,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,

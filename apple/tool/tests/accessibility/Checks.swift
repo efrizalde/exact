@@ -133,7 +133,15 @@ final class AccessibilityChecks {
   private func checkInline(_ host: SessionView, _ snapshot: Snapshot) {
     guard let window = host.window else { return poll() }
     window.layoutIfNeeded()
-    let elements = (host.accessibilityElements ?? []).compactMap { $0 as? UIView }
+    let objects = (host.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+    let charts = objects.filter { $0.accessibilityLabel == "Chart" }
+    if charts.count != 1 || !charts[0].isAccessibilityElement
+      || !charts[0].accessibilityTraits.contains(.image)
+      || objects.contains(where: { $0.accessibilityLabel == "Example" })
+    {
+      failures.append("Chart must be a single image with no separate text stop")
+    }
+    let elements = objects.compactMap { $0 as? UIView }
     func element(_ id: String) -> UIView? {
       let matches = elements.filter {
         $0.accessibilityIdentifier == id && $0.isAccessibilityElement

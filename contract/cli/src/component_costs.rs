@@ -85,7 +85,7 @@ impl SourceMap {
         // such as tasks and head. Count each remaining pool byte once.
         let covered: usize = seen.into_iter().map(|(_, len)| len as usize).sum();
         if let Some(root) = self.sites.instances.first() {
-            costs.entry(&root.component).or_default().1 += plan.code.len().saturating_sub(covered);
+            costs.entry(&root.component).or_default().1 += plan.code_len().saturating_sub(covered);
         }
         let mut out: Vec<_> = costs
             .into_iter()
