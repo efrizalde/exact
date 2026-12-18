@@ -468,6 +468,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "OriginStartup.swift",
         "LaunchMark.swift",
         "WallClock.swift",
+        "DeleteDismissal.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
         "SessionChain.swift",

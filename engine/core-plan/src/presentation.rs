@@ -544,6 +544,18 @@ pub fn grouped_row(b: &BindingsRow) -> bool {
     b.kind == BindingKind::Prop && !b.written && b.id == PropId::GroupedRowSeparator as u16
 }
 
+// Only delete= generates a trailing action. An authored swipe can use the same id.
+fn generated_delete(b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Prop && !b.written && b.id == PropId::SwipeTrailing as u16
+}
+
+pub fn has_grouped_delete(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let bindings = || node.bindings.iter().map(|id| plan.binding(id));
+        bindings().any(|b| generated_delete(&b)) && bindings().any(|b| grouped_row(&b))
+    })
+}
+
 // A leading grouped symbol has a reserved slot. UIKit supplies the glyph
 // size only while the author leaves its fitting and typography to the cell.
 fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
@@ -575,7 +587,13 @@ fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
 fn grouped_edges(plan: &Plan, node: &NodesRow) -> u32 {
     let mut edges = 1;
     for b in node.bindings.iter().map(|id| plan.binding(id)) {
-        if b.written && b.kind == BindingKind::Style {
+        if matches!(
+            AdmissionHost::CURRENT,
+            AdmissionHost::UIKit | AdmissionHost::Portable
+        ) && generated_delete(&b)
+        {
+            edges |= 16;
+        } else if b.written && b.kind == BindingKind::Style {
             edges |= match StyleId::from_bit(b.id.into()) {
                 Some(StyleId::BorderWidthTop | StyleId::BorderStyleTop) => 2,
                 Some(

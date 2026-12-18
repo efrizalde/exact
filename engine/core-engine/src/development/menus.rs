@@ -176,57 +176,6 @@ where
         self.visible_mount(id)
     }
 
-    /// A field mounted again in the same slot has a new focus lifetime.
-    pub fn authored_focus(&self) -> Option<u32> {
-        let (id, generation) = self.inspect.dev.as_ref()?.focused_field?;
-        if self.focusable_mount(id) != Some(generation) {
-            return None;
-        }
-        self.view
-            .numbers
-            .held(id)
-            .or_else(|| self.session.as_ref()?.reader().number(id))
-    }
-
-    fn focus_field(&mut self, id: SlotId, writes: &mut Vec<Write>) -> Verdict {
-        let Some(mount) = self.focusable_mount(id) else {
-            return Verdict::Dropped;
-        };
-        let target = (id, mount);
-        let previous = self.inspect.dev.as_ref().unwrap().focused_field;
-        if previous == Some(target) {
-            return Verdict::Accepted;
-        }
-        let listens = |engine: &Self, slot, kind| {
-            engine
-                .session
-                .as_ref()
-                .is_some_and(|s| s.handler(slot, kind).is_some())
-        };
-        if let Some((old, generation)) = previous {
-            if self.focusable_mount(old) == Some(generation) && listens(self, old, EventKind::Blur)
-            {
-                let verdict = self.deliver_action(old, EventKind::Blur, None, writes);
-                if verdict != Verdict::Accepted {
-                    return verdict;
-                }
-            }
-            self.inspect.dev.as_mut().unwrap().focused_field = None;
-            // Blur can remove or cover the field that was tapped.
-            if self.focusable_mount(id) != Some(mount) {
-                return Verdict::Accepted;
-            }
-        }
-        if listens(self, id, EventKind::Focus) {
-            let verdict = self.deliver_action(id, EventKind::Focus, None, writes);
-            if verdict != Verdict::Accepted {
-                return verdict;
-            }
-        }
-        self.inspect.dev.as_mut().unwrap().focused_field = Some(target);
-        Verdict::Accepted
-    }
-
     pub(crate) fn authored_activation(
         &mut self,
         id: SlotId,
@@ -251,7 +200,10 @@ where
         }
         let context = matches!(event, Event::ContextMenu { .. });
         if !context && self.authored_kind(id, EventKind::Press) == EventKind::Focus {
-            return Some(self.focus_field(id, writes));
+            return Some(match self.focus_mount(id) {
+                Some(target) => self.transfer_focus(Some(target), writes),
+                None => Verdict::Dropped,
+            });
         }
         if self.visible_mount(id).is_none() {
             return Some(Verdict::Dropped);

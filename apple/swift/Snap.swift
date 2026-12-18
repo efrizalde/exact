@@ -29,11 +29,22 @@ extension SessionView {
     #endif
   }
 
-  func snapped(_ scroll: UIScrollView, _ proposed: CGPoint, dragOrigin: CGPoint? = nil) -> CGPoint {
+  @objc func scrollViewWillEndDragging(
+    _ scroll: UIScrollView, withVelocity velocity: CGPoint,
+    targetContentOffset target: UnsafeMutablePointer<CGPoint>
+  ) {
+    let view = scroll as? SceneScroll
+    defer { view?.snapDragOrigin = nil }
     let id = UInt32(clamping: scroll.tag)
     guard let s = snapshot, let port: ExactSceneSnapPort = s.row(id, .snapport) else {
-      return proposed
+      return
     }
+    defer { armDeleteDismissal(self, scroll, target.pointee.x) }
+    // UIKit projects from the interrupted destination. A second clamp
+    // from the fractional drag origin would consume the previous page twice.
+    #if !os(tvOS)
+      guard !scroll.isPagingEnabled else { return }
+    #endif
     let size = scroll.bounds.size
     let inset = scroll.adjustedContentInset
     let credit = reorderCredit(self, id)
@@ -45,21 +56,9 @@ extension SessionView {
       x: inset.left + credit.left, y: inset.top + credit.top,
       width: max(0, size.width - inset.left - inset.right - credit.left - credit.right),
       height: max(0, size.height - inset.top - inset.bottom - credit.top - credit.bottom))
-    return s.snapAreas.target(
-      id, port, proposed, range: range, visible: visible, dragOrigin: dragOrigin)
-  }
-  @objc func scrollViewWillEndDragging(
-    _ scrollView: UIScrollView, withVelocity velocity: CGPoint,
-    targetContentOffset: UnsafeMutablePointer<CGPoint>
-  ) {
-    let view = scrollView as? SceneScroll
-    // A second flick can start between pages. UIKit already projects from
-    // the interrupted destination. A second clamp can consume the flick.
-    defer { view?.snapDragOrigin = nil }
-    #if !os(tvOS)
-      guard !scrollView.isPagingEnabled else { return }
-    #endif
-    targetContentOffset.pointee = snapped(
-      scrollView, targetContentOffset.pointee, dragOrigin: view?.snapDragOrigin)
+    target.pointee = s.snapAreas.target(
+      id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)
   }
 }
+
+@inline(__always) private func armDeleteDismissal<T: UIView>(_: T, _: UIScrollView, _: CGFloat) {}

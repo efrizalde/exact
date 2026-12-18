@@ -1159,3 +1159,93 @@ fn rotation_refuses_invalid_insets_before_layout() {
     }
     assert_eq!(insets("47.5 0 34 0").unwrap(), [47.5, 0., 34., 0.]);
 }
+
+#[test]
+fn authored_focus_follows_autofocus_and_element_commands() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state history = ""
+  state shown = true
+  action record(part: string):
+    history = history + part
+  action move:
+    shown = true
+    focus("target")
+  action skip:
+    focus("missing")
+    focus("disabled")
+    focus("hidden")
+    focus("label")
+  action dismiss:
+    blur()
+  action toggle:
+    shown = !shown
+  view:
+    main:
+      if shown:
+        input autofocus aria-label="Search" focus=record("S") blur=record("s") testId="search"
+      button "Move" press=move testId="move"
+      button "Target" press=move id="target" testId="destination" focus=record("T") blur=record("t")
+      text "Label" id="label"
+      input disabled=true aria-label="Disabled" id="disabled"
+      column display="none":
+        input aria-label="Hidden" id="hidden"
+      button "Skip" press=skip testId="skip"
+      button "Dismiss" press=dismiss testId="dismiss"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    let mode = CompileMode::Authored;
+    let test = parse(
+        &dir.0,
+        r#"test "mount and transfer"
+  expect focused "search"
+  tap "move"
+  clock settle
+  expect focused "destination"
+  tap "move"
+  tap "skip"
+  expect focused "destination"
+  expect state history == "SsT"
+  tap "dismiss"
+  expect state history == "SsTt"
+  tap "toggle"
+  tap "toggle"
+  expect focused "search"
+  expect state history == "SsTtS"
+  tap "toggle"
+  tap "move"
+  expect focused "destination"
+  expect state history == "SsTtST"
+"#,
+        mode,
+    )
+    .unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test[0],
+        mode,
+        |client, result| {
+            assert!(
+                result.failures.is_empty() && result.assertions.is_empty(),
+                "{result:?}"
+            );
+            let after = client.checkpoint();
+            assert!(matches!(
+                call(client, Op::Reopen(after.clone()))?,
+                Answer::Url(_)
+            ));
+            assert!(matches!(
+                call(client, Op::TestFocus("destination".into()))?,
+                Answer::TestFocus(Ok(true))
+            ));
+            assert_eq!(client.checkpoint(), after);
+            Ok(())
+        },
+    )
+    .unwrap();
+}

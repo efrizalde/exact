@@ -900,6 +900,9 @@ impl super::SwiftHooks {
         }
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
+            if self.snap && (dynamic || exact_core_plan::presentation::has_grouped_delete(plan)) {
+                sources.push(crate::root().join("apple/swift/DeleteDismissal.swift"));
+            }
             if self.sidebar_lists() {
                 sources.push(crate::root().join("apple/swift/SidebarList.swift"));
             }

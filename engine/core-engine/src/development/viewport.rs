@@ -71,6 +71,11 @@ where
                     Ok(false) => {}
                 }
             }
+            match self.settle_focus(writes) {
+                Ok(true) => continue,
+                Err(reason) => return reason,
+                Ok(false) => {}
+            }
             let session = self.session.as_mut().expect("open test");
             let commands =
                 session.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 4);
@@ -85,7 +90,7 @@ where
         }
         self.log.refused.push((
             self.recorded(),
-            refusal::Reason::Named("resize and scroll handlers did not settle"),
+            refusal::Reason::Named("resize, focus and scroll handlers did not settle"),
         ));
         Verdict::AppRefused
     }
