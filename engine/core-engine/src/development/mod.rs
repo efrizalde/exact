@@ -436,7 +436,6 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        // A hostless test reads the wake result, so it admits `wakelock`.
         let hostless =
             test && exact_core_plan::PLACES && exact_core_plan::lists::uses_window(&app.plan);
         let links = |column| {
@@ -445,7 +444,7 @@ impl CoreEngine {
             if let Some(regions) = &mut links.regions {
                 regions.hostless_lists = hostless;
             }
-            links
+            links.with_orientationlock(!accounts)
         };
         let start = |column, links| {
             let host = HostInputs {

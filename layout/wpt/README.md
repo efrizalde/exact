@@ -295,18 +295,47 @@ refuse lost matches by name, and the ordinary replay names new matches.
   recomputing other declarations fixed in the reading.
 
   In [normal block flow](https://www.w3.org/TR/CSS22/visuren.html#block-formatting),
-  a leading text block can shift later siblings without changing their sizes.
-  The converter can leave that text unshaped when the root, body and text
-  block are unstyled and horizontal. The block must contain only text and
-  all expectations must measure border-box sizes in later sibling subtrees.
-  Empty unstyled horizontal blocks may precede that text if all following
-  siblings have fixed inline sizes and there are no scripted edits. The body
-  must contain only block-level boxes and collapsible whitespace. Floats can
-  occur in a single following fixed-width block without scripted edits.
-  Each child must establish its own formatting context and have zero block
-  margins. Out-of-flow and generated boxes, scripted expectation changes and style
-  changes other than width or height exclude this case. Both browser replays
-  retain the text and check viewport overflow.
+  a block of text can move a sibling and its descendants together. Leave
+  the text unshaped only if all expectations measure border-box sizes in
+  sibling subtrees or offsets from relatively positioned ancestors inside
+  those subtrees. Client sizes can change with pixel rounding. No check
+  may measure the text block or its ancestors. Under an unstyled root,
+  follow horizontal blocks containing block-level boxes and collapsible
+  whitespace. The body may also have plain `br` separators. Along the path
+  to the text allow margins and an automatic, fixed or percentage width.
+  Floats must stay inside independent formatting contexts below the
+  body. A single fixed-width block after an unstyled text block can also
+  contain floats in the outer context. Allow only empty unstyled blocks
+  before the text, zero block margins on the group's children and no
+  scripted edits. Each child must float or establish an independent
+  formatting context. Check only border-box sizes inside that group.
+  Exclude sticky, fixed and generated boxes, scripted expectation
+  changes and style changes other than width or height. Recheck the
+  containing widths at every layout read.
+  Both browser replays retain the text and check viewport overflow.
+
+  An offset inside a sibling can still depend on that sibling's font.
+  For a row of fixed-size inline containers in a block directly under the
+  body, require baseline alignment and the default serif font. Check the
+  published layout for a single line with at least 1 em of ascent. This
+  puts the baseline beyond the default font's ascent. Its descent can
+  still change the row's height, so exclude that measurement. Checks
+  limited to the sizes of the fixed containers and their children can
+  span several lines under the spacing rules below.
+
+  A horizontal `inline-block`, `inline-flex` or `inline-grid` directly under
+  the body may contain one replaced element with pixel dimensions. Check
+  the container's width and the element's size. The line strut beside an
+  inline image can increase the container's height. Refuse any check of
+  that height or either box's position.
+  [CSS 2 §10.8](https://www.w3.org/TR/CSS22/visudet.html#line-height)
+
+  The only out-of-flow boxes allowed here are empty, absolutely positioned
+  grids directly under the body. Require automatic sizes, bounds and insets,
+  default self-alignment and fixed tracks, gaps and edges. The intrinsic
+  minimum equals the maximum, so moving the static position changes only
+  placement. Only the border-box size can be checked.
+  [CSS Position 3 §4.1](https://drafts.csswg.org/css-position-3/#abspos-auto-size)
 
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,
   including an out-of-flow box, separates runs. Runs made entirely of document

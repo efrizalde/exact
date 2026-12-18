@@ -277,6 +277,10 @@ matches. An independent label edit must leave the source fields intact.
 Key lookup reads the stored key directly. Only a request for the entire
 receipt expands the row into its seven scalar fields.
 
+When a walk attaches a new collection, write its child fields directly
+into insertion edits. Validate the batch before applying it. Reuse the
+empty edit buffer for the next new collection in that walk.
+
 Reserve the five text fields and, for a declared row, its declaration
 and kind in one allocation. During insertion or update, borrow a plain
 label from the incoming receipt while scene and layout take their

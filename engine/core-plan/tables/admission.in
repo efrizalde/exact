@@ -31,6 +31,7 @@ admission! {
         Virtualized,
         InitialItemCount,
         ReachMargin,
+        // Screen requests stay refused unless the target links their respective consumers.
         Wakelock,
         Orientationlock,
         Decorations,

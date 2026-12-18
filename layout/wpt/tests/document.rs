@@ -567,6 +567,12 @@ fn harness_after_head(html: &Html, source: &str) -> bool {
 }
 
 impl<'a> Document<'a> {
+    pub fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.elements[index].parent, |&parent| {
+            self.elements[parent].parent
+        })
+    }
+
     /// Before checking the first node the harness replaces an existing log's
     /// contents or appends a log that can change sibling selectors.
     pub fn stable_when_logging(&self) -> bool {

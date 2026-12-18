@@ -658,6 +658,7 @@ fn descend<V: Clone>(
     // One recent slot per bucket for this walk only. A collision costs a miss.
     let mut peers = [None; 32];
     let mut ids = Vec::new();
+    let mut inserts = Vec::new();
     let mut replaced = siblings::Replaced::default();
     let partial = pending
         .first()
@@ -680,7 +681,13 @@ fn descend<V: Clone>(
         } else {
             let compare = |held: &KeyedRow, node: &Node<V>, _| matches_row(held, node, text);
             let take = |node: &mut Node<V>| take_fields(node, text);
-            if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
+            if fresh {
+                let base = turn
+                    .collection(parent)
+                    .ok_or(CoreFault::InvalidPlan)?
+                    .base();
+                turn.populate(base, nodes.iter_mut().map(take), &mut inserts)?;
+            } else if !turn.update_matching(parent, &mut nodes, compare, take)? {
                 let rows = nodes.iter_mut().map(take).collect();
                 turn.replace_order(parent, rows)?;
             }

@@ -42,6 +42,7 @@ pub mod bytes;
 mod entry;
 pub mod i18n;
 pub mod input;
+pub mod orientation;
 pub mod page;
 pub mod pool;
 pub mod units;
@@ -49,8 +50,7 @@ mod unsettled;
 pub use entry::entry_identifier;
 pub use units::Units;
 pub use unsettled::is_literal;
-/// Sentinel stored in `routes.pages` for build-time statically enumerated routes (`LLP 1235` D2).
-///
+/// Static routes store this sentinel in `routes.pages` (LLP 1235 D2).
 /// `routes.pages_args` holds a `Value::List` of strings. Authored identifiers exclude `@`.
 pub const STATIC_PAGES: &str = "@static";
 

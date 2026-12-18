@@ -955,16 +955,19 @@ impl Layout {
         Ok(joined)
     }
 
+    pub(super) fn row_top(&self, y: f32) -> f32 {
+        let origin = self.paragraphs[0].y;
+        origin + ((y - origin) / self.pitch).round() * self.pitch
+    }
+
     pub(super) fn span_rects(&self, at: Range<usize>) -> Result<Vec<RECT>> {
         let mut rows = Vec::<RECT>::new();
         let mut boxes = self.boxes(at)?;
         // DirectWrite can place a newline a fraction above its text.
         // Use the uniform line pitch before clipping partial rows.
         if self.wrap_width.is_some() {
-            let origin = self.paragraphs[0].y;
             for rect in &mut boxes {
-                let row = ((rect.top as f32 - origin) / self.pitch).round();
-                rect.top = (origin + row * self.pitch).round() as i32;
+                rect.top = self.row_top(rect.top as f32).round() as i32;
                 rect.bottom = rect.top + self.pitch as i32;
             }
         }

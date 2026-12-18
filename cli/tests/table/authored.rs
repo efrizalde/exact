@@ -271,7 +271,7 @@ fn check_pairs_unsupported_bindings_with_their_own_repairs() {
                 "prop.orientationlock",
                 "orientationlock",
                 "orientation",
-                true,
+                host != "ios",
             ),
             field,
         ]

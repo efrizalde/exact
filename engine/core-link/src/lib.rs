@@ -482,14 +482,8 @@ fn emit_for_with_sites(
     if with_images {
         base_links.property_mask |= exact_core_plan::IMAGES;
     }
-    let native_host = matches!(
-        host,
-        AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
-    );
-    let clipboard_writer = native_host && exact_core_plan::clipboard_writer_required(p);
-    base_links = base_links.with_clipboard_writer(clipboard_writer);
-    let wakelock = native_host && exact_core_plan::wakelock_required(p);
-    base_links = base_links.with_wakelock(wakelock);
+    let providers = native::provider_mask(host, p);
+    base_links.property_mask |= providers;
     let admission = base_links.admit_on(host, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     native::require_presenters(p, native_target)?;
@@ -720,13 +714,7 @@ fn emit_for_with_sites(
     };
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES);
-    if clipboard_writer {
-        property_mask |= exact_core_plan::CLIPBOARD_WRITER;
-    }
-    if wakelock {
-        property_mask |= exact_core_plan::WAKELOCK;
-    }
+    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES) | providers;
     if exact_core_plan::needs_property_words(p) {
         property_mask |= exact_core_plan::PROPERTY_WORDS;
     }

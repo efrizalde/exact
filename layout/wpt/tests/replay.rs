@@ -307,6 +307,19 @@ mod seeds {
                 edit: Some(("display:inline;", "display:block;")),
                 ..same("static-position", static_position, "reading-differs")
             },
+            Seed {
+                edit: Some(("Paragraph above the grid", "")),
+                ..same(
+                    "missing-paragraph",
+                    simple(
+                        "",
+                        r#"<p>Paragraph above the grid</p>
+                        <div id="t" style="position:absolute;display:grid;grid-template-columns:40px"
+                            data-expected-width="40"></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             same(
                 "float-below-viewport",
                 simple(

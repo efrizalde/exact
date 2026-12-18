@@ -1386,6 +1386,7 @@ grow = [
   [38, "Restore the reading position clipped by an attached UIKit inspector (LLP 1245.000 S3)."],
   [9, "Select nearby photo reads only for the image session with list reports (LLP 1240.005 D2.3)."],
   [-66, "Share native string lookups and transfer the saved lines to the AppKit Markdown reader (LLP 1186.005 D1)."],
+  [288, "Link scene feedback and narrow the window mask in selected UIKit apps (LLP 1172.008.001 D3)."],
 ]
 
 [[piece]]
@@ -2170,6 +2171,7 @@ grow = [
   [13, "Project passive leaf header status readouts into ChromeItem rows with bit 5."],
   [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
   [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
+  [470, "Resolve committed orientation requests and share route visibility with wake (LLP 1172.008.001 D3)."],
 ]
 
 [[piece]]
@@ -4030,6 +4032,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [38, "Preserve the inspector reader when AppKit moves clearance between edges before placing the pane (LLP 1252 D3)."],
   [9, "Keep the AppKit scrollbar drag on the held axis across safe-area and listener changes (LLP 1252 D3)."],
   [17, "Accept the final native scrollbar movement at mouse-up while rejecting jumps during release (LLP 1252 D3)."],
   [2, "Refresh custom AppKit controls whose accessible names depend on changed descendants (LLP 1253.000 D1)."],

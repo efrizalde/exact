@@ -1118,12 +1118,7 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
     )
     .unwrap();
     assert!(wakelock_required(&plan));
-    for (name, host) in [
-        ("UIKit", AdmissionHost::UIKit),
-        ("hostless", AdmissionHost::Portable),
-        ("AppKit", AdmissionHost::AppKit),
-        ("Android", AdmissionHost::AndroidCanvas),
-    ] {
+    for (name, host) in SCREEN_HOSTS {
         for linked in [false, true] {
             let links = DYNAMIC.with_wakelock(linked);
             let missing = links
@@ -1131,17 +1126,28 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
                 .unwrap()
                 .missing
                 .contains_key("prop.wakelock");
-            let admitted = linked && support::WAKE_ROWS;
+            let admitted = linked && support::WAKE_ROWS && host != AdmissionHost::Gtk;
             assert_eq!(missing, !admitted, "{name} linked={linked}");
         }
     }
-    // The column holds the request's string; no other carried property changes its kind.
-    let column = crate::vocab::PropId::Wakelock as u16;
+    check_screen_column(crate::vocab::PropId::Wakelock, support::WAKE_ROWS);
+}
+
+const SCREEN_HOSTS: [(&str, AdmissionHost); 5] = [
+    ("UIKit", AdmissionHost::UIKit),
+    ("hostless", AdmissionHost::Portable),
+    ("AppKit", AdmissionHost::AppKit),
+    ("Android", AdmissionHost::AndroidCanvas),
+    ("GTK", AdmissionHost::Gtk),
+];
+
+fn check_screen_column(prop: crate::vocab::PropId, available: bool) {
+    let column = prop as u16;
     assert!(support::carried(column).is_none());
-    assert!(matches!(
+    assert_eq!(
         support::held_kind(column),
-        Some(exact_core::scene_delta::columns::Kind::Str)
-    ));
+        available.then_some(exact_core::scene_delta::columns::Kind::Str)
+    );
 }
 
 #[test]

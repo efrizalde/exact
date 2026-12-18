@@ -86,7 +86,7 @@ mod queries;
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
     haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads, wakelock_required,
+    root_font_command_required, surface_resource_reads,
 };
 mod regions;
 mod sites;
@@ -182,10 +182,10 @@ pub use links::{
     BORDERS, BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS,
     COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT,
     HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED, LISTS,
-    LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER,
-    PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS,
-    SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS,
-    VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK, PAGINATED,
+    PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
+    SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME,
+    TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
@@ -257,28 +257,45 @@ pub fn needs_property_words(p: &Plan) -> bool {
     p.bindings.iter().any(|b| word_property(&b))
 }
 
+fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+}
+
+/// Screen requests select independent reducers and host readers (LLP 1172.008.001).
+pub fn wakelock_required(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::Wakelock)
+}
+
+pub fn orientationlock_required(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::Orientationlock)
+}
+
 pub fn sets_root_font(used: &Counts) -> bool {
     used.contains_key(support::ROOT_FONT_KEY)
 }
 
 impl Links {
-    pub const fn with_clipboard_writer(mut self, linked: bool) -> Self {
+    const fn with_provider(mut self, bit: u32, linked: bool) -> Self {
         if linked {
-            self.property_mask |= CLIPBOARD_WRITER;
+            self.property_mask |= bit;
         } else {
-            self.property_mask &= !CLIPBOARD_WRITER;
+            self.property_mask &= !bit;
         }
         self
     }
 
-    /// Admit `wakelock` where a consumer of the wake result is linked (LLP 1172.008.001 D2).
-    pub const fn with_wakelock(mut self, linked: bool) -> Self {
-        if linked {
-            self.property_mask |= WAKELOCK;
-        } else {
-            self.property_mask &= !WAKELOCK;
-        }
-        self
+    pub const fn with_clipboard_writer(self, linked: bool) -> Self {
+        self.with_provider(CLIPBOARD_WRITER, linked)
+    }
+
+    pub const fn with_orientationlock(self, linked: bool) -> Self {
+        self.with_provider(ORIENTATIONLOCK, linked)
+    }
+
+    pub const fn with_wakelock(self, linked: bool) -> Self {
+        self.with_provider(WAKELOCK, linked)
     }
 
     /// The Format-7 admitted-table mask for this product (`LLP 1248` D4).
@@ -414,7 +431,7 @@ impl Links {
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
-                .or_else(|| self.wake_lookup(host, key))
+                .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
@@ -439,16 +456,6 @@ impl Links {
                 // A row with no unit is in the table of the links that select it.
                 .or_else(|| metadata(support::unread_key::<SELECT>(self.property_mask, key)))
         }
-    }
-
-    /// A target admits a wake holder only alongside its selected consumer (LLP 1172.008.001).
-    fn wake_lookup(self, host: AdmissionHost, key: &str) -> Option<Lower> {
-        use AdmissionHost as H;
-        (support::WAKE_ROWS
-            && matches!(host, H::UIKit | H::AppKit | H::AndroidCanvas | H::Portable)
-            && self.property_mask & WAKELOCK != 0
-            && key == support::WAKELOCK_KEY)
-            .then_some(support::WAKELOCK_COLUMN)
     }
 
     pub fn admit(self, p: &Plan) -> Result<Admission, String> {

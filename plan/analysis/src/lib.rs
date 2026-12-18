@@ -39,40 +39,7 @@ pub mod transport {
     pub const FIELDS: &[&str] = &["state", "reason", "bpm", "anchorAt", "anchorBeat", "clock"];
 }
 
-/// Screen orientation lock vocabulary (LLP 1133.029).
-pub mod orientation {
-    /// Every word the `orientationlock` attribute takes.
-    pub const WORDS: [&str; 10] = [
-        "portrait",
-        "landscape",
-        "portrait-primary",
-        "portrait-secondary",
-        "landscape-primary",
-        "landscape-secondary",
-        "natural",
-        "any",
-        "current",
-        "none",
-    ];
-    /// The four orientations as bits, in `OrientationType` order.
-    pub const ORIENTATIONS: [&str; 4] = [
-        "portrait-primary",
-        "portrait-secondary",
-        "landscape-primary",
-        "landscape-secondary",
-    ];
-    /// All four orientations (`any`).
-    pub const ALL: u8 = 0b1111;
-    /// The orientation bitmask a word names; `None` for `natural`, `current`, `none`, or unknown.
-    pub fn types(word: &str) -> Option<u8> {
-        Some(match word {
-            "portrait" => 0b0011,
-            "landscape" => 0b1100,
-            "any" => ALL,
-            _ => 1 << ORIENTATIONS.iter().position(|o| *o == word)?,
-        })
-    }
-}
+pub use exact_plan::orientation;
 
 /// The press handler's router write-set fact for a node site, shared with web projection.
 pub fn press_writes_router_at(plan: &exact_plan::Plan, site: exact_plan::NodesId) -> Option<bool> {

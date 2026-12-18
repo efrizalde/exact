@@ -76,6 +76,27 @@ impl Turn<'_> {
         self.replace_sites(parent, rows, None)
     }
 
+    /// Insert every row into an empty collection, keeping the edit buffer
+    /// for the next parent in this walk.
+    pub(super) fn populate(
+        &mut self,
+        base: ReceiptBase,
+        rows: impl ExactSizeIterator<Item = Vec<Scalar>>,
+        edits: &mut Vec<KeyedEdit>,
+    ) -> Result<(), CoreFault> {
+        if rows.len() == 0 {
+            return Ok(());
+        }
+        self.table_work()
+            .count(|c| c.keys_compared += 2 * rows.len() as u64);
+        edits.try_reserve_exact(rows.len())?;
+        for (i, fields) in rows.enumerate() {
+            let at = u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?;
+            edits.push(KeyedEdit::Insert { at, fields });
+        }
+        self.apply_batch(base, edits)
+    }
+
     /// Each root site has its own key prefix, so matches and moves never
     /// cross sites. A partial render supplies the old slots in order and
     /// the absolute new positions for just the sites being replaced.
@@ -96,18 +117,7 @@ impl Turn<'_> {
                 .iter()
                 .all(|row| text_key(row, current.schema.key_field).is_some())
         {
-            self.table_work()
-                .count(|c| c.keys_compared += 2 * rows.len() as u64);
-            if rows.is_empty() {
-                return Ok(());
-            }
-            let mut edits = Vec::with_capacity(rows.len());
-            for (i, fields) in rows.into_iter().enumerate() {
-                let at = u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?;
-                edits.push(KeyedEdit::Insert { at, fields });
-            }
-            let base = current.base();
-            return self.apply_keyed(KeyedReceipt { base, edits });
+            return self.populate(current.base(), rows.into_iter(), &mut Vec::new());
         }
         // Each key's occurrences, in collection order: the nth wanted row with a key takes
         // its nth current occurrence, and occurrences beyond the wanted count are deleted.

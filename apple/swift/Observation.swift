@@ -5,6 +5,11 @@ func rect(_ r: CGRect) -> [Double] {
   return [r.minX, r.minY, r.width, r.height].map { $0.isFinite ? Double($0) : 0.0 }
 }
 #if OBSERVATION
+  @MainActor @inline(__always)
+  private func probeOrientation<T: UIViewController>(
+    _ controller: T, write: ([String: Any]) -> Void
+  ) -> Bool { false }
+
   // The tree records the first content commit and the proxy from process start to the first
   // display-link target timestamp after it. Measuring presentation requires an outside observer.
   final class FrameObserver: NSObject {
@@ -52,7 +57,7 @@ func rect(_ r: CGRect) -> [Double] {
       FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent(name)
     }
-    @objc func frame(_ link: CADisplayLink) {
+    @MainActor @objc func frame(_ link: CADisplayLink) {
       if proxy.isEmpty {
         // targetTimestamp is on the media clock; the offset carries it to the process start's.
         let target = link.targetTimestamp + Date().timeIntervalSince1970 - CACurrentMediaTime()
@@ -87,6 +92,16 @@ func rect(_ r: CGRect) -> [Double] {
       #if ACCEPTANCE
         if readSceneAdmission(controller, name) { return }
       #endif
+      if probeOrientation(
+        controller,
+        write: { sample in
+          link.invalidate()
+          self.link = nil
+          writeRecord(name, sample)
+        })
+      {
+        return
+      }
       let freeing = CommandLine.arguments.contains("--free-first") && controller.sessions.count == 2
       if freeing && before.isEmpty {
         // Both sessions are written, then held until the check has captured them on screen.

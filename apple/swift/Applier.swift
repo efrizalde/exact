@@ -477,7 +477,7 @@ final class SessionView: UIView {
     override func didMoveToWindow() {
       super.didMoveToWindow()
       updateHapticWindow(self)
-      updateWakelockWindow(self)
+      updateScreenWindow(self)
       #if CANVAS
         if window != nil, session == nil, failure == nil {
           do {
@@ -769,7 +769,7 @@ final class SessionView: UIView {
     closeWorkerHost(self)
     closeHapticCommands(self)
     closeClipboardWriter(self)
-    closeWakelock(self)
+    closeScreenRequests(self)
     closeFoldHost(self)
     disposeVideoViews(self)
     disposeNativeViews(self)
@@ -1013,8 +1013,8 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeImageLoadHost<T: UIView>(_: T) {}
 
 @inline(__always) private func closeClipboardWriter<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func closeWakelock<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func updateWakelockWindow<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func closeScreenRequests<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func updateScreenWindow<T: UIView>(_: T) {}
 @inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func isFixedCoverViewport<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func resolveFontFamilyHook<T: UIView>(_: T, _: UInt32, _ f: UIFont)

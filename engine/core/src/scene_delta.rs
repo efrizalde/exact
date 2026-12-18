@@ -1331,6 +1331,12 @@ impl crate::CoreSession {
         }
         Some(updates)
     }
+    /// Row edits in slot order, including removals. Sibling reordering alone
+    /// changes no row. Readers that only need identities can skip the row copies.
+    pub fn pending_edit_ids(&self) -> impl Iterator<Item = SlotId> + '_ {
+        let edits = &self.scene.pending.edits;
+        (0..edits.len()).map(|i| edits.select(i).expect("pending edit index").edit.id())
+    }
     /// The pending delta's records, each read once: the nodes it updates, creates and
     /// removes, and the parents whose child order it changes, each alive in the head.
     /// `None` when a node joins or leaves the root list, or loses its parent and stays,

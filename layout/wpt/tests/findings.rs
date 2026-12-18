@@ -1027,10 +1027,12 @@ fn floated_grid_checks_use_local_offsets_after_a_paragraph() {
         matches!(wrong.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "30")
     );
 
+    admit(&page.replace("float:left", "float:none"), CHECK);
     for bad in [
         page.replace("position:relative", "position:static"),
         page.replace("grid-row:3", "grid-row:3;position:absolute"),
-        page.replace("float:left", "float:none"),
+        page.replace("float:left", "float:none;position:sticky;top:60px")
+            .replace("position:relative;", ""),
         page.replace("width:40px", "width:auto"),
         page.replace("<p>", r#"<p style="margin:0">"#),
         page.replace("</p>", "</p><div></div>"),

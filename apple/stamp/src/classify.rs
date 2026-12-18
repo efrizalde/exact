@@ -628,13 +628,24 @@ pub fn unlinked_wakelock(plan: &Plan) -> Option<(&'static str, &'static str)> {
     ))
 }
 
+/// The shared shell has no per-window orientation reader (LLP 1172.008.001 D3).
+pub fn unlinked_orientationlock(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::orientationlock_required(plan).then_some((
+        "prop.orientationlock",
+        "Omit `orientationlock` or build a standalone UIKit app with an orientation reader.",
+    ))
+}
+
+fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.kind == BindingKind::Prop && props.iter().any(|&prop| prop as u16 == b.id))
+}
+
 /// Only a linked UIKit host installs controller preferences (LLP 1105).
 pub fn system_bars(plan: &Plan) -> bool {
     use exact_schema::PropId;
-    plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Prop
-            && (b.id == PropId::StatusBarStyle as u16 || b.id == PropId::SystemBarsHidden as u16)
-    })
+    uses_any_prop(plan, &[PropId::StatusBarStyle, PropId::SystemBarsHidden])
 }
 
 fn classify_plan(
@@ -651,30 +662,25 @@ fn classify_plan(
     }
     for (kind, check) in [
         ("list_placement_unlinked", unlinked_list_placement(plan)),
+        ("orientationlock_unlinked", unlinked_orientationlock(plan)),
         ("wakelock_unlinked", unlinked_wakelock(plan)),
     ] {
         if let Some((_, message)) = check {
             unsupported(kind, message);
         }
     }
-    if plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Prop
-            && exact_schema::safe_area::SCROLL_PROPERTIES
-                .iter()
-                .any(|&prop| prop as u16 == b.id)
-    }) {
+    if uses_any_prop(plan, &exact_schema::safe_area::SCROLL_PROPERTIES) {
         unsupported(
             "scroll_policy_unlinked",
             "Authored scroll insets require a per-app UIKit link.",
         );
     }
-    if plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Prop
-            && (b.id == exact_schema::PropId::RespectsSystemMinimumLayoutMargins as u16
-                || exact_schema::safe_area::MARGIN_PROPERTIES
-                    .iter()
-                    .any(|&p| p as u16 == b.id))
-    }) {
+    if uses_any_prop(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
+        || uses_any_prop(
+            plan,
+            &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
+        )
+    {
         unsupported(
             "view_margins_unlinked",
             "View margins require a per-app UIKit link.",
