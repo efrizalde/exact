@@ -1342,3 +1342,7 @@ fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
     expected.extend(order.iter().map(|e| format!("{e:?}")));
     assert_eq!(h.log.try_iter().collect::<Vec<_>>(), expected);
 }
+
+#[cfg(exact_host_appkit)]
+#[path = "scroll_publish_tests.rs"]
+mod scroll_publish_tests;
