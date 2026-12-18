@@ -308,3 +308,43 @@ fn seeded_apple_mode_collapses_forma_icon_while_portable_mode_preserves_it() {
         .expect("Android encoder must resolve portable icon token");
     assert!(encoded.starts_with("exact-vec:0,0,24,24,3:"));
 }
+
+#[test]
+fn history_draws_from_a_literal_and_a_bound_source() {
+    let plan = contract::compile(
+        r#"component App:
+  state icon = "symbol:history"
+  view:
+    column:
+      image "symbol:history"
+      image icon
+"#,
+    )
+    .unwrap();
+    for (portable, expected) in [(false, "clock.arrow.circlepath"), (true, "history")] {
+        let host = HostInputs {
+            viewport: Viewport {
+                width: 390.,
+                height: 844.,
+                font: 16.,
+            },
+            platform: Box::new(FixedStyled),
+            column: StyleColumn::Web,
+        };
+        let mut engine = CoreEngine::new(plan.clone(), 1, host).unwrap();
+        engine.set_portable_symbols(portable);
+        engine.open("/").unwrap();
+        let revision = engine.take_revision().unwrap().unwrap();
+        let mut scene = Snapshot::default();
+        scene.apply(&revision).unwrap();
+        assert_eq!(revision.images.len(), 2);
+        for image in &revision.images {
+            assert_eq!(image.kind, 2);
+            let (_, name) = scene.row::<ImageSource>(image.node).unwrap();
+            assert_eq!(name, expected);
+            if portable {
+                assert!(exact_android::symbols::encode_symbol(name).is_some());
+            }
+        }
+    }
+}

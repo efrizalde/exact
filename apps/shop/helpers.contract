@@ -106,9 +106,9 @@ fn collectionRowCount(count: number) -> number:
 
 fn rows(cs: Card[]) -> CardRow[]:
   range(collectionRowCount(cs.length)).map(i => CardRow(
-    key=`row-${i}`,
-    kind="cards",
-    cards=cs.slice(i * cardsPerRow(), (i + 1) * cardsPerRow())
+      key=`row-${i}`,
+      kind="cards",
+      cards=cs.slice(i * cardsPerRow(), (i + 1) * cardsPerRow())
   ))
 
 fn collectionView(head: CollectionData?, key: string, hasNext: bool, items: APICard[]) -> CollectionPage:

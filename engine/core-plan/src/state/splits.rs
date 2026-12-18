@@ -57,15 +57,15 @@ pub(super) struct SavedPane {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct OwnerPolicy {
     resize_content: bool,
-    // Only a visible sheet bar with a bound scroll view can release the top.
-    sheet_bar: Option<bool>,
+    // Only a visible bar with a bound scroll view can release the top.
+    scroll_bar: Option<bool>,
     ignored: u8,
 }
 
 impl OwnerPolicy {
     fn reserved(self, cover: bool) -> u8 {
         let container = if cover { 0 } else { 15 };
-        let top = u8::from(self.sheet_bar == Some(true));
+        let top = u8::from(self.scroll_bar == Some(true));
         let keyboard = if self.resize_content { 16 } else { 0 };
         ((container & !top) | keyboard) & !self.ignored
     }
@@ -103,8 +103,8 @@ impl SavedPane {
     fn changed_policy(&self, turn: &Turn<'_>, slot: SlotId) -> Option<OwnerPolicy> {
         self.owner?;
         let mut next = self.policy;
-        if next.sheet_bar.is_some() {
-            next.sheet_bar = turn.staged_transparent_bar(slot).or(next.sheet_bar);
+        if next.scroll_bar.is_some() {
+            next.scroll_bar = turn.staged_transparent_bar(slot).or(next.scroll_bar);
         }
         if let Some(StyleOperand::Value(StyleValue::Keyword(bits))) =
             turn.inline_style_value(slot, StylePropId::SAFE_AREA)
@@ -239,7 +239,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
     }
 
     /// A named scroll can mount or retire without a new controller measurement.
-    /// Stage the sheet changes with native headers so a refusal leaves both intact.
+    /// Stage the controller changes with native headers so a refusal leaves both intact.
     pub fn set_navigation_coverage(
         &mut self,
         leaving: &[SlotId],
@@ -253,14 +253,14 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                 let Some(pane) = state.split_saved_styles.saved.get(&slot) else {
                     continue;
                 };
-                if pane.policy.sheet_bar == bar
+                if pane.policy.scroll_bar == bar
                     || !pane.owner.is_some_and(|o| o.minimum_margins.is_some())
                 {
                     continue;
                 }
                 let mut next = pane.clone();
                 let policy = OwnerPolicy {
-                    sheet_bar: bar,
+                    scroll_bar: bar,
                     ..pane.policy
                 };
                 let resize = next.set_owner(pane.owner, policy);
@@ -300,7 +300,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         owner: Option<OwnerBlock>,
         modal_route: Option<u32>,
         resize_content: bool,
-        sheet_bar: Option<bool>,
+        scroll_bar: Option<bool>,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
             return Ok(false);
@@ -324,7 +324,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                 }));
         let policy = OwnerPolicy {
             resize_content,
-            sheet_bar,
+            scroll_bar,
             ignored: self.ignored_edges(slot),
         };
         let previous = pane.overrides();

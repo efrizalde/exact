@@ -674,8 +674,8 @@ pub(crate) fn file_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: b
     !canvas && (all_controls || native(plan, "File"))
 }
 
-/// Whether this UIKit product links the shared date and time picker.
-pub(crate) fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+/// Whether this Apple product links the date and time picker.
+pub fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || native(plan, "Date") || native(plan, "Time"))
 }
 
@@ -946,20 +946,12 @@ pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
         })
 }
 
+pub(crate) mod symbols;
+pub use symbols::SymbolIndex;
+
 /// Optional native image roots are absent from an app that selects no image.
-pub fn image_roots(symbols: &str) -> Vec<&'static str> {
-    [
-        "SceneImageView",
-        "ImageLoader",
-        "ImageDecodeScheduler",
-        "ImageDiskCache",
-        "ImagePixels",
-        "exact_images_clock_shown_create",
-        "exact_images_snapshot_source",
-    ]
-    .into_iter()
-    .filter(|name| symbols.contains(name))
-    .collect()
+pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
+    Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
 /// An accessibility role or state selects the accessibility presenter and the reader of state

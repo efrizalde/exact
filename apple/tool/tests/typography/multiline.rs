@@ -673,6 +673,7 @@ struct MultilineLineHeightMain {
       "1234.", "a.", " ", "99m 10d"]
     let complex = ["o\u{308} x", "a\u{a0}b", "a\u{200b}b", "हिन्दी", "日本語", "中文",
       "สวัสดี", "مرحبا بكم", "🇯🇵 👨‍👩‍👧‍👦", "1.23", "abc-def", "a\tb", "a\nb", "a .", ".", "a/b", "12:45"]
+    let resources = TextMeasurementResources()
     for text in plain + complex {
       let value = NSMutableAttributedString(string: text, attributes: [.font: font])
       if text.hasPrefix("Message") {
@@ -690,22 +691,39 @@ struct MultilineLineHeightMain {
       }
       for wrap: UInt32 in [0, 1] {
         let calls = tokenizations
-        let actual = fittingWidth(-0.0, value, wrap)
+        let actual = fittingWidth(-0.0, value, wrap, TextMeasurementResources())
         check(actual == layoutAdvance(widest), "line breaks for \(text)")
         if plain.contains(text) {
           check(calls == tokenizations, "simple words allocated a tokenizer")
         } else {
           check(calls + 1 == tokenizations, "native line breaks required for \(text)")
         }
-        check(fittingWidth(237.5, value, wrap) == 237.5, "finite width changed")
+        check(fittingWidth(237.5, value, wrap, resources) == 237.5, "finite width changed")
+        check(fittingWidth(-0.0, value, wrap, resources) == actual, "reused stale breaks for \(text)")
       }
     }
+    let native = resources.breaks!
+    check(CFStringTokenizerGoToTokenAtIndex(native, 0).isEmpty, "retained the last paragraph")
     let reuse = NSMutableAttributedString(string: "one two")
-    let narrow = fittingWidth(-0.0, reuse, 0)
+    let narrow = fittingWidth(-0.0, reuse, 0, resources)
     reuse.mutableString.setString("one\u{a0}two")
-    check(fittingWidth(-0.0, reuse, 0) > narrow, "retained stale breaks after editing")
+    check(fittingWidth(-0.0, reuse, 0, resources) > narrow, "retained stale breaks after editing")
     reuse.mutableString.setString("one two")
-    check(fittingWidth(-0.0, reuse, 0) == narrow, "retained the edited string")
+    check(fittingWidth(-0.0, reuse, 0, resources) == narrow, "retained the edited string")
+  }
+
+  static func intrinsicWordReuse() {
+    let changed = NSLocale.currentLocaleDidChangeNotification
+    NotificationCenter.default.post(name: changed, object: nil)
+    let before = tokenizations
+    for text in ["Éditeur 123 記事", "مرحبا 456", "e\u{301} 7 👩🏽‍🔧"] {
+      let m = measure(text, fontSize: 16, lineHeight: nil, width: -0.0)
+      check(m.width > 0, "nonempty word lost its advance")
+    }
+    check(tokenizations - before == 1, "different rows rebuilt the native tokenizer")
+    NotificationCenter.default.post(name: changed, object: nil)
+    _ = measure("Éditeur 123 記事", fontSize: 16, lineHeight: nil, width: -0.0)
+    check(tokenizations - before == 2, "locale change kept the line breaker")
   }
 
   static func intrinsicWidths() {
@@ -802,6 +820,7 @@ struct MultilineLineHeightMain {
   static func main() {
     intrinsicWordBreaks()
     intrinsicWidths()
+    intrinsicWordReuse()
     // Stack a body and caption across many rows. Rounding each box changes the last baseline.
     for scale: CGFloat in [3, 2, 1, 3] {
       UITraitCollection(displayScale: scale).performAsCurrent {
@@ -1007,15 +1026,35 @@ fn multiline_line_height_measurement_matches_rendered_label() {
     assert!(failure.contains("FAIL: explicit line"), "{failure}");
     fs::write(&typo_path, &typo_src).unwrap();
 
-    for (guard, expected) in [
-        ("false &&", "simple words allocated a tokenizer"),
-        ("true ||", "native line breaks required"),
+    let admission = "else if (0..<text.length).allSatisfy";
+    for (find, replace, expected) in [
+        (
+            admission,
+            "else if false && (0..<text.length).allSatisfy",
+            "simple words allocated a tokenizer",
+        ),
+        (
+            admission,
+            "else if true || (0..<text.length).allSatisfy",
+            "native line breaks required",
+        ),
+        (
+            "if let held = resources.breaks {",
+            "if let held = resources.breaks, false {",
+            "different rows rebuilt the native tokenizer",
+        ),
+        (
+            "CFStringTokenizerSetString(held, text, range)",
+            "",
+            "reused stale breaks",
+        ),
+        (
+            "defer { CFStringTokenizerSetString(tokens, \"\" as CFString, CFRange()) }",
+            "",
+            "retained the last paragraph",
+        ),
     ] {
-        let anchor = "else if (0..<text.length).allSatisfy";
-        let changed = tm_src.replace(
-            anchor,
-            &format!("else if {guard} (0..<text.length).allSatisfy"),
-        );
+        let changed = tm_src.replace(find, replace);
         assert_ne!(changed, tm_src);
         fs::write(&tm_path, changed).unwrap();
         let breaks = tmp.path().join("changed_breaks");

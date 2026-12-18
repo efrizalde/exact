@@ -132,6 +132,7 @@ css/css-flexbox/align-content-horiz-002.html	pass	72	1
 css/css-flexbox/align-content-vert-001a.html	pass	72	1
 css/css-flexbox/align-content-vert-001b.html	pass	72	1
 css/css-flexbox/align-content-wrap-005.html	pass	8	1
+css/css-flexbox/align-items-baseline-row-horz.html	pass	3	1
 css/css-flexbox/alignment/flex-align-baseline-005.html	pass	3	1
 css/css-flexbox/alignment/flex-align-baseline-006.html	pass	3	1
 css/css-flexbox/alignment/flex-align-baseline-007.html	pass	3	1

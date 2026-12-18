@@ -22,6 +22,30 @@ fn find_scroll(snap: &Snapshot, id: u32) -> Option<u32> {
 }
 
 #[test]
+fn short_java_strings_borrow_only_the_encoded_prefix() {
+    let mut scratch = [0xffff; 64];
+    for text in [
+        "",
+        "coffee",
+        "10000,10000",
+        "ab\0🚀",
+        &"é".repeat(32),
+        &"a".repeat(64),
+    ] {
+        let units = fields::java_units(text, &mut scratch);
+        assert!(matches!(units, std::borrow::Cow::Borrowed(_)), "{text:?}");
+        assert_eq!(fields::decode_utf16_strict(&units).as_deref(), Some(text));
+    }
+    for text in ["a".repeat(65), "🚀".repeat(40)] {
+        let units = fields::java_units(&text, &mut scratch);
+        assert_eq!(
+            fields::decode_utf16_strict(&units).as_deref(),
+            Some(text.as_str())
+        );
+    }
+}
+
+#[test]
 fn seeded_dropped_quiet_interval_is_detected() {
     let src = r##"
 type Row = {

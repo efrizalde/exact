@@ -970,6 +970,51 @@ pub(super) unsafe fn check(
         assert_eq!(settle(hwnd)?, placed);
         assert_eq!(drain(form, None), [(at..at, "X".into())]);
     }
+    // Jump back to a word, step into it, then select that letter
+    // from its other side. Replay with painted rows after Undo.
+    for (word, step, back) in [
+        ("draft", VK_RIGHT, VK_LEFT),
+        ("שלום", VK_LEFT, VK_RIGHT),
+        ("كتب", VK_LEFT, VK_RIGHT),
+    ] {
+        let text = format!("{}{word}", "Latin עברית كتب ".repeat(256));
+        let expected = text.encode_utf16().count() - word.encode_utf16().count();
+        paste(form, &text)?;
+        let replace = || -> Result<()> {
+            press(VK_LEFT, true, 1)?;
+            assert_eq!(note.store().selection(), expected..expected);
+            press(step, false, 1)?;
+            press_key(window, note, back, false, true, 1)?;
+            assert_eq!(note.store().selection(), expected..expected + 1);
+            note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+            Ok(())
+        };
+        replace()?;
+        assert!(note.store().preparing());
+        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
+        let placed = settle(hwnd)?;
+        assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        // Undo restores the selected letter, so there is no caret.
+        while note.store().preparing() {
+            paint(hwnd)?;
+        }
+        assert_eq!(
+            note.store().painted_selection().unwrap().0,
+            expected..expected + 1
+        );
+        assert_eq!(
+            drain(form, None),
+            [(
+                expected..expected + 1,
+                word.chars().next().unwrap().to_string()
+            )]
+        );
+        press(VK_END, true, 1)?;
+        settle(hwnd)?;
+        replace()?;
+        assert_eq!(settle(hwnd)?, placed);
+        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
+    }
     // The break before a selected paragraph is outside the selection.
     // Its endpoints may be in visual order only after layout.
     let text = format!("first\nאבג{long}");

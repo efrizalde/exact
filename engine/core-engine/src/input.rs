@@ -255,27 +255,26 @@ where
             return None;
         }
         if self.view.status.dirty() && self.plan.router.is_some() {
-            let tables = self.view.sites.project::<EDITS>(
+            // A timer or reply can require settlement without changing any scene row.
+            // Input sees the latest snapshot, including a revision awaiting its receipt.
+            let base = s.core().scene_base();
+            if !self.view.status.routed() && base.head == base.frozen.unwrap_or(base.acknowledged) {
+                return Some(id);
+            }
+            let projection = self.view.sites.project::<EDITS>(
                 &s.style_reader(),
                 &self.view.entries,
                 &mut self.view.numbers.clone(),
             );
+            let tables = projection.ok()?.tables;
+            let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
             #[cfg(exact_native)]
-            {
-                let mut producer =
-                    Producer::new(self.view.scene.session(), self.view.generation).ok()?;
-                producer.walked(tables.ok()?.tables).ok()?;
-                target.revision = producer.snapshot().header.revision;
-                return accepts(producer.snapshot(), &target).then_some(id);
-            }
+            fresh.walked(tables).ok()?;
             #[cfg(not(exact_native))]
-            {
-                let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
-                fresh.make(None, &tables.ok()?.tables).ok()?;
-                let shown = fresh.snapshot();
-                target.revision = shown.header.revision;
-                return accepts(&shown, &target).then_some(id);
-            }
+            fresh.make(None, &tables).ok()?;
+            let shown = fresh.snapshot();
+            target.revision = shown.header.revision;
+            return accepts(&shown, &target).then_some(id);
         }
         Some(id)
     }
@@ -840,73 +839,10 @@ where
         extra_args: &[Value],
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let sample = self.sample_turn_clock();
+        let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
-        let changed = match session.dispatch_at_args(id, kind, extra_args, sample) {
-            Ok(changed) => changed,
-            Err(error) => {
-                self.log.refused.push((
-                    self.log.forgotten + self.log.turns.len() as u64,
-                    refusal::Reason::Action(ActionRefusal::new(
-                        session.handler(id, kind),
-                        error,
-                        false,
-                    )),
-                ));
-                return Verdict::CommitRefused;
-            }
-        };
-        let mut did_route_change = false;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let start_write = writes.len();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let mut write_pcs = Vec::with_capacity(changed.len());
-        for slot in changed {
-            #[cfg(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            ))]
-            write_pcs.push(session.last_write_pc(slot));
-            writes.push(journal::write(
-                &self.plan,
-                slot,
-                session.slot(slot).unwrap(),
-            ));
-            if Some(slot) == self.plan.router {
-                routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    self.window.split_geometry(),
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-                self.view.status.changed(true);
-                did_route_change = true;
-            }
-        }
-        let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        self.view.status.changed(false);
-        #[cfg(not(exact_core_no_std))]
-        self.collect_host_commands(Some(id));
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.attach_write_sources(&mut writes[start_write..], &write_pcs);
-        self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        Verdict::Accepted
+        let result = session.dispatch_at_args(id, kind, extra_args, sample);
+        self.finish_input(id, kind, result, writes)
     }
 
     #[cfg(exact_native)]
@@ -1011,11 +947,27 @@ where
         payload: Option<Value>,
         writes: &mut Vec<Write>,
     ) -> Verdict {
+        let sample = self.prepare_input();
+        let session = self.session.as_mut().expect("mounted target");
+        let result = session.dispatch_at(id, kind, payload, sample);
+        self.finish_input(id, kind, result, writes)
+    }
+
+    pub(super) fn prepare_input(&mut self) -> Option<f64> {
         #[cfg(not(exact_core_no_std))]
         self.sync_geometry_frames();
-        let sample = self.sample_turn_clock();
+        self.sample_turn_clock()
+    }
+
+    fn finish_input(
+        &mut self,
+        id: exact_core::SlotId,
+        kind: exact_plan::EventKind,
+        result: Result<Vec<exact_plan::SlotsId>, exact_core_plan::ActionError>,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
         let session = self.session.as_mut().expect("mounted target");
-        let changed = match session.dispatch_at(id, kind, payload, sample) {
+        let changed = match result {
             Ok(changed) => changed,
             Err(error) => {
                 self.log.refused.push((
@@ -1068,7 +1020,7 @@ where
             }
         }
         let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
+            Self::collect_window_commit(session, &mut self.view, &self.window);
         self.view.status.changed(false);
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
@@ -1199,7 +1151,8 @@ where
     /// Collect and deliver any host commands on action turns.
     pub(super) fn collect_window_commit(
         session: &mut exact_core_plan::Session<DATA, SELECT>,
-        webpage_origin: Option<&str>,
+        view: &mut PublicationState<SELECT>,
+        window: &WindowState,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
         if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS } {
             for (_, args) in
@@ -1207,6 +1160,7 @@ where
             {
                 if let [id, key, _, _, _, _, _] = args.as_slice() {
                     let Some(list_id) = id.as_str() else { continue };
+                    view.forget_frames();
                     let _ = session.seek_window_by_id(list_id, key);
                 }
             }
@@ -1224,7 +1178,7 @@ where
                     .route()
                     .map(|(routes, _)| {
                         let key = routes
-                            .entity_key(url, reuse_override, webpage_origin)
+                            .entity_key(url, reuse_override, window.webpage_origin.as_deref())
                             .ok()
                             .flatten();
                         let reuse = reuse_override.unwrap_or_else(|| key.is_some());

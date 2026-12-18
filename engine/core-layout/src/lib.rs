@@ -308,7 +308,7 @@ pub struct CoreLayoutDriver {
     dirty_buttons: BTreeSet<SlotId>,
     dirty_buttons_before: Option<BTreeSet<SlotId>>,
     /// An unmount some of whose box's children are still to be made roots.
-    unmounting: Option<Box<unmount::Unmounting>>,
+    unmounting: Option<unmount::Unmounting>,
     columns: Option<templates::Columns>,
     typography: Option<leaf::Typography>,
     late_shaper: Option<inline::LateShaperSlot>,

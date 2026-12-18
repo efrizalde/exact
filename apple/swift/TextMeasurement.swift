@@ -176,7 +176,10 @@ func layoutAdvance(_ value: CGFloat) -> Float {
 
 // Resolve min-content after joining runs, so a font change within a word
 // cannot introduce a break. Foundation and Core Text use UTF-16 offsets.
-func fittingWidth(_ offer: Float, _ content: NSAttributedString, _ wrap: UInt32) -> Float {
+func fittingWidth(
+  _ offer: Float, _ content: NSAttributedString, _ wrap: UInt32,
+  _ resources: TextMeasurementResources
+) -> Float {
   guard offer == 0 && offer.sign == .minus else { return offer }
   let text = content.string as NSString
   guard text.length > 0 else { return 0 }
@@ -209,10 +212,20 @@ func fittingWidth(_ offer: Float, _ content: NSAttributedString, _ wrap: UInt32)
     }
     measure(CFRange(location: start, length: text.length - start))
   } else {
-    guard
-      let tokens = CFStringTokenizerCreate(
-        nil, text, CFRange(location: 0, length: text.length), kCFStringTokenizerUnitLineBreak, nil)
-    else { return .infinity }
+    let range = CFRange(location: 0, length: text.length)
+    let tokens: CFStringTokenizer
+    if let held = resources.breaks {
+      CFStringTokenizerSetString(held, text, range)
+      tokens = held
+    } else {
+      guard
+        let made = CFStringTokenizerCreate(nil, text, range, kCFStringTokenizerUnitLineBreak, nil)
+      else { return .infinity }
+      resources.breaks = made
+      tokens = made
+    }
+    // Keep the native line breaker without retaining the measured paragraph.
+    defer { CFStringTokenizerSetString(tokens, "" as CFString, CFRange()) }
     while !CFStringTokenizerAdvanceToNextToken(tokens).isEmpty {
       measure(CFStringTokenizerGetCurrentTokenRange(tokens))
     }

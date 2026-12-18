@@ -7,6 +7,9 @@ use gtk4::{
 };
 use std::fmt::Write;
 
+#[cfg(feature = "glass-trial")]
+mod glass;
+
 pub(super) fn wheel_step(
     shift: i32,
     mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
@@ -304,6 +307,8 @@ glib::wrapper! {
 
 #[derive(Default)]
 struct GroupData {
+    #[cfg(feature = "glass-trial")]
+    surface: Cell<glass::Surface>,
     passive: Cell<bool>,
 }
 
@@ -317,6 +322,13 @@ impl ObjectSubclass for GroupData {
 impl ObjectImpl for GroupData {}
 impl FixedImpl for GroupData {}
 impl WidgetImpl for GroupData {
+    #[cfg(feature = "glass-trial")]
+    fn snapshot(&self, frame: &gtk4::Snapshot) {
+        if glass::snapshot(&self.obj(), frame).is_none() {
+            self.parent_snapshot(frame);
+        }
+    }
+
     fn contains(&self, x: f64, y: f64) -> bool {
         !self.passive.get() && self.parent_contains(x, y)
     }
@@ -624,10 +636,17 @@ impl FieldEdit {
         })
     }
 
-    fn observe(self: &Rc<Self>, input: Sender<Action>) -> impl Fn(&str) + 'static {
+    fn observe(
+        self: &Rc<Self>,
+        input: Sender<Action>,
+        field: &Widget,
+        applying: Rc<Cell<bool>>,
+    ) -> impl Fn(&str) + 'static {
+        let preedit = scroll::watch_caret(field, applying);
         let weak = Rc::downgrade(self);
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
+            preedit(!text.is_empty());
             let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
             if !ended || edit.settling.replace(true) {
                 return;
@@ -846,7 +865,11 @@ impl Native {
                     .left_margin(8)
                     .right_margin(8)
                     .build();
-                let observe = edit.as_ref().unwrap().observe(tx.clone());
+                let observe = edit.as_ref().unwrap().observe(
+                    tx.clone(),
+                    field.upcast_ref(),
+                    applying.clone(),
+                );
                 field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
@@ -861,7 +884,6 @@ impl Native {
             Kind::Field => {
                 let field = Entry::new();
                 field.set_width_chars(1);
-                let observe = edit.as_ref().unwrap().observe(tx.clone());
                 let text = field
                     .delegate()
                     .and_downcast::<gtk4::Text>()
@@ -869,6 +891,10 @@ impl Native {
                 // GTK 4.14 uses the single-line drop length for its accessibility range.
                 #[cfg(feature = "transfers")]
                 text.set_truncate_multiline(true);
+                let observe =
+                    edit.as_ref()
+                        .unwrap()
+                        .observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
@@ -1007,6 +1033,8 @@ impl Native {
             mount.displayed.set((handle.height, handle.deliveries));
         }
         if let Some(group) = w.downcast_ref::<Group>() {
+            #[cfg(feature = "glass-trial")]
+            glass::apply(group, c);
             group.imp().passive.set(c.passive);
             // Fixed clips by default, including a child's shadow and focus ring.
             w.set_overflow(if c.passive && !c.meta.height_owner {

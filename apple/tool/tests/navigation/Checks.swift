@@ -202,7 +202,11 @@ final class NavigationChecks {
     check(
       (c.navigationItem.scrollEdgeAppearance != nil)
         == (reference.navigationItem.scrollEdgeAppearance != nil), "scroll edge appearance")
-    let wanted = covered || mode == 1 ? c.view.bounds : c.view.safeAreaLayoutGuide.layoutFrame
+    var wanted = covered ? c.view.bounds : c.view.safeAreaLayoutGuide.layoutFrame
+    if !covered && mode == 1 {
+      wanted.size.height = wanted.maxY - c.view.bounds.minY
+      wanted.origin.y = c.view.bounds.minY
+    }
     let actual = actualScroll.map { $0.convert($0.bounds, to: c.view) }
     // The inline header owns the top edge. Compare that edge with the
     // independent label below, including the scroll origin that follows it.
@@ -313,6 +317,38 @@ final class NavigationChecks {
     }
     if argument("--scroll-range") != nil {
       scrollRange(h)
+      return
+    }
+    if argument("--plain-fit") != nil {
+      guard let controller = h.navigation.values.first?.topViewController,
+        let page = button("Toggle fit")?.superview
+      else {
+        check(false, "missing page or controller")
+        finish()
+        return
+      }
+      let covered = stage == 2
+      let view = controller.view!
+      let safe = view.safeAreaLayoutGuide.layoutFrame
+      let expected = covered ? view.bounds : safe
+      let actual = page.convert(page.bounds, to: view)
+      check(safe != view.bounds && h.viewportCover == covered, "viewport policy")
+      check(actual == expected, "page \(actual) expected \(expected)")
+      if stage == 3 {
+        finish()
+        return
+      }
+      let previous = h.snapshot?.header.revision
+      press("Toggle fit")
+      if stage == 0 {
+        // Inspect the child edit after the posted press runs, before any queued window sample.
+        DispatchQueue.main.async {
+          self.check(h.snapshot?.header.revision != previous, "applied child edit")
+          self.check(!h.viewportUpdatePending, "child edit scheduled a window sample")
+        }
+      }
+      stage += 1
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
       return
     }
     if argument("--window-padding") != nil {

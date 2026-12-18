@@ -482,8 +482,6 @@ func commit(
   }
 }
 
-@MainActor func bindLinkMenu(_: SessionView, _: UIView, _: ExactSceneNode?) {}
-
 @MainActor func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets {
   UIEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
 }

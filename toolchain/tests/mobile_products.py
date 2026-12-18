@@ -803,6 +803,37 @@ class Products(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.approve(self.app, root, approval, meta["platform"], "1.0", "2")
 
+    def test_device_archive_project_uses_product_executable_and_app_scheme(self):
+        info = {"CFBundleExecutable": "Plant Life", "MinimumOSVersion": "17.0"}
+        meta = {"id": "org.example.plant-life"}
+        project = worker.archive_project(self.root, info, meta)
+        pbx = release.plistlib.loads((project / "project.pbxproj").read_bytes())
+        objects = pbx["objects"].values()
+        file_ref = next(o for o in objects if o.get("isa") == "PBXFileReference"
+                        and o.get("explicitFileType") == "wrapper.application")
+        target = next(o for o in objects if o.get("isa") == "PBXNativeTarget")
+        config = pbx["objects"][pbx["objects"][target["buildConfigurationList"]]["buildConfigurations"][0]]
+        self.assertEqual(file_ref["path"], "Plant Life.app")
+        self.assertEqual(target["name"], "App")
+        self.assertEqual(target["productName"], "Plant Life")
+        self.assertEqual(config["buildSettings"]["PRODUCT_NAME"], "Plant Life")
+
+        copied = self.root / "Plant Life.app"
+        copied.mkdir()
+        (copied / "Info.plist").write_bytes(release.plistlib.dumps(info))
+        privacy = self.root / "PrivacyInfo.xcprivacy"
+        privacy.write_bytes(release.plistlib.dumps({}))
+        with self.assertRaisesRegex(ValueError, "unexpected device executable"):
+            worker.package_device(copied, self.root, self.root / "work", self.root / "dest",
+                                  meta, self.root / "icon.png", privacy)
+        (copied / "Plant Life").write_bytes(b"bin")
+        (copied / "Info.plist").write_bytes(
+            release.plistlib.dumps(dict(info, MinimumOSVersion="bad"))
+        )
+        with self.assertRaisesRegex(ValueError, "invalid device version"):
+            worker.package_device(copied, self.root, self.root / "work", self.root / "dest",
+                                  meta, self.root / "icon.png", privacy)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -811,6 +811,10 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         let _ = writeln!(w, "                    if SCHEMA_ONLY && Self::SCHEMA_TABLES & (1 << {i}) == 0 && s.skip_rows(n, {row}) {{ continue; }}");
         if lent {
             let _ = writeln!(w, "                    let at = s.position();");
+        }
+        if t.name == "bindings" {
+            let _ = writeln!(w, "                    let mut decoded = rows::Bindings::new(if lent.is_none() {{ s.reserve(n, {row}) }} else {{ 0 }});");
+        } else if lent {
             let _ = writeln!(
                 w,
                 "                    if lent.is_none() {{ {}.to_mut().reserve_exact(s.reserve(n, {row})); }}",
@@ -846,7 +850,12 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         }
         let _ = writeln!(w, "                        }};");
         let _ = writeln!(w, "                        if s.failed() {{ break; }}");
-        if lent {
+        if t.name == "bindings" {
+            let _ = writeln!(
+                w,
+                "                        if lent.is_none() {{ decoded.push(row); }}"
+            );
+        } else if lent {
             let _ = writeln!(
                 w,
                 "                        if lent.is_none() {{ {}.to_mut().push(row); }}",
@@ -856,6 +865,12 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             let _ = writeln!(w, "                        {}.push(row);", t.name);
         }
         let _ = writeln!(w, "                    }}");
+        if t.name == "bindings" {
+            let _ = writeln!(
+                w,
+                "                    if lent.is_none() {{ bindings = decoded.finish(); }}"
+            );
+        }
         if lent {
             let _ = writeln!(w, "                    if let Some(bytes) = lent {{ if !s.failed() {{ {} = Rows::lent(&bytes[at..s.position()]); }} }}", t.name);
         }
@@ -938,11 +953,12 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     let _ = writeln!(w, "        let _ = (strings, code_len, data_len);");
     for (i, t) in schema.tables.iter().enumerate() {
         let _ = writeln!(w, "        if (ADMITTED & (1u128 << {i})) != 0 {{");
-        let _ = writeln!(
-            w,
-            "            for (i, r) in self.{}.iter().enumerate() {{",
-            t.name
-        );
+        let rows = if t.name == "bindings" {
+            "validation_rows()"
+        } else {
+            "iter().enumerate()"
+        };
+        let _ = writeln!(w, "            for (i, r) in self.{}.{rows} {{", t.name);
         let _ = writeln!(w, "                let at = |field: &'static str| PlanError::BadReference {{ table: \"{}\", row: i as u32, field }};", t.name);
         for f in &t.fields {
             let check = match parse_codec(&f.codec) {

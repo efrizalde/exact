@@ -404,6 +404,7 @@ where
                             .as_mut()
                             .unwrap()
                             .observe_native_offset(id, shown.offset);
+                        self.view.forget_frames();
                     }
                     let dispatched = self.scroll_action(id, offset, shown, false, writes)?;
                     #[cfg(not(exact_native))]
@@ -480,6 +481,9 @@ where
             offset
         };
         self.view.numbers.remember_offset(id, reported);
+        if previous != reported {
+            self.view.forget_frames();
+        }
         let observed = ScrollPosition {
             offset: reported,
             maximum,
@@ -539,8 +543,6 @@ where
         } else {
             None
         };
-        #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
         let verdict = match record {
             Some(record) => self.deliver_action_args(id, kind, &[x, y, record], writes),
             None => self.deliver_action_args(id, kind, &[x, y], writes),
@@ -589,6 +591,8 @@ where
                     self.log.refused.push((self.recorded(), reason));
                     Verdict::CommitRefused
                 })?;
+            // A window can move within the mounted rows without a scene edit.
+            self.view.forget_frames();
             self.view.status.changed(false);
             let reached_kind = if frame.reached_start {
                 Some(exact_plan::EventKind::Reachstart)

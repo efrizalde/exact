@@ -339,7 +339,8 @@ fn build_at(
     let simulator_checks = simulator && !own.module_host;
     let observed = simulator_checks || own.observed();
     let appearance_acceptance = (development || simulator) && app == "apple-appearance";
-    let accessibility_fixture = matches!(app, "product-tabs" | "hidden-row-access");
+    let accessibility_fixture =
+        matches!(app, "product-tabs" | "hidden-row-access" | "inline-access");
     let notes_checks = development && app == "notes" && resident.is_none();
     let captured_input_checks = simulator
         && matches!(
@@ -370,9 +371,9 @@ fn build_at(
         _ => out,
     };
     let swift_cache_root = matrix.as_deref().unwrap_or(&out);
-    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let bundle = out.join("Hello.app");
-    publication::prepare_bundle(&bundle)?;
+    let shared_host = resident.is_some() || reference || own.is_shared_host();
+    let (names, bundle, executable) =
+        publication::ProductNames::prepare(&out, &manifest, shared_host)?;
     let sdk_name = if simulator {
         "iphonesimulator"
     } else {
@@ -387,7 +388,6 @@ fn build_at(
         resident.map(|(id, _, _)| id),
         probe.map(|p| p.name),
     );
-    let executable = bundle.join("Hello");
     let (
         mut navigation,
         mut appearance,
@@ -750,14 +750,10 @@ fn build_at(
         let plan_paints = crate::selection::emits_paint(&plan);
         box_paint = plan_paints || reloadable || notes_checks;
         routed_paint = navigation && (reloadable || plan_paints);
-        text_styles = field
-            || canvas
-            || resident.is_some()
-            || dynamic_core
-            || crate::selection::text_styles(&plan)
-            || typography;
         typography |= canvas;
-        swift_link::text_sources(&mut sources, text_styles, typography, &plan, reloadable);
+        text_styles = field || typography || crate::selection::text_styles(&plan);
+        let inline_controls =
+            swift_link::text_sources(&mut sources, text_styles, typography, &plan, reloadable);
         if paragraphs {
             registry += include_str!("../../swift/InlineParagraph.swift");
         }
@@ -973,8 +969,8 @@ fn build_at(
         }
         heading = navigation || crate::selection::heading(&plan);
         button = reloadable || crate::selection::native(&plan, "Button");
-        let scroll_touch =
-            scroll && (button || hrefs || crate::selection::native(&plan, "Pressable"));
+        let scroll_touch = scroll
+            && (button || hrefs || inline_controls || crate::selection::native(&plan, "Pressable"));
         if reports {
             sources.push(root().join("apple/swift/Reports.swift"));
             sources.push(root().join("apple/swift/RowRecycle.swift"));
@@ -1098,6 +1094,7 @@ fn build_at(
             heading,
             text_styles,
             typography,
+            inline_controls,
             button,
             field,
             padded_fields,
@@ -1376,6 +1373,7 @@ fn build_at(
             out: &out,
             bundle: &bundle,
             executable: &executable,
+            names: &names,
             identifier: &identifier,
             sdk_name,
             sdk: &sdk,

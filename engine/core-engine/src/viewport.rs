@@ -836,26 +836,18 @@ where
             .collect()
     }
 
-    /// Whether the plan declares `viewport-fit="cover"`.
+    /// The document root owns the window fit, even when a nested route declares its own.
     #[cfg(exact_native)]
     pub fn viewport_cover(&self) -> bool {
-        if self.view.scene.snapshot().header.revision > 0 {
-            let snapshot = self.view.scene.snapshot();
-            let fits = snapshot.rows::<exact_scene::ViewportFit>();
-            if fits.len() <= 1 {
-                return fits.values().next().is_some_and(|(row, _)| row.cover != 0);
-            }
-            for node in snapshot.all_reading_order() {
-                if let Some((row, _)) = snapshot.row::<exact_scene::ViewportFit>(node) {
-                    return row.cover != 0;
-                }
-            }
-            return false;
+        let snapshot = self.view.scene.snapshot();
+        if snapshot.header.revision == 0 {
+            return exact_core_plan::native_tables::opening_viewport_cover(&self.plan);
         }
-        self.plan
-            .bindings
-            .iter()
-            .any(|b| exact_core_plan::native_tables::literal_viewport_cover(&self.plan, &b))
+        snapshot
+            .roots()
+            .first()
+            .and_then(|&root| snapshot.row::<exact_scene::ViewportFit>(root))
+            .is_some_and(|(row, _)| row.cover != 0)
     }
 
     /// Monotonic layout pass stamp for host diagnostics.

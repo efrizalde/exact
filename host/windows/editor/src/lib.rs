@@ -306,7 +306,9 @@ impl Document {
                 .then_some(c)
                 .ok_or(Refused::Position)
         };
-        Ok(index(at.start)?..index(at.end)?)
+        let start = index(at.start)?;
+        let end = if at.is_empty() { start } else { index(at.end)? };
+        Ok(start..end)
     }
 
     pub fn read(&self, at: Range<usize>, out: &mut [u16]) -> Result<usize, Refused> {

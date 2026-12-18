@@ -427,6 +427,7 @@ fn lower_for_port_tier(
             )?;
         }
     }
+    let ordinary = origin.is_none();
     let result = lower_with_sites(
         checked.file,
         &checked.types,
@@ -447,7 +448,7 @@ fn lower_for_port_tier(
     if let Some(cap) = capture_out {
         *cap = cx.take_capture();
     }
-    if let Some(out) = warned {
+    let unnamed = if let Some(out) = warned {
         let mut extra_warnings = asset_warnings;
         if let Some(w) = crate::var_tokens::fallback_warning(&carried_fallbacks) {
             extra_warnings.push(w);
@@ -473,12 +474,20 @@ fn lower_for_port_tier(
             extra_warnings,
         ));
         termination::append_warnings(&result, warn_ref, out);
-        let unnamed = warnings::refusals_view(&warn_ref.expanded.root.view);
-        return finish_lower_result(&cx, result, asset_errors, unnamed);
+        warnings::refusals_view(&warn_ref.expanded.root.view)
+    } else {
+        warnings::refusals_view(&full_ex.root.view)
+    };
+    let (mut plan, mut sites) = finish_lower_result(&cx, result, asset_errors, unnamed)?;
+    // Check every declaration before dropping private entries. Collection
+    // envelopes also refer to actions by id outside the ordinary plan.
+    if ordinary {
+        let ex = selective
+            .as_ref()
+            .map_or(&checked.expanded, |p| &p.expanded);
+        crate::action_bodies::prune(&mut plan, sites.as_mut(), &ex.action_instances);
     }
-    // A control with no name (LLP 1172.024 V11) follows lowering's own refusals.
-    let unnamed = warnings::refusals_view(&full_ex.root.view);
-    finish_lower_result(&cx, result, asset_errors, unnamed)
+    Ok((plan, sites))
 }
 
 /// A fallback expansion takes its declarations and types from the same check.

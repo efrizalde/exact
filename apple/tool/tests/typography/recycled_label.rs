@@ -214,7 +214,7 @@ final class SessionView: UIView {
     vt == PlainTypographyLabel.self
   }
   func canPoolLayer(_ layer: CALayer) -> Bool { true }
-  func rowRecycleShapeFlags() -> UInt32 { 0 }
+  func viewShapeFlags() -> UInt32 { 0 }
   func resetRecycledAccess(_ id: UInt32, _ view: UIView) {}
   func resetRecycledHover(_ view: UIView) {}
   func resetRecycledColourScope(_ id: UInt32, _ view: UIView) {}

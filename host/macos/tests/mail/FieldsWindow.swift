@@ -37,6 +37,21 @@ extension ExactMacAppDelegate {
       let area = (host.views[find("note")!] as? SceneTextAreaScroll)?.textArea,
       let secure = host.views[find("code")!] as? SceneSecureTextField
     else { fatalError("missing editors") }
+    func material(_ view: NSView, radius: CGFloat = 12) -> NSVisualEffectView? {
+      let siblings = view.superview!.subviews
+      guard let index = siblings.firstIndex(of: view), index > 0,
+        let effect = siblings[index - 1].subviews.first as? NSVisualEffectView
+      else { return nil }
+      let background = siblings[index - 1]
+      precondition(background.frame == view.frame && effect.frame == background.bounds)
+      precondition(background.hitTest(view.frame.origin) == nil)
+      precondition(effect.layer?.cornerRadius == radius)
+      return effect
+    }
+    let note = area.enclosingScrollView!
+    guard let subjectEffect = material(field), let noteEffect = material(note, radius: 0) else {
+      fatalError("missing material behind a bare editor")
+    }
     func checkUnderline(_ view: NSView, dark: Bool, thickness: Int) {
       window.layoutIfNeeded()
       let w = Int(view.bounds.width * 2)
@@ -424,6 +439,13 @@ extension ExactMacAppDelegate {
       until("step \(phase)") { text("current") == "Step \(phase)" }
       precondition(host.keyLoopRebuildCount == before, "eager Tab work")
       if phase == 1 {
+        precondition(material(field) === subjectEffect && material(note) === noteEffect)
+      } else if phase == 2 {
+        precondition(subjectEffect.window == nil && noteEffect.window == nil)
+      } else if phase == 0 {
+        precondition(material(field) != nil && material(note, radius: 0) != nil)
+      }
+      if phase == 1 {
         guard let editing = secure.currentEditor(), editing.alignment == .center,
           editing.selectedRange == selected, editing.string == "7"
         else { fatalError("alignment lost the secure draft or selection") }
@@ -555,11 +577,21 @@ extension ExactMacAppDelegate {
       match.accessibilityLabel() == "Inbox", match.isAccessibilitySelected(),
       match.accessibilityValue() as? Bool == true
     else { fatalError("missing filter choices or initial selection") }
+    guard let filterEffect = material(filter) else { fatalError("missing filter backdrop") }
+    // The cell uses Aqua and the effect uses the corresponding vibrant appearance.
+    func checkScheme(_ expected: NSAppearance.Name) {
+      for view: NSView in [filter, filterEffect] {
+        precondition(view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == expected)
+      }
+    }
+    checkScheme(.aqua)
     checkEditor(filter, editing, inset: 11)
     checkCaret(editing, 0xcc22_88ff)
     editing.insertText("x", replacementRange: NSRange(location: 2, length: 0))
     until("update padding during typing") { text("filter-value") == "inx" }
     precondition(!match.isAccessibilitySelected() && match.accessibilityValue() as? Bool == false)
+    precondition(material(filter) === filterEffect)
+    checkScheme(.darkAqua)
     checkEditor(filter, editing, inset: 17)
     checkCaret(editing, 0x5773_dfff)
     guard filter.activeEditor === editing,
@@ -835,6 +867,7 @@ extension ExactMacAppDelegate {
     guard window.makeFirstResponder(host) else { fatalError("leave draft address") }
     press("open-filter")
     until("close draft") { find("draft") == nil }
+    precondition(filterEffect.window == nil)
     guard scroll.documentView == nil, (to.objectValue as? [String])?.isEmpty == true,
       to.delegate == nil, to.target == nil
     else { fatalError("detached controls still own draft state") }
@@ -855,6 +888,7 @@ extension ExactMacAppDelegate {
     guard let reopened = host.views[find("filter")!] as? SceneTextField,
       reopened.activeEditor != nil
     else { fatalError("draft settled before the filter received focus") }
+    precondition(material(reopened) != nil && filterEffect.window == nil)
     guard let fresh = (host.views[find("draft")!] as? SceneTextAreaScroll)?.textArea,
       fresh !== draft, fresh.isContinuousSpellCheckingEnabled, fresh.string == draft.string
     else { fatalError("reopened draft lost text or spelling") }

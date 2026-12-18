@@ -20,9 +20,19 @@ pub fn of_bundle(map: &Path, bundle: &Path, executable: &Path) -> Result<Ledger>
     // The linker writes literal-string bytes into the map without UTF-8 escaping.
     let bytes = fs::read(map).map_err(|e| format!("read {}: {e}", map.display()))?;
     let size = fs::metadata(executable).map_err(|e| e.to_string())?.len();
-    let mut ledger = of_link_map(&bytes, size)?;
+    let app_module = bundle_scene_module(bundle);
+    let mut ledger = of_link_map_for_module(&bytes, size, app_module.as_deref())?;
     resources(bundle, bundle, executable, &mut ledger)?;
     Ok(ledger)
+}
+
+fn bundle_scene_module(bundle: &Path) -> Option<String> {
+    let plist = fs::read_to_string(bundle.join("Info.plist")).ok()?;
+    let after = plist.split_once("<key>UISceneDelegateClassName</key>")?.1;
+    let start = after.find("<string>")? + "<string>".len();
+    let value = after[start..].split_once("</string>")?.0.trim();
+    let (module, _) = value.rsplit_once('.')?;
+    (!module.is_empty()).then(|| module.to_owned())
 }
 
 fn resources(
@@ -62,7 +72,7 @@ pub fn rust_crate(name: &str) -> Option<&str> {
         })
 }
 
-fn identifier(text: &str) -> Option<&str> {
+fn identifier_tail(text: &str) -> Option<(&str, &str)> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     let length: usize = text[..digits].parse().ok().filter(|&n| n > 0)?;
     let name = text.get(digits..digits + length)?;
@@ -71,7 +81,15 @@ fn identifier(text: &str) -> Option<&str> {
     (first.is_ascii_alphabetic() || first == '_')
         .then_some(())
         .filter(|()| chars.all(|c| c.is_ascii_alphanumeric() || c == '_'))
-        .map(|()| name)
+        .map(|()| (name, &text[digits + length..]))
+}
+
+fn identifier(text: &str) -> Option<&str> {
+    identifier_tail(text).map(|(name, _)| name)
+}
+
+fn swift_module_tail(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("_$s").and_then(identifier_tail)
 }
 
 fn link_map_rows(map: &str) -> impl Iterator<Item = (&str, &str)> {
@@ -89,9 +107,19 @@ fn link_map_rows(map: &str) -> impl Iterator<Item = (&str, &str)> {
 
 /// Groups the map's live symbols; what they leave of `total` is `UNOWNED`.
 pub fn of_link_map(bytes: &[u8], total: u64) -> Result<Ledger> {
+    of_link_map_for_module(bytes, total, None)
+}
+
+/// Groups the map's live symbols using an explicit app Swift module when known
+/// (such as from `Info.plist`), falling back to link-map inference otherwise.
+pub fn of_link_map_for_module(
+    bytes: &[u8],
+    total: u64,
+    app_module: Option<&str>,
+) -> Result<Ledger> {
     let map = String::from_utf8_lossy(bytes);
     let mut objects: BTreeMap<u32, String> = BTreeMap::new();
-    let mut ledger = Ledger::new();
+    let mut symbols: Vec<(u32, u64, &str)> = Vec::new();
     // Mach-O zero-fill sections occupy virtual memory but no bytes in the file.
     let mut zero_fill = Vec::new();
     let hex = |value: &str| u64::from_str_radix(value.trim().trim_start_matches("0x"), 16).ok();
@@ -134,13 +162,20 @@ pub fn of_link_map(bytes: &[u8], total: u64) -> Result<Ledger> {
         let Some((index, name)) = rest.strip_prefix('[').and_then(|l| l.split_once(']')) else {
             continue;
         };
-        let object = index
+        let index = index
             .trim()
             .parse()
             .ok()
-            .and_then(|i| objects.get(&i))
+            .filter(|i| objects.contains_key(i))
             .ok_or_else(|| format!("link map names no object file for {line}"))?;
-        *ledger.entry(group(name.trim(), object)).or_insert(0) += size;
+        symbols.push((index, size, name.trim()));
+    }
+    let swift_objects = infer_swift_objects(&objects, &symbols, app_module);
+    let mut ledger = Ledger::new();
+    for (index, size, name) in symbols {
+        let object = &objects[&index];
+        let swift_object = swift_objects.get(&index).map(String::as_str);
+        *ledger.entry(group(name, object, swift_object)).or_insert(0) += size;
     }
     let live: u64 = ledger.values().sum();
     if live > total {
@@ -150,7 +185,69 @@ pub fn of_link_map(bytes: &[u8], total: u64) -> Result<Ledger> {
     Ok(ledger)
 }
 
-fn group(name: &str, object: &str) -> String {
+fn stem_matches_module(path: &Path, module: &str) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| {
+            stem == module
+                || stem
+                    .strip_prefix(module)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        })
+}
+
+fn infer_swift_objects(
+    objects: &BTreeMap<u32, String>,
+    symbols: &[(u32, u64, &str)],
+    app_module: Option<&str>,
+) -> BTreeMap<u32, String> {
+    let mut found: BTreeMap<u32, (String, bool)> = BTreeMap::new();
+    let mut swift_object_indices = std::collections::HashSet::new();
+    for &(index, _, name) in symbols {
+        if name.starts_with("_$s") || name.starts_with("$s") || name.starts_with("l_$s") {
+            swift_object_indices.insert(index);
+        }
+    }
+    if let Some(module) = app_module {
+        for (&index, object) in objects {
+            if !object.ends_with(".o") || object.contains(".a(") {
+                continue;
+            }
+            let path = Path::new(object);
+            let is_exact_host = path.file_name().and_then(|f| f.to_str()) == Some("ExactHost.o");
+            if is_exact_host
+                || (stem_matches_module(path, module) && swift_object_indices.contains(&index))
+            {
+                found.insert(index, (module.to_owned(), true));
+            }
+        }
+    }
+    for &(index, _, name) in symbols {
+        if matches!(found.get(&index), Some(&(_, true))) {
+            continue;
+        }
+        let object = &objects[&index];
+        if !object.ends_with(".o") || object.contains(".a(") {
+            continue;
+        }
+        let Some((module, tail)) = swift_module_tail(name) else {
+            continue;
+        };
+        let path = Path::new(object);
+        let is_exact_host = path.file_name().and_then(|f| f.to_str()) == Some("ExactHost.o");
+        let exact = stem_matches_module(path, module)
+            || (is_exact_host
+                && (tail.starts_with("11AppDelegate") || tail.starts_with("13SceneDelegate")));
+        if exact {
+            found.insert(index, (module.to_owned(), true));
+        } else if is_exact_host {
+            found.entry(index).or_insert((module.to_owned(), false));
+        }
+    }
+    found.into_iter().map(|(i, (m, _))| (i, m)).collect()
+}
+
+fn group(name: &str, object: &str, swift_object: Option<&str>) -> String {
     if let Some(name) = rust_crate(name) {
         return format!("rust:{name}");
     }
@@ -162,6 +259,8 @@ fn group(name: &str, object: &str) -> String {
     {
         // Stubs and pointers the executable holds for a system library's symbols.
         "system-imports".into()
+    } else if let Some(module) = swift_object {
+        format!("swift:{module}")
     } else if object.contains("compiler_builtins") {
         "rust:compiler_builtins".into()
     } else if object.contains(".a(")
@@ -176,7 +275,7 @@ fn group(name: &str, object: &str) -> String {
     } else if object.contains(".a(") {
         // Constants and literals in the one optimized Rust object; the map names no crate.
         "rust-unnamed-data".into()
-    } else if object.contains("ExactHello") {
+    } else if stem_matches_module(Path::new(object), "ExactHello") {
         "swift:ExactHello".into()
     } else {
         let file = Path::new(object)
@@ -343,7 +442,9 @@ impl Forbidden {
         named
             .map(|c| {
                 let (group, name, bytes) = (c.group, c.name, c.named);
-                format!("named only, not charged, {group}: symbols naming {name}'s types hold {bytes} B")
+                format!(
+                    "named only, not charged, {group}: symbols naming {name}'s types hold {bytes} B"
+                )
             })
             .collect()
     }

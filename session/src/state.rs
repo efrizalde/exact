@@ -477,6 +477,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::TestValue(path) => return Ok(Answer::TestValue(self.read_test_value(&path))),
+            Op::TestMatches { path, comparison } => {
+                return Ok(Answer::TestMatches(
+                    self.require_test()
+                        .and_then(|()| self.engine.test_matches(&path, &comparison)),
+                ));
+            }
             Op::TestFailures => return Ok(Answer::TestFailures(self.test_failures())),
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),

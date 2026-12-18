@@ -1002,7 +1002,7 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(!applier.contains("snapshot.all.filter { set.contains($0) }"));
     assert!(applier.contains("for id in placementIds {"));
     assert!(applier.contains("touched: Set<UInt32>"));
-    assert!(applier.contains("reorderSubviews(in: snapshot, onlyParents: dirtyParentViews)"));
+    assert!(applier.contains("onlyParents: whole ? nil : dirtyParentViews"));
     assert!(applier.contains("includeMacOwners(&set, &placementSet, parent: snapshot.parent,"));
     assert!(applier.contains("placement.insert(aid)"));
     assert!(applier.contains("deferAppScrollOrder(parent, fullDesired)"));
@@ -1011,7 +1011,7 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
         .nth(1)
         .unwrap();
     assert!(order
-        .split("return snapshot.all")
+        .split("for id in snapshot.all")
         .next()
         .unwrap()
         .contains("macScrollDocumentNode(parent)"));

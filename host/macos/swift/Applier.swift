@@ -194,7 +194,6 @@ extension SessionView {
       addGlyphTextTouched(&set, revision)
       addVectorTouched(&set, revision, snapshot)
       includeMacOwners(&set, &placementSet, parent: snapshot.parent, node: snapshot.node)
-      // `O(changed)` incremental touched list — never scan `snapshot.all` (`LLP 1253.000` D1).
       // Inert is published on the ancestor, even when only its children have native views.
       if !inertRoots.isEmpty {
         set.formUnion(snapshot.subtree(inertRoots))
@@ -271,10 +270,10 @@ extension SessionView {
     // Mount and frame strictly `placementIds` (`O(changed)` on incremental revisions; `LLP 1253.000` D1).
     var placedCount = 0
     for id in placementIds {
-      guard let view = views[id], snapshot.node(id) != nil else { continue }
+      guard let view = views[id], let node = snapshot.node(id) else { continue }
       placedCount += 1
       if macosHasDialogs && isExternallyHostedAppDialog(self, id) {
-        updateAppScrollExtent(view, snapshot.scrollExtent(id))
+        updateAppScrollExtent(view, snapshot.scrollExtent(id), revision: revision)
         continue
       }
       let (targetParent, frame, absOrigin) = placement(id, in: snapshot)
@@ -292,10 +291,15 @@ extension SessionView {
         focusTopologyChanged = true
         attachedOrMoved = true
       }
-      updateAppScrollExtent(view, snapshot.scrollExtent(id), paneSize: snapped.size) {
+      updateAppScrollExtent(
+        view, snapshot.scrollExtent(id), revision: revision, paneSize: snapped.size
+      ) {
         if !placedBeforeAttachment && placeMacView(view, snapped, id, snapshot) {
           attachedOrMoved = true
         }
+      }
+      if node.kind == SceneKind.field.rawValue {
+        fieldMaterials.place(view, node, snapshot)
       }
       if let box = view as? SceneBoxView, attachedOrMoved || whole || touched.contains(id) {
         applyAppBoxShadow(box, id, snapshot, self)
@@ -316,20 +320,16 @@ extension SessionView {
       focusTopologyChanged = true
     }
 
-    // Preserve z-order / document sibling order: whole revisions reorder all parents; incremental
-    // revisions reorder strictly `dirtyParentViews` (`LLP 1253.000` D1).
-    if whole {
-      lastApplyReorderParentCount = reorderSubviews(in: snapshot, onlyParents: nil)
-    } else {
-      lastApplyReorderParentCount = reorderSubviews(in: snapshot, onlyParents: dirtyParentViews)
-    }
+    lastApplyReorderParentCount = reorderSubviews(
+      in: snapshot, revision: revision, onlyParents: whole ? nil : dirtyParentViews)
     if macosHasRouter {
       syncEntryVisibility(in: snapshot)
     }
     transitions.apply(self, snapshot)
     fades.apply(self, snapshot, updates)
+    // Reparented subtrees can inherit new command eligibility without changing their own rows.
     syncAppMenuCommands(
-      self, snapshot, revision, whole: whole, changed: touched, removed: removed,
+      self, snapshot, revision, whole: whole, changed: touched.union(resnapRoots), removed: removed,
       reordered: !reorderedParents.isEmpty)
     if macosHasNavChrome {
       syncAppToolbarChrome(
@@ -373,6 +373,7 @@ extension SessionView {
   private func retireView(_ id: UInt32) {
     MacImageResults.reset(self, id: id)
     guard let view = views.removeValue(forKey: id) else { return }
+    fieldMaterials.remove(id)
     retireMacNativeView(view)
     retireMacVideo(view)
     if macosHasMaterial, let box = view as? SceneBoxView {
@@ -636,7 +637,6 @@ extension SessionView {
         spacing: clampInfo.spacing, lineHeight: lh, clamp: effectiveClamp,
         ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace, paint: paint)
       linkText.paint = nil
-      linkText.hasAuthoredPaint = false
       linkText.pointerEventsNone = pointerNone
       linkText.isDisabled = disabled || inert
       linkText.isPressable = pressable
@@ -712,7 +712,6 @@ extension SessionView {
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       box.headerFace = MacHeaderFace()
       box.paint = paint
-      box.hasAuthoredPaint = paint != nil
       box.pointerEventsNone = pointerNone
       box.isDisabled = disabled || inert
       box.isPressable = pressable
@@ -807,13 +806,14 @@ extension SessionView {
     var parent: NSView?
     while at >= 0 {
       let pid = UInt32(at)
+      let pn = snapshot.node(pid)
       if parent == nil, let pv = views[pid] {
         parent = macScrollDocumentContainer(pv) ?? macGlassContent(pv) ?? pv
-      } else if parent == nil, let pn = snapshot.node(pid) {
+      } else if parent == nil, let pn {
         frame.origin.x += CGFloat(pn.x)
         frame.origin.y += CGFloat(pn.y)
       }
-      if let pn = snapshot.node(pid) {
+      if let pn {
         // The sheet's own reserved edges participate in pixel snapping.
         if sheets, routeOwners.pane(pid, pn.generation) != nil {
           let local = routeOwners.localOrigin(pid, pn.generation, pn.frame.origin)
@@ -831,12 +831,12 @@ extension SessionView {
 
   @discardableResult
   private func reorderSubviews(
-    in snapshot: Snapshot, onlyParents: [ObjectIdentifier: NSView]?
+    in snapshot: Snapshot, revision: Revision, onlyParents: [ObjectIdentifier: NSView]?
   ) -> Int {
     var byParent: [ObjectIdentifier: (NSView, [(UInt32, NSView)])] = [:]
     if let onlyParents {
       byParent = onlyParents.compactMapValues { parent in
-        let ordered = orderedDirectChildren(of: parent, in: snapshot)
+        let ordered = orderedDirectChildren(of: parent, in: snapshot, revision: revision)
         return ordered.isEmpty ? nil : (parent, ordered)
       }
     } else {
@@ -869,6 +869,7 @@ extension SessionView {
         for carrier in appOuterShadowCarriers(self, nid) where carrier.superview === parent {
           desired.append(carrier)
         }
+        if let background = fieldMaterials[nid] { desired.append(background) }
         desired.append(v)
       }
       let existingBackdrop = parent.subviews.filter { isAppBackdropSubview($0) }
@@ -903,30 +904,30 @@ extension SessionView {
       }, context: ctx)
   }
 
-  /// Collect direct mounted scene children of `parent` in deterministic document preorder
-  /// without walking `snapshot.all` (`LLP 1253.000` D1).
-  private func orderedDirectChildren(of parent: NSView, in snapshot: Snapshot) -> [(UInt32, NSView)]
-  {
-    if let owner = (parent as? SceneBoxView)?.nodeId ?? macScrollDocumentNode(parent)
+  // The session owns the scene roots. Only layout-only nodes flatten into their parent.
+  private func orderedDirectChildren(
+    of parent: NSView, in snapshot: Snapshot, revision: Revision
+  ) -> [(UInt32, NSView)] {
+    var out: [(UInt32, NSView)] = []
+    func collect(_ id: UInt32) {
+      if let view = views[id] {
+        if view.superview === parent { out.append((id, view)) }
+      } else {
+        for child in snapshot.children(id) { collect(child) }
+      }
+    }
+    if parent === self {
+      for id in revision.children.prefix(Int(revision.header.roots)) { collect(id) }
+    } else if let owner = (parent as? SceneBoxView)?.nodeId ?? macScrollDocumentNode(parent)
       ?? macGlassOwner(parent)
     {
-      var out: [(UInt32, NSView)] = []
-      func collect(_ pid: UInt32) {
-        for cid in snapshot.children(pid) {
-          if let v = views[cid], v.superview === parent {
-            out.append((cid, v))
-          } else if views[cid] == nil {
-            collect(cid)
-          }
-        }
+      for child in snapshot.children(owner) { collect(child) }
+    } else {
+      for id in snapshot.all {
+        if let view = views[id], view.superview === parent { out.append((id, view)) }
       }
-      collect(owner)
-      return out
     }
-    return snapshot.all.compactMap { id in
-      guard let v = views[id], v.superview === parent else { return nil }
-      return (id, v)
-    }
+    return out
   }
 
   func refreshAllAppearances() {

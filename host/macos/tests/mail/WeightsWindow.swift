@@ -63,7 +63,17 @@ extension ExactMacAppDelegate {
     let offer: CGFloat = 93.5
     let font = NSFont.systemFont(ofSize: 13)
     let subject = "Hello Review the next release with the team."
+    let body = String(repeating: "Review 日本語 and العربية. ", count: 4) + subject
+    let paragraph = NSAttributedString(string: body, attributes: [.font: font])
+    for clamp in [0, 2] {
+      guard
+        case .frame(let wrapped) = macTextFit(
+          paragraph, width: offer, clamp: clamp, lineHeight: 16)
+      else { fatalError("discarded the wrapped paragraph after the fit check") }
+      precondition(CTFrameGetStringRange(wrapped).length == paragraph.length)
+    }
     for (text, clamp, mode): (String, Int, SceneKernelWhiteSpace) in [
+      (body, 0, .normal), (body, 2, .normal), (body, 0, .nowrap),
       (subject + "\nOK", 0, .pre), (subject, 0, .nowrap),
       ("العنوان " + subject, 0, .normal), (subject, 0, .normal),
       ("٠١٢\n日本語\nHello", 0, .preline), ("One\tTwo\tThree\nOK", 0, .prewrap),
@@ -119,7 +129,9 @@ extension ExactMacAppDelegate {
           bytes.withUnsafeBufferPointer { buffer in
             withUnsafePointer(to: &run) { r in
               #if TEST_WORKER_ENGINE
-                let measured = worker.measure(.init(start: r, count: 1), para, buffer, Float(offer))
+                let runs = UnsafeBufferPointer(start: r, count: 1)
+                _ = worker.measure(runs, para, buffer, .infinity)
+                let measured = worker.measure(runs, para, buffer, Float(offer))
               #else
                 var measured = ExactSceneMetrics()
                 measureStyledTextMac(

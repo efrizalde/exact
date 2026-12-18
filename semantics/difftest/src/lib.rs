@@ -560,7 +560,7 @@ pub fn expectations_on(
                 let step = steps.get(k).copied().unwrap_or(&[]);
                 let ok = match e {
                     Expect::State(name, comparison, values) => script::state_holds(
-                        crate::state_path::value(plan, step, name),
+                        crate::state_path::resolve(plan, step, name, true),
                         *comparison,
                         values,
                     ),

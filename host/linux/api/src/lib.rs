@@ -24,7 +24,6 @@ pub mod providers;
 pub mod regions;
 #[cfg(feature = "script")]
 pub mod script;
-#[cfg(feature = "transfers")]
 mod transfers;
 pub mod workspace;
 mod world;
@@ -125,8 +124,8 @@ pub enum Provider {
     Documents,
     Regions,
     Plain,
-    #[cfg(feature = "transfers")]
     Transfer,
+    DataTransfer(DataWindow),
     Commands,
     World(World),
     Origin,
@@ -189,7 +188,7 @@ fn presenter_interactions(plan: &Plan, drawing: bool) -> (bool, bool) {
     (motion, commands)
 }
 
-pub use presenter::MotionWindow;
+pub use presenter::{DataWindow, MotionWindow};
 mod presenter;
 
 #[derive(Deserialize)]
@@ -592,15 +591,16 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     #[cfg(feature = "transfers")]
     app.images.photos.check(p)?;
     let presenter = app.provider(p);
-    #[cfg(feature = "transfers")]
     if transfers::requested(p) {
-        if presenter != Provider::Transfer {
-            return Err(
-                "Linux transfers need a self-contained desktop window without gesture bindings"
-                    .into(),
-            );
+        #[cfg(not(feature = "transfers"))]
+        return Err("Linux transfers need a transfer presenter".into());
+        #[cfg(feature = "transfers")]
+        {
+            if !presenter.transfers() {
+                return Err("Linux transfers need a compatible window without gestures".into());
+            }
+            transfers::validate(p)?;
         }
-        transfers::validate(p)?;
     }
     #[cfg(feature = "drawing-activities")]
     let drawing = presenter.has_drawing();
@@ -1028,7 +1028,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                     continue;
                 }
                 #[cfg(feature = "transfers")]
-                if presenter == Provider::Transfer && transfers::property(prop) {
+                if presenter.transfers() && transfers::property(prop) {
                     continue;
                 }
                 if prop == BackgroundMaterial {

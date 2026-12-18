@@ -249,7 +249,7 @@ fn set(
         )));
     }
     if matches!(id, K::Transition | K::LayoutTransition) {
-        let text = value.as_str()?.trim();
+        let text = exact_core_plan::presentation::transition_text(value)?;
         if text != "none" {
             // A layout choice carries its duration; the plan fixed the rest of its timing.
             let seconds = (id == K::LayoutTransition)

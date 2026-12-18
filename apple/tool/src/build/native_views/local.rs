@@ -403,6 +403,10 @@ enum Composition<'a> {
 }
 
 impl Packages {
+    pub(in crate::build) fn has_module(&self, name: &str) -> bool {
+        self.providers.iter().any(|p| p.module == name)
+    }
+
     /// Publish a fixed registration surface even when the sample app does not use every entry.
     pub(in crate::build) fn enable_installed_abi(&mut self) {
         self.installed_abi = true;

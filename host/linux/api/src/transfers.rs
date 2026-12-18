@@ -35,6 +35,7 @@ pub(super) fn property(prop: PropId) -> bool {
     )
 }
 
+#[cfg(feature = "transfers")]
 fn local_type(name: &str) -> bool {
     name.strip_prefix("x-exact/").is_some_and(|suffix| {
         !suffix.is_empty()
@@ -44,6 +45,7 @@ fn local_type(name: &str) -> bool {
     })
 }
 
+#[cfg(feature = "transfers")]
 pub(super) fn validate(p: &Plan) -> Result<(), String> {
     use PropId::*;
     let mut offer = false;

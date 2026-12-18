@@ -558,16 +558,24 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.owner.regions && hooks.window_host {
         out.push_str("@MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }\n");
     }
-    if hooks.owner.owner_keyboard && hooks.window_host {
+    if owner && hooks.window_host {
         out.push_str(
-            r#"@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
-@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
-  reportSearchKeyboards(view)
+            r#"@MainActor func refreshMountedOwners(_ view: SessionView) {
   for controller in view.controllers.values {
     if let content = controller.viewIfLoaded as? SceneContent, content.window != nil {
       view.scheduleOwnerReport(content)
     }
   }
+}
+"#,
+        );
+    }
+    if hooks.owner.owner_keyboard && hooks.window_host {
+        out.push_str(
+            r#"@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
+@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
+  reportSearchKeyboards(view)
+  refreshMountedOwners(view)
 }
 "#,
         );

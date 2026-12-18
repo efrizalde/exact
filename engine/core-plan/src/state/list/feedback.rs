@@ -90,6 +90,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         WindowReader::new(self.state.as_ref())
     }
 
+    pub(in crate::state) fn unnamed_windows(&self) -> Option<WindowReader<'_>> {
+        let windows = self.window_reader()?;
+        let region = self.state.as_ref()?.region.as_ref()?;
+        let p = &self.plan;
+        // A row can mount a different arm later. Look for declarations,
+        // including descendants of a component or a slot fill.
+        let named = region.row_names.get_or_init(|| {
+            p.nodes.iter().any(|n| {
+                n.bindings.iter().any(|id| {
+                    let b = p.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == crate::vocab::PropId::TestId as u16
+                }) && core::iter::successors(Some(n), |a| a.parent.map(|id| p.node(id)))
+                    .any(|a| a.arm.is_some())
+            })
+        });
+        (!named).then_some(windows)
+    }
+
     pub(super) fn list(&self, id: SlotId) -> Option<&List> {
         self.window_reader()?.get(id).map(|(list, _)| list)
     }
@@ -630,6 +649,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 next.observed_offset = (next.offset + leading).max(0.);
             }
             next.port = Some((height, width, body));
+            next.retain_at_bottom =
+                step.abs() < 1. && old.port == next.port && old.retain_at_bottom;
             if shift_at_edges && height > 0. {
                 // A first clip movement can exceed a viewport before the worker
                 // replies. Borrow an eighth of the clipped buffer at an opening
@@ -824,7 +845,27 @@ impl List {
     pub(super) fn row_window(&self, index: &SizeIndex, height: f64) -> Result<Window, IndexError> {
         let window = |lead| index.window_led(self.offset, height, lead, [None, None]);
         let Some(jump) = self.jump_buffer else {
-            return window(self.lead_mult.map(|multiple| height * multiple));
+            let lead = self.lead_mult.map(|multiple| height * multiple);
+            if self.retain_at_bottom {
+                // Spend only the part of the viewport and lead occupied by
+                // padding. Count whole positive rows to avoid rounding into
+                // an extra row or filling a gap after measurement.
+                let clipped =
+                    (self.offset + height + lead[1] - index.total_height()).min(index.trailing());
+                if clipped > 0. {
+                    let held = window([lead[0] + clipped, lead[1]])?;
+                    if held
+                        .segments
+                        .iter()
+                        .cloned()
+                        .flatten()
+                        .eq(self.mounted_row_indices())
+                    {
+                        return Ok(held);
+                    }
+                }
+            }
+            return window(lead);
         };
         let compact = [height * 0.25, height * 0.35];
         if matches!(jump, JumpBuffer::Fixed) {
@@ -1041,6 +1082,8 @@ impl List {
                 }
             }
             lead[ahead] = lead[ahead].min(4.2 - lead[back]);
+            self.retain_at_bottom =
+                index.trailing() > 0. && lead[1] <= 1. && start + h * (1. + lead[1]) > total;
             return;
         }
         // Spend the clipped part of the buffer on rows already mounted
