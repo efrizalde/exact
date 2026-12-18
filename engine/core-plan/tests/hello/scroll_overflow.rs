@@ -883,3 +883,27 @@ fn bound_scroll_overflow_keeps_invalid_literals_out_of_the_computed_path() {
         ));
     }
 }
+
+#[test]
+fn only_uikit_presents_authored_snap_stops() {
+    use exact_core_plan::AdmissionHost::*;
+    let plan = compile(
+        r#"component App:
+  view:
+    scroll height=100 scroll-snap-type="x mandatory":
+      view scroll-snap-align="start" scroll-snap-stop="always"
+"#,
+    );
+    for host in [UIKit, AppKit, AndroidCanvas, Gtk, Portable] {
+        let report = exact_core_link::DYNAMIC
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        let expected = (host != UIKit).then_some(&1);
+        assert_eq!(
+            report.missing.get("style.scroll_snap_stop"),
+            expected,
+            "{:?}",
+            report.missing
+        );
+    }
+}

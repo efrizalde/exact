@@ -867,7 +867,7 @@ mod rows {
         port: Option<(u32, u8, [f32; 2])>,
         sides: &mut Sides,
     ) {
-        let (x, y, mandatory) = exact_core::style_ir::literal::scroll_snap_type_axes(snap & 0x0f);
+        let (x, y, mandatory) = exact_core::style_ir::literal::scroll_snap_type_axes(snap);
         if x || y {
             let [top, right, bottom, left] =
                 super::scroll_edges(core, slot, false).map(|v| v as f32 / 64.);
@@ -906,11 +906,7 @@ mod rows {
             let row = exact_scene::SnapArea::new(
                 node,
                 owner,
-                u32::from(matches!(
-                    core.computed_style(slot).and_then(|style| style
-                        .extension(exact_core::style_ir::StylePropId::SCROLL_SNAP_STOP)),
-                    Some(exact_core::style_ir::StyleValue::Keyword(1))
-                )),
+                u32::from(snap & exact_core::style_ir::literal::SNAP_STOP_ALWAYS != 0),
                 x_align,
                 y_align,
                 dx - left,

@@ -693,8 +693,11 @@ fn aspect_ratio(css: &str) -> Option<super::StyleValue> {
     }
 }
 
-/// `(snap_x, snap_y, mandatory)` for a packed `ScrollSnapType` discriminant `0..=6`.
+pub const SNAP_STOP_ALWAYS: u8 = 1 << 3;
+
+/// `(snap_x, snap_y, mandatory)` from the type bits of the packed snap state.
 pub fn scroll_snap_type_axes(code: u8) -> (bool, bool, bool) {
+    let code = code & 7;
     (
         matches!(code, 1 | 3 | 4 | 6),
         matches!(code, 2 | 3 | 5 | 6),

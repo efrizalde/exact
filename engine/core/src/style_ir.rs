@@ -102,7 +102,11 @@ impl StylePropId {
     pub const TEXT_BOX_EDGE: Self = Self(86);
     pub const FIELD_SIZING: Self = Self(87);
     pub const SCROLL_SNAP_STOP: Self = Self(90);
-    const LAST: Self = Self::SCROLL_SNAP_STOP;
+    const LAST: Self = if cfg!(any(not(exact_core_product), exact_button_metrics)) {
+        Self::BUTTON_STYLE
+    } else {
+        Self::FIELD_SIZING
+    };
     pub fn font_math(self) -> bool {
         matches!(self, Self::FONT_SIZE | Self::LINE_HEIGHT)
     }
@@ -544,7 +548,10 @@ impl StyleRule {
 }
 impl StylePropId {
     fn validate_operand(self, operand: StyleOperand) -> Result<(), CoreFault> {
-        if !(Self::WIDTH.0..=Self::LAST.0).contains(&self.0) && self.0 < 0x8000 {
+        if !(Self::WIDTH.0..=Self::LAST.0).contains(&self.0)
+            && self != Self::SCROLL_SNAP_STOP
+            && self.0 < 0x8000
+        {
             return Err(MalformedStyle);
         }
         let value = match operand {
@@ -1144,17 +1151,17 @@ impl ComputedStyle {
         &self.tokens[..self.tokens.partition_point(|(id, _)| *id < 0x8000)]
     }
 
-    /// Packed scroll-snap state: low nibble `ScrollSnapType` (0..=6), high nibble `ScrollSnapAlign` (0..=15).
+    /// Track stop changes even when the alignment and frame stay fixed.
     pub fn snap(&self) -> u8 {
-        let ty = match self.extension(StylePropId::SCROLL_SNAP_TYPE) {
-            Some(StyleValue::Keyword(k)) => k as u8 & 0x0f,
+        let keyword = |id| match self.extension(id) {
+            Some(StyleValue::Keyword(k)) => k as u8,
             _ => 0,
         };
-        let align = match self.extension(StylePropId::SCROLL_SNAP_ALIGN) {
-            Some(StyleValue::Keyword(k)) => k as u8 & 0x0f,
-            _ => 0,
-        };
-        ty | (align << 4)
+        let align = keyword(StylePropId::SCROLL_SNAP_ALIGN);
+        let stop = align != 0 && keyword(StylePropId::SCROLL_SNAP_STOP) == 1;
+        keyword(StylePropId::SCROLL_SNAP_TYPE)
+            | (u8::from(stop) * literal::SNAP_STOP_ALWAYS)
+            | (align << 4)
     }
 
     /// Authored CSS `aspect-ratio` (`(auto, ratio)`). Initial value is `(true, None)`.

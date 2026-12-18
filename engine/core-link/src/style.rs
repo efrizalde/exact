@@ -414,6 +414,7 @@ fn set(
                 | K::PointerEvents
                 | K::ScrollbarWidth
                 | K::ScrollSnapType
+                | K::ScrollSnapStop
                 | K::ScrollSnapAlign
                 | K::AspectRatio
                 | K::LetterSpacing
@@ -536,25 +537,18 @@ fn set(
             },
             _ => return None,
         },
-        K::PointerEvents
-        | K::ScrollbarWidth
-        | K::ScrollSnapType
-        | K::ScrollSnapStop
-        | K::ScrollSnapAlign => {
-            use exact_core::style_ir::literal;
+        K::PointerEvents => match patch.get(id) {
+            RowValue::Enum(word @ ("auto" | "none")) => {
+                StyleValue::Keyword(u16::from(word == "auto"))
+            }
+            _ => return None,
+        },
+        K::ScrollbarWidth | K::ScrollSnapType | K::ScrollSnapStop | K::ScrollSnapAlign => {
+            use exact_core::style_ir::literal::{value_in, Literal};
             let RowValue::Enum(word) = patch.get(id) else {
                 return None;
             };
-            StyleValue::Keyword(match id {
-                K::PointerEvents if matches!(word, "auto" | "none") => u16::from(word == "auto"),
-                K::ScrollbarWidth => literal::scrollbar_width(word)?,
-                K::ScrollSnapType => literal::scroll_snap_type(word)?,
-                K::ScrollSnapStop if matches!(word, "normal" | "always") => {
-                    u16::from(word == "always")
-                }
-                K::ScrollSnapAlign => literal::scroll_snap_align(word)?,
-                _ => return None,
-            })
+            value_in(super::style_operand(id)?, Literal::Str(word), None)?
         }
         K::AspectRatio => {
             use exact_core::style_ir::{

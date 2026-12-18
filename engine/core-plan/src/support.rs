@@ -116,6 +116,7 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
     match key {
         "style.transition" if !apple => Some(Metadata),
         "style.field_sizing" if !apple => None,
+        "style.scroll_snap_stop" if !uikit => None,
         "style.resize" if host != crate::AdmissionHost::AppKit => None,
         "style.background_image" if !apple => None,
         "style.layout_transition" | "style.rotate" | "style.rotate_axis"
