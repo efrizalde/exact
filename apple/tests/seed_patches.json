@@ -2370,8 +2370,8 @@
       "file": "Typography.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "        built.merge(textDecoration(dec)) { _, new in new }\n        if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }\n",
-      "replace": "        built.merge(textDecoration(dec)) { _, new in new }\n        if dropUL { built[.underlineStyle] = 0 }\n        if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }\n"
+      "find": "      attributes?.merge(textDecoration(dec)) { _, new in new }\n      if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }\n",
+      "replace": "      attributes?.merge(textDecoration(dec)) { _, new in new }\n      if dropUL { attributes?[.underlineStyle] = 0 }\n      if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }\n"
     },
     {
       "file": "Typography.swift",
