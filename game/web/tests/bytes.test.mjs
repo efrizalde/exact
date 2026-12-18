@@ -797,6 +797,11 @@ describe('stable delivery name checking through the build path', () => {
       const wasm = await readFile(join(dir, 'fixture.wasm'));
       await checkColumns('stable', join(dir, 'check/probes.wasm'));
       assert(Object.values(names).includes('Glow'), 'Glow is owned by the drift sidecar');
+      assert(Object.values(names).includes('Receipt'), 'the resource stays in the sidecar');
+      assert.throws(
+        () => assertNoNames(Buffer.concat([wasm, Buffer.from('\0Receipt\0')]), names, driftHeldStable),
+        /holds names the sidecar owns: .*Receipt/,
+      );
       assert.throws(
         () => assertNoNames(wasm, names, [...driftHeldStable, 'Glow']),
         /against the list/,

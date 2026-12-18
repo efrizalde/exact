@@ -13,6 +13,6 @@ export default {
   // As Drift's; stable also keeps the sound's own type names. Each only falls.
   namesHeld: {
     nightly: ['Args', 'Entity', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Sprite', 'Tint', 'Vec2', 'Vec3'],
-    stable: ['Args', 'Entity', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Sprite', 'Tint', 'Vec2', 'Vec3', 'Wind', 'WorldPose'],
+    stable: ['Args', 'Entity', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Sprite', 'Tint', 'Vec2', 'Vec3', 'WorldPose'],
   },
 };

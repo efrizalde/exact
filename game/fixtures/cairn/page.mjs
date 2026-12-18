@@ -14,7 +14,7 @@ export default {
   // Each only falls.
   namesHeld: {
     nightly: ['Args', 'Began', 'Ended', 'Entity', 'Entry', 'PagedMap', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec3', 'exact.physics.convex_hull_3d', 'exact.physics.tri_mesh_3d'],
-    stable: ['Args', 'Began', 'Cairn', 'Ended', 'Entity', 'Entry', 'None', 'PagedMap', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec3', 'WorldPose',
+    stable: ['Args', 'Began', 'Ended', 'Entity', 'Entry', 'None', 'PagedMap', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec3', 'WorldPose',
       'exact.physics.convex_hull_3d', 'exact.physics.tri_mesh_3d'],
   },
   // On stable the physics' and the spatial index's sorts are still linked; each only falls.

@@ -14,7 +14,7 @@ export default {
   refusals: { file: 'src/refusal.rs', count: 2, marker: 'use 1 for the normal field' },
   namesHeld: {
     nightly: ['Args', 'Emit', 'Entity', 'Number', 'Pose', 'Quat', 'Shape', 'Sprite', 'Text', 'Vec2', 'Vec3', 'Vignette', 'WorldPose'],
-    stable: ['Args', 'Emit', 'Entity', 'None', 'Number', 'Pose', 'Quat', 'Round', 'Shape', 'Sprite', 'Text', 'Vec2', 'Vec3', 'Vignette', 'WorldPose'],
+    stable: ['Args', 'Emit', 'Entity', 'None', 'Number', 'Pose', 'Quat', 'Shape', 'Sprite', 'Text', 'Vec2', 'Vec3', 'Vignette', 'WorldPose'],
   },
   // Stable links slice sorts from the prebuilt standard library. Float formatting is capped separately.
   allowances: { stable: { sort: 21_884, float: 20_694 } },

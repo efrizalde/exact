@@ -13,7 +13,7 @@ export default {
   // contact phases the collision's refusal names; stable also keeps panic messages' type names. Each only falls.
   namesHeld: {
     nightly: ['Args', 'Began', 'Ended', 'Entity', 'Entry', 'PagedMap', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec2', 'Vec3'],
-    stable: ['Args', 'Began', 'Ended', 'Entity', 'Entry', 'None', 'PagedMap', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec2', 'Vec3', 'Wharf', 'WorldPose'],
+    stable: ['Args', 'Began', 'Ended', 'Entity', 'Entry', 'None', 'PagedMap', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec2', 'Vec3', 'WorldPose'],
   },
   // On stable the physics' and the spatial index's sorts are still linked; each only falls.
   allowances: { stable: { sort: 54_407 } },

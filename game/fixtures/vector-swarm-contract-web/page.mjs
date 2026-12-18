@@ -13,7 +13,7 @@ export default {
   keys: {},
   namesHeld: {
     nightly: ['Args', 'Drone', 'Entity', 'Pose', 'Quat', 'Sprite', 'Vec3'],
-    stable: ['ArenaState', 'Args', 'Drone', 'Entity', 'Pose', 'Quat', 'Sprite', 'Vec3', 'WorldPose'],
+    stable: ['Args', 'Drone', 'Entity', 'Pose', 'Quat', 'Sprite', 'Vec3', 'WorldPose'],
   },
   allowances: {
     stable: { sort: 30_000, float: 26_000 },

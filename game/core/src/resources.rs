@@ -1,6 +1,6 @@
 //! Saved resources share references across checkpoints and copy on their first marking write.
 
-use crate::data::{Hasher, Writer};
+use crate::data::{shown, Hasher, Writer};
 #[cfg(debug_assertions)]
 use crate::registry::ContentFault;
 use crate::registry::{Resource, Schema};
@@ -114,12 +114,7 @@ impl Resources {
     }
 
     pub(crate) fn slot_index<R: Resource>(&self) -> usize {
-        exact_game_store::listed_slot(
-            &self.bases,
-            R::LIST,
-            R::INDEX,
-            exact_game_data::shown(type_name::<R>()),
-        )
+        exact_game_store::listed_slot(&self.bases, R::LIST, R::INDEX, shown(type_name::<R>()))
     }
 
     fn slot<R: Resource>(&self) -> &Slot {
@@ -132,7 +127,7 @@ impl Resources {
         let value = slot.value.try_borrow().unwrap_or_else(|_| {
             panic!(
                 "the resource `{}` is being written, so it cannot be read",
-                type_name::<R>()
+                shown(type_name::<R>())
             )
         });
         Res(CellRef::map(value, |value| {
@@ -151,7 +146,7 @@ impl Resources {
         let value = slot.value.try_borrow().unwrap_or_else(|_| {
             panic!(
                 "the resource `{}` is being written, so it cannot be read",
-                type_name::<R>()
+                shown(type_name::<R>())
             )
         });
         let value = CellRef::filter_map(value, |value| value.as_ref()).ok()?;
@@ -165,13 +160,13 @@ impl Resources {
 
     #[track_caller]
     pub fn get_mut<'w, R: Resource>(&'w self, store: &'w Store) -> ResMut<'w, R> {
-        assert!(!store.frozen(), "the resource `{}` cannot be written here: the world is read-only in `present` and `view`; change saved state in `tick`", type_name::<R>());
+        assert!(!store.frozen(), "the resource `{}` cannot be written here: the world is read-only in `present` and `view`; change saved state in `tick`", shown(type_name::<R>()));
         let slot = self.slot::<R>();
         assert!(!slot.content, "the content resource `{}` is immutable; change the content the game is built with, not the running world", slot.name);
         let value = slot.value.try_borrow_mut().unwrap_or_else(|_| {
             panic!(
                 "the resource `{}` is borrowed, so it cannot be written",
-                type_name::<R>()
+                shown(type_name::<R>())
             )
         });
         if value.is_none() {
@@ -366,7 +361,7 @@ impl Resources {
 fn unset<R>() -> ! {
     panic!(
         "the resource `{}` is not set; `insert_resource` it in `setup`",
-        type_name::<R>()
+        shown(type_name::<R>())
     )
 }
 

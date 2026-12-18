@@ -8,6 +8,6 @@ export default {
   keys: { KeyD: 'move', ArrowRight: 'move', Space: 'button-only' },
   namesHeld: {
     nightly: ['Args', 'Entity', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec3'],
-    stable: ['Args', 'Counter', 'Entity', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec3', 'WorldPose'],
+    stable: ['Args', 'Entity', 'Pose', 'Quat', 'Shape', 'Sprite', 'Vec3', 'WorldPose'],
   },
 };
