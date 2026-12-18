@@ -114,6 +114,8 @@ pub(super) enum Background {
 
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(feature = "origin")]
+    pub refusal: Option<Box<origin::startup::Prompt>>,
     #[cfg(feature = "signed-live")]
     pub step: Step,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -1092,6 +1094,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 *serial = receipt.id;
                 receipt.hold = hold.take();
                 let frame = Frame {
+                    #[cfg(feature = "origin")]
+                    refusal: None,
                     #[cfg(feature = "signed-live")]
                     step,
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]

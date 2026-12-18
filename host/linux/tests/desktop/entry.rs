@@ -188,3 +188,28 @@ fn seeded_large_package_reports_the_package_error_first() {
     assert_eq!(run(Err("package".into())), Err("package".into()));
     assert_eq!(run(Ok(42)), Err("display".into()));
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_window_measures_the_theme_unless_only_boxes_are_possible() {
+    use super::super::{text, Options};
+
+    let row = text::theme_row(false);
+    assert!(row > 0.);
+    for (child, expected) in [
+        ("view(width=10, height=10)", 0.),
+        (r#"text("Ready")"#, row),
+        (r#"input(aria-label="Title", bind=title)"#, row),
+        (r#"image "symbol:home""#, row),
+        ("if title != \"\":\n        text(title)", row),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state title = \"\"\n  view:\n    column:\n      {child}\n"
+        ))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let app = api::describe(dir.path(), &plan, false).unwrap();
+        let options = Options::single(&app, &plan, LaunchUrl::default(), false);
+        assert_eq!(text::theme_row(options.boxes_only), expected, "{child}");
+    }
+}

@@ -170,7 +170,16 @@ fn no_app_is_refused_by_name() {
     assert_eq!(envelope["findings"][0]["id"], "session.no-app");
 }
 
-/// Removing the action guard releases a PATCH even though the field still looks empty.
+const SAVE_GUARD: &str = "isOpen && (hasDraft || loaded)";
+
+fn set_save_guard(app: &Path, guard: &str) {
+    let path = app.join("app.contract");
+    let source = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(source.matches(SAVE_GUARD).count(), 1, "expected one Notes save guard");
+    std::fs::write(path, source.replace(SAVE_GUARD, guard)).unwrap();
+}
+
+/// An unconditional save releases a PATCH even though the field still looks empty.
 #[test]
 fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {
     let copy = Copy::of("../../apps/notes", "save");
@@ -184,15 +193,7 @@ fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {
     assert_eq!(missed["result"]["properties"][0]["verdict"], "unknown", "{missed}");
     std::fs::write(&test, source).unwrap();
 
-    let app = copy.0.join("app.contract");
-    let src = std::fs::read_to_string(&app).unwrap();
-    let (before, save) = src.split_once("  action save\n").unwrap();
-    let (_, view) = save.split_once("  view\n").unwrap();
-    std::fs::write(
-        app,
-        format!("{before}  action save\n    send saved = rename(openId, title)\n  view\n{view}"),
-    )
-    .unwrap();
+    set_save_guard(&copy.0, "true");
     let envelope = run(&copy.0, &["verify"]);
     let property = &envelope["result"]["properties"][0];
     assert_eq!(envelope["exit_code"], 1, "{envelope}");
@@ -229,11 +230,7 @@ fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
     assert_eq!(bounded[2]["verdict"], "unknown");
     assert!(bounded[2]["obligation"].as_str().unwrap().contains("depth 3 and 4 states"));
 
-    let source = app.0.join("app.contract");
-    let good = std::fs::read_to_string(&source).unwrap();
-    let guard = "if isOpen && (hasDraft || loaded)";
-    assert!(good.contains(guard));
-    std::fs::write(source, good.replace(guard, &format!("{guard} && title != \"\""))).unwrap();
+    set_save_guard(&app.0, &format!("{SAVE_GUARD} && title != \"\""));
     let envelope = run(&app.0, &["verify"]);
     let properties = envelope["result"]["properties"].as_array().unwrap();
     let verdicts: Vec<_> = properties.iter().map(|p| p["verdict"].as_str().unwrap()).collect();

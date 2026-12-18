@@ -28,6 +28,7 @@ pub use exact_plan_kernel_helpers::{
 };
 
 use exact_core_engine::{Capability as EngineCapability, CoreEngine, DevStyleSnapshot, HostInputs};
+use exact_core_plan::native_tables::NativeTables;
 use exact_engine_api::{
     CallFailure, CallFailureKind, Calls, Engine, Measurement, Metrics, Reply as EngineReply,
     StyledPlatform, Ticket, Verdict, Viewport as EngineViewport,
@@ -71,8 +72,18 @@ pub fn from_plan_viewport(
     session: u64,
     viewport: EngineViewport,
 ) -> Result<CoreEngine, String> {
+    build_engine(plan, session, viewport, None)
+}
+
+fn build_engine(
+    plan: Plan,
+    session: u64,
+    viewport: EngineViewport,
+    native: Option<&'static NativeTables>,
+) -> Result<CoreEngine, String> {
     let column = exact_kernel_style::style::metrics::column();
     let mut links = exact_core_link::dynamic(column);
+    links.native = native.or(links.native);
     links.property_mask = (links.property_mask & !exact_core_plan::TABS)
         | exact_core_plan::tabs(&plan)
         | exact_core_plan::IMAGES
@@ -459,7 +470,17 @@ impl<D: DataSource> Runner<D> {
         viewport: AnalysisViewport,
         url: &str,
     ) -> Result<Self, String> {
-        Self::boot_internal(plan, data, viewport, url, None, Vec::new())
+        Self::boot_internal(plan, data, viewport, url, None, Vec::new(), None)
+    }
+
+    pub fn boot_native(
+        plan: Plan,
+        data: D,
+        viewport: AnalysisViewport,
+        url: &str,
+        native: &'static NativeTables,
+    ) -> Result<Self, String> {
+        Self::boot_internal(plan, data, viewport, url, None, Vec::new(), Some(native))
     }
 
     pub fn boot_stored(
@@ -470,7 +491,7 @@ impl<D: DataSource> Runner<D> {
         viewport: AnalysisViewport,
         url: &str,
     ) -> Result<Self, String> {
-        Self::boot_internal(plan, data, viewport, url, None, store_entries)
+        Self::boot_internal(plan, data, viewport, url, None, store_entries, None)
     }
 
     pub fn boot_carrying(
@@ -488,6 +509,7 @@ impl<D: DataSource> Runner<D> {
             url,
             carried.router.clone(),
             carried.store.clone(),
+            None,
         )
     }
 
@@ -498,6 +520,7 @@ impl<D: DataSource> Runner<D> {
         url: &str,
         carried_router: Option<Router>,
         store_entries: Vec<(String, Vec<u8>)>,
+        native: Option<&'static NativeTables>,
     ) -> Result<Self, String> {
         let vp = EngineViewport {
             width: viewport.width as f32,
@@ -508,7 +531,7 @@ impl<D: DataSource> Runner<D> {
         // accepts it, so a refused candidate leaves the live session intact.
         let roles = roles::Installed::new(roles::Roles::new(bridge::role_overrides(&plan)));
         let _scope = roles::bind(roles.roles());
-        let mut engine = from_plan_viewport(plan, 1, vp)?;
+        let mut engine = build_engine(plan, 1, vp, native)?;
         engine.open(url).map_err(|e| format!("{e:?}"))?;
         if let Some(router) = carried_router {
             let v = engine.set_committed_router(router);

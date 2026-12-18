@@ -2,7 +2,7 @@
 use super::*;
 use exact_plan::collection::{Admission, CollectionPlan, ORIGIN};
 
-fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
+pub fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
     let envelope =
         CollectionPlan::decode_with_account(bytes, Admission::Open, CollectionPlan::decode)
             .map_err(|e| format!("unsupported Linux collection: {e}"))?;

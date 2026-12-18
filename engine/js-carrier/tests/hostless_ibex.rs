@@ -3,9 +3,8 @@ use exact_engine_api::{
 };
 use exact_engine_carrier::{Asked, Heard};
 use exact_engine_js_carrier::{start_app, start_collection_app, Carrier, Counts, Options};
-use exact_js_api::{EngineConfig, JsEngine};
+use exact_js_api::{BytecodeFormat, CompiledModule, EngineConfig, JsEngine};
 use exact_js_ibex::IbexEngine;
-use exact_js_ibex_compile::{compile_bundle, BundleInput};
 use exact_js_ts_build::{build_with_default_tools, BuildMode, BuildRequest};
 use exact_plan::Value;
 use exact_session::{
@@ -1035,11 +1034,11 @@ fn seeded_reusing_a_retired_runtime_is_refused() {
             mode: MODES[0],
         })
         .unwrap();
-        let clause = bundle.bundle_mjs.export().unwrap();
-        let input =
-            BundleInput::admit(&bundle.bundle_mjs, clause.range.clone(), &clause.bindings).unwrap();
-        let bytecode =
-            compile_bundle("app.bundle.mjs", &input, bundle.manifest.export_range).unwrap();
+        let bytecode = CompiledModule {
+            name: "app.ibc".into(),
+            format: BytecodeFormat::Ibex,
+            bytes: exact_js_ts_build::compile_to_ibc(&bundle).unwrap(),
+        };
         let why = containment(&[fault], |mode| {
             let result = engine.call_stateless(&bytecode, "compute", &[Value::str(mode)], None);
             Reply::Called(

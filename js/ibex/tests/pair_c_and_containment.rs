@@ -4,6 +4,7 @@
 use exact_engine_api::{Call, Reply};
 use exact_js_api::{
     BytecodeFormat, CallSignature, EngineConfig, JsEngine, RuntimeFault, StatelessDispatcher,
+    StatelessGrants,
 };
 use exact_js_ibex::{IbexEngine, IbexRuntime};
 use exact_js_ibex_compile::compile_module;
@@ -30,7 +31,8 @@ fn pair_c_realm_template_20_call_burst_has_zero_cross_call_leakage() {
         }
         "#,
     )
-    .expect("compiles TS to .ibc");
+    .expect("compiles TS to .ibc")
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     assert_eq!(module.format, BytecodeFormat::Ibex);
 
     let sig = CallSignature {
@@ -96,7 +98,8 @@ fn init_time_host_cap_invocation_falls_back_cleanly_to_fresh_eval() {
         }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let sig = CallSignature {
         args: vec![],
         result: Some(Shape::String),
@@ -255,7 +258,8 @@ fn containment_oom_timeout_retirement_and_stateless_dispatcher_replacement() {
         }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
 
     let tight = EngineConfig {
         memory_limit_bytes: 8 * 1024 * 1024,
@@ -389,7 +393,8 @@ fn seeded_math_random_uses_session_crypto_and_counts_entropy() {
         }
         "#,
     )
-    .expect("compile rng");
+    .expect("compile rng")
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let sig = CallSignature {
         args: vec![],
         result: Some(Shape::Number),
@@ -467,7 +472,8 @@ fn seeded_math_random_uses_session_crypto_and_counts_entropy() {
         export function getToken(): number { return token; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let mut init_eng = IbexEngine::new(EngineConfig {
         agent_seed: Some(42),
         ..EngineConfig::default()
@@ -577,7 +583,8 @@ fn top_level_date_now_and_microtask_or_throwing_random_fall_back_to_fresh_eval()
         export function get(): number { return t0; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CLOCK);
     let mut clock_eng = IbexEngine::new(EngineConfig::default()).unwrap();
     let r1 = clock_eng
         .call_stateless(&clock_mod, "get", &[], None)
@@ -610,7 +617,8 @@ fn top_level_date_now_and_microtask_or_throwing_random_fall_back_to_fresh_eval()
         export function get(): number { return token; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let mut micro_eng = IbexEngine::new(EngineConfig {
         agent_seed: Some(12345),
         ..EngineConfig::default()
@@ -635,7 +643,8 @@ fn top_level_date_now_and_microtask_or_throwing_random_fall_back_to_fresh_eval()
         export function get(): number { return t; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let mut throw_eng = IbexEngine::new(EngineConfig {
         agent_seed: Some(98765),
         ..EngineConfig::default()
@@ -740,7 +749,8 @@ fn detached_buffer_oom_retires_vm_and_drops_live_vm_on_template_and_fresh_paths(
         export function inspect(buf: ArrayBuffer): number { return buf.byteLength + seed; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let cfg = EngineConfig {
         memory_limit_bytes: 4 * 1024 * 1024,
         ..EngineConfig::default()
@@ -908,7 +918,8 @@ fn set_fixed_now_ms_invalidates_template_and_probes_fixed_clock_init() {
         export function age(): number { return Date.now() - t0; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CLOCK);
     let mut engine = IbexEngine::new(EngineConfig::default())
         .unwrap()
         .with_fixed_now_ms(1_000);
@@ -944,7 +955,8 @@ fn set_fixed_now_ms_invalidates_template_and_probes_fixed_clock_init() {
         "pure_clock.ts",
         "export function now(): number { return Date.now(); }",
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CLOCK);
     let mut eng2 = IbexEngine::new(EngineConfig::default())
         .unwrap()
         .with_fixed_now_ms(1_000);
@@ -973,7 +985,8 @@ fn init_rng_probe_is_nonzero() {
         export function val(): number { return u; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let mut rng_eng = IbexEngine::new(EngineConfig {
         agent_seed: Some(99),
         runaway_timeout_ms: 1_000,
@@ -1060,7 +1073,8 @@ fn global_print_is_removed_and_cannot_bypass_console_cap() {
         export function kind(): string { return typeof (globalThis as any).print; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
     let out = engine.call_stateless(&tmpl_mod, "kind", &[], None).unwrap();
     assert_eq!(
@@ -1196,7 +1210,8 @@ fn seeded_math_random_uses_session_crypto_and_disqualifies_top_level_template() 
         }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
 
     let cfg_a = EngineConfig {
         agent_seed: Some(0x5eed_cafe_1234),
@@ -1243,7 +1258,8 @@ fn seeded_math_random_uses_session_crypto_and_disqualifies_top_level_template() 
         export function readBoot(): number { return boot; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CRYPTO_RANDOM);
     let mut top_eng = IbexEngine::new(EngineConfig {
         agent_seed: Some(42),
         ..EngineConfig::default()

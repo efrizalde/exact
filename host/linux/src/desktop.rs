@@ -900,6 +900,7 @@ struct Options {
     photos: api::photos::Photos,
     entry: LaunchUrl,
     system_titlebar: bool,
+    boxes_only: bool,
     #[cfg(feature = "signed-updates")]
     witness: Option<updates::Witness>,
     #[cfg(feature = "signed-live")]
@@ -969,6 +970,13 @@ impl Options {
             #[cfg(feature = "transfers")]
             photos: app.images.photos.clone(),
             system_titlebar: entry::system_titlebar(plan),
+            boxes_only: plan.nodes.iter().all(|node| {
+                use exact_schema::NodeType;
+                matches!(
+                    NodeType::from_wire(node.node_type),
+                    Some(NodeType::View | NodeType::ScrollView)
+                )
+            }),
             drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
             #[cfg(feature = "commands")]
             commands: (provider.base() == api::Provider::Commands || provider.data_commands())
@@ -994,6 +1002,7 @@ async fn session(
         photos,
         entry,
         system_titlebar,
+        boxes_only,
         #[cfg(feature = "signed-updates")]
         witness,
         #[cfg(feature = "signed-live")]
@@ -1172,13 +1181,8 @@ async fn session(
         let _ = close.unbounded_send(Ok(()));
         glib::Propagation::Stop
     });
-    let vertical = gtk4::Orientation::Vertical;
-    let row = Button::with_label("M")
-        .measure(vertical, -1)
-        .0
-        .max(Entry::new().measure(vertical, -1).0);
     let font = text::Font {
-        row: row as f32,
+        row: text::theme_row(boxes_only),
         round: window.pango_context().is_round_glyph_positions(),
         description: window
             .pango_context()
@@ -1323,6 +1327,8 @@ async fn session(
             }
         }
     });
+    #[cfg(feature = "origin")]
+    let mut dismissed = None;
     let mut result = loop {
         let next = select(closed.next(), frames.next());
         #[cfg(feature = "providers")]
@@ -1332,6 +1338,22 @@ async fn session(
         };
         #[cfg(not(feature = "providers"))]
         let event = next.await;
+        #[cfg(feature = "origin")]
+        if let Either::Right((
+            Some(Ok(Frame {
+                refusal: Some(prompt),
+                ..
+            })),
+            closing,
+        )) = event
+        {
+            if !prompt.retry(&window, closing).await {
+                dismissed = Some(prompt.message);
+                break Ok(());
+            }
+            let _ = state.input.send(Action::Retry(prompt.id));
+            continue;
+        }
         // The worker needs its viewport before it can accept preference changes.
         if matches!(&event, Either::Right((Some(Ok(_)), _))) {
             observer.get_or_init(|| appearance::Watch::start(&window, &state.input, system));
@@ -1431,6 +1453,10 @@ async fn session(
         return result;
     }
     worker.join().map_err(|_| "desktop worker failed")?;
+    #[cfg(feature = "origin")]
+    if let Some(message) = dismissed {
+        return Err(message);
+    }
     result
 }
 

@@ -39,10 +39,11 @@ routes nav:
   signIn "/docs/learn/sign-in" render=build
   interactions "/docs/learn/interactions" render=build
   webInteractions "/docs/learn/browser-interactions" render=build
-  modules "/docs/modules" render=build
-  game "/docs/learn/games" render=build
-  twoFinger "/docs/learn/two-finger-input" render=build
   iosHaptics "/docs/learn/ios-haptics" render=build
+  game "/docs/learn/games" render=build
+  gamesSpatial "/docs/learn/games-3d" render=build
+  aseprite "/docs/learn/aseprite" render=build
+  twoFinger "/docs/learn/two-finger-input" render=build
   platforms "/docs/platforms" render=build
   platformIos "/docs/platforms/ios" render=build
   platformAndroid "/docs/platforms/android" render=build
@@ -50,6 +51,9 @@ routes nav:
   platformLinux "/docs/platforms/linux" render=build
   platformWindows "/docs/platforms/windows" render=build
   platformTerminal "/docs/platforms/terminal" render=build
+  packages "/docs/packages" render=build
+  builtins "/docs/builtins" render=build
+  modules "/docs/modules" render=build
   notes "/docs/examples/notes" render=build
   stocktake "/docs/examples/stocktake" render=build
   shop "/docs/examples/shop" render=build
@@ -63,6 +67,7 @@ routes nav:
   elements "/docs/reference/elements" render=build
   controls "/docs/reference/controls" render=build
   webBuild "/docs/reference/web" render=build
+  gameInput "/docs/reference/game-input" render=build
   replay "/docs/reference/replay" render=build
   security "/docs/reference/security" render=build
   components "/dev-components" render=build

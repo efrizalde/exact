@@ -154,13 +154,32 @@ pub(super) fn text_record<const SELECT: u32>(
 #[cfg(exact_native)]
 pub(super) fn native_flags<const SELECT: u32>(
     sites: &publication::Sites<SELECT>,
+    core: &exact_core::CoreSession,
     site: exact_core_plan::Site,
-    props: &exact_core::scene_delta::Properties,
+    row: &exact_core::scene_delta::TextNode,
     mut flags: u32,
 ) -> (u32, [u32; 3]) {
     let mut preview = [0; 3];
     if sites.field_policy && flags & flag::EDITABLE != 0 {
-        flags |= field_flags(&sites.plan, site, props, sites.submit);
+        flags |= field_flags(&sites.plan, site, &row.properties, sites.submit);
+        if sites.focus_bubbles {
+            core.reader().ancestor(row.id, |slot| {
+                if let Some((_, site)) = sites
+                    .site(core, slot)
+                    .filter(|(_, s)| s.declaration != exact_core_plan::lists::VIEW)
+                {
+                    for handler in sites.plan.node(NodesId(site.declaration)).handlers.iter() {
+                        flags |= match sites.plan.handler(handler).event {
+                            EventKind::Focusin => flag::FIELDFOCUS,
+                            EventKind::Focusout => flag::FIELDBLUR,
+                            _ => 0,
+                        };
+                    }
+                }
+                let both = flag::FIELDFOCUS | flag::FIELDBLUR;
+                flags & both == both
+            });
+        }
     }
     if site.declaration != exact_core_plan::lists::VIEW {
         let node = sites.plan.node(NodesId(site.declaration));
@@ -315,53 +334,6 @@ where
         Verdict::Accepted
     }
 
-    /// A selection is an observation of the editor's source, never a text write.
-    /// The high and low words of the native request carry UTF-16 start and end.
-    #[cfg(exact_native)]
-    pub(super) fn dispatch_field_selection(
-        &mut self,
-        target: Target,
-        request: u64,
-        value: &str,
-        writes: &mut Vec<Write>,
-    ) -> Verdict {
-        let Some(id) = self.live_native_slot(target, true) else {
-            return Verdict::Dropped;
-        };
-        let kind = EventKind::Selectionchange;
-        if self
-            .session
-            .as_ref()
-            .and_then(|s| s.handler(id, kind))
-            .is_none()
-        {
-            return Verdict::Dropped;
-        }
-        let (start, end) = ((request >> 32) as u32, request as u32);
-        let mut offset = 0usize;
-        if start > end
-            || !value.chars().all(|ch| {
-                offset += ch.len_utf16();
-                ch.len_utf16() == 1 || (offset - 1 != start as usize && offset - 1 != end as usize)
-            })
-            || offset < end as usize
-        {
-            return Verdict::Dropped;
-        }
-        let record = Value::record(vec![
-            Value::str(value),
-            Value::Bool(false),
-            Value::Number(f64::from(start)),
-            Value::Number(f64::from(end)),
-            Value::str("none"),
-            Value::str(""),
-            Value::Option(None),
-            Value::Bool(false),
-            Value::Bool(false),
-        ]);
-        self.deliver_action(id, kind, Some(record), writes)
-    }
-
     /// Live node slot for native callback dispatch after target validation (or in legacy mode).
     #[cfg(any(exact_native, feature = "typed-drag", feature = "form-controls"))]
     pub(super) fn live_native_slot(
@@ -379,6 +351,67 @@ where
             return None;
         }
         Some(id)
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn dispatch_focus(
+        &mut self,
+        id: exact_core::SlotId,
+        entering: bool,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        use exact_core::scene_delta::StringProperty;
+        let (direct, bubble) = if entering {
+            (EventKind::Focus, EventKind::Focusin)
+        } else {
+            (EventKind::Blur, EventKind::Focusout)
+        };
+        let session = self.session.as_ref().expect("mounted focus target");
+        let mut route = Vec::new();
+        // Capture the original path and id before a direct handler can edit the tree.
+        if self.view.sites.focus_bubbles {
+            session.reader().ancestor(id, |slot| {
+                if let Some(handler) = session.handler_row(slot, bubble) {
+                    route.push((
+                        slot,
+                        handler.args.len < self.plan.action(handler.action).params.len,
+                    ));
+                }
+                false
+            });
+        }
+        let mut record = None;
+        if route.iter().any(|(_, wants)| *wants) {
+            let Some(row) = session.reader().get(id) else {
+                return Verdict::Dropped;
+            };
+            let Ok(name) = row.properties.owned(StringProperty::Id) else {
+                return Verdict::AppRefused;
+            };
+            let target = Value::str(name.as_deref().unwrap_or(""));
+            record = Some(Value::record(vec![target, Value::Option(None)]));
+        }
+        if session.handler(id, direct).is_some() {
+            let verdict = self.deliver_action(id, direct, None, writes);
+            if verdict != Verdict::Accepted {
+                return verdict;
+            }
+        }
+        for (slot, wants) in route {
+            let live = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.reader().get(slot).is_some());
+            if !live {
+                continue;
+            }
+            let payload = if wants { record.clone() } else { None };
+            let verdict = self.deliver_action(slot, bubble, payload, writes);
+            if verdict != Verdict::Accepted {
+                return verdict;
+            }
+        }
+        Verdict::Accepted
     }
 
     // A single shown event keeps password masking and worker completion tied to
@@ -926,3 +959,6 @@ fn field_event(_kind: exact_scene::NativeEvent) -> bool {
     #[cfg(not(exact_canvas_field_events))]
     false
 }
+
+#[cfg(all(test, exact_native))]
+mod focus_tests;

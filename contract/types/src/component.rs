@@ -851,7 +851,7 @@ fn refine_element_handlers(
                 a.span,
             );
         }
-        if handler_attr(&a.name) {
+        if shapes.is_host_handler(tag, a) {
             let (name, args): (&str, &[Expr]) = match &a.value {
                 Expr::Ident(n, _) => (n, &[]),
                 Expr::Call(n, args, _) => (n, args),

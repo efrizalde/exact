@@ -47,7 +47,9 @@ pub fn places(p: &Plan) -> bool {
 /// Whether a windowed list opens at its end.
 pub fn starts_at_end(p: &Plan) -> bool {
     (0..p.nodes.len()).map(|i| NodesId(i as u32)).any(|id| {
-        enabled(p, id) && Options::read(p, id, AdmissionHost::CURRENT).is_ok_and(|o| o.start_end)
+        enabled(p, id)
+            && Options::read(p, id, AdmissionHost::CURRENT, exact_core_eval::lower)
+                .is_ok_and(|o| o.start_end)
     })
 }
 
@@ -175,7 +177,12 @@ fn estimate_expr(p: &Plan, expr: exact_plan::Code) -> Result<exact_plan::Code, &
 }
 
 impl Options {
-    pub fn read(p: &Plan, id: NodesId, host: AdmissionHost) -> Result<Self, &'static str> {
+    pub fn read(
+        p: &Plan,
+        id: NodesId,
+        host: AdmissionHost,
+        lower: impl Fn(&[u8]) -> Result<Vec<exact_core_eval::Step>, String>,
+    ) -> Result<Self, &'static str> {
         use PropId::{
             EstimatedItemHeight, InitialItemCount, ReachMargin, ScrollFollowEnd, ScrollStart,
         };
@@ -220,8 +227,7 @@ impl Options {
                         || host == AdmissionHost::Portable && !cfg!(target_family = "wasm"))
                         && crate::code::boolean_choice(p, p.node(id).arm, &b) =>
                 {
-                    let body =
-                        exact_core_eval::lower(p.code(expr)).map_err(|_| "list.follow-end")?;
+                    let body = lower(p.code(expr)).map_err(|_| "list.follow-end")?;
                     follow_reader = Some(Rc::new(FollowReader {
                         body: body.into(),
                         reads: BTreeSet::new(),
@@ -874,7 +880,7 @@ pub(super) fn inspect<const SELECT: u32>(
     if !virtualized {
         return;
     }
-    if let Err(reason) = Options::read(p, id, host) {
+    if let Err(reason) = Options::read(p, id, host, links.body.lower) {
         count(reason.into(), AdmissionSite::Node(id));
     }
     if links.regions.is_none_or(|r| r.kept.is_none()) {

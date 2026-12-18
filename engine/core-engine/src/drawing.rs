@@ -148,6 +148,7 @@ where
             .ok_or("Open the drawing first.")?
             .apply_presentation(edit, core.links, &core.view.sites.roots)?;
         sites.back_guards = core.view.sites.back_guards;
+        sites.drawn_bars = core.view.sites.drawn_bars;
         #[cfg(exact_canvas_images)]
         {
             sites.portable_symbols = core.view.sites.portable_symbols;

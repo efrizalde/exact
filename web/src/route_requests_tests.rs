@@ -25,14 +25,9 @@ fn seeded_route_request_templates_refuse_missing_and_duplicate_hooks() {
         }
     }
     let template = include_str!("request-transport.js");
-    for anchor in [
-        "/*request.options*/",
-        "/*request.dispatch*/",
-        "/*request.finish*/",
-        "/*reply{*/",
-    ] {
+    for anchor in ["/*reply{*/", "/*keep-headers{*/", "/*}else{*/"] {
         for seed in ["".to_owned(), anchor.repeat(2)] {
-            assert!(transport(&template.replacen(anchor, &seed, 1), true, true, false).is_err());
+            assert!(response_body(&template.replacen(anchor, &seed, 1), true, false).is_err());
         }
     }
     let template = include_str!("route-request-launch.js");
@@ -40,8 +35,9 @@ fn seeded_route_request_templates_refuse_missing_and_duplicate_hooks() {
         ("/*work{*/", ""),
         ("/*work{*/", "/*work{*//*work{*/"),
         ("/*args{*/", ""),
+        ("/*settle{*/", ""),
     ] {
-        assert!(launch_template(&template.replacen(marker, seed, 1), true, true).is_err());
+        assert!(launch_template(&template.replacen(marker, seed, 1), true, true, true).is_err());
     }
 }
 

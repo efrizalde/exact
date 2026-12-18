@@ -11,6 +11,10 @@ private final class StripScroll: UIScrollView {
 
 private final class ResizingStrip: ViewportScroll {
   enum Motion: CaseIterable { case idle, returnedToStart, moved, tracking, dragging, decelerating }
+  var originWrites = 0
+  override var contentOffset: CGPoint {
+    didSet { originWrites += 1 }
+  }
   var motion = Motion.idle
   override var isTracking: Bool { motion == .tracking || super.isTracking }
   override var isDragging: Bool { motion == .dragging || super.isDragging }
@@ -669,6 +673,113 @@ extension FoldHostProbeMain {
     check(list.contentOffset.y == 17, "UIKit did not clamp the new document")
     resize(280, 489, 637)
     check(list.contentOffset.y == 17, "an append during resize restored the previous reader")
+
+    // A local owner can change clearance without publishing a new frame.
+    func refreshOwner() {
+      host.applyReportedInsets(within: pane)
+      let writes = list.originWrites
+      host.applyReportedInsets(within: pane)
+      check(list.originWrites == writes, "repeated clearance rewrote the origin")
+    }
+    for keyboard in [false, true] {
+      func report(_ depth: CGFloat, _ expected: CGFloat) {
+        host.terms.overlap.bottom = keyboard ? 0 : Float(depth)
+        host.terms.keyboard.bottom = keyboard ? Float(depth) : 0
+        refreshOwner()
+        check(list.adjustedContentInset.bottom == depth, "incorrect local clearance")
+        check(list.verticalScrollIndicatorInsets.bottom == depth, "incorrect local track inset")
+        check(
+          abs(list.contentOffset.y - expected) < 0.5,
+          "local clearance \(depth) expected \(expected), got \(list.contentOffset.y)")
+      }
+      for start: CGFloat in [0, 69, 7] {
+        resize(374, 565, 673)
+        list.contentOffset.y = start
+        resize(280, 564, 550)
+        for depth: CGFloat in [34, 15, 34, 0, 34, 0] {
+          report(depth, min(start, max(0, depth - 14)))
+        }
+        // The sheet can receive an owner report before it gets its width.
+        host.entryByNode[73] = ProbeEntry(column: 0, modal_group: 4, visit: 42)
+        host.applyReportedInsets(within: pane)
+        resize(374, 565, 673)
+        check(list.contentOffset.y == start, "owner change lost the sheet position")
+      }
+      // Only a reader who started at the end should follow it beyond
+      // the distance available in the sheet.
+      for start: CGFloat in [69, 108] {
+        list.contentOffset.y = start
+        resize(280, 564, 550)
+        report(180, start == 108 ? 166 : start)
+        report(0, 0)
+        resize(374, 565, 673)
+        check(list.contentOffset.y == start, "lost the reader after keyboard dismissal")
+      }
+      // A reader who reaches the new end has left the restored row.
+      list.contentOffset.y = 7
+      resize(280, 564, 550)
+      report(34, 7)
+      list.contentOffset.y = 20
+      refreshOwner()
+      resize(374, 565, 673)
+      check(list.contentOffset.y == 20, "the sheet overrode a move to the new end")
+      report(0, 20)
+      list.contentOffset.y = 69
+      resize(280, 564, 550)
+      report(34, 20)
+      list.contentOffset.y = 0
+      report(0, 0)
+      resize(374, 565, 673)
+      check(list.contentOffset.y == 0, "local clearance overrode a move to the top")
+    }
+
+    // UIKit can supply all the clearance. No contribution changes in this case.
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 280, height: 564))
+    let root = UIViewController()
+    root.view = host
+    window.rootViewController = root
+    window.isHidden = false
+    defer { window.isHidden = true }
+    pane.frame = host.bounds
+    list.contentInsetAdjustmentBehavior = .always
+    window.layoutIfNeeded()
+    let height = host.bounds.height
+    let base = list.adjustedContentInset
+    for start: CGFloat in [69, 7] {
+      resize(374, height, height + 108)
+      list.contentOffset.y = start - list.adjustedContentInset.top
+      resize(280, height, height - base.top - base.bottom - 14)
+      for depth: CGFloat in [34, 15, 34, 0, 34, 0] {
+        root.additionalSafeAreaInsets.bottom = depth
+        window.layoutIfNeeded()
+        host.terms.overlap.bottom = Float(list.safeAreaInsets.bottom)
+        refreshOwner()
+        window.layoutIfNeeded()
+        check(list.adjustedContentInset.bottom == base.bottom + depth, "lost native bottom inset")
+        check(list.contentInset == .zero, "double counted native clearance")
+        let distance = list.contentOffset.y + list.adjustedContentInset.top
+        check(
+          abs(distance - min(start, max(0, depth - 14))) < 0.5,
+          "native clearance \(depth) left \(distance)")
+      }
+      resize(374, height, height + 108)
+      check(
+        abs(list.contentOffset.y + list.adjustedContentInset.top - start) < 0.5,
+        "native clearance lost the sheet position")
+    }
+    resize(280, height, height - base.top - base.bottom - 14)
+    for depth: CGFloat in [34, 15, 34, 0] {
+      let paid = min(20, depth)
+      host.padding.bottom = Float(paid)
+      root.additionalSafeAreaInsets.bottom = depth
+      window.layoutIfNeeded()
+      host.terms.overlap.bottom = Float(list.safeAreaInsets.bottom)
+      resize(280, height, height - base.top - base.bottom - 14 + paid)
+      let distance = list.contentOffset.y + list.adjustedContentInset.top
+      check(
+        abs(distance - min(7, max(0, depth - 14))) < 0.5,
+        "padded travel at \(depth) left \(distance)")
+    }
   }
 
   static func rotatingOwner() {

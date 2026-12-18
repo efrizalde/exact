@@ -531,6 +531,20 @@ fn seeded_checked_pngs_expand_opaque_pixels_in_window_order() {
             .unwrap();
         writer.finish().unwrap();
     }
+    for (view, visible) in [
+        (r#"image "assets/opaque.png" width=96 height=96"#, true),
+        ("if on:\n        image \"assets/opaque.png\"", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = false\n  view:\n    column:\n      {view}\n"
+        ))
+        .unwrap();
+        let app = api::describe(dir.path(), &plan, false).unwrap();
+        let bytes = api::encode(&app, &plan).unwrap();
+        let (app, _) = api::open_window::<false, false>(&bytes).unwrap();
+        let mut images = app.images;
+        assert_eq!(images.take_initial(paths[0]).is_some(), visible);
+    }
     let plan = contract::compile(
         r#"component App:
   view:

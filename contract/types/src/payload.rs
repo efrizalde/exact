@@ -161,6 +161,18 @@ pub fn is_handler(name: &str, value: &Expr) -> bool {
             || matches!(value, Expr::Ident(..) | Expr::Call(..)))
 }
 
+impl crate::Shapes {
+    pub(crate) fn view_event(&self, tag: &str, name: &str) -> Option<&[String]> {
+        self.view_events.get(tag)?.get(name).map(Vec::as_slice)
+    }
+
+    /// Lowering checks a local view's declared events against its own schema.
+    /// Only the remaining handlers take their signature from the host table.
+    pub fn is_host_handler(&self, tag: &str, attr: &contract_syntax::Attr) -> bool {
+        is_handler(&attr.name, &attr.value) && self.view_event(tag, &attr.name).is_none()
+    }
+}
+
 /// What a handler's event carries as its action's last argument: `input`
 /// and `change` the new value (a text field's text, a checkbox's checked
 /// state: LLP 1069.001 D4), `hover` whether the pointer is over, `key` the

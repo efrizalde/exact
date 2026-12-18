@@ -440,7 +440,10 @@ Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** for plain text. Windows line
 endings become line breaks in Notes. The other fields strip line breaks
 on paste. The private code allows paste and suppresses copy, cut and
 history. Text you copy from the ordinary fields goes to the system
-clipboard and can outlive the app.
+clipboard and can outlive the app. Copy and Cut allow up to 16 MiB
+of Windows text, including both units of each line break and the final
+zero. If the selection is too large, Cut leaves the draft and previous
+clipboard contents intact.
 
 The private trial uses Windows text services for the name and notes and
 DirectWrite for all three fields and the form labels. Enter an emoji
@@ -724,8 +727,9 @@ cargo test --release -p exact-windows-form --bin exact-windows-form seeded_servi
 The clipboard test needs a runner that can create a new noninteractive
 [window station](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations).
 It fails before touching a clipboard if it cannot isolate the test.
-Run it separately from the interactive checks. The history tests need
-only the native Windows build.
+Run it separately from the interactive checks. It covers the 16 MiB
+limit, padded allocations, invalid UTF-16 and the memory used to
+convert a selection. The history tests need only the native Windows build.
 
 ```powershell
 cargo test -p exact-windows-form --test clipboard -- --ignored --test-threads=1

@@ -6,6 +6,7 @@
 
 use exact_js_api::{
     BytecodeFormat, CallSignature, CompiledModule, EngineConfig, JsEngine, RuntimeFault,
+    StatelessGrants,
 };
 use exact_js_ibex::{verify_ibc_bytes, IbexEngine};
 use exact_js_ibex_compile::compile_module;
@@ -125,7 +126,8 @@ fn deterministic_unix_epoch_host_clock_survives_pair_c_template_resets() {
         }
         "#,
     )
-    .expect("compile clock");
+    .expect("compile clock")
+    .with_grants(StatelessGrants::CLOCK);
     let fixed_ms = 1_700_000_000_000i64; // 2023-11-14T22:13:20.000Z
     let mut engine = IbexEngine::new(EngineConfig::default())
         .expect("engine")
@@ -508,6 +510,103 @@ fn ibex_seam_typed_slab_parity_matches_exact_js_value_utf8_and_utf16() {
         slab.materialize_row_to_js(&mut vm, &reg, 1).is_err(),
         "zero-length UTF-16 slice splitting a surrogate pair must be refused"
     );
+}
+
+#[cfg(feature = "intl")]
+#[test]
+fn intl_date_time_format_resolved_options() {
+    use exact_js_intl_pack::{pack_base, PackFilter};
+
+    let blob = pack_base(&PackFilter {
+        locales: Some(&["en-US", "de-DE", "ar-EG", "fr-FR", "ja-JP"]),
+        calendars: Some(&["gregory", "buddhist"]),
+    })
+    .expect("pack date locales");
+    let mut engine = IbexEngine::new(EngineConfig::default())
+        .expect("engine")
+        .with_intl_postcard(&blob)
+        .expect("attach icu.postcard");
+    let module = compile_module(
+        "intl_date.js",
+        r#"
+        export function check() {
+            const zone = new Intl.DateTimeFormat("en-US", {timeZone: "UTC"}).resolvedOptions().timeZone;
+            const options = {timeZone: "America/New_York"};
+            const ny = new Intl.DateTimeFormat("en-us-x-test", options);
+            options.timeZone = "Asia/Tokyo";
+            const tokyo = new Intl.DateTimeFormat("en-US", options);
+            const method = Intl.DateTimeFormat.prototype.resolvedOptions;
+            if (ny.resolvedOptions !== method || method.call(tokyo).timeZone !== "Asia/Tokyo") {
+                throw Error("resolvedOptions must use the receiver");
+            }
+            const number = new Intl.NumberFormat("en-US");
+            if (Object.keys(ny).length || Object.keys(number).length) {
+                throw Error("enumerable formatter methods");
+            }
+            for (const [fn, receiver] of [
+                [method, Object.create(Intl.DateTimeFormat.prototype)],
+                [method, Object.create(ny)], [method, new Proxy(ny, {})],
+                [method, number], [number.resolvedOptions, ny], [ny.formatToParts, number],
+            ]) {
+                try { fn.call(receiver); } catch (e) {
+                    if (e instanceof TypeError) continue;
+                    throw e;
+                }
+                throw Error("accepted an incompatible formatter");
+            }
+            const parts = ny.formatToParts.call(tokyo, {valueOf() {
+                return tokyo.resolvedOptions().timeZone === "Asia/Tokyo" ? 0 : NaN;
+            }});
+            if (parts.map(p => p.value).join("") !== tokyo.format(0)) {
+                throw Error("formatToParts must use the receiver");
+            }
+            const copy = ny.resolvedOptions();
+            copy.timeZone = "UTC";
+            const resolve = (locale, opts) => new Intl.DateTimeFormat(locale, opts).resolvedOptions();
+            return [
+                zone, ny.format(0), tokyo.format(0), tokyo.resolvedOptions().timeZone,
+                JSON.stringify(ny.resolvedOptions()),
+                JSON.stringify(resolve("en-US", {weekday: "short", month: "long", day: "numeric"})),
+                JSON.stringify(resolve("fr-FR", {weekday: "narrow"})),
+                JSON.stringify(resolve("ja-JP", {weekday: "long", year: "numeric", month: "short", day: "numeric"})),
+                JSON.stringify(resolve("en-US", {year: "numeric", month: "2-digit", day: "2-digit"})),
+                JSON.stringify(resolve("en-US-u-hc-h23", {timeStyle: "medium"})),
+                JSON.stringify(resolve("fr-FR-u-co-emoji-nu-invalid")),
+                JSON.stringify(resolve("de-DE", {timeStyle: "short"})),
+                JSON.stringify(resolve("ar-EG", {timeStyle: "medium"})),
+                JSON.stringify(resolve("en-US-u-ca-buddhist-nu-thai", {dateStyle: "long", timeZone: "Etc/UTC"})),
+                JSON.stringify(resolve("en-US", {dateStyle: "full", timeStyle: "long", timeZone: "us/eastern"})),
+            ].join("\n");
+        }
+        "#,
+    )
+    .expect("compile module");
+
+    // Node with TZ=UTC. Property order and omitted fields are observable.
+    let expected = r#"UTC
+12/31/1969
+1/1/1970
+Asia/Tokyo
+{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"America/New_York","year":"numeric","month":"numeric","day":"numeric"}
+{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","weekday":"short","month":"long","day":"numeric"}
+{"locale":"fr-FR","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","weekday":"narrow"}
+{"locale":"ja-JP","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","weekday":"long","year":"numeric","month":"numeric","day":"numeric"}
+{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","year":"numeric","month":"2-digit","day":"2-digit"}
+{"locale":"en-US-u-hc-h23","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","hourCycle":"h23","hour12":false,"timeStyle":"medium"}
+{"locale":"fr-FR","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","year":"numeric","month":"2-digit","day":"2-digit"}
+{"locale":"de-DE","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","hourCycle":"h23","hour12":false,"timeStyle":"short"}
+{"locale":"ar-EG","calendar":"gregory","numberingSystem":"arab","timeZone":"UTC","hourCycle":"h12","hour12":true,"timeStyle":"medium"}
+{"locale":"en-US-u-ca-buddhist-nu-thai","calendar":"buddhist","numberingSystem":"thai","timeZone":"UTC","dateStyle":"long"}
+{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"America/New_York","hourCycle":"h12","hour12":true,"dateStyle":"full","timeStyle":"long"}"#;
+    for _ in 0..2 {
+        let out = engine
+            .call_stateless(&module, "check", &[], None)
+            .expect("check");
+        assert_eq!(
+            PlanValue::from_bytes(&out.value_bytes).unwrap().text(),
+            expected
+        );
+    }
 }
 
 #[cfg(feature = "intl")]

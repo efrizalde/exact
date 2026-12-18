@@ -141,8 +141,8 @@ fn route_shell_builds_one_document_per_pattern() {
     for (seed, from, to) in [
         (
             "form-query",
-            "urlDecode(pair.slice(equal+1))",
-            "urlDecode(pair.slice(equal+1).replaceAll('+','%20'))",
+            "urlDecode(v)",
+            "urlDecode(v.replaceAll('+','%20'))",
         ),
         (
             "stale-fragment",

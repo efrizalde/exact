@@ -323,9 +323,7 @@ impl Store {
     pub fn set_text_scale(&self, factor: f32) -> Result<()> {
         require((1.0..=2.25).contains(&factor))?;
         if self.text_scale.get() != factor {
-            unsafe {
-                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
-            };
+            self.request_repaint()?;
             self.text_scale.set(factor);
             self.column.take();
             self.invalidate_layout();
@@ -337,9 +335,7 @@ impl Store {
     pub fn set_wrap_width(&self, dips: i32) -> Result<()> {
         require(self.multiline && dips > 0)?;
         if self.wrap_dips.get() != Some(dips) {
-            unsafe {
-                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
-            };
+            self.request_repaint()?;
             self.wrap_dips.set(Some(dips));
             self.invalidate_geometry();
         }
@@ -422,9 +418,14 @@ impl Store {
     }
 
     pub fn selected_text(&self) -> Result<String> {
+        Ok(self.selected_rope()?.to_string())
+    }
+
+    /// Share the selection without holding a document borrow across a clipboard call.
+    pub fn selected_rope(&self) -> Result<ropey::Rope> {
         let doc = self.document.borrow();
         let range = doc.chars(&doc.selection()).map_err(position)?;
-        Ok(doc.text.slice(range).to_string())
+        Ok(doc.text.slice(range).into())
     }
 
     pub fn take_edits(&self) -> Vec<Edit> {
@@ -454,11 +455,13 @@ impl Store {
         self.service_epoch.get()
     }
 
+    fn request_repaint(&self) -> Result<()> {
+        unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok() }
+    }
+
     fn service_paint(&self) {
         if self.service_paints.get() && self.lock.get() == 0 && !self.hwnd.is_invalid() {
-            unsafe {
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false);
-            }
+            let _ = self.request_repaint();
         }
     }
 

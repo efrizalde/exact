@@ -951,13 +951,8 @@ pub fn scroll_edges(
 /// Dynamic tags can become a different control while retaining the handler.
 pub(super) fn is_textarea(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     node.node_type == crate::vocab::NodeType::TextInput as u8
-        && node.bindings.iter().any(|id| {
-            let binding = plan.binding(id);
-            binding.kind == BindingKind::Prop
-                && binding.id == crate::vocab::PropId::SemanticTag as u16
-                && crate::direct(plan.code(binding.expr), exact_plan::Opcode::Str)
-                    .is_some_and(|id| plan.str(exact_plan::StrId(id)) == "textarea")
-        })
+        && crate::sites::literal_prop(plan, node, crate::vocab::PropId::SemanticTag)
+            .is_some_and(|id| plan.str(id) == "textarea")
 }
 
 /// Whether `node_type` is a `<scroll>` or `<list>` node eligible for pull-to-refresh.
