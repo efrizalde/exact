@@ -113,7 +113,7 @@ fn frame<'a>(
     refuse: impl Fn(&str) -> String,
 ) -> Result<Frame<'a>, String> {
     let literal = |expr| {
-        exact_core_plan::direct(plan.read_code(plan.code(expr)).0, Opcode::Str)
+        exact_core_plan::direct(&plan.read_code_at(expr).0, Opcode::Str)
             .map(|id| plan.str(StrId(id)))
     };
     let mut messages = false;

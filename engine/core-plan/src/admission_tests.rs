@@ -402,3 +402,35 @@ fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
     }
     reject("hidden", "shown", "value.prop.navigationGrabber");
 }
+
+#[test]
+fn orientationlock_requires_its_own_consumer_and_a_wired_host() {
+    let plan = contract::compile(
+        "component App\n  view\n    column orientationlock=\"current\"\n      text \"a\"\n",
+    )
+    .unwrap();
+    assert!(orientationlock_required(&plan));
+    assert!(!wakelock_required(&plan));
+    check_screen_column(PropId::Orientationlock, support::ORIENTATION_ROWS);
+    // A reader cannot consume a column the product omitted.
+    let without_columns = DYNAMIC
+        .with_orientationlock(true)
+        .admit_linked::<false, 0>(&plan)
+        .unwrap();
+    assert!(without_columns.missing.contains_key("prop.orientationlock"));
+    for (name, host) in SCREEN_HOSTS {
+        for linked in [false, true] {
+            let links = DYNAMIC.with_wakelock(!linked).with_orientationlock(linked);
+            let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
+            let allowed = linked
+                && support::ORIENTATION_ROWS
+                && matches!(host, AdmissionHost::UIKit | AdmissionHost::Portable);
+            assert_eq!(
+                admission.missing.contains_key("prop.orientationlock"),
+                !allowed,
+                "{name} linked={linked}"
+            );
+            assert_eq!(links.selection(), DYNAMIC.selection());
+        }
+    }
+}

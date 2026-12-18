@@ -58,17 +58,20 @@ fn authored_refusals_name_the_fix() {
         "type-refused-idiom",
         "`len` is not in Contract: write `x.length`, of text or of a list",
     );
-    // A switch's value pattern in `match`, inline, in a view and in an action.
+    // LLP 1259.000 §2.3 admits plain strings when a wildcard covers the remaining values.
+    says(
+        "fn label(f: string) -> string = match f { case \"unread\" => \"Unread\" }\ncomponent App:\n  view:\n    text (label(\"unread\"))\n",
+        "type-match-nonexhaustive",
+        "`match` on `string` requires a wildcard arm: `_`",
+    );
+    says(
+        "component App:\n  state n = 1\n  view:\n    text (match n { case _ => \"All\" })\n",
+        "type-match-subject",
+        "exhaustive `match` needs a declared `enum`, string `enum<...>`, `string`, or `resource`/`mutation` outcome, given `number`",
+    );
     let not_a_switch = |found: &str| {
         format!("a `match` case is `some(x)` or `none`, found {found}: `match` takes an option; to choose by a value, compare it: `if x == \"a\"` in a view or an action, `x == \"a\" ? a : b` in an expression")
     };
-    // `match` on a plain `string` with string-literal/wildcard arms parses as multi-arm `match`
-    // and is refused at type-check time (`LLP 1223.001` D6).
-    says(
-        "fn label(f: string) -> string = match f { case \"unread\" => \"Unread\", case _ => \"All\" }\ncomponent App:\n  view:\n    text (label(\"unread\"))\n",
-        "type-match-subject",
-        "exhaustive `match` needs a declared `enum`, string `enum<...>`, or `resource`/`mutation` outcome, given `string`",
-    );
     says(
         "component App\n  state f = 1\n  view\n    match f\n      case 1\n        text \"one\"\n      case none\n        text \"none\"\n",
         "syntax-expected",

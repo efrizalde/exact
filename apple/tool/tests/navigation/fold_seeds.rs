@@ -1,9 +1,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const STRIPS: &str = concat!(
+    include_str!("../../../swift/ScrollPositionAxes.swift"),
+    include_str!("../../../swift/ScrollPosition.swift"),
+    include_str!("../ScrollPositionScene.swift"),
+    include_str!("InsetStrips.swift"),
+);
+
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 24] {
+) -> [(PathBuf, &'static str, bool); 36] {
     [
         (
             "clipped_title",
@@ -48,10 +55,52 @@ pub fn viewport_seeds(
             "credited inset exchange moved",
         ),
         (
+            "missing_side_unit",
+            "(value * 64).rounded() == (edge * 64).rounded()",
+            "abs(value - edge) <= 1.0 / 64",
+            "a missing layout unit counted as full clearance",
+        ),
+        (
+            "repeated_list_credit",
+            "let paid = listCredits[id]",
+            "let paid = scrollPaddingHook(self, snapshot!.header.revision, id)?.credit",
+            "repeated gallery clearance reads",
+        ),
+        (
+            "short_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "parent.contentSize.width <= parent.bounds.width, parent.contentSize.height > parent.bounds.height,",
+            "a fitting list clipped the gallery at the safe edge",
+        ),
+        (
+            "wide_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "true,",
+            "a scrolling parent lent its horizontal clearance",
+        ),
+        (
             "staged_strip",
-            "sides == .zero || limit < saved.x",
+            "sides == .zero || limit < saved.x || nearEnd",
             "sides == .zero",
             "sidebar resize expected 21.0",
+        ),
+        (
+            "early_strip_end",
+            " || nearEnd {",
+            " {",
+            "sidebar resize expected 21.0 at 22.0",
+        ),
+        (
+            "near_strip_end",
+            "guard moved || previous != nil else { return }",
+            "guard moved else { return }",
+            "sidebar resize expected 21.0 at 21.",
+        ),
+        (
+            "idle_strip",
+            "guard moved || previous != nil else { return }",
+            "if !moved && previous == nil { contentOffset.x = bounds.minX }",
+            "idle gallery wrote its offset",
         ),
         (
             "trailing_strip",
@@ -64,6 +113,18 @@ pub fn viewport_seeds(
             "if leavingFit && canRestoreStrip",
             "if leavingFit && false",
             "sidebar resize expected 0.0",
+        ),
+        (
+            "reset_strip",
+            "strip.rememberStripReader(.init(strip))",
+            "_ = strip",
+            "sidebar resize expected 0.0 at 40.0 points of travel, got 21.0",
+        ),
+        (
+            "fresh_strip",
+            "rect.width < bounds.width, contentSize.width == bounds.width",
+            "rect.width > bounds.width, contentSize.width == bounds.width",
+            "sidebar resize expected 0.0 at 40.0 points of travel, got 40.0",
         ),
         (
             "lost_inspector",
@@ -79,7 +140,7 @@ pub fn viewport_seeds(
         ),
         (
             "staged_inspector",
-            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
+            "guard let held = saved else",
             "guard let held = saved, entry.column != 3 else",
             "the narrower inspector lost its recovered travel",
         ),
@@ -144,9 +205,27 @@ pub fn viewport_seeds(
             "the sheet overrode a move to the new end",
         ),
         (
+            "repeat_inspector",
+            "!sameLayoutLength(restored.x, current.x) || !sameLayoutLength(restored.y, current.y)",
+            "position.bottom || restored != current",
+            "repeated clearance rewrote the origin",
+        ),
+        (
+            "extra_native",
+            "if reported == Float(paid) { return 0 }",
+            "if reported == Float(paid) { return paid == 0 ? 0 : CGFloat(reported.ulp) }",
+            "withdrawal discarded another writer's contribution",
+        ),
+        (
+            "past_inspector_end",
+            "guard let held = saved else",
+            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
+            "native clearance 15.0 left 20.0 from 108.0, expected 1.0",
+        ),
+        (
             "short_inspector",
-            "resized || !prior.bottom || !held.followsEnd",
-            "resized",
+            "guard let held = saved else",
+            "guard let held = saved, resized else",
             "an inset did not recover travel from a fitting list",
         ),
     ]
@@ -433,6 +512,18 @@ pub fn compile_applier_probe(
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
+        (
+            "vertical_rows_only",
+            "old.x != n.x || old.y != n.y",
+            "old.x == n.x && old.y != n.y",
+            "side change reconfigured 514 direct rows",
+        ),
+        (
+            "reuse_narrow_label",
+            "old.width == n.width, old.height == n.height,",
+            "old.height == n.height,",
+            "the narrower label needs a content update",
+        ),
         (
             "snap_owner",
             "let animateFrames = inheritResize",

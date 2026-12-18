@@ -185,6 +185,8 @@ title = "No diagnostic has that id"
 rule = """
 `exact explain <id>` takes an id from the diagnostic table. `exact explain`
 lists them. When the word is close to an id, the record suggests it.
+For examples of compiler ids in brackets, such as `[type-unknown-name]`,
+see contract/reference/DIAGNOSTICS.md.
 """
 
 [[diagnostic]]
@@ -721,8 +723,10 @@ title = "Contract compiler check reported an error"
 rule = """
 `exact check` runs the full multi-file Contract compiler (`parse`, `types`,
 `analyze`, `assert`, `lower`) and reports every error with its authored range
-and structured fixes (LLP 1223.003 D2). Machine-applicable edits apply directly
-with `exact check app.contract --json | exact fix -`.
+and structured fixes (LLP 1223.003 D2). Look up the compiler id in brackets,
+such as `[type-unknown-name]`, in contract/reference/DIAGNOSTICS.md for
+examples. Machine-applicable edits apply directly with
+`exact check app.contract --json | exact fix -`.
 """
 
 [[diagnostic]]

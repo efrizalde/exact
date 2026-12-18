@@ -561,6 +561,7 @@ fn a_placeholder_part_colours_a_text_field_and_nothing_else() {
         None,
         "an unset arm gives the platform's colour back"
     );
+    compile("", "input\n  ::selection\n    color=\"red\"");
     for (styles, body, refusal, says) in [
         (
             "",
@@ -606,7 +607,7 @@ fn a_placeholder_part_colours_a_text_field_and_nothing_else() {
         ),
         (
             "",
-            "input\n  ::selection\n    color=\"red\"",
+            "input\n  ::unknown\n    color=\"red\"",
             "syntax-part",
             "::placeholder",
         ),

@@ -64,13 +64,11 @@ impl Gate for Ungated {
     }
 }
 
-/// Where a branch renders: its region, which arm, the path of its site and its key.
-#[derive(Clone, Copy)]
-struct Arm<'a> {
+/// The prefix includes the position of the site and its length-delimited key.
+struct Arm {
     region: u32,
     branch: usize,
-    path: &'a str,
-    key: &'a str,
+    prefix: String,
     subject_pc: usize,
 }
 
@@ -81,6 +79,7 @@ struct Walk<'a, G> {
     writes: &'a LocalWrites<Value>,
     gate: &'a mut G,
     inside_panel: bool,
+    first_branch: Option<usize>,
 }
 
 /// A whole render, as [`Forest::render`], through `gate`.
@@ -100,6 +99,7 @@ pub fn render<G: Gate>(
         writes,
         gate,
         inside_panel: false,
+        first_branch: None,
     };
     let (mut live, mut rows) = (Instances::default(), Vec::new());
     walk.append(
@@ -137,6 +137,7 @@ pub fn occurrence<G: Gate>(
         writes,
         gate,
         inside_panel: false,
+        first_branch: None,
     };
     let earlier = scope.reads().map(core::mem::take);
     let mut frame = Item {
@@ -153,8 +154,7 @@ pub fn occurrence<G: Gate>(
         let at = Arm {
             region,
             branch: 0,
-            path,
-            key: &keyed.identity,
+            prefix: address(path, &keyed.identity),
             subject_pc,
         };
         walk.arm(
@@ -171,6 +171,7 @@ pub fn occurrence<G: Gate>(
     let reads = crate::finish_reads(scope, earlier);
     result.map_err(|e| e.at(ReadSite::Region(region)))?;
     Ok(Rendered {
+        first_else: walk.first_branch == Some(1),
         nodes: rows,
         reads,
         bytes: budget.0 + keyed.bytes,
@@ -183,7 +184,7 @@ impl<G: Gate> Walk<'_, G> {
     #[allow(clippy::too_many_arguments)]
     fn arm(
         &mut self,
-        at: Arm<'_>,
+        at: Arm,
         frame: &mut Item<'_>,
         context: &Context<Value>,
         live: &mut Instances<Value>,
@@ -198,7 +199,7 @@ impl<G: Gate> Walk<'_, G> {
         let Some(arm) = p.regions[i].arms.iter().nth(at.branch) else {
             return Ok(());
         };
-        let prefix = address(at.path, at.key);
+        let prefix = at.prefix;
         budget.charge_pc(prefix.len(), at.subject_pc)?;
         if let Some(keep) = hook.as_deref_mut() {
             keep.charge_outer(p, prefix.len())?;
@@ -344,7 +345,7 @@ impl<G: Gate> Walk<'_, G> {
             };
             path.push('/');
             push_decimal(&mut path, position);
-            if split && budget.reuse(scope, position, &path, rows.len(), hook) {
+            if split && budget.reuse(scope, position, &path, rows.len(), hook, false) {
                 continue;
             }
             match packed.unpack() {
@@ -397,21 +398,55 @@ impl<G: Gate> Walk<'_, G> {
                     .region_exec(p, i)
                     .and_then(|region| {
                         let subject_pc = region.subject.return_pc();
+                        let split_rows = split && hook.is_none() && region.key.is_some();
+                        let mut guard = if split_rows {
+                            forest.empty_guard(i, p)
+                        } else {
+                            None
+                        };
                         region.visit(
                             p,
                             scope,
-                            i,
+                            (i, &path),
                             budget,
                             hook,
-                            |branch, key, frame, budget, hook| {
+                            |branch, prefix, frame, budget, hook| {
+                                let row = frame.index.filter(|_| split_rows);
+                                if let Some(index) = row {
+                                    let unchanged = guard
+                                        .as_mut()
+                                        .is_some_and(|g| g.still_empty(p, frame, index));
+                                    if budget.reuse(
+                                        frame.outer,
+                                        index,
+                                        &prefix,
+                                        rows.len(),
+                                        hook,
+                                        unchanged,
+                                    ) {
+                                        return Ok(());
+                                    }
+                                    self.first_branch = None;
+                                } else {
+                                    self.first_branch.get_or_insert(branch);
+                                }
                                 let at = Arm {
                                     region: i,
                                     branch,
-                                    path: &path,
-                                    key: &key,
+                                    prefix,
                                     subject_pc,
                                 };
-                                self.arm(at, frame, context, live, rows, budget, hook, slots)
+                                self.arm(at, frame, context, live, rows, budget, hook, slots)?;
+                                if let Some(index) = row {
+                                    budget.finish(
+                                        frame.outer,
+                                        index,
+                                        rows.len(),
+                                        hook,
+                                        self.first_branch == Some(1),
+                                    );
+                                }
+                                Ok(())
                             },
                         )
                     })
@@ -466,7 +501,7 @@ impl<G: Gate> Walk<'_, G> {
                 }
             }
             if split {
-                budget.finish(scope, position, rows.len(), hook);
+                budget.finish(scope, position, rows.len(), hook, false);
             }
         }
         Ok(())

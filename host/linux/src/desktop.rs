@@ -127,7 +127,7 @@ struct GroundData {
     drawn: Cell<bool>,
     pending: Cell<Option<u64>>,
     first: Cell<bool>,
-    aim: RefCell<Vec<(Widget, bool)>>,
+    aim: RefCell<Vec<native::aim::Request>>,
 }
 
 #[glib::object_subclass]
@@ -390,7 +390,7 @@ impl WindowState {
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
         let mut focus = None;
         let mut autofocus = None;
-        let mut siblings = HashMap::<Fixed, Vec<Widget>>::new();
+        let mut siblings = HashMap::<Fixed, native::Siblings>::new();
         let mut headers = Vec::new();
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
@@ -415,7 +415,10 @@ impl WindowState {
         } else {
             controls
         };
-        for mut c in controls {
+        let aim = native::aim::bind(frame.aim, &controls, frame.dialog.is_some());
+        let mut pending: Option<scroll::NewRow> = None;
+        let mut controls = controls.into_iter();
+        while let Some(mut c) = controls.next() {
             if let Some(handle) = &mut c.handle {
                 handle.deliveries = frame.receipt.deliveries;
             }
@@ -424,6 +427,7 @@ impl WindowState {
                 covered.insert(c.target);
                 continue;
             }
+            let ready = pending.take();
             let target = c.target;
             let popup = c.meta.popover.as_ref().is_some_and(|p| p.target.is_none());
             let reuse = old.get(&target).is_some_and(|w| w.reusable(&c));
@@ -455,7 +459,13 @@ impl WindowState {
                 if popup {
                     self.layers.root.add_overlay(&new.widget);
                 } else {
-                    self.container(c.parent, c.modal).put(&new.widget, 0., 0.);
+                    pending = scroll::NewRow::put(
+                        self.container(c.parent, c.modal),
+                        &new.widget,
+                        &c,
+                        controls.as_slice().first(),
+                        &old,
+                    );
                 }
                 new
             };
@@ -515,8 +525,11 @@ impl WindowState {
                 let pose = photo::Pose::from_control(&c)?;
                 rest.set(pose);
                 pose.apply(container, &native.widget);
-            } else {
+            } else if pending.is_none() {
                 place(container, &native.widget, c.rect);
+            }
+            if let Some(row) = ready {
+                row.show();
             }
             if let Some(sticky) = c.sticky {
                 if let Some(port) = self
@@ -631,15 +644,12 @@ impl WindowState {
                     .announce(&message, if urgent { High } else { Medium });
             }
         }
-        for (node, focus) in frame.aim {
-            if let Some(native) = self
-                .widgets
-                .iter()
-                .find_map(|(t, n)| (t.node == node).then_some(n))
-            {
-                ground.aim.borrow_mut().push((native.widget.clone(), focus));
-            }
-        }
+        ground.aim.replace(native::aim::mount(
+            &self.widgets,
+            &self.editors,
+            aim,
+            frame.edit,
+        ));
         if let Some(update) = &self.reorder {
             update(mounts, order, frame.receipt);
         }
@@ -690,6 +700,8 @@ mod origin;
 
 #[cfg(feature = "origin")]
 pub use origin::run_product as run_origin;
+#[cfg(all(feature = "origin", feature = "script"))]
+pub use origin::run_script_product as run_origin_script;
 
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
@@ -1293,9 +1305,7 @@ async fn session(
                 return;
             }
             // Scroll only once GTK has allocated the target in this revision.
-            for (widget, focus) in clock.aim.take() {
-                scroll::reveal(&widget, focus);
-            }
+            native::aim::run(clock.aim.take());
             #[cfg(feature = "signed-live")]
             if clock_display.is_some() && !ground.is_mapped() {
                 return;

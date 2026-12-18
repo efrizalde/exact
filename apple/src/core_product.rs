@@ -35,8 +35,9 @@ const LINKS: exact_core_plan::Links =
 ))]
 const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN);
 #[cfg(any(not(exact_core_product), exact_apple_world))]
-pub(super) const LINKS: exact_core_plan::Links =
-    exact_core_link::dynamic_images(COLUMN).with_wakelock(cfg!(any(exact_wakelock, test)));
+pub(super) const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN)
+    .with_wakelock(cfg!(any(exact_wakelock, test)))
+    .with_orientationlock(cfg!(test));
 
 /// The session's engine: the core, with what this plan's links select and nothing else.
 #[cfg(all(exact_core_product, not(exact_apple_world)))]
@@ -136,7 +137,7 @@ pub(super) fn decode<const TABLES: u128>(
     use exact_core_plan::PlanInput;
     match crate::bundled_plan(bytes) {
         Some(bundle) => PlanInput::decode_mapped::<TABLES>(bundle),
-        None => PlanInput::decode::<TABLES>(bytes),
+        None => PlanInput::decode_product::<TABLES, { LINKS.paged_code() }>(bytes),
     }
     .map_err(|e| e.to_string())
 }

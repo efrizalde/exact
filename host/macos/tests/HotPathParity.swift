@@ -521,6 +521,7 @@ final class SessionView: NSView {
   var isWindowKey = false
   var buttonBezels = MacButtonBezels()
   var scrollReportsStorage: AnyObject?
+  var deferredWrites = MacDeferredWrites()
   var retiredViews = MacRetiredViews()
   var editorIdle = MacEditorIdle()
   var scrollGeometry = MacScrollGeometry()
@@ -613,6 +614,14 @@ func syncMacTabs(_ h: SessionView, _ s: Snapshot, _ p: [UInt32]) {}
 func syncMacWorkspace(
   _ h: SessionView, _ s: Snapshot, _ w: Bool, _ t: Set<UInt32>, _ rm: [UInt32], _ r: Revision
 ) {}
+struct MacDeferredWrites {
+  func remove(_ view: NSView) {}
+  func resume(_ view: NSView) {}
+}
+struct ScrollPositionWrites {
+  init(_ revision: Revision, _ snapshot: Snapshot) {}
+  func apply(_ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>) {}
+}
 func drainMacWorldCommands(_ h: SessionView) {}
 func snapshotDocumentTitle(_ h: SessionView, _ s: Snapshot) -> String { "" }
 func retireMacNativeView(_ v: NSView) {}
@@ -1185,12 +1194,15 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   verifyPlacementParity("final")
 
   // Direct rows keep their frames in the document while its bounds move.
-  func moveRows(_ top: Float, whole: Bool = false, height: Float = 44) {
+  func moveRows(_ top: Float, whole: Bool = false, height: Float = 44, left: Float = 0) {
     try! host.apply(
       makeRevision(&revNum, whole: whole, roots: [40]) { rev, add in
-        if whole { add(40, .scroll, SceneFlag.scrolls, 0, 0, 320, 200, [201, 202]) }
-        add(201, .pressable, SceneFlag.pressable, 0, top, 120, height, [])
-        add(202, .box, SceneFlag.nativeHover, 0, top + height, 320, 500, [])
+        if whole {
+          add(40, .scroll, SceneFlag.scrolls, 0, 0, 320, 200, [201, 202])
+          rev.scroll_extents = [ExactSceneScrollExtent(node: 40, width: 404)]
+        }
+        add(201, .pressable, SceneFlag.pressable, left, top, 120, height, [])
+        add(202, .box, SceneFlag.nativeHover, left, top + height, 320, 500, [])
       })
   }
   moveRows(106, whole: true)
@@ -1224,6 +1236,40 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(list.flippedDoc.bounds.origin == .zero)
   precondition(button.convert(button.bounds, to: list).minY == 58)
   precondition(row.convert(row.bounds, to: list).minY == 118)
+
+  // Move an 84-point margin between edges while reading below the start.
+  list.contentView.scroll(to: CGPoint(x: 16, y: 40))
+  let original = button.accessibilityFrame()
+  let position = list.contentView.bounds.origin
+  precondition(position == CGPoint(x: 16, y: 40))
+  let resting = button.frame
+  func hitsButton(_ x: CGFloat) -> Bool {
+    list.hitTest(list.convert(CGPoint(x: x, y: 80), to: list.superview)) === button
+  }
+  precondition(hitsButton(24) && !hitsButton(144))
+  moveRows(98, height: 60, left: 84)
+  precondition(host.lastApplyPlacementCount == 1, "side clearance placed individual rows")
+  precondition(button.frame == resting && list.contentView.bounds.origin == position)
+  precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: 0))
+  precondition(!hitsButton(24) && hitsButton(144))
+  verifyPlacementParity("side clearance")
+  moveRows(106, height: 60, left: 84)
+  precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: -8))
+  moveRows(98, height: 60)
+  precondition(host.lastApplyPlacementCount == 1 && list.flippedDoc.bounds.origin == .zero)
+  precondition(
+    button.accessibilityFrame() == original && list.contentView.bounds.origin == position)
+  precondition(hitsButton(24) && !hitsButton(144))
+
+  // Two rows moving different distances still need their own placements.
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [40]) { _, add in
+      add(201, .pressable, SceneFlag.pressable, 84, 106, 120, 60, [])
+      add(202, .box, SceneFlag.nativeHover, 42, 166, 320, 500, [])
+    })
+  precondition(list.flippedDoc.bounds.origin == .zero)
+  precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: -8))
+  precondition(row.convert(row.bounds, to: list).minX == 26)
 }
 
 MainActor.assumeIsolated {

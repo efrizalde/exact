@@ -21,7 +21,7 @@ fn router_projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> bool {
         .is_some_and(|load| load.op == Opcode::LoadSlot && Some(load.args[0]) == router)
 }
 
-fn router_tabs(plan: &Plan, id: RegionsId) -> bool {
+pub(crate) fn router_tabs(plan: &Plan, id: RegionsId) -> bool {
     let row = plan.region(id);
     row.kind == RegionKind::Each
         && item_key(plan, row.key)

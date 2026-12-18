@@ -1156,7 +1156,8 @@ mod tests {
             (nested.as_str(), false),
         ] {
             let page = crate::expr_tests::build(fixture).unwrap();
-            for marker in ["function region(", "regionCache", "items=env.at("] {
+            assert!(!page.contains("function region("), "{fixture}");
+            for marker in ["regionCache", "items=env.at("] {
                 assert_eq!(page.contains(marker), !direct, "{marker} in {fixture}");
             }
             assert!(page.contains("bindingCache.clear()") || page.contains("cacheUndo"));

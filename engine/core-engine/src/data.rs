@@ -493,8 +493,17 @@ where
                     (old, handler)
                 });
                 let session = engine.session.as_mut().unwrap();
-                let by = (at - session.now()).max(0.);
-                let target_now = live_start.unwrap_or(at);
+                // On a seek, only the next app deadline or the destination can
+                // observe the presentation. Keep the nominal deadline for replay.
+                let sample_at = if !live && matches!(due, Due::LiveTime) {
+                    session
+                        .task_due(false)
+                        .map_or(*through, |(next, _)| next.min(*through))
+                } else {
+                    at
+                };
+                let by = (sample_at - session.now()).max(0.);
+                let target_now = live_start.unwrap_or(sample_at);
                 let advance_by = (target_now - session.now()).max(0.);
                 session
                     .advance(advance_by)
@@ -1198,7 +1207,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         (verdict, writes)
     }
 
-    fn window_page(&self) -> exact_plan::page::Page {
+    pub(super) fn window_page(&self) -> exact_plan::page::Page {
         self.host
             .facts
             .as_ref()

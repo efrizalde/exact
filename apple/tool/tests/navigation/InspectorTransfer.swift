@@ -7,6 +7,78 @@ import UIKit
 }
 
 extension SessionView {
+  func checkColumnPush(_ home: ExactSceneEntry, _ check: (Bool, String) -> Void) {
+    split = SplitHost()
+    columns = 2
+    let root = ExactSceneEntry(visit: 6, node: 60, outlet: 100, column: 1)
+    let child = ExactSceneEntry(visit: 7, node: 70, outlet: 100, order: 1, column: 1)
+    let other = ExactSceneEntry(visit: 8, node: 80, outlet: 100, column: 1)
+    func show(_ pages: [ExactSceneEntry], animate: Bool = true) {
+      let entries = [home] + pages
+      snapshot?.entries = entries
+      snapshot?.all = [100] + entries.map(\.node)
+      entryByNode = Dictionary(uniqueKeysWithValues: entries.map { ($0.node, $0) })
+      UIView.performWithoutAnimation { try! presentEntries(animatePush: animate) }
+    }
+    show([root])
+    guard let nav = split?.nav(outlet: 100, column: 1) else {
+      check(false, "missing secondary stack")
+      return
+    }
+    secondary = nav
+    check(nav.transitionCoordinator == nil, "animated initial split selection")
+    show([other, child])
+    check(nav.transitionCoordinator == nil, "animated a replaced split root")
+    show([root])
+    show([root, child], animate: false)
+    check(nav.transitionCoordinator == nil, "animated a suppressed split push")
+    show([root])
+    let previous = nav.topViewController
+    show([root, child])
+    let transition = nav.transitionCoordinator
+    check(
+      transition?.isAnimated == true && transition?.viewController(forKey: .from) === previous
+        && transition?.viewController(forKey: .to) === controllers[child.visit],
+      "missing native push in the detail column")
+    check(navigation[100]?.viewControllers.count == 1, "split push changed the sidebar")
+  }
+
+  func checkColumnPop(_ check: (Bool, String) -> Void) {
+    guard let snapshot, let nav = secondary, let sidebar = navigation[100],
+      let leaving = snapshot.entries.last, let source = nav.topViewController,
+      let destination = nav.viewControllers.dropLast().last
+    else {
+      check(false, "missing column pop source")
+      return
+    }
+    let primary = sidebar.topViewController
+    let child = UIView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+    source.view.addSubview(child)
+    snapshot.entries.removeLast()
+    snapshot.all.removeAll { $0 == leaving.node }
+    entryByNode[leaving.node] = nil
+    retainDepartingLayers([leaving.visit], replacing: [], with: snapshot, animated: false)
+    check(departingLayers.isEmpty, "suppressed split pop retained its source")
+    retainDepartingLayers([leaving.visit], replacing: [], with: snapshot)
+    check(retireNavigationView(child), "split pop released outgoing content")
+    UIView.performWithoutAnimation { try! presentEntries(animatePush: true) }
+    check(nav.topViewController === source, "split pop replaced its source before commit")
+    let deferred = deferPendingNavigationBarHidden(self, outlet: 100, column: 1, hidden: true)
+    let sidebarDeferred = deferPendingNavigationBarHidden(self, outlet: 100, hidden: false)
+    check(deferred && !sidebarDeferred && !nav.isNavigationBarHidden, "incorrect split bar owner")
+    clearDepartingLayers()
+    finishPendingPops()
+    check(nav.isNavigationBarHidden && pendingBarHidden.isEmpty, "split bar change was lost")
+    let transition = nav.transitionCoordinator
+    check(
+      transition?.isAnimated == true && transition?.viewController(forKey: .from) === source
+        && transition?.viewController(forKey: .to) === destination,
+      "missing native pop in the detail column")
+    check(
+      sidebar.topViewController === primary && nav.topViewController === destination,
+      "split pop used the wrong controller")
+  }
+
   @available(iOS 26, *)
   func checkEmptyDetail(
     _ home: ExactSceneEntry, _ detail: ExactSceneEntry, _ leading: CGRect, _ trailing: CGRect,

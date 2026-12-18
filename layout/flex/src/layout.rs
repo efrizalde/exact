@@ -754,7 +754,8 @@ impl Layout {
         } else {
             let block_start = from_start(flow_offset, f_size.width);
             let aligned = shares && item.align == AlignItems::Baseline;
-            let [first, last] = f_baselines.for_export(c.writing.mode, item.mode, size[1]);
+            let [first, last] =
+                f_baselines.for_export(c.writing.mode, c.text_orientation, item.mode, size[1]);
             // A reversed row visits the item at its inline start last.
             let reverse_row = a == 0 && c.flex_reverse[0];
             if self.line == first_line

@@ -175,10 +175,12 @@ impl StyleSite {
                         (StylePropId::FONT_SIZE, _) if let Some(font) = v.named_font() => {
                             named = Some(font)
                         }
-                        (_, StyleValue::Math(id)) if prop.font_math() => {
+                        _ if prop.font_math()
+                            && let Some(input) = v.math_input() =>
+                        {
                             use crate::layout_seam::insets::{FONT_ROOT, FONT_VIEWPORT};
                             let font = environment
-                                .and_then(|e| e.font(id, body.points(), parent_font))
+                                .and_then(|e| e.font(input, body.points(), parent_font))
                                 .ok_or(MalformedStyle)?;
                             if prop == StylePropId::LINE_HEIGHT {
                                 style.apply(
@@ -482,10 +484,13 @@ mod tests {
 impl ComputedStyle {
     /// A single scrolling axis takes precedence over the layout of the children.
     pub fn horizontal_scroll(&self) -> bool {
-        // Overflow codes 2 and 3 mean scroll and auto, 1 and 4 mean hidden and clip.
-        let row = self.display == Display::Flex && self.flex_direction == super::FlexDirection::Row;
-        matches!(self.overflow, [2 | 3, 0 | 1 | 4])
-            || (row && !matches!(self.overflow, [1 | 4, 2 | 3]))
+        // Layout computes visible (0) opposite hidden (1) as auto (3).
+        // Clip (4) leaves it visible. Scroll (2) is always explicit.
+        match self.overflow {
+            [2 | 3, 0 | 1 | 4] | [0, 1] => true,
+            [1 | 4, 2 | 3] | [1, 0] => false,
+            _ => self.display == Display::Flex && self.flex_direction == super::FlexDirection::Row,
+        }
     }
 
     pub fn justify_items(&self) -> Option<u16> {

@@ -417,13 +417,13 @@ pub(super) fn unsupported_colours(plan: &exact_plan::Plan) -> Vec<(u32, &'static
                 Some("border_left_color") => "border-left-color",
                 _ => continue,
             };
-            let [op, b0, b1, b2, b3, ret] = plan.read_code(plan.code(b.expr)).0 else {
+            let [op, b0, b1, b2, b3, ret] = *plan.read_code_at(b.expr).0 else {
                 continue;
             };
-            if *op != Opcode::Str as u8 || *ret != Opcode::Return as u8 {
+            if op != Opcode::Str as u8 || ret != Opcode::Return as u8 {
                 continue;
             }
-            let raw = plan.str(StrId(u32::from_le_bytes([*b0, *b1, *b2, *b3])));
+            let raw = plan.str(StrId(u32::from_le_bytes([b0, b1, b2, b3])));
             if raw.trim_start().starts_with("color(") {
                 out.push((i as u32, css, raw.to_owned()));
             }

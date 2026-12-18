@@ -39,7 +39,7 @@ fn apple_gestures_commit_and_two_way_sync_in_uikit() -> Result<()> {
         )?);
     }
 
-    for name in ["spring-links", "map-overlay", "hold-press"] {
+    for name in ["spring-links", "map-overlay", "hold-press", "delete-rows"] {
         let mut source = fixture.join(name).join("app.contract");
         let photo = include_bytes!("list/row_recycle/assets/card.png");
         if name == "spring-links" {

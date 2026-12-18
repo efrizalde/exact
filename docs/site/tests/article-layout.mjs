@@ -1,4 +1,13 @@
 import { expect, test } from 'bun:test';
+import { marked } from 'marked';
+
+function recordClipboardWrites() {
+  window.clipboardWrites = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async text => { window.clipboardWrites.push(text); } },
+  });
+}
 
 export function registerArticleLayoutTests({ visit, withPage }) {
   test('on a narrow screen the page actions sit as far below the title as above the summary', () => withPage({ viewport: { width: 390, height: 844 } }, async page => {
@@ -98,14 +107,25 @@ export function registerArticleLayoutTests({ visit, withPage }) {
     });
   });
 
+  for (const [lang, path, file] of [
+    ['rust', '/docs/learn/two-finger-input', 'game/guide/TWO-FINGER.md'],
+    ['contract', '/docs/start-site', 'web/AUTHORING.md'],
+  ]) test(`Copy preserves the ${lang} source including blank lines`, () => withPage({}, async page => {
+    const markdown = await Bun.file(new URL(`../../../${file}`, import.meta.url)).text();
+    const source = marked.lexer(markdown).find(token => token.type === 'code' && token.lang === lang).text;
+    expect(source).toContain('\n\n');
+
+    await page.addInitScript(recordClipboardWrites);
+    await visit(page, path);
+    const block = page.getByTestId('code-block').filter({ has: page.getByText(lang, { exact: true }) }).first();
+    await block.getByTestId('copy').click();
+    await page.waitForFunction(() => window.clipboardWrites.length === 1);
+    const copied = await page.evaluate(() => window.clipboardWrites[0]);
+    expect(Buffer.from(copied)).toEqual(Buffer.from(source));
+  }));
+
   test('setup and article tabs preserve keyboard focus, wire tabpanel ARIA, and copy runnable commands', () => withPage({}, async page => {
-    await page.addInitScript(() => {
-      window.clipboardWrites = [];
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText: text => { window.clipboardWrites.push(text); return Promise.resolve(); } },
-      });
-    });
+    await page.addInitScript(recordClipboardWrites);
     await visit(page, '/docs');
     const cliTab = page.getByTestId('setup-tab-cli');
     await cliTab.focus();

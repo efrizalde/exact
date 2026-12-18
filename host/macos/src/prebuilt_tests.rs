@@ -12,6 +12,15 @@ fn module_preview_reuses_styles_without_crossing_release_or_abi() {
         .unwrap()
         .join(" ");
     assert!(args.contains("exact_core_dynamic") && args.contains("exact_core_product"));
+    s.archive_plan.root_settings = true;
+    let settings = recipe(&s, "one").unwrap();
+    assert_ne!(first, settings);
+    assert_eq!(settings, recipe(&s, "two").unwrap());
+    assert!(core_archive_recipe("out", &s.archive_plan, None)
+        .unwrap()
+        .join(" ")
+        .contains("exact_root_settings"));
+    s.archive_plan.root_settings = false;
     s.archive_plan.clipboard_writer = true;
     assert_ne!(first, recipe(&s, "one").unwrap());
     s.archive_plan.clipboard_writer = false;

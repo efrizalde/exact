@@ -29,9 +29,19 @@ pub fn write(output: &Path) {
     calls.number(1.5).call(Stdlib::Round).call(Stdlib::Floor);
     let body = builder.code(calls);
     builder.derive("rounded", num, body);
-    for (name, plan) in [("indexed", indexed), ("capped", builder.finish().unwrap())] {
+    let mut capped = builder.finish().unwrap();
+    capped
+        .code
+        .to_mut()
+        .resize(64 * 1024, exact_plan::Opcode::Return as u8);
+    for (name, plan) in [("indexed", indexed), ("capped", capped)] {
         fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
         let links = exact_core_link::emit(&plan).unwrap();
-        fs::write(output.join(format!("{name}.links.rs")), links).unwrap();
+        fs::write(output.join(format!("{name}.links.rs")), &links).unwrap();
+        if name == "indexed" {
+            let mut updates = links;
+            exact_core_link::enable_plan_updates(&mut updates);
+            fs::write(output.join("updates.links.rs"), updates).unwrap();
+        }
     }
 }

@@ -517,26 +517,35 @@ component A:
     assert_eq!(row(&r, "bound", Width), written);
 }
 
-/// CSS `user-select` (LLP 1115.000 D11.6): `text` and `all` are honoured
-/// where a host has text selection (the web, macOS, iOS) and are on the
-/// node that says them, not inherited on the wire, since each host resolves
-/// `auto` from what is above. `contain`, which no native presenter has, is
-/// refused by name.
+/// Each host resolves selection inheritance. The wire keeps `text` and
+/// `all` on the nodes that declare them (LLP 1115.000 D11.6).
 #[test]
 fn user_select_text_and_all_compile_and_contain_is_refused_by_name() {
+    use contract::resolved_use::UseViews;
+    use exact_kernel_style::{StyleId, StyleProps};
+    use exact_plan::{BindingKind, Plan};
+
     let source = "component App\n  view\n    column\n      column user-select=\"text\" testId=\"prose\"\n        text \"x\" testId=\"said\"\n      text \"y\" testId=\"unsaid\"\n      text testId=\"para\"\n        text \"Folder: \"\n        text \"/tmp\" user-select=\"all\" testId=\"whole\"\n";
     let plan = contract::bake(contract::compile(source).unwrap(), NoData).unwrap();
-    let runner = Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
+    let plan = Plan::decode(&plan.encode()).unwrap();
+    let views = UseViews::new(&plan);
     let select = |id: &str| {
-        let key = runner.kernel().find_by_test_id(id)[0];
-        runner.kernel().node_by_key(key).unwrap().style.user_select
+        let node = views
+            .nodes()
+            .find(|n| n.test_id().as_deref() == Some(id))
+            .unwrap();
+        let mut style = StyleProps::default();
+        for binding in node
+            .bindings()
+            .filter(|b| b.kind == BindingKind::Style && b.id == StyleId::UserSelect as u16)
+        {
+            let value = node.literal_value(binding.expr).unwrap();
+            exact_plan_kernel_helpers::bridge::set_binding_style(
+                &mut style, &binding, &value, &plan,
+            )
+            .unwrap();
+        }
+        style.user_select
     };
     assert_eq!(select("prose"), exact_kernel_style::UserSelect::Text);
     assert_eq!(select("said"), exact_kernel_style::UserSelect::Auto);
@@ -633,6 +642,7 @@ fn calculated_grid_tracks_lower_in_attributes_and_styles() {
 #[test]
 fn a_class_choice_is_the_class_it_chooses() {
     use crate::exact_runner::Offer;
+    use exact_kernel_style::StyleId::{OverflowX, OverflowY};
     for (tag, a, b) in [
         ("column", "flex-direction=\"row\"", "gap=0"),
         ("row", "display=\"none\"", "opacity=1"),
@@ -665,20 +675,15 @@ fn a_class_choice_is_the_class_it_chooses() {
             node("ba", "(on ? B : A)"),
         );
         let plan = contract::bake(contract::compile(&src).unwrap(), NoData).unwrap();
-        let mut r = Runner::boot(
-            plan,
-            NoData,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let mut live = crate::style_snapshot::Live::new(plan, |id, literal| {
+            !literal && matches!(id, OverflowX | OverflowY)
+        });
         for on in [true, false] {
-            let k = r.kernel_mut();
+            let snapshot = live.snapshot();
+            let mut k = Kernel::from_tree(snapshot.tree().clone());
             let root = k.node_by_key(k.find_by_test_id("root")[0]).unwrap().id;
             k.compute_layout(root, Offer::definite(400.0, 800.0))
                 .unwrap();
-            let k = r.kernel();
             let seen = |id: &str| {
                 let n = k.node_by_key(k.find_by_test_id(id)[0]).unwrap();
                 let mut style = n.style.clone();
@@ -700,7 +705,7 @@ fn a_class_choice_is_the_class_it_chooses() {
                 seen(no),
                 "{tag} A: {a}; B: {b}; on={on}: (on ? B : A)"
             );
-            r.act("flip", vec![]).unwrap();
+            live.runner.act("flip", vec![]).unwrap();
         }
     }
 }
@@ -1216,7 +1221,6 @@ fn contain_intrinsic_height_admits_only_pixels_and_none() {
 
 #[test]
 fn non_web_hosts_accept_and_ignore_containment_properties() {
-    use crate::exact_runner::Offer;
     use exact_kernel_style::StyleId;
     assert_eq!(
         contract::terminal::admission(StyleId::ContentVisibility),
@@ -1238,29 +1242,16 @@ fn non_web_hosts_accept_and_ignore_containment_properties() {
     );
     let render = |src: &str| {
         let plan = contract::compile_terminal(src).unwrap_or_else(|e| panic!("{src}: {e}"));
-        let mut r = Runner::boot(
-            plan,
-            NoData,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
-        let root = r.roots()[0];
-        r.kernel_mut()
-            .compute_layout(root, Offer::definite(640.0, 480.0))
-            .unwrap();
-        let k = r.kernel();
-        let row = k.node_by_key(k.find_by_test_id("row")[0]).unwrap();
-        let label = k.node_by_key(k.find_by_test_id("label")[0]).unwrap();
+        let (snapshot, scene) = crate::exact_runner::first_scene(plan, 640., 480.);
+        let row = snapshot.find_by_test_id("row").unwrap();
+        let label = snapshot.find_by_test_id("label").unwrap();
+        let row_frame = scene.window_frame(row).unwrap();
+        let label_frame = scene.window_frame(label).unwrap();
+        assert_eq!(row_frame.3, 32., "two terminal lines");
+        let label = snapshot.node(label).unwrap();
         (
-            (row.frame.x, row.frame.y, row.frame.width, row.frame.height),
-            (
-                label.frame.x,
-                label.frame.y,
-                label.frame.width,
-                label.frame.height,
-            ),
+            row_frame,
+            label_frame,
             label
                 .props
                 .str(exact_kernel_style::PropId::Text)

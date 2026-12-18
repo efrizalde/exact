@@ -99,10 +99,18 @@ pub(crate) fn is_date(snapshot: &Snapshot, id: u32) -> bool {
     snapshot.item(id).map(|i| i.node.kind) == Some(exact_scene::Kind::Date as u32)
 }
 
+#[cfg(exact_native)]
+pub(crate) fn is_textarea(snapshot: &Snapshot, id: u32) -> bool {
+    snapshot
+        .item(id)
+        .is_some_and(|item| item.node.flags & exact_scene::flag::FIELDMULTILINE != 0)
+}
+
 /// Encode the optional self-framing `FieldHints` tail inside `MASK_META_STR`:
 /// - tag 2 carries the minimum and maximum in epoch days. An absent bound uses i32::MIN.
 /// - `0u8` when no `FieldHints` row exists (or under `not(exact_native)` / seeded drop).
 /// - `1u8` + `packed_traits: u32` + `placeholder_color_argb: u32` when present.
+/// - Tag 3 adds the textarea's nonzero `FieldInsets` row after the two words.
 /// When `h.coloured == 0`, `placeholder_color_argb` carries `dynamic_placeholder_argb` (when
 /// provided) or the node's effective-scheme fallback hint colour so `ExactFieldHost` honours
 /// local `color-scheme` scopes even when the host OS theme differs.
@@ -149,9 +157,17 @@ pub fn encode_field_hints(
                 } else {
                     dynamic_placeholder_argb.unwrap_or(if dark { 0xFF94_A3B8 } else { 0xFF64_748B })
                 };
-                buf.push(1);
+                let edges = snapshot
+                    .row::<exact_scene::FieldInsets>(node)
+                    .filter(|_| is_textarea(snapshot, node));
+                buf.push(if edges.is_some() { 3 } else { 1 });
                 buf.extend_from_slice(&packed.to_le_bytes());
                 buf.extend_from_slice(&argb.to_le_bytes());
+                if let Some((r, _)) = edges {
+                    for edge in [r.top, r.right, r.bottom, r.left] {
+                        buf.extend_from_slice(&edge.to_le_bytes());
+                    }
+                }
                 return;
             }
         }

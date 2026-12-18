@@ -262,9 +262,17 @@ impl ConstraintSpace {
     pub fn size_positioned(
         mut self,
         style: &BoxStyle,
-        axes: [PositionedAxis; 2],
+        mut axes: [PositionedAxis; 2],
         calc: &CalcTable,
     ) -> Result<PositionedFit, UnitDiagnostic> {
+        // Between opposing insets only explicit stretch fills a table's axis.
+        if style.display == Display::Table {
+            for axis in &mut axes {
+                if axis.auto == AutoSize::Normal {
+                    axis.auto = AutoSize::FitContent;
+                }
+            }
+        }
         let replaced = style.leaf_sizing.is_replaced();
         let ratio = AspectRatio::preferred(style.aspect_ratio)?.filter(|_| !replaced);
         let mut bounds = None;

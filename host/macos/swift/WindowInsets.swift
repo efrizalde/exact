@@ -4,6 +4,7 @@ struct WindowSample: Equatable {
   var content: SIMD4<Float>?
   var screen: SIMD4<Float>?
   var frames: Frames?
+  var scheme = SchemeReading()
 
   struct Frames: Equatable {
     let session: CGRect
@@ -22,14 +23,12 @@ struct WindowSample: Equatable {
       x: Float(r.minX), y: Float(r.minY), width: Float(r.width), height: Float(r.height))
   }
 
-  func report(
+  @MainActor func report(
     _ session: UnsafeMutableRawPointer, _ width: Float, _ height: Float, _ font: Float,
     _ insets: ExactSafeAreaInsets
   ) -> Int32 {
     func submit(_ frames: UnsafePointer<ExactWindowFrames>?) -> Int32 {
-      reportWindowInsets(
-        session, width, height, font, insets, content != nil, edges(content), screen != nil,
-        edges(screen), frames)
+      send(session, width, height, font, insets, frames)
     }
     guard let frames else { return submit(nil) }
     var sample = ExactWindowFrames(
@@ -41,6 +40,7 @@ struct WindowSample: Equatable {
 
 @MainActor
 final class WindowSource: NSObject {
+  var scheme = SchemeObservation()
   private weak var window: NSWindow?
   private weak var view: NSView?
   private var observation: NSKeyValueObservation?
@@ -83,7 +83,7 @@ final class WindowSource: NSObject {
 
   func sample(_ host: NSView, safe hostSafe: NSEdgeInsets) -> WindowSample {
     if window !== host.window { observe(host) }
-    var result = WindowSample()
+    var result = WindowSample(scheme: scheme.reading)
     guard let window else { return result }
     if readsWindowContent, let content = window.contentView {
       let bounds = content.bounds

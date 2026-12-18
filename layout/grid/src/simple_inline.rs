@@ -475,14 +475,7 @@ fn try_answer_cold_grid_inner(
         return None;
     }
 
-    let inner_x = finalize_simple_tracks(
-        cols,
-        col_gap,
-        Some(basis_x),
-        geom.limits[0][0],
-        geom.limits[0][1],
-        geom.align[0],
-    );
+    let inner_x = finalize_simple_tracks(cols, col_gap, &geom, 0);
 
     if any_auto_min_col {
         for it in &items {
@@ -607,14 +600,7 @@ fn try_answer_cold_grid_inner(
     }
 
     // 5. Finalize row heights and positions (matching `AxisSizing`).
-    let inner_y = finalize_simple_tracks(
-        &mut rows,
-        row_gap,
-        geom.basis[1],
-        geom.limits[1][0],
-        geom.limits[1][1],
-        geom.align[1],
-    );
+    let inner_y = finalize_simple_tracks(&mut rows, row_gap, &geom, 1);
     let total_size = LayoutSize {
         width: inner_x + geom.edges[0],
         height: inner_y + geom.edges[1],

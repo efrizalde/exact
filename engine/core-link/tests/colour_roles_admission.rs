@@ -155,6 +155,43 @@ fn plan_uses_colour_roles_matches_literal_admission_for_computed_borders() {
 }
 
 #[test]
+fn ios_hr_resolves_the_separator_and_preserves_authored_colours() {
+    use exact_core_plan::{boot_selected, AdmissionHost, StyleColumn};
+
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      hr
+      hr color="-exact-system-red"
+      hr color="-exact-system-red" border-color="light-dark(#112233, #445566)"
+"#,
+    )
+    .unwrap();
+    exact_core_link::admit_ios(&plan, false).unwrap();
+    let links = exact_core_link::dynamic_images(StyleColumn::Ios);
+    let report = links
+        .admit_on(AdmissionHost::UIKit, &plan, |_, _| {})
+        .unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+
+    let session = boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    for (index, pair) in [(1, (0x3c3c431f, 0x54545880)), (2, (0xff383cff, 0xff4245ff))] {
+        let row = session.reader().node_at(index).unwrap();
+        let border = session
+            .core()
+            .computed_style(row.id)
+            .unwrap()
+            .border_paint();
+        assert_eq!(border.roles, 0);
+        assert_eq!(border.colours[0], pair);
+    }
+    let row = session.reader().node_at(3).unwrap();
+    let paint = session.style_reader().paint(3, &row, [100., 1.]).unwrap();
+    assert_eq!(paint.borders[0], Some([0x112233ff, 0x445566ff]));
+}
+
+#[test]
 fn uikit_release_links_open_brand_colours_and_refuses_fields_without_a_reader() {
     let plain = r##"component App:
   state ink = "#146428"

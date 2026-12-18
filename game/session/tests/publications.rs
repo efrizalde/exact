@@ -1,4 +1,5 @@
 use exact_game_core::*;
+use exact_game_render_core::Renderer;
 use exact_game_session::{Origin, PublicationReader, Session};
 
 const NAMES: [&str; 32] = [
@@ -38,16 +39,21 @@ impl<const N: usize> Game for Counter<N> {
             }
         });
     }
-    fn view(_: &Read, _: &mut ViewTick) {}
+    fn view(_: &Read, view: &mut ViewTick) {
+        view.camera(Camera::new(math::Pose::IDENTITY, Lens::orthographic(4.0)));
+    }
 }
 fn session<const N: usize>(rapid: bool) -> Session {
+    session_with::<N>(rapid, |_| {})
+}
+fn session_with<const N: usize>(rapid: bool, producers: fn(&mut Renderer)) -> Session {
     let mut s = Session::new(1, 1);
     s.make(|| {
         Ok(Origin::of::<Counter<N>>(
             Identity::default(),
             data::encode(&rapid),
             1,
-            |_| {},
+            producers,
         ))
     })
     .unwrap();
@@ -62,6 +68,54 @@ fn take(s: &mut Session, reader: &mut PublicationReader) -> Vec<(&'static str, u
     .unwrap();
     got
 }
+
+#[test]
+fn a_producer_deadline_keeps_a_live_counter_running_without_input() {
+    use exact_game_render_core::{
+        Changes, Pass, Pipeline, Producer, Records, Registrar, Reported, Role, ViewMath,
+    };
+
+    struct Waves {
+        moving: bool,
+    }
+    impl Producer for Waves {
+        fn register(&mut self, r: &mut Registrar<'_>) {
+            r.name("waves");
+            r.deadline();
+            r.pipeline(Pipeline::new(Role::DepthOnly, "unused", &[]));
+        }
+        fn until(&self, _: ViewId) -> Option<Tick> {
+            self.moving.then_some(Tick(u64::MAX))
+        }
+        fn sync(&mut self, _: &Changes<'_>, _: &mut Records<'_>) {}
+        fn draw(&self, _: Role, _: &mut Pass<'_>) {}
+        fn report(&self, _: &ViewMath, _: &mut Reported<'_>) {}
+    }
+
+    fn run<const MOVING: bool>() {
+        let mut s = session_with::<1>(true, |renderer| {
+            renderer.add(Waves { moving: MOVING });
+        });
+        let mut reader = s.publications();
+        let mut now = 0;
+        for count in 0..=8 {
+            let turn = s.live(now).unwrap();
+            assert!(!MOVING || turn.draw, "no frame requested at tick {count}");
+            if turn.draw {
+                s.frame(ViewId(0), turn.phase).unwrap();
+            }
+            assert_eq!(take(&mut s, &mut reader), [("p00", count)]);
+            if s.rest(false) {
+                break;
+            }
+            now += s.clock().until_next().as_nanos() as u64;
+        }
+        assert_eq!(s.clock().resting(), !MOVING);
+    }
+    run::<true>();
+    run::<false>();
+}
+
 fn changes<const N: usize>(every_frame: bool) {
     let mut s = session::<N>(false);
     let mut reader = s.publications();

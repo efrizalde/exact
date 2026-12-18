@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { serve as servePage } from '../../web/build.mjs';
 import * as serve from '../serve.mjs';
 import { ending } from '../session.mjs';
 import { TUNING, open, shared_, tidy } from './harness.mjs';
@@ -27,7 +28,7 @@ async function served(module = serve) {
   servers.push(s.server);
   const at = path => `${s.origin}/tune/${path}`;
   const post = (path, body, headers = { 'X-Tune-Token': s.token }) => fetch(at(path), { method: 'POST', headers, body: JSON.stringify(body) }).then(r => r.json());
-  return { ...s, session, disk, at, post };
+  return { ...s, session, disk, at, post, dist };
 }
 
 test('describe, set, changed, revert and save answer as JSON over HTTP', async () => {
@@ -100,6 +101,21 @@ test('the panel, its module and the page\'s subscriber are served, and the game\
   expect(panel[2]).toContain('<script type="module" src="/tune/panel.mjs">');
   expect([module[0], module[1], subscriber[0], subscriber[1]]).toEqual([200, 'text/javascript', 200, 'text/javascript']);
   expect(index[2]).toEndWith('<canvas></canvas>\n<script type="module" src="/tune/page.mjs"></script>\n');
+});
+
+test('the build and tuning servers send the media types of page files', async () => {
+  const { dist, origin } = await served();
+  const page = servePage(0, dist);
+  servers.push(page);
+  const types = { 'theme.css': 'text/css', 'app.js': 'text/javascript', 'title.woff2': 'font/woff2', 'data.bin': 'application/octet-stream' };
+  for (const [file, type] of Object.entries(types)) {
+    await writeFile(join(dist, file), file);
+    const responses = await Promise.all([page.url, origin].map(async base => {
+      const response = await fetch(new URL(file, base));
+      return [response.headers.get('Content-Type'), await response.text()];
+    }));
+    expect(responses).toEqual([[type, file], [type, file]]);
+  }
 });
 
 test('the stream tells the part the session holds, then each part a change answers', async () => {

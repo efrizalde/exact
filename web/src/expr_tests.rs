@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
 #[path = "expr_day_tests.rs"]
-mod days;
+pub(crate) mod days;
 
 #[test]
 fn an_unclosed_condition_cannot_release_a_refresh() {
@@ -767,6 +767,7 @@ fn every_lowered_row_presents_what_the_runner_presents() {
     let mut failures = vec![];
     let mut instructions = reached(&source);
     instructions.extend(reached(&days::source()));
+    instructions.extend(reached(days::TIMESTAMP_BUTTON));
     let ops: Vec<_> = Opcode::ALL
         .iter()
         .map(|o| O(*o))

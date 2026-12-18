@@ -4,8 +4,8 @@
 //! tall as its 30 rows (1,500 points) inside a 400-point column.
 
 use crate::exact_runner::{DataError, DataSource, Runner, Value};
-use crate::warnings::warned;
 use crate::exact_runner::{Kernel, Offer};
+use crate::warnings::warned;
 
 const ID: &str = "lower-scroll-grows";
 
@@ -75,10 +75,6 @@ fn a_wrapper_that_grows_with_its_scroller_is_named_and_one_that_scrolls_is_not()
         // Every wrapper of a chain: fixing the inner one alone still grows.
         ("column\n  column flex=1\n    scroll id=\"s\" flex=1", vec![1, 2]),
         ("column\n  column flex=1 min-height=0\n    scroll id=\"s\" flex=1", vec![1]),
-        (
-            "column\n  column flex=\"1 1 0px\" min-height=0\n    scroll id=\"s\" flex=1",
-            vec![1],
-        ),
         // The repair, and what else bounds the wrapper or the scroller.
         ("column flex=1 min-height=0\n  scroll id=\"s\" flex=1", vec![]),
         ("column min-height=0\n  scroll id=\"s\" flex=1", vec![]),
@@ -89,17 +85,29 @@ fn a_wrapper_that_grows_with_its_scroller_is_named_and_one_that_scrolls_is_not()
         ("column flex=1 height=400\n  scroll id=\"s\" flex=1", vec![]),
         ("column flex=1 overflow=\"hidden\"\n  scroll id=\"s\" flex=1", vec![]),
         ("column flex=1\n  scroll id=\"s\" flex=\"1 1 0px\"", vec![]),
-        // A basis it cannot grow from, under a zero minimum, caps what it
-        // passes up (CSS Flexbox §9.9.3).
-        (
-            "column flex=1\n  column flex=\"0 1 200px\" min-height=0\n    scroll id=\"s\" flex=1",
-            vec![],
-        ),
     ] {
         assert_eq!(flagged(body), lines, "{body}");
         let height = scroller_height(&app(body));
         let grows = height > 400.0;
         assert_eq!(grows, !lines.is_empty(), "{body}: the scroller is {height} tall");
+    }
+}
+
+#[test]
+fn a_length_basis_limits_what_a_zero_minimum_wrapper_passes_up() {
+    // In an auto-height column, 0% measures content while 0px is definite (LLP 1186.000 S5).
+    for (outer, basis, height, lines) in [
+        ("", "1 1 0%", 1500., vec![1]),
+        ("", "1 1 0px", 0., vec![]),
+        ("", "1 1 200px", 200., vec![]),
+        (" flex=1", "1 1 0px", 400., vec![]),
+        (" flex=1", "0 1 200px", 200., vec![]),
+    ] {
+        let body = format!(
+            "column{outer}\n  column flex=\"{basis}\" min-height=0\n    scroll id=\"s\" flex=1"
+        );
+        assert_eq!(scroller_height(&app(&body)), height, "{body}");
+        assert_eq!(flagged(&body), lines, "{body}");
     }
 }
 

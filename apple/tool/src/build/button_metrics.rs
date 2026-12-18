@@ -9,19 +9,14 @@ use std::{
 pub(crate) const UNSUPPORTED: &str =
     "-exact-control-size requires a standalone UIKit product. Omit it or build the app with the per-app Core archive.";
 
-pub(crate) fn sized(plan: &Plan) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Style && b.id == StyleId::ControlSize as u16)
-}
+pub(crate) use exact_core_plan::needs_button_metrics as sized;
 
 /// Capture the sizes and styles each button can select.
 fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32)> {
     let mut sizes = BTreeSet::new();
     let mut styles = Vec::new();
     for binding in node.bindings.iter().map(|id| plan.binding(id)) {
-        if binding.kind == BindingKind::Style
-            && binding.id == StyleId::ControlSize as u16
+        if exact_core_plan::button_size_binding(&binding)
             && !exact_core_plan::button_sizes(plan, &binding, |size| {
                 sizes.insert(size);
             })

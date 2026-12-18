@@ -597,12 +597,10 @@ More: docs/recipes/timers.md
 ## mutation: send a write and observe its reply
 names: send, mutate, post, put, patch, request
 
-A mutation holds its most recent shaped reply. Its value is `none` until a reply lands.
-On the web, declare the write's HTTP method, URL and body in Contract. An action calls
-it with `send`. Use `pending(name)` while the request is in flight. A shaped reply
-refreshes the reads named in `refreshes` and runs the action named in `then`.
-A second send replaces the outstanding request by default. Use `queue` to send one at
-a time or `parallel` to accept replies as they arrive. Parallel sends have no `then`.
+A mutation holds `none` until its first reply. Use `pending(added)` while waiting.
+A reply reruns the reads in `refreshes` and calls the action in `then`.
+A new send replaces the pending request. Use `queue` for one at a time or
+`parallel` for replies in arrival order (no `then`).
 
 ```contract
 type Reply = {
@@ -627,8 +625,8 @@ component App:
       text `Add (${items.length})`
 ```
 
-- One send of a mutation per path (`analyze-send-twice`): a second write needs its own mutation,
-  `queue` or `parallel`. Read the reply with `match added { case some(r) => r.ok, case none => false }`.
+Send once per path unless queued or parallel. Read the reply with
+`match added { case some(r) => r.ok, case none => false }`.
 
 More: docs/recipes/after-a-write.md
 
@@ -1388,9 +1386,10 @@ component App
       button press=save testId="save"
         text "Save"
       if toast != ""
-        text toast position="absolute" bottom=32 left=16 right=16 padding=12 border-radius=12 text-align="center"
+        box position="absolute" bottom=32 left=16 right=16 padding=12 border-radius=12
           backgroundMaterial="thin" box-shadow="0 4px 16px rgba(0, 0, 0, 0.2)" pointer-events="none"
           aria-live="polite" testId="toast"
+          text toast text-align="center"
 ```
 
 - A material takes the colour of what is behind it, so over a page of its own colour (a thin

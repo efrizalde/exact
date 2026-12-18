@@ -30,6 +30,7 @@ fn seeded_anonymous_body_lines_preserve_local_item_geometry() {
 fn seeded_anonymous_body_lines_require_independent_geometry() {
     let page = r#"Label<div id="t" style="display:flex;position:relative">
         <div data-offset-y="0"></div></div>"#;
+    admit(&page.replace("Label", "<p>Label</p>"), CHECK);
     for unsafe_page in [
         page.replace("position:relative", "position:static"),
         page.replace("position:relative", "position:static")
@@ -39,7 +40,7 @@ fn seeded_anonymous_body_lines_require_independent_geometry() {
         page.replace("data-offset-y", "data-expected-scroll-height"),
         page.replace("display:flex", "display:inline-flex"),
         page.replace("></div>", ">Text</div>"),
-        page.replace("Label", "<p>Label</p>"),
+        page.replace("Label", "<p>Label</p>more text"),
         page.replace("Label", r#"<div style="float:left"></div>Label"#),
         page.replace("Label", r#"<div style="position:absolute"></div>Label"#),
         page.replace("Label", r#"<body data-expected-height="0">Label"#),
@@ -318,10 +319,17 @@ fn single_axis_scrolling_checks_only_geometry_local_to_the_scroll_boxes() {
         matches!(fixture(&moved, CHECK, crate::seeds::HARNESS).outcome,
         Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "-40")
     );
+    admit(
+        &page.replace("overflow:hidden clip", "overflow:visible"),
+        CHECK,
+    );
     for dependent in [
         page.replace("position:relative", "position:static"),
         page.replace("data-expected-width", "data-expected-client-width"),
-        page.replace("overflow:hidden clip", "overflow:visible"),
+        page.replace(
+            "overflow:hidden clip",
+            "overflow:visible;position:sticky;top:100px",
+        ),
         page.replace("Intro", "<span>Intro</span>"),
         page.replace("display:grid", "display:grid;float:left"),
         page.replace("id=\"t\"", "id=\"t\" data-offset-y=\"10\""),
@@ -341,11 +349,13 @@ fn single_axis_scrolling_checks_only_geometry_local_to_the_scroll_boxes() {
         "<script>checkLayout('.check')</script>",
         "font",
     );
-    refuse(
-        page,
-        "<script>document.getElementById('t').style.width='20px';checkLayout('#t')</script>",
-        "font",
+    let resize =
+        "<script>document.getElementById('t').style.width='20px';checkLayout('#t')</script>";
+    assert!(
+        matches!(fixture(page, resize, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "-70")
     );
+    admit(&page.replace("-30", "-70"), resize);
 }
 
 #[test]
@@ -467,8 +477,9 @@ fn floated_grid_sizes_are_independent_of_the_preceding_paragraph() {
     assert!(matches!(
         fixture(&changed, CHECK, crate::seeds::HARNESS).outcome,
         Outcome::Differs(d) if d.expected == "70" && d.got == "108"));
+    admit(&page.replace("float:left;", ""), CHECK);
     for dependent in [
-        page.replace("float:left;", ""),
+        page.replace("float:left;", "position:absolute;"),
         page.replace("data-expected-width", "data-expected-client-width"),
         page.replace("data-expected-width", "data-offset-y"),
         page.replace("Introduction", "<span>Introduction</span>"),

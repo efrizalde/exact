@@ -115,6 +115,15 @@ internal fun applyAccessibilityNodeRoleAndRange(info: AccessibilityNodeInfo, nod
     }
 }
 
+internal class FieldHints(
+    val traits: Int,
+    val placeholderColor: Int,
+    val top: Float = 0f,
+    val right: Float = 0f,
+    val bottom: Float = 0f,
+    val left: Float = 0f,
+)
+
 internal fun SceneState.beginFieldMounts(whole: Boolean): Map<Int, Int>? {
     autofocusRequests = null
     // A theme refresh replaces the scene objects without remounting the editors.

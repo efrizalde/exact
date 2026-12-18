@@ -25,6 +25,64 @@ fn a_horizontal_port_opens_at_its_authored_scroll_left() {
     assert_eq!(outcome.text, "1 tests, 0 failed");
 }
 
+#[test]
+fn a_list_opens_at_its_measured_end_and_reveals_rows_by_key() {
+    let dir = Dir::fresh().unwrap();
+    let app = r#"type Line = { id: string }
+source lines() -> Line[]:
+  url "https://example.org/lines"
+component App:
+  resource rows = lines() as shape Line[] else empty()
+  action start:
+    scrollIntoView("thread", "first", block="start", behavior="instant")
+  action middle:
+    scrollIntoView("thread", "second", block="end", behavior="instant")
+  action center:
+    scrollIntoView("thread", "second", block="center", behavior="instant")
+  action nearest:
+    scrollIntoView("thread", "second", block="nearest", behavior="instant")
+  action restore:
+    scrollIntoView("thread", "third", offset=-7)
+  action end:
+    scrollIntoView("thread", "last", block="end", behavior="instant")
+  view:
+    column height=500:
+      list id="thread" testId="port" virtualized=true listStyle="none" height=120 scroll-start="end" scrollFollowEnd=true:
+        for line in rows key=line.id:
+          text line.id height=80 testId=line.id
+      button "Start" press=start testId="start"
+      button "Middle" press=middle testId="middle"
+      button "Center" press=center testId="center"
+      button "Nearest" press=nearest testId="nearest"
+      button "Restore" press=restore testId="restore"
+      button "End" press=end testId="end"
+"#;
+    let script = r#"answer fetch "https://example.org/lines" with 200 [{"id":"first"},{"id":"second"},{"id":"third"},{"id":"last"}]
+test "read older messages and return":
+  clock data
+  clock settle
+  expect layout "last" bottom == layout "port" bottom
+  tap "start"
+  expect layout "first" top == layout "port" top
+  expect layout "last" top == layout "port" bottom + 120
+  tap "middle"
+  expect layout "second" bottom == layout "port" bottom
+  tap "center"
+  expect layout "second" top == layout "port" top + 20
+  tap "nearest"
+  expect layout "second" top == layout "port" top + 20
+  tap "restore"
+  expect layout "third" top == layout "port" top + 7
+  tap "end"
+  expect layout "last" bottom == layout "port" bottom
+"#;
+    std::fs::write(dir.0.join("app.contract"), app).unwrap();
+    std::fs::write(dir.0.join("app.test.contract"), script).unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert!(outcome.findings.is_empty(), "{:?}", outcome.findings);
+    assert_eq!(outcome.text, "1 tests, 0 failed");
+}
+
 /// A strip bound to `x`, a vertical port bound to `y`, and an action that reads the
 /// last page's frame as an action sees it.
 const BOUND: &str = r#"component App:

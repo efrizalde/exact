@@ -168,6 +168,19 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 }
 
 impl SourceMap {
+    pub(crate) fn check_mouse_detail(&self, target: &str) -> Result<(), Vec<CompileError>> {
+        if let Some(span) = self.sites.mouse_detail {
+            if !matches!(target, "web" | "macos") {
+                return Err(vec![self.sources.resolve(contract_lower::LowerError {
+                    id: "mouse-detail-target",
+                    message: format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
+                    span,
+                }.into())]);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn parts(&self) -> (&Sites, &Sources) {
         (&self.sites, &self.sources)
     }

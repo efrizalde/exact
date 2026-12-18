@@ -100,12 +100,12 @@ impl History {
             return;
         }
         if edited && old.revision != self.keep {
-            // A paste can still be waiting for layout when typing starts.
-            // Keep the previous keystroke even then, without evicting Undo.
+            // Backspace or a candidate change can return to the previous
+            // view. Keep it only when an earlier undo group has no claim.
             let spare = self.saved[1]
                 .as_ref()
                 .is_none_or(|l| l.revision > self.keep);
-            if self.joining == Some(Kind::Typing)
+            if (self.joining == Some(Kind::Typing) || self.composition.is_some())
                 && old.revision > self.keep
                 && spare
                 && old.can_save(next, None)
@@ -159,6 +159,7 @@ impl History {
 
     pub fn commit(&mut self, after: State, rejected: bool) {
         if let Some(change) = self.composition.take() {
+            self.saved[1].take_if(|view| view.revision > change.before.revision);
             if !rejected
                 && change.start + change.suffix <= change.before.units()
                 && change.slice(&change.before) != change.slice(&after)
@@ -306,11 +307,7 @@ impl Store {
             history.cursor = index + usize::from(redo);
             edit.map(|edit| {
                 self.record_edit(edit);
-                TS_TEXTCHANGE {
-                    acpStart: at.start as i32,
-                    acpOldEnd: at.end as i32,
-                    acpNewEnd: (target.units() - change.suffix) as i32,
-                }
+                super::text_change(&at, target.units() - change.suffix)
             })
         };
         self.notify(change, true)?;

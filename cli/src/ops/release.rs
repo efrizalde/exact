@@ -322,7 +322,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     let archive = sdk == SdkTarget::Device && profile == DistributionProfile::AppDrop;
     if release || request.flag("plan") {
         let flavor = classification.flavor;
-        let summary = if module_link {
+        let mut summary = if module_link {
             format!("build ios --plan ({}): link local Swift providers with the installed module SDK and Xcode",sdk.as_str())
         } else if let Some(host) = classification
             .host
@@ -343,6 +343,14 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
                 classification.native_reasons.len()
             )
         };
+        for reason in &classification.native_reasons {
+            if reason.kind == "svg_bake_refused"
+                && reason.detail.contains(exact_vector::lower::SERIES_HINT)
+            {
+                summary.push('\n');
+                summary.push_str(&reason.detail);
+            }
+        }
         return Outcome::new(
             json!({
                 "target": "ios",
@@ -1296,38 +1304,42 @@ pub fn push(request: &Request) -> Outcome {
             "Supply --bootstrap, --recovery and --candidate for --check or --stage.".into(),
         );
     };
-    let stage = match (
+    let (state, stage) = match (
         request.flag("check"),
         request.flag("stage"),
         request.string("expect"),
         request.string("out"),
     ) {
-        (true, false, None, None) => None,
+        (true, false, None, None) => ("checked", None),
         (false, true, Some(digest), Some(out)) if !out.trim().is_empty() => {
-            Some((digest, request.cwd.join(out)))
+            ("staged", Some((digest, request.cwd.join(out))))
         }
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
+    let mut plan_decoding = "pending";
     match exact_delivery::prepare::compare_with_linux(
         &bootstrap,
         &recovery,
         &candidate,
         stage,
-        exact_linux_api::delivery::package::compare,
+        |app, old, new| {
+            exact_linux_api::delivery::package::compare(app, old, new)?;
+            plan_decoding = "passed";
+            Ok(())
+        },
     ) {
         Ok(receipt) => {
-            let state = if receipt.release.is_some() {
-                "staged"
-            } else {
-                "checked"
-            };
-            let text=format!("{state} {} against recovery {} with supplied bootstrap {} (provenance unverified). Comparison {}",receipt.target,receipt.recovery.sequence,receipt.bootstrap_sha256,receipt.comparison);
+            let text = format!(
+                "{state} {} against recovery {} with supplied bootstrap {} (provenance unverified). \
+                 Plan decoding {plan_decoding}. Comparison {}",
+                receipt.target, receipt.recovery.sequence, receipt.bootstrap_sha256, receipt.comparison
+            );
             Outcome {
                 result: json!({
                     "state":state,"target":receipt.target,"bootstrap_sha256":receipt.bootstrap_sha256,
                     "bootstrap_provenance":"unverified","recovery":receipt.recovery,"release":receipt.release,
                     "manifest_sha256":receipt.manifest_sha256,"manifest_bytes":receipt.manifest_bytes,
-                    "comparison":receipt.comparison
+                    "comparison":receipt.comparison,"plan_decoding":plan_decoding
                 }),
                 text,
                 artifacts: receipt

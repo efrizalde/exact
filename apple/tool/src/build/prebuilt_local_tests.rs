@@ -147,7 +147,12 @@ fn builder_wait_times_out_with_one_notice() {
             .err()
             .expect("a waiting claimant must time out")
             .to_string();
-        assert!(start.elapsed() >= wait);
+        let elapsed = start.elapsed();
+        let expected = wait..Duration::from_secs(3);
+        assert!(
+            expected.contains(&elapsed),
+            "lock wait {elapsed:?} outside {expected:?}"
+        );
         assert!(error.contains(KEY), "{error}");
         assert!(
             error.contains(&host.with_extension("lock").display().to_string()),
@@ -172,9 +177,10 @@ fn builder_wait_times_out_with_one_notice() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let watchdog = Instant::now() + Duration::from_secs(3);
+    // The child times the lock. Leave room for process startup and exit.
+    let watchdog = Instant::now() + Duration::from_secs(15);
     while child.try_wait().unwrap().is_none() && Instant::now() < watchdog {
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(50));
     }
     let hung = child.try_wait().unwrap().is_none();
     if hung {
@@ -185,7 +191,7 @@ fn builder_wait_times_out_with_one_notice() {
     assert!(!hung, "claimant remained blocked on a held lock: {stderr}");
     assert!(
         output.status.success(),
-        "{}",
+        "{}\n{stderr}",
         String::from_utf8_lossy(&output.stdout)
     );
     assert_eq!(
@@ -201,18 +207,21 @@ fn builder_wait_times_out_with_one_notice() {
 
 #[test]
 fn builder_marker_waits_for_publication_or_reclaims_after_a_kill() {
-    use std::os::unix::process::ExitStatusExt;
+    use std::io::{Read, Write};
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::{net::UnixStream, process::ExitStatusExt};
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     const CHILD_HOST: &str = "EXACT_TEST_BUILD_MARKER_HOST";
     const KEY: &str = "resident";
     if let Some(host) = std::env::var_os(CHILD_HOST).map(PathBuf::from) {
         let builder = claim_host_build(&host, KEY).unwrap().unwrap();
         fs::write(builder.pending.join("unfinished"), b"first build").unwrap();
-        fs::write(host.with_extension("ready"), []).unwrap();
-        std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+        let mut parent = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
+        parent.write_all(b"!").unwrap();
+        assert_eq!(parent.read(&mut [0]).unwrap(), 0);
         fs::rename(
             builder.pending.join("unfinished"),
             builder.pending.join("artifact"),
@@ -222,29 +231,27 @@ fn builder_marker_waits_for_publication_or_reclaims_after_a_kill() {
         return;
     }
 
-    let mut failures = Vec::new();
     for killed in [false, true] {
         let cache = builder_fixture(if killed { "killed" } else { "published" });
         let host = cache.0.join(KEY);
+        let (mut ready, input) = UnixStream::pair().unwrap();
+        ready
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "build::prebuilt::tests::builder_marker_waits_for_publication_or_reclaims_after_a_kill",
             ])
             .env(CHILD_HOST, &host)
-            .stdin(Stdio::piped())
+            .stdin(OwnedFd::from(input))
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let ready = host.with_extension("ready");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready.is_file() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if !ready.is_file() {
+        if let Err(error) = ready.read_exact(&mut [0]) {
             let _ = child.kill();
             let status = child.wait().unwrap();
-            panic!("resident builder did not claim its marker: {status}");
+            panic!("resident builder did not claim its marker: {error}, {status}");
         }
         let pending = host.with_extension(HOST_BUILD_MARKER);
         let holder = pending.join(BUILDER_HOLDER);
@@ -252,76 +259,61 @@ fn builder_marker_waits_for_publication_or_reclaims_after_a_kill() {
         let recorded: BuilderIdentity = serde_json::from_slice(&before).unwrap();
         let child_process = process_identity(child.id()).unwrap();
         let (wait_notice, waiting) = mpsc::channel();
-        let (send, receive) = mpsc::channel();
         let claimed = host.clone();
         let waiter = std::thread::spawn(move || {
-            let outcome = (|| -> Result<&str> {
-                let next = claim_host_build_with(
-                    &claimed,
-                    KEY,
-                    open_builder_lock,
-                    Duration::from_secs(10),
-                    |_| wait_notice.send(()).unwrap(),
-                )?;
-                let Some(next) = next else {
-                    return Ok("cache hit");
-                };
-                assert!(!next.pending.join("unfinished").exists());
-                fs::write(next.pending.join("artifact"), b"second build")
-                    .map_err(|e| e.to_string())?;
-                next.publish(&claimed)?;
-                Ok("rebuilt")
-            })();
-            send.send(outcome.map_err(|error| error.to_string()))
-                .unwrap();
+            let next = claim_host_build_with(
+                &claimed,
+                KEY,
+                open_builder_lock,
+                Duration::from_secs(10),
+                |_| wait_notice.send(()).unwrap(),
+            )
+            .unwrap();
+            let Some(next) = next else {
+                assert!(
+                    claimed.join("artifact").is_file(),
+                    "claimant reported a cache hit before publication"
+                );
+                return "cache hit";
+            };
+            assert!(!next.pending.join("unfinished").exists());
+            fs::write(next.pending.join("artifact"), b"second build").unwrap();
+            next.publish(&claimed).unwrap();
+            "rebuilt"
         });
 
         let started = waiting.recv_timeout(Duration::from_secs(10));
-        let early = receive.try_recv();
+        let early = waiter.is_finished();
         let after = fs::read(&holder);
         if killed {
             child.kill().unwrap();
         } else {
-            drop(child.stdin.take());
+            drop(ready);
         }
         // A dead builder must be reclaimable even before its parent reaps it.
-        let outcome = match early {
-            Err(mpsc::TryRecvError::Empty) => receive.recv_timeout(Duration::from_secs(10)).ok(),
-            _ => {
-                failures.push(format!(
-                    "killed={killed}: returned before release: {early:?}"
-                ));
-                early.ok()
-            }
-        };
+        let outcome = waiter.join();
         let status = child.wait().unwrap();
-        waiter.join().unwrap();
+        let outcome = outcome.unwrap();
+        assert!(
+            !early,
+            "killed={killed}: returned before release: {outcome:?}"
+        );
         started.unwrap();
         assert_eq!(after.unwrap(), before);
         assert_eq!(recorded.pid, child.id());
         assert_eq!(Some(recorded.process), child_process);
-        if killed {
+        let (result, body) = if killed {
             assert_eq!(status.signal(), Some(libc::SIGKILL));
+            ("rebuilt", "second build")
         } else {
             assert!(status.success(), "{status}");
-        }
-        let expected = if killed { "rebuilt" } else { "cache hit" };
-        if !matches!(outcome, Some(Ok(value)) if value == expected) {
-            failures.push(format!(
-                "killed={killed}: expected {expected}, got {outcome:?}"
-            ));
-        } else {
-            let bytes = if killed {
-                b"second build".as_slice()
-            } else {
-                b"first build".as_slice()
-            };
-            assert_eq!(fs::read(host.join("artifact")).unwrap(), bytes);
-            assert!(!pending.exists());
-            assert!(!host.join(BUILDER_HOLDER).exists());
-        }
+            ("cache hit", "first build")
+        };
+        assert_eq!(outcome, result);
+        assert_eq!(fs::read(host.join("artifact")).unwrap(), body.as_bytes());
+        assert!(!pending.exists());
+        assert!(!host.join(BUILDER_HOLDER).exists());
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! The session owns open workers and their verdicts; client detachment owns nothing.
 use crate::{
-    api::{Answer, Code, Op, OpenVerdict, Refused, Reply, WorkHandle},
+    api::{Answer, Code, Op, OpenVerdict, Refused, Reply, VerifyRequest, WorkHandle},
     hosts::Running,
     Msg, Verifier,
 };
@@ -13,15 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What a verify walks: the session's app, to a depth and a count of states.
-pub(crate) struct Verify<'a> {
-    pub app: Option<&'a std::path::Path>,
-    /// The session's directory.
-    pub dir: &'a std::path::Path,
-    pub depth: Option<u32>,
-    pub states: Option<u64>,
-    pub merge: Option<String>,
-}
 struct Work {
     info: WorkHandle,
     dir: PathBuf,
@@ -168,13 +159,9 @@ impl Handles {
     pub fn verify(
         &mut self,
         verifier: Option<&Verifier>,
-        Verify {
-            app,
-            dir: session,
-            depth,
-            states,
-            merge,
-        }: Verify,
+        app: Option<&std::path::Path>,
+        session: &std::path::Path,
+        request: VerifyRequest,
         calls: Sender<Msg>,
     ) -> Result<WorkHandle, Refused> {
         let verifier = verifier.cloned().ok_or_else(|| {
@@ -193,7 +180,7 @@ impl Handles {
             handle: handle.clone(),
             kind: "verify".into(),
             host: "hostless".into(),
-            url: format!("depth {depth:?}, states {states:?}"),
+            url: format!("depth {:?}, states {:?}", request.depth, request.states),
             started_at_ms: now_ms(),
             state: "running".into(),
             stage: "walk".into(),
@@ -208,7 +195,7 @@ impl Handles {
         self.work.insert(handle.clone(), work);
         let app = app.to_path_buf();
         let worker = std::thread::spawn(move || {
-            let done = verifier(&app, depth, states, merge);
+            let done = verifier(&app, request);
             let _ = calls.send(Msg::Verified(handle, done, Instant::now()));
         });
         self.workers.push(worker);

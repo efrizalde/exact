@@ -214,6 +214,7 @@ pub(crate) struct TxnState {
     pub(crate) turn_begun: bool,
     pub(crate) flushed_since_turn: bool,
     pub(crate) dirty: Chunked<NodeKey>,
+    other_dirty: bool,
     pub(crate) dirty_set: NodeMarks,
     pub(crate) undo: Chunked<TxnUndo>,
     pub(crate) observed_saved: NodeMarks,
@@ -295,6 +296,10 @@ impl TxnState {
     }
 
     fn mark_dirty(&mut self, node: NodeKey) {
+        self.other_dirty = true;
+        self.queue(node);
+    }
+    fn queue(&mut self, node: NodeKey) {
         if self.dirty_set.insert(node) {
             self.dirty.push(node);
         }
@@ -321,6 +326,7 @@ impl TxnState {
         const KEPT: usize = 64;
         self.undo.settle();
         self.dirty.settle();
+        self.other_dirty = false;
         if self.removed_on_commit.capacity() > KEPT {
             self.removed_on_commit = Vec::new();
         }
@@ -382,11 +388,8 @@ impl<T: LayoutTree> LayoutJob<T> {
         {
             return;
         }
-        let old = self
-            .state
-            .caches
-            .observation(&key)
-            .map(|obs| Box::new(obs.clone_retaining(&self.state.arena)));
+        let obs = self.state.caches.observation(&key);
+        let old = obs.map(|o| Box::new(o.clone_retaining(&self.state.arena)));
         self.state.txn.undo.push(TxnUndo::Observed { key, old });
     }
 }
@@ -716,9 +719,8 @@ impl LayoutJob {
         self.ensure_txn_turn();
         // Replacing a source can withdraw the guarantee under which flex reused
         // its natural answer as final. Its parent must establish a new contract.
-        let contract_changed = self
-            .tree
-            .measured_leaf(key)
+        let prior = self.tree.measured_leaf(key);
+        let contract_changed = prior
             .zip(source.as_ref())
             .map(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
         // A posted replacement under the same contract changes only the source and epoch.
@@ -727,12 +729,13 @@ impl LayoutJob {
             let epoch = self.tree.epoch(key);
             assert!(self.tree.leaves.as_mut().unwrap().save(key));
             self.state.txn.undo.push(TxnUndo::Leaf { key, epoch });
+            self.state.txn.queue(key);
         } else {
             self.save_fields(key, true);
+            self.state.txn.mark_dirty(key);
         }
         let added = source.is_some();
         let local_only = self.tree.replace_measured_leaf_local(key, source);
-        self.state.txn.mark_dirty(key);
         if !local_only {
             self.changed_leaf_membership(key, added);
         } else if contract_changed == Some(true) {
@@ -998,7 +1001,6 @@ impl LayoutJob {
             if w.pending_ask.is_some() {
                 let mut w = self.state.current.take().unwrap();
                 let q = w.pending_ask.take().unwrap();
-                w.clear_answer(&self.state.arena);
                 if let Err(e) = self.ask(&mut w, q, Some(budget)) {
                     self.state.retire(w);
                     return Err(e);
@@ -1049,31 +1051,11 @@ impl LayoutJob {
                         counts.measured_leaf_questions +=
                             u32::from(self.tree.has_measured_leaf(q.node));
                     }
-                    let mut w = self.state.current.take().unwrap();
+                    // Consume the previous answer now, even if the next question
+                    // has to wait for a fresh budget.
+                    let w = self.state.current.as_mut().unwrap();
                     w.clear_answer(&self.state.arena);
-                    if budget.remaining == 0 {
-                        w.pending_ask = Some(q);
-                        self.state.current = Some(w);
-                        return Ok(None);
-                    }
-                    if let Err(e) = self.ask(&mut w, q, Some(budget)) {
-                        self.state.retire(w);
-                        return Err(e);
-                    }
-                    let (cold_q, cold_leaf) = w.cold_obs.take_counts();
-                    if cold_q != 0 {
-                        counts.child_questions = counts.child_questions.saturating_add(cold_q);
-                        #[cfg(debug_assertions)]
-                        {
-                            budget.layout_work.child_questions =
-                                budget.layout_work.child_questions.saturating_add(cold_q);
-                            counts.measured_leaf_questions =
-                                counts.measured_leaf_questions.saturating_add(cold_leaf);
-                        }
-                        #[cfg(not(debug_assertions))]
-                        let _ = cold_leaf;
-                    }
-                    self.state.current = Some(w);
+                    w.pending_ask = Some(q);
                 }
                 FrameStep::Refuse(error) => {
                     let w = self.state.current.take().unwrap();

@@ -78,15 +78,21 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
             ),
             (
                 "reset-reader",
-                "if atTop, let reader, reader.contentOffset.y == top,",
-                "if let reader,",
+                "let top = reader.map { -$0.adjustedContentInset.top }",
+                "let top = reader?.contentOffset.y",
                 "nomination moved an interior reader",
             ),
             (
                 "overwrite-controller",
-                "reader.contentOffset.y == top,",
-                "true,",
+                "reader.contentOffset.y == top",
+                "true",
                 "nomination overwrote a controller scroll",
+            ),
+            (
+                "follow-new-end",
+                "|| (fitted &&",
+                "|| (false && fitted &&",
+                "nomination pinned a previously fitting document",
             ),
             (
                 "interrupt-gesture",

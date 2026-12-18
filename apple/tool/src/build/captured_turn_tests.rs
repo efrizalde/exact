@@ -16,6 +16,34 @@ fn drive_links((header, swift): &(String, String)) -> (bool, bool) {
 }
 
 #[test]
+fn image_take_selects_paired_only_when_reports_selected() {
+    for (reports, accessible, expected) in [
+        (false, false, "exact_images_clock_shown_take"),
+        (false, true, "exact_images_clock_shown_take_accessible"),
+        (true, false, "exact_images_clock_shown_take_paired"),
+        (
+            true,
+            true,
+            "exact_images_clock_shown_take_accessible_paired",
+        ),
+    ] {
+        let (_, swift) = emit(
+            true,
+            LinkSelection {
+                reports,
+                companion: true,
+                accessible,
+                ..Default::default()
+            },
+        );
+        assert!(
+            swift.contains(&format!("let exact_session_take = {expected}\n")),
+            "reports={reports} accessible={accessible}: {swift}"
+        );
+    }
+}
+
+#[test]
 fn captured_products_select_turn_record_inspection_only_outside_device_release() {
     for clock in [false, true] {
         for companion in [false, true] {

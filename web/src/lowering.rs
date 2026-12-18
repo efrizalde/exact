@@ -346,10 +346,11 @@ fn scalar_slot(plan: &Plan, id: u32) -> bool {
 
 fn callable(f: Stdlib) -> bool {
     use Stdlib::*;
-    matches!(
+    let scalar = matches!(
         f,
-        ToString | Trim | EscapeHtml | FormatDay | Length | IndexOf | Slice | Includes
-    ) && matches!(expr::function(f), Disposition::Lowered(_))
+        ToString | Trim | EscapeHtml | Length | IndexOf | Slice | Includes
+    );
+    (scalar || f.localized()) && matches!(expr::function(f), Disposition::Lowered(_))
 }
 
 pub(crate) fn extended(plan: &Plan, code: Code) -> bool {

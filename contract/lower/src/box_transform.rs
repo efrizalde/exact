@@ -77,14 +77,9 @@ fn split(value: &Expr) -> Result<[Expr; 3], String> {
         Expr::Str(text, span) => literal(text, *span),
         Expr::None(span) => Ok([Expr::None(*span), Expr::None(*span), Expr::None(*span)]),
         Expr::Ternary(cond, yes, no, span) => {
-            let (yes, no) = (split(yes)?, split(no)?);
-            Ok(yes
-                .into_iter()
-                .zip(no)
-                .map(|(a, b)| choice(a, b, *span, |a, b| Expr::Ternary(cond.clone(), a, b, *span)))
-                .collect::<Vec<_>>()
-                .try_into()
-                .expect("three rows"))
+            Ok(choices(split(yes)?, split(no)?, *span, |a, b| {
+                Expr::Ternary(cond.clone(), a, b, *span)
+            }))
         }
         Expr::Match {
             subject,
@@ -93,22 +88,15 @@ fn split(value: &Expr) -> Result<[Expr; 3], String> {
             none,
             span,
         } => {
-            let (some, none) = (split(some)?, split(none)?);
-            Ok(some
-                .into_iter()
-                .zip(none)
-                .map(|(a, b)| {
-                    choice(a, b, *span, |some, none| Expr::Match {
-                        subject: subject.clone(),
-                        var: var.clone(),
-                        some,
-                        none,
-                        span: *span,
-                    })
-                })
-                .collect::<Vec<_>>()
-                .try_into()
-                .expect("three rows"))
+            Ok(choices(split(some)?, split(none)?, *span, |some, none| {
+                Expr::Match {
+                    subject: subject.clone(),
+                    var: var.clone(),
+                    some,
+                    none,
+                    span: *span,
+                }
+            }))
         }
         Expr::Let {
             name,
@@ -128,15 +116,31 @@ fn split(value: &Expr) -> Result<[Expr; 3], String> {
     }
 }
 
-/// One row of a choice: unset on both sides is unset, the same literal on
-/// both is that literal, anything else the choice.
-fn choice(a: Expr, b: Expr, span: Span, build: impl FnOnce(Box<Expr>, Box<Expr>) -> Expr) -> Expr {
-    match (&a, &b) {
-        (Expr::None(_), Expr::None(_)) => Expr::None(span),
-        (Expr::Str(x, _), Expr::Str(y, _)) if x == y => a,
-        (Expr::Number(x, _), Expr::Number(y, _)) if x == y => a,
-        _ => build(Box::new(a), Box::new(b)),
-    }
+/// Rotation pairs the angle and axis in one string choice (LLP 1172.012).
+/// CSS `none` clears both without establishing a stacking context. Omit
+/// the pair entirely when neither arm rotates.
+fn choices(
+    left: [Expr; 3],
+    right: [Expr; 3],
+    span: Span,
+    build: impl Fn(Box<Expr>, Box<Expr>) -> Expr,
+) -> [Expr; 3] {
+    let mut pairs = left.into_iter().zip(right);
+    ROWS.map(|row| {
+        let (a, b) = pairs.next().unwrap();
+        let arm = |e| {
+            Box::new(match e {
+                Expr::None(at) if row == "rotate" => Expr::Str("none".into(), at),
+                _ => e,
+            })
+        };
+        match (&a, &b) {
+            (Expr::None(_), Expr::None(_)) => Expr::None(span),
+            (Expr::Str(x, _), Expr::Str(y, _)) if x == y => a,
+            (Expr::Number(x, _), Expr::Number(y, _)) if x == y => a,
+            _ => build(arm(a), arm(b)),
+        }
+    })
 }
 
 /// A literal's rows: `none` sets none; otherwise each function is its row,

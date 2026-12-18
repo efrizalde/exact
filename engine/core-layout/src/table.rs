@@ -106,121 +106,14 @@ pub(crate) struct Tables {
     anon_offsets: BTreeMap<NodeKey, LayoutPoint>,
 }
 
-/// Register the measured grid solver together with the shrink-to-fit HTML table solver.
 pub(crate) fn register_grid_and_table(reg: &mut SolverRegistry) {
     exact_layout_grid::register_measured_grid(reg);
-    reg.table = table_solver_factory;
+    reg.table = reg.grid;
 }
 
-/// Register the inline-capable grid solver together with an inline-capable HTML table solver.
 pub(crate) fn register_inline_grid_and_table(reg: &mut SolverRegistry) {
     exact_layout_grid::register_grid(reg);
-    reg.table = inline_table_solver_factory;
-}
-
-fn measured_grid_frame(
-    node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    exact_layout_grid::register_measured_grid(&mut reg);
-    (reg.grid)(node, kind)
-}
-
-fn inline_grid_frame(
-    node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    exact_layout_grid::register_grid(&mut reg);
-    (reg.grid)(node, kind)
-}
-
-fn table_solver_factory(
-    _node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(TableFrame {
-        kind: kind.clone(),
-        grid: measured_grid_frame,
-        inner: None,
-        measuring: false,
-    }))
-}
-
-fn inline_table_solver_factory(
-    _node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(TableFrame {
-        kind: kind.clone(),
-        grid: inline_grid_frame,
-        inner: None,
-        measuring: false,
-    }))
-}
-
-/// Wraps `GridFrame` with shrink-to-fit sizing for auto-width tables in block flow,
-/// matching `item_is_table` in `kernel/src/style/table.rs`.
-struct TableFrame {
-    kind: QuestionKind,
-    grid: SolverFactory,
-    inner: Option<Box<dyn SolverFrame>>,
-    measuring: bool,
-}
-
-impl SolverFrame for TableFrame {
-    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
-        if self.inner.is_none() {
-            let style = ctx.tree.style(ctx.node);
-            let shrink = match &self.kind {
-                QuestionKind::Layout(space) | QuestionKind::Measure(space)
-                    if space.fixed[0].is_none()
-                        && matches!(space.available[0], Available::Definite(_))
-                        && style.size[0] == LengthValue::Auto =>
-                {
-                    Some(space.clone())
-                }
-                _ => None,
-            };
-            let first = if let Some(space) = shrink {
-                self.measuring = true;
-                QuestionKind::Intrinsic(IntrinsicInput {
-                    ignore_preferred_inline_size: false,
-                    ignore_inline_bounds: false,
-                    ..space.intrinsic_input(ctx.tree.epoch(ctx.node))
-                })
-            } else {
-                self.kind.clone()
-            };
-            match (self.grid)(ctx.node, &first) {
-                Ok(frame) => self.inner = Some(frame),
-                Err(refusal) => return FrameStep::Refuse(refusal),
-            }
-        }
-        let step = self.inner.as_mut().unwrap().step(ctx, budget);
-        if self.measuring {
-            if let FrameStep::Finish(FrameAnswer::Intrinsic(sizes)) = step {
-                let mut final_kind = self.kind.clone();
-                if let QuestionKind::Layout(space) | QuestionKind::Measure(space) = &mut final_kind
-                {
-                    if let Available::Definite(offer) = space.available[0] {
-                        let width = offer.max(sizes.min_content).min(sizes.max_content);
-                        space.fixed[0] = Some((width, Definite(true)));
-                    }
-                }
-                self.measuring = false;
-                match (self.grid)(ctx.node, &final_kind) {
-                    Ok(frame) => {
-                        self.inner = Some(frame);
-                        return FrameStep::Continue;
-                    }
-                    Err(refusal) => return FrameStep::Refuse(refusal),
-                }
-            }
-        }
-        step
-    }
+    reg.table = reg.grid;
 }
 
 /// Apply HTML UA `1px` cell padding on any side the author left unsaid (0 in terminal mode).
@@ -876,17 +769,7 @@ impl CoreLayoutDriver {
         let table_style = table_meta.style.clone();
         let table_base = self.box_style(table_kind, &table_style)?;
         let (across, down) = self.spacing();
-        let table_pad = if laid {
-            Some([
-                self.add_px(table_base.padding[0], down),
-                self.add_px(table_base.padding[1], across),
-                self.add_px(table_base.padding[2], down),
-                self.add_px(table_base.padding[3], across),
-            ])
-        } else {
-            None
-        };
-        formed.padding = table_pad;
+        formed.padding = laid.then_some(table_base.padding);
 
         let prior_anon: Vec<NodeKey> = self
             .tables
@@ -1064,19 +947,9 @@ impl CoreLayoutDriver {
         if !style.written(StylePropId::BOX_SIZING) {
             out.box_sizing = BoxSizing::BorderBox;
         }
-        out.padding = [
-            self.add_px(out.padding[0], down),
-            self.add_px(out.padding[1], across),
-            self.add_px(out.padding[2], down),
-            self.add_px(out.padding[3], across),
-        ];
         out.gap = [LengthValue::Px(across), LengthValue::Px(down)];
         let count = columns.min(MAX_TABLE_COLUMNS) as usize;
         out.grid.columns = alloc::vec![GridTrackSize::Auto; count];
-        if let Some(floor) = self.floor_length(out.size[1], out.min_size[1]) {
-            out.min_size[1] = floor;
-            out.size[1] = LengthValue::Auto;
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1275,12 +1148,6 @@ fn anonymous_style(columns: u32, writing: Writing, (across, down): (f32, f32)) -
     BoxStyle {
         display: Display::Table,
         writing,
-        padding: [
-            LengthValue::Px(down),
-            LengthValue::Px(across),
-            LengthValue::Px(down),
-            LengthValue::Px(across),
-        ],
         gap: [LengthValue::Px(across), LengthValue::Px(down)],
         grid: GridStyle {
             columns: alloc::vec![GridTrackSize::Auto; columns.min(MAX_TABLE_COLUMNS) as usize],

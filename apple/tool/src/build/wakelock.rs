@@ -1,32 +1,64 @@
-//! Link the UIKit wake reader for a plan that binds `wakelock` (LLP 1172.008.001 D2).
+//! Link the screen readers selected by each Apple product (LLP 1172.008.001).
 
+use super::core_product::Selected;
 use std::fmt::Write;
 use std::path::PathBuf;
 
-/// Link `Wakelock.swift` and the session's reader where the archive holds the wake result.
-/// Elsewhere the views' empty hooks stand, so a product whose plan binds no `wakelock`
-/// links nothing of it.
-pub(super) fn link(
-    selected: bool,
-    prefix: &str,
-    header: &mut String,
-    registry: &mut String,
-    sources: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    if !selected {
-        return Ok(());
-    }
-    if prefix == "exact_worker_" {
-        return Err(
-            "wakelock is read on the main thread; set apple.workerEngine to false in app.json"
-                .into(),
+impl Selected {
+    pub(super) fn link_screen_requests(
+        &self,
+        prefix: &str,
+        header: &mut String,
+        registry: &mut String,
+        sources: &mut Vec<PathBuf>,
+    ) -> Result<(), String> {
+        if !self.wakelock && !self.orientationlock {
+            return Ok(());
+        }
+        if prefix == "exact_worker_" {
+            return Err("Screen requests need a main-thread UIKit session. Set apple.workerEngine to false in app.json.".into());
+        }
+        if self.wakelock {
+            register(prefix, header, registry);
+            let dir = crate::root().join("apple/wakelock");
+            sources.push(dir.join("WakeCombiner.swift"));
+            sources.push(dir.join("Wakelock.swift"));
+        }
+        if self.orientationlock {
+            writeln!(
+                header,
+                "typedef struct {{ uint8_t manifest, platform, natural, observed; }} ExactOrientationSample;\n\
+                 typedef struct {{ uint64_t incarnation, revision; uint8_t mask; }} ExactOrientationRecord;\n\
+                 bool {prefix}orientationlock(void *, ExactOrientationSample, ExactOrientationRecord *);"
+            ).unwrap();
+            writeln!(registry, "let observeOrientation = {prefix}orientationlock").unwrap();
+            let dir = crate::root().join("apple/orientationlock");
+            sources.push(dir.join("OrientationPolicy.swift"));
+            sources.push(dir.join("OrientationLock.swift"));
+        }
+        let mut hook = |name: &str, wake: &str, lock: &str| {
+            writeln!(registry, "@MainActor func {name}(_ view: SessionView) {{").unwrap();
+            if self.wakelock {
+                writeln!(registry, "  {wake}(view)").unwrap();
+            }
+            if self.orientationlock {
+                writeln!(registry, "  {lock}(view)").unwrap();
+            }
+            registry.push_str("}\n");
+        };
+        hook(
+            "updateScreenWindow",
+            "updateWakelockWindow",
+            "syncOrientationLock",
         );
+        hook("syncScreenRequests", "syncWakelock", "syncOrientationLock");
+        hook(
+            "closeScreenRequests",
+            "closeWakelock",
+            "closeOrientationLock",
+        );
+        Ok(())
     }
-    register(prefix, header, registry);
-    let dir = crate::root().join("apple/wakelock");
-    sources.push(dir.join("WakeCombiner.swift"));
-    sources.push(dir.join("Wakelock.swift"));
-    Ok(())
 }
 
 /// Both Apple hosts read the same committed record, including from an AppKit worker.
@@ -44,7 +76,9 @@ mod tests {
 
     fn linked(selected: bool, prefix: &str) -> Result<(String, String, Vec<String>), String> {
         let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
-        link(selected, prefix, &mut header, &mut registry, &mut sources)?;
+        let mut product = Selected::of(&crate::build::BuildAction::Link);
+        product.wakelock = selected;
+        product.link_screen_requests(prefix, &mut header, &mut registry, &mut sources)?;
         let names = sources
             .iter()
             .map(|p| p.file_name().unwrap().to_str().unwrap().to_owned())

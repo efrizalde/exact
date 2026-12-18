@@ -66,18 +66,19 @@ dialog | closedby | cancel close
 
 ## rules
 - Event payload follows captured args: text (field/`select`/date), bool (checkbox/switch), number (range), none (`press`/`submit`). `change=set(i.id)` calls `set(id, payload)`.
+- For text fields, `input` and `change` handlers may take an `InputEvent` after the new text.
 
 ```contract
 component App:
   state low = ""
   state on = false
-  action setLow(v: string):
+  action edit(v: string, e: InputEvent):
     low = v
   action setOn(b: bool):
     on = b
   view:
     column:
-      input(value=low, input=setLow, inputmode="decimal", min=-40, aria-label="Low")
+      input(value=low, input=edit, inputmode="decimal", min=-40, aria-label="Low")
       input(type="checkbox", checked=on, change=setOn, aria-label="On")
 ```
 - `select(value=v, change=set)` holds `option("Label", value="x")`. Tabs: `row(role="tablist")` + `button(role="tab", aria-controls="panel-x", aria-selected=…, press=…)`, panel `column(role="tabpanel", id="panel-x")`; `routes nav:`, `tab`, `select(nav, name)`.

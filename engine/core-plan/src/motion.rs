@@ -1,5 +1,4 @@
 //! Resolved keyframe animations shared across mounts of a declaring node (`#![no_std]`).
-use super::PaintInputs;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -62,27 +61,15 @@ pub struct AnimEntry {
     pub stops: Box<[AnimStop]>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnimList {
     entries: Box<[AnimEntry]>,
     exit: bool,
-    pub(super) read: for<'a> fn(&'a AnimList, &mut PaintInputs<'a>),
 }
-
-impl PartialEq for AnimList {
-    fn eq(&self, other: &Self) -> bool {
-        self.exit == other.exit && self.entries == other.entries
-    }
-}
-impl Eq for AnimList {}
 
 impl AnimList {
     pub fn new(entries: Box<[AnimEntry]>, exit: bool) -> Self {
-        Self {
-            entries,
-            exit,
-            read: if exit { exit_anims } else { enter_anims },
-        }
+        Self { entries, exit }
     }
 
     pub fn entries(&self) -> &[AnimEntry] {
@@ -92,14 +79,4 @@ impl AnimList {
     pub fn is_exit(&self) -> bool {
         self.exit
     }
-}
-
-fn enter_anims<'a>(list: &'a AnimList, out: &mut PaintInputs<'a>) {
-    out.enter_anims = &list.entries;
-    out.owned_enter_anims = None;
-}
-
-fn exit_anims<'a>(list: &'a AnimList, out: &mut PaintInputs<'a>) {
-    out.exit_anims = &list.entries;
-    out.owned_exit_anims = None;
 }

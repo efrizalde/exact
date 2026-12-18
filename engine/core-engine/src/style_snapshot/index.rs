@@ -140,7 +140,7 @@ impl PlanIndex {
             if let Some(existing) = steps_by_code.get(&key) {
                 return Some(existing.clone());
             }
-            let lowered: Rc<[Step]> = exact_core_eval::lower(plan.code(code)).ok()?.into();
+            let lowered: Rc<[Step]> = exact_core_eval::lower(&plan.code_at(code)).ok()?.into();
             steps_by_code.insert(key, lowered.clone());
             Some(lowered)
         };
@@ -216,7 +216,7 @@ impl PlanIndex {
         if let Some(steps) = self.steps_by_code.get(&(code.offset, code.len)) {
             return Ok(steps.clone());
         }
-        Ok(exact_core_eval::lower(self.plan.code(code))?.into())
+        Ok(exact_core_eval::lower(&self.plan.code_at(code))?.into())
     }
 
     /// Both first-match and grouped lookups share the same ordered index (LLP 1243.001 D3).
@@ -268,7 +268,7 @@ fn compute_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [
         return false;
     }
     let mut is_const = true;
-    for op in instructions(plan.code(d.body)) {
+    for op in instructions(&plan.code_at(d.body)) {
         let Ok(inst) = op else {
             is_const = false;
             break;
@@ -318,9 +318,9 @@ fn compute_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [
 
 /// Recognize an equality filter with an optional First on its result.
 fn detect_lookup(plan: &Plan, code: Code, is_const_derive: &[bool]) -> Option<Lookup> {
-    let raw = plan.code(code);
+    let raw = plan.code_at(code);
     // Only a load followed by a filter can be a lookup. Leave literal data in the plan.
-    let mut body = instructions(raw);
+    let mut body = instructions(&raw);
     let load = body.next()?.ok()?;
     if load.op != Opcode::LoadDerive {
         return None;

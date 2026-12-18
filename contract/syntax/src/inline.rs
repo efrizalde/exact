@@ -526,6 +526,8 @@ fn expand_prepared(
         arms: Vec::new(),
         gates: Vec::new(),
         binders: Vec::new(),
+        first_root: true,
+        declared_router: routes::declared_router(file).map(|r| r.slot.as_str()),
         tabs: false,
         next_tag: 1,
         region_instances: BTreeMap::new(),
@@ -657,6 +659,9 @@ struct Ctx<'a> {
     gates: Vec<Option<Expr>>,
     /// The names the enclosing view `match` arms bind.
     binders: Vec<String>,
+    /// The first emitted element or region consumes the app's root position.
+    first_root: bool,
+    declared_router: Option<&'a str>,
     /// Whether the current site lies between a navigation root and its
     /// routes, where a `tabpanel` is a tab built when first selected.
     tabs: bool,
@@ -728,8 +733,49 @@ struct Fill {
 }
 
 impl Ctx<'_> {
+    fn retained(&self, name: &str, span: crate::Span) -> bool {
+        self.compiled.is_some_and(|set| set.contains(name))
+            && self
+                .compiled_sites
+                .is_none_or(|sites| sites.contains(&(name.to_owned(), span)))
+    }
+
+    // A framed child owns its state. An inlined child needs the arms around
+    // `children` on the stack when we lift its state (LLP 1017 P4c).
+    fn lifts_state(&self, children: &[Node]) -> bool {
+        if children.is_empty() {
+            return false;
+        }
+        let mut pending = vec![children];
+        let mut seen = BTreeSet::new();
+        while let Some(nodes) = pending.pop() {
+            for node in Node::walk(nodes) {
+                match node {
+                    Node::Use { name, span, .. } if !self.retained(name, *span) => {
+                        let Some(&index) = self.component_index.get(name.as_str()) else {
+                            continue;
+                        };
+                        if seen.insert(index) {
+                            let c = &self.file.components[index];
+                            if !c.states.is_empty() {
+                                return true;
+                            }
+                            pending.push(&c.view);
+                        }
+                    }
+                    Node::Children { .. } | Node::Slot { .. } if self.fill.is_some() => {
+                        return true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
     /// A fresh region tag.
     fn tag(&mut self) -> u32 {
+        self.first_root = false;
         let tag = self.next_tag;
         self.region_instances.insert(tag, self.instance);
         self.next_tag += 1;
@@ -863,12 +909,21 @@ fn inline_each(
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
     let tag = ctx.tag();
+    let list = subst_expr(list, subst);
+    let tabs = ctx.tabs;
+    if ctx
+        .declared_router
+        .is_some_and(|slot| routes::is_stack_list(&list, slot))
+    {
+        ctx.tabs = false;
+    }
     let body = ctx.in_arm(tag, 0, None, |ctx| inline_nodes(body, subst, ctx));
+    ctx.tabs = tabs;
     out.push(Node::Each {
         tag,
         var: var.to_string(),
         index: index.cloned(),
-        list: subst_expr(list, subst),
+        list,
         key: subst_expr(key, subst),
         body: body?,
         span,
@@ -925,11 +980,7 @@ fn inline_nodes(
                 args,
                 children,
                 span,
-            } if ctx.compiled.is_some_and(|set| set.contains(name))
-                && ctx
-                    .compiled_sites
-                    .is_none_or(|sites| sites.contains(&(name.clone(), *span))) =>
-            {
+            } if ctx.retained(name, *span) && !ctx.lifts_state(children) => {
                 vnext::inline_compiled_use(name, args, children, *span, subst, ctx, &mut out)
             }
             Node::Use { .. } => {

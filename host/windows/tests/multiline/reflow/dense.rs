@@ -17,6 +17,8 @@ fn seeded_dense_paragraph_keeps_an_edit_while_shaping() -> Result<()> {
         ("ᠮᠣᠩᠭᠣᠯ ", 256, 144),
         ("ᨠᨡᨢᨣ ", 64, 192),
         ("𑀅𑀆𑀇𑀈 ", 32, 96),
+        ("𖄀𖄁𖄂𖄃 ", 32, 144),
+        ("𖼀𖼁𖼂𖼃 ", 32, 192),
         ("𞤀𞤁𞤂𞤃 ", 200, 192),
     ] {
         dense_typing(hwnd, &phrase.repeat(count), dpi)?;

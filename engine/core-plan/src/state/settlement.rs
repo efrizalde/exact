@@ -64,6 +64,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             before_settlement,
             None,
             false,
+            [],
             #[cfg(feature = "app-modules")]
             None,
         )
@@ -75,6 +76,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
         reply: Option<(exact_core_data::Capability, exact_core_data::Answer)>,
         landed: bool,
+        overlays: impl IntoIterator<Item = (usize, Value)>,
         #[cfg(feature = "app-modules")] sample: Option<(usize, Value)>,
     ) -> Result<Vec<SlotsId>, ActionError> {
         if SELECT & crate::STATEFUL == 0 {
@@ -87,7 +89,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             &self.plan,
             state.columns::<SELECT>(),
             paint_rows,
-            state.region.as_ref().and_then(|r| r.links.descriptions),
+            state.region.as_ref().and_then(|r| r.descriptions),
         );
         let mut refusal = None;
         let mut turn_did_reset = false;
@@ -342,6 +344,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     exact_core_eval::equivalent,
                 )
             };
+            // An optimistic value changes readers without settling the outstanding load.
+            for (index, value) in overlays {
+                let row = self
+                    .plan
+                    .resources
+                    .get(index)
+                    .ok_or(CoreFault::InvalidPlan)?;
+                if !value.conforms(&self.plan, row.ty) {
+                    return Err(CoreFault::TypeMismatch);
+                }
+                let slot = cell(&self.plan, index, ResourcePart::Value);
+                let next = state.resource_write(index, value);
+                stage(&mut candidate, turn, &mut affected, slot, next)?;
+            }
             for (id, value) in final_writes {
                 if self.plan.slot(id).owner.is_none() {
                     stage(&mut candidate, turn, &mut affected, id.0 as usize, value)?;
@@ -563,7 +579,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             changed.insert(cell(&self.plan, resource, ResourcePart::Value));
                         }
                     }
-                    let base = region.links.kept.map(|links| {
+                    let base = region.kept_links.map(|links| {
                         let mut program = rows::Program::new(
                             state,
                             links,
@@ -615,12 +631,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 &region.live,
                                 outer,
                             )
-                            .map_err(|e| match e {
-                                rows::Failure::Trap(e) => {
-                                    refuse(region_refusal(&self.plan, e), CoreFault::InvalidPlan)
-                                }
-                                rows::Failure::Fault(f) => f,
-                            })?
+                            .map_err(|e| region_fault(&self.plan, e, &mut refuse))?
                             .map(|patch| (*k, patch)),
                             _ => None,
                         };

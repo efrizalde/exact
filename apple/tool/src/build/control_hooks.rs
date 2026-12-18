@@ -3,6 +3,16 @@ use std::fmt::Write;
 
 impl SwiftHooks {
     pub(super) fn emit_control_hooks(&self, out: &mut String) {
+        if !self.radio_segments {
+            out.push_str(
+                r#"struct RadioGroups {
+  @inline(__always) func dispose() {}
+}
+"#,
+            );
+        } else if self.scroll_touch {
+            out.push_str("extension RadioSegments: SceneTapTarget {}\n");
+        }
         if self.select_control {
             let deliver = if self.captured_shown || self.canvas_field_events {
                 "guard let shown = snapshot.shown(target) else { return }; var t = shown.target; var queued = false; let ok = Array(value.utf8).withUnsafeBufferPointer { exact_session_text(session, &t, shown.authority.raw, $0.baseAddress, $0.count, &queued) }; if !ok { refuse(sessionError()) }; if queued { runPosted(shown: true) }"

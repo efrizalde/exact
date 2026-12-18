@@ -35,6 +35,10 @@ impl Counts {
         self.logical_count += b.logical_count;
         self.rendered_count += b.rendered_count;
     }
+    fn subtract(&mut self, b: Self) {
+        self.logical_count -= b.logical_count;
+        self.rendered_count -= b.rendered_count;
+    }
 }
 /// A block that no entry of its parent names: the order's own links are broken.
 fn orphan() -> ! {
@@ -47,11 +51,6 @@ fn orphan() -> ! {
 struct Path {
     blocks: [(u64, usize); LEVELS],
     depth: usize,
-    before: Counts,
-}
-struct Location {
-    leaf: u64,
-    index: usize,
     before: Counts,
 }
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -445,7 +444,11 @@ impl BTree {
     fn edit(&mut self, id: u64) -> Result<RefMut<'_, Block>, CoreFault> {
         self.storage.edit(id)
     }
-    fn locate(&self, handle: SlotId) -> Result<Location, CoreFault> {
+    fn locate(
+        &self,
+        handle: SlotId,
+        mut visit: impl FnMut(u64, usize),
+    ) -> Result<Counts, CoreFault> {
         let leaf = if self.storage.single() {
             self.root
         } else {
@@ -454,11 +457,7 @@ impl BTree {
                 .ok_or(CoreFault::StaleBase)?
         };
         let (mut id, mut target) = (leaf, Target::Row(handle));
-        let mut found = Location {
-            leaf,
-            index: 0,
-            before: Counts::default(),
-        };
+        let mut before = Counts::default();
         // Each block on the way up is read once: the entry that leads down and the
         // widths before it.
         loop {
@@ -468,14 +467,12 @@ impl BTree {
                 None if id == leaf => return Err(CoreFault::StaleBase),
                 None => orphan(),
             };
-            if id == leaf {
-                found.index = i;
-            }
+            visit(id, i);
             for e in &b.entries[..i] {
-                found.before.add(e.counts);
+                before.add(e.counts);
             }
             let Some(parent) = b.parent else {
-                return Ok(found);
+                return Ok(before);
             };
             target = Target::Child(id);
             id = parent;
@@ -487,10 +484,10 @@ impl BTree {
         at.unwrap_or_else(|| orphan())
     }
     pub fn rank_rendered(&self, id: SlotId) -> Result<u32, CoreFault> {
-        Ok(self.locate(id)?.before.rendered_count)
+        Ok(self.locate(id, |_, _| {})?.rendered_count)
     }
     pub fn rank_logical(&self, id: SlotId) -> Result<u32, CoreFault> {
-        Ok(self.locate(id)?.before.logical_count)
+        Ok(self.locate(id, |_, _| {})?.logical_count)
     }
     /// The blocks from the root to the row at logical index `n`, each with the entry
     /// taken in it, and the widths of every entry before that row. `None` beyond the
@@ -626,13 +623,14 @@ impl BTree {
                         unreachable!()
                     };
                     let mut merged = core::mem::take(&mut self.edit(left)?.entries);
+                    let boundary = merged.len();
                     {
                         let mut right = self.edit(right)?;
                         merged.try_reserve(right.entries.len())?;
                         merged.append(&mut right.entries);
                     }
                     if merged.len() <= FANOUT {
-                        self.adopt(left, &merged)?;
+                        self.adopt(left, &merged[boundary..])?;
                         self.edit(left)?.entries = merged;
                         self.storage.remove(right)?;
                         self.edit(p)?.entries.remove(a + 1);
@@ -640,8 +638,12 @@ impl BTree {
                     } else {
                         let middle = merged.len() / 2;
                         let r = split_entries(&mut merged, middle)?;
-                        self.adopt(right, &r)?;
-                        self.adopt(left, &merged)?;
+                        // Only entries crossing the old boundary change leaf or parent.
+                        if middle < boundary {
+                            self.adopt(right, &r[..boundary - middle])?;
+                        } else {
+                            self.adopt(left, &merged[boundary..])?;
+                        }
                         self.edit(left)?.entries = merged;
                         self.edit(right)?.entries = r;
                         self.edit(p)?.entries[a + 1] = self.child(right);
@@ -764,20 +766,30 @@ impl BTree {
         Ok(rendered)
     }
     fn remove_in_turn(&mut self, h: SlotId) -> Result<(u32, u32), CoreFault> {
-        let Location {
-            leaf,
-            index,
-            before,
-        } = self.locate(h)?;
-        let e = self.edit(leaf)?.entries.remove(index);
-        if leaf == self.root {
-            self.counts.logical_count -= 1;
-            self.counts.rendered_count -= e.counts.rendered_count;
-        } else {
+        let mut path = [(0, 0); LEVELS];
+        let mut depth = 0;
+        let before = self.locate(h, |block, at| {
+            path[depth] = (block, at);
+            depth += 1;
+        })?;
+        let (leaf, index) = path[0];
+        let mut block = self.edit(leaf)?;
+        let removed = block.entries.remove(index).counts;
+        let underfull = block.entries.len() < MIN;
+        drop(block);
+        if leaf != self.root {
             self.storage.forget_slot(h.slot)?;
-            self.rebalance(leaf)?;
+            if underfull {
+                self.rebalance(leaf)?;
+                return Ok((before.rendered_count, removed.rendered_count));
+            }
         }
-        Ok((before.rendered_count, e.counts.rendered_count))
+        // The same children occupy the same entries up to the root.
+        for &(parent, i) in &path[1..depth] {
+            self.edit(parent)?.entries[i].counts.subtract(removed);
+        }
+        self.counts.subtract(removed);
+        Ok((before.rendered_count, removed.rendered_count))
     }
 }
 

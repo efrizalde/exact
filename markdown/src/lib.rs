@@ -38,7 +38,7 @@ mod style;
 pub mod wire;
 
 pub use atoms::{Atom, AtomFace, AtomForm, AtomKind, AtomRole, Atoms};
-pub use block::starts_list_item;
+pub use block::{starts_list_item, starts_marked_block};
 pub use edit::{edit, Command, Edit};
 pub use pieces::{pieces, pieces_with, spoken, AtomPiece, Piece, Role};
 pub use reply::{reply_runs, ReplyRun};
