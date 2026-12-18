@@ -1162,7 +1162,8 @@ pub fn appearance_effects(plan: &exact_plan::Plan) -> bool {
     visual_effects(plan) || snap(plan)
 }
 
-pub(crate) fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
+/// Whether the plan binds any of these native properties.
+pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
     })
